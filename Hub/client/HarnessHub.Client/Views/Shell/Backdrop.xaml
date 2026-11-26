@@ -1,0 +1,38 @@
+<!-- 背景柔光：三团径向渐变色块，玻璃面板透出它们就有磨砂感；切换群时颜色与位置流动，平时缓慢漂移。 -->
+<UserControl x:Class="HarnessHub.Client.Views.Shell.Backdrop"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             IsHitTestVisible="False" Focusable="False" ClipToBounds="True">
+    <Grid>
+        <Grid x:Name="HostA">
+            <Ellipse x:Name="BlobA" Width="720" Height="720" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="-220,-260,0,0">
+            <Ellipse.Fill>
+                <RadialGradientBrush>
+                    <GradientStop x:Name="BlobAInner" Offset="0" Color="#007BE0CF" />
+                    <GradientStop x:Name="BlobAOuter" Offset="1" Color="#007BE0CF" />
+                </RadialGradientBrush>
+            </Ellipse.Fill>
+        </Ellipse>
+        </Grid>
+        <Grid x:Name="HostB">
+            <Ellipse x:Name="BlobB" Width="680" Height="680" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,-260,-80">
+            <Ellipse.Fill>
+                <RadialGradientBrush>
+                    <GradientStop x:Name="BlobBInner" Offset="0" Color="#008DB8F7" />
+                    <GradientStop x:Name="BlobBOuter" Offset="1" Color="#008DB8F7" />
+                </RadialGradientBrush>
+            </Ellipse.Fill>
+        </Ellipse>
+        </Grid>
+        <Grid x:Name="HostC">
+            <Ellipse x:Name="BlobC" Width="620" Height="620" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="-160,0,0,-320">
+            <Ellipse.Fill>
+                <RadialGradientBrush>
+                    <GradientStop x:Name="BlobCInner" Offset="0" Color="#00FFC4A3" />
+                    <GradientStop x:Name="BlobCOuter" Offset="1" Color="#00FFC4A3" />
+                </RadialGradientBrush>
+            </Ellipse.Fill>
+        </Ellipse>
+        </Grid>
+    </Grid>
+</UserControl>

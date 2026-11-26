@@ -1,0 +1,12 @@
+<!-- 活动条“+N”的全成员窗口宿主（2026-11-18 交接）：普通非模态窗口，可移动、四边四角缩放；
+     内容复用 ActivityOverflowView，保留全员实时进度、资料/详情/邀请/右键菜单、双击私聊与停止/继续。
+     成员面板提供标题、移动和关闭入口；窗口边缘与角使用原生缩放。 -->
+<Window x:Class="HarnessHub.Client.Views.Chat.ActivityOverflowWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:chat="clr-namespace:HarnessHub.Client.Views.Chat"
+        Title="{Binding HeadingText, ElementName=OverflowView}"
+        Width="520" Height="660" MinWidth="340" MinHeight="320"
+        WindowStartupLocation="Manual" ShowInTaskbar="True" Style="{StaticResource MemberPanelWindow}">
+    <chat:ActivityOverflowView x:Name="OverflowView" FillsHost="True" KeepOpenOnNavigation="True" />
+</Window>

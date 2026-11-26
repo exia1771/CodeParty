@@ -1,0 +1,166 @@
+// Page state: the server snapshot, the selection, operations in flight, toasts and dialogs.
+import { batch, computed, signal } from '@preact/signals';
+import type { ComponentChildren } from 'preact';
+import { api, Offline, post } from './api.ts';
+import { snapshotGate } from './lib/refresh.ts';
+import type { Integration, Result, State, Target } from './types.ts';
+
+/** Whether a key event belongs to a text field (or the given area); targets may be non-elements. */
+export function within(event: Event, selector = 'input,textarea,select,[contenteditable]'): boolean {
+  const target = event.target;
+  return target instanceof Element && target.closest(selector) !== null;
+}
+
+export const state = signal<State | null>(null);
+export const offline = signal<string | null>(null);
+export const busy = signal<string | null>(null);
+export const lastRefresh = signal<number>(0);
+
+export type Tab = 'overview' | 'models' | 'extensions' | 'access' | 'logs';
+export const TABS: { id: Tab; label: string; key: string }[] = [
+  { id: 'overview', label: '概览', key: '1' },
+  { id: 'models', label: '模型与费用', key: '2' },
+  { id: 'extensions', label: 'MCP 与 Skill', key: '3' },
+  { id: 'access', label: '凭据与代理', key: '4' },
+  { id: 'logs', label: '日志', key: '5' },
+];
+
+// ----- selection, kept in the hash (#/target/tab) so a reload lands in the same place -----
+function readHash(): { target: string | null; tab: Tab } {
+  const [, target, tab] = decodeURIComponent(location.hash).split('/');
+  return { target: target || null, tab: (TABS.some(item => item.id === tab) ? tab : 'overview') as Tab };
+}
+const initial = readHash();
+export const selected = signal<string | null>(initial.target);
+export const tab = signal<Tab>(initial.tab);
+/** A page outside the per-instance tabs, currently only the global program-update page. */
+export const globalPage = signal<'updates' | null>(null);
+const writeHash = () => {
+  const next = selected.value ? `#/${selected.value}/${tab.value}` : '#/';
+  if (location.hash !== next) history.replaceState(null, '', next);
+};
+window.addEventListener('hashchange', () => {
+  const next = readHash();
+  batch(() => { globalPage.value = null; selected.value = next.target; tab.value = next.tab; });
+});
+export function select(target: string | null, nextTab?: Tab) {
+  batch(() => {
+    globalPage.value = null;
+    selected.value = target;
+    if (nextTab) tab.value = nextTab;
+  });
+  writeHash();
+}
+export function selectTab(next: Tab) {
+  globalPage.value = null;
+  tab.value = next;
+  writeHash();
+}
+export function openUpdates() {
+  globalPage.value = 'updates';
+}
+export const targets = computed(() => state.value?.integrations.flatMap(integration => integration.targets.map(target => ({ integration, target }))) ?? []);
+export const current = computed<{ integration: Integration; target: Target } | null>(() => {
+  const list = targets.value;
+  return list.find(item => item.target.target === selected.value) ?? null;
+});
+
+// ----- toasts and the activity log ---------------------------------------------------------
+export interface Toast { id: number; ok: boolean; title: string; output: string; at: number }
+export const toasts = signal<Toast[]>([]);
+export const activity = signal<Toast[]>([]);
+let toastId = 0;
+export function notify(ok: boolean, title: string, output = '') {
+  const toast = { id: ++toastId, ok, title, output: output || (ok ? '完成。' : '失败。'), at: Date.now() };
+  toasts.value = [...toasts.value.slice(-3), toast];
+  activity.value = [toast, ...activity.value].slice(0, 50);
+  // Failures stay until dismissed; successes fade.
+  if (ok) setTimeout(() => dismiss(toast.id), 4500);
+}
+export function dismiss(id: number) {
+  toasts.value = toasts.value.filter(toast => toast.id !== id);
+}
+
+// ----- dialogs ------------------------------------------------------------------------------
+export interface ConfirmRequest {
+  title: string;
+  body: ComponentChildren;
+  confirm: string;
+  danger?: boolean;
+  /** An optional extra choice shown as a checkbox, e.g. "also delete configuration". */
+  option?: { label: string; hint?: string };
+  resolve: (answer: { ok: boolean; option: boolean }) => void;
+}
+export const confirmRequest = signal<ConfirmRequest | null>(null);
+export function ask(request: Omit<ConfirmRequest, 'resolve'>): Promise<{ ok: boolean; option: boolean }> {
+  return new Promise(resolve => { confirmRequest.value = { ...request, resolve }; });
+}
+
+export type Dialog = 'add' | 'credential' | 'palette' | 'activity' | 'help' | null;
+export const dialog = signal<Dialog>(null);
+
+// ----- refresh and operations ---------------------------------------------------------------
+const snapshots = snapshotGate();
+const STATE_TIMEOUT_MS = 75_000;
+type Listener = (next: State) => void;
+const listeners = new Set<Listener>();
+/** Called with every fresh snapshot (editors reconcile their drafts here). */
+export function onState(listener: Listener) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export async function refresh(timeoutMs = STATE_TIMEOUT_MS): Promise<boolean> {
+  const mine = snapshots.begin();
+  try {
+    const next = await api<State>('/api/state', undefined, Math.min(timeoutMs, STATE_TIMEOUT_MS));
+    if (!snapshots.current(mine)) return false;
+    if (!next || !Array.isArray(next.integrations)) throw new Error('bad state');
+    batch(() => {
+      state.value = next;
+      offline.value = null;
+      lastRefresh.value = Date.now();
+      // Land on something useful: the first instance, unless the hash names a real one.
+      const all = next.integrations.flatMap(item => item.targets.map(target => target.target));
+      if (!selected.value || !all.includes(selected.value)) selected.value = all[0] ?? null;
+    });
+    writeHash();
+    for (const listener of listeners) listener(next);
+    return true;
+  } catch (error) {
+    if (!snapshots.current(mine)) return false;
+    offline.value = error instanceof Offline ? error.message : '管理服务没有返回有效状态。';
+    return false;
+  } finally {
+    snapshots.finish();
+  }
+}
+
+/**
+ * One change at a time: shows service.sh's own words as a toast and refreshes before resolving,
+ * so editors see their own save's refresh (draft.ts relies on that ordering).
+ */
+export async function run(label: string, path: string, body: unknown): Promise<Result | null> {
+  if (busy.value) {
+    notify(false, label, `正在处理“${busy.value}”，等它结束再试。`);
+    return null;
+  }
+  busy.value = label;
+  snapshots.invalidate(); // An older state query must not paint over this change.
+  let result: Result;
+  try {
+    result = await post(path, body);
+  } catch (error) {
+    result = { ok: false, output: error instanceof Error ? error.message : String(error) };
+  }
+  notify(result.ok, label, result.output);
+  try { await refresh(); } finally { busy.value = null; }
+  return result;
+}
+
+export function startPolling() {
+  const poll = () => { if (!busy.value && !document.hidden && snapshots.canPoll()) void refresh(); };
+  poll();
+  setInterval(poll, 4000);
+  document.addEventListener('visibilitychange', poll);
+}

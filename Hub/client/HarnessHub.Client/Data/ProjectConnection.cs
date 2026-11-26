@@ -1,0 +1,1989 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Windows.Input;
+using System.Windows.Threading;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Overview;
+using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Interactions;
+using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
+using HarnessHub.Remote;
+
+namespace HarnessHub.Client.Data;
+
+/// <summary>Sends the user's messages through the command service with stable idempotency ids.</summary>
+public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId, Func<Guid?>? shownBranch = null) : IMessageChannel
+{
+    public async Task<SendOutcome> SendAsync(MessageItemViewModel message)
+    {
+        // Retries reuse both ids, so a send that actually landed is replayed, never duplicated.
+        var clientId = message.ClientMessageId.ToString("N");
+        // branch-sessions.md §4.1: the branch the user saw is the target; captured once so a retry sends the same request.
+        message.ExpectedBranchId ??= shownBranch?.Invoke();
+        var contextBranches = message.ContextBranchIds;
+        var outgoing = message.Outgoing;
+        var command = new SendMessageCommand
+        {
+            Body = message.Body,
+            ClientMessageId = clientId,
+            Mentions = message.MentionIds.Count > 0 ? message.MentionIds : null,
+            // A reply to a reply names that reply; the service files it under the thread root.
+            ParentMessageId = message.ReplyToMessageId ?? message.ParentMessageId,
+            ContextBranchIds = contextBranches.Count > 0 ? contextBranches : null,
+            SteerActiveTurn = outgoing.Count == 0 && contextBranches.Count == 0 && !string.IsNullOrWhiteSpace(message.Body) ? true : null,
+            BranchId = message.ExpectedBranchId
+        };
+        var options = new CommandOptions { IdempotencyKey = $"msg-{clientId}" };
+        try
+        {
+            var result = await gateway.MessageSendAsync<CommandResult<SendMessageResult>?>(async (commands, remote, meta) =>
+            {
+                if (outgoing.Count > 0)
+                    message.UseAttachmentStaging ??= remote is not null && meta?.Entries.AttachmentStaging == true;
+                if (message.UseAttachmentStaging == true)
+                {
+                    if (remote is null || meta?.Entries.AttachmentStaging == false)
+                        throw new ComposerAttachmentException("请重新连接支持逐件上传的服务以重试这条消息");
+                    return await StagedAttachmentUploader.SendAsync(remote, meta?.Limits, projectId,
+                        command with { ExpectedBranchId = command.BranchId }, options, message);
+                }
+
+                // Older hubs still accept inline data. A body that exceeds the limit even before JSON encoding
+                // is refused before loading any bytes. Encode only one local snapshot at a time.
+                var requestLimit = meta?.Limits.CommandBodyBytes is > 0 and var limit ? limit : 64 * 1024 * 1024;
+                if (outgoing.Sum(file => ((file.ByteSize + 2) / 3) * 4) >= requestLimit)
+                    throw new ComposerAttachmentException("附件总量超过当前服务的一次发送上限，请分批发送");
+                return await Task.Run(() => commands.SendMessageAsync(projectId, command with
+                {
+                    Attachments = outgoing.Count == 0 ? null : outgoing.Select(file => new MessageAttachmentInput
+                    {
+                        Kind = file.IsImage ? "image" : "file",
+                        Name = file.Name,
+                        MediaType = file.MediaType,
+                        DataBase64 = file.EncodeInline()
+                    }).ToArray()
+                }, options));
+            });
+            return result is null
+                ? new SendOutcome(SendState.Failed, Error: "已取消上传", RestoreDraft: true)
+                : new SendOutcome(SendState.Received, result.Data.MessageId);
+        }
+        catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.BranchConflict)
+        {
+            return new SendOutcome(SendState.Failed, Error: "会话分支刚刚发生变化，这条没有发出", BranchConflict: true);
+        }
+        catch (DesktopTransportException exception)
+        {
+            return new SendOutcome(SendState.Failed,
+                Error: "发送结果未确认：" + UiError.From(exception).Message + "；可重试这条消息");
+        }
+        catch (ComposerAttachmentException exception)
+        {
+            return new SendOutcome(SendState.Failed, Error: exception.Message);
+        }
+        catch (Exception exception)
+        {
+            return new SendOutcome(SendState.Failed, Error: UiError.From(exception).Message);
+        }
+    }
+}
+
+/// <summary>
+/// Keeps one open group in sync with the service. The first screen comes from a consistent snapshot
+/// plus the latest message page; afterwards the replayable event stream says what changed and the
+/// affected data is re-queried (events carry references, not bodies). Runtime freshness also ages
+/// without any event, so active runs are re-read on a timer. Disposing cancels everything, and late
+/// results are dropped so a switched-away group is never written to.
+/// </summary>
+public sealed partial class ProjectConnection : IDisposable
+{
+    private static readonly TimeSpan CoalesceDelay = TimeSpan.FromMilliseconds(150);
+    private static readonly TimeSpan RuntimeThrottle = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan FreshnessInterval = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ConnectionInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(3);
+    private const int MaxGapPages = 5;
+
+    private readonly ServiceGateway gateway;
+    private readonly ReceiverTurnControlsViewModel turnControls;
+    private readonly ReceiverWorkPoller workPoller;
+    private readonly BackgroundTaskPoller backgroundPoller;
+    private readonly ReceiverEventFailurePoller failurePoller;
+    private readonly GroupViewModel group;
+    private readonly Guid projectId;
+    private readonly Dispatcher dispatcher;
+    private readonly Action<UiError?> reportStatus;
+    private readonly AvatarStore? avatars;
+    private readonly AttachmentFiles? attachments;
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly object historyLoadOwner = new();
+    private CancellationTokenSource? eventLifetime;
+    private Task eventPump = Task.CompletedTask;
+    private bool suspended;
+    private int activationVersion;
+    private readonly SemaphoreSlim refreshGate = new(1, 1);
+    private bool refreshing;
+    private RefreshBatch? pendingRefresh;
+    private int refreshVisibilityVersion;
+
+    private sealed class RefreshBatch(int version, int visibilityVersion)
+    {
+        public int Version { get; } = version;
+        public int VisibilityVersion { get; } = visibilityVersion;
+        public bool Messages { get; set; }
+        public bool Runtime { get; set; }
+        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+    private readonly SemaphoreSlim historyGate = new(1, 1);
+    private readonly ConcurrentQueue<ProjectEventView> pendingEvents = new();
+    private readonly Dictionary<Guid, MemberViewModel> members = [];
+    private readonly Dictionary<Guid, InteractionCardViewModel> interactionCards = [];
+    private readonly Dictionary<Guid, long> interactionReads = [];
+    private long interactionReadSerial;
+    private readonly DispatcherTimer runtimeTimer;
+    private readonly DispatcherTimer freshnessTimer;
+    private readonly DispatcherTimer recoveryTimer;
+    private bool runtimeRefreshPending;
+    private HistoryEdgeViewModel? edge;
+    private string? olderCursor;
+    private int drainScheduled;
+    private long eventCursor;
+    private long unreadReplayThrough;
+    private long? unreadReplayAfter;
+    // Consuming an event is not the same as applying its queried message to the timeline.
+    private readonly Dictionary<long, Guid> unappliedMessages = [];
+    private bool loaded;
+    private bool inBackground;
+    private bool resourcesDirty;
+    private IReadOnlyList<TaskSummaryView> latestTasks = [];
+    private readonly Dictionary<Guid, ReplyTally> replyTallies = [];
+    private readonly Dictionary<Guid, UsageSummaryView> runTotals = [];
+    private ProjectSnapshotView? lastSnapshot;
+    private DateTimeOffset lastRuntimeRead;
+    private bool totalsRunning;
+    private bool totalsAgain;
+    private IReadOnlyList<Guid> totalRunIds = [];
+    private bool threadRefreshRunning;
+    private readonly HashSet<ThreadViewModel> pendingThreadRefresh = [];
+    private IReadOnlyList<MessageItemViewModel> timelineBuildSends = [];
+
+    private void ReleaseTimelineBuildSends()
+    {
+        var captured = timelineBuildSends;
+        timelineBuildSends = [];
+        foreach (var message in captured)
+        {
+            message.IsTimelineBuildAttached = false;
+            if (message.MessageId is null && message.IsFailed && !group.Items.Contains(message)) group.RestoreDetachedSend(message);
+        }
+    }
+
+    /// <summary>What is known about one thread's replies: the exact total once read in full, else what arrived this session.</summary>
+    private sealed class ReplyTally
+    {
+        public HashSet<Guid> Seen { get; } = [];
+
+        public int? Total { get; set; }
+
+        public int Fresh { get; set; }
+    }
+
+    public ProjectConnection(ServiceGateway gateway, GroupViewModel group, Dispatcher dispatcher, Action<UiError?> reportStatus, AvatarStore? avatars = null, AttachmentFiles? attachments = null)
+    {
+        this.gateway = gateway;
+        this.avatars = avatars;
+        this.attachments = attachments;
+        this.group = group;
+        projectId = group.ProjectId ?? throw new ArgumentException("Only service-backed groups can connect.", nameof(group));
+        turnControls = new ReceiverTurnControlsViewModel(gateway, projectId) { Refresh = RefreshTurnControlsAsync };
+        group.SetTurnControls(turnControls);
+        group.SetWorkspaceSessions(new ConversationWorkspaceViewModel(gateway, projectId));
+        this.dispatcher = dispatcher;
+        group.Work.Clear();
+        workPoller = new ReceiverWorkPoller(gateway, projectId, group, dispatcher);
+        backgroundPoller = new BackgroundTaskPoller(gateway, projectId, group, dispatcher);
+        failurePoller = new ReceiverEventFailurePoller(gateway, projectId, group, dispatcher);
+        InitializeBranches();
+        group.RemoveMemberHandler = RemoveMemberAsync;
+        group.Background.SetAvailable(true);
+        this.reportStatus = reportStatus;
+
+        // Show the first receiver update immediately and merge subsequent updates into one trailing read.
+        runtimeTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = RuntimeThrottle };
+        runtimeTimer.Tick += (_, _) =>
+        {
+            runtimeTimer.Stop();
+            if (!runtimeRefreshPending) return;
+            runtimeRefreshPending = false;
+            runtimeTimer.Start();
+            _ = RefreshGatedAsync(messages: false, runtime: true);
+        };
+        recoveryTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = RetryDelay };
+        recoveryTimer.Tick += (_, _) =>
+        {
+            recoveryTimer.Stop();
+            _ = ResyncAsync();
+        };
+
+        // Freshness (current → stale → unavailable) changes with time alone and emits no event.
+        freshnessTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = FreshnessInterval };
+        freshnessTimer.Tick += (_, _) =>
+        {
+            // A receiver report past its lease expiry is re-read before it is shown as lost: renewals
+            // emit no event, so the service may already hold a later expiry (acp-participation §6).
+            var now = DateTimeOffset.UtcNow;
+            // A connector's last request also emits no event; re-read members now and then so the avatar dot
+            // follows it (the service records it at most once a minute), and age "recently seen" meanwhile.
+            if (members.Values.Any(member =>
+                    member.HasRuns || member.IsBusy ||
+                    (member.Receiver.IsLive && member.Receiver.ExpiresAt is { } expiresAt && expiresAt <= now)) ||
+                (members.Count > 0 && now - lastRuntimeRead >= ConnectionInterval))
+            {
+                RequestRuntimeRefresh();
+            }
+
+            foreach (var member in members.Values)
+            {
+                member.RefreshConnection();
+            }
+            if (branches.SessionReadError is not null)
+                branches.NoteReceiverChanged();
+
+            // Expiry is decided by the service at read time; re-read pending cards once they are due.
+            var due = interactionCards.Values
+                .Where(card => card.NeedsReceiverRefresh || card.IsPending && card.ExpiresAt is { } at && at <= DateTimeOffset.UtcNow)
+                .Select(card => card.InteractionId)
+                .ToList();
+            if (due.Count > 0 && !inBackground)
+            {
+                _ = LoadInteractionsAsync(due);
+            }
+        };
+        // Set this synchronously while the new connection is acquired, before its first await.
+        group.BeginHistoryLoad(historyLoadOwner);
+    }
+
+    private CancellationToken Lifetime => lifetime.Token;
+
+    /// <summary>Loads the first screen and starts following events. Call on the UI thread.</summary>
+    public async Task StartAsync()
+    {
+        try
+        {
+            // Both first-screen reads go out together. Before the first snapshot the shown branch is
+            // the primary one; a window pinned to another branch discards this page in ReadMessagesAsync
+            // and the loop below re-reads it after the snapshot applied that branch.
+            var snapshotTask = ReadRuntimeSnapshotAsync();
+            var speculativeBranch = ShownBranchId;
+            var pageVersion = activationVersion;
+            var pageTask = ReadMessagesAsync(speculativeBranch, null, null, Lifetime);
+            ProjectSnapshotView snapshot;
+            long snapshotReadOrder;
+            try
+            {
+                (snapshot, snapshotReadOrder) = await snapshotTask;
+            }
+            catch
+            {
+                // The speculative page is no longer needed; observe it so a cancelled read stays quiet.
+                _ = pageTask.ContinueWith(static task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                throw;
+            }
+            if (Lifetime.IsCancellationRequested) return;
+            if (group.ReadThroughSeq == 0) group.InitializeBranchReadBaseline(snapshot.EventCursor);
+            ApplyBranchRuntime(snapshot, snapshotReadOrder);
+            if (speculativeBranch != ShownBranchId)
+            {
+                // The snapshot showed another branch than the page was read for; read it again.
+                // (The page can finish before the snapshot, so its own guard cannot catch this.)
+                _ = pageTask.ContinueWith(static task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                pageTask = ReadShownMessagesAsync(null, null, Lifetime);
+                pageVersion = activationVersion;
+            }
+            PageResult<MessageView> page;
+            while (true)
+            {
+                try
+                {
+                    page = await pageTask;
+                    if (pageVersion != activationVersion) throw new OperationCanceledException(Lifetime);
+                    ApplyRuntime(snapshot, snapshotReadOrder);
+                    if (await BuildTimelineAsync(snapshot.Tasks, page, expectedVersion: pageVersion)) break;
+                    if (suspended || Lifetime.IsCancellationRequested) return;
+                    pageVersion = activationVersion;
+                    pageTask = ReadShownMessagesAsync(null, null, Lifetime);
+                }
+                catch (OperationCanceledException) when (!Lifetime.IsCancellationRequested && !suspended)
+                {
+                    pageVersion = activationVersion;
+                    pageTask = ReadShownMessagesAsync(null, null, Lifetime);
+                }
+            }
+            if (Lifetime.IsCancellationRequested)
+            {
+                return;
+            }
+
+            group.ThreadOpener = OpenThreadAsync;
+            group.ReadMessageMarkers = ReadMessageMarkersAsync;
+            group.InvalidateMessageMarkers();
+            group.OverviewScopeChanged = OnOverviewScopeChanged;
+            loaded = true;
+            branchReloadAgain = false;
+            eventCursor = snapshot.EventCursor;
+            unreadReplayThrough = snapshot.EventCursor;
+            unreadReplayAfter = group.ReadThroughSeq > 0 && group.BranchReplayCursor < snapshot.EventCursor ? group.BranchReplayCursor : null;
+            reportStatus(null);
+            if (!inBackground)
+            {
+                freshnessTimer.Start();
+            }
+            UpdateWorkPolling();
+            StartEventPump();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            if (!Lifetime.IsCancellationRequested)
+            {
+                reportStatus(UiError.From(exception));
+            }
+        }
+        finally
+        {
+            // Discovering the remembered branch can queue a reload before the initial load
+            // finishes. A failed initial read has no reload worker to release its loading owner.
+            if (!loaded || !branchReloadAgain) group.EndHistoryLoad(historyLoadOwner);
+        }
+    }
+
+    /// <summary>True once the first screen is in; a retry then resyncs instead of rebuilding.</summary>
+    public bool IsLoaded => loaded;
+
+    /// <summary>The newest project-event sequence this live connection has applied; opening the chat records it as read-through.</summary>
+    public long LastEventSeq => eventCursor;
+
+    /// <summary>The last event already shown; null until the first screen is in. A watcher continues from here.</summary>
+    public long? SeenCursor
+    {
+        get
+        {
+            if (!loaded) return null;
+            PruneAppliedMessages();
+            return unappliedMessages.Count == 0 ? eventCursor : unappliedMessages.Keys.Min() - 1;
+        }
+    }
+
+    private void PruneAppliedMessages()
+    {
+        foreach (var seq in unappliedMessages.Where(entry => IsShown(entry.Value)).Select(entry => entry.Key).ToList())
+        {
+            // A consumed event is read only after its queried root reached this timeline. In
+            // particular, a blocked page must remain unread when handed to a background watcher.
+            if (!suspended && !inBackground)
+            {
+                if (ShownBranchId is { } branch) group.MarkBranchRead(branch, seq);
+                else group.NoteUnbranchedMessage(seq, isRead: true);
+            }
+            unappliedMessages.Remove(seq);
+        }
+    }
+
+    /// <summary>Keep the loaded timeline and its callbacks, but let the unread watcher own the stream.</summary>
+    public Task SuspendAsync()
+    {
+        suspended = true;
+        modelPicker?.SetPaused(true);
+        foreach (var entry in memberModelPickers.Values) entry.Picker.SetPaused(true);
+        group.WorkspaceSessions?.SuspendRemoteResources();
+        activationVersion++;
+        SetBackground(true);
+        UpdateWorkPolling();
+        group.Thread = null;
+        StopEventPump();
+        while (pendingEvents.TryDequeue(out _)) { }
+        return eventPump;
+    }
+
+    /// <summary>Continue the same loaded conversation, retaining member/card identity and paged history.</summary>
+    public async Task ResumeAsync(bool background)
+    {
+        if (!suspended || Lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+
+        suspended = false;
+        modelPicker?.SetPaused(background);
+        foreach (var entry in memberModelPickers.Values) entry.Picker.SetPaused(background);
+        group.WorkspaceSessions?.ResumeRemoteResources();
+        var version = ++activationVersion;
+        var stopped = eventPump;
+        SetBackground(background);
+        UpdateWorkPolling();
+        await stopped;
+        if (version == activationVersion && !suspended && !Lifetime.IsCancellationRequested)
+        {
+            if (branchReloadAgain) await ReloadForBranchAsync();
+            StartEventPump();
+        }
+    }
+
+    private void StartEventPump()
+    {
+        StopEventPump();
+        var source = CancellationTokenSource.CreateLinkedTokenSource(Lifetime);
+        eventLifetime = source;
+        var after = SeenCursor ?? eventCursor;
+        if (unreadReplayAfter is { } unreadAfter) after = Math.Min(after, unreadAfter);
+        eventPump = Task.Run(() => PumpEventsAsync(after, source.Token));
+    }
+
+    private void StopEventPump()
+    {
+        var source = eventLifetime;
+        eventLifetime = null;
+        if (source is null) return;
+        source.Cancel();
+        _ = eventPump.ContinueWith(_ => source.Dispose(), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    /// <summary>Re-reads members, runs, tasks and usage; used after changes that emit no event (e.g. a new member).</summary>
+    public Task RefreshAsync() => RefreshGatedAsync(messages: false, runtime: true);
+
+    private async Task<string?> RemoveMemberAsync(Guid agentId)
+    {
+        var key = Guid.NewGuid().ToString("N");
+        try
+        {
+            await gateway.AdminAsync(admin => admin.RemoveProjectMemberAsync(projectId, agentId,
+                new CommandOptions { IdempotencyKey = $"leave-{key}" }));
+            await gateway.AdminAsync(admin => admin.SetAgentProjectAccessAsync(projectId, agentId,
+                new SetAgentProjectAccessCommand { Granted = false }, new CommandOptions { IdempotencyKey = $"revoke-{key}" }));
+            await RefreshAsync();
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return UiError.From(exception).Message;
+        }
+    }
+
+    /// <summary>Catches up after a reported failure without discarding paged history or the reading position.</summary>
+    public Task ResyncAsync()
+    {
+        recoveryTimer.Stop();
+        if (inBackground || suspended || Lifetime.IsCancellationRequested) return Task.CompletedTask;
+        return Task.WhenAll(RefreshGatedAsync(messages: true, runtime: true), RefreshThreadAsync(), branches.RefreshSessionsAsync());
+    }
+
+    private void ScheduleRecovery()
+    {
+        if (!inBackground && !suspended && !Lifetime.IsCancellationRequested && !recoveryTimer.IsEnabled)
+            recoveryTimer.Start();
+    }
+
+    /// <summary>
+    /// Minimized or in the tray: keep following the stream (cursors, reply counts) but stop querying
+    /// and stop the freshness timer; coming back resyncs once, keeping paged history and the reading
+    /// position.
+    /// </summary>
+    public void SetBackground(bool background)
+    {
+        if (inBackground == background)
+        {
+            return;
+        }
+
+        inBackground = background;
+        refreshVisibilityVersion++;
+        group.Thinking.SetPaused(background);
+        modelPicker?.SetPaused(background || suspended);
+        foreach (var entry in memberModelPickers.Values) entry.Picker.SetPaused(background || suspended);
+        turnControls.SetPaused(background);
+        branches.SetPaused(background || suspended);
+        UpdateWorkPolling();
+        if (background)
+        {
+            pendingRefresh?.Completion.TrySetResult();
+            pendingRefresh = null;
+            freshnessTimer.Stop();
+            runtimeTimer.Stop();
+            runtimeRefreshPending = false;
+            recoveryTimer.Stop();
+            pendingThreadRefresh.Clear();
+            return;
+        }
+
+        if (!loaded)
+        {
+            return;
+        }
+
+        freshnessTimer.Start();
+
+        // Freshness ages with time alone, so this re-reads even when no event arrived meanwhile.
+        _ = ResyncAsync();
+
+        // Card events were skipped while hidden; re-read every card that can still change.
+        _ = LoadInteractionsAsync(interactionCards.Values
+            .Where(card => !card.IsLoaded || card.IsPending || card.IsAnswered)
+            .Select(card => card.InteractionId)
+            .ToList());
+        ReloadOpenDecisionCards();
+    }
+
+    /// <summary>Cancels loading, timers and the event stream; the token source stays undisposed so late callbacks can still check it.</summary>
+    public void Dispose()
+    {
+        group.EndHistoryLoad(historyLoadOwner);
+        StopEventPump();
+        lifetime.Cancel();
+        pendingRefresh?.Completion.TrySetResult();
+        pendingRefresh = null;
+        group.WorkspaceSessions?.CloseRemoteResources();
+        turnControls.Dispose();
+        workPoller.Dispose();
+        backgroundPoller.Dispose();
+        failurePoller.Dispose();
+        group.ThreadOpener = null;
+        if (group.ReadMessageMarkers?.Target == this)
+        {
+            group.ReadMessageMarkers = null;
+            group.InvalidateMessageMarkers();
+        }
+        group.Thread = null;
+        group.OverviewScopeChanged = null;
+        if (group.RemoveMemberHandler?.Target == this) group.RemoveMemberHandler = null;
+        DisposeBranches();
+        group.Thinking.Reset();
+        runtimeTimer.Stop();
+        freshnessTimer.Stop();
+        recoveryTimer.Stop();
+        pendingThreadRefresh.Clear();
+    }
+
+    /// <summary>Rows built per pass before the first screen yields to layout and input.</summary>
+    private const int TimelineChunkSize = 32;
+
+    private async Task<bool> BuildTimelineAsync(IReadOnlyList<TaskSummaryView> tasks, PageResult<MessageView> page, bool keepUnsent = true, int? expectedVersion = null)
+    {
+        var version = expectedVersion ?? activationVersion;
+        var branch = ShownBranchId;
+        bool Current() => !Lifetime.IsCancellationRequested && !suspended && version == activationVersion && branch == ShownBranchId;
+        if (!Current()) return false;
+        // Build the first visible projection from resolved card states. Each late state change can
+        // otherwise replace a run of individual rows with one collapsed approval row.
+        page = page with { Items = page.Items.Where(InShownBranch).ToList() };
+        page = await PrepareHistoryCardsAsync(page, Lifetime);
+        if (!Current()) return false;
+        // Unconfirmed local messages may already be on the server; retain them unless this page proves the identity.
+        // (a branch switch instead hands failed ones back to the composer, see ReloadForBranchAsync).
+        var unsent = keepUnsent ? group.Items.OfType<MessageItemViewModel>().Where(message => message.IsMine && message.MessageId is null).ToList() : [];
+        timelineBuildSends = unsent;
+        foreach (var message in unsent) message.IsTimelineBuildAttached = true;
+        try
+        {
+            bool Interrupted()
+            {
+                foreach (var message in unsent.Where(message => message.MessageId is null && message.IsFailed)) group.RestoreDetachedSend(message);
+                return false;
+            }
+            foreach (var message in page.Items) ConfirmLocalMessage(unsent, message);
+            timelineBranchId = ShownBranchId;
+
+            group.ResetTimeline(timelineBranchId);
+            interactionCards.Clear();
+            interactionReads.Clear();
+            proposalCards.Clear();
+            approvalCards.Clear();
+            olderCursor = page.NextCursor;
+            edge = new HistoryEdgeViewModel(LoadOlderAsync) { HasMore = olderCursor is not null };
+            group.Items.Add(edge);
+
+            var ordered = page.Items.OrderBy(message => message.CreatedAt).ToList();
+            // Delegations are shown in their catalogue, independently of chat paging.
+            // Build in chunks so a long first page leaves the window responsive while it fills.
+            for (var index = 0; index < ordered.Count; index++)
+            {
+                var message = ordered[index];
+                group.AppendTimeline(ToRoot(message), message.CreatedAt);
+                if ((index + 1) % TimelineChunkSize == 0 && index + 1 < ordered.Count)
+                {
+                    await Dispatcher.Yield(DispatcherPriority.Background);
+                    if (!Current()) return Interrupted();
+                }
+            }
+
+            if (!Current()) return Interrupted();
+            foreach (var message in unsent.Where(message => !message.IsRecoveredToComposer &&
+                (message.MessageId is not { } id || !IsShown(id))))
+            {
+                group.AppendTimeline(message, message.CreatedAt);
+            }
+
+            NoteFriendMessages(page.Items);
+            PruneAppliedMessages();
+            LoadUnloadedDecisionCards();
+            foreach (var open in group.InlineThreads)
+            {
+                if (group.ResolveTimelineLocation(open.RootId) is not { } location) continue;
+                if (location.Target is MessageItemViewModel root && !ReferenceEquals(open.Root, root))
+                {
+                    var wasTarget = ReferenceEquals(group.ReplyTarget, open.Root);
+                    open.RebindRoot(root);
+                    if (wasTarget) group.ReplyTarget = root;
+                }
+                open.TimelineRoot = location.Outer;
+            }
+            return Current();
+        }
+        finally { ReleaseTimelineBuildSends(); }
+    }
+
+    /// <summary>A friend's stored message ends a "思考中" turn that began before it.</summary>
+    private void NoteFriendMessages(IEnumerable<MessageView> messages)
+    {
+        foreach (var message in messages)
+        {
+            if (InShownBranch(message) && message.AuthorAgentId is { } agentId)
+            {
+                group.Thinking.MessageArrived(agentId, message.CreatedAt);
+            }
+        }
+    }
+
+    private async Task LoadOlderAsync()
+    {
+        try
+        {
+            var version = activationVersion;
+            await historyGate.WaitAsync(Lifetime);
+            try { VerifyNavigation(version, Lifetime); await LoadOlderCoreAsync(Lifetime, version); }
+            finally { historyGate.Release(); }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { /* The owning edge displays the fixed UI error. */ }
+    }
+
+    private async Task LoadOlderCoreAsync(CancellationToken cancellationToken, int version)
+    {
+        if (edge is null || olderCursor is null || edge.IsLoading)
+        {
+            return;
+        }
+
+        var loadingEdge = edge;
+        edge.HasPaged = true;
+        edge.IsLoading = true;
+        edge.Error = null;
+        try
+        {
+            var cursor = olderCursor;
+            var page = await ReadShownMessagesAsync(cursor, null, cancellationToken);
+            VerifyNavigation(version, cancellationToken);
+            page = await PrepareHistoryCardsAsync(page, cancellationToken);
+            VerifyNavigation(version, cancellationToken);
+            if (!ReferenceEquals(edge, loadingEdge) || olderCursor != cursor)
+                throw new OperationCanceledException(cancellationToken);
+            if (page.NextCursor is not null && (page.NextCursor == cursor || page.Items.All(message => IsShown(message.MessageId))))
+                throw new InvalidOperationException("历史分页未推进，请重试");
+
+            olderCursor = page.NextCursor;
+            var older = page.Items
+                .Where(message => !IsShown(message.MessageId) && InShownBranch(message))
+                .Select(message => (Item: (ChatItemViewModel)ToRoot(message), At: message.CreatedAt))
+                .ToList();
+            group.PrependTimeline(older.OrderBy(entry => entry.At).ToList(), group.Items.IndexOf(edge));
+            edge.HasMore = olderCursor is not null;
+            LoadUnloadedDecisionCards();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            loadingEdge.Error = UiError.From(exception).Message;
+            throw;
+        }
+        finally
+        {
+            loadingEdge.IsLoading = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>Background: follows the stream from the snapshot cursor; reconnects from the last seen seq on failure.</summary>
+    private async Task PumpEventsAsync(long after, CancellationToken cancellationToken)
+    {
+        var failing = false;
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                await foreach (var projectEvent in gateway.Events.ReadAsync(projectId, after, cancellationToken))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    after = projectEvent.Seq;
+                    pendingEvents.Enqueue(projectEvent);
+                    if (failing)
+                    {
+                        // The stream is back: clear the notice and catch up on anything missed meanwhile.
+                        failing = false;
+                        Post(() =>
+                        {
+                            if (cancellationToken.IsCancellationRequested) return;
+                            reportStatus(null);
+                            _ = ResyncAsync();
+                        });
+                    }
+
+                    ScheduleDrain();
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                failing = true;
+                Post(() =>
+                {
+                    if (cancellationToken.IsCancellationRequested) return;
+                    reportStatus(UiError.From(exception));
+                    // An idle stream can reconnect without ever yielding an event.
+                    ScheduleRecovery();
+                });
+                try
+                {
+                    await Task.Delay(RetryDelay, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// <summary>Runs on the UI thread unless this connection was disposed in the meantime.</summary>
+    private void Post(Action action) => _ = dispatcher.InvokeAsync(() =>
+    {
+        if (!Lifetime.IsCancellationRequested)
+        {
+            action();
+        }
+    });
+
+    /// <summary>Bursts of events become one drain shortly after the first one.</summary>
+    private void ScheduleDrain()
+    {
+        if (Interlocked.Exchange(ref drainScheduled, 1) == 1)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(CoalesceDelay, Lifetime);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            Interlocked.Exchange(ref drainScheduled, 0);
+            Post(() => _ = DrainAsync());
+        });
+    }
+
+    private async Task DrainAsync()
+    {
+        if (suspended || Lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        var messages = false;
+        var runtime = false;
+        var changedThreads = new HashSet<ThreadViewModel>();
+        var interactions = new HashSet<Guid>();
+        var proposals = new HashSet<Guid>();
+        var approvals = new HashSet<Guid>();
+        var receiverChanged = false;
+        var receiverReported = false;
+        var branchMembersDirty = false;
+        var modelSettingsChanged = false;
+        while (pendingEvents.TryDequeue(out var projectEvent))
+        {
+            eventCursor = Math.Max(eventCursor, projectEvent.Seq);
+            // The first snapshot already contains these state changes. Replay old message references solely
+            // for persisted per-branch unread positions; never replay old activity, cards or reply tallies.
+            if (projectEvent.Seq <= unreadReplayThrough)
+            {
+                if (projectEvent.Type == "conversation.branch_deleted") group.ForgetBranchUnread(projectEvent.EntityId);
+                if (projectEvent.Type == "message.created" && !IsRetriedEvent(projectEvent) && AuthorOf(projectEvent) is not null)
+                {
+                    if (BranchOfEvent(projectEvent) is { } replayBranch)
+                        group.NoteBranchMessage(replayBranch, projectEvent.Seq, isRead: replayBranch == ShownBranchId
+                            ? !inBackground && !suspended : branches.IsForeground(replayBranch));
+                    else group.NoteUnbranchedMessage(projectEvent.Seq, isRead: !inBackground && !suspended);
+                }
+                unreadReplayAfter = Math.Max(unreadReplayAfter ?? 0, projectEvent.Seq);
+                continue;
+            }
+            unreadReplayAfter = null;
+            if (projectEvent.Type == "message.created")
+            {
+                if (AuthorOf(projectEvent) is { } author)
+                {
+                    if (branches.IsActive(BranchOfEvent(projectEvent))) group.Thinking.MessageArrived(author, projectEvent.CreatedAt);
+                    // Rule 7: only a branch no foreground window shows receives an unread mark.
+                    if (!IsRetriedEvent(projectEvent))
+                    {
+                        var foreground = !inBackground && !suspended;
+                        var readReady = ReplyOf(projectEvent) is not null || IsShown(projectEvent.EntityId);
+                        if (BranchOfEvent(projectEvent) is { } branch)
+                        {
+                            if (!foreground || branch != ShownBranchId || readReady)
+                                group.NoteBranchMessage(branch, projectEvent.Seq, isRead: branch == ShownBranchId
+                                    ? foreground && readReady : branches.IsForeground(branch));
+                        }
+                        else if (!foreground || readReady) group.NoteUnbranchedMessage(projectEvent.Seq, isRead: foreground && readReady);
+                    }
+                }
+
+                // Replies stay out of the main timeline; they count toward their root and refresh an open thread.
+                if (ReplyOf(projectEvent) is { } reply)
+                {
+                    CountReply(reply.ThreadId, reply.MessageId, reply.Mine);
+                    if (BranchOfEvent(projectEvent) is not { } replyBranch || replyBranch == ShownBranchId)
+                        group.InvalidateMessageMarkers(reply.ThreadId);
+                    if (group.FindInlineThread(reply.ThreadId) is { } open) changedThreads.Add(open);
+                    // 2026-11-10 一期 R6: the chat navigator shows the replying friend's avatar until the root is seen.
+                    if (!IsRetriedEvent(projectEvent) && !reply.Mine && AuthorOf(projectEvent) is { } replier && branches.IsActive(BranchOfEvent(projectEvent)) && FindMember(replier) is { } friend)
+                        group.NoteFriendReply(reply.ThreadId, friend, reply.MessageId);
+                }
+                else
+                {
+                    if (!IsShown(projectEvent.EntityId)) unappliedMessages[projectEvent.Seq] = projectEvent.EntityId;
+                    messages = true;
+                }
+            }
+            else if (projectEvent.Type.StartsWith("interaction.", StringComparison.Ordinal))
+            {
+                // The card's own message arrives as message.created; these only update the card in place.
+                interactions.Add(projectEvent.EntityId);
+            }
+            else if (projectEvent.Type.StartsWith("proposal.", StringComparison.Ordinal))
+            {
+                // A decision creates its task with its own task.created event, so only the card is re-read here.
+                proposals.Add(projectEvent.EntityId);
+            }
+            else if (projectEvent.Type.StartsWith("execution_approval.", StringComparison.Ordinal))
+            {
+                approvals.Add(projectEvent.EntityId);
+            }
+            else if (projectEvent.Type.StartsWith("conversation.branch_", StringComparison.Ordinal))
+            {
+                // No recipients; desktop refresh only (a change of the shown branch reloads via ViewedBranchChanged).
+                branches.ApplyEvent(projectEvent.Type, projectEvent.Payload);
+                runtime = true;
+            }
+            else if (projectEvent.Type is "receiver.model_override_requested" or "receiver.model_override_updated")
+            {
+                modelSettingsChanged = true;
+                if (!inBackground && BranchOfEvent(projectEvent) == ShownBranchId
+                    && projectEvent.Payload.ValueKind == JsonValueKind.Object
+                    && projectEvent.Payload.TryGetProperty("membership_id", out var membership)
+                    && membership.ValueKind == JsonValueKind.String && membership.TryGetGuid(out var membershipId))
+                {
+                    if (modelPicker?.MembershipId == membershipId) _ = modelPicker.RefreshAsync();
+                    else if (memberModelPickers.TryGetValue(membershipId, out var entry)) _ = entry.Picker.RefreshAsync();
+                }
+            }
+            else if (projectEvent.Type == "decision.routing_rules.changed")
+            {
+                var rulesVersion = projectEvent.Payload.ValueKind == JsonValueKind.Object
+                    && projectEvent.Payload.TryGetProperty("version", out var versionProp)
+                    && versionProp.ValueKind == JsonValueKind.Number
+                    && versionProp.TryGetInt32(out var parsedVersion)
+                    ? parsedVersion
+                    : int.MaxValue;
+                group.NotifyDecisionRulesChanged(rulesVersion);
+            }
+            else if (projectEvent.Type == "receiver.clone_state_changed"
+                || projectEvent.Type is "project.member_added" or "project.member_removed"
+                || projectEvent.Type.StartsWith("friend_clone.", StringComparison.Ordinal)
+                || projectEvent.Type.StartsWith("friend_clone_", StringComparison.Ordinal))
+            {
+                receiverChanged = true;
+                runtime = true;
+                var eventBranch = BranchOfEvent(projectEvent);
+                if (eventBranch is null || eventBranch == branchMembersCache?.BranchId)
+                    branchMembersCache = null;
+                if (gateway.SupportsFriendClones && ShownBranchId is { } dirtyBranch && (eventBranch is null || eventBranch == dirtyBranch))
+                    branchMembersDirty = true;
+            }
+            else
+            {
+                var isReceiverOrMembership = projectEvent.Type.StartsWith("receiver.", StringComparison.Ordinal)
+                    || projectEvent.Type.StartsWith("membership.", StringComparison.Ordinal)
+                    || projectEvent.Type.StartsWith("member.", StringComparison.Ordinal);
+                receiverChanged |= isReceiverOrMembership;
+                receiverReported |= projectEvent.Type == "receiver.reported";
+                if (isReceiverOrMembership)
+                {
+                    var eventBranch = BranchOfEvent(projectEvent);
+                    if (eventBranch is null || eventBranch == branchMembersCache?.BranchId)
+                        branchMembersCache = null;
+                    if (gateway.SupportsFriendClones && ShownBranchId is { } dirtyBranch && (eventBranch is null || eventBranch == dirtyBranch))
+                        branchMembersDirty = true;
+                }
+                runtime = true;
+                resourcesDirty |= projectEvent.Type.StartsWith("artifact.", StringComparison.Ordinal);
+            }
+        }
+
+        if (runtime)
+        {
+            RequestRuntimeRefresh(immediate: receiverReported);
+            if (receiverChanged)
+            {
+                RefreshModelPickerSoon();
+                if (branchMembersDirty && !inBackground && ShownBranchId is { } dirtyBranch)
+                {
+                    branchMembersCache = null;
+                    _ = RefreshBranchMembersAsync(dirtyBranch, forceRefreshRuntime: true);
+                }
+            }
+        }
+        if (receiverChanged || modelSettingsChanged) branches.NoteReceiverChanged();
+
+        if (messages || changedThreads.Count > 0) branches.NoteMessages();
+
+        if (inBackground)
+        {
+            // Nobody is looking: cursors and reply counts are kept, the queries wait for the resync on return.
+            return;
+        }
+
+        if (changedThreads.Count > 0)
+        {
+            pendingThreadRefresh.UnionWith(changedThreads);
+            _ = DrainThreadRefreshesAsync();
+        }
+
+        var known = interactions.Where(interactionCards.ContainsKey).ToList();
+        if (receiverChanged)
+        {
+            known.AddRange(interactionCards.Values.Where(card => card.NeedsReceiverRefresh).Select(card => card.InteractionId));
+            known = known.Distinct().ToList();
+        }
+        if (known.Count > 0)
+        {
+            _ = LoadInteractionsAsync(known);
+        }
+
+        ReloadDecisionCards(proposals, approvals);
+
+        if (messages)
+        {
+            await RefreshGatedAsync(messages: true, runtime: false);
+        }
+    }
+
+    private static Guid? BranchOfEvent(ProjectEventView projectEvent) =>
+        projectEvent.Payload.ValueKind == JsonValueKind.Object
+        && projectEvent.Payload.TryGetProperty("branch_id", out var branch)
+        && branch.ValueKind == JsonValueKind.String && branch.TryGetGuid(out var branchId)
+            ? branchId
+            : null;
+
+    private static bool IsRetriedEvent(ProjectEventView projectEvent) => projectEvent.Payload.ValueKind == JsonValueKind.Object
+        && projectEvent.Payload.TryGetProperty("retry_of_event_id", out var original)
+        && original.ValueKind == JsonValueKind.String && original.TryGetGuid(out _);
+
+    private static Guid? AuthorOf(ProjectEventView projectEvent) =>
+        projectEvent.Payload.ValueKind == JsonValueKind.Object
+        && projectEvent.Payload.TryGetProperty("author_agent_id", out var author)
+        && author.ValueKind == JsonValueKind.String && author.TryGetGuid(out var agentId)
+            ? agentId
+            : null;
+
+    private static (Guid ThreadId, Guid MessageId, bool Mine)? ReplyOf(ProjectEventView projectEvent)
+    {
+        var payload = projectEvent.Payload;
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty("thread_id", out var thread) || !thread.TryGetGuid(out var threadId)
+            || !payload.TryGetProperty("message_id", out var message) || !message.TryGetGuid(out var messageId)
+            || threadId == messageId)
+        {
+            return null;
+        }
+
+        var mine = !payload.TryGetProperty("author_agent_id", out var author) || author.ValueKind != JsonValueKind.String;
+        return (threadId, messageId, mine);
+    }
+
+    /// <summary>
+    /// Counts each reply once. With a known total it goes up by one; otherwise only friends' replies are
+    /// counted as "新回复" — the total stays unknown rather than pretending to be a number.
+    /// </summary>
+    private void CountReply(Guid threadId, Guid replyId, bool mine)
+    {
+        var tally = Tally(threadId);
+        if (!tally.Seen.Add(replyId))
+        {
+            return;
+        }
+
+        if (tally.Total is { } total)
+        {
+            tally.Total = total + 1;
+        }
+        else if (!mine)
+        {
+            tally.Fresh++;
+        }
+
+        ShowTally(threadId);
+    }
+
+    private ReplyTally Tally(Guid threadId)
+    {
+        if (!replyTallies.TryGetValue(threadId, out var tally))
+        {
+            tally = new ReplyTally();
+            replyTallies[threadId] = tally;
+        }
+
+        return tally;
+    }
+
+    /// <summary>Puts the tally on every bubble of that root (timeline and open thread).</summary>
+    private void ShowTally(Guid threadId)
+    {
+        foreach (var root in group.Items.OfType<MessageItemViewModel>().Where(message => message.MessageId == threadId))
+        {
+            ApplyTally(root);
+        }
+
+        if (group.FindInlineThread(threadId) is { } open)
+        {
+            ApplyTally(open.Root);
+        }
+    }
+
+    private void ApplyTally(MessageItemViewModel root)
+    {
+        if (root.MessageId is { } id && replyTallies.TryGetValue(id, out var tally))
+        {
+            root.ReplyCount = tally.Total;
+            root.NewReplyCount = tally.Total is null ? tally.Fresh : 0;
+        }
+    }
+
+    private ChatItemViewModel ToRoot(MessageView message)
+    {
+        if (DecisionCardFor(message) is { } decisionCard)
+        {
+            return decisionCard;
+        }
+
+        if (message.Kind == "interaction" && message.InteractionId is { } interactionId)
+        {
+            if (!interactionCards.TryGetValue(interactionId, out var card))
+            {
+                card = new InteractionCardViewModel(
+                    interactionId,
+                    message.MessageId,
+                    message.AuthorAgentId is { } author ? FindMember(author) : null,
+                    message.Body.Split('\n')[0],
+                    message.CreatedAt,
+                    RespondAsync,
+                    ResetApprovalSessionAsync,
+                    RevokeOperationApprovalAsync,
+                    // Cards are answered in their own branch, which is the one shown (branch-sessions §4.1).
+                    () => group.CanSend);
+                interactionCards[interactionId] = card;
+            }
+
+            if (!card.IsLoaded && message.DesktopInteraction is { } view)
+            {
+                card.Apply(view);
+                card.ApplyWorkspace(lastSnapshot?.Members.FirstOrDefault(member => member.AgentId == view.RequesterAgentId));
+            }
+            return card;
+        }
+
+        // The service reports the exact reply count for a thread root, so the hint is right before
+        // the thread is opened; the local tally then only adds replies that arrive afterwards.
+        if (message.ParentMessageId is null)
+        {
+            var tally = Tally(message.MessageId);
+            if (tally.Total is null)
+            {
+                tally.Total = message.ReplyCount;
+                tally.Fresh = 0;
+            }
+        }
+
+        var root = ContractMapping.ToMessage(message, FindMember, attachments);
+        ApplyReferences(root, message);
+        ApplyTally(root);
+        return root;
+    }
+
+    private List<Guid> UnloadedInteractions() =>
+        interactionCards.Values.Where(card => !card.IsLoaded).Select(card => card.InteractionId).ToList();
+
+    private async Task<PageResult<MessageView>> PrepareHistoryCardsAsync(PageResult<MessageView> page, CancellationToken cancellationToken)
+    {
+        // Older Hubs return the same message page without card details. Read just the cards on this page,
+        // with bounded concurrency, before handing any of its rows to the timeline.
+        var missing = page.Items.Where(message => message.Kind == "interaction" && message.InteractionId.HasValue
+            && message.DesktopInteraction is null).ToArray();
+        if (missing.Length == 0) return page;
+        var loaded = new ConcurrentDictionary<Guid, InteractionView>();
+        await Parallel.ForEachAsync(missing, new ParallelOptions
+        {
+            MaxDegreeOfParallelism = 4,
+            CancellationToken = cancellationToken
+        }, async (message, token) =>
+        {
+            try
+            {
+                var card = await gateway.QueryAsync((queries, ct) => queries.GetInteractionAsync(projectId, message.InteractionId!.Value, ct), token);
+                if (card is not null && card.MessageId == message.MessageId && card.InteractionId == message.InteractionId)
+                    loaded[message.MessageId] = card;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception) { /* The message title can still be displayed if the card lookup fails. */ }
+        });
+        return page with
+        {
+            Items = page.Items.Select(message => loaded.TryGetValue(message.MessageId, out var card)
+                ? message with { DesktopInteraction = card } : message).ToArray()
+        };
+    }
+
+    /// <summary>Reads cards one by one off the UI thread; a card that fails to load keeps its message title.</summary>
+    private async Task LoadInteractionsAsync(IReadOnlyCollection<Guid> ids)
+    {
+        foreach (var id in ids)
+        {
+            if (suspended || inBackground || Lifetime.IsCancellationRequested) return;
+            try
+            {
+                var read = ++interactionReadSerial;
+                interactionReads[id] = read;
+                var view = await gateway.QueryAsync((queries, token) => queries.GetInteractionAsync(projectId, id, token), Lifetime);
+                if (Lifetime.IsCancellationRequested || suspended || inBackground)
+                {
+                    return;
+                }
+
+                if (interactionReads.GetValueOrDefault(id) == read && interactionCards.TryGetValue(id, out var card))
+                {
+                    card.Apply(view);
+                    card.ApplyWorkspace(lastSnapshot?.Members.FirstOrDefault(member => member.AgentId == view.RequesterAgentId));
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                reportStatus(UiError.From(exception));
+            }
+        }
+    }
+
+    /// <summary>
+    /// The local user's answer. The card shows only what the service returns; on a conflict the card
+    /// is re-read and the error goes back to it so the user decides again.
+    /// </summary>
+    private async Task RespondAsync(InteractionCardViewModel card, RespondInteractionCommand command)
+    {
+        try
+        {
+            var result = await gateway.CommandAsync(commands => commands.RespondInteractionAsync(
+                projectId,
+                command,
+                new CommandOptions { IdempotencyKey = card.ResponseIdempotencyKey }));
+            if (!Lifetime.IsCancellationRequested)
+            {
+                card.Apply(result.Data);
+            }
+        }
+        catch (HarnessHubBusinessException exception) when (exception.Code is BusinessErrorCodes.VersionConflict or BusinessErrorCodes.InteractionClosed)
+        {
+            await LoadInteractionsAsync([card.InteractionId]);
+            throw;
+        }
+    }
+
+    private async Task RevokeOperationApprovalAsync(InteractionCardViewModel card, RevokeInteractionApprovalCommand command, string key)
+    {
+        Lifetime.ThrowIfCancellationRequested();
+        try
+        {
+            var result = await gateway.CommandAsync(commands => commands.RevokeInteractionApprovalAsync(projectId,
+                command, new CommandOptions { IdempotencyKey = key }));
+            if (!Lifetime.IsCancellationRequested) card.Apply(result.Data);
+        }
+        catch (HarnessHubBusinessException)
+        {
+            await LoadInteractionsAsync([card.InteractionId]);
+            throw;
+        }
+    }
+
+    private async Task ResetApprovalSessionAsync(InteractionCardViewModel card, InteractionReceiverContext context, string key)
+    {
+        Lifetime.ThrowIfCancellationRequested();
+        var current = await gateway.QueryAsync((queries, token) => queries.GetInteractionAsync(projectId, card.InteractionId, token), Lifetime);
+        if (!Lifetime.IsCancellationRequested) card.Apply(current);
+        if (current.ReceiverContext != context || current.ApprovalSessionState != "current"
+            || current.Response is not { Decision: InteractionDecisions.Approve, ApprovalOptionId: not null })
+            throw new HarnessHubBusinessException(BusinessErrorCodes.ParticipationStale,
+                "这张卡片对应的原生会话已经改变，已刷新；没有重开其他会话。");
+
+        var page = await gateway.QueryAsync((queries, token) => queries.GetMembersAsync(projectId, token), Lifetime);
+        var member = page.Members.SingleOrDefault(member => !member.Archived && member.AgentId == current.RequesterAgentId
+            && member.ParticipationConnectorId == current.RequesterConnectorId);
+        if (member?.Workspace is not { } workspace || workspace.Generation != context.SessionGeneration
+            || workspace.RequestId != context.SessionRequestId)
+        {
+            card.ApplyWorkspace(member);
+            throw new HarnessHubBusinessException(BusinessErrorCodes.ParticipationStale,
+                "原生会话已经改变，请查看文件夹卡片；没有重开其他会话。");
+        }
+
+        Lifetime.ThrowIfCancellationRequested();
+        try
+        {
+            var result = await gateway.AdminAsync(admin => admin.RequestReceiverSessionAsync(projectId,
+                new RequestReceiverSessionCommand
+                {
+                    MembershipId = member.MembershipId,
+                    ExpectedGeneration = context.SessionGeneration,
+                    ExpectedReceiverInstanceId = context.ReceiverInstanceId,
+                    ExpectedConnectorId = current.RequesterConnectorId
+                },
+                new CommandOptions { IdempotencyKey = key }));
+            if (!Lifetime.IsCancellationRequested)
+            {
+                card.ApplyWorkspace(member with { Workspace = result.Data });
+                group.WorkspaceSessions?.Members.FirstOrDefault(item => item.MembershipId == member.MembershipId)?.ApplyWorkspace(result.Data);
+                RequestRuntimeRefresh();
+                await LoadInteractionsAsync([card.InteractionId]);
+            }
+        }
+        catch (HarnessHubBusinessException)
+        {
+            await LoadInteractionsAsync([card.InteractionId]);
+            throw;
+        }
+    }
+
+    /// <summary>Opens (or re-focuses) a root message's thread in the right column and reads its replies.</summary>
+    private async Task OpenThreadAsync(MessageItemViewModel root)
+    {
+        try
+        {
+            var version = activationVersion;
+            await historyGate.WaitAsync(Lifetime);
+            try { VerifyNavigation(version, Lifetime); await OpenThreadCoreAsync(root, Lifetime, version); }
+            finally { historyGate.Release(); }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { /* The owning thread displays the fixed UI error. */ }
+    }
+
+    private async Task LoadOlderRepliesAsync(ThreadViewModel thread)
+    {
+        try
+        {
+            var version = activationVersion;
+            await historyGate.WaitAsync(Lifetime);
+            try
+            {
+                VerifyNavigation(version, Lifetime);
+                if (!group.ContainsInlineThread(thread)) return;
+                await LoadOlderRepliesCoreAsync(thread, Lifetime, version);
+            }
+            finally { historyGate.Release(); }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { /* The owning edge displays the fixed UI error. */ }
+    }
+
+    private async Task OpenThreadCoreAsync(MessageItemViewModel root, CancellationToken cancellationToken, int version)
+    {
+        if (root.MessageId is not { } rootId || Lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+
+        var existing = group.FindInlineThread(rootId);
+        if (existing is { } same && !ReferenceEquals(same.Root, root))
+        {
+            var wasTarget = ReferenceEquals(group.ReplyTarget, same.Root);
+            same.RebindRoot(root);
+            if (wasTarget) group.ReplyTarget = root;
+        }
+        root.IsThreadFolded = false;
+        if (existing is { } ready)
+        {
+            ready.TimelineRoot = group.ResolveTimelineLocation(rootId)?.Outer ?? root;
+            group.Thread = ready;
+            if (ready.Error is null && ready.Replies.FirstOrDefault() is HistoryEdgeViewModel)
+                return;
+        }
+
+        var thread = existing;
+        thread ??= new ThreadViewModel(root, group.Name, new ProjectMessageChannel(gateway, projectId, () => ShownBranchId), group.ResolveMentions,
+            () => group.CanSend && thread is not null && group.ContainsInlineThread(thread));
+        thread.IsLoading = true;
+        thread.Error = null;
+        thread.TimelineRoot = group.ResolveTimelineLocation(rootId)?.Outer ?? root;
+        group.Thread = thread;
+        thread.OlderCursor = null;
+        var beforeRead = thread.Replies.OfType<MessageItemViewModel>()
+            .Select(reply => reply.MessageId).OfType<Guid>().ToHashSet();
+        try
+        {
+            var page = await ReadShownMessagesAsync(null, rootId, cancellationToken);
+            VerifyNavigation(version, cancellationToken);
+            if (!group.ContainsInlineThread(thread)) throw new OperationCanceledException(cancellationToken);
+
+            thread.OlderCursor = page.NextCursor;
+            var edge = new HistoryEdgeViewModel(() => LoadOlderRepliesAsync(thread)) { HasMore = thread.OlderCursor is not null };
+            var replies = Replies(page);
+            foreach (var reply in replies) ConfirmLocalMessage(thread.Replies.OfType<MessageItemViewModel>(), reply);
+            thread.Reset(edge, replies.Select(ToReply), beforeRead);
+            var tally = Tally(rootId);
+            tally.Seen.UnionWith(thread.Replies.OfType<MessageItemViewModel>().Select(reply => reply.MessageId).OfType<Guid>());
+            if (thread.OlderCursor is null)
+            {
+                // Read in full: the count is exact from here on.
+                tally.Total = tally.Seen.Count;
+                tally.Fresh = 0;
+            }
+
+            ShowTally(rootId);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            if (!Lifetime.IsCancellationRequested && group.ContainsInlineThread(thread))
+            {
+                thread.Error = UiError.From(exception).Message;
+                ScheduleRecovery();
+            }
+            throw;
+        }
+        finally
+        {
+            thread.IsLoading = false;
+            if (thread.Error is null && pendingThreadRefresh.Contains(thread))
+                _ = DrainThreadRefreshesAsync();
+        }
+    }
+
+    private async Task LoadOlderRepliesCoreAsync(ThreadViewModel thread, CancellationToken cancellationToken, int version)
+    {
+        if (thread.Replies.FirstOrDefault() is not HistoryEdgeViewModel edge || thread.OlderCursor is null || edge.IsLoading)
+        {
+            return;
+        }
+
+        edge.HasPaged = true;
+        edge.IsLoading = true;
+        edge.Error = null;
+        try
+        {
+            var cursor = thread.OlderCursor;
+            var rootId = thread.RootId;
+            var page = await ReadShownMessagesAsync(cursor, rootId, cancellationToken);
+            VerifyNavigation(version, cancellationToken);
+            if (!group.ContainsInlineThread(thread)) throw new OperationCanceledException(cancellationToken);
+
+            if (thread.OlderCursor != cursor || !ReferenceEquals(thread.Replies.FirstOrDefault(), edge))
+                throw new OperationCanceledException(cancellationToken);
+            if (page.NextCursor is not null && (page.NextCursor == cursor || Replies(page).All(reply => thread.IsShown(reply.MessageId))))
+                throw new InvalidOperationException("历史分页未推进，请重试");
+            thread.OlderCursor = page.NextCursor;
+            var older = Replies(page).Where(reply => !thread.IsShown(reply.MessageId)).ToList();
+            Tally(rootId).Seen.UnionWith(older.Select(reply => reply.MessageId));
+            var olderItems = older.Select(ToReply).ToList();
+            thread.Prepend(olderItems);
+            edge.HasMore = thread.OlderCursor is not null;
+            if (thread.OlderCursor is null)
+            {
+                var tally = Tally(rootId);
+                tally.Total = thread.Replies.OfType<MessageItemViewModel>().Count(reply => reply.MessageId is not null);
+                tally.Fresh = 0;
+                ShowTally(rootId);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            edge.Error = UiError.From(exception).Message;
+            throw;
+        }
+        finally
+        {
+            edge.IsLoading = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private Task RefreshThreadAsync()
+    {
+        pendingThreadRefresh.UnionWith(group.InlineThreads);
+        return DrainThreadRefreshesAsync();
+    }
+
+    /// <summary>Re-read the latest page for each changed thread, one read at a time.</summary>
+    private async Task DrainThreadRefreshesAsync()
+    {
+        if (inBackground || suspended || Lifetime.IsCancellationRequested) return;
+        if (threadRefreshRunning) return;
+
+        threadRefreshRunning = true;
+        try
+        {
+            pendingThreadRefresh.RemoveWhere(thread => !group.ContainsInlineThread(thread));
+            while (pendingThreadRefresh.FirstOrDefault(thread => !thread.IsLoading) is { } thread)
+            {
+                pendingThreadRefresh.Remove(thread);
+                if (!group.ContainsInlineThread(thread)) continue;
+                if (thread.Replies.FirstOrDefault() is not HistoryEdgeViewModel refreshEdge)
+                {
+                    if (!thread.Root.IsThreadFolded) await OpenThreadAsync(thread.Root);
+                    continue;
+                }
+
+                var version = activationVersion;
+                var visibility = refreshVisibilityVersion;
+                bool IsCurrentThread() => !Lifetime.IsCancellationRequested && !inBackground && !suspended &&
+                    version == activationVersion && visibility == refreshVisibilityVersion && group.ContainsInlineThread(thread) &&
+                    ReferenceEquals(thread.Replies.FirstOrDefault(), refreshEdge);
+                try
+                {
+                    var page = await ReadShownMessagesAsync(null, thread.RootId, Lifetime);
+                    if (!IsCurrentThread()) continue;
+
+                    foreach (var reply in Replies(page).Where(reply => !thread.IsShown(reply.MessageId)))
+                    {
+                        CountReply(thread.RootId, reply.MessageId, mine: reply.AuthorAgentId is null);
+                        if (ConfirmLocalMessage(thread.Replies.OfType<MessageItemViewModel>(), reply)) continue;
+
+                        var item = ToReply(reply);
+                        item.IsNew = true;
+                        thread.Append(item);
+                    }
+                    thread.Error = null;
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception exception)
+                {
+                    if (IsCurrentThread())
+                    {
+                        thread.Error = UiError.From(exception).Message;
+                        ScheduleRecovery();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            threadRefreshRunning = false;
+        }
+    }
+
+    /// <summary>A thread page holds the root too; keep only the replies, oldest first.</summary>
+    private static List<MessageView> Replies(PageResult<MessageView> page) =>
+        page.Items.Where(message => message.ParentMessageId is not null).OrderBy(message => message.CreatedAt).ToList();
+
+    private MessageItemViewModel ToReply(MessageView reply)
+    {
+        var item = ContractMapping.ToMessage(reply, FindMember, attachments);
+        ApplyReferences(item, reply);
+        return item;
+    }
+
+    /// <summary>@branch references of a stored message (§7.1), named once the branch list is known.</summary>
+    private void ApplyReferences(MessageItemViewModel item, MessageView message)
+    {
+        ApplySteeringReceipt(item);
+        if (message.ContextBranchIds is not { Count: > 0 } references) return;
+        item.ContextBranchIds = references;
+        item.ContextBranchText = branches.DescribeReferences(references);
+        if (!branches.IsListLoaded) _ = branches.EnsureListAsync();
+    }
+
+    private void RequestRuntimeRefresh(bool immediate = false)
+    {
+        if (inBackground || suspended || Lifetime.IsCancellationRequested) return;
+        if (runtimeTimer.IsEnabled || !immediate)
+        {
+            runtimeRefreshPending = true;
+            runtimeTimer.Start();
+            return;
+        }
+
+        runtimeTimer.Start();
+        _ = RefreshGatedAsync(messages: false, runtime: true);
+    }
+
+    private Task RefreshGatedAsync(bool messages, bool runtime)
+    {
+        if (suspended || inBackground || Lifetime.IsCancellationRequested) return Task.CompletedTask;
+        if (pendingRefresh is { } stale && stale.Version != activationVersion)
+        {
+            stale.Completion.TrySetResult();
+            pendingRefresh = null;
+        }
+        var batch = pendingRefresh ??= new RefreshBatch(activationVersion, refreshVisibilityVersion);
+        batch.Messages |= messages;
+        batch.Runtime |= runtime;
+        if (!refreshing)
+        {
+            refreshing = true;
+            _ = RefreshBatchAsync();
+        }
+        return batch.Completion.Task;
+    }
+
+    private bool IsCurrent(RefreshBatch batch) => batch.Version == activationVersion && batch.VisibilityVersion == refreshVisibilityVersion &&
+        !suspended && !inBackground && !Lifetime.IsCancellationRequested;
+
+    private async Task RefreshBatchAsync()
+    {
+        var batch = pendingRefresh;
+        pendingRefresh = null;
+        if (batch is null) { refreshing = false; return; }
+        try
+        {
+            if (!IsCurrent(batch)) return;
+            await RefreshOnceAsync(batch);
+        }
+        finally
+        {
+            // Complete this batch before servicing later requests. A caller never waits for future timer ticks.
+            batch.Completion.TrySetResult();
+            if (pendingRefresh is not null)
+                _ = dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => _ = RefreshBatchAsync()));
+            else refreshing = false;
+        }
+    }
+
+    private async Task RefreshOnceAsync(RefreshBatch batch)
+    {
+        var acquired = false;
+        try
+        {
+            await refreshGate.WaitAsync(Lifetime);
+            acquired = true;
+            if (!IsCurrent(batch)) return;
+            if (batch.Runtime)
+            {
+                var (snapshot, snapshotReadOrder) = await ReadRuntimeSnapshotAsync();
+                if (!IsCurrent(batch))
+                {
+                    return;
+                }
+
+                ApplyRuntime(snapshot, snapshotReadOrder);
+                if (resourcesDirty && group.Resources.IsLoaded)
+                {
+                    resourcesDirty = false;
+                    _ = LoadResourcesAsync();
+                }
+            }
+
+            if (batch.Messages && IsCurrent(batch))
+            {
+                await CatchUpMessagesAsync(batch);
+            }
+
+            if (IsCurrent(batch)) reportStatus(null);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.BranchConflict)
+        {
+            // A paged read raced a branch switch (§4: cursors are bound to their branch): start over on the new branch.
+            if (IsCurrent(batch)) ScheduleBranchReload();
+        }
+        catch (Exception exception)
+        {
+            if (IsCurrent(batch))
+            {
+                reportStatus(UiError.From(exception));
+                if (batch.Messages) ScheduleRecovery();
+            }
+        }
+        finally
+        {
+            if (acquired) refreshGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Brings in everything newer than what is shown. A page holds only 50, so keep paging back until
+    /// it overlaps what we have; if a burst is too large for that, rebuild instead of leaving a hole.
+    /// </summary>
+    private async Task CatchUpMessagesAsync(RefreshBatch batch)
+    {
+        var collected = new List<MessageView>();
+        string? cursor = null;
+        var anyShown = group.Items.OfType<MessageItemViewModel>().Any(message => message.MessageId is not null);
+        for (var pageIndex = 0; pageIndex < MaxGapPages; pageIndex++)
+        {
+            var before = cursor;
+            var page = await ReadShownMessagesAsync(before, null, Lifetime);
+            if (!IsCurrent(batch))
+            {
+                return;
+            }
+
+            collected.InsertRange(0, page.Items);
+            cursor = page.NextCursor;
+            if (!anyShown || cursor is null || page.Items.Any(message => IsShown(message.MessageId)))
+            {
+                AppendNewMessages(collected);
+                return;
+            }
+        }
+
+        // Too far behind to stitch: start over from a fresh first screen (unsent messages are kept).
+        var (snapshot, snapshotReadOrder) = await ReadRuntimeSnapshotAsync();
+        if (!IsCurrent(batch)) return;
+        var latest = await ReadShownMessagesAsync(null, null, Lifetime);
+        if (IsCurrent(batch))
+        {
+            ApplyRuntime(snapshot, snapshotReadOrder);
+            if (!await BuildTimelineAsync(snapshot.Tasks, latest, expectedVersion: batch.Version)) return;
+            // The explicit gap fallback replaced the reading window with a consistent latest page.
+            foreach (var seq in unappliedMessages.Keys.Where(seq => seq <= snapshot.EventCursor).ToList())
+            {
+                unappliedMessages.Remove(seq);
+            }
+        }
+    }
+
+    private void AppendNewMessages(IReadOnlyList<MessageView> newest)
+    {
+        foreach (var message in newest)
+        {
+            if (IsShown(message.MessageId) || !InShownBranch(message))
+            {
+                continue;
+            }
+
+            if (ConfirmLocalMessage(group.Items.OfType<MessageItemViewModel>(), message)) continue;
+
+            var item = ToRoot(message);
+            item.IsNew = true;
+            group.AppendTimeline(item, message.CreatedAt);
+            if (item is MessageItemViewModel appended)
+            {
+                group.NoteIncoming(appended);
+            }
+        }
+
+        NoteFriendMessages(newest);
+        PruneAppliedMessages();
+        _ = LoadInteractionsAsync(UnloadedInteractions());
+        LoadUnloadedDecisionCards();
+    }
+
+    /// <summary>A server projection confirms only the same local request, never another message with identical text.</summary>
+    internal static bool ConfirmLocalMessage(IEnumerable<MessageItemViewModel> messages, MessageView stored)
+    {
+        if (stored.AuthorAgentId is not null || string.IsNullOrEmpty(stored.ClientMessageId)) return false;
+        var local = messages.FirstOrDefault(message => message.IsMine && message.MessageId is null &&
+            (message.IsPending || message.IsFailed) && message.ParentMessageId == stored.ParentMessageId &&
+            string.Equals(message.ClientMessageId.ToString("N"), stored.ClientMessageId, StringComparison.Ordinal));
+        if (local is null) return false;
+        local.MessageId = stored.MessageId;
+        local.AttachmentCommitUnconfirmed = false;
+        local.SendError = null;
+        local.SendState = SendState.Received;
+        local.Outgoing = [];
+        return true;
+    }
+
+    private async Task<(ProjectSnapshotView Snapshot, long ReadOrder)> ReadRuntimeSnapshotAsync()
+    {
+        var readOrder = ++memberReadOrder;
+        var snapshot = await gateway.QueryAsync((queries, token) => queries.GetSnapshotAsync(projectId, token), Lifetime);
+        return (snapshot, readOrder);
+    }
+
+    /// <summary>Group details, members, their runs and project usage; existing members are updated in place.</summary>
+    private void ApplyRuntime(ProjectSnapshotView snapshot, long snapshotReadOrder)
+    {
+        latestTasks = snapshot.Tasks;
+        lastRuntimeRead = DateTimeOffset.UtcNow;
+        var project = snapshot.Project;
+        if (group.IsTaskConversation)
+            group.ApplyReadOnly(project.TaskDirectoryUnavailable || project.TaskArchivedAt is not null,
+                project.TaskArchivedAt is not null ? "历史任务已归档，只能浏览。" : "任务目录已失效，只能浏览历史记录。");
+        group.ApplyDetails(project.Name, project.Repository, project.DefaultBranch, project.Version, project.ExecutionApproval, project.ReviewPolicy, project.NotifyUnmentionedMembers, project.AllowHarnessAcceptanceRequests, project.AvatarRef);
+        group.SetUserCallName(project.UserCallName);
+        ApplyBranchRuntime(snapshot, snapshotReadOrder);
+        group.WorkspaceSessions?.ApplyMembers(EffectiveBranchMembers(snapshot.Members, snapshotReadOrder));
+        foreach (var card in interactionCards.Values.Where(card => card.NeedsReceiverRefresh))
+        {
+            card.ApplyWorkspace(snapshot.Members.FirstOrDefault(member => member.AgentId == card.RequesterAgentId));
+        }
+        foreach (var proposal in proposalCards.Values)
+        {
+            proposal.RefreshContext();
+        }
+
+        var titles = snapshot.Tasks.ToDictionary(task => task.TaskId, task => task.Title);
+        var runsByAgent = snapshot.ActiveRuns
+            .GroupBy(run => run.AgentId)
+            .ToDictionary(
+                runs => runs.Key,
+                runs => (IReadOnlyList<RunViewModel>)runs
+                    .OrderBy(run => run.StartedAt)
+                    .Select(run =>
+                    {
+                        var mapped = ContractMapping.ToRun(run, titles.GetValueOrDefault(run.TaskId, "历史任务"));
+                        mapped.Total = runTotals.GetValueOrDefault(run.RunId);
+                        return mapped;
+                    })
+                    .ToList());
+
+        var scoped = branches.ActivityMembers;
+        var current = new List<MemberViewModel>();
+        foreach (var member in scoped.Where(member => !member.Archived))
+        {
+            var runs = runsByAgent.GetValueOrDefault(member.AgentId) ?? [];
+            if (members.TryGetValue(member.AgentId, out var existing))
+            {
+                existing.UpdateProfile(
+                    member.Name,
+                    ContractMapping.RoleLabel(member.Role, member.RoleDisplayName),
+                    member.Role,
+                    member.Responsibilities,
+                    member.Permissions.ToList(),
+                    member.Version,
+                    member.MembershipId == Guid.Empty ? null : member.MembershipId,
+                    member.ParticipationConnectorId,
+                    member.ParticipationState,
+                    member.ParticipationContextVersion,
+                    member.ParticipationUpdatedAt);
+                existing.UpdateCloneState(member.ScopeBranchId, member.SourceAgentId, member.CloneStartState, member.CloneStartDetail);
+                existing.UpdateReceiver(ContractMapping.ToReceiver(member));
+                existing.UpdateHistoricalRuntime(member.HistoricalRuntime);
+                existing.UpdateLifetimeCost(member.LifetimeCost);
+                existing.UpdateQuota(member.Quota);
+                existing.SetShowThoughts(member.ShowThoughts);
+                existing.SetAvatar(member.AvatarRef, avatars);
+                ContractMapping.ApplyConnection(existing, member, runs);
+                var (presence, status) = ContractMapping.PresenceOf(runs);
+                existing.Update(presence, status, runs);
+            }
+            else
+            {
+                existing = ContractMapping.ToMember(member, runs, avatars);
+                members[member.AgentId] = existing;
+            }
+
+            current.Add(existing);
+        }
+
+        if (!current.SequenceEqual(group.Members))
+        {
+            group.Members = current;
+        }
+        group.RefreshBranchReferenceWarning();
+
+        lastSnapshot = snapshot;
+        lastSnapshotReadOrder = snapshotReadOrder;
+        group.SetOverviewScopes(ScopesOf(snapshot, current));
+        ApplyShownSessionActivity(scoped);
+
+        _ = LoadRunTotalsAsync(snapshot.ActiveRuns.Select(run => run.RunId).ToList());
+    }
+
+    /// <summary>
+    /// 2026-11-05: 全景 always totals the whole group (a direct chat is its one friend); one friend's numbers live in the
+    /// dock avatar's hover card instead of a scope picker, so no friend scopes are offered.
+    /// </summary>
+    private static List<OverviewScope> ScopesOf(ProjectSnapshotView snapshot, IReadOnlyList<MemberViewModel> current) =>
+        [OverviewScope.WholeGroup];
+
+    /// <summary>Rebuild directly from current member snapshots; switching a friend never starts an old-ledger query.</summary>
+    private void ShowOverview()
+    {
+        if (lastSnapshot is null) return;
+        var scope = group.SelectedOverviewScope;
+        var agentId = group.IsDirect ? group.DirectAgentId : scope.Kind == UsageScopes.Agent ? scope.Id : null;
+        var label = group.IsDirect ? group.DirectFriend?.Name ?? group.Name : scope.Label;
+        group.Overview = ProjectOverviewViewModel.FromSessions(label, group.Members, agentId);
+        group.Work.SetScope(agentId);
+    }
+
+    /// <summary>The work panel reads only for a loaded, foreground, active conversation (and only while watched).</summary>
+    private void UpdateWorkPolling()
+    {
+        var paused = !loaded || inBackground || suspended || Lifetime.IsCancellationRequested;
+        workPoller.SetPaused(paused);
+        // 后台任务 badge: read while the conversation is shown in the foreground (receiver-background-tasks §5).
+        backgroundPoller.SetPaused(paused);
+        failurePoller.SetPaused(paused);
+    }
+
+    private void OnOverviewScopeChanged() => ShowOverview();
+
+    /// <summary>
+    /// Reads each active run's tree total from the service (it de-duplicates parent and helper usage,
+    /// the client never adds them up). One pass at a time; a request during a pass schedules one more.
+    /// </summary>
+    private async Task LoadRunTotalsAsync(IReadOnlyList<Guid> activeRunIds)
+    {
+        totalRunIds = activeRunIds;
+        if (totalsRunning)
+        {
+            totalsAgain = true;
+            return;
+        }
+
+        totalsRunning = true;
+        try
+        {
+            do
+            {
+                totalsAgain = false;
+                var runIds = totalRunIds;
+                foreach (var stale in runTotals.Keys.Except(runIds).ToList())
+                {
+                    runTotals.Remove(stale);
+                }
+
+                // One round trip per run, but all at once: the totals no longer wait in line.
+                var usages = await Task.WhenAll(runIds.Select(runId => gateway.QueryAsync(
+                    (queries, token) => queries.GetUsageAsync(projectId, UsageScopes.Run, runId, false, token), Lifetime)));
+                if (Lifetime.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                for (var index = 0; index < runIds.Count; index++)
+                {
+                    var id = runIds[index];
+                    var usage = usages[index];
+                    runTotals[id] = usage;
+                    foreach (var run in members.Values.SelectMany(member => member.Runs).Where(run => run.RunId == id))
+                    {
+                        run.Total = usage;
+                    }
+                }
+            }
+            while (totalsAgain);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+            // A missing total only hides the 合计 line; the run's own numbers are still shown.
+        }
+        finally
+        {
+            totalsRunning = false;
+        }
+    }
+
+    /// <summary>
+    /// Fills "群资源" with every task's submitted artifacts (newest first). Task details are read one by
+    /// one off the UI thread; only tasks that have a current artifact are asked.
+    /// </summary>
+    public async Task LoadResourcesAsync()
+    {
+        var resources = group.Resources;
+        if (resources.IsLoading || !loaded)
+        {
+            return;
+        }
+
+        resources.IsLoading = true;
+        resources.Error = null;
+        try
+        {
+            var withArtifacts = latestTasks.Where(task => task.CurrentArtifactId is not null).ToList();
+            var entries = new List<ArtifactEntry>();
+            foreach (var task in withArtifacts)
+            {
+                var taskId = task.TaskId;
+                var detail = await gateway.QueryAsync((queries, token) => queries.GetTaskAsync(projectId, taskId, token), Lifetime);
+                entries.AddRange(detail.Artifacts.Select(artifact => new ArtifactEntry(
+                    task.Title,
+                    artifact.RevisionDigest.Length > 7 ? artifact.RevisionDigest[..7] : artifact.RevisionDigest,
+                    artifact.Location,
+                    artifact.CreatedAt,
+                    artifact.Evidence.Count,
+                    artifact.ArtifactId == task.CurrentArtifactId)));
+            }
+
+            if (!Lifetime.IsCancellationRequested)
+            {
+                resources.ReplaceArtifacts(entries.OrderByDescending(entry => entry.CreatedAt));
+                resources.IsLoaded = true;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            if (!Lifetime.IsCancellationRequested)
+            {
+                resources.Error = UiError.From(exception).Message;
+            }
+        }
+        finally
+        {
+            resources.IsLoading = false;
+        }
+    }
+
+    private MemberViewModel? FindMember(Guid agentId) => members.GetValueOrDefault(agentId);
+
+    private bool IsShown(Guid messageId) =>
+        group.Items.OfType<MessageItemViewModel>().Any(message => message.MessageId == messageId) ||
+        interactionCards.Values.Any(card => card.MessageId == messageId) ||
+        proposalCards.Values.Any(card => card.MessageId == messageId) ||
+        approvalCards.Values.Any(card => card.MessageId == messageId);
+}

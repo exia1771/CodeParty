@@ -1,0 +1,1385 @@
+// DeepSeek Harness native adapter for the shared Hub connector.
+//
+// Hub orchestration (discovery, leases, inbox/ACK, queue, reports, action outputs and the
+// approval card lifecycle) lives in ../../../common/connector.mjs. This file owns only native
+// ACP state: a private process/home per controlled route, sessions, prompts, cancellation,
+// permission RPCs, work/usage projections and plan progress.
+import { createHash, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { AcpProcess } from '../acp/process.mjs';
+import { DshExtensions, supportsDshExtensions } from '../acp/extensions.mjs';
+import { verifyDshNativeCompatibility } from '../acp/compatibility.mjs';
+import { preparePermissionProfile } from '../acp/permission-profile.mjs';
+import { subagentModelSelectionPatch } from '../acp/subagent-model-selection.mjs';
+import { supportsPlanProgress } from '../acp/plan-progress.mjs';
+import { parseBackgroundJob, supportsNativeBackgroundCommands, supportsNativeSubagents } from '../background-jobs.mjs';
+import { commandApprovalDescription, commandReview, dshInstallationVersion, KNOWN_DSH_VERSIONS, resolveDshPlugin } from '../command-review.mjs';
+import { applySessionSettings } from '../session-settings.mjs';
+import { cacheCoversTurn, costCounters, readProjectionCache, sessionCounters, statsDelta, turnCostCounters, turnCounters } from '../session-cache.mjs';
+import { fetchDeepSeekBalance } from '../quotas.mjs';
+import { RouteRuntime, ThoughtBuffer, runtimeBlock, turnOutcome } from '../runtime.mjs';
+import { recoverableTurnFailure } from '../upstream-recovery.mjs';
+import { AcpWorkAdapter } from '../work-activity.mjs';
+import { LiveWorkActivity, supportsLiveActivity } from '../live-activity.mjs';
+import { ToolActivity } from '../tool-activity.mjs';
+import { createAttachmentPermissionState, dshAttachmentServer, setAttachmentPermissionMode } from '../../../common/local-attachments.mjs';
+import { acpResumeError } from '../../../common/branch-sessions.mjs';
+import { confirmNativeCompletion } from '../../../common/turn-controls.mjs';
+import { collectSecretValues } from '../../../common/secret-redaction.mjs';
+import { acpPromptProgressKind, startPromptTiming } from '../../../common/prompt-timing.mjs';
+
+const CLIENT = { clientName: 'harnesshub-dsh-acp-connector', clientVersion: '0.3.0' };
+const SLEEP = ms => new Promise(resolve => setTimeout(resolve, ms));
+const USAGE_SETTLE_ATTEMPTS = 6;
+const USAGE_SETTLE_MS = 40;
+const fault = (code, message = code) => Object.assign(new Error(message), { code });
+const extensionSignature = intent => JSON.stringify([intent?.catalog_version ?? null,
+  [...(intent?.extension_ids ?? [])].sort().map(id => [id, intent.definition_versions?.[id] ?? null])]);
+
+/**
+ * peer.closed and proc.exited can both describe one native process exit. Run the
+ * cleanup for that process instance exactly once, regardless of notification order.
+ */
+export function closeProcessOnce(proc, operation) {
+  if (proc.closedHandled === true) return false;
+  proc.closedHandled = true;
+  operation();
+  return true;
+}
+
+/** Shape of one turn's native output for the unpublished-reply reminder. */
+function noteTurnOutput(turn, update) {
+  const output = turn.output ??= { sends: 0, toolsAfterSend: 0, textAfterTool: false };
+  if (update?.sessionUpdate === 'tool_call') {
+    output.textAfterTool = false;
+    if (/messages_send/.test(typeof update.title === 'string' ? update.title : '')) {
+      output.sends += 1;
+      output.toolsAfterSend = 0;
+    } else if (output.sends > 0) output.toolsAfterSend += 1;
+  } else if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text'
+    && typeof update.content.text === 'string' && update.content.text.trim()) output.textAfterTool = true;
+}
+
+/** Native projection facts for the shared report, using DSH's own quality/source contract. */
+export class DshInsights {
+  #runtime = new RouteRuntime();
+  #tools = new ToolActivity();
+  #startedAt = new Date();
+  #startedTick = performance.now();
+  #outcome = 'unknown';
+  #metadata = { model: null, modelProvider: null, reasoningEffort: null };
+  #effectiveModel = null;
+  #costUsage = null;
+  #ledgerUsage = null;
+  #sampleId = null;
+  #fresh = false;
+  #pendingOptions = null;
+
+  constructor(options = {}) {
+    this.#fresh = options.freshSession === true;
+    if (this.#fresh) this.#tools.beginTurn();
+  }
+
+  setMetadata(data) {
+    if (!data || typeof data !== 'object') return;
+    for (const key of ['model', 'modelProvider', 'reasoningEffort']) {
+      if (data[key] !== undefined) this.#metadata[key] = data[key];
+    }
+    if (!Array.isArray(data.configOptions)) return;
+    // A fresh native session reports nothing before its first turn: keep the options
+    // for the turn's report instead of making a ready report look observed.
+    if (this.#fresh) this.#pendingOptions = data.configOptions;
+    else this.#runtime.applyConfigOptions(data.configOptions);
+  }
+
+  startTurn() {
+    this.#startedAt = new Date();
+    this.#startedTick = performance.now();
+    this.#outcome = 'unknown';
+    this.#effectiveModel = null;
+    this.#costUsage = null;
+    this.#ledgerUsage = null;
+    this.#sampleId = randomUUID();
+    this.#runtime.beginTurn();
+    this.#runtime.markObserved();
+  }
+
+  setUsage(data = {}) {
+    if (data.usage !== undefined) this.#runtime.applyUsage(data.usage);
+    if (data.sessionUsage !== undefined) this.#runtime.applySessionUsage(data.sessionUsage);
+    if (data.turnUsage !== undefined) this.#runtime.applyTurnUsage(data.turnUsage);
+    if (data.pressure !== undefined) this.#runtime.applyPressure(data.pressure);
+    if (data.breakdown !== undefined) this.#runtime.applyContextBreakdown(data.breakdown);
+    if (data.costUsage !== undefined) {
+      this.#costUsage = data.costUsage;
+      this.#runtime.turnCostUsage = data.costUsage;
+    }
+    if (data.sessionCostUsage !== undefined) this.#runtime.sessionCostUsage = data.sessionCostUsage;
+    if (data.ledgerUsage !== undefined) this.#ledgerUsage = data.ledgerUsage;
+    if (data.outcome !== undefined) this.#outcome = data.outcome;
+    this.#runtime.markObserved();
+  }
+
+  setItem(data = {}) {
+    if (data.tool) this.#tools.note(data.tool);
+    else if (data.note) this.#tools.note(data.note);
+    this.#runtime.markObserved();
+  }
+
+  beginNativeTurn() {
+    this.#tools.beginTurn();
+    if (this.#fresh) {
+      if (this.#pendingOptions) this.#runtime.applyConfigOptions(this.#pendingOptions);
+      else this.#runtime.markObserved();
+      this.#fresh = false;
+      this.#pendingOptions = null;
+    }
+  }
+  finishNativeTurn(data = {}) {
+    if (data.status) this.#outcome = data.status === 'interrupted' ? 'cancelled' : data.status;
+    this.#tools.finishTurn();
+  }
+  invalidateMetrics() { this.#tools = new ToolActivity(); this.#runtime.clearTurnUsage(); }
+  resetSession() { this.#tools.reset(); this.#runtime.resetSession(); this.#costUsage = null; this.#ledgerUsage = null; this.#sampleId = null; this.#effectiveModel = null; }
+  setRoutedModel(data = {}) { if (data.model) this.#effectiveModel = data.model; }
+
+  endTurn({ outcome, sampleId } = {}) {
+    if (outcome) this.#outcome = outcome;
+    // The shared connector also closes the turn; keep the opaque id the native turn set first.
+    const id = sampleId ?? this.#sampleId ?? this.#runtime.turn?.sampleId ?? null;
+    this.#runtime.recordTurn(this.#startedAt, new Date(), performance.now() - this.#startedTick, this.#outcome, id);
+    this.#tools.finishTurn?.();
+  }
+
+  get costModelId() { return this.#effectiveModel ?? this.#metadata.model; }
+  get costModelChanged() { return this.#effectiveModel !== null; }
+  costCounters() {
+    if (this.#costUsage) return this.#costUsage;
+    const turn = this.#runtime.turnUsage;
+    return turn ? { input: turn.input, output: turn.output, cached: turn.cached, written: turn.written ?? null }
+      : { input: null, output: null, cached: null, written: null };
+  }
+
+  /**
+   * The completed-turn sample for the Hub usage ledger. The model is the one this turn ran
+   * with (a rerouted model keeps its id and has no provider); counters are the settled
+   * per-turn delta, never the session total. `null` means the native cache could not prove
+   * this turn's counters, and the shared layer records them as unknown rather than zero.
+   */
+  usageLedgerSample() {
+    const model = this.#effectiveModel
+      ? { provider: null, model_id: this.#effectiveModel }
+      : this.#runtime.model?.id
+        ? { provider: this.#runtime.model.provider ?? null, model_id: this.#runtime.model.id }
+        : null;
+    return {
+      model,
+      occurredAt: this.#runtime.turn?.endedAt ?? null,
+      turnDurationMs: this.#runtime.turn?.durationMs ?? null,
+      outputThroughput: this.#runtime.turn?.sampleId && this.#runtime.turnUsage
+        && Number.isSafeInteger(this.#runtime.turnUsage.output) && this.#runtime.turnUsage.output >= 0
+        && Number.isSafeInteger(this.#runtime.turn.durationMs) && this.#runtime.turn.durationMs > 0
+        ? { sample_id: this.#runtime.turn.sampleId, timing_basis: 'turn_wall', scope: 'turn',
+            token_basis: 'main_loop_output',
+            output_tokens: { value: this.#runtime.turnUsage.output, quality: 'reported', source: this.#runtime.turnUsage.source ?? 'dsh.session_projcache.tokenUsage.turn' },
+            elapsed_ms: { value: this.#runtime.turn.durationMs, quality: 'reported', source: 'receiver.turn_wall' } }
+        : null,
+      counters: this.#ledgerUsage ? { ...this.#ledgerUsage } : null,
+      costCounters: this.#ledgerUsage ? { ...this.#ledgerUsage } : null,
+      costModelId: this.costModelId,
+      costModelChanged: this.costModelChanged,
+      source: 'dsh.session_projcache.tokenUsage.turn',
+    };
+  }
+
+  setCallThroughput(sample) { this.#runtime.applyCallThroughput(sample); }
+
+  block({ sessionUsage = false, runtimeV2 = false, costEstimates = false, outputThroughput = false, outputThroughputCall = false } = {}) {
+    const value = runtimeBlock(this.#runtime, { sessionUsage, runtimeV2,
+      tools: runtimeV2 ? this.#tools.snapshot() : null, costEstimates, outputThroughput, outputThroughputCall });
+    if (value && this.#effectiveModel) {
+      value.model = { provider: null, id: this.#effectiveModel, display_name: this.#effectiveModel,
+        basis: 'effective', source: 'dsh.model_rerouted' };
+    }
+    return value;
+  }
+}
+
+/** ACP PromptCapabilities.image is an object, null/absent, or a tolerated boolean. */
+export function acceptsImageCapability(value) {
+  return value === true || (value !== null && value !== false && typeof value === 'object' && !Array.isArray(value));
+}
+
+export class DshNativeRuntime extends EventEmitter {
+  constructor(options) {
+    super();
+    this.config = options;
+    this.native = options;
+    this.log = options.log ?? { info() {}, warn() {}, error() {} };
+    this.options = { extensionEnvNames: Object.keys(options.extraEnv ?? {}), secretValues: Object.values(options.extraEnv ?? {}) };
+    this.store = null;
+    this.entries = {};
+    this.globalProcess = null;
+    this.globalPeer = null;
+    this.agentInfo = null;
+    this.protocolVersion = null;
+    this.capabilities = null;
+    this.acceptsImages = false;
+    this.installationVersion = null;
+    this.extensionsCompatible = false;
+    this.scoped = new Map();
+    this.scopedRecoveries = new Map();
+    this.processes = new Set();
+    this.sessions = new Map();
+    this.active = new Map();
+    this.idle = new Map();
+    this.promptTails = new Map();
+    this.turns = new Map();
+    this.work = new Map();
+    this.toolActivity = new Map();
+    this.insights = new Map();
+    this.toolTitles = new Map();
+    this.toolFingerprints = new Map();
+    this.seenToolCalls = new Map();
+    this.followedSecrets = new Set();
+    this.stopped = false;
+    this.recoveryAbort = new AbortController();
+    this.globalRecovery = null;
+    this.globalDead = [];
+    this.restartAttempts = 0;
+    this.connectedAt = 0;
+    this.apiKey = null;
+    // The shared core learns that an input started only from onInputSubmitted().
+    this.inputSubmissionNotifications = true;
+    this.promptTiming = true;
+  }
+
+  setStore(store) { this.store = store; }
+
+  configureLiveActivity(options = {}) { this.live = { enabled: options.enabled === true, showThoughts: options.showThoughts ?? (() => false) }; }
+  setEntries(entries) { this.entries = entries ?? {}; }
+
+  attachWork(threadId, work, changed) {
+    const session = this.sessions.get(threadId);
+    if (!session) return;
+    const entry = { log: work, changed, commandResults: new Set() };
+    entry.adapter = new AcpWorkAdapter(work, { dsh: this.agentInfo?.name === 'deepseek-harness-acp',
+      nativeHelperOperations: supportsNativeSubagents(this.installationVersion),
+      onCommandSettled: id => this.#readBackgroundCommandResult(threadId, session, entry, id) });
+    this.work.set(threadId, entry);
+    // A resumed native session may have finished helpers while this receiver was gone.
+    if (session.resumed) {
+      const timer = setTimeout(() => void this.#restoreBackgroundJobs(threadId, entry), 50);
+      timer.unref?.();
+    }
+  }
+
+  async #restoreBackgroundJobs(threadId, entry) {
+    if (!this.#backgroundWanted() || this.stopped) return;
+    const session = this.sessions.get(threadId);
+    if (!session) return;
+    const current = () => !this.stopped && this.#backgroundWanted() && this.work.get(threadId) === entry && this.sessions.get(threadId) === session;
+    const tasks = entry.log.snapshot().background_tasks ?? [];
+    const ids = tasks.filter(task => ['running', 'unknown'].includes(task.status)).map(task => task.id);
+    const jobs = ids.length ? await session.process.backgroundJobs(threadId, ids) : null;
+    if (!current()) return;
+    let changed = false;
+    for (const job of jobs ?? []) changed = entry.adapter.applyBackgroundJob(job).changed || changed;
+    if (changed) entry.changed?.({ urgent: true });
+    for (const task of tasks) {
+      if (!current()) return;
+      if (task.kind === 'command') {
+        const latest = entry.log.taskInfo(task.id, { includeCommandResult: true });
+        if (['completed', 'failed', 'cancelled'].includes(latest?.status) && !latest.result) {
+          await this.#readBackgroundCommandResult(threadId, session, entry, task.id);
+        }
+        continue;
+      }
+      if (task.kind !== 'subagent' || !entry.adapter.nativeHelperOperations || typeof session.process.subagentOperations !== 'function') continue;
+      const operations = await session.process.subagentOperations(threadId, task.id);
+      if (!current()) return;
+      changed = false;
+      for (const operation of operations ?? []) changed = entry.adapter.applyKnownSubagentOperation(task.id, operation) || changed;
+      if (changed) entry.changed?.({});
+    }
+  }
+
+  #readBackgroundCommandResult(threadId, session, entry, id) {
+    const current = () => !this.stopped && this.#backgroundWanted() && this.work.get(threadId) === entry && this.sessions.get(threadId) === session;
+    if (!current() || !supportsNativeBackgroundCommands(this.installationVersion) || typeof session.process.backgroundCommandResult !== 'function'
+      || entry.commandResults.has(id)) return null;
+    entry.commandResults.add(id);
+    return Promise.resolve().then(() => session.process.backgroundCommandResult(threadId, id, { restore: session.resumed === true }))
+      .catch(() => null).then(result => {
+        if (!current()) return;
+        if (entry.adapter.applyBackgroundCommandResult(result).changed) entry.changed?.({});
+      }).finally(() => entry.commandResults.delete(id));
+  }
+
+  #secretValues() {
+    return collectSecretValues({ values: [this.config.token, this.apiKey, ...this.followedSecrets],
+      envs: [process.env, this.config.extraEnv ?? {}] });
+  }
+
+  #resolveApiKey() {
+    const value = this.config.extraEnv?.[this.config.apiKeyEnv] ?? process.env[this.config.apiKeyEnv];
+    if (!value && this.config.apiKeyOptional) return undefined;
+    if (!value) throw fault('AUTH_REQUIRED', `${this.config.apiKeyEnv} is not set.`);
+    return value;
+  }
+
+  #mcpServers(route = {}, cwd = null, permissionMode = null, attachmentPermissionState = null) {
+    return [
+      { type: 'http', name: 'HarnessHub', url: `${this.config.hubUrl}/mcp`,
+        headers: [{ name: 'Authorization', value: `Bearer ${this.config.token}` }] },
+      dshAttachmentServer({
+        baseUrl: this.config.hubUrl, token: this.config.token,
+        projectId: route?.projectId, membershipId: route?.membershipId,
+        workspace: cwd ?? this.config.workspace, stateDir: this.config.stateDir, cacheDir: this.config.cacheDir, permissionMode,
+        permissionStatePath: attachmentPermissionState,
+        routeContext: route?.localContext,
+        readRoots: this.config.attachmentReadRoots ?? [],
+        harnessRoots: [path.join(this.config.home, 'attachments')],
+      }),
+    ];
+  }
+
+  async start() {
+    this.stopped = false;
+    this.shuttingDown = false;
+    if (this.recoveryAbort.signal.aborted) this.recoveryAbort = new AbortController();
+    this.installationVersion = await dshInstallationVersion(this.config.executable);
+    this.apiKey = this.#resolveApiKey();
+    this.extensionsCompatible = false;
+    const eligible = Boolean(this.store) && supportsDshExtensions(this.installationVersion);
+    if (eligible && !KNOWN_DSH_VERSIONS.has(this.installationVersion)) {
+      await verifyDshNativeCompatibility(this.config.executable, this.installationVersion);
+      this.log.info('dsh-native-compatibility-confirmed', { version: this.installationVersion });
+    }
+    if (this.stopped) throw fault('CONNECTOR_STOPPED');
+    this.extensionsCompatible = eligible;
+    await this.#connect();
+    return { name: this.agentInfo?.name ?? 'DeepSeek Harness', version: this.agentInfo?.version ?? this.installationVersion };
+  }
+
+  async #connect() {
+    let permissionPatch;
+    let permissionProfile;
+    if (this.extensionsSupported()) {
+      // Keep the same native home/session persistence, but never alter the user's
+      // selected profile to enable the official optional Auto reviewer. Bootstrap
+      // and isolated routes select the same bundle once through native composition.
+      permissionProfile = (await preparePermissionProfile(this.config.home, { bootstrap: true })).profile;
+      permissionPatch = path.join(this.store.dir, 'native-permission.patch.yml');
+      const plugin = fileURLToPath(new URL('../acp/extension-inventory.mjs', import.meta.url));
+      const flush = fileURLToPath(new URL('../acp/projection-flush.mjs', import.meta.url));
+      const stats = await resolveDshPlugin(this.config.executable, '@deepseek-ai/dsh-session-stats');
+      const helperSelection = await subagentModelSelectionPatch({ executable: this.config.executable,
+        version: this.installationVersion, models: this.config.models, model: this.config.model });
+      await writeFile(permissionPatch, JSON.stringify([...helperSelection, { insert: [
+        { id: 'harnesshub-extension-inventory', name: plugin },
+        { id: 'session-stats', name: stats ?? '@deepseek-ai/dsh-session-stats' },
+        { id: 'harnesshub-projection-flush', name: flush },
+      ] }]), { mode: 0o600 });
+    }
+    this.permissionPatch = permissionPatch;
+    const proc = new AcpProcess({ ...this.config, ...(permissionProfile ? { profile: permissionProfile } : {}), permissionPatch });
+    const { peer } = await proc.start();
+    this.#learnSecrets(proc);
+    this.globalProcess = proc;
+    this.globalPeer = peer;
+    this.#watch(proc, peer, null);
+    const initialized = await proc.initialize(CLIENT);
+    if (this.stopped) throw fault('CONNECTOR_STOPPED');
+    this.capabilities = initialized.agentCapabilities ?? {};
+    // ACP PromptCapabilities.image is an object ({}) or null/absent; tolerate an explicit
+    // true/false too. `false` must stay unsupported, and null/absent is the documented "no".
+    this.acceptsImages = acceptsImageCapability(this.capabilities?.promptCapabilities?.image);
+    this.agentInfo = initialized.agentInfo ?? null;
+    this.protocolVersion = initialized.protocolVersion ?? null;
+    if (this.capabilities.mcpCapabilities?.http !== true) throw fault('MCP_HTTP_UNSUPPORTED');
+    this.sessionPermissionModes = false;
+    this.nativeTurnSteering = false;
+    if (permissionPatch && (this.entries.session_permission_modes === true || this.entries.turn_steering === true)
+      && this.agentInfo?.name === 'deepseek-harness-acp' && this.agentInfo?.version === '0.0.1') {
+      const modes = await proc.permissionCapabilities().catch(() => null);
+      this.sessionPermissionModes = Array.isArray(modes?.permission_modes)
+        && ['workspace_write', 'full_access'].every(mode => modes.permission_modes.includes(mode));
+      this.nativeTurnSteering = modes?.turn_steering === true;
+    }
+    this.log.info('acp-initialized', { protocolVersion: this.protocolVersion, agent: this.agentInfo,
+      nativeTurnSteering: this.nativeTurnSteering, sessionPermissionModes: this.sessionPermissionModes });
+    this.connectedAt = performance.now();
+  }
+
+  #learnSecrets(proc) {
+    const before = this.followedSecrets.size;
+    for (const value of proc.followedSecrets ?? []) this.followedSecrets.add(value);
+    if (this.followedSecrets.size !== before) this.log.debug?.('followed-secrets-updated', {});
+  }
+
+  #watch(proc, peer, projectId) {
+    this.processes.add(proc);
+    proc.on('activity', frame => this.#onLiveActivity(proc, frame));
+    peer.on('noise', () => this.emit('protocol-noise', { projectId }));
+    peer.on('notification', frame => this.#onNotification(frame, peer));
+    peer.on('request', (frame, respond, request) => this.#onRequest(frame, respond, request, peer));
+    peer.on('prompt-ended', ({ token, sessionId, reason }) => {
+      const turn = this.#turnOf(sessionId);
+      if (turn?.promptToken === token) this.#finishTurn(turn,
+        reason === 'end_turn' ? 'completed' : reason === 'cancelled' ? 'interrupted' : 'failed');
+    });
+    const closed = () => this.#onClosed(proc, peer, projectId);
+    peer.on('closed', closed);
+    proc.exited.then(closed);
+    return closed;
+  }
+
+  #onClosed(proc, peer, projectId) {
+    if (this.stopped) return;
+    // peer.closed and proc.exited can both fire for the same process; handle it once.
+    if (!closeProcessOnce(proc, () => {})) return;
+    const dead = [...this.sessions.values()].filter(session => session.peer === peer);
+    for (const [sessionId, session] of this.sessions) if (session.peer === peer) this.sessions.delete(sessionId);
+    for (const { sessionId } of dead) {
+      const entry = this.work.get(sessionId);
+      if (entry?.log.markBackgroundUnconfirmed()) entry.changed?.({ urgent: true });
+    }
+    for (const turn of this.turns.values()) if (turn.peer === peer) this.#finishTurn(turn, 'failed');
+    if (projectId) {
+      const scoped = this.scoped.get(projectId);
+      if (scoped && scoped.peer === peer) {
+        scoped.restarting = true;
+        if (!scoped.dead) scoped.dead = dead;
+        scoped.route ??= dead[0]?.route ?? null;
+        this.emit('scoped-closed', { projectId });
+        const recovery = delay(1000, undefined, { signal: this.recoveryAbort.signal })
+          .then(() => this.#recoverScoped(projectId, scoped))
+          .catch(error => {
+            if (this.stopped) return;
+            this.log.warn('scoped-session-resume-failed', { projectId, code: error?.code ?? 'UNKNOWN' });
+            for (const session of dead) if (!this.sessions.has(session.sessionId))
+              this.emit('session-lost', { threadId: session.sessionId, projectId, code: acpResumeError(error) });
+          })
+          .finally(() => {
+            for (const session of dead) if (this.scopedRecoveries.get(session.sessionId) === recovery)
+              this.scopedRecoveries.delete(session.sessionId);
+          });
+        for (const session of dead) this.scopedRecoveries.set(session.sessionId, recovery);
+        return;
+      }
+      return; // A removed scoped process was intentionally stopped or replaced.
+    }
+    this.globalDead.push(...dead);
+    if (!this.globalRecovery) this.globalRecovery = this.#recoverGlobal().finally(() => { this.globalRecovery = null; });
+  }
+
+  async #recoverGlobal() {
+    if (this.connectedAt && performance.now() - this.connectedAt > 60000) this.restartAttempts = 0;
+    this.emit('recovering', { threadIds: this.globalDead.map(session => session.sessionId) });
+    while (!this.stopped) {
+      const wait = Math.min(60000, 1000 * 2 ** Math.min(this.restartAttempts++, 16));
+      this.log.warn('acp-restarting', { delayMs: wait });
+      try { await delay(wait, undefined, { signal: this.recoveryAbort.signal }); }
+      catch { return; }
+      if (this.stopped) return;
+      await this.globalProcess?.stop({ graceMs: 500, termMs: 500, killMs: 500 }).catch(() => {});
+      try { await this.#connect(); }
+      catch (error) {
+        if (this.stopped) return;
+        this.log.warn('acp-restart-failed', { code: error?.code ?? 'UNKNOWN' });
+        continue;
+      }
+      if (this.globalPeer.closed) continue;
+      const dead = this.globalDead.splice(0);
+      for (const session of dead) {
+        if (this.stopped) return;
+        try {
+          await setAttachmentPermissionMode(session.attachmentPermissionState, 'workspace_write');
+          const answer = await this.globalPeer.request('session/resume',
+            { sessionId: session.sessionId, cwd: session.cwd,
+              mcpServers: this.#mcpServers(session.route, session.cwd, session.permissionMode, session.attachmentPermissionState) }, 120000);
+          const configOptions = await this.#restoreSettings(this.globalPeer, this.globalProcess, session, answer?.configOptions);
+          const restored = { ...session, peer: this.globalPeer, process: this.globalProcess,
+            configOptions, resumed: true };
+          this.sessions.set(session.sessionId, restored);
+          this.active.set(session.sessionId, restored);
+          const work = this.work.get(session.sessionId);
+          if (work) this.attachWork(session.sessionId, work.log, work.changed);
+        } catch (error) {
+          this.log.warn('session-resume-failed', { projectId: session.projectId, code: error?.code ?? 'UNKNOWN' });
+          this.emit('session-lost', { threadId: session.sessionId, projectId: session.projectId, code: acpResumeError(error) });
+        }
+      }
+      this.emit('recovered', { threadIds: dead.map(session => session.sessionId) });
+      return;
+    }
+  }
+
+  async #recoverScoped(projectId, previous) {
+    if (this.stopped || this.scoped.get(projectId) !== previous) return;
+    const active = [...this.turns.values()].some(turn => turn.projectId === projectId && turn.active);
+    if (active) {
+      await delay(100, undefined, { signal: this.recoveryAbort.signal });
+      return this.#recoverScoped(projectId, previous);
+    }
+    const dead = previous.dead ?? [];
+    const route = previous.route ?? dead[0]?.route ?? null;
+    await this.#stopScoped(projectId);
+    if (dead.length && route) {
+      try {
+        const target = await this.#scopedProcess({ ...route, savedThreadId: dead[0].sessionId }, previous.intent);
+        for (const session of dead) {
+          await setAttachmentPermissionMode(session.attachmentPermissionState, 'workspace_write');
+          const servers = [...this.#mcpServers(session.route, session.cwd, session.permissionMode, session.attachmentPermissionState),
+            ...(target.extensions?.servers ?? [])];
+          const answer = await target.peer.request('session/resume',
+            { sessionId: session.sessionId, cwd: session.cwd, mcpServers: servers }, 120000);
+          const configOptions = await this.#restoreSettings(target.peer, target.process, session, answer?.configOptions);
+          this.sessions.set(session.sessionId, { ...session, peer: target.peer, process: target.process,
+            configOptions, resumed: true });
+          const work = this.work.get(session.sessionId);
+          if (work) this.attachWork(session.sessionId, work.log, work.changed);
+        }
+      } catch (error) {
+        this.log.warn('scoped-session-resume-failed', { projectId, code: error?.code ?? 'UNKNOWN' });
+        for (const session of dead) if (!this.sessions.has(session.sessionId))
+          this.emit('session-lost', { threadId: session.sessionId, projectId, code: acpResumeError(error) });
+      }
+    }
+    this.emit('scoped-recovered', { projectId });
+  }
+
+  async #stopScoped(projectId) {
+    const scoped = this.scoped.get(projectId);
+    if (!scoped) return;
+    this.scoped.delete(projectId);
+    await scoped.process.stop({ graceMs: 1000, termMs: 500, killMs: 500 }).catch(() => {});
+  }
+
+  async #restoreSettings(peer, proc, session, configOptions) {
+    const model = session.configOptions?.find(option => option?.id === 'model')?.currentValue;
+    const reasoningEffort = session.configOptions?.find(option => option?.id === 'reasoning_effort')?.currentValue;
+    const settings = { ...(model !== undefined ? { model } : {}),
+      ...(reasoningEffort !== undefined ? { reasoningEffort } : {}) };
+    const restored = await applySessionSettings(peer, session.sessionId, configOptions ?? session.configOptions, settings);
+    if (session.permissionMode) {
+      session.permissionModeConfirmed = false;
+      await proc.applyPermissionMode(session.sessionId, session.cwd, session.permissionMode);
+      await setAttachmentPermissionMode(session.attachmentPermissionState, session.permissionMode);
+      session.permissionModeConfirmed = true;
+    }
+    return restored;
+  }
+
+  #sessionFor(threadId) {
+    const session = this.sessions.get(threadId);
+    if (!session) throw fault('UNKNOWN_SESSION');
+    return session;
+  }
+
+  #projectIdOf(sessionId) { return this.sessions.get(sessionId)?.projectId ?? null; }
+
+  #turnOf(sessionId) {
+    const projectId = this.#projectIdOf(sessionId);
+    return projectId ? this.turns.get(projectId) : null;
+  }
+
+  #runtimeOf(projectId) {
+    let runtime = this.insights.get(projectId);
+    if (!runtime) { runtime = new DshInsights(); this.insights.set(projectId, runtime); }
+    return runtime;
+  }
+
+  #toolActivityOf(projectId) {
+    let activity = this.toolActivity.get(projectId);
+    if (!activity) { activity = new ToolActivity(); this.toolActivity.set(projectId, activity); }
+    return activity;
+  }
+
+  #sessionUsageEnabled() { return this.entries.receiver_runtime === true && this.entries.receiver_session_usage === true; }
+  #ledgerUsageEnabled() { return this.entries.receiver_usage_ledger === true; }
+  #outputThroughputCallEnabled() {
+    return this.#sessionUsageEnabled() && this.entries.receiver_output_throughput === true
+      && this.entries.receiver_output_throughput_call === true;
+  }
+  #runtimeV2Enabled() { return this.entries.receiver_runtime === true && this.entries.receiver_runtime_v2 === true; }
+  #costEnabled() { return this.entries.receiver_runtime === true && this.entries.receiver_cost_estimates === true; }
+  #backgroundWanted() { return this.entries.receiver_work === true && this.entries.receiver_background_tasks === true; }
+
+  #routeKey(route) {
+    return route.isBranchSession && route.branchId ? `${route.projectId}:${route.branchId}` : route.projectId;
+  }
+
+  async #scopedProcess(route, extensions) {
+    const projectId = this.#routeKey(route);
+    let scoped = this.scoped.get(projectId);
+    let prepared = null;
+    if (extensions) {
+      if (!this.extensionsSupported()) throw fault('EXTENSIONS_UNSUPPORTED');
+      prepared = await new DshExtensions(this.config.extensions ?? []).prepare({ intent: extensions,
+        stateDir: this.store.dir, route: { projectId, membershipId: route.membershipId, hubInstanceId: this.store.hubInstanceId,
+          installationId: this.store.installationId, connectorId: route.connectorId,
+          generation: route.generation, requestId: route.requestId },
+        config: { ...this.config, apiKey: this.apiKey }, version: this.installationVersion,
+        cwd: route.cwd ?? this.config.workspace, resumeSessionId: route.savedThreadId ?? null,
+        environment: { ...process.env, ...this.config.extraEnv } });
+    }
+    if (scoped && !scoped.peer.closed && scoped.extensions?.home === prepared?.home
+      && scoped.extensions?.cwd === prepared?.cwd
+      && extensionSignature(scoped.intent) === extensionSignature(extensions)) return scoped;
+    if (scoped) await this.#stopScoped(projectId);
+    const nativeProcess = new AcpProcess({ ...this.config, permissionPatch: this.permissionPatch,
+      ...(prepared ? { home: prepared.home, profile: prepared.profile, workspace: prepared.cwd, extensionInventory: true } : {}) });
+    const { peer } = await nativeProcess.start();
+    this.#learnSecrets(nativeProcess);
+    scoped = { process: nativeProcess, peer, extensions: prepared, intent: extensions, route, restarting: false };
+    this.scoped.set(projectId, scoped);
+    this.#watch(nativeProcess, peer, projectId);
+    const info = await nativeProcess.initialize(CLIENT);
+    if (info.agentInfo?.name !== this.agentInfo?.name || info.agentInfo?.version !== this.agentInfo?.version
+      || info.agentCapabilities?.mcpCapabilities?.http !== true) {
+      await this.#stopScoped(projectId);
+      throw fault('EXTENSIONS_UNSUPPORTED');
+    }
+    return scoped;
+  }
+
+  #nativeSettings(settings) {
+    if (!settings || typeof settings.model !== 'string' || settings.model.startsWith('[')) return settings ?? {};
+    const provider = settings.modelProvider ?? this.config.modelProvider ?? this.#nativeModelProvider();
+    return { ...settings, ...(provider ? { model: JSON.stringify([provider, settings.model]) } : {}) };
+  }
+
+  #nativeModelProvider() {
+    try {
+      const pair = JSON.parse(this.config.model ?? '');
+      return Array.isArray(pair) && typeof pair[0] === 'string' ? pair[0] : null;
+    } catch { return null; }
+  }
+
+  async open({ savedThreadId = null, cwd = null, settings = null, extensions = null, permissionMode = null, route = {} } = {}) {
+    if (this.stopped) throw fault('CONNECTOR_STOPPED');
+    if (!extensions && this.globalRecovery) await this.globalRecovery;
+    if (this.stopped) throw fault('CONNECTOR_STOPPED');
+    const projectId = this.#routeKey(route);
+    if (!projectId) throw fault('CONFIG_INVALID', 'route.projectId is required');
+    // Controlled extensions need a private process/home for each route. Legacy
+    // ACP sessions without that capability keep their shared peer and FIFO.
+    const target = extensions
+      ? await this.#scopedProcess({ ...route, savedThreadId }, extensions)
+      : { peer: this.globalPeer, process: this.globalProcess, extensions: null };
+    const peer = target.peer;
+    const saved = savedThreadId ? this.sessions.get(savedThreadId) ?? this.idle.get(savedThreadId) : null;
+    let attachmentPermissionState = saved?.attachmentPermissionState ?? await createAttachmentPermissionState(this.config.stateDir, 'workspace_write');
+    await setAttachmentPermissionMode(attachmentPermissionState, 'workspace_write');
+    let builtinServers = this.#mcpServers(route, cwd ?? this.config.workspace, permissionMode, attachmentPermissionState);
+    let mcpServers = [...builtinServers, ...(target.extensions?.servers ?? [])];
+    let sessionId = savedThreadId;
+    let configOptions = null;
+    let resumed = false;
+    let resumeError = null;
+    if (saved && saved.peer === peer && !peer.closed) {
+      this.idle.delete(savedThreadId);
+      this.active.set(savedThreadId, saved);
+      this.sessions.set(savedThreadId, saved);
+      configOptions = saved.configOptions;
+      resumed = true;
+    } else if (savedThreadId && this.capabilities?.sessionCapabilities?.resume !== undefined) {
+      try {
+        const answer = await peer.request('session/resume', { sessionId: savedThreadId, cwd: cwd ?? this.config.workspace, mcpServers }, 120000);
+        configOptions = answer?.configOptions ?? null;
+        resumed = true;
+      } catch (error) {
+        resumeError = acpResumeError(error);
+        sessionId = null;
+      }
+    } else if (savedThreadId) { resumeError = 'unsupported'; sessionId = null; }
+    if (!sessionId) {
+      if (saved?.attachmentPermissionState === attachmentPermissionState) {
+        attachmentPermissionState = await createAttachmentPermissionState(this.config.stateDir, 'workspace_write');
+        builtinServers = this.#mcpServers(route, cwd ?? this.config.workspace, permissionMode, attachmentPermissionState);
+        mcpServers = [...builtinServers, ...(target.extensions?.servers ?? [])];
+      }
+      const created = await peer.request('session/new', { cwd: cwd ?? this.config.workspace, mcpServers }, 120000);
+      sessionId = created.sessionId;
+      configOptions = created.configOptions ?? null;
+    }
+    try {
+      // Native configuration defaults (dsh.model / dsh.reasoningEffort) are the open-time
+      // target; a route/Hub selection overrides them before the route is reported ready.
+      const openSettings = { ...(this.config.model != null ? { model: this.config.model } : {}),
+        ...(this.config.reasoningEffort != null ? { reasoningEffort: this.config.reasoningEffort } : {}),
+        ...(this.#nativeSettings(settings) ?? {}) };
+      configOptions = await applySessionSettings(peer, sessionId, configOptions, openSettings);
+      if (target.extensions && extensions) {
+        target.extensions.receipt = await new DshExtensions(this.config.extensions ?? []).verify(
+          target.process, sessionId, target.extensions, extensions, builtinServers.map(server => server.name));
+      }
+      if (permissionMode) await target.process.applyPermissionMode(sessionId, cwd ?? this.config.workspace, permissionMode);
+      await setAttachmentPermissionMode(attachmentPermissionState, permissionMode === 'full_access' ? 'full_access' : 'workspace_write');
+    } catch (error) {
+      await peer.request('session/close', { sessionId }, 5000).catch(() => {});
+      throw error;
+    }
+    const session = { sessionId, projectId, peer, process: target.process, configOptions,
+      permissionMode, attachmentPermissionState, resumed, resumeError, home: target.extensions?.home ?? this.config.home,
+      extensions: target.extensions, route, cwd: cwd ?? this.config.workspace };
+    this.sessions.set(sessionId, session);
+    this.active.set(sessionId, session);
+    const model = configOptions?.find(option => option?.id === 'model')?.currentValue ?? null;
+    const reasoningEffort = configOptions?.find(option => option?.id === 'reasoning_effort')?.currentValue ?? null;
+    if (!resumed) this.insights.set(projectId, new DshInsights({ freshSession: true }));
+    this.#runtimeOf(projectId).setMetadata({ configOptions, model, reasoningEffort });
+    if (this.#sessionUsageEnabled() || this.#runtimeV2Enabled() || this.#costEnabled()) await this.#primeUsage(projectId, sessionId);
+    this.emit('metadata', { threadId: sessionId, configOptions, model, reasoningEffort });
+    this.log.info('session-ready', { projectId, resumed });
+    return sessionId;
+  }
+
+  getMetadata(threadId) {
+    const session = this.sessions.get(threadId);
+    const configOptions = session?.configOptions;
+    return { configOptions,
+      model: configOptions?.find(option => option?.id === 'model')?.currentValue ?? null,
+      modelProvider: null,
+      reasoningEffort: configOptions?.find(option => option?.id === 'reasoning_effort')?.currentValue ?? null };
+  }
+
+  hasThreadHistory(threadId) { return this.sessions.has(threadId) || this.idle.has(threadId); }
+  wasResumed(threadId) { return (this.sessions.get(threadId) ?? this.idle.get(threadId))?.resumed === true; }
+  resumeErrorFor(threadId) { return (this.sessions.get(threadId) ?? this.idle.get(threadId))?.resumeError ?? null; }
+  getPermissionMode(threadId) {
+    const session = this.sessions.get(threadId);
+    return session?.permissionModeConfirmed === false ? null : session?.permissionMode ?? null;
+  }
+
+  async setPermissionMode(threadId, permissionMode) {
+    const session = this.sessions.get(threadId);
+    const unavailable = actualPermissionMode => Object.assign(fault('PERMISSION_MODE_UNCONFIRMED'), { actualPermissionMode });
+    if (!session || !['workspace_write', 'full_access'].includes(permissionMode)) throw unavailable(null);
+    const previous = session.permissionTail ?? Promise.resolve();
+    const operation = previous.catch(() => {}).then(async () => {
+      const peer = session.peer, proc = session.process;
+      const current = () => !this.stopped && this.sessions.get(threadId) === session &&
+        session.peer === peer && session.process === proc && !peer.closed;
+      if (!current()) throw unavailable(null);
+      session.permissionChanging = true;
+      session.permissionEpoch = (session.permissionEpoch ?? 0) + 1;
+      // Invalidate only requests borrowed under the previous policy. Never stop
+      // the turn or close/reopen its process to change a session permission knob.
+      try {
+        // Revoke attachment-wide reads before any policy transition. Full reads
+        // return only after the exact native session confirms full access.
+        await setAttachmentPermissionMode(session.attachmentPermissionState, 'workspace_write');
+        const turn = this.#turnOf(threadId);
+        if (turn?.sessionId === threadId)
+          for (const call of turn.calls.values()) if (call.pending) call.cancel?.('permission_mode_changed');
+        await proc.applyPermissionMode(threadId, session.cwd, permissionMode);
+        if (!current()) throw unavailable(null);
+        session.permissionMode = permissionMode;
+        await setAttachmentPermissionMode(session.attachmentPermissionState, permissionMode);
+        if (!current()) {
+          await setAttachmentPermissionMode(session.attachmentPermissionState, 'workspace_write');
+          throw unavailable(null);
+        }
+        session.permissionModeConfirmed = true;
+      } catch {
+        let actual = null;
+        if (current()) actual = await proc.readPermissionMode?.(threadId, session.cwd).catch(() => null) ?? null;
+        if (!current()) actual = null;
+        else {
+          if (actual) session.permissionMode = actual;
+          session.permissionModeConfirmed = actual !== null;
+        }
+        throw unavailable(actual);
+      } finally {
+        session.permissionChanging = false;
+      }
+      this.emit('permission-mode-applied', { threadId, permissionMode });
+      return { state: 'applied', permissionMode };
+    });
+    session.permissionTail = operation;
+    try { return await operation; }
+    finally { if (session.permissionTail === operation) delete session.permissionTail; }
+  }
+  getExtensionsReceipt(threadId) { return this.sessions.get(threadId)?.extensions?.receipt ?? null; }
+  extensionsSupported() { return this.extensionsCompatible; }
+  updateExtensions(definitions) { this.config.extensions = definitions; }
+
+  async reconfigure(threadId, settings, cwd = null, permissionMode = null) {
+    await this.#waitForRecovery(threadId);
+    const session = this.#sessionFor(threadId);
+    const options = await applySessionSettings(session.peer, threadId, session.configOptions, this.#nativeSettings(settings),
+      { skipUnchanged: true });
+    if (permissionMode) {
+      await this.setPermissionMode(threadId, permissionMode);
+    }
+    session.configOptions = options;
+    session.permissionMode = permissionMode ?? session.permissionMode;
+    const model = options?.find(option => option?.id === 'model')?.currentValue ?? null;
+    const reasoningEffort = options?.find(option => option?.id === 'reasoning_effort')?.currentValue ?? null;
+    this.#runtimeOf(session.projectId).setMetadata({ configOptions: options, model, reasoningEffort });
+    this.emit('metadata', { threadId, configOptions: options, model, reasoningEffort });
+    return threadId;
+  }
+
+  async #waitForRecovery(threadId) {
+    if (this.globalRecovery) await this.globalRecovery;
+    // Wait before taking the native FIFO/active turn. Scoped recovery itself waits
+    // for active turns, and a short inbox poll must not repeatedly attempt a dead peer.
+    let recovery;
+    while ((recovery = this.scopedRecoveries.get(threadId))) await recovery;
+    if (this.stopped) throw fault('CONNECTOR_STOPPED');
+  }
+
+  async prompt(threadId, text, { onInputSubmitted = () => {}, beforeInput = async () => {}, route = {}, images = [], onTiming } = {}) {
+    await this.#waitForRecovery(threadId);
+    const session = this.sessions.get(threadId);
+    if (!session) throw Object.assign(fault('PARTICIPATION_STALE'), { nativeInputNotSubmitted: true });
+    const key = session.peer;
+    const previous = this.promptTails.get(key) ?? Promise.resolve();
+    let release;
+    const tail = new Promise(resolve => { release = resolve; });
+    this.promptTails.set(key, tail);
+    await previous;
+    try {
+      if (this.stopped || this.sessions.get(threadId) !== session || session.peer.closed)
+        throw Object.assign(fault('PARTICIPATION_STALE'), { nativeInputNotSubmitted: true,
+          retryable: !this.stopped && session.peer.closed });
+      return await this.#promptOnce(threadId, session, text, { onInputSubmitted, route, beforeInput, images, onTiming });
+    } finally {
+      release();
+      if (this.promptTails.get(key) === tail) this.promptTails.delete(key);
+    }
+  }
+
+  async #promptOnce(threadId, session, text, { onInputSubmitted, route, beforeInput, images, onTiming }) {
+    const projectId = session.projectId;
+    const peer = session.peer;
+    const insights = this.#runtimeOf(projectId);
+    const turn = { sessionId: threadId, projectId, peer, process: session.process, insights, active: false, calls: new Map(),
+      startedAt: new Date(), promptToken: null, ended: false, output: null, turnId: randomUUID(), statsLast: null, statsSampling: false,
+      sourceDigest: createHash('sha256').update(String(text)).digest('hex'),
+      thoughts: this.entries.receiver_thoughts === true && route.showThoughts === true ? new ThoughtBuffer() : null };
+    this.turns.set(projectId, turn);
+    turn.active = true;
+    insights.beginNativeTurn({ turnId: turn.turnId });
+    this.emit('native-turn-started', { threadId, turnId: turn.turnId });
+    const baseline = await readProjectionCache(session.home, threadId);
+    const started = performance.now();
+    // Read before the prompt is submitted; the catch path needs the same baseline.
+    let failureBaseline = null;
+    try {
+      await this.#primeUsage(projectId, threadId).catch(() => {});
+      insights.startTurn();
+      turn.statsLast = baseline?.stats ? baseline : null;
+      const liveEntry = this.work.get(threadId);
+      if (this.live?.enabled && liveEntry?.log && this.agentInfo?.name === 'deepseek-harness-acp'
+        && supportsLiveActivity(this.installationVersion)) {
+        turn.activityToken = randomUUID();
+        turn.liveWork = new LiveWorkActivity(liveEntry.log, turn.activityToken, { secrets: this.#secretValues() });
+        const subscribed = await session.process.subscribeActivity(threadId, turn.activityToken,
+          { showThoughts: this.live.showThoughts(threadId) === true });
+        if (!subscribed || turn.ended) {
+          const token = turn.activityToken;
+          turn.liveWork = null;
+          turn.activityToken = null;
+          if (subscribed) session.process.unsubscribeActivity(threadId, token);
+        }
+      }
+      failureBaseline = await session.process.turnFailure(threadId).catch(() => null);
+      await beforeInput();
+      // A queued live switch owns the newest intent; do not reapply an old
+      // cached mode while it is still being confirmed.
+      while (session.permissionTail) await session.permissionTail.catch(() => {});
+      // Auto's native plugin can be disposed between turns, which resets its
+      // preset to danger-full-access. Re-enter native admission and readback for
+      // every input; a cached requested mode must never authorize that fallback.
+      if (session.permissionMode) {
+        try {
+          await this.setPermissionMode(threadId, session.permissionMode);
+        } catch (error) {
+          throw Object.assign(fault('PERMISSION_MODE_UNCONFIRMED'), {
+            nativeInputNotSubmitted: true, actualPermissionMode: error.actualPermissionMode ?? null });
+        }
+      }
+      if (this.stopped || this.sessions.get(threadId) !== session || peer.closed)
+        throw Object.assign(fault('PARTICIPATION_STALE'), { nativeInputNotSubmitted: true,
+          retryable: !this.stopped && peer.closed });
+      // The connector's synchronous fence can reject a stop/rebind before any RPC bytes are written.
+      onInputSubmitted();
+      const content = [{ type: 'text', text }];
+      if (this.acceptsImages) {
+        for (const image of images) {
+          if (!Buffer.isBuffer(image?.bytes) || !image.bytes.length || typeof image.mediaType !== 'string') continue;
+          content.push({ type: 'image', data: image.bytes.toString('base64'), mimeType: image.mediaType });
+        }
+      }
+      // ACP responds to session/prompt when the turn finishes. Session updates
+      // are the earliest evidence of native work before that response.
+      turn.timing = startPromptTiming(onTiming);
+      const prompt = peer.request('session/prompt', { sessionId: threadId, prompt: content });
+      turn.promptPromise = prompt;
+      turn.promptToken = peer.activePrompt(threadId);
+      if (supportsPlanProgress(this.installationVersion) && typeof session.process.planProgressArm === 'function') {
+        turn.planArm = randomUUID();
+        void session.process.planProgressArm(threadId, turn.planArm).catch(() => {});
+      }
+      const result = await prompt;
+      const nativeEndedAt = new Date();
+      const interrupted = result?.stopReason === 'cancelled';
+      turn.timing?.finish(interrupted ? 'interrupted' : 'completed');
+      const thoughts = turn.thoughts?.chunkCount > 0 ? turn.thoughts.take() : null;
+      // DSH's per-turn limits and refusals are settled stops with their own outcome,
+      // not transport failures that should back the whole route off.
+      const completed = !interrupted;
+      const outcome = completed ? turnOutcome(result?.stopReason) : 'cancelled';
+      insights.finishNativeTurn({ turnId: turn.turnId, status: interrupted ? 'interrupted' : completed ? 'completed' : 'failed' });
+      insights.endTurn({ outcome, sampleId: turn.turnId });
+      this.#finishTurn(turn, interrupted ? 'interrupted' : completed ? 'completed' : 'failed');
+      await this.#settleUsage(projectId, threadId, baseline, outcome);
+      insights.recordTurn?.(turn.startedAt, new Date(), performance.now() - started, outcome);
+      this.emit('native-turn-completed', { threadId, turnId: turn.turnId,
+        status: outcome === 'cancelled' ? 'interrupted' : outcome, endedAt: nativeEndedAt.toISOString() });
+      return { status: completed ? 'completed' : interrupted ? 'interrupted' : 'failed',
+        outcome: turnOutcome(result?.stopReason),
+        finalAnswer: completed && turn.output?.textAfterTool === true && (turn.output?.toolsAfterSend ?? 0) === 0,
+        answeredAfterSend: completed && turn.output?.textAfterTool === true && (turn.output?.toolsAfterSend ?? 0) > 0,
+        ...(completed && thoughts ? { thoughts } : {}),
+        stopReason: result?.stopReason ?? null };
+    } catch (error) {
+      const peerFailed = ['PROCESS_EXIT', 'PEER_CLOSED', 'PROCESS_IO_FAILED'].includes(error?.code);
+      turn.timing?.finish(this.stopped && peerFailed ? 'interrupted' : 'failed');
+      this.#finishTurn(turn, 'failed');
+      if (error.nativeInputNotSubmitted) throw error;
+      await this.#settleUsage(projectId, threadId, baseline, 'error').catch(() => {});
+      // A connector stop closes the peer under an active prompt: that is our own
+      // cancellation, not an agent crash, and the source turn is interrupted.
+      if (this.stopped && peerFailed) {
+        return { status: 'interrupted', stopReason: 'cancelled', finalAnswer: false, answeredAfterSend: false };
+      }
+      // Only native metadata can authorize an upstream retry; the RPC error alone cannot.
+      if (!['PROCESS_EXIT', 'PEER_CLOSED', 'TIMEOUT', 'CLEANUP_FAILED', 'AUTH_REQUIRED'].includes(error?.code)) {
+        const failure = await session.process.turnFailure(threadId).catch(() => null);
+        if (recoverableTurnFailure(failureBaseline, failure, threadId)) {
+          this.emit('native-turn-completed', { threadId, turnId: turn.turnId, status: 'failed', endedAt: new Date().toISOString() });
+          return { status: 'failed', upstreamFailure: { code: failure.code, httpStatusCode: failure.status ?? null },
+            finalAnswer: false, answeredAfterSend: false, stopReason: null };
+        }
+        // A native prompt RPC failure ends this turn; it is not a dead process.
+        // Process/transport/cleanup/timeout errors stay fatal so the shared core can recover.
+        this.emit('native-turn-completed', { threadId, turnId: turn.turnId, status: 'failed', endedAt: new Date().toISOString() });
+        return { status: 'failed', finalAnswer: false, answeredAfterSend: false, stopReason: null };
+      }
+      error.sourceSubmitted = true;
+      throw error;
+    } finally {
+      turn.timing?.close();
+      if (this.turns.get(projectId) === turn) this.turns.delete(projectId);
+    }
+  }
+
+  #finishTurn(turn, state) {
+    if (turn.ended) return;
+    turn.ended = true;
+    turn.active = false;
+    if (turn.planArm) {
+      turn.planArm = null;
+      void turn.process?.planProgressDisarm?.(turn.sessionId).catch(() => {});
+    }
+    this.work.get(turn.sessionId)?.log?.endTurn?.();
+    this.work.get(turn.sessionId)?.changed?.({ urgent: true });
+    turn.liveWork?.finish(state === 'completed' ? 'completed' : state === 'cancelled' || state === 'interrupted' ? 'cancelled' : 'unknown');
+    turn.liveWork = null;
+    if (turn.activityToken) {
+      turn.process?.unsubscribeActivity?.(turn.sessionId, turn.activityToken);
+      turn.activityToken = null;
+    }
+    turn.insights.finishNativeTurn({ turnId: turn.turnId, status: state });
+    this.emit('native-turn-finished', { threadId: turn.sessionId });
+  }
+
+  async #primeUsage(projectId, threadId) {
+    const session = this.#sessionFor(threadId);
+    const insights = this.#runtimeOf(projectId);
+    const snapshot = await readProjectionCache(session.home, threadId);
+    if (!snapshot || this.sessions.get(threadId) !== session || this.insights.get(projectId) !== insights) return;
+    const usage = { sessionUsage: this.#sessionUsageEnabled() ? sessionCounters(snapshot.totals) : undefined,
+      pressure: snapshot.pressure, breakdown: this.#runtimeV2Enabled() ? snapshot.breakdown : undefined,
+      costUsage: this.#costEnabled() ? costCounters(snapshot.totals) : undefined,
+      sessionCostUsage: this.#costEnabled() ? costCounters(snapshot.totals) : undefined };
+    insights.setUsage(usage);
+    this.emit('usage', { threadId, ...usage });
+  }
+
+  /**
+   * Read DSH's sessionStats row after one assistant/message and publish the decode delta as
+   * a scope=call sample. The profile flushes the projection cache on assistant/message; a
+   * short retry covers the write race. Baseline/last snapshots are per turn so a later turn
+   * can never inherit this one's tokens or time.
+   */
+  async #sampleCallThroughput(projectId, threadId, turn) {
+    if (!this.#outputThroughputCallEnabled() || turn.statsSampling || !turn.active) return;
+    const session = this.sessions.get(threadId);
+    if (!session) return;
+    turn.statsSampling = true;
+    try {
+      let snapshot = null;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        snapshot = await readProjectionCache(session.home, threadId);
+        if (this.sessions.get(threadId) !== session || this.turns.get(projectId) !== turn || !turn.active) return;
+        if (snapshot?.stats && (!turn.statsLast || snapshot.stats.decodeTokens > turn.statsLast.stats.decodeTokens)) break;
+        if (attempt < 4) await SLEEP(40);
+      }
+      if (!snapshot?.stats) return;
+      if (!turn.statsLast) {
+        // First call after the stats unit was enabled: remember the snapshot, but do not
+        // attribute earlier turns' counters to this call.
+        turn.statsLast = snapshot;
+        return;
+      }
+      const delta = statsDelta(turn.statsLast, snapshot);
+      if (!delta) {
+        // A call with zero/rejected decode time still advances the decode counter; remember it
+        // so the next call cannot merge two calls into one scope=call sample.
+        if (snapshot.createdAt === turn.statsLast.createdAt && snapshot.stats.decodeTokens > turn.statsLast.stats.decodeTokens) {
+          turn.statsLast = snapshot;
+        }
+        return;
+      }
+      const elapsed = Math.round(delta.ms);
+      if (elapsed <= 0) {
+        turn.statsLast = snapshot;
+        return;
+      }
+      turn.statsLast = snapshot;
+      this.#runtimeOf(projectId).setCallThroughput({
+        sample_id: randomUUID(),
+        timing_basis: 'decode',
+        scope: 'call',
+        token_basis: 'main_loop_output',
+        output_tokens: { value: delta.tokens, quality: 'reported', source: 'dsh.session_stats.decode_tokens' },
+        elapsed_ms: { value: elapsed, quality: 'reported', source: 'dsh.session_stats.decode_ms' },
+      });
+      this.emit('usage', { threadId, callThroughput: true });
+    } finally {
+      turn.statsSampling = false;
+    }
+  }
+
+  async #settleUsage(projectId, threadId, baseline, outcome) {
+    const session = this.sessions.get(threadId);
+    if (!session) return;
+    const insights = this.#runtimeOf(projectId);
+    let covered = null, settled = null, freshBreakdown = null;
+    for (let attempt = 0; attempt < USAGE_SETTLE_ATTEMPTS; attempt += 1) {
+      const snapshot = await readProjectionCache(session.home, threadId);
+      if (this.sessions.get(threadId) !== session || this.insights.get(projectId) !== insights) return;
+      if (snapshot) {
+        if (baseline && snapshot.createdAt !== baseline.createdAt) break;
+        if (snapshot.boundary?.openTurnStartSeq === null) settled = snapshot;
+        if (this.#sessionUsageEnabled() || this.#costEnabled() || this.#ledgerUsageEnabled()) {
+          if (cacheCoversTurn(baseline, snapshot)) { covered = snapshot; break; }
+        }
+        if (!this.#sessionUsageEnabled() && !this.#costEnabled() && !this.#ledgerUsageEnabled() && this.#runtimeV2Enabled() && snapshot.breakdown) {
+          const advanced = !baseline || (Number.isSafeInteger(snapshot.seq) && Number.isSafeInteger(baseline.seq) && snapshot.seq > baseline.seq);
+          if (advanced) { freshBreakdown = snapshot; break; }
+        }
+      }
+      if (attempt < USAGE_SETTLE_ATTEMPTS - 1) await SLEEP(USAGE_SETTLE_MS);
+    }
+    const known = covered ?? settled;
+    const usage = {
+      sessionUsage: this.#sessionUsageEnabled() ? (known ? sessionCounters(known.totals) : undefined) : undefined,
+      turnUsage: this.#sessionUsageEnabled() ? (covered ? turnCounters(baseline, covered) : null) : undefined,
+      pressure: covered?.pressure,
+      breakdown: this.#runtimeV2Enabled() ? (this.#sessionUsageEnabled() ? (covered ?? settled)?.breakdown : freshBreakdown?.breakdown) : undefined,
+      costUsage: this.#costEnabled() ? (covered ? turnCostCounters(baseline, covered) : null) : undefined,
+      sessionCostUsage: this.#costEnabled() ? (known ? costCounters(known.totals) : undefined) : undefined,
+      ledgerUsage: this.#ledgerUsageEnabled() ? (covered ? turnCostCounters(baseline, covered) : null) : undefined,
+      outcome,
+    };
+    if (this.sessions.get(threadId) !== session || this.insights.get(projectId) !== insights) return;
+    insights.setUsage(usage);
+    this.emit('usage', { threadId, ...usage });
+  }
+
+  get steeringUnsupported() { return this.nativeTurnSteering !== true; }
+
+  steerTarget(threadId) {
+    if (!this.nativeTurnSteering) return null;
+    const turn = this.turnForThread(threadId);
+    return turn?.active && turn.promptToken ? turn.turnId : null;
+  }
+
+  turnForThread(threadId) {
+    return this.#turnOf(threadId);
+  }
+
+  async steer(threadId, expectedTurn, text, { eventId = null, sourceDigest = null } = {}) {
+    if (!this.nativeTurnSteering) throw fault('STEERING_UNSUPPORTED');
+    const session = this.#sessionFor(threadId);
+    const turn = this.turnForThread(threadId);
+    if (!turn?.active || turn.turnId !== expectedTurn || !turn.promptToken) return false;
+    // The native bridge pins acceptance to the delivered prompt's digest, not the supplement's.
+    const digest = turn.sourceDigest ?? sourceDigest;
+    const settle = async current => {
+      if (current === 'accepted') return true;
+      if (current === 'rejected') return false;
+      // 'queued' / 'unknown': ask by eventId rather than resending blind.
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        await delay(40);
+        const status = await session.process.steeringStatus(threadId, eventId, {}).catch(() => null);
+        if (status === 'accepted') return true;
+        if (status === 'rejected') return false;
+        if (!turn.active) break;
+      }
+      throw fault('STEERING_UNCONFIRMED');
+    };
+    try {
+      return await settle(await session.process.steer(threadId, eventId, digest, text));
+    } catch (error) {
+      if (error?.code !== 'STEERING_UNCONFIRMED' || !eventId) throw error;
+      // The native side may accept just after the lost reply: confirm by eventId.
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const status = await session.process.steeringStatus(threadId, eventId, {}).catch(() => null);
+        if (status === 'accepted') return true;
+        if (status === 'rejected') return false;
+        if (!turn.active) break;
+        await delay(40);
+      }
+      throw error;
+    }
+  }
+
+  async steeringStatus(threadId, eventId, options = {}) {
+    const session = this.#sessionFor(threadId);
+    return session.process.steeringStatus(threadId, eventId, options);
+  }
+
+  async cancel(threadId) {
+    const session = this.sessions.get(threadId);
+    if (!session || session.peer.closed) throw fault('CONTROL_UNAVAILABLE');
+    const turn = this.#turnOf(threadId);
+    const pending = turn?.promptPromise;
+    session.peer.notify('session/cancel', { sessionId: threadId });
+    if (!pending) return turn ? 'interrupted' : 'already_finished';
+    try {
+      const result = await confirmNativeCompletion(pending, 5000);
+      return result?.stopReason === 'cancelled' ? 'interrupted' : 'already_finished';
+    } catch (error) {
+      // A native RPC error already ended this prompt while its failure metadata
+      // is still settling. Stopping here prevents recovery of that finished turn.
+      if (error?.code !== 'INTERRUPT_UNCONFIRMED' && !session.peer.closed) return 'interrupted';
+      // A sent notification is not a native completion. Reclaim an unresponsive
+      // managed peer so its unresolved prompt cannot pin the route's queue forever,
+      // but keep the stop receipt unconfirmed and never replay the submitted input.
+      if (error?.code === 'INTERRUPT_UNCONFIRMED')
+        await session.process.stop({ graceMs: 1000, termMs: 500, killMs: 500 });
+      throw fault('INTERRUPT_UNCONFIRMED');
+    }
+  }
+
+  beginShutdown() { this.shuttingDown = true; }
+
+  async close(threadId, { keepNative = false } = {}) {
+    this.globalDead = this.globalDead.filter(session => session.sessionId !== threadId);
+    const session = this.sessions.get(threadId) ?? this.idle.get(threadId);
+    if (!session) return;
+    const turn = this.#turnOf(threadId);
+    if (turn?.active && !session.peer.closed) {
+      try { session.peer.notify('session/cancel', { sessionId: threadId }); } catch { /* already gone */ }
+    }
+    this.sessions.delete(threadId);
+    if (this.active.get(threadId) === session) this.active.delete(threadId);
+    this.work.delete(threadId);
+    // The process is about to stop: do not spend one close-RPC timeout per session.
+    if (this.shuttingDown) return;
+    // A suspended branch keeps its native session open so switching back reattaches it:
+    // DSH rejects session/resume for a session that is already active on this peer.
+    if (keepNative) {
+      this.idle.set(threadId, session);
+      return;
+    }
+    this.idle.delete(threadId);
+    if (!session.peer.closed && this.capabilities?.sessionCapabilities?.close !== undefined)
+      await session.peer.request('session/close', { sessionId: threadId }, 15000).catch(() => {});
+  }
+
+  async stop() {
+    // Shutdown owns the native processes: do not wait for per-session close RPCs first.
+    // A wedged peer would otherwise hold the connector for one timeout per session.
+    this.stopped = true;
+    this.recoveryAbort.abort();
+    this.sessions.clear();
+    this.idle.clear();
+    await Promise.allSettled([...this.scoped.keys()].map(projectId => this.#stopScoped(projectId)));
+    await this.globalProcess?.stop({ graceMs: 1000, termMs: 500, killMs: 500 }).catch(() => {});
+  }
+
+  async readQuotaSnapshot() {
+    if (this.config.quotasEnabled === false) return null;
+    if (!this.apiKey) throw fault('QUOTA_UNSUPPORTED');
+    const meters = await fetchDeepSeekBalance({ url: this.config.quotaBalanceUrl, apiKey: this.apiKey });
+    return { observed_at: new Date().toISOString(), stale_after_seconds: this.config.quotaStaleAfterSeconds ?? 900, meters };
+  }
+
+  #onLiveActivity(proc, frame) {
+    const projectId = this.#projectIdOf(frame?.sessionId);
+    const turn = projectId ? this.turns.get(projectId) : null;
+    const entry = turn ? this.work.get(turn.sessionId) : null;
+    if (!this.live?.enabled || this.stopped || !turn?.active || turn.ended || !turn.liveWork
+      || turn.process !== proc || turn.activityToken !== frame.token || turn.sessionId !== frame.sessionId
+      || this.sessions.get(frame.sessionId)?.peer !== proc.peer || !frame.update) return;
+    if (turn.liveWork.apply(frame.update)) entry?.changed?.({});
+  }
+
+  #onNotification(frame, peer) {
+    if (frame.method === '_harnesshub/subagent_operation') {
+      const sessionId = frame.params?.sessionId;
+      if (this.stopped || !this.#backgroundWanted() || this.sessions.get(sessionId)?.peer !== peer) return;
+      const entry = this.work.get(sessionId);
+      if (entry?.adapter.applySubagentOperation(frame.params)) entry.changed?.({});
+      return;
+    }
+    if (frame.method === '_harnesshub/background_job') {
+      const job = parseBackgroundJob(frame.params);
+      const projectId = job ? this.#projectIdOf(job.sessionId) : null;
+      if (!projectId || this.sessions.get(job.sessionId)?.peer !== peer || !this.#backgroundWanted()) return;
+      const entry = this.work.get(job.sessionId);
+      if (entry?.adapter) {
+        const result = entry.adapter.applyBackgroundJob(job);
+        if (result.changed) entry.changed?.({ urgent: result.urgent });
+      }
+      return;
+    }
+    if (frame.method !== 'session/update') return;
+    const update = frame.params?.update;
+    const sessionId = frame.params?.sessionId;
+    const projectId = this.#projectIdOf(sessionId);
+    if (projectId === undefined || !update) return;
+    const session = this.sessions.get(sessionId);
+    if (!session || session.peer !== peer) return;
+    const turn = this.turns.get(projectId);
+    if (turn?.active && turn.sessionId === sessionId) {
+      if (turn.timing && !turn.timing.progressSeen && turn.promptToken && peer.activePrompt(sessionId) === turn.promptToken) {
+        const kind = acpPromptProgressKind(update);
+        if (kind && (kind !== 'tool' || !this.seenToolCalls.get(sessionId)?.has(update.toolCallId))) turn.timing.progress(kind);
+      }
+      noteTurnOutput(turn, update);
+      if (update.sessionUpdate === 'agent_thought_chunk' && turn.thoughts) turn.thoughts.append(update.content?.text);
+    }
+    if (update.sessionUpdate === 'usage_update') {
+      this.#runtimeOf(projectId).setUsage({ usage: update });
+      this.emit('usage', { threadId: sessionId, usage: update });
+      if (turn?.active && turn.sessionId === sessionId) void this.#sampleCallThroughput(projectId, sessionId, turn);
+    }
+    if (typeof update.toolCallId === 'string' && update.toolCallId.length > 0 && update.toolCallId.length <= 256 && !/[\x00-\x1f\x7f]/.test(update.toolCallId)) {
+      if (update.sessionUpdate === 'tool_call') {
+        let seen = this.seenToolCalls.get(sessionId);
+        if (!seen) { seen = new Set(); this.seenToolCalls.set(sessionId, seen); }
+        const replay = seen.has(update.toolCallId);
+        if (seen.size < 10000) seen.add(update.toolCallId);
+        const existing = turn?.calls.get(update.toolCallId);
+        if (existing) existing.valid = false;
+        else if (turn?.active && !replay) {
+          const context = { installationVersion: this.installationVersion, agentInfo: this.agentInfo, update,
+            secrets: this.#secretValues(), cwd: session.cwd };
+          turn.calls.set(update.toolCallId, { valid: true, claimed: false, review: commandReview(context),
+            description: commandApprovalDescription(context) });
+        }
+      } else if (update.sessionUpdate === 'tool_call_update') {
+        const call = turn?.calls.get(update.toolCallId);
+        if (call && (['title', 'kind', 'locations', 'rawInput'].some(key => key in update) || ['completed', 'failed'].includes(update.status))) call.valid = false;
+      }
+    }
+    if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate) && typeof update.toolCallId === 'string') {
+      if ('title' in update) this.toolTitles.set(`${sessionId}:${update.toolCallId}`, update.title ?? null);
+      if (update.sessionUpdate === 'tool_call' || ['kind', 'locations', 'rawInput'].some(key => key in update)) {
+        this.toolFingerprints.set(`${sessionId}:${update.toolCallId}`, createHash('sha256').update(JSON.stringify({
+          kind: update.kind, locations: update.locations, rawInput: update.rawInput })).digest('hex'));
+      }
+      if (this.toolTitles.size > 500) this.toolTitles.delete(this.toolTitles.keys().next().value);
+      if (this.toolFingerprints.size > 500) this.toolFingerprints.delete(this.toolFingerprints.keys().next().value);
+    }
+    const entry = this.work.get(sessionId);
+    // Live display is the single source for thought text while its stream is subscribed:
+    // the committed ACP chunk still feeds the Hub's ThoughtBuffer, never the panel twice.
+    const liveThought = update.sessionUpdate === 'agent_thought_chunk'
+      && (turn?.liveWork || !turn?.active || turn.sessionId !== sessionId);
+    if (entry?.adapter && this.entries.receiver_work === true && !liveThought) {
+      const result = entry.adapter.apply(update);
+      if (result.changed) entry.changed?.({ urgent: result.urgent });
+    }
+    if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+      this.#toolActivityOf(projectId).note({ toolCallId: update.toolCallId, kind: update.kind, status: update.status });
+      this.emit('metric-item', { threadId: sessionId, tool: { toolCallId: update.toolCallId, kind: update.kind, status: update.status } });
+    } else if (update.sessionUpdate === 'config_option_update') {
+      if (session) session.configOptions = update.configOptions;
+      const metadata = { configOptions: update.configOptions,
+        model: update.configOptions?.find(option => option?.id === 'model')?.currentValue ?? null,
+        reasoningEffort: update.configOptions?.find(option => option?.id === 'reasoning_effort')?.currentValue ?? null };
+      this.#runtimeOf(projectId).setMetadata(metadata);
+      this.emit('metadata', { threadId: sessionId, ...metadata });
+    }
+  }
+
+  #onRequest(frame, respond, request, peer) {
+    if (frame.method !== 'session/request_permission') {
+      respond(undefined, { code: -32601, message: 'Unsupported client method' });
+      return;
+    }
+    const sessionId = frame.params?.sessionId;
+    const session = this.sessions.get(sessionId);
+    const permissionEpoch = session?.permissionEpoch ?? 0;
+    const projectId = this.#projectIdOf(sessionId);
+    const turn = projectId ? this.turns.get(projectId) : null;
+    const toolCallId = frame.params?.toolCall?.toolCallId;
+    const call = turn?.calls.get(toolCallId);
+    if (!projectId || !turn?.active || turn.sessionId !== sessionId || !session || session.peer !== peer || session.permissionChanging ||
+      !call?.valid || call.claimed || !request?.isPending()
+      || request.promptToken !== turn.promptToken) {
+      respond({ outcome: { outcome: 'cancelled' } });
+      return;
+    }
+    call.claimed = true;
+    call.pending = true;
+    const options = Array.isArray(frame.params?.options) ? frame.params.options : [];
+    const allow = options.find(option => option?.kind === 'allow_once');
+    const reject = options.find(option => option?.kind === 'reject_once');
+    const reply = decision => {
+      if (!call.pending || !request.isPending()) return false;
+      const current = this.sessions.get(sessionId) === session && !session.permissionChanging &&
+        (session.permissionEpoch ?? 0) === permissionEpoch && this.turns.get(projectId) === turn && turn.active;
+      let result;
+      if (decision === 'accept' || decision === 'acceptForSession') result = allow && current
+        ? { outcome: { outcome: 'selected', optionId: allow.optionId } } : { outcome: { outcome: 'cancelled' } };
+      else if (decision === 'decline' && reject) result = { outcome: { outcome: 'selected', optionId: reject.optionId } };
+      else result = { outcome: { outcome: 'cancelled' } };
+      const written = respond(result);
+      call.pending = false;
+      if (decision !== 'accept' && decision !== 'acceptForSession') turn.permissionDenied = true;
+      return written;
+    };
+    call.cancel = () => reply('cancel');
+    const requestView = {
+      threadId: sessionId, turnId: turn.turnId,
+      kind: call.review?.tool === 'command' ? 'command' : 'tool',
+      review: call.review ? { ...call.review, description: call.description ?? call.review.description ?? null } : null,
+      reviewUnavailable: call.review ? null : 'unavailable',
+      description: call.description, decisions: ['accept', 'acceptForSession', 'decline'],
+      isCurrent: () => this.turns.get(projectId) === turn && turn.active && call.pending && request.isPending() &&
+        this.sessions.get(sessionId) === session && !session.permissionChanging && (session.permissionEpoch ?? 0) === permissionEpoch,
+      respond: reply,
+      nativeRef: `acp:${toolCallId}`,
+      options,
+    };
+    this.emit('approval', requestView);
+  }
+}

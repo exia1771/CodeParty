@@ -1,0 +1,176 @@
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using HarnessHub.Application.Abstractions;
+using HarnessHub.Application.Events;
+using HarnessHub.Application.Errors;
+using HarnessHub.Application.Security;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Serialization;
+using HarnessHub.Domain;
+
+namespace HarnessHub.Application.Services;
+
+/// <summary>A lightweight read of desired sessions; a failed or obsolete native session must still discover its replacement.</summary>
+public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrincipalAccessor accessor,
+    IConnectorAuthenticator authenticator, IClock clock, IEventNotifier notifier, ReceiverInboxNotifier inboxNotifier) : IReceiverWorkspaceService
+{
+    public async IAsyncEnumerable<ReceiverWorkspaceEvent> ReadAsync(Guid receiverInstanceId, bool includeInboxWake,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        // Subscribe before the first read: a commit during that read remains queued for the next pass.
+        using var subscription = notifier.Subscribe(EventNotifier.ReceiverWorkspaceChannel);
+        var principal = includeInboxWake ? await RequireReceiverAsync(receiverInstanceId, cancellationToken) : null;
+        using var inbox = principal?.ConnectorId is { } connectorId ? inboxNotifier.Subscribe(connectorId) : null;
+        var current = await GetAsync(receiverInstanceId, cancellationToken);
+        var previous = JsonSerializer.Serialize(current, HarnessJson.Options);
+        yield return new ReceiverWorkspaceEvent.Intents(current);
+
+        Task<bool>? controlReady = null;
+        Task<bool>? inboxReady = null;
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            controlReady ??= subscription.Reader.WaitToReadAsync(cancellationToken).AsTask();
+            inboxReady ??= inbox?.WaitToReadAsync(cancellationToken).AsTask();
+            using var heartbeatCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var heartbeat = Task.Delay(TimeSpan.FromSeconds(15), heartbeatCancellation.Token);
+            var ready = inboxReady is null
+                ? await Task.WhenAny(controlReady, heartbeat)
+                : await Task.WhenAny(controlReady, inboxReady, heartbeat);
+            heartbeatCancellation.Cancel();
+
+            if (controlReady.IsCompleted)
+            {
+                if (!await controlReady) yield break;
+                controlReady = null;
+                while (subscription.Reader.TryRead(out _)) { }
+                current = await GetAsync(receiverInstanceId, cancellationToken);
+                var signature = JsonSerializer.Serialize(current, HarnessJson.Options);
+                if (signature != previous)
+                {
+                    previous = signature;
+                    yield return new ReceiverWorkspaceEvent.Intents(current);
+                }
+            }
+
+            if (inboxReady?.IsCompleted == true)
+            {
+                if (!await inboxReady) yield break;
+                inboxReady = null;
+                foreach (var projectId in await ReadInboxWakeProjectsAsync(receiverInstanceId, inbox!.Drain(), cancellationToken))
+                    yield return new ReceiverWorkspaceEvent.InboxWake(projectId);
+            }
+
+            if (ready == heartbeat)
+            {
+                // Heartbeats check security and the lease only; workspace state is read on notifications.
+                principal = await RequireReceiverAsync(receiverInstanceId, cancellationToken);
+                await using var session = await sessions.BeginReadAsync(cancellationToken);
+                RequireLease(session, principal.ConnectorId!.Value, receiverInstanceId);
+            }
+        }
+    }
+
+    private async Task<Guid[]> ReadInboxWakeProjectsAsync(Guid receiverInstanceId, Guid[] projects, CancellationToken cancellationToken)
+    {
+        var principal = await RequireReceiverAsync(receiverInstanceId, cancellationToken);
+        var connectorId = principal.ConnectorId!.Value;
+        var allowed = projects.Where(principal.CanAccess).ToArray();
+        await using var session = await sessions.BeginReadAsync(cancellationToken);
+        RequireLease(session, connectorId, receiverInstanceId);
+        return session.QueryNoTracking<ProjectMember>().Where(member =>
+            member.AgentId == principal.AgentId && member.ParticipationConnectorId == connectorId && allowed.Contains(member.ProjectId))
+            .Select(member => member.ProjectId).ToArray();
+    }
+
+    public async Task<ReceiverWorkspaceIntentsView> GetAsync(Guid receiverInstanceId, CancellationToken cancellationToken = default)
+    {
+        var principal = await RequireReceiverAsync(receiverInstanceId, cancellationToken);
+        var connectorId = principal.ConnectorId!.Value;
+        var agentId = principal.AgentId!.Value;
+        // Materializing an already authorized durable policy may restore an intent
+        // cleared by connector replacement. Persist it in a write transaction.
+        await using var session = await sessions.BeginWriteAsync(cancellationToken);
+        RequireLease(session, connectorId, receiverInstanceId);
+
+        var allowed = principal.AllowedProjectIds.ToArray();
+        var routes = (from member in session.Query<ProjectMember>()
+                      join project in session.Query<Project>() on member.ProjectId equals project.Id
+                      where member.AgentId == agentId && member.ParticipationConnectorId == connectorId &&
+                          allowed.Contains(project.Id) && project.ArchivedAt == null
+                      select new { Member = member, Project = project }).ToList();
+        // Recheck task parents in this read transaction; a child cannot outlive its parent membership or scope.
+        var parentIds = routes.Where(row => row.Project.GroupProjectId != null).Select(row => row.Project.GroupProjectId!.Value).Distinct().ToArray();
+        var liveParents = (from member in session.QueryNoTracking<ProjectMember>()
+                           join project in session.QueryNoTracking<Project>() on member.ProjectId equals project.Id
+                           where member.AgentId == agentId && parentIds.Contains(project.Id) && allowed.Contains(project.Id) && project.ArchivedAt == null
+                           select project.Id).ToHashSet();
+        var visible = routes.Where(row => row.Project.GroupProjectId is not { } parentId || liveParents.Contains(parentId)).ToList();
+        // branch-sessions.md §8: each open session of a route is its own item; a closed one is left out (suspend).
+        var membershipIds = visible.Select(row => row.Member.MembershipId).ToArray();
+        var projectIds = visible.Select(row => row.Project.Id).ToArray();
+        var liveBranches = session.QueryNoTracking<ConversationBranch>()
+            .Where(branch => projectIds.Contains(branch.ProjectId) && branch.DeletedAt == null)
+            .Select(branch => branch.BranchId).ToHashSet();
+        var rows = session.Query<BranchSession>()
+            .Where(item => membershipIds.Contains(item.MembershipId) && item.ConnectorId == connectorId && item.SessionClosedAt == null)
+            .ToList().ToLookup(item => (item.ProjectId, item.MembershipId));
+        var items = new List<ReceiverWorkspaceIntentView>();
+        foreach (var row in visible.OrderBy(row => row.Project.Id).ThenBy(row => row.Member.MembershipId))
+        {
+            BranchPermissionPolicies.Reconcile(session, row.Member, BranchSessions.BaseBranch(row.Member, row.Project));
+            if (BranchSessions.IsOpen(row.Member) && liveBranches.Contains(BranchSessions.BaseBranch(row.Member, row.Project)))
+                items.Add(new ReceiverWorkspaceIntentView
+                {
+                    ProjectId = row.Project.Id, MembershipId = row.Member.MembershipId,
+                    Workspace = WorkspaceBindings.ToView(row.Member, row.Project)
+                });
+            if (row.Member.ScopeBranchId is not null) continue;
+            foreach (var branch in rows[(row.Project.Id, row.Member.MembershipId)].Where(branch => liveBranches.Contains(branch.BranchId)).OrderBy(item => item.BranchId))
+            {
+                BranchPermissionPolicies.Reconcile(session, branch, branch.BranchId);
+                items.Add(new ReceiverWorkspaceIntentView
+                {
+                    ProjectId = row.Project.Id, MembershipId = row.Member.MembershipId,
+                    Workspace = WorkspaceBindings.ToView(row.Member, branch, row.Project)
+                });
+            }
+        }
+        var modelRevision = session.QueryNoTracking<ReceiverModelSettings>()
+            .Where(setting => setting.ConnectorId == connectorId).Select(setting => (long?)setting.Revision).SingleOrDefault() ?? 0;
+        var routeModelRevisions = session.QueryNoTracking<BranchRouteModelSetting>()
+            .Where(setting => setting.ConnectorId == connectorId && membershipIds.Contains(setting.MembershipId))
+            .OrderBy(setting => setting.MembershipId).ThenBy(setting => setting.BranchId)
+            .Select(setting => new { setting.MembershipId, setting.BranchId, setting.Revision }).ToArray();
+        // Send only a change hint within the receiver lease. The sync endpoint still vets intents and receipts.
+        var modelVersion = Convert.ToHexString(SHA256.HashData(
+            JsonSerializer.SerializeToUtf8Bytes(new { modelRevision, routeModelRevisions })));
+        await session.SaveChangesAsync(cancellationToken);
+        await session.CommitAsync(cancellationToken);
+        return new ReceiverWorkspaceIntentsView
+        {
+            ConnectorId = connectorId,
+            ReceiverInstanceId = receiverInstanceId,
+            Workspaces = items,
+            ModelSettingsVersion = modelVersion
+        };
+    }
+
+    private async Task<ExecutionPrincipal> RequireReceiverAsync(Guid receiverInstanceId, CancellationToken cancellationToken)
+    {
+        if (receiverInstanceId == Guid.Empty) throw Fail.Validation("A receiver instance is required.", "receiver_instance_id");
+        var principal = await authenticator.RevalidateAsync(accessor.Current, cancellationToken);
+        if (principal.IsAdmin || principal.ConnectorId is null || principal.AgentId is null)
+            throw Fail.Forbidden("Workspace intents are available only to the selected receiver connector.");
+        return principal;
+    }
+
+    private void RequireLease(IDataSession session, Guid connectorId, Guid receiverInstanceId)
+    {
+        var lease = session.QueryNoTracking<ReceiverLease>().SingleOrDefault(row => row.ConnectorId == connectorId);
+        if (lease?.IsHeldBy(receiverInstanceId, clock.UtcNow) != true)
+            throw new BusinessException(BusinessErrorCodes.ReceiverConflict, "Workspace intents require the current live receiver lease.");
+    }
+}

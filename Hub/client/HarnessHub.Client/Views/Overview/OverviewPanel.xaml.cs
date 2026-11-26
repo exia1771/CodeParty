@@ -1,0 +1,177 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Overview;
+using HarnessHub.Client.ViewModels.Overview.Work;
+using Microsoft.Win32;
+
+namespace HarnessHub.Client.Views.Overview;
+
+public partial class OverviewPanel : UserControl
+{
+    /// <summary>Use floating glass backdrop when hosted in a standalone dialog window.</summary>
+    public static readonly DependencyProperty IsFloatingProperty = DependencyProperty.Register(
+        nameof(IsFloating), typeof(bool), typeof(OverviewPanel), new PropertyMetadata(false));
+
+    private bool storeAssignedExplicitly;
+    private ConversationWorkViewModel? watchedWork;
+
+    public OverviewPanel()
+    {
+        InitializeComponent();
+        WorkspaceFilesTile.HeaderElement = FolderSection;
+        IsVisibleChanged += OnVisibleChanged;
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+        DataContextChanged += (_, _) => SyncFriendsHost();
+        GroupHost.DataContextChanged += (_, _) => UpdateWorkWatch();
+    }
+
+    /// <summary>Host window owning this overlay so hidden-tiles search reveal can resolve priority and owner.</summary>
+    public Window? HostWindow
+    {
+        get => FriendsList.FallbackHostWindow;
+        set => FriendsList.FallbackHostWindow = value;
+    }
+
+    /// <summary>Callback to show the floating tiles overlay before switching the member tile to 「后台任务」.</summary>
+    public Action? EnsureHostVisible
+    {
+        get => FriendsList.EnsureHostVisible;
+        set => FriendsList.EnsureHostVisible = value;
+    }
+
+    /// <summary>Conversation-scoped message jump callback forwarded to subagent activity windows.</summary>
+    public Func<GroupViewModel, Guid, CancellationToken, Task>? NavigateToMessage
+    {
+        get => FriendsList.NavigateToMessage;
+        set => FriendsList.NavigateToMessage = value;
+    }
+
+    /// <summary>
+    /// Raised when the overlay tiles are hidden while keyboard focus was inside them (e.g. in the floating
+    /// friend list). The host moves focus back to its chat composer so keyboard focus is not stranded.
+    /// </summary>
+    public event EventHandler? FocusStranded;
+
+    public bool IsFloating
+    {
+        get => (bool)GetValue(IsFloatingProperty);
+        set => SetValue(IsFloatingProperty, value);
+    }
+
+    /// <summary>
+    /// Independent tile layout store (<c>overview-tiles.json</c>). When left unset in the running app,
+    /// <see cref="OverviewTileLayoutStore.Shared"/> is attached on load; tests can inject a temp-dir store.
+    /// </summary>
+    public OverviewTileLayoutStore? TileLayoutStore
+    {
+        get => Tiles.Store;
+        set
+        {
+            storeAssignedExplicitly = true;
+            Tiles.Store = value;
+        }
+    }
+
+    public void FocusFirst() => MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+
+    private void OnLoaded(object sender, RoutedEventArgs args)
+    {
+        if (!storeAssignedExplicitly && Tiles.Store is null && OverviewTileLayoutStore.Shared is { } shared)
+        {
+            Tiles.Store = shared;
+        }
+
+        SyncFriendsHost();
+        FriendsList.SetHostBackgroundAttachment(true);
+        UpdateWorkWatch();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs args)
+    {
+        FriendsList.SetHostBackgroundAttachment(false);
+        UpdateWorkWatch(forceRelease: true);
+        if (!storeAssignedExplicitly)
+        {
+            Tiles.Store = null;
+        }
+    }
+
+    private void SyncFriendsHost()
+    {
+        if (DataContext is IChatHost host)
+        {
+            FriendsList.Host = host;
+        }
+    }
+
+    private void OnVisibleChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        UpdateWorkWatch();
+        if (args.NewValue is not false || Keyboard.FocusedElement is not DependencyObject focused || !IsAncestorOf(focused)) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (!IsVisible && Keyboard.FocusedElement is DependencyObject still && IsAncestorOf(still)) FocusStranded?.Invoke(this, EventArgs.Empty);
+        });
+    }
+
+    /// <summary>
+    /// Keeps <see cref="GroupViewModel.Work"/> watched while the floating tiles overlay is visible, even when
+    /// changed-files count is 0 (so <c>WorkView</c> is collapsed) and activity pills are disabled in <c>ChatView</c>.
+    /// Releases the watch on conversation switch, overlay hide, or unload.
+    /// </summary>
+    private void UpdateWorkWatch(bool forceRelease = false)
+    {
+        var next = !forceRelease && IsLoaded && IsVisible && GroupHost.DataContext is GroupViewModel group ? group.Work : null;
+        if (ReferenceEquals(watchedWork, next))
+        {
+            watchedWork?.SetWatched(this, true);
+            return;
+        }
+
+        watchedWork?.SetWatched(this, false);
+        watchedWork = next;
+        watchedWork?.SetWatched(this, true);
+    }
+
+    /// <summary>The shared hover projection also used by the vertical chat member dock.</summary>
+    public static MemberRuntimeCardViewModel BuildHoverCard(GroupViewModel group, MemberViewModel member, Guid agentId) =>
+        new(member, member.ChatRuntime, ProjectOverviewViewModel.FromSessions(member.Name, group.Members, agentId), group.Work.FindPlan(agentId));
+
+    private void OnOpenFolder(object sender, MouseButtonEventArgs args)
+    {
+        if (args.ChangedButton == MouseButton.Left && args.ClickCount == 2 &&
+            sender is FrameworkElement { DataContext: GroupResourcesViewModel resources } &&
+            resources.OpenFolderCommand.CanExecute(null))
+        {
+            resources.OpenFolderCommand.Execute(null);
+        }
+        // Preserve TextBox selection and Ctrl+C; an ordinary drag never opens the folder.
+    }
+
+    private async void OnChooseFolder(object sender, RoutedEventArgs args)
+    {
+        // Main window or pop-out (2026-11-06): both hosts expose the shown group.
+        if (DataContext is not IChatHost { SelectedGroup: { WorkspaceSessions: { CanChangeFolder: true } workspace } group })
+            return;
+        var branchId = group.Branches?.ViewedBranchId;
+        var picker = new OpenFolderDialog
+        {
+            Title = group.ViewedWorkspaceBranch is not null ? "选择此会话的文件夹"
+                : group.IsDirect ? "选择聊天文件夹（更换后新开会话）" : "选择群文件夹（更换后为好友新开会话）",
+            Multiselect = false
+        };
+        var initial = group.Resources.IsRemote ? null
+            : group.ResourceFolder ?? (group.ViewedWorkspacePath is null ? group.Repository : null);
+        if (!string.IsNullOrWhiteSpace(initial) && System.IO.Directory.Exists(initial))
+            picker.InitialDirectory = initial;
+        if (picker.ShowDialog(Window.GetWindow(this)) == true && ReferenceEquals((DataContext as IChatHost)?.SelectedGroup, group)
+            && group.Branches?.ViewedBranchId == branchId)
+            await workspace.ChangeFolderAsync(picker.FolderName);
+    }
+}

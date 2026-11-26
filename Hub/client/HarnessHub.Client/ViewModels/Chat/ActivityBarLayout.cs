@@ -1,0 +1,260 @@
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels.Overview.Work;
+
+namespace HarnessHub.Client.ViewModels.Chat;
+
+/// <summary>
+/// One chat window's layout for the shared activity / merged-member rows (2026-11-08; 2026-11-17 merged member dock).
+/// A conversation may be shown by a main window and a pop-out at once; each window computes its own slot capacity,
+/// composer-width band, narrow wrapping, overflow slot, and popup list.
+/// </summary>
+public sealed class ActivityBarLayout : ObservableObject, IDisposable
+{
+    private const double PillSlotWidth = ActivityBarViewModel.MinPillWidth + 6;
+
+    private readonly ActivityBarViewModel model;
+    private readonly GroupViewModel? group;
+    private readonly HashSet<ActivityRowViewModel> watched = [];
+    private ReceiverTurnControlsViewModel? turnControls;
+    private double availableWidth = double.NaN;
+    private double bandWidth = double.NaN;
+    private int capacity = ActivityBarViewModel.MaxRows;
+    private int columns = 1;
+    private bool syncing;
+    private bool disposed;
+
+    public ActivityBarLayout(ActivityBarViewModel model) : this(model, null) { }
+
+    public ActivityBarLayout(ActivityBarViewModel model, GroupViewModel? group)
+    {
+        this.model = model;
+        this.group = group;
+        model.AllRows.CollectionChanged += OnRowsChanged;
+        model.Rows.CollectionChanged += OnRowsChanged;
+        model.PropertyChanged += OnModelChanged;
+        if (group is not null)
+        {
+            group.Thinking.EntriesChanged += OnGroupActivityChanged;
+            group.Thinking.Cleared += OnGroupActivityChanged;
+            group.Work.Changed += OnWorkChanged;
+            group.PropertyChanged += OnGroupPropertyChanged;
+            WatchTurnControls(group.TurnControls);
+        }
+        Sync();
+    }
+
+    public GroupViewModel? Group => group;
+
+    /// <summary>The pills this window shows (working friends first, then stopped/recorded, then idle/unknown members).</summary>
+    public ObservableCollection<ActivityRowViewModel> Rows { get; } = [];
+
+    /// <summary>Every conversation member and their real status/progress; always populated regardless of <see cref="HasOverflow"/>.</summary>
+    public ObservableCollection<ActivityRowViewModel> AllMemberRows { get; } = [];
+
+    /// <summary>When <see cref="HasOverflow"/> is true, drives the clickable “+N” popup with every member and real status.</summary>
+    public ObservableCollection<ActivityRowViewModel> OverflowRows { get; } = [];
+
+    /// <summary>Equal slots this window divides the line into (0–3).</summary>
+    public int Capacity => capacity;
+
+    /// <summary>Columns for the UniformGrid: matches the visible pills when uncrowded, else the bounded capacity.</summary>
+    public int Columns => columns;
+
+    /// <summary>Bounded bar width for this chat window; <c>NaN</c> until the first layout width arrives.</summary>
+    public double BandWidth => bandWidth;
+
+    // 2026-11-24: the user removed the trailing “+N”; the bar only shows the pills that fit.
+    // Kept for old callers/tests: wrapping and overflow are permanently off now.
+    public bool IsOverflowWrapped => false;
+    public bool HasOverflow => false;
+    public string? OverflowText => null;
+    public string? OverflowTip => null;
+    public string OverflowHeading => $"全部成员（{AllMemberRows.Count}）";
+    public bool HasRows => Rows.Count > 0;
+
+    /// <summary>The available horizontal budget in DIPs; each window reports its own, never the shared model.</summary>
+    public void SetAvailableWidth(double width)
+    {
+        if (disposed || double.IsNaN(width) || width <= 0) return;
+        if (Math.Abs(width - availableWidth) < 0.5) return;
+        availableWidth = width;
+        Sync();
+    }
+
+    private void OnRowsChanged(object? sender, NotifyCollectionChangedEventArgs args) => Sync();
+
+    private void OnModelChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(ActivityBarViewModel.WorkingCount) or nameof(ActivityBarViewModel.HasOverflow)
+            or nameof(ActivityBarViewModel.OverflowText) or null or "")
+        {
+            Sync();
+        }
+    }
+
+    private void OnGroupPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (group is null) return;
+        if (args.PropertyName is nameof(GroupViewModel.TurnControls) or null or "")
+            WatchTurnControls(group.TurnControls);
+        if (args.PropertyName is nameof(GroupViewModel.Members) or nameof(GroupViewModel.MemberSummary)
+            or nameof(GroupViewModel.DirectFriend) or nameof(GroupViewModel.TurnControls) or null or "")
+        {
+            OnGroupActivityChanged();
+        }
+    }
+
+    private void OnWorkChanged(WorkChange change) => OnGroupActivityChanged();
+
+    private void OnGroupActivityChanged()
+    {
+        if (!syncing) Sync();
+    }
+
+    private void OnTurnControlsChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(ReceiverTurnControlsViewModel.CanStop) or nameof(ReceiverTurnControlsViewModel.IsCompactVisible) or null or "")
+            OnGroupActivityChanged();
+    }
+
+    private void WatchTurnControls(ReceiverTurnControlsViewModel? next)
+    {
+        if (ReferenceEquals(turnControls, next)) return;
+        if (turnControls is not null) turnControls.PropertyChanged -= OnTurnControlsChanged;
+        turnControls = next;
+        if (turnControls is not null) turnControls.PropertyChanged += OnTurnControlsChanged;
+    }
+
+    private void OnRowChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        // Rows use OnPropertyChanged(string.Empty) for state/name changes; a tick only raises elapsed and cannot change slot layout.
+        if (args.PropertyName is "" or nameof(ActivityRowViewModel.IsWorking) or nameof(ActivityRowViewModel.IsStopped)
+            or nameof(ActivityRowViewModel.IsRecord) or nameof(ActivityRowViewModel.IsIdle)
+            or nameof(ActivityRowViewModel.HasMember) or nameof(ActivityRowViewModel.Name))
+        {
+            Sync();
+        }
+    }
+
+    private void Sync()
+    {
+        if (disposed || syncing) return;
+        syncing = true;
+        try
+        {
+            SyncCore();
+        }
+        finally
+        {
+            syncing = false;
+        }
+    }
+
+    private void SyncCore()
+    {
+        var source = model.AllRows.Count > 0 ? model.AllRows : model.Rows;
+        var all = source
+            .OrderBy(row => row.IsWorking ? 0 : row.IsStopped || row.IsRecord ? 1 : 2)
+            .ThenBy(row => row.Name, StringComparer.Ordinal)
+            .ThenBy(row => row.Key, StringComparer.Ordinal)
+            .ToArray();
+        WatchRows(all);
+
+        capacity = ComputeCapacity(all.Length);
+        var visible = capacity > 0 ? all.Take(capacity).ToArray() : [];
+        SyncCollection(Rows, visible);
+        SyncCollection(AllMemberRows, all);
+
+        var nextColumns = visible.Length == 0 ? 1 : visible.Length;
+        var nextBandWidth = visible.Length == 0 ? double.NaN : ComputeBandWidth();
+
+        SyncCollection(OverflowRows, Array.Empty<ActivityRowViewModel>());
+        OnPropertyChanged(nameof(OverflowText));
+        OnPropertyChanged(nameof(HasOverflow));
+        OnPropertyChanged(nameof(OverflowTip));
+        OnPropertyChanged(nameof(OverflowHeading));
+
+        if (nextColumns != columns)
+        {
+            columns = nextColumns;
+            OnPropertyChanged(nameof(Columns));
+        }
+
+        if (!(double.IsNaN(nextBandWidth) && double.IsNaN(bandWidth))
+            && (double.IsNaN(nextBandWidth) != double.IsNaN(bandWidth) || Math.Abs(nextBandWidth - bandWidth) >= 0.5))
+        {
+            bandWidth = nextBandWidth;
+            OnPropertyChanged(nameof(BandWidth));
+        }
+
+        OnPropertyChanged(nameof(HasRows));
+    }
+
+    private void WatchRows(IReadOnlyList<ActivityRowViewModel> current)
+    {
+        foreach (var row in current)
+        {
+            if (watched.Add(row)) row.PropertyChanged += OnRowChanged;
+        }
+
+        foreach (var row in watched.Where(row => !current.Contains(row)).ToArray())
+        {
+            row.PropertyChanged -= OnRowChanged;
+            watched.Remove(row);
+        }
+    }
+
+    private static void SyncCollection(ObservableCollection<ActivityRowViewModel> target, IReadOnlyList<ActivityRowViewModel> desired)
+    {
+        if (desired.Count == target.Count && desired.Select((row, index) => ReferenceEquals(row, target[index])).All(same => same)) return;
+        for (var index = target.Count - 1; index >= 0; index--)
+            if (!desired.Contains(target[index])) target.RemoveAt(index);
+        for (var index = 0; index < desired.Count; index++)
+        {
+            var at = target.IndexOf(desired[index]);
+            if (at < 0) target.Insert(index, desired[index]);
+            else if (at != index) target.Move(at, index);
+        }
+    }
+
+    private int ComputeCapacity(int totalRows)
+    {
+        if (totalRows <= 0) return 0;
+        var maxSlots = Math.Min(ActivityBarViewModel.MaxRows, totalRows);
+        if (double.IsNaN(availableWidth) || availableWidth <= 0) return maxSlots;
+        for (var slots = maxSlots; slots >= 1; slots--)
+        {
+            if (slots * PillSlotWidth <= availableWidth + 0.5) return slots;
+        }
+
+        return 1;
+    }
+
+    private double ComputeBandWidth()
+    {
+        if (double.IsNaN(availableWidth) || availableWidth <= 0) return double.NaN;
+        return Math.Floor(availableWidth);
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        model.AllRows.CollectionChanged -= OnRowsChanged;
+        model.Rows.CollectionChanged -= OnRowsChanged;
+        model.PropertyChanged -= OnModelChanged;
+        if (group is not null)
+        {
+            group.Thinking.EntriesChanged -= OnGroupActivityChanged;
+            group.Thinking.Cleared -= OnGroupActivityChanged;
+            group.Work.Changed -= OnWorkChanged;
+            group.PropertyChanged -= OnGroupPropertyChanged;
+        }
+        WatchTurnControls(null);
+        foreach (var row in watched) row.PropertyChanged -= OnRowChanged;
+        watched.Clear();
+    }
+}

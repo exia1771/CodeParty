@@ -1,0 +1,30 @@
+<Solution>
+  <Folder Name="/app/">
+    <Project Path="app/HarnessHub.Host/HarnessHub.Host.csproj" />
+    <Project Path="app/HarnessHub.Service/HarnessHub.Service.csproj" />
+  </Folder>
+  <Folder Name="/client/">
+    <Project Path="client/HarnessHub.Client/HarnessHub.Client.csproj" />
+    <Project Path="client/tests/ResourcePaths.Checks/ResourcePaths.Checks.csproj" />
+    <Project Path="client/tests/ChatScroll.Checks/ChatScroll.Checks.csproj" />
+    <Project Path="client/tests/SelectableMessages.Checks/SelectableMessages.Checks.csproj" />
+    <Project Path="client/tests/ChatChrome.Checks/ChatChrome.Checks.csproj" />
+    <Project Path="client/tests/ConversationResume.Checks/ConversationResume.Checks.csproj" />
+  </Folder>
+  <Folder Name="/connectors/">
+    <Project Path="connectors/acp/HarnessHub.Acp/HarnessHub.Acp.csproj" />
+    <Project Path="connectors/acp/HarnessHub.Acp.Kit/HarnessHub.Acp.Kit.csproj" />
+    <Project Path="connectors/acp/tests/HarnessHub.Acp.Tests/HarnessHub.Acp.Tests.csproj" />
+  </Folder>
+  <Folder Name="/server/">
+    <Project Path="server/HarnessHub.Application/HarnessHub.Application.csproj" />
+    <Project Path="server/HarnessHub.Domain/HarnessHub.Domain.csproj" />
+    <Project Path="server/HarnessHub.Infrastructure/HarnessHub.Infrastructure.csproj" />
+    <Project Path="server/HarnessHub.Transports/HarnessHub.Transports.csproj" />
+    <Project Path="server/tests/HarnessHub.Server.Tests/HarnessHub.Server.Tests.csproj" />
+  </Folder>
+  <Folder Name="/shared/">
+    <Project Path="shared/HarnessHub.Contracts/HarnessHub.Contracts.csproj" />
+    <Project Path="shared/HarnessHub.Remote/HarnessHub.Remote.csproj" />
+  </Folder>
+</Solution>

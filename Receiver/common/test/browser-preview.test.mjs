@@ -1,0 +1,370 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+import { BROWSER_PREVIEW_TOOLS, BrowserPreviewError, callBrowserPreviewTool, closeBrowserPreviews, launchBrowserPreviewEngine,
+  isBrowserPreviewTool } from '../browser-preview.mjs';
+
+const PROJECT = '11111111-1111-4111-8111-111111111111';
+const MEMBER = '22222222-2222-4222-8222-222222222222';
+const RECEIVER = '33333333-3333-4333-8333-333333333333';
+const REQUEST = '44444444-4444-4444-8444-444444444444';
+const BRANCH = '55555555-5555-4555-8555-555555555555';
+const hash = data => createHash('sha256').update(data).digest('hex');
+const title = 'Synthetic local web preview';
+const openArgs = { root: 'site', entry: 'index.html', title };
+const idleLong = { idleIntervalMs: 60000 };
+
+function fakeEngine() {
+  const calls = [], routes = { http: null, ws: null };
+  const engine = { calls, routes, closed: false, contextOptions: null, frameCounter: 0, frameBytes: null, onEvents: {} };
+  const page = {
+    currentUrl: 'about:blank', events: {},
+    url() { return this.currentUrl; },
+    setDefaultTimeout(ms) { calls.push(['timeout', ms]); },
+    on(name, handler) { this.events[name] = handler; },
+    async goto(url, options) {
+      calls.push(['goto', url, options]);
+      const route = makeRoute(url, { navigation: true });
+      await routes.http(route);
+      if (route.aborted) { this.currentUrl = 'about:blank'; throw new Error('synthetic navigation denied'); }
+      this.currentUrl = url;
+      engine.frameCounter += 1;
+    },
+    locator(selector) {
+      return {
+        click: async () => { calls.push(['click', selector]); engine.frameCounter += 1; },
+        fill: async value => { calls.push(['fill', selector, value]); engine.frameCounter += 1; },
+      };
+    },
+    mouse: {
+      click: async (x, y) => { calls.push(['mouse', x, y]); engine.frameCounter += 1; },
+      wheel: async (x, y) => { calls.push(['wheel', x, y]); engine.frameCounter += 1; },
+    },
+    async screenshot(options) {
+      calls.push(['screenshot', options]);
+      return engine.frameBytes ?? Buffer.from([0xff, 0xd8, engine.frameCounter % 256, 0xff, 0xd9]);
+    },
+  };
+  const context = {
+    events: {}, page, closed: false,
+    async route(pattern, handler) { calls.push(['http-route', pattern]); routes.http = handler; },
+    async routeWebSocket(pattern, handler) { calls.push(['websocket-route', pattern]); routes.ws = handler; },
+    async addInitScript(script) { calls.push(['init-script', typeof script]); },
+    async newPage() { return page; },
+    on(name, handler) { this.events[name] = handler; },
+    async close() { this.closed = true; },
+  };
+  const browser = {
+    async newContext(options) { engine.contextOptions = options; return context; },
+    on(name, handler) { engine.onEvents[name] = handler; },
+    async close() { engine.closed = true; },
+  };
+  engine.context = context;
+  engine.page = page;
+  engine.launch = async () => browser;
+  return engine;
+}
+
+function makeRoute(url, { method = 'GET', navigation = false } = {}) {
+  return {
+    response: null, aborted: false,
+    request: () => ({ url: () => url, method: () => method, isNavigationRequest: () => navigation }),
+    async abort() { this.aborted = true; },
+    async fulfill(response) { this.response = response; },
+    async continue() { throw new Error('the preview must never continue a browser request to the network'); },
+  };
+}
+
+async function fixture(t) {
+  const scratch = path.resolve(process.env.HARNESSHUB_TEST_SCRATCH ?? os.tmpdir());
+  const root = await mkdtemp(path.join(scratch, 'hh-browser-preview-'));
+  t.after(async () => {
+    await closeBrowserPreviews();
+    assert.match(path.relative(scratch, root), /^hh-browser-preview-[^\\/]+$/);
+    await rm(root, { recursive: true, force: true });
+  });
+  const workspace = path.join(root, 'work'), site = path.join(workspace, 'site');
+  await mkdir(path.join(site, 'assets'), { recursive: true });
+  await writeFile(path.join(site, 'index.html'), '<!doctype html><link rel="stylesheet" href="assets/style.css"><h1>Local page</h1>');
+  await writeFile(path.join(site, 'assets', 'style.css'), 'h1 { color: blue; }');
+  await writeFile(path.join(site, 'assets', '示例.js'), 'console.info("synthetic");');
+  await writeFile(path.join(workspace, 'not-selected.html'), '<p>outside selected site</p>');
+  const hub = {
+    reports: [], fail: false,
+    async post(endpoint, body, options) {
+      this.reports.push({ endpoint, body, options });
+      if (this.fail) throw new Error('synthetic transport outage');
+      return { accepted: true };
+    },
+  };
+  const bridge = { meta: { entries: { receiver_browser_previews: true } }, hub,
+    config: { workspace, projectId: PROJECT, membershipId: MEMBER,
+      localContext: { projectId: PROJECT, membershipId: MEMBER, generation: 4, receiverInstanceId: RECEIVER,
+        requestId: REQUEST, branchId: BRANCH } } };
+  return { root, workspace, site, hub, bridge };
+}
+
+const call = (f, name, args, engine, options = {}) =>
+  callBrowserPreviewTool(f.bridge, name, args, { ...idleLong, launchEngine: engine?.launch, ...options });
+
+test('tool inventory is bounded and the capability plus exact native route are required', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  assert.equal(BROWSER_PREVIEW_TOOLS.length, 7);
+  assert.ok(BROWSER_PREVIEW_TOOLS.every(tool => isBrowserPreviewTool(tool.name) && tool.name.length <= 20
+    && tool.inputSchema.additionalProperties === false));
+  assert.equal(isBrowserPreviewTool('browser_eval'), false);
+  await assert.rejects(callBrowserPreviewTool({ ...f.bridge, meta: {} }, 'browser_open', openArgs, { launchEngine: engine.launch }),
+    { code: 'BROWSER_PREVIEW_UNAVAILABLE' });
+  await assert.rejects(callBrowserPreviewTool({ ...f.bridge, config: { ...f.bridge.config, localContext: null } },
+    'browser_open', openArgs, { launchEngine: engine.launch }), { code: 'BROWSER_PREVIEW_UNAVAILABLE' });
+  await assert.rejects(callBrowserPreviewTool({ ...f.bridge, config: { ...f.bridge.config,
+    localContext: { ...f.bridge.config.localContext, requestId: null } } },
+    'browser_open', openArgs, { launchEngine: engine.launch }), { code: 'BROWSER_PREVIEW_UNAVAILABLE' });
+  for (const args of [{ ...openArgs, url: 'https://not-supported.invalid/' }, { ...openArgs, root: '..' },
+    { ...openArgs, entry: 'https://not-supported.invalid/' }, { ...openArgs, root: f.site }]) {
+    await assert.rejects(call(f, 'browser_open', args, engine), { code: 'BROWSER_PREVIEW_INVALID_ARGUMENT' });
+  }
+  assert.equal(engine.calls.length, 0);
+  assert.equal(f.hub.reports.length, 0);
+});
+
+test('actual browser adapter is restricted to selected relative content and sends exact frame/report identity', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const receipt = await call(f, 'browser_open', openArgs, engine);
+  assert.equal(receipt.reported, true);
+  assert.equal(receipt.sequence, 1);
+  const { body, endpoint, options } = f.hub.reports[0];
+  assert.equal(endpoint, `/api/v1/projects/${PROJECT}/browser-previews/report`);
+  assert.equal(options.retries, 0);
+  assert.deepEqual(body, { membership_id: MEMBER, receiver_instance_id: RECEIVER, generation: 4,
+    workspace_request_id: REQUEST, branch_id: BRANCH, preview_id: receipt.preview_id, state: 'open', sequence: 1,
+    title, entry: 'index.html', action: 'open', width: 1280, height: 720, frame_type: 'image/jpeg',
+    frame_base64: Buffer.from([0xff, 0xd8, 1, 0xff, 0xd9]).toString('base64') });
+  assert.equal(engine.contextOptions.offline, true);
+  assert.equal(engine.contextOptions.serviceWorkers, 'block');
+  assert.equal(engine.contextOptions.acceptDownloads, false);
+  assert.equal(engine.contextOptions.bypassCSP, false);
+  assert.deepEqual(engine.contextOptions.permissions, []);
+  assert.deepEqual(engine.contextOptions.viewport, { width: 1280, height: 720 });
+  const origin = new URL(engine.page.url()).origin;
+  const own = makeRoute(`${origin}/assets/style.css?revision=1`);
+  await engine.routes.http(own);
+  assert.equal(own.response.contentType, 'text/css; charset=utf-8');
+  assert.equal(own.response.body.toString(), 'h1 { color: blue; }');
+  assert.match(own.response.headers['content-security-policy'], /connect-src 'self'/);
+  assert.match(own.response.headers['content-security-policy'], /worker-src 'none'/);
+  const unicode = makeRoute(`${origin}/assets/${encodeURIComponent('示例.js')}`);
+  await engine.routes.http(unicode);
+  assert.equal(unicode.response.body.toString(), 'console.info("synthetic");');
+  const head = makeRoute(`${origin}/assets/style.css`, { method: 'HEAD' });
+  await engine.routes.http(head);
+  assert.equal(head.response.body.length, 0);
+  for (const route of [
+    makeRoute('https://outside.invalid/file.html', { navigation: true }), makeRoute('file:///not-allowed'),
+    makeRoute(`${origin}/not-selected.html`, { navigation: true }), makeRoute(`${origin}/assets%2Fstyle.css`),
+    makeRoute(`${origin}/index.html`, { method: 'POST' }), makeRoute(`${origin}/assets/style.css`, { navigation: true }),
+  ]) {
+    await engine.routes.http(route);
+    assert.equal(route.aborted, true);
+    assert.equal(route.response, null);
+  }
+  let wsClosed = false;
+  await engine.routes.ws({ close: async () => { wsClosed = true; } });
+  assert.equal(wsClosed, true);
+  let popupClosed = false;
+  engine.context.events.page({ close: async () => { popupClosed = true; } });
+  await delay(0);
+  assert.equal(popupClosed, true);
+});
+
+test('bounded current-page click, fill, scroll, reload and close produce monotonic actual frame reports', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const opened = await call(f, 'browser_open', openArgs, engine);
+  const preview_id = opened.preview_id;
+  const local = { preview_id };
+  for (const [name, args] of [
+    ['browser_click', { ...local, selector: '#button' }], ['browser_click', { ...local, x: 120, y: 30 }],
+    ['browser_fill', { ...local, selector: 'input', value: 'fixed test input' }],
+    ['browser_scroll', { ...local, delta_x: 0, delta_y: 600 }], ['browser_snapshot', local],
+  ]) await call(f, name, args, engine);
+  await writeFile(path.join(f.site, 'assets', 'style.css'), 'h1 { color: red; }');
+  await call(f, 'browser_reload', local, engine);
+  const own = makeRoute(`${new URL(engine.page.url()).origin}/assets/style.css`);
+  await engine.routes.http(own);
+  assert.equal(own.response.body.toString(), 'h1 { color: red; }');
+  assert.ok(engine.calls.some(call => call[0] === 'fill' && call[1] === 'css=input'));
+  assert.ok(engine.calls.some(call => call[0] === 'mouse' && call[1] === 120 && call[2] === 30));
+  const closed = await call(f, 'browser_close', local, engine);
+  assert.equal(closed.state, 'closed');
+  assert.equal(engine.closed, true);
+  assert.equal(engine.context.closed, true);
+  assert.deepEqual(f.hub.reports.map(report => report.body.sequence), Array.from({ length: 8 }, (_, i) => i + 1));
+  assert.deepEqual(f.hub.reports.map(report => report.body.action), ['open', 'click', 'click', 'fill', 'scroll', 'snapshot', 'reload', 'close']);
+  assert.equal('frame_base64' in f.hub.reports.at(-1).body, false);
+  assert.equal('width' in f.hub.reports.at(-1).body, false);
+  assert.ok(!JSON.stringify(f.hub.reports.map(item => item.body)).includes('fixed test input'));
+  await assert.rejects(call(f, 'browser_snapshot', local, engine), { code: 'BROWSER_PREVIEW_NOT_FOUND' });
+});
+
+test('browser capture omits the bound private memory directory within a selected page', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const memoryRoot = path.join(f.site, 'receiver-memory');
+  await mkdir(path.join(memoryRoot, '.harness', 'v2', 'fixture-hub'), { recursive: true });
+  await writeFile(path.join(memoryRoot, '.harness', 'v2', 'fixture-hub', 'global.json'), 'synthetic note');
+  await writeFile(path.join(memoryRoot, 'private-metadata.txt'), 'synthetic private root marker');
+  f.bridge.config.localContext = { ...f.bridge.config.localContext, memoryRoot };
+  await call(f, 'browser_open', openArgs, engine);
+  const route = makeRoute(`${new URL(engine.page.url()).origin}/receiver-memory/private-metadata.txt`);
+  await engine.routes.http(route);
+  assert.equal(route.response, null);
+  assert.equal(route.aborted, true);
+});
+
+test('browser capture rejects a tree with multiply-linked ordinary files before rendering it', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const first = path.join(f.site, 'assets', 'ordinary.txt'), second = path.join(f.site, 'assets', 'second-fixture.txt');
+  await writeFile(first, 'synthetic public asset');
+  try { await link(first, second); }
+  catch (error) { if (['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV'].includes(error.code)) return t.skip('Test filesystem does not support hard links'); throw error; }
+  await assert.rejects(call(f, 'browser_open', openArgs, engine), { code: 'WEB_ARTIFACT_PATH_DENIED' });
+  assert.ok(!engine.calls.some(call => ['goto', 'screenshot'].includes(call[0])));
+  assert.ok(!f.hub.reports.some(report => report.body.frame_base64));
+  await rm(second);
+  const opened = await call(f, 'browser_open', openArgs, engine);
+  assert.ok(opened.preview_id);
+});
+
+test('old preview IDs, wrong branch/generation and invalid action arguments cannot control a preview', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const opened = await call(f, 'browser_open', openArgs, engine), local = { preview_id: opened.preview_id };
+  await assert.rejects(call(f, 'browser_snapshot', { preview_id: MEMBER }, engine), { code: 'BROWSER_PREVIEW_NOT_FOUND' });
+  const otherBinding = { ...f.bridge, config: { ...f.bridge.config,
+    localContext: { ...f.bridge.config.localContext, generation: 5 } } };
+  await assert.rejects(callBrowserPreviewTool(otherBinding, 'browser_click', { ...local, x: 0, y: 0 }),
+    { code: 'BROWSER_PREVIEW_NOT_FOUND' });
+  for (const [name, args] of [['browser_click', { ...local, x: 1280, y: 0 }], ['browser_click', { ...local, x: 0, y: 0, selector: '#button' }],
+    ['browser_click', { ...local, selector: 'div >> text=other' }], ['browser_fill', { ...local, selector: 'input', value: 'a'.repeat(2001) }],
+    ['browser_scroll', { ...local, delta_x: 0, delta_y: 2001 }], ['browser_snapshot', { ...local, url: 'https://outside.invalid/' }]]) {
+    await assert.rejects(call(f, name, args, engine), { code: 'BROWSER_PREVIEW_INVALID_ARGUMENT' });
+  }
+  assert.equal(f.hub.reports.length, 1);
+  engine.page.currentUrl = 'https://outside.invalid/';
+  await assert.rejects(call(f, 'browser_snapshot', local, engine), { code: 'BROWSER_PREVIEW_NAVIGATION_BLOCKED' });
+  assert.ok(engine.page.url().endsWith('/index.html'));
+});
+
+test('engine unavailability, frame over-limit, report failure and browser shutdown never fake a confirmation', async t => {
+  const f = await fixture(t);
+  await assert.rejects(callBrowserPreviewTool(f.bridge, 'browser_open', openArgs, { launchEngine: async () => {
+    throw new BrowserPreviewError('BROWSER_PREVIEW_UNAVAILABLE', 'synthetic unavailable');
+  } }), { code: 'BROWSER_PREVIEW_UNAVAILABLE' });
+  const engine = fakeEngine();
+  engine.frameBytes = Buffer.alloc(768 * 1024 + 1, 255);
+  engine.frameBytes[1] = 0xd8;
+  await assert.rejects(call(f, 'browser_open', openArgs, engine), { code: 'BROWSER_PREVIEW_FRAME_FAILED' });
+  assert.equal(engine.closed, true);
+  assert.equal(f.hub.reports.length, 0);
+
+  const failedOpen = fakeEngine();
+  f.hub.fail = true;
+  await assert.rejects(call(f, 'browser_open', openArgs, failedOpen), { code: 'BROWSER_PREVIEW_REPORT_FAILED' });
+  assert.equal(failedOpen.closed, true);
+  f.hub.fail = false;
+  const ready = fakeEngine(), opened = await call(f, 'browser_open', openArgs, ready), args = { preview_id: opened.preview_id };
+  f.hub.fail = true;
+  await assert.rejects(call(f, 'browser_snapshot', args, ready), error => error.code === 'BROWSER_PREVIEW_REPORT_FAILED' && error.details.reported === false);
+  f.hub.fail = false;
+  const snapshot = await call(f, 'browser_snapshot', args, ready);
+  assert.equal(snapshot.sequence, 3, 'retry uses a later sequence even when an older report was not confirmed');
+  f.hub.fail = true;
+  await assert.rejects(call(f, 'browser_close', args, ready), { code: 'BROWSER_PREVIEW_REPORT_FAILED' });
+  assert.equal(ready.closed, true);
+  assert.equal(ready.context.closed, true);
+  assert.equal(f.hub.reports.at(-1).body.state, 'closed');
+});
+
+test('idle frames report changes or a bounded heartbeat; shutdown removes all timers and browsers', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const opened = await call(f, 'browser_open', openArgs, engine, { idleIntervalMs: 25, heartbeatMs: 150 });
+  // Equal frames may be skipped until a heartbeat; a changed frame should be delivered.
+  engine.frameCounter += 1;
+  async function waitForReport(previous) {
+    const deadline = Date.now() + 2000;
+    while (f.hub.reports.length <= previous && Date.now() < deadline) await delay(20);
+    assert.ok(f.hub.reports.length > previous, 'idle frame not delivered');
+  }
+  await waitForReport(1);
+  assert.equal(f.hub.reports[1].body.action, 'idle');
+  const before = f.hub.reports.length;
+  await waitForReport(before);
+  assert.equal(f.hub.reports.at(-1).body.preview_id, opened.preview_id);
+  await closeBrowserPreviews();
+  assert.equal(engine.closed, true);
+  assert.equal(f.hub.reports.at(-1).body.state, 'closed');
+  const count = f.hub.reports.length;
+  await delay(120);
+  assert.equal(f.hub.reports.length, count);
+});
+
+function jpegSize(bytes) {
+  let offset = 2;
+  while (offset + 4 <= bytes.length) {
+    if (bytes[offset++] !== 0xff) return null;
+    while (bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker >= 0xd0 && marker <= 0xd7) continue;
+    const count = bytes.readUInt16BE(offset);
+    if (count < 2 || offset + count > bytes.length) return null;
+    if ([0xc0, 0xc1, 0xc2].includes(marker) && count >= 7)
+      return [bytes.readUInt16BE(offset + 5), bytes.readUInt16BE(offset + 3)];
+    offset += count;
+  }
+  return null;
+}
+
+test('actual isolated Chromium/Edge preview smoke (explicit opt-in)', {
+  skip: process.env.HARNESSHUB_BROWSER_SMOKE !== '1' ? 'Set HARNESSHUB_BROWSER_SMOKE=1 after restoring the isolated Playwright dependency.' : false,
+  timeout: 60000,
+}, async t => {
+  const f = await fixture(t);
+  // Synthetic project only. Never connect to the user's normal browser or any external target.
+  await writeFile(path.join(f.site, 'index.html'),
+    '<!doctype html><link rel="stylesheet" href="assets/style.css"><h1 id="label">Before</h1><input id="text"><button id="change">Click</button><p id="local">checking</p><p id="external">checking</p><script src="assets/logic.js"></script>');
+  await writeFile(path.join(f.site, 'assets', 'logic.js'),
+    "document.getElementById('change').addEventListener('click', () => { document.getElementById('label').textContent = 'After'; });" +
+    "fetch('assets/style.css').then(r => r.text()).then(() => document.getElementById('local').textContent = 'relative asset available');" +
+    "fetch('https://outside.invalid/').then(() => document.getElementById('external').textContent = 'unexpected').catch(() => document.getElementById('external').textContent = 'external blocked');");
+  let actualContext;
+  const launchEngine = async options => {
+    const browser = await launchBrowserPreviewEngine(options);
+    return { async newContext(options) { actualContext = await browser.newContext(options); return actualContext; },
+      on: browser.on.bind(browser), close: browser.close.bind(browser) };
+  };
+  const opened = await callBrowserPreviewTool(f.bridge, 'browser_open', openArgs, { ...idleLong, launchEngine });
+  const local = { preview_id: opened.preview_id };
+  const page = actualContext.pages()[0];
+  await page.getByText('relative asset available').waitFor({ state: 'visible', timeout: 5000 });
+  await page.getByText('external blocked').waitFor({ state: 'visible', timeout: 5000 });
+  const first = Buffer.from(f.hub.reports[0].body.frame_base64, 'base64');
+  assert.ok(first.length > 1000 && first.length <= 768 * 1024);
+  assert.deepEqual([...first.subarray(0, 2)], [0xff, 0xd8]);
+  assert.deepEqual(jpegSize(first), [1280, 720]);
+  await callBrowserPreviewTool(f.bridge, 'browser_click', { ...local, selector: '#change' }, idleLong);
+  assert.equal(await page.locator('#label').textContent(), 'After');
+  const second = Buffer.from(f.hub.reports.at(-1).body.frame_base64, 'base64');
+  assert.notEqual(hash(second), hash(first), 'real page changes after a real browser click');
+  await callBrowserPreviewTool(f.bridge, 'browser_fill', { ...local, selector: '#text', value: 'synthetic text' }, idleLong);
+  assert.equal(await page.locator('#text').inputValue(), 'synthetic text');
+  await callBrowserPreviewTool(f.bridge, 'browser_scroll', { ...local, delta_x: 0, delta_y: 100 }, idleLong);
+  await writeFile(path.join(f.site, 'index.html'), '<!doctype html><h1>Reloaded own project</h1>');
+  await callBrowserPreviewTool(f.bridge, 'browser_reload', local, idleLong);
+  const reloaded = Buffer.from(f.hub.reports.at(-1).body.frame_base64, 'base64');
+  assert.notEqual(hash(reloaded), hash(second));
+  await callBrowserPreviewTool(f.bridge, 'browser_close', local, idleLong);
+  assert.equal(f.hub.reports.at(-1).body.state, 'closed');
+});

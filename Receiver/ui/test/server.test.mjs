@@ -1,0 +1,795 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import {
+  browseRootsOf, createActions, createServer, describeStatus, envNames, failureHint, maskProxy, parseDescribe, parseLoginStatus, proxyOf, settingsOf, summarizeJournal, terminalProxyOf,
+  extensionsOf, extensionSecretsOf, CSP,
+} from '../server.mjs';
+import { saveBrowseRoots } from '../../common/browse-roots-cli.mjs';
+import { configuredBrowseRootsState, writeEndpointProfileSnapshot } from '../../common/endpoint-profile.mjs';
+import { validateSettings } from '../../common/runtime-settings.mjs';
+import { normalizeExtensions } from '../../common/extensions.mjs';
+// The page's pure editor logic (TypeScript with erasable syntax only; node strips the types).
+import * as browseRootsUi from '../app/src/lib/browse-roots.ts';
+import * as draftUi from '../app/src/lib/draft.ts';
+import * as settingsUi from '../app/src/lib/settings.ts';
+import * as extensionsUi from '../app/src/lib/extensions.ts';
+import * as logsUi from '../app/src/lib/logs.ts';
+
+const DESCRIBE = [
+  'hub\thttp://127.0.0.1:5617',
+  'credential\t/home/u/.config/harnesshub/receiver-credential.env',
+  'systemd\tyes',
+  'integration\tdsh-acp\tHarnessHub DSH ACP receiver\tDEEPSEEK_API_KEY',
+  'target\tdsh-acp\tharnesshub-dsh-connector\t/home/u/.config/harnesshub-dsh\t/home/u/.local/share/harnesshub-dsh\t/home/u/.config/systemd/user/harnesshub-dsh-connector.service',
+  '',
+].join('\n');
+
+test('describe output parses into integrations and installed targets', () => {
+  const state = parseDescribe(DESCRIBE);
+  assert.equal(state.hubUrl, 'http://127.0.0.1:5617');
+  assert.equal(state.systemd, true);
+  assert.deepEqual(state.integrations[0].secrets, ['DEEPSEEK_API_KEY']);
+  assert.equal(state.integrations[0].targets[0].service, 'harnesshub-dsh-connector');
+});
+
+test('env files yield names only', () => {
+  assert.deepEqual([...envNames('DEEPSEEK_API_KEY=sk-x\nEMPTY=\n# comment\nOTHER=y\n')], ['DEEPSEEK_API_KEY', 'OTHER']);
+});
+
+test('the journal summary keeps the last event and forgets failures before a newer start', () => {
+  const lines = [
+    'Started harnesshub-dsh-connector.service',
+    '{"ts":"1","level":"error","event":"startup-failed","code":"NETWORK","message":"0 NETWORK: fetch failed"}',
+    '{"ts":"2","level":"info","event":"discovery-mode"}',
+    '{"ts":"3","level":"info","event":"discovery-pending","discoveryId":"d1"}',
+    '{"ts":"4","level":"info","event":"event-queued"}',
+  ].join('\n');
+  assert.deepEqual(summarizeJournal(lines), { last: { event: 'discovery-pending', at: '3' }, failure: null });
+  const failed = summarizeJournal('{"ts":"5","level":"error","event":"startup-failed","code":"DISCOVERY_UNSUPPORTED","message":"no"}');
+  assert.equal(failed.failure.code, 'DISCOVERY_UNSUPPORTED');
+});
+
+test('status lines tell the user what to do next', () => {
+  const journal = event => ({ last: { event, at: 't' }, failure: null });
+  assert.equal(describeStatus({ active: 'active', journal: journal('connector-started') }).tone, 'ok');
+  assert.match(describeStatus({ active: 'active', journal: journal('discovery-pending') }).text, /发现好友/);
+  assert.equal(describeStatus({ active: 'active', journal: journal('discovery-retry') }).tone, 'warn');
+  const migrate = describeStatus({ active: 'failed', exitStatus: '5', journal: { last: null, failure: { code: 'CONFIG_INVALID', message: 'dsh.api_key_source "hub" is no longer supported' } } });
+  assert.equal(migrate.tone, 'error');
+  assert.match(migrate.text, /一键迁移/);
+  assert.match(describeStatus({ active: 'failed', exitStatus: '3', journal: { last: null, failure: null } }).text, /凭据/);
+  assert.equal(describeStatus({ active: 'inactive', exitStatus: '0', journal: { last: null, failure: null } }).tone, 'off');
+  assert.match(failureHint({ code: 'AUTH_REQUIRED', message: 'The Hub rejected the receiver credential (TOKEN_REVOKED)' }), /重新生成/);
+});
+
+test('authenticated Hub activity keeps a bounded journal from looking disconnected', () => {
+  const lines = [JSON.stringify({ ts: '0', event: 'connector-started' }),
+    ...Array.from({ length: 450 }, (_, i) => JSON.stringify({ ts: String(i + 1), event: 'context-refreshed' }))];
+  const journal = summarizeJournal(lines.slice(-400).join('\n'));
+  assert.equal(journal.last.event, 'hub-connected');
+  assert.equal(describeStatus({ active: 'active', mode: 'token', journal }).tone, 'ok');
+  const pending = summarizeJournal([JSON.stringify({ ts: '1', event: 'discovery-accepted' }), lines[1]].join('\n'));
+  assert.equal(pending.last.event, 'hub-connected');
+  const unknown = summarizeJournal(JSON.stringify({ ts: '1', event: 'event-queued' }));
+  assert.equal(describeStatus({ active: 'active', mode: 'token', journal: unknown }).tone, 'wait');
+});
+
+test('routine Hub activity preserves a native warning and respects the next lifecycle event', () => {
+  const entries = [{ ts: '1', event: 'native-error', kind: 'auth' },
+    { ts: '2', event: 'context-refreshed' }];
+  const summarize = () => summarizeJournal(entries.map(entry => JSON.stringify(entry)).join('\n'));
+  assert.equal(describeStatus({ active: 'active', journal: summarize() }).tone, 'warn');
+  entries.push({ ts: '3', event: 'discovery-mode' });
+  assert.equal(describeStatus({ active: 'active', journal: summarize() }).tone, 'wait');
+  entries.push({ ts: '4', event: 'context-refreshed' });
+  assert.equal(describeStatus({ active: 'active', journal: summarize() }).tone, 'ok');
+  assert.equal(describeStatus({ active: 'inactive', journal: summarize() }).tone, 'off');
+});
+
+/** A fake service.sh that records every call with its stdin. */
+function recorder(dir, { fail = new Set() } = {}) {
+  const calls = [];
+  const describe = DESCRIBE.replaceAll('/home/u/.config/harnesshub-dsh', dir);
+  return {
+    calls,
+    run: async (args, input) => {
+      calls.push({ args, input });
+      if (args[0] === 'describe') return { ok: true, code: 0, output: describe };
+      const key = args.join(' ');
+      return fail.has(key) ? { ok: false, code: 1, output: `错误：${key}` } : { ok: true, code: 0, output: `ok ${key}` };
+    },
+  };
+}
+
+test('install stores the token and secrets first, then installs with nothing on stdin', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-actions-'));
+  const fake = recorder(dir);
+  const actions = createActions({ run: fake.run });
+  const result = await actions.install({ integration: 'dsh-acp', instance: 'work', secrets: { DEEPSEEK_API_KEY: ' sk-x ' }, token: 'tok' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(fake.calls.filter(call => call.args[0] !== 'describe'), [
+    { args: ['dsh-acp@work', 'token'], input: 'tok\n' },
+    { args: ['dsh-acp@work', 'secret', 'DEEPSEEK_API_KEY'], input: 'sk-x\n' },
+    { args: ['dsh-acp@work', 'install'], input: '' },
+  ]);
+  // Outputs never echo the secret values.
+  assert.equal(result.output.includes('sk-x'), false);
+});
+
+test('a failing step stops the rest', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-actions-'));
+  const fake = recorder(dir, { fail: new Set(['dsh-acp@work secret DEEPSEEK_API_KEY']) });
+  const result = await createActions({ run: fake.run }).install({ integration: 'dsh-acp', instance: 'work', secrets: { DEEPSEEK_API_KEY: 'sk"x' } });
+  assert.equal(result.ok, false);
+  assert.equal(fake.calls.some(call => call.args[1] === 'install'), false);
+});
+
+test('inputs are validated before service.sh runs', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-actions-'));
+  const fake = recorder(dir);
+  const actions = createActions({ run: fake.run });
+  await assert.rejects(() => actions.install({ integration: 'nope' }), { status: 400 });
+  await assert.rejects(() => actions.install({ integration: 'dsh-acp', instance: 'Bad Name' }), { status: 400 });
+  await assert.rejects(() => actions.install({ integration: 'dsh-acp', secrets: { OTHER_KEY: 'x' } }), { status: 400 });
+  await assert.rejects(() => actions.secret({ target: 'dsh-acp', name: 'DEEPSEEK_API_KEY', value: 'a\nb' }), { status: 400 });
+  await assert.rejects(() => actions.action({ target: 'dsh-acp@missing', action: 'start' }), { status: 400 });
+  await assert.rejects(() => actions.action({ target: 'dsh-acp', action: 'rm -rf' }), { status: 400 });
+  await assert.rejects(() => actions.action({ target: '../x', action: 'start' }), { status: 400 });
+  assert.equal(fake.calls.some(call => call.args[0] !== 'describe'), false);
+});
+
+test('migration stores the key then reinstalls; uninstall --purge maps from purge', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-actions-'));
+  const fake = recorder(dir);
+  const actions = createActions({ run: fake.run });
+  await actions.migrate({ target: 'dsh-acp', secrets: { DEEPSEEK_API_KEY: 'sk-x' } });
+  await actions.action({ target: 'dsh-acp', action: 'purge' });
+  assert.deepEqual(fake.calls.filter(call => call.args[0] !== 'describe').map(call => call.args), [
+    ['dsh-acp', 'secret', 'DEEPSEEK_API_KEY'], ['dsh-acp', 'install'], ['dsh-acp', 'uninstall', '--purge'],
+  ]);
+});
+
+test('saving the credential restarts only instances without a token', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-actions-'));
+  const fake = recorder(dir);
+  const actions = createActions({ run: fake.run });
+  await actions.credential({ credential: 'hhr_x' });
+  assert.deepEqual(fake.calls.filter(call => call.args[0] !== 'describe').map(call => call.args), [['credential'], ['dsh-acp', 'restart']]);
+  assert.equal(fake.calls[0].input, 'hhr_x\n');
+  fake.calls.length = 0;
+  await writeFile(path.join(dir, 'token.env'), 'HARNESSHUB_TOKEN=t\n');
+  await actions.credential({ credential: 'hhr_x' });
+  assert.deepEqual(fake.calls.filter(call => call.args[0] !== 'describe').map(call => call.args), [['credential']]);
+});
+
+async function listen(options = {}) {
+  const { server, token } = createServer({
+    port: 0, token: 'test-token',
+    state: async () => ({ ok: true }),
+    actions: { action: async body => ({ ok: true, output: body.action }), logs: async () => 'log' },
+    ...options,
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { server, token, port: server.address().port };
+}
+
+function request(port, pathName, { host, token, method = 'GET', body, type } = {}) {
+  return new Promise((resolve, reject) => {
+    const http = import('node:http');
+    http.then(({ request: send }) => {
+      const req = send({ host: '127.0.0.1', port, path: pathName, method, headers: {
+        Host: host ?? `127.0.0.1:${port}`, ...(token ? { 'X-UI-Token': token } : {}), ...(type ? { 'Content-Type': type } : {}),
+      } }, response => {
+        let text = '';
+        response.on('data', chunk => { text += chunk; });
+        response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, text }));
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+  });
+}
+
+test('the server only answers loopback hosts and token-bearing API calls', async t => {
+  // createServer builds the host list from the port it is given, so bind first and recreate.
+  const probe = await listen();
+  const port = probe.port;
+  probe.server.close();
+  const { server } = createServer({ port, token: 'test-token', state: async () => ({ ok: true }), actions: { action: async body => ({ ok: true, output: body.action }) } });
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+
+  const page = await request(port, '/');
+  assert.equal(page.status, 200);
+  assert.match(page.text, /name="ui-token" content="test-token"/);
+  assert.equal(page.headers['content-security-policy'], CSP);
+  assert.match(CSP, /script-src 'self';/);
+  assert.equal(/unsafe-inline|unsafe-eval/.test(CSP), false);
+  assert.equal(page.text.includes('__UI_TOKEN__'), false);
+  assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/.test(page.text), false, 'the built page has no inline script');
+
+  // Built assets: served without the token (they hold no secrets), still only for loopback hosts.
+  const script = page.text.match(/src="(\/assets\/[^"]+\.js)"/)[1];
+  const asset = await request(port, script);
+  assert.equal(asset.status, 200);
+  assert.match(asset.headers['content-type'], /javascript/);
+  assert.equal((await request(port, script, { host: 'evil.example:80' })).status, 403);
+  assert.equal((await request(port, '/assets/missing.js')).status, 404);
+  assert.equal((await request(port, '/assets/../server.mjs')).status, 404);
+  assert.equal((await request(port, '/assets/%2e%2e%2fserver.mjs')).status, 404);
+  assert.equal((await request(port, '/assets/index.html')).status, 404);
+
+  assert.equal((await request(port, '/', { host: 'evil.example:80' })).status, 403);
+  assert.equal((await request(port, '/api/state', { host: `attacker.test:${port}`, token: 'test-token' })).status, 403);
+  assert.equal((await request(port, '/api/state')).status, 403);
+  assert.equal((await request(port, '/api/state', { token: 'wrong-token' })).status, 403);
+  assert.equal((await request(port, '/api/state', { token: 'test-token' })).status, 200);
+  assert.equal((await request(port, '/api/state', { host: `localhost:${port}`, token: 'test-token' })).status, 200);
+
+  const text = await request(port, '/api/action', { method: 'POST', token: 'test-token', body: '{"target":"dsh-acp","action":"start"}', type: 'text/plain' });
+  assert.equal(text.status, 400, 'a simple cross-site form post is refused');
+  const posted = await request(port, '/api/action', { method: 'POST', token: 'test-token', body: '{"target":"dsh-acp","action":"start"}', type: 'application/json' });
+  assert.equal(JSON.parse(posted.text).output, 'start');
+});
+
+// ----- official sign-in, proxy, experimental ------------------------------------------------
+const NOTE = 'Codex app-server 是实验性接口';
+const CODEX_DESCRIBE = (dir) => [
+  'hub\thttp://127.0.0.1:5617',
+  'credential\t/home/u/.config/harnesshub/receiver-credential.env',
+  'systemd\tyes',
+  `integration\tcodex-app-server\tHarnessHub Codex app-server receiver\t\tdevice browser api_key\tCODEX_BIN\t${NOTE}`,
+  `target\tcodex-app-server@win\tharnesshub-codex-app-server-win\t${dir}\t${dir}/data\t${dir}/unit.service`,
+  '',
+].join('\n');
+const WIN_EXE = '/mnt/c/Users/u/AppData/Local/OpenAI/Codex/bin/abc/codex.exe';
+
+function codexRecorder(dir) {
+  const calls = [];
+  return {
+    calls,
+    run: async (args, input, options) => {
+      calls.push({ args, input, bin: options?.env?.CODEX_BIN });
+      if (args[0] === 'describe') return { ok: true, code: 0, output: CODEX_DESCRIBE(dir) };
+      if (args[1] === 'candidates') return { ok: true, code: 0, output: `/usr/bin/codex\tWSL 里的 Codex\n${WIN_EXE}\tWindows 桌面端的 Codex\n` };
+      return { ok: true, code: 0, output: `ok ${args.join(' ')}` };
+    },
+  };
+}
+
+/** A child process stand-in for a sign-in that the test drives by hand. */
+function fakeChild() {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.pid = 999999;
+  child.kill = () => { child.killed = true; setImmediate(() => child.emit('close', null)); };
+  return child;
+}
+
+test('describe carries sign-in methods, the executable variable and the experimental note', () => {
+  const [integration] = parseDescribe(CODEX_DESCRIBE('/c')).integrations;
+  assert.deepEqual(integration.login, ['device', 'browser', 'api_key']);
+  assert.equal(integration.binVar, 'CODEX_BIN');
+  assert.equal(integration.experimental, NOTE);
+  assert.deepEqual(integration.secrets, []);
+  const [dsh] = parseDescribe(DESCRIBE).integrations;
+  assert.deepEqual(dsh.login, []);
+  assert.equal(dsh.experimental, null);
+});
+
+test('a Harness that is not signed in is told apart from a rejected Hub token', () => {
+  assert.match(failureHint({ code: 'CODEX_AUTH_REQUIRED', message: '' }), /登录/);
+  assert.match(failureHint({ code: 'AUTH_REQUIRED', message: '' }), /接入 Token/);
+  assert.match(failureHint({ code: 'DISCOVERY_CONFLICT', message: '' }), /删除这位好友/);
+});
+
+test('sign-in status and proxy are read without exposing secrets', () => {
+  assert.deepEqual(parseLoginStatus('signed_in\tChatGPT 账号\n'), { state: 'signed_in', summary: 'ChatGPT 账号' });
+  assert.deepEqual(parseLoginStatus('signed_out\t未登录'), { state: 'signed_out', summary: '未登录' });
+  assert.equal(parseLoginStatus('错误：x').state, 'unknown');
+  assert.equal(maskProxy('http://user:secret@127.0.0.1:7890'), 'http://***@127.0.0.1:7890');
+  assert.equal(maskProxy('http://tok3n@proxy:8080'), 'http://***@proxy:8080', 'a bare token is user-info too');
+  assert.equal(maskProxy('socks5h://127.0.0.1:1080'), 'socks5h://127.0.0.1:1080');
+  const proxy = proxyOf('HTTPS_PROXY=http://user:secret@127.0.0.1:7890\nNO_PROXY=127.0.0.1,localhost\n');
+  assert.deepEqual(proxy, { url: 'http://***@127.0.0.1:7890', noProxy: '127.0.0.1,localhost' });
+  assert.equal(proxyOf(''), null);
+});
+
+test('an experimental install needs the confirmation and passes it on; the executable must be a listed one', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-codex-'));
+  const fake = codexRecorder(dir);
+  const actions = createActions({ run: fake.run });
+  await assert.rejects(() => actions.install({ integration: 'codex-app-server', instance: 'win' }), { status: 400 });
+  await assert.rejects(() => actions.install({ integration: 'codex-app-server', instance: 'x', acceptExperimental: true, bin: '/tmp/evil' }), { status: 400 });
+  assert.equal(fake.calls.some(call => call.args[1] === 'install'), false);
+  const result = await actions.install({ integration: 'codex-app-server', instance: 'two', acceptExperimental: true, bin: WIN_EXE });
+  assert.equal(result.ok, true);
+  const install = fake.calls.find(call => call.args[1] === 'install');
+  assert.deepEqual(install.args, ['codex-app-server@two', 'install', '--accept-experimental']);
+  assert.equal(install.bin, WIN_EXE);
+  assert.deepEqual((await actions.candidates('codex-app-server')).map(item => item.path), ['/usr/bin/codex', WIN_EXE]);
+});
+
+test('the proxy is set through stdin and can be cleared', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-codex-'));
+  const fake = codexRecorder(dir);
+  const actions = createActions({ run: fake.run });
+  await actions.proxy({ target: 'codex-app-server@win', url: 'http://u:p@127.0.0.1:7890', noProxy: 'corp.internal' });
+  await actions.proxy({ target: 'codex-app-server@win', clear: true });
+  await assert.rejects(() => actions.proxy({ target: 'codex-app-server@win', url: 'http://a\nb' }), { status: 400 });
+  const calls = fake.calls.filter(call => call.args[1] === 'proxy');
+  assert.deepEqual(calls.map(call => [call.args.slice(1), call.input]), [
+    [['proxy', 'set'], 'http://u:p@127.0.0.1:7890\ncorp.internal\n'],
+    [['proxy', 'clear'], ''],
+  ]);
+});
+
+test('model settings go through the installed instance CLI without starting or restarting it', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-settings-'));
+  const fake = codexRecorder(dir);
+  const actions = createActions({ run: fake.run });
+  const settings = { model: 'fixed-model', reasoning_effort: 'high' };
+  assert.equal((await actions.settings({ target: 'codex-app-server@win', settings })).ok, true);
+  const calls = fake.calls.filter(call => call.args[0] !== 'describe');
+  assert.deepEqual(calls.map(call => call.args), [['codex-app-server@win', 'settings', 'set']]);
+  assert.deepEqual(JSON.parse(calls[0].input), settings);
+  await assert.rejects(() => actions.settings({ target: 'codex-app-server@missing', settings }), { status: 400 });
+  await assert.rejects(() => actions.settings({ target: 'codex-app-server@win', settings: { ...settings, extra: true } }), { status: 400 });
+  const version = settingsOf({ codex: {} }).version;
+  // Claude Code installs keep their settings under `claude` (claude-code/service.conf INTEGRATION_SETTINGS_SECTION).
+  assert.deepEqual({ ...settingsOf({ claude: { model: 'sonnet', reasoning_effort: null } }), version: undefined },
+    { section: 'claude', model: 'sonnet', reasoning_effort: null, version: undefined });
+  // Antigravity installs keep their settings under `antigravity` (antigravity/service.conf INTEGRATION_SETTINGS_SECTION).
+  assert.deepEqual({ ...settingsOf({ antigravity: { model: 'gemini-3.8-flash', reasoning_effort: 'high' } }), version: undefined },
+    { section: 'antigravity', model: 'gemini-3.8-flash', reasoning_effort: 'high', version: undefined });
+  await actions.settings({ target: 'codex-app-server@win', settings, expectedVersion: version });
+  assert.deepEqual(fake.calls.at(-1).args, ['codex-app-server@win', 'settings', 'set', version]);
+  await assert.rejects(() => actions.settings({ target: 'codex-app-server@win', settings, expectedVersion: 'invalid' }), { status: 400 });
+});
+
+test('a legal full Unicode model directory crosses the authenticated HTTP body boundary', async t => {
+  const probe = await listen();
+  const port = probe.port;
+  await new Promise(resolve => probe.server.close(resolve));
+  let received;
+  const { server } = createServer({ port, token: 'test-token', state: async () => ({}),
+    actions: { settings: async body => { received = body; return { ok: true }; } } });
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const settings = { model: null, reasoning_effort: null, models: Array.from({ length: 32 }, (_, index) => ({
+    model_id: `${index}${'模'.repeat(510)}`, reasoning_efforts: Array.from({ length: 16 }, (_, level) => `${level}${'级'.repeat(62)}`) })),
+    prices: Array.from({ length: 32 }, (_, index) => ({ model_id: `${index}${'模'.repeat(510)}`, currency: 'USD',
+      input_per_million: '999999999999999999.999999', output_per_million: '999999999999999999.999999',
+      cache_read_per_million: '999999999999999999.999999', cache_write_per_million: '999999999999999999.999999' })) };
+  const body = JSON.stringify({ target: 'codex-app-server', settings });
+  assert.ok(Buffer.byteLength(body) > 64 * 1024 && Buffer.byteLength(body) < 256 * 1024);
+  const response = await request(port, '/api/settings', { method: 'POST', token: 'test-token', type: 'application/json', body });
+  assert.equal(response.status, 200);
+  assert.deepEqual(received.settings, settings);
+});
+
+test('settings draft follows clean external changes, keeps drafts on conflict, blocks stale saves and resets after its own save', () => {
+  const price = { model_id: 'priced-model', currency: 'USD', input_per_million: '1.25', output_per_million: '2', cache_read_per_million: '0', cache_write_per_million: null };
+  const initial = { section: 'codex', model: 'initial-default', reasoning_effort: null, models: [{ model_id: 'initial-model', reasoning_efforts: [] }], prices: [price], version: 'a'.repeat(64) };
+  const saved = { section: 'codex', model: 'saved-default', reasoning_effort: null, models: [{ model_id: 'saved-model', reasoning_efforts: ['high'] }], prices: [{ ...price, currency: 'CNY' }], version: 'b'.repeat(64) };
+  const kind = settingsUi.settingsKind;
+  let draft = draftUi.createDraft(kind, initial);
+  assert.equal(draft.form.models[0].noEffort, true);
+  draft = draftUi.syncDraft(kind, draft, { ...initial, model: 'external-default', version: 'c'.repeat(64) });
+  assert.equal(draft.form.model, 'external-default', 'clean editor failed to follow external changes');
+  const edited = { ...draft.form, model: 'draft', prices: draft.form.prices.map(row => ({ ...row, amounts: { ...row.amounts, input_per_million: '99' } })) };
+  draft = draftUi.editDraft(draft, edited);
+  draft = draftUi.syncDraft(kind, draft, initial);
+  assert.equal(draft.form.model, 'draft');
+  assert.equal(draft.form.prices[0].amounts.input_per_million, '99', 'external refresh discarded price draft');
+  assert.equal(draft.conflict, true);
+  assert.equal(draftUi.canSave(draft), false, 'stale draft could be submitted');
+  draft = draftUi.reloadDraft(kind, draft);
+  assert.equal(draft.form.model, 'initial-default');
+  assert.equal(draft.form.prices[0].amounts.input_per_million, '1.25');
+  assert.equal(draft.form.prices[0].amounts.cache_write_per_million, '');
+  assert.equal(draftUi.canSave(draft), true);
+  draft = draftUi.editDraft(draft, { ...draft.form, prices: draft.form.prices.map(row => ({ ...row, currency: 'usd' })) });
+  const payload = settingsUi.formToSettings(draft.form);
+  assert.equal(draft.baseline, initial.version, 'save must carry the version the draft started from');
+  assert.deepEqual(payload.prices, [price]);
+  assert.deepEqual(validateSettings(payload, 'codex').prices, [price], 'page payload must pass the server validator');
+  draft = draftUi.beginSave(draft);
+  draft = draftUi.syncDraft(kind, draft, saved); // the page's own post-save refresh
+  draft = draftUi.endSave(kind, draft, true);
+  assert.equal(draft.baseline, saved.version);
+  assert.equal(draft.form.model, 'saved-default');
+  assert.equal(draft.form.prices[0].currency, 'CNY');
+  assert.equal(draft.conflict, false, 'own post-save refresh was misclassified as an external conflict');
+  assert.equal(draft.dirty, false);
+  // A save whose refresh was never seen cannot be followed by another possibly stale save.
+  const unseen = draftUi.endSave(kind, draftUi.beginSave(draftUi.editDraft(draft, { ...draft.form, model: 'x' })), true);
+  assert.equal(unseen.conflict, true);
+  // A failed save keeps the draft but still notices a change that arrived meanwhile.
+  let failing = draftUi.beginSave(draftUi.editDraft(draft, { ...draft.form, model: 'y' }));
+  failing = draftUi.syncDraft(kind, failing, { ...saved, version: 'd'.repeat(64) });
+  failing = draftUi.endSave(kind, failing, false);
+  assert.equal(failing.form.model, 'y');
+  assert.equal(failing.conflict, true);
+});
+
+test('settings form checks problems before saving and round-trips through raw JSON', () => {
+  const form = settingsUi.settingsToForm({ section: 'dsh', model: null, reasoning_effort: '', version: 'a'.repeat(64),
+    models: [{ model_id: '["deepseek","v4"]', reasoning_efforts: ['', 'high'] }], prices: [] });
+  assert.equal(form.effortMode, 'default');
+  assert.ok(settingsUi.effortColumns(form).includes(''), 'DSH offers the provider-default level');
+  assert.deepEqual(settingsUi.settingsProblems(form), []);
+  const broken = { ...form,
+    models: [...form.models, { ...form.models[0], key: 'k2', efforts: [] }],
+    prices: [{ key: 'p', model_id: 'm', currency: 'us', amounts: { input_per_million: '-1', output_per_million: '1.1234567', cache_read_per_million: '', cache_write_per_million: '0' } }] };
+  const messages = settingsUi.settingsProblems(broken).map(item => item.message).join('\n');
+  assert.match(messages, /重复/);
+  assert.match(messages, /至少勾选一个级别/);
+  assert.match(messages, /币种/);
+  assert.match(messages, /输入单价/);
+  assert.match(messages, /输出单价/);
+  const json = settingsUi.settingsToJson(form);
+  const parsed = settingsUi.jsonToSettingsForm(json, 'dsh');
+  assert.deepEqual(settingsUi.formToSettings(parsed.form), settingsUi.formToSettings(form));
+  assert.equal(validateSettings(settingsUi.formToSettings(parsed.form), 'dsh').reasoning_effort, '');
+  assert.match(settingsUi.jsonToSettingsForm('{', 'dsh').error, /JSON/);
+  assert.match(settingsUi.jsonToSettingsForm('{"model":null,"extra":1}', 'dsh').error, /extra/);
+  assert.deepEqual(settingsUi.unpricedModels(form), ['["deepseek","v4"]']);
+});
+
+test('settings editor preserves optional providers and permits same model under different providers', () => {
+  const models = [{ provider: 'alpha', model_id: 'same', reasoning_efforts: [] },
+    { provider: 'beta', model_id: 'same', reasoning_efforts: ['high'] }, { model_id: 'same', reasoning_efforts: [] }];
+  const form = settingsUi.settingsToForm({ section: 'codex', model: null, reasoning_effort: null, models });
+  assert.deepEqual(settingsUi.settingsProblems(form), []);
+  assert.deepEqual(settingsUi.unpricedModels(form), ['same']);
+  const parsed = settingsUi.jsonToSettingsForm(settingsUi.settingsToJson(form), 'codex');
+  assert.deepEqual(settingsUi.formToSettings(parsed.form).models, models);
+  assert.deepEqual(validateSettings(settingsUi.formToSettings(parsed.form), 'codex').models.map(item => item.provider), [undefined, 'alpha', 'beta']);
+  form.models[1].provider = 'alpha';
+  assert.match(settingsUi.settingsProblems(form).map(item => item.message).join(), /重复/);
+  form.models[1].provider = 'x\n';
+  assert.match(settingsUi.settingsProblems(form).map(item => item.message).join(), /Provider/);
+});
+
+test('native settings failure is visible while the service is still active', () => {
+  const journal = summarizeJournal('{"ts":"2026-10-31T00:00:00Z","event":"session-settings-failed","code":"RUNTIME_SETTINGS_INVALID"}');
+  const status = describeStatus({ active: 'active', sub: 'running', exitStatus: '0', journal, mode: 'discovery' });
+  assert.equal(status.tone, 'warn');
+  assert.match(status.text, /修正模型设置并重启/);
+  assert.match(status.text, /新开会话/);
+});
+
+test('extension editor keeps drafts on external updates and saves through the authenticated CLI without restart', async () => {
+  const definitions = [{ extension_id: 'fixture.docs', kind: 'mcp', display_name: 'Fixed docs',
+    mcp: { transport: 'http', url: 'https://example.invalid/mcp', headers_env: {}, bearer_token_env: 'FIXTURE_TOKEN' } }];
+  const local = extensionsOf({ codex: {}, extensions: definitions });
+  // Claude Code verifies exclusive loading per session, so its catalog is exclusive like Codex.
+  assert.equal(extensionsOf({ claude: {}, extensions: definitions }).exclusive, true);
+  assert.equal(extensionsOf({ claude: {}, extensions: definitions }).version, local.version);
+  assert.equal(JSON.stringify(local).includes('FIXTURE_TOKEN'), true, 'local editor needs variable names, never values');
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-extensions-'));
+  const fake = recorder(dir), actions = createActions({ run: fake.run });
+  await actions.extensions({ target: 'dsh-acp', definitions, expectedVersion: local.version });
+  const writes = fake.calls.filter(call => call.args[1] === 'extensions');
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].args, ['dsh-acp', 'extensions', 'set', local.version]);
+  assert.equal(fake.calls.some(call => ['restart', 'start'].includes(call.args[1])), false);
+  await assert.rejects(actions.extensions({ target: 'dsh-acp', definitions, expectedVersion: local.version + '\n' }), { status: 400 });
+  const kind = extensionsUi.extensionsKind;
+  const saved = { ...local, version: 'c'.repeat(64) };
+  let draft = draftUi.createDraft(kind, local);
+  draft = draftUi.editDraft(draft, { rows: draft.form.rows.map(row => ({ ...row, display_name: 'Draft name' })) });
+  draft = draftUi.syncDraft(kind, draft, { ...local, version: 'b'.repeat(64) });
+  assert.equal(draft.form.rows[0].display_name, 'Draft name');
+  assert.equal(draftUi.canSave(draft), false);
+  draft = draftUi.createDraft(kind, local);
+  assert.equal(draftUi.canSave(draft), true);
+  const sent = extensionsUi.formToDefinitions(draft.form);
+  assert.equal(draft.baseline, local.version);
+  assert.equal(sent[0].mcp.bearer_token_env, 'FIXTURE_TOKEN');
+  assert.deepEqual(normalizeExtensions(sent), local.definitions, 'form round trip changed the definition');
+  draft = draftUi.endSave(kind, draftUi.syncDraft(kind, draftUi.beginSave(draft), saved), true);
+  assert.equal(draft.baseline, saved.version);
+  assert.equal(draft.conflict, false);
+});
+
+test('extension form validates rows like the server and round-trips stdio, skill and JSON definitions', () => {
+  const definitions = [
+    { extension_id: 'tool', display_name: 'Tool', kind: 'mcp', mcp: { transport: 'stdio', command: '/usr/bin/tool', args: ['--a', 'b c'], env: { KEY: 'TOOL_KEY' } } },
+    { extension_id: 'notes', display_name: 'Notes', kind: 'skill', description: 'Fixed', skill: { path: '/home/u/skills/notes/SKILL.md' } },
+  ];
+  const form = extensionsUi.extensionsToForm({ definitions, version: 'a'.repeat(64) });
+  assert.equal(extensionsUi.extensionProblems(form).size, 0);
+  assert.deepEqual(normalizeExtensions(extensionsUi.formToDefinitions(form)), normalizeExtensions(definitions));
+  const parsed = extensionsUi.jsonToExtensionsForm(JSON.stringify(definitions));
+  assert.deepEqual(extensionsUi.formToDefinitions(parsed.form), extensionsUi.formToDefinitions(form));
+  assert.match(extensionsUi.jsonToExtensionsForm('{}').error, /数组/);
+  const bad = { rows: [
+    { ...form.rows[1], skillPath: 'relative/SKILL.md' },
+    { ...extensionsUi.newExtensionRow('mcp'), extension_id: 'hub', display_name: 'X', url: 'https://u:p@example.invalid/mcp',
+      headers: [{ key: 'h', name: 'X-Key', value: 'not a name' }] },
+  ] };
+  const problems = [...extensionsUi.extensionProblems(bad).values()].flat().join('\n');
+  assert.match(problems, /SKILL\.md 的绝对路径/);
+  assert.match(problems, /保留名/);
+  assert.match(problems, /账号/);
+  assert.match(problems, /环境变量名/);
+  const shared = { version: 'a'.repeat(64), bindings: { keep: '/opt/keep', gone: '/opt/old' }, entries: [
+    { mcp_id: 'gone', display_name: 'Gone', mcp: { transport: 'stdio', command: null } },
+    { mcp_id: 'new', display_name: 'New', mcp: { transport: 'stdio', command: null } },
+    { mcp_id: 'web', display_name: 'Web', mcp: { transport: 'http', url: 'https://example.invalid' } },
+  ] };
+  assert.deepEqual(extensionsUi.bindingsToSave(shared, { bindings: { gone: '  ', new: '/opt/new', web: '/ignored' } }), { keep: '/opt/keep', new: '/opt/new' });
+});
+
+test('log lines from journalctl are split into time, level, event and fields', () => {
+  const lines = logsUi.parseLogs([
+    '2026-11-07T10:00:01+0800 host node[1]: {"ts":"2026-11-07T02:00:01.000Z","level":"error","event":"startup-failed","code":"NETWORK"}',
+    '2026-11-07T10:00:02+0800 host systemd[1]: Started fixed.service.',
+    '-- Boot abc --',
+  ].join('\n'));
+  assert.equal(lines.length, 2);
+  assert.deepEqual([lines[0].time, lines[0].level, lines[0].event, lines[0].fields], ['10:00:01', 'error', 'startup-failed', [['code', 'NETWORK']]]);
+  assert.equal(lines[1].level, 'plain');
+  assert.equal(logsUi.matchesFilter(lines[0], 'network', new Set(['error'])), true);
+  assert.equal(logsUi.matchesFilter(lines[0], '', new Set(['info'])), false);
+});
+
+test('only registered extension credential references can use the local secret action; no value is returned', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-extension-secrets-'));
+  const definition = { extension_id: 'fixed', kind: 'mcp', display_name: 'Fixed', mcp: {
+    transport: 'http', url: 'https://example.invalid/mcp', bearer_token_env: 'FIXTURE_MCP_KEY' } };
+  await writeFile(path.join(dir, 'config.json'), JSON.stringify({ codex: {}, extensions: [definition] }));
+  const fake = recorder(dir), actions = createActions({ run: fake.run });
+  assert.deepEqual(extensionSecretsOf({ extensions: [definition] }), ['FIXTURE_MCP_KEY']);
+  assert.deepEqual(extensionSecretsOf({ hub: { token_env: 'FIXTURE_MCP_KEY' }, extensions: [definition] }), []);
+  const result = await actions.secret({ target: 'dsh-acp', name: 'FIXTURE_MCP_KEY', value: 'SYNTHETIC_EXTENSION_SECRET' });
+  assert.equal(result.ok, true);
+  assert.equal(result.output.includes('SYNTHETIC_EXTENSION_SECRET'), false);
+  assert.equal(fake.calls.at(-1).input, 'SYNTHETIC_EXTENSION_SECRET\n');
+  await assert.rejects(actions.secret({ target: 'dsh-acp', name: 'UNREGISTERED_KEY', value: 'SYNTHETIC_EXTENSION_SECRET' }), { status: 400 });
+  await assert.rejects(actions.secret({ target: 'dsh-acp', name: 'HARNESSHUB_TOKEN', value: 'SYNTHETIC_EXTENSION_SECRET' }), { status: 400 });
+  await writeFile(path.join(dir, 'config.json'), JSON.stringify({ codex: {}, extensions: [] }));
+  await assert.rejects(actions.secret({ target: 'dsh-acp', name: 'FIXTURE_MCP_KEY', value: 'SYNTHETIC_EXTENSION_SECRET' }), { status: 400 });
+});
+
+test('shared MCP binding edits only send local commands through the existing CLI with a CAS version', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-shared-bindings-'));
+  const fake = recorder(dir), actions = createActions({ run: fake.run });
+  const id = '00000000-0000-4000-8000-000000000001', bindings = { [id]: path.join(dir, 'fixed-server') };
+  const version = 'a'.repeat(64);
+  await actions.sharedBindings({ target: 'dsh-acp', bindings, expectedVersion: version });
+  assert.deepEqual(fake.calls.at(-1).args, ['dsh-acp', 'extensions', 'bindings-set', version]);
+  assert.deepEqual(JSON.parse(fake.calls.at(-1).input), bindings);
+  assert.equal(fake.calls.some(call => ['start', 'restart'].includes(call.args[1])), false);
+  await assert.rejects(actions.sharedBindings({ target: 'dsh-acp', bindings: { [id]: 'relative' }, expectedVersion: version }));
+});
+
+test('an API key sign-in goes on stdin; a device sign-in runs as a job the page follows and can cancel', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-codex-'));
+  const fake = codexRecorder(dir);
+  const started = [];
+  const actions = createActions({ run: fake.run, start: args => { const child = fakeChild(); started.push({ args, child }); return child; } });
+  await assert.rejects(() => actions.login({ target: 'codex-app-server@win', method: 'password' }), { status: 400 });
+  await actions.login({ target: 'codex-app-server@win', method: 'api_key', key: ' sk-test ' });
+  assert.deepEqual(fake.calls.find(call => call.args[1] === 'login').input, 'sk-test\n');
+
+  const first = await actions.login({ target: 'codex-app-server@win', method: 'device' });
+  assert.equal(started.length, 1);
+  assert.deepEqual(started[0].args, ['codex-app-server@win', 'login', 'device']);
+  const again = await actions.login({ target: 'codex-app-server@win', method: 'device' });
+  assert.equal(again.job, first.job, 'one sign-in per instance');
+  await assert.rejects(() => actions.login({ target: 'codex-app-server@win', method: 'api_key', key: 'sk-x' }), { status: 400 }, 'no API key sign-in while another runs');
+  started[0].child.stdout.write('1. Open \u001b[94mhttps://auth.openai.com/codex/device\u001b[0m\r\n2. Code \u001b[94mABCD-12345\u001b[0m\n');
+  await new Promise(resolve => setImmediate(resolve));
+  const progress = actions.loginProgress(first.job);
+  assert.equal(progress.done, false);
+  assert.equal(progress.output, '1. Open https://auth.openai.com/codex/device\n2. Code ABCD-12345\n');
+  started[0].child.emit('close', 0);
+  assert.deepEqual({ done: actions.loginProgress(first.job).done, ok: actions.loginProgress(first.job).ok }, { done: true, ok: true });
+
+  const second = await actions.login({ target: 'codex-app-server@win', method: 'browser' });
+  assert.notEqual(second.job, first.job);
+  actions.loginCancel({ job: second.job });
+  const cancelled = actions.loginProgress(second.job);
+  assert.equal(cancelled.done, true);
+  assert.equal(cancelled.ok, false);
+  assert.match(cancelled.output, /已取消/);
+  assert.equal(started[1].child.killed, true);
+
+  // Shutting the page down stops what is still running.
+  await new Promise(resolve => setImmediate(resolve));
+  await actions.login({ target: 'codex-app-server@win', method: 'device' });
+  actions.stopLogins();
+  assert.equal(started[2].child.killed, true);
+});
+
+test('a sign-in nobody finishes stops at the timeout', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-codex-'));
+  const child = fakeChild();
+  const actions = createActions({ run: codexRecorder(dir).run, start: () => child, loginTimeoutMs: 30 });
+  const { job } = await actions.login({ target: 'codex-app-server@win', method: 'device' });
+  await new Promise(resolve => setTimeout(resolve, 80));
+  const progress = actions.loginProgress(job);
+  assert.equal(progress.done, true);
+  assert.match(progress.output, /超时/);
+});
+
+test('an authorization code goes to the running sign-in\'s stdin and is never echoed back', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-codex-'));
+  const child = fakeChild();
+  child.stdin = new PassThrough();
+  const written = [];
+  child.stdin.on('data', chunk => written.push(String(chunk)));
+  const actions = createActions({ run: codexRecorder(dir).run, start: () => child });
+  await assert.rejects(async () => actions.loginCode({ job: 'missing', code: 'x' }), { status: 400 });
+  const { job } = await actions.login({ target: 'codex-app-server@win', method: 'browser' });
+  child.stdout.write('If the browser didn\'t open, visit: https://claude.com/cai/oauth/authorize?code=true\nPaste code here if prompted >');
+  for (const code of ['', 'two\nlines', 'has space', 'x'.repeat(2049)]) {
+    await assert.rejects(async () => actions.loginCode({ job, code }), { status: 400 }, JSON.stringify(code.slice(0, 20)));
+  }
+  const answer = actions.loginCode({ job, code: ' abc123#state-xyz ' });
+  assert.equal(answer.ok, true);
+  const callbackUrl = `https://antigravity.google/oauth-callback?state=${'s'.repeat(64)}&code=4/0Aean${'c'.repeat(520)}&scope=openid`;
+  assert.equal(actions.loginCode({ job, code: callbackUrl }).ok, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(written, ['abc123#state-xyz\n', `${callbackUrl}\n`]);
+  assert.ok(!actions.loginProgress(job).output.includes('abc123'), 'the code is not part of the followed output');
+  child.emit('close', 0);
+  await assert.rejects(async () => actions.loginCode({ job, code: 'late' }), { status: 400 });
+});
+
+test('the terminal proxy is offered to fill in only when it carries no account', () => {
+  assert.deepEqual(terminalProxyOf({ HTTPS_PROXY: 'http://127.0.0.1:7897' }), { url: 'http://127.0.0.1:7897', fill: 'http://127.0.0.1:7897' });
+  assert.deepEqual(terminalProxyOf({ http_proxy: 'http://u:secret@10.0.0.1:3128' }), { url: 'http://***@10.0.0.1:3128', fill: null });
+  assert.equal(terminalProxyOf({}), null);
+  assert.equal(terminalProxyOf({ HTTPS_PROXY: 'http://x:1/$(id)' }), null);
+});
+
+test('a turn the Harness keeps retrying explains the long "thinking"', () => {
+  const journal = lines => summarizeJournal(lines.join('\n'));
+  const retrying = journal([
+    '{"ts":"1","level":"info","event":"connector-started","projects":1}',
+    '{"ts":"2","level":"warn","event":"native-retrying","kind":"network"}',
+  ]);
+  assert.deepEqual(retrying.last, { event: 'native-retrying', at: '2', kind: 'network' });
+  const status = describeStatus({ active: 'active', journal: retrying });
+  assert.equal(status.tone, 'warn');
+  assert.match(status.text, /代理/);
+  const done = journal(['{"ts":"3","level":"info","event":"turn-done","outcome":"no_public_reply","status":"completed"}']);
+  assert.deepEqual(describeStatus({ active: 'active', journal: done }), { tone: 'ok', text: '工作中（上一轮没有在 Hub 发言）' });
+  const refused = journal(['{"ts":"4","level":"warn","event":"codex-request-unsupported","method":"mcpServer/elicitation/request"}']);
+  assert.match(describeStatus({ active: 'active', journal: refused }).text, /mcpServer\/elicitation\/request/);
+});
+
+
+test('model price settings reach the same installed CLI with explicit free and unknown values', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-price-settings-'));
+  const fake = codexRecorder(dir);
+  const actions = createActions({ run: fake.run });
+  const settings = { model: null, reasoning_effort: null, prices: [{ model_id: 'fixed-model', currency: 'USD',
+    input_per_million: '1', output_per_million: '2', cache_read_per_million: '0', cache_write_per_million: null }] };
+  const result = await actions.settings({ target: 'codex-app-server@win', settings });
+  assert.equal(result.ok, true);
+  assert.deepEqual(JSON.parse(fake.calls.at(-1).input), settings);
+  assert.deepEqual(fake.calls.at(-1).args, ['codex-app-server@win', 'settings', 'set']);
+});
+
+test('browseRootsOf inspects configured roots, drop reasons and live published snapshot; saveBrowseRoots enforces CAS', async () => {
+  const { mkdir } = await import('node:fs/promises');
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-browse-roots-'));
+  const workspace = path.join(dir, 'workspace');
+  const extra = path.join(dir, 'extra');
+  const missing = path.join(dir, 'missing');
+  const stateDir = path.join(dir, 'state');
+  await mkdir(workspace, { recursive: true });
+  await mkdir(extra, { recursive: true });
+  const configFile = path.join(dir, 'config.json');
+  const initialConfig = { hub: { base_url: 'http://127.0.0.1:5617', browse_roots: [extra, missing] }, dsh: { workspace }, state_dir: stateDir };
+  await writeFile(configFile, JSON.stringify(initialConfig, null, 2));
+  await writeEndpointProfileSnapshot(stateDir, {
+    profile: { display_name: 'Test', default_workspace: workspace, path_kind: 'posix', browse_roots: [workspace] },
+    installationId: 'inst-1',
+    instanceId: 'run-1',
+    pid: 4242,
+    syncedAt: '2026-11-24T12:00:00.000Z',
+  });
+
+  // Non-blocking poll returns config + snapshot immediately even when directory diagnostics are stalled.
+  let releaseInspect;
+  let inspectCalls = 0;
+  const slowInspect = async () => {
+    inspectCalls++;
+    await new Promise(resolve => { releaseInspect = resolve; });
+    return { defaultWorkspace: workspace, pathKind: 'posix', published: [workspace, extra], entries: [
+      { raw: workspace, source: 'default_workspace', status: 'published', reason: null, canonical: workspace },
+      { raw: extra, source: 'config', status: 'published', reason: null, canonical: extra },
+      { raw: missing, source: 'config', status: 'dropped', reason: 'not_found', canonical: null },
+    ], limit: 16 };
+  };
+  const immediate = await browseRootsOf(initialConfig, 'dsh', {}, {
+    targetKey: 'dsh-acp-nonblocking', active: 'active', mainPid: 4242, waitDiagnostics: false, inspect: slowInspect,
+  });
+  assert.deepEqual(immediate.configured, [extra, missing]);
+  assert.deepEqual(immediate.live?.browseRoots, [workspace]);
+  assert.equal(immediate.live?.isCurrent, true);
+  assert.equal(immediate.diagnostics?.state, 'pending');
+  assert.equal(immediate.effective, null);
+  assert.equal(inspectCalls, 1);
+
+  // Stopped or mismatched PID marks snapshot as last published ("上次发布"), not current.
+  const stoppedView = await browseRootsOf(initialConfig, 'dsh', {}, {
+    targetKey: 'dsh-acp-nonblocking', active: 'inactive', mainPid: null, waitDiagnostics: false, inspect: slowInspect,
+  });
+  assert.equal(stoppedView.live?.isCurrent, false);
+  assert.match(browseRootsUi.browseRootsPublishedTitle(stoppedView, false), /上次对外发布/);
+  const oldPidView = await browseRootsOf(initialConfig, 'dsh', {}, {
+    targetKey: 'dsh-acp-nonblocking', active: 'active', mainPid: 9999, waitDiagnostics: false, inspect: slowInspect,
+  });
+  assert.equal(oldPidView.live?.isCurrent, false);
+  assert.match(browseRootsUi.browseRootsPublishedTitle(oldPidView, true), /上次对外发布/);
+
+  // Once background diagnostics resolve, cached result is served without re-probing.
+  releaseInspect();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const info = await browseRootsOf(initialConfig, 'dsh', {}, {
+    targetKey: 'dsh-acp-nonblocking', active: 'active', mainPid: 4242, waitDiagnostics: false, inspect: slowInspect,
+  });
+  assert.equal(inspectCalls, 1);
+  assert.equal(info.diagnostics?.state, 'ready');
+  assert.deepEqual(info.configured, [extra, missing]);
+  assert.deepEqual(info.effective, [workspace, extra]);
+  assert.deepEqual(info.live?.browseRoots, [workspace]);
+  assert.equal(info.entries.find(item => item.raw === missing)?.reason, 'not_found');
+  assert.equal(browseRootsUi.browseRootsPendingRestart(info, true), true);
+  assert.equal(browseRootsUi.browseRootsPendingRestart(info, false), false);
+  assert.equal(browseRootsUi.browseRootsPendingRestart(oldPidView, true), false);
+
+  const initialVersion = configuredBrowseRootsState(initialConfig).version;
+  await assert.rejects(() => saveBrowseRoots(configFile, '0'.repeat(64), { roots: [extra] }), { code: 'SETTINGS_CONFLICT' });
+  await saveBrowseRoots(configFile, initialVersion, { roots: [extra] });
+  const saved = JSON.parse(await readFile(configFile, 'utf8'));
+  assert.deepEqual(saved.hub.browse_roots, [extra]);
+
+  const nextVersion = configuredBrowseRootsState(saved).version;
+  await saveBrowseRoots(configFile, nextVersion, { roots: [] });
+  const cleared = JSON.parse(await readFile(configFile, 'utf8'));
+  assert.equal('browse_roots' in cleared.hub, false);
+});
+
+test('browseRoots UI action validates inputs and forwards CAS save to service CLI', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-browse-roots-act-'));
+  const fake = recorder(dir);
+  const actions = createActions({ run: fake.run });
+  const version = 'a'.repeat(64);
+
+  await assert.rejects(() => actions.browseRoots({ target: 'dsh-acp', expectedVersion: 'bad', roots: ['/ok'] }), { status: 400 });
+  await assert.rejects(() => actions.browseRoots({ target: 'dsh-acp', expectedVersion: version, roots: ['relative/path'] }), { status: 400 });
+  await assert.rejects(() => actions.browseRoots({ target: 'dsh-acp', expectedVersion: version, roots: ['/tmp/.harness/x'] }), { status: 400 });
+  assert.equal(fake.calls.some(call => call.args[1] === 'browse-roots'), false);
+
+  const result = await actions.browseRoots({ target: 'dsh-acp', expectedVersion: version, roots: ['/mnt/d/Projects', 'D:\\Work'] });
+  assert.equal(result.ok, true);
+  assert.deepEqual(fake.calls.at(-1).args, ['dsh-acp', 'browse-roots', 'set', version]);
+  assert.deepEqual(JSON.parse(fake.calls.at(-1).input), { roots: ['/mnt/d/Projects', 'D:\\Work'] });
+
+  const formValid = browseRootsUi.validateBrowseRootsForm([
+    { key: '1', value: '/home/user/repo' },
+    { key: '2', value: 'D:\\Projects' },
+  ]);
+  assert.equal(formValid.ok, true);
+  const formInvalid = browseRootsUi.validateBrowseRootsForm([{ key: '1', value: 'relative' }]);
+  assert.equal(formInvalid.ok, false);
+  assert.ok(formInvalid.rowErrors['1']);
+});

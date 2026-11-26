@@ -1,0 +1,445 @@
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using HarnessHub.Application;
+using HarnessHub.Application.Diagnostics;
+using HarnessHub.Application.Errors;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Attachments;
+using HarnessHub.Contracts.Branches;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Desktop;
+using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Interactions;
+using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Serialization;
+using HarnessHub.Transports.Http;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+
+namespace HarnessHub.Transports;
+
+public static class DesktopEndpointExtensions
+{
+    private static readonly IReadOnlyDictionary<Type, string[]> ReceiverGroupWorkflowFields = new Dictionary<Type, string[]>
+    {
+        [typeof(ProjectView)] = ["receivers_locked"],
+        [typeof(ConnectorView)] = ["receiver_pending", "can_invite", "receiver_default_workspace", "receiver_path_kind",
+            "receiver_browse_roots", "receiver_device_fingerprint"],
+        [typeof(MessageView)] = ["author_connector_name"],
+        [typeof(BranchSessionView)] = ["historical_runtime"],
+        [typeof(MemberView)] = ["historical_runtime"],
+        [typeof(MetaEntriesView)] = ["receiver_endpoint_profiles", "receiver_directory_verify"]
+    };
+
+    // Desktop responses can nest these DTOs inside snapshots, command results and message receipts.
+    // Suppress the field by type so every envelope uses the same compatibility rules.
+    private static readonly JsonSerializerOptions LegacyReceiverGroupWorkflowResponses = new(HarnessJson.Options)
+    {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { OmitReceiverGroupWorkflowFields } }
+    };
+
+    private static void OmitReceiverGroupWorkflowFields(JsonTypeInfo info)
+    {
+        if (!ReceiverGroupWorkflowFields.TryGetValue(info.Type, out var fields)) return;
+        for (var index = info.Properties.Count - 1; index >= 0; index--)
+        {
+            if (fields.Contains(info.Properties[index].Name, StringComparer.Ordinal)) info.Properties.RemoveAt(index);
+        }
+    }
+
+    private static JsonSerializerOptions ResponseOptions(HttpContext context) =>
+        context.Request.Headers[DesktopProtocol.ReceiverGroupWorkflowsHeader] == DesktopProtocol.Version
+            ? HarnessJson.Options : LegacyReceiverGroupWorkflowResponses;
+
+    public static IServiceCollection AddHarnessHubDesktopServer(this IServiceCollection services, string accessToken)
+    {
+        if (string.IsNullOrWhiteSpace(accessToken) || accessToken.Length < 32)
+            throw new ArgumentException("A high-entropy desktop token of at least 32 characters is required.", nameof(accessToken));
+        services.AddSingleton(new DesktopCredential(SHA256.HashData(Encoding.UTF8.GetBytes(accessToken))));
+        services.AddSingleton<DesktopSessionPresence>();
+        services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<DesktopSessionPresence>());
+        return services;
+    }
+
+    public static IEndpointRouteBuilder MapHarnessHubDesktopEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        var desktop = endpoints.MapGroup(DesktopProtocol.Path);
+        desktop.AddEndpointFilter<DesktopAuthenticationFilter>();
+        desktop.MapAttachmentUploads();
+        desktop.MapPost("/session/renew", (HttpContext context) =>
+        {
+            RequireSession(context);
+            return Results.Json(new { }, HarnessJson.Options);
+        });
+        desktop.MapDelete("/session", (HttpContext context, DesktopSessionPresence presence) =>
+            ApiResults.RunAsync(context, async () =>
+            {
+                await presence.ReleaseAsync(RequireSession(context), context.RequestAborted);
+                return Results.Json(new { }, HarnessJson.Options);
+            }));
+        desktop.MapGet("/connection", (HttpContext context, IMetaQuery meta, IApplicationInfoQuery info) =>
+            ApiResults.RunAsync(context, () => Task.FromResult<IResult>(Results.Json(
+                new DesktopProbeResult(DesktopMeta(context, meta.GetMeta()), info.GetApplicationInfo())
+                {
+                    TenantId = context.RequestServices.GetService<DesktopTenantContext>()?.TenantId
+                }, ResponseOptions(context)))));
+        desktop.MapPost("/rpc/{service}", (string service, HttpContext context) =>
+            ApiResults.RunAsync(context, () => InvokeAsync(service, context)));
+        desktop.MapGet("/projects/{projectId:guid}/events", (Guid projectId, long? after, HttpContext context,
+            IQueryService queries, IEventStreamService events) => ApiResults.RunAsync(context, async () =>
+            {
+                if (after is < 0) throw new BusinessException(BusinessErrorCodes.InvalidCursor, "after must be non-negative.");
+                // Validate before sending HTTP 200, including when no event has yet been persisted.
+                await queries.GetConversationBranchesAsync(projectId, context.RequestAborted);
+                await StreamAsync(context, projectId, after ?? 0, events);
+                return Results.Empty;
+            }));
+        desktop.MapGet("/files", (string storage_ref, HttpContext context) =>
+            ApiResults.RunAsync(context, () => DesktopFiles.DownloadAsync(context, storage_ref, null)));
+        desktop.MapGet("/projects/{projectId:guid}/attachments", (Guid projectId, string storage_ref, HttpContext context) =>
+            ApiResults.RunAsync(context, () => DesktopFiles.DownloadAsync(context, storage_ref, projectId)));
+        desktop.MapPut("/avatars/{reference}", (string reference, HttpContext context) =>
+            ApiResults.RunAsync(context, () => DesktopFiles.UploadAvatarAsync(context, reference)));
+        return endpoints;
+    }
+
+    private static bool SupportsModelServiceTiers(HttpContext context) =>
+        context.Request.Headers[DesktopProtocol.ModelServiceTiersHeader] == DesktopProtocol.ModelServiceTiersVersion;
+
+    private static bool SupportsConversationFeatures(HttpContext context) =>
+        context.Request.Headers[DesktopProtocol.ConversationFeaturesHeader] == "1";
+
+    private static MemberView WithoutConversationFeatures(MemberView member) => member with
+    {
+        ScopeBranchId = null, SourceAgentId = null, CloneStartState = null, CloneStartDetail = null
+    };
+
+    private static InteractionView WithoutConversationFeatures(InteractionView view) => view with
+    {
+        Steps = null,
+        Response = view.Response is null ? null : view.Response with { StepAnswers = null }
+    };
+
+    private static ConversationBranchView WithoutBranchWorkspace(ConversationBranchView branch) =>
+        branch with { WorkspacePath = null, WorkspaceFolderLocked = null };
+
+    private static ConversationBranchesView WithoutBranchWorkspace(ConversationBranchesView view) =>
+        view with { Branches = view.Branches.Select(WithoutBranchWorkspace).ToArray() };
+
+    private static object? WithoutConversationFeatures(object? result) => result switch
+    {
+        MembersResult members => members with { Members = members.Members.Select(WithoutConversationFeatures).ToArray() },
+        ProjectSnapshotView snapshot => snapshot with { Members = snapshot.Members.Select(WithoutConversationFeatures).ToArray() },
+        InteractionView view => WithoutConversationFeatures(view),
+        PageResult<InteractionView> page => page with { Items = page.Items.Select(WithoutConversationFeatures).ToArray() },
+        CommandResult<InteractionView> command => command with { Data = WithoutConversationFeatures(command.Data) },
+        CommandResult<PageResult<InteractionView>> command => command with
+        {
+            Data = command.Data with { Items = command.Data.Items.Select(WithoutConversationFeatures).ToArray() }
+        },
+        _ => result
+    };
+
+    private static MetaView DesktopMeta(HttpContext context, MetaView meta)
+    {
+        if (context.Request.Headers[DesktopProtocol.UpdatesHeader] == DesktopProtocol.UpdatesVersion)
+            meta = meta with { Entries = meta.Entries with { Updates = true } };
+        if (!SupportsModelServiceTiers(context)) meta = meta with { Entries = meta.Entries with { ReceiverModelServiceTiers = false } };
+        if (context.Request.Headers[DesktopProtocol.BackgroundTaskHistoryHeader] != DesktopProtocol.BackgroundTaskHistoryVersion)
+            meta = meta with { Entries = meta.Entries with { ReceiverBackgroundTaskHistory = false } };
+        if (context.Request.Headers[DesktopProtocol.BackgroundTaskDetailsHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ReceiverBackgroundTaskDetails = false } };
+        if (context.Request.Headers[DesktopProtocol.BackgroundTaskTargetsHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ReceiverBackgroundTaskTargets = false } };
+        if (context.Request.Headers[DesktopProtocol.BrowserPreviewsHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ReceiverBrowserPreviews = false, ReceiverWebDrafts = false } };
+        if (context.Request.Headers[DesktopProtocol.ReceiverDirectoryV2Header] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ReceiverDirectoryAbsolute = false, ReceiverEndpointWait = false } };
+        if (!SupportsConversationFeatures(context))
+            meta = meta with { Entries = meta.Entries with
+            {
+                FriendClones = false, InteractionForms = false, ReceiverUsageLedger = false
+            } };
+        if (context.Request.Headers[AttachmentUploadProtocol.Header] != AttachmentUploadProtocol.Version)
+            meta = meta with
+            {
+                Entries = meta.Entries with { AttachmentStaging = false },
+                Limits = meta.Limits with
+                {
+                    StagedAttachmentsPerMessage = 0, StagedAttachmentBytes = 0, StagedTotalBytes = 0,
+                    AttachmentUploadTtlSeconds = 0
+                }
+            };
+        return meta;
+    }
+
+    private static async Task<IResult> InvokeAsync(string service, HttpContext context)
+    {
+        if (!DesktopProtocol.Services.TryGetValue(service, out var contract))
+            throw new BusinessException(BusinessErrorCodes.NotFound, "Desktop service not found.");
+        var call = await JsonSerializer.DeserializeAsync<DesktopCall>(context.Request.Body, HarnessJson.Options, context.RequestAborted)
+            ?? throw Fail.Validation("A desktop call is required.");
+        var method = contract.GetMethods().SingleOrDefault(candidate =>
+            DesktopProtocol.IsDesktopMethod(candidate) && DesktopProtocol.MethodKey(candidate) == call.Method)
+            ?? throw new BusinessException(BusinessErrorCodes.UnsupportedCapability, "The desktop method is not supported.");
+        // Only canonical names from the validated contract enter diagnostics; raw route values and
+        // the caller-supplied method string never do.
+        context.RequestServices.GetRequiredService<RequestDiagnostics>().SetOperation(service, method.Name);
+        var parameters = method.GetParameters();
+        if (parameters.Count(p => p.ParameterType != typeof(CancellationToken)) != call.Arguments.Count)
+            throw Fail.Validation("The desktop argument count is invalid.");
+        var arguments = new object?[parameters.Length];
+        var argumentIndex = 0;
+        var nullability = new NullabilityInfoContext();
+        for (var index = 0; index < parameters.Length; index++)
+        {
+            var parameter = parameters[index];
+            if (parameter.ParameterType == typeof(CancellationToken))
+            {
+                arguments[index] = context.RequestAborted;
+                continue;
+            }
+            var argument = call.Arguments[argumentIndex++];
+            if (argument.ValueKind == JsonValueKind.Null &&
+                (parameter.ParameterType.IsValueType && Nullable.GetUnderlyingType(parameter.ParameterType) is null ||
+                 !parameter.ParameterType.IsValueType && nullability.Create(parameter).ReadState == NullabilityState.NotNull))
+                throw Fail.Validation("A required desktop argument is null.", parameter.Name);
+            arguments[index] = argument.Deserialize(parameter.ParameterType, HarnessJson.Options);
+        }
+
+        object? result;
+        if (contract == typeof(IAdminService) && method.Name == nameof(IAdminService.SetForegroundBranchesAsync))
+        {
+            await context.RequestServices.GetRequiredService<DesktopSessionPresence>().ReportAsync(
+                RequireSession(context), (Guid)arguments[0]!, (IReadOnlyList<Guid>)arguments[1]!, context.RequestAborted);
+            return Results.Json(new { }, HarnessJson.Options);
+        }
+        try { result = method.Invoke(context.RequestServices.GetRequiredService(contract), arguments); }
+        catch (TargetInvocationException exception) when (exception.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(exception.InnerException).Throw();
+            throw;
+        }
+        if (result is Task task)
+        {
+            await task;
+            result = method.ReturnType == typeof(Task) ? new { } : method.ReturnType.GetProperty("Result")!.GetValue(task);
+        }
+        var responseOptions = ResponseOptions(context);
+        if (context.Request.Headers[DesktopMessageReceipts.Header] == DesktopMessageReceipts.Version)
+        {
+            var messages = result switch
+            {
+                MessageView message => new[] { message },
+                PageResult<MessageView> page => page.Items,
+                _ => null
+            };
+            if (messages is not null)
+            {
+                var includeCards = result is PageResult<MessageView> &&
+                    context.Request.Headers[DesktopMessageReceipts.HistoryCardsHeader] == DesktopMessageReceipts.Version;
+                var historyCards = includeCards
+                    ? messages.Where(message => message.DesktopInteraction is not null)
+                        .ToDictionary(message => message.MessageId, message => message.DesktopInteraction!)
+                    : null;
+                if (historyCards is not null && !SupportsConversationFeatures(context))
+                {
+                    historyCards = historyCards.ToDictionary(pair => pair.Key,
+                        pair => WithoutConversationFeatures(pair.Value), EqualityComparer<Guid>.Default);
+                }
+                return Results.Json(new DesktopMessageReadResult<object?>
+                {
+                    Version = DesktopMessageReceipts.Version,
+                    Data = result,
+                    ClientMessageIds = messages.Where(message => message.ClientMessageId is not null)
+                        .ToDictionary(message => message.MessageId, message => message.ClientMessageId!),
+                    HistoryCards = historyCards
+                }, responseOptions);
+            }
+        }
+        if (result is MetaView meta) result = DesktopMeta(context, meta);
+        if (result is BackgroundTaskHistoryView { Operations: { } operations } history)
+        {
+            var supportsDetails = context.Request.Headers[DesktopProtocol.BackgroundTaskDetailsHeader] == DesktopProtocol.Version;
+            var supportsTargets = context.Request.Headers[DesktopProtocol.BackgroundTaskTargetsHeader] == DesktopProtocol.Version;
+            if (!supportsDetails || !supportsTargets) result = history with
+            {
+                Operations = operations.Select(operation => operation with
+                {
+                    Summary = supportsDetails ? operation.Summary : null,
+                    Status = supportsDetails ? operation.Status : null,
+                    DurationMs = supportsDetails ? operation.DurationMs : null,
+                    ExitCode = supportsDetails ? operation.ExitCode : null,
+                    Files = supportsTargets ? operation.Files : null,
+                    MessageId = supportsTargets ? operation.MessageId : null
+                }).ToArray()
+            };
+        }
+        if (!SupportsConversationFeatures(context)) result = WithoutConversationFeatures(result);
+        if (context.Request.Headers[DesktopProtocol.BranchWorkspaceHeader] != DesktopProtocol.Version)
+        {
+            result = result switch
+            {
+                ConversationBranchesView view => WithoutBranchWorkspace(view),
+                CommandResult<ConversationBranchView> command => command with { Data = WithoutBranchWorkspace(command.Data) },
+                CommandResult<ConversationBranchesView> command => command with { Data = WithoutBranchWorkspace(command.Data) },
+                _ => result
+            };
+        }
+        if (!SupportsModelServiceTiers(context))
+        {
+            result = result switch
+            {
+                ReceiverModelSettingsView view => WithoutServiceTiers(view),
+                RouteModelSettingsView view => WithoutServiceTiers(view),
+                CommandResult<ReceiverModelSettingsView> command => command with { Data = WithoutServiceTiers(command.Data) },
+                CommandResult<RouteModelSettingsView> command => command with { Data = WithoutServiceTiers(command.Data) },
+                _ => result
+            };
+        }
+        if (context.Request.Headers[DesktopProtocol.RouteModelSessionHeader] != DesktopProtocol.Version)
+        {
+            result = result switch
+            {
+                RouteModelSettingsView view => view with { SessionActive = null, ReceiverBusy = null },
+                CommandResult<RouteModelSettingsView> command => command with
+                {
+                    Data = command.Data with { SessionActive = null, ReceiverBusy = null }
+                },
+                _ => result
+            };
+        }
+        if (context.Request.Headers[DesktopProtocol.RouteModelAppliedHeader] != DesktopProtocol.Version)
+        {
+            result = result switch
+            {
+                RouteModelSettingsView view => view with { AppliedReceipt = null },
+                CommandResult<RouteModelSettingsView> command => command with
+                {
+                    Data = command.Data with { AppliedReceipt = null }
+                },
+                _ => result
+            };
+        }
+        return Results.Json(result, responseOptions);
+    }
+
+    private static ReceiverModelSettingsView WithoutServiceTiers(ReceiverModelSettingsView view) => view with
+    {
+        Catalog = WithoutServiceTiers(view.Catalog),
+        RouteOverrides = view.RouteOverrides?.Select(item => item with { ServiceTier = null }).ToArray()
+    };
+
+    private static RouteModelSettingsView WithoutServiceTiers(RouteModelSettingsView view) => view with
+    {
+        Catalog = WithoutServiceTiers(view.Catalog),
+        Override = view.Override is { } selected ? selected with { ServiceTier = null } : null,
+        Effective = view.Effective with { ServiceTier = null },
+        Receipt = view.Receipt is { } receipt ? receipt with { ServiceTier = null } : null,
+        AppliedReceipt = view.AppliedReceipt is { } applied ? applied with { ServiceTier = null } : null
+    };
+
+    private static ReceiverModelCatalog? WithoutServiceTiers(ReceiverModelCatalog? catalog) => catalog is null ? null : catalog with
+    {
+        SpeedBilling = null,
+        Models = catalog.Models.Select(model => model with { ServiceTiers = null, DefaultServiceTier = null }).ToArray()
+    };
+
+    internal static Guid RequireSession(HttpContext context) =>
+        Guid.TryParse(context.Request.Headers[DesktopProtocol.SessionHeader], out var sessionId) && sessionId != Guid.Empty
+            ? sessionId : throw Fail.Validation("A desktop connection session is required.");
+
+    private static async Task StreamAsync(HttpContext context, Guid projectId, long after, IEventStreamService events)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted,
+            context.RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping);
+        await using var iterator = events.ReadAsync(projectId, after, lifetime.Token).GetAsyncEnumerator(lifetime.Token);
+        Task<bool>? moveNext = null;
+        try
+        {
+            context.Response.ContentType = "text/event-stream";
+            context.Response.Headers.CacheControl = "no-cache";
+            context.Response.Headers["X-Accel-Buffering"] = "no";
+            await context.Response.StartAsync(lifetime.Token);
+            await context.Response.WriteAsync(": connected\n\n", lifetime.Token);
+            await context.Response.Body.FlushAsync(lifetime.Token);
+            moveNext = iterator.MoveNextAsync().AsTask();
+            while (!lifetime.IsCancellationRequested)
+            {
+                using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                var tick = Task.Delay(TimeSpan.FromSeconds(15), heartbeat.Token);
+                if (await Task.WhenAny(moveNext, tick) == tick)
+                {
+                    await context.Response.WriteAsync(": heartbeat\n\n", lifetime.Token);
+                    await context.Response.Body.FlushAsync(lifetime.Token);
+                    continue;
+                }
+                heartbeat.Cancel();
+                if (!await moveNext) break;
+                var item = iterator.Current;
+                await context.Response.WriteAsync($"id: {item.Seq}\nevent: {item.Type}\ndata: {JsonSerializer.Serialize(item, HarnessJson.Options)}\n\n", lifetime.Token);
+                await context.Response.Body.FlushAsync(lifetime.Token);
+                moveNext = iterator.MoveNextAsync().AsTask();
+            }
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (IOException) { }
+        catch (BusinessException) when (context.Response.HasStarted) { }
+        finally
+        {
+            lifetime.Cancel();
+            if (moveNext is { IsCompleted: false })
+            {
+                try { await moveNext; }
+                catch (OperationCanceledException) { }
+                catch (BusinessException) { }
+            }
+        }
+    }
+}
+
+internal sealed record DesktopCredential(byte[] Hash);
+
+internal sealed class DesktopAuthenticationFilter : IEndpointFilter
+{
+    public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
+    {
+        var context = invocation.HttpContext;
+        context.Response.Headers["X-Request-Id"] = ApiResults.RequestId(context);
+        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        context.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            TransportGuards.ValidateHostAndOrigin(context, context.RequestServices.GetRequiredService<HarnessHubServerOptions>());
+            string token;
+            try { token = TransportGuards.RequireBearer(context); }
+            catch (BusinessException) { throw Unauthorized(); }
+            var expected = context.RequestServices.GetRequiredService<DesktopCredential>();
+            if (!CryptographicOperations.FixedTimeEquals(expected.Hash, SHA256.HashData(Encoding.UTF8.GetBytes(token))))
+                throw Unauthorized();
+            if (context.Request.Headers[DesktopProtocol.VersionHeader] != DesktopProtocol.Version)
+                throw new BusinessException(BusinessErrorCodes.UnsupportedContractVersion, "The desktop protocol version is incompatible.");
+            RequestBodyLimit.Apply(context);
+            if (context.Request.Headers.ContainsKey(DesktopProtocol.SessionHeader))
+                await context.RequestServices.GetRequiredService<DesktopSessionPresence>()
+                    .TouchAsync(DesktopEndpointExtensions.RequireSession(context), context.RequestAborted);
+            // Authentication is the only path to the default local administrator. Connector
+            // credentials are never accepted here and browser origins remain blocked.
+            return await next(invocation);
+        }
+        catch (BusinessException exception) { return ApiResults.FromError(context, exception); }
+    }
+
+    private static BusinessException Unauthorized() => new(BusinessErrorCodes.DesktopUnauthorized,
+        "The desktop administration token is missing or invalid.");
+}

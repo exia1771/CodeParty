@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AngleSharp" />
+    <PackageReference Include="Markdig" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="Microsoft.Web.WebView2" />
+    <ProjectReference Include="../../shared/HarnessHub.Contracts/HarnessHub.Contracts.csproj" />
+    <ProjectReference Include="../../shared/HarnessHub.Remote/HarnessHub.Remote.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ChatChrome.Checks" />
+    <InternalsVisibleTo Include="ResourcePaths.Checks" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="ThirdPartyNotices.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

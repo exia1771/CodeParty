@@ -1,0 +1,1103 @@
+using System.Collections.Specialized;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using HarnessHub.Client.Controls;
+using HarnessHub.Client.ViewModels.Chat;
+
+namespace HarnessHub.Client.Behaviors;
+
+/// <summary>
+/// Chat list scrolling: follow new items only while the reader is at the bottom, otherwise
+/// count them for the "有新消息" pill. Reading history is never yanked to the end.
+/// </summary>
+public static class ChatScroll
+{
+    private const double BottomTolerance = 24;
+
+    public static readonly DependencyProperty IsEnabledProperty = DependencyProperty.RegisterAttached(
+        "IsEnabled",
+        typeof(bool),
+        typeof(ChatScroll),
+        new PropertyMetadata(false, OnIsEnabledChanged));
+
+    public static bool GetIsEnabled(DependencyObject element) => (bool)element.GetValue(IsEnabledProperty);
+
+    public static void SetIsEnabled(DependencyObject element, bool value) => element.SetValue(IsEnabledProperty, value);
+
+    /// <summary>Expanding a card is a local reading action, not a request to follow its new bottom.</summary>
+    public static readonly DependencyProperty PreserveViewportOnClickProperty = DependencyProperty.RegisterAttached(
+        "PreserveViewportOnClick", typeof(bool), typeof(ChatScroll), new PropertyMetadata(false, (target, args) =>
+        {
+            if (target is not ButtonBase button) return;
+            button.PreviewMouseLeftButtonDown -= OnExpansionMouseDown;
+            button.Click -= OnExpansionClick;
+            if (args.NewValue is true)
+            {
+                button.PreviewMouseLeftButtonDown += OnExpansionMouseDown;
+                button.Click += OnExpansionClick;
+            }
+        }));
+
+    public static bool GetPreserveViewportOnClick(DependencyObject element) => (bool)element.GetValue(PreserveViewportOnClickProperty);
+    public static void SetPreserveViewportOnClick(DependencyObject element, bool value) => element.SetValue(PreserveViewportOnClickProperty, value);
+
+    private static void OnExpansionMouseDown(object sender, MouseButtonEventArgs args) => HoldExpansion((FrameworkElement)sender);
+    private static void OnExpansionClick(object sender, RoutedEventArgs args) => HoldExpansion((FrameworkElement)sender);
+
+    private static void HoldExpansion(FrameworkElement header)
+    {
+        for (DependencyObject? node = header; node is not null; node = ScrollState.VisualParent(node))
+        {
+            if (node.GetValue(StateProperty) is ScrollState state)
+            {
+                state.HoldExpansion(header);
+                return;
+            }
+        }
+    }
+
+    /// <summary>Keep a renderer append at the end for pinned readers, or at the same top anchor for history readers.</summary>
+    public static IDisposable HoldContentUpdate(FrameworkElement body)
+    {
+        for (DependencyObject? node = body; node is not null; node = ScrollState.VisualParent(node))
+            if (node.GetValue(StateProperty) is ScrollState state) return state.HoldContentUpdate(body);
+        return new ContentUpdateHold(() => { });
+    }
+
+    private sealed class ContentUpdateHold(Action release) : IDisposable
+    {
+        private bool disposed;
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            release();
+        }
+    }
+
+    /// <summary>Items that arrived while the reader was away from the bottom.</summary>
+    public static readonly DependencyProperty UnseenCountProperty = DependencyProperty.RegisterAttached(
+        "UnseenCount",
+        typeof(int),
+        typeof(ChatScroll),
+        new PropertyMetadata(0));
+
+    public static int GetUnseenCount(DependencyObject element) => (int)element.GetValue(UnseenCountProperty);
+
+    private static void SetUnseenCount(DependencyObject element, int value) => element.SetValue(UnseenCountProperty, value);
+
+    /// <summary>Predicate distinguishing message/card entries from chrome spacers or dividers for unseen visibility checks.</summary>
+    public static Func<object, bool>? IsMessageItem { get; set; }
+
+    internal static bool FollowsEnd(ItemsControl list) =>
+        list.GetValue(StateProperty) is not ScrollState state || state.IsAtEnd;
+
+    internal static bool IsFollowPending(ItemsControl list) =>
+        list.GetValue(StateProperty) is ScrollState { IsFollowingNow: true };
+
+
+    private static readonly DependencyProperty StateProperty = DependencyProperty.RegisterAttached(
+        "State",
+        typeof(ScrollState),
+        typeof(ChatScroll),
+        new PropertyMetadata(null));
+
+    public static void ScrollToEnd(ItemsControl list, bool readerInitiated = false)
+    {
+        var state = (ScrollState?)list.GetValue(StateProperty);
+        if (readerInitiated) state?.NoteReaderNavigation();
+        state?.ScrollToEnd(force: true);
+    }
+
+    internal static int NavigationVersion(ItemsControl list) =>
+        (list.GetValue(StateProperty) as ScrollState)?.NavigationVersion ?? 0;
+
+    internal static void TrackLocalAppend(ItemsControl list, object item)
+    {
+        if (!list.Items.Contains(item) && list.GetValue(StateProperty) is ScrollState state)
+            state.LocalAppend = item;
+    }
+
+    public static NavigationHold HoldNavigation(ItemsControl list, Action? onCanceled = null)
+    {
+        var state = (ScrollState?)list.GetValue(StateProperty);
+        var operation = state?.BeginReveal(onCanceled);
+        return new NavigationHold(list, operation, () => state?.IsRevealCurrent(operation) != false, () => state?.EndReveal(operation));
+    }
+
+    public sealed class NavigationHold : IDisposable
+    {
+        private readonly Func<bool> current;
+        private readonly Action release;
+        internal NavigationHold(ItemsControl list, int? operation, Func<bool> current, Action release)
+        {
+            List = list;
+            Operation = operation;
+            this.current = current;
+            this.release = release;
+        }
+        internal ItemsControl List { get; }
+        internal int? Operation { get; }
+        public bool IsCurrent => current();
+        public void Dispose() => release();
+    }
+
+    /// <summary>Reveal one existing item and cancel all queued end-follow/history-anchor work.</summary>
+    public static Task ScrollToItemAsync(ListBox list, object item, CancellationToken cancellationToken,
+        Func<bool> isCurrent, bool smooth = false) => ScrollToElementAsync(list, item, null, cancellationToken, isCurrent, () => 24, smooth);
+
+    /// <summary>One reveal owns realization, inner target layout, sticky-header clearance and highlighting.</summary>
+    public static async Task ScrollToElementAsync(ListBox list, object item, Func<FrameworkElement, FrameworkElement?>? findTarget,
+        CancellationToken cancellationToken, Func<bool> isCurrent, Func<double>? topInset = null, bool smooth = false,
+        object? highlightItem = null, NavigationHold? navigation = null, bool markLocation = true)
+    {
+        ConversationLocationHighlight.Clear(list);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!isCurrent() || !list.IsLoaded || !list.Items.Contains(item))
+            throw new OperationCanceledException(cancellationToken);
+        var state = (ScrollState?)list.GetValue(StateProperty);
+        if (navigation is not null && (!ReferenceEquals(navigation.List, list) || !navigation.IsCurrent))
+            throw new OperationCanceledException(cancellationToken);
+        var operation = navigation is not null ? navigation.Operation : state?.BeginReveal();
+        void Verify()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!isCurrent() || !list.IsLoaded || !list.Items.Contains(item) || state?.IsRevealCurrent(operation) == false)
+                throw new OperationCanceledException(cancellationToken);
+        }
+        async Task Glide(ScrollViewer viewer, double target)
+        {
+            target = Math.Clamp(target, 0, viewer.ScrollableHeight);
+            if (!smooth || Motion.IsReduced) { viewer.ScrollToVerticalOffset(target); return; }
+            var from = viewer.VerticalOffset;
+            var distance = Math.Abs(target - from);
+            if (distance < 2) return;
+            var duration = Math.Clamp(260 + distance / 12, 260, 420);
+            var start = DateTime.UtcNow;
+            while (true)
+            {
+                Verify();
+                var t = Math.Clamp((DateTime.UtcNow - start).TotalMilliseconds / duration, 0, 1);
+                viewer.ScrollToVerticalOffset(from + (target - from) * (1 - Math.Pow(1 - t, 3)));
+                if (t >= 1) return;
+                await Task.Delay(16, cancellationToken);
+            }
+        }
+        try
+        {
+            // Defer the native realization request too, so a wheel/cancel in the same input turn wins.
+            await list.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!isCurrent() || state?.IsRevealCurrent(operation) == false)
+                throw new OperationCanceledException(cancellationToken);
+            if (smooth && FindDescendant<ScrollViewer>(list) is { } initialViewer
+                && list.ItemContainerGenerator.ContainerFromItem(item) is not FrameworkElement)
+                await Glide(initialViewer, initialViewer.ExtentHeight * list.Items.IndexOf(item) / Math.Max(1, list.Items.Count));
+            if (list.ItemContainerGenerator.ContainerFromItem(item) is not FrameworkElement) list.ScrollIntoView(item);
+            var until = DateTime.UtcNow.AddSeconds(3);
+            var settled = 0;
+            while (DateTime.UtcNow < until)
+            {
+                await list.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!isCurrent() || !list.IsLoaded || !list.Items.Contains(item) || state?.IsRevealCurrent(operation) == false)
+                    throw new OperationCanceledException(cancellationToken);
+                if (list.ItemContainerGenerator.ContainerFromItem(item) is FrameworkElement { IsVisible: true, ActualHeight: > 0 } container
+                    && (findTarget?.Invoke(container) ?? (findTarget is null ? container : null)) is { IsVisible: true, ActualHeight: > 0 } target
+                    && !HasPreparingContent(target, highlightItem ?? item)
+                    && FindDescendant<ScrollViewer>(list) is { } viewer)
+                {
+                    var inset = Math.Min(topInset?.Invoke() ?? 24, Math.Max(0, viewer.ViewportHeight - 32));
+                    var top = target.TranslatePoint(default, viewer).Y;
+                    var desired = Math.Clamp(viewer.VerticalOffset + top - inset, 0, viewer.ScrollableHeight);
+                    if (Math.Abs(desired - viewer.VerticalOffset) > 1)
+                    {
+                        await Glide(viewer, desired);
+                        settled = 0;
+                    }
+                    else if ((top >= inset - 1 || desired <= 0 && top >= -1) && top + Math.Min(32, target.ActualHeight) <= viewer.ViewportHeight + 1)
+                    {
+                        if (++settled >= 2)
+                        {
+                            if (markLocation) ConversationLocationHighlight.Show(list, target, highlightItem ?? item);
+                            return;
+                        }
+                    }
+                }
+                await Task.Delay(16, cancellationToken);
+            }
+            throw new InvalidOperationException("无法定位此消息，请重试");
+        }
+        finally { if (navigation is null) state?.EndReveal(operation); }
+    }
+
+    /// <summary>
+    /// Keeps what the reader is looking at in place through a change that re-measures every item
+    /// (a theme swap re-templates them). Call right before the change.
+    /// </summary>
+    public static void HoldPosition(ItemsControl list)
+    {
+        var state = (ScrollState?)list.GetValue(StateProperty);
+        state?.Hold(insertedAt: null);
+    }
+
+    private static bool HasPreparingContent(DependencyObject element, object targetIdentity)
+    {
+        // A root's row can contain a whole thread. Navigation to the root need not await every
+        // offscreen reply; each reply's own navigation waits for its own semantic content.
+        if (element is FrameworkElement { DataContext: ChatItemViewModel context } && !ReferenceEquals(context, targetIdentity)) return false;
+        if (element is SelectableMessage { IsVisible: true } body && RichText.GetIsPreparing(body)) return true;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
+            if (HasPreparingContent(VisualTreeHelper.GetChild(element, index), targetIdentity)) return true;
+        return false;
+    }
+
+    private static void OnIsEnabledChanged(DependencyObject element, DependencyPropertyChangedEventArgs eventArgs)
+    {
+        if (element is not ItemsControl list || eventArgs.NewValue is not true || list.GetValue(StateProperty) is not null)
+        {
+            return;
+        }
+
+        list.SetValue(StateProperty, new ScrollState(list));
+    }
+
+    private sealed class ScrollState
+    {
+        private readonly ItemsControl list;
+        private ScrollViewer? viewer;
+        private const int MaxSettlePasses = 4;
+
+        private bool atBottom = true;
+        private bool held;
+        private bool following;
+        private bool followSettling;
+        private bool revealing;
+        private bool readerScrollPending;
+        private bool unseenCheckPending;
+        private EventHandler? readerScrollFrame;
+        private EventHandler? contentSettleFrame;
+        private readonly Dictionary<FrameworkElement, int> renderingBodies = [];
+        private int contentUpdateSerial;
+        private Action? revealCanceled;
+        private bool holdingExpansion;
+        private FrameworkElement? expansionContainer;
+        private FrameworkElement? itemsHost;
+        private int operation;
+        private int followPasses;
+        private DispatcherOperation? pending;
+
+        public bool IsAtEnd => atBottom;
+
+        internal bool IsFollowingNow => following;
+        public int NavigationVersion { get; private set; }
+        public void NoteReaderNavigation() => NavigationVersion++;
+        public object? LocalAppend { private get; set; }
+
+
+        public ScrollState(ItemsControl list)
+        {
+            this.list = list;
+            list.Loaded += (_, _) => Attach();
+            list.Unloaded += (_, _) => Detach();
+            list.PreviewMouseWheel += OnMouseWheel;
+            list.PreviewKeyDown += OnKeyDown;
+            list.PreviewMouseDown += OnMouseDown;
+            list.PreviewGotKeyboardFocus += (_, args) => ClearRendererForUserInput(args.NewFocus);
+            ((INotifyCollectionChanged)list.Items).CollectionChanged += OnItemsChanged;
+            if (list.IsLoaded)
+            {
+                Attach();
+            }
+        }
+
+        public int BeginReveal(Action? onCanceled = null)
+        {
+            NoteReaderNavigation();
+            CancelPending();
+            atBottom = false;
+            revealing = true;
+            revealCanceled = onCanceled;
+            return operation;
+        }
+
+        public bool IsRevealCurrent(int? current) => current == operation && revealing;
+
+        public void EndReveal(int? current)
+        {
+            if (current != operation) return;
+            revealing = false;
+            revealCanceled = null;
+            atBottom = IsAtBottomOffset();
+            CheckUnseenVisibility(atBottom);
+        }
+
+        public void ScrollToEnd() => ScrollToEnd(force: false);
+
+        public void ScrollToEnd(bool force)
+        {
+            if (revealing)
+            {
+                if (!force) return;
+                CancelPending();
+            }
+            atBottom = true;
+            followSettling = true;
+            SetUnseenCount(list, 0);
+            if (following || viewer is null || !list.IsLoaded)
+            {
+                return;
+            }
+
+            CancelPending();
+            followPasses = 0;
+            followSettling = true;
+            following = true;
+            var current = operation;
+            Schedule(current, FollowEnd);
+        }
+
+        private void FollowEnd()
+        {
+            if (viewer is null || !atBottom)
+            {
+                following = false;
+                followSettling = false;
+                return;
+            }
+
+            // Queue one native end request and let WPF perform its normal virtualized layout.
+            // ScrollIntoView + UpdateLayout used to realize and measure multiple pages of rich
+            // messages synchronously, ahead of both rendering and user input.
+            if (FindDescendant<VirtualizingPanel>(list) is IScrollInfo { ScrollOwner: not null } scrollInfo)
+            {
+                // Set the virtual panel's target before its next natural measure instead of
+                // waiting for ScrollViewer to replay an end command after an intermediate layout.
+                scrollInfo.SetVerticalOffset(double.PositiveInfinity);
+            }
+            else
+            {
+                viewer.ScrollToEnd();
+            }
+            following = false;
+            var current = operation;
+            list.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                if (current != operation || !atBottom || following || held || revealing || readerScrollPending || viewer is null || !list.IsLoaded)
+                    return;
+                if ((!viewer.IsMeasureValid || !viewer.IsArrangeValid || viewer.ScrollableHeight - viewer.VerticalOffset > 1)
+                    && followPasses < 6)
+                {
+                    followPasses++;
+                    following = true;
+                    Schedule(current, FollowEnd);
+                    return;
+                }
+                if (viewer.ScrollableHeight - viewer.VerticalOffset > 1) viewer.ScrollToEnd();
+                followSettling = false;
+            });
+            list.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
+            {
+                if (current == operation && !following
+                    && (viewer is null || viewer.ScrollableHeight - viewer.VerticalOffset <= 1 || followPasses >= 6))
+                    followSettling = false;
+            });
+        }
+
+        private void CancelPending()
+        {
+            StopReaderScrollWait();
+            if (contentSettleFrame is not null) CompositionTarget.Rendering -= contentSettleFrame;
+            contentSettleFrame = null;
+            var canceled = revealCanceled;
+            revealCanceled = null;
+            operation++;
+            followPasses = 0;
+            pending?.Abort();
+            pending = null;
+            following = false;
+            followSettling = false;
+            held = false;
+            revealing = false;
+            StopHoldingExpansion();
+            canceled?.Invoke();
+        }
+
+        private void OnBringIntoView(object sender, RequestBringIntoViewEventArgs args)
+        {
+            // Focus can queue an automatic MakeVisible for the whole item. Once it has grown,
+            // that request would scroll even though its clicked header was already visible.
+            if (holdingExpansion) args.Handled = true;
+        }
+
+        private void OnWholeElementBringIntoView(object sender, RequestBringIntoViewEventArgs args)
+        {
+            // TextSelection can queue a bounded caret rectangle after a renderer append, even
+            // for an unfocused cached body. Only requests from our own marked document update
+            // are suppressed; ordinary bounded navigation and real editor input stay available.
+            if (IsRendererBring(args.TargetObject) || IsRendererBring(args.OriginalSource)) { args.Handled = true; return; }
+            if (holdingExpansion) { args.Handled = true; return; }
+            if (viewer is null || !args.TargetRect.IsEmpty || args.TargetObject is not FrameworkElement element
+                || !element.IsVisible || OwningViewer(element) != viewer) return;
+            // VirtualizingPanel can request the whole item while ScrollIntoView realizes it. The
+            // current reveal will position its bounded target; this is not new keyboard input.
+            if (revealing) { args.Handled = true; return; }
+            // WPF focuses an entire RichTextBox/ListBoxItem on the first click. A partially visible tall
+            // bubble must retain its current reading position. Explicit bounded navigation remains intact.
+            var top = element.TranslatePoint(default, viewer).Y;
+            if (top < viewer.ViewportHeight && top + element.ActualHeight > 0)
+            {
+                args.Handled = true;
+                return;
+            }
+            // A keyboard focus target completely outside the viewport still enters with the smallest move.
+            CancelPending();
+            atBottom = false;
+            viewer.ScrollToVerticalOffset(viewer.VerticalOffset + (top < 0 ? top : top - viewer.ViewportHeight + Math.Min(32, element.ActualHeight)));
+            args.Handled = true;
+        }
+
+        private bool IsRendererBring(object? source)
+        {
+            for (var node = source as DependencyObject; node is not null && node != list; node = VisualParent(node))
+                if (node is FrameworkElement element && renderingBodies.ContainsKey(element)) return true;
+            return false;
+        }
+
+        private void ClearRendererForUserInput(object? source)
+        {
+            for (var node = source as DependencyObject; node is not null && node != list; node = VisualParent(node))
+                if (node is FrameworkElement element) renderingBodies.Remove(element);
+        }
+
+        private void StopHoldingExpansion()
+        {
+            holdingExpansion = false;
+            if (expansionContainer is not null)
+            {
+                expansionContainer.RequestBringIntoView -= OnBringIntoView;
+                expansionContainer = null;
+            }
+        }
+
+        public void HoldExpansion(FrameworkElement header)
+        {
+            if (viewer is null || !list.IsLoaded || !header.IsVisible) return;
+            var top = header.TranslatePoint(default, viewer).Y;
+            CancelPending();
+            atBottom = false;
+            held = true;
+            holdingExpansion = true;
+            // Intercept on the item, before the event reaches ScrollViewer's class handler.
+            expansionContainer = ItemsControl.ContainerFromElement(list, header) as FrameworkElement;
+            if (expansionContainer is not null) expansionContainer.RequestBringIntoView += OnBringIntoView;
+            var current = operation;
+            Schedule(current, () => SettleExpansion(current, header, top, 0));
+        }
+
+        public IDisposable HoldContentUpdate(FrameworkElement body)
+        {
+            if (!list.IsLoaded) return new ContentUpdateHold(() => { });
+            var serial = ++contentUpdateSerial;
+            renderingBodies[body] = serial;
+            var position = HoldContentPosition();
+            return new ContentUpdateHold(() =>
+            {
+                position.Dispose();
+                // EndChange/selection restoration may enqueue caret scrolling after this scope.
+                // A later append renews its marker, so an older cleanup cannot expose that request.
+                list.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
+                {
+                    if (renderingBodies.TryGetValue(body, out var latest) && latest == serial) renderingBodies.Remove(body);
+                });
+            });
+        }
+
+        private IDisposable HoldContentPosition()
+        {
+            if (viewer is null || !list.IsLoaded || readerScrollPending || revealing || held || following)
+                return new ContentUpdateHold(() => { });
+            var current = operation;
+            var pinned = atBottom;
+            var offset = viewer.VerticalOffset;
+            var first = VisibleItems(-1).FirstOrDefault();
+            var outer = first.Item is { } item ? list.ItemContainerGenerator.ContainerFromItem(item) as FrameworkElement : null;
+            // A whole expanded thread is one virtualized row. Its root top does not move when an
+            // earlier reply grows, so anchor the visible reply presenter within that row instead.
+            var anchor = outer is not null ? FindVisibleReply(outer, viewer) ?? outer : null;
+            var identity = anchor?.DataContext;
+            var top = anchor?.TranslatePoint(default, viewer).Y;
+            held = true;
+            return new ContentUpdateHold(() =>
+            {
+                if (current != operation || viewer is null || !list.IsLoaded) return;
+                if (pinned)
+                {
+                    held = false;
+                    ScrollToEnd();
+                }
+                else ScheduleContentSettle(current, anchor, identity, top, offset, 0);
+            });
+        }
+
+        private void ScheduleContentSettle(int current, FrameworkElement? anchor, object? identity, double? top, double offset, int pass)
+        {
+            if (current != operation || !list.IsLoaded || viewer is null || contentSettleFrame is not null) return;
+            // Chunk construction already invalidated the document. Let WPF batch its native
+            // measure/arrange once instead of forcing another full pass per append at DataBind.
+            contentSettleFrame = (_, _) =>
+            {
+                if (current != operation || !list.IsLoaded) return;
+                if (contentSettleFrame is not null) CompositionTarget.Rendering -= contentSettleFrame;
+                contentSettleFrame = null;
+                pending = list.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+                {
+                    if (current != operation || !list.IsLoaded) return;
+                    pending = null;
+                    SettleContentUpdate(current, anchor, identity, top, offset, pass);
+                });
+            };
+            CompositionTarget.Rendering += contentSettleFrame;
+            list.InvalidateVisual();
+        }
+
+        private static FrameworkElement? FindVisibleReply(DependencyObject parent, ScrollViewer viewer)
+        {
+            for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+            {
+                var child = VisualTreeHelper.GetChild(parent, index);
+                if (child is FrameworkElement { IsVisible: false }) continue;
+                if (child is ContentPresenter { DataContext: MessageItemViewModel { IsReply: true } } reply)
+                {
+                    var top = reply.TranslatePoint(default, viewer).Y;
+                    if (top < viewer.ViewportHeight && top + reply.ActualHeight > 0) return reply;
+                }
+                if (FindVisibleReply(child, viewer) is { } found) return found;
+            }
+            return null;
+        }
+
+        private void SettleContentUpdate(int current, FrameworkElement? anchor, object? identity, double? top, double offset, int pass)
+        {
+            if (viewer is null || current != operation || !list.IsLoaded) return;
+            if (!list.IsMeasureValid || !list.IsArrangeValid || !viewer.IsMeasureValid || !viewer.IsArrangeValid)
+            {
+                ScheduleContentSettle(current, anchor, identity, top, offset, pass);
+                return;
+            }
+            // Appending semantic blocks grows the end of a row. Preserve its TOP, including a
+            // negative top for a tall message, rather than following the row's growing bottom.
+            var delta = anchor is not null && top is { } previousTop && ReferenceEquals(anchor.DataContext, identity)
+                && list.IsAncestorOf(anchor) && anchor.IsVisible
+                ? anchor.TranslatePoint(default, viewer).Y - previousTop
+                : offset - viewer.VerticalOffset;
+            if (Math.Abs(delta) < .5 || pass >= MaxSettlePasses) { held = false; atBottom = false; return; }
+            viewer.ScrollToVerticalOffset(viewer.VerticalOffset + delta);
+            ScheduleContentSettle(current, anchor, identity, top, offset, pass + 1);
+        }
+
+        private void SettleExpansion(int current, FrameworkElement header, double top, int pass)
+        {
+            if (viewer is null || !header.IsVisible)
+            {
+                held = false;
+                StopHoldingExpansion();
+                return;
+            }
+            viewer.UpdateLayout();
+            if (current != operation || viewer is null) return;
+            var delta = header.TranslatePoint(default, viewer).Y - top;
+            if (Math.Abs(delta) < 0.5 || pass >= MaxSettlePasses)
+            {
+                held = false;
+                StopHoldingExpansion();
+                atBottom = viewer.VerticalOffset >= viewer.ScrollableHeight - BottomTolerance;
+                return;
+            }
+            viewer.ScrollToVerticalOffset(viewer.VerticalOffset + delta);
+            Schedule(current, () => SettleExpansion(current, header, top, pass + 1));
+        }
+
+        private void Schedule(int current, Action action)
+        {
+            // Coalesce binding changes before WPF's next layout; never force layout here.
+            pending = list.Dispatcher.BeginInvoke(DispatcherPriority.DataBind, () =>
+            {
+                // A history anchor, bottom request or unload from another conversation must
+                // never reposition the collection currently bound to this reused control.
+                if (current != operation || !list.IsLoaded)
+                {
+                    return;
+                }
+
+                pending = null;
+                action();
+            });
+        }
+
+        /// <summary>
+        /// Remembers the item at the top of the viewport and where its bottom edge sat, then puts it back there once
+        /// layout has run. With virtualization the heights of items that are not on screen are only
+        /// estimates, so a single extent-based correction lands about one item off; instead the real
+        /// container is measured and the offset corrected until it stops moving (a few passes at most).
+        /// </summary>
+        /// <param name="insertedAt">Where history was inserted; only items below it can be anchors. Null: nothing was inserted.</param>
+        public void Hold(int? insertedAt)
+        {
+            if (viewer is null || held || revealing || readerScrollPending)
+            {
+                return;
+            }
+
+            if (atBottom)
+            {
+                // Pinned readers stay pinned; ScrollChanged keeps them at the end through re-layout.
+                return;
+            }
+
+            var candidates = VisibleItems(insertedAt ?? -1);
+            var extent = viewer.ExtentHeight;
+            var offset = viewer.VerticalOffset;
+            held = true;
+            var current = operation;
+            Schedule(current, () =>
+            {
+                if (viewer is null)
+                {
+                    held = false;
+                    return;
+                }
+
+                viewer.UpdateLayout();
+                if (current != operation || viewer is null)
+                {
+                    return;
+                }
+
+                if (insertedAt is not null)
+                {
+                    // Rough first step: history inserted above pushed the content down by about this much.
+                    viewer.ScrollToVerticalOffset(offset + (viewer.ExtentHeight - extent));
+                }
+
+                // A candidate can disappear in the same change (a day label merged at the junction).
+                if (candidates.FirstOrDefault(candidate => list.Items.Contains(candidate.Item)) is { Item: not null } anchor)
+                {
+                    Settle(current, anchor.Item, anchor.Bottom, pass: 0);
+                }
+                else
+                {
+                    held = false;
+                }
+            });
+        }
+
+        /// <summary>
+        /// Lines the anchor's bottom edge up with where it was. The bottom, not the top: an anchor can
+        /// lose its name header when older messages from the same author join its group, and its text
+        /// must not move when that happens.
+        /// </summary>
+        private void Settle(int current, object item, double bottom, int pass)
+        {
+            if (viewer is null)
+            {
+                held = false;
+                return;
+            }
+
+            viewer.UpdateLayout();
+            if (current != operation || viewer is null)
+            {
+                return;
+            }
+
+            if (list.ItemContainerGenerator.ContainerFromItem(item) is FrameworkElement container && container.IsVisible)
+            {
+                var delta = container.TranslatePoint(default, viewer).Y + container.ActualHeight - bottom;
+                if (Math.Abs(delta) < 0.5 || pass >= MaxSettlePasses)
+                {
+                    held = false;
+                    return;
+                }
+
+                viewer.ScrollToVerticalOffset(viewer.VerticalOffset + delta);
+            }
+            else if (pass == 0 && list is ListBox listBox)
+            {
+                // The estimate overshot past the realized range: realize the anchor, then measure.
+                listBox.ScrollIntoView(item);
+            }
+            else
+            {
+                held = false;
+                return;
+            }
+
+            Schedule(current, () => Settle(current, item, bottom, pass + 1));
+        }
+
+        /// <summary>
+        /// Realized items that reach into the viewport (bottom below its top edge) and sit after
+        /// <paramref name="afterIndex"/>, top-most first, with their bottom edges in viewport coordinates.
+        /// </summary>
+        private List<(object Item, double Bottom)> VisibleItems(int afterIndex)
+        {
+            var found = new List<(object Item, double Bottom)>();
+            if (viewer is null || FindDescendant<VirtualizingPanel>(list) is not { } panel)
+            {
+                return found;
+            }
+
+            foreach (UIElement child in panel.Children)
+            {
+                if (child is not FrameworkElement { IsVisible: true } container)
+                {
+                    continue;
+                }
+
+                var top = container.TranslatePoint(default, viewer).Y;
+                var bottom = top + container.ActualHeight;
+                var item = list.ItemContainerGenerator.ItemFromContainer(container);
+                if (bottom > 0 && top < viewer.ViewportHeight
+                    && item != DependencyProperty.UnsetValue && list.Items.IndexOf(item) > afterIndex)
+                {
+                    found.Add((item, bottom));
+                }
+            }
+
+            found.Sort((left, right) => left.Bottom.CompareTo(right.Bottom));
+            return found;
+        }
+
+        private void Attach()
+        {
+            if (viewer is not null)
+            {
+                return;
+            }
+
+            viewer = FindDescendant<ScrollViewer>(list);
+            if (viewer is null)
+            {
+                return;
+            }
+
+            viewer.ScrollChanged += OnScrollChanged;
+            itemsHost = FindDescendant<VirtualizingPanel>(list);
+            itemsHost?.AddHandler(FrameworkElement.RequestBringIntoViewEvent, new RequestBringIntoViewEventHandler(OnWholeElementBringIntoView));
+            ScrollToEnd();
+        }
+
+        private void Detach()
+        {
+            CancelPending();
+            LocalAppend = null;
+            renderingBodies.Clear();
+            itemsHost?.RemoveHandler(FrameworkElement.RequestBringIntoViewEvent, new RequestBringIntoViewEventHandler(OnWholeElementBringIntoView));
+            itemsHost = null;
+            if (viewer is not null)
+            {
+                viewer.ScrollChanged -= OnScrollChanged;
+                viewer = null;
+            }
+        }
+
+        private void OnMouseWheel(object sender, MouseWheelEventArgs eventArgs)
+        {
+            // A nested thought/code viewer owns its own wheel gestures.
+            if (eventArgs.OriginalSource is DependencyObject source && (source == list || OwningViewer(source) == viewer))
+            {
+                ReaderScroll(towardHistory: eventArgs.Delta > 0);
+            }
+            else
+            {
+                NoteReaderNavigation();
+            }
+        }
+
+        private void OnKeyDown(object sender, KeyEventArgs eventArgs)
+        {
+            ClearRendererForUserInput(eventArgs.OriginalSource);
+            if (eventArgs.Key is Key.Tab or Key.Up or Key.Down or Key.PageUp or Key.PageDown or Key.Home or Key.End
+                && eventArgs.OriginalSource is DependencyObject source && (source == list || OwningViewer(source) == viewer))
+            {
+                ReaderScroll(towardHistory: eventArgs.Key is Key.Up or Key.PageUp or Key.Home);
+            }
+        }
+
+        private void OnMouseDown(object sender, MouseButtonEventArgs eventArgs)
+        {
+            ClearRendererForUserInput(eventArgs.OriginalSource);
+            if (eventArgs.OriginalSource is not DependencyObject source)
+            {
+                return;
+            }
+
+            for (DependencyObject? node = source; node is not null && node != viewer; node = VisualParent(node))
+            {
+                if (node is ScrollBar && OwningViewer(node) == viewer)
+                {
+                    ReaderScroll(towardHistory: false);
+                    break;
+                }
+            }
+        }
+
+        private void ReaderScroll(bool towardHistory)
+        {
+            NoteReaderNavigation();
+            CancelPending();
+            // A wheel gesture cannot leave the end while all content fits in the viewport.
+            // For overflowing content, upward gestures cancel immediately, before the deferred
+            // scroll command is processed; a no-op downward gesture keeps the reader pinned.
+            atBottom = viewer is not null && (viewer.ScrollableHeight <= 0
+                || !towardHistory && viewer.VerticalOffset >= viewer.ScrollableHeight - BottomTolerance);
+            // ScrollViewer queues Home/wheel commands until layout. A renderer callback in that
+            // interval must not capture the still-old viewport and restore it after the user's move.
+            readerScrollPending = true;
+            var current = operation;
+            readerScrollFrame = (_, _) =>
+            {
+                if (current != operation || !list.IsLoaded) return;
+                if (readerScrollFrame is not null) CompositionTarget.Rendering -= readerScrollFrame;
+                readerScrollFrame = null;
+                list.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+                {
+                    if (current != operation || !list.IsLoaded) return;
+                    readerScrollPending = false;
+                    if (viewer is not null)
+                    {
+                        if (!viewer.IsMeasureValid || !viewer.IsArrangeValid) viewer.UpdateLayout();
+                        var reachedBottom = IsAtBottomOffset();
+                        atBottom = reachedBottom;
+                        CheckUnseenVisibility(reachedBottom);
+                    }
+                });
+            };
+            CompositionTarget.Rendering += readerScrollFrame;
+            list.InvalidateVisual();
+        }
+
+        private void StopReaderScrollWait()
+        {
+            readerScrollPending = false;
+            if (readerScrollFrame is not null) CompositionTarget.Rendering -= readerScrollFrame;
+            readerScrollFrame = null;
+        }
+
+        private static ScrollViewer? OwningViewer(DependencyObject source)
+        {
+            for (DependencyObject? node = source; node is not null; node = VisualParent(node))
+            {
+                if (node is ScrollViewer scrollViewer && scrollViewer.VerticalScrollBarVisibility != ScrollBarVisibility.Disabled)
+                {
+                    return scrollViewer;
+                }
+            }
+
+            return null;
+        }
+
+        internal static DependencyObject? VisualParent(DependencyObject element) =>
+            element is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(element)
+                : LogicalTreeHelper.GetParent(element);
+
+        private bool IsAtBottomOffset() => viewer is not null && viewer.VerticalOffset >= viewer.ScrollableHeight - BottomTolerance;
+
+        private int LastMessageIndex()
+        {
+            for (var index = list.Items.Count - 1; index >= 0; index--)
+            {
+                if (IsMessageItem is null || IsMessageItem(list.Items[index])) return index;
+            }
+            return -1;
+        }
+
+        private bool IsLastMessageVisible()
+        {
+            if (viewer is null || !list.IsLoaded || list.Items.Count == 0 || viewer.ViewportHeight <= 0) return false;
+            var index = LastMessageIndex();
+            if (index < 0) return false;
+            if (list.ItemContainerGenerator.ContainerFromIndex(index) is not FrameworkElement { IsVisible: true, ActualHeight: > 0 } container)
+                return false;
+
+            var target = FindNamedDescendant(container, "Bubble") ?? FindNamedDescendant(container, "Row") ?? container;
+            if (!target.IsVisible || target.ActualHeight <= 0) target = container;
+            FrameworkElement viewport = FindDescendant<ScrollContentPresenter>(viewer) is { IsVisible: true, ActualHeight: > 0 } presenter
+                ? presenter
+                : viewer;
+            if (!viewport.IsAncestorOf(target)) return false;
+
+            var top = target.TranslatePoint(default, viewport).Y;
+            var bottom = top + target.ActualHeight;
+            var viewportHeight = viewport.ActualHeight > 0 ? viewport.ActualHeight : viewer.ViewportHeight;
+            if (viewportHeight <= 0) return false;
+            var visibleOverlap = Math.Min(bottom, viewportHeight) - Math.Max(top, 0);
+            var threshold = Math.Min(target.ActualHeight, 12);
+            return visibleOverlap >= threshold - 0.5 && top < viewportHeight - 0.5 && bottom > 0.5;
+        }
+
+        private void CheckUnseenVisibility(bool reachedBottom)
+        {
+            if (GetUnseenCount(list) <= 0) return;
+            if (reachedBottom || IsLastMessageVisible())
+            {
+                SetUnseenCount(list, 0);
+                return;
+            }
+            ScheduleUnseenCheck();
+        }
+
+        private void ScheduleUnseenCheck()
+        {
+            if (unseenCheckPending || !list.IsLoaded) return;
+            unseenCheckPending = true;
+            var current = operation;
+            list.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                unseenCheckPending = false;
+                if (current != operation || !list.IsLoaded || readerScrollPending || held || following || revealing) return;
+                if (GetUnseenCount(list) <= 0) return;
+                if (IsAtBottomOffset() || IsLastMessageVisible()) SetUnseenCount(list, 0);
+            });
+        }
+
+        private static FrameworkElement? FindNamedDescendant(DependencyObject root, string name)
+        {
+            for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+            {
+                var child = VisualTreeHelper.GetChild(root, index);
+                if (child is FrameworkElement element && string.Equals(element.Name, name, StringComparison.Ordinal))
+                    return element;
+                if (FindNamedDescendant(child, name) is { } nested) return nested;
+            }
+            return null;
+        }
+
+        private void OnScrollChanged(object sender, ScrollChangedEventArgs eventArgs)
+        {
+            if (!ReferenceEquals(eventArgs.OriginalSource, viewer))
+            {
+                return;
+            }
+
+            // An explicit upward scroll before a queued FollowEnd applies cancels the delayed end jump.
+            if (following && eventArgs.VerticalChange < 0 && eventArgs.ExtentHeightChange == 0 && eventArgs.ViewportHeightChange == 0)
+            {
+                CancelPending();
+                atBottom = IsAtBottomOffset();
+                CheckUnseenVisibility(atBottom);
+                return;
+            }
+
+            if (readerScrollPending || held || following || revealing)
+            {
+                return;
+            }
+
+            var reachedBottom = IsAtBottomOffset();
+            // Scrolling to an unrealized history item also replaces estimated item heights,
+            // so a real upward scroll can arrive together with an extent change. Preserve that
+            // departure instead of treating every combined change as layout-only.
+            if (eventArgs.ExtentHeightChange != 0 || eventArgs.ViewportHeightChange != 0)
+            {
+                if (followSettling)
+                {
+                    atBottom = true;
+                }
+                else if (eventArgs.VerticalChange < 0 && !reachedBottom || eventArgs.VerticalChange != 0 && !atBottom)
+                {
+                    atBottom = reachedBottom;
+                }
+
+                if (atBottom)
+                {
+                    ScrollToEnd();
+                }
+                else
+                {
+                    CheckUnseenVisibility(reachedBottom);
+                }
+
+                return;
+            }
+
+            if (eventArgs.VerticalChange < 0 && !reachedBottom) followSettling = false;
+            atBottom = reachedBottom;
+            CheckUnseenVisibility(reachedBottom);
+        }
+
+        private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs eventArgs)
+        {
+            if (eventArgs.Action == NotifyCollectionChangedAction.Reset)
+            {
+                // Switched to another conversation: start at its latest message.
+                CancelPending();
+                LocalAppend = null;
+                ScrollToEnd(force: true);
+                return;
+            }
+
+            if (eventArgs.Action != NotifyCollectionChangedAction.Add || eventArgs.NewItems is null)
+            {
+                return;
+            }
+
+            var appended = eventArgs.NewStartingIndex < 0
+                || eventArgs.NewStartingIndex >= list.Items.Count - eventArgs.NewItems.Count;
+            if (!appended)
+            {
+                // History inserted above: pixel scrolling does no anchoring by itself, so keep the
+                // content the reader was looking at in place.
+                Hold(eventArgs.NewStartingIndex);
+                return;
+            }
+
+            var localAppend = LocalAppend;
+            if (localAppend is not null && eventArgs.NewItems.Contains(localAppend))
+            {
+                LocalAppend = null;
+                // The sending pane already owns an exact-target reveal. Leave other panes on their
+                // normal scroll policy and keep a queued end jump from outliving reader input here.
+                CancelPending();
+                atBottom = false;
+            }
+            if (atBottom && !revealing)
+            {
+                ScrollToEnd();
+            }
+            else
+            {
+                var predicate = IsMessageItem;
+                var count = eventArgs.NewItems.Cast<object>()
+                    .Count(item => !ReferenceEquals(item, localAppend) && (predicate?.Invoke(item) ?? true));
+                if (count > 0) SetUnseenCount(list, GetUnseenCount(list) + count);
+            }
+        }
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root)
+        where T : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            if (child is T match)
+            {
+                return match;
+            }
+
+            if (FindDescendant<T>(child) is { } nested)
+            {
+                return nested;
+            }
+        }
+
+        return null;
+    }
+}

@@ -1,0 +1,165 @@
+<!-- 邀请好友进群：表单模式——顶部标识、滚动平面好友行列表、固定底部操作栏；支持每行选接收端与目录。 -->
+<UserControl x:Class="HarnessHub.Client.Views.Shell.InviteDialog"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+             behaviors:HubWindowChrome.TitleIcon="People" x:Name="Root">
+    <Border Style="{StaticResource Secondary.CanvasSurface}">
+        <DockPanel DataContext="{Binding InviteFriends}">
+            <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.HeaderBar}">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="32" Height="32"
+                            VerticalAlignment="Center" Margin="12,0,0,0"
+                            Command="{Binding DataContext.RefreshInviteCommand, ElementName=Root}"
+                            ToolTip="刷新在线接收端" AutomationProperties.Name="刷新在线接收端">
+                        <controls:HubIcon Kind="Refresh" />
+                    </Button>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Style="{StaticResource Secondary.PageLead}">
+                            <Run Text="拉进「" /><Run Text="{Binding DataContext.SelectedGroup.Name, ElementName=Root, Mode=OneWay}" /><Run Text="」" />
+                        </TextBlock>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
+                <StackPanel>
+                    <Border x:Name="OutsideRootConfirmationCard" Style="{StaticResource Secondary.CalloutAccent}" Margin="0,0,0,10"
+                            Visibility="{Binding HasPendingOutsideRootConfirmation, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel DataContext="{Binding PendingOutsideRootConfirmation}">
+                            <DockPanel Margin="0,0,0,6">
+                                <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="取消确认" FontSize="12" Padding="8,2"
+                                        Command="{Binding DataContext.InviteFriends.CancelOutsideRootConfirmationCommand, ElementName=Root}"
+                                        AutomationProperties.Name="取消根外目录确认" />
+                                <TextBlock Text="单次确认：根外绝对路径" FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <ItemsControl ItemsSource="{Binding Items}" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding DisplayLine}" FontFamily="{DynamicResource Font.Code}" FontSize="12"
+                                                   Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="{Binding Summary}" Style="{StaticResource Secondary.Hint}" Margin="0,6,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
+                               Margin="0,0,0,10"
+                               Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="-4" />
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="CancelButton" Style="{StaticResource GhostButton}" Content="取消" Margin="0,0,8,0" FontSize="13"
+                                Command="{Binding DataContext.CloseInviteCommand, ElementName=Root}" />
+                        <Button x:Name="InviteSubmitButton" Style="{StaticResource CardPrimaryButton}" MinWidth="104"
+                                Command="{Binding SubmitCommand}"
+                                ToolTip="好友加入后，选定的接收端会自动发现群并接收公开上下文" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                AutomationProperties.HelpText="好友加入后，选定的接收端会自动发现群并接收公开上下文">
+                            <TextBlock>
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Text" Value="邀请并交接" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding HasPendingOutsideRootConfirmation}" Value="True">
+                                                <Setter Property="Text" Value="确认并邀请" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                                                <Setter Property="Text" Value="正在核对并邀请…" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Button>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="22,14,22,18">
+                <Border Style="{StaticResource Secondary.SectionFlushPanel}">
+                    <StackPanel>
+                        <Border Style="{StaticResource Secondary.SectionHeaderRow}">
+                            <StackPanel>
+                                <TextBlock Text="可邀请的好友" Style="{StaticResource Secondary.SectionTitle}" />
+                                <TextBlock Text="{Binding DataContext.InviteTargetName, ElementName=Root, StringFormat=群聊 · {0}}"
+                                           Style="{StaticResource Secondary.Hint}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Padding="16,9" Background="{DynamicResource Brush.Surface.Sunken}"
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
+                                Visibility="{Binding HasHiddenUnavailable, Converter={StaticResource VisibleWhen}}">
+                            <TextBlock Text="{Binding HiddenUnavailableText}" Style="{StaticResource Secondary.Hint}" />
+                        </Border>
+
+                        <Border Padding="16,14" Visibility="{Binding HasChoices, Converter={StaticResource CollapsedWhen}}">
+                            <TextBlock Text="没有可邀请的在线接收端好友。" Style="{StaticResource Secondary.Hint}" />
+                        </Border>
+
+                        <ItemsControl ItemsSource="{Binding Choices}" Focusable="False" AutomationProperties.Name="可以邀请的好友">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="RowSurface" Style="{StaticResource Secondary.FlatRow}" Padding="16,11">
+                                        <StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <CheckBox IsChecked="{Binding IsSelected}" IsEnabled="{Binding CanInvite}"
+                                                          AutomationProperties.Name="{Binding Friend.Name}" AutomationProperties.HelpText="{Binding ParticipationHint}"
+                                                          VerticalAlignment="Center" Margin="0,0,10,0">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <controls:Avatar Size="36" Initial="{Binding Friend.Initial}" StartColor="{Binding Friend.StartColor}" EndColor="{Binding Friend.EndColor}"
+                                                                         ImageSource="{Binding Friend.AvatarImage}" />
+                                                        <StackPanel Margin="9,0,0,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Friend.Name}" FontSize="13.5" FontWeight="SemiBold"
+                                                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Text="{Binding ParticipationHint}" Style="{StaticResource Text.Caption}"
+                                                                       TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </CheckBox>
+                                                <ComboBox Grid.Column="1" Style="{StaticResource Secondary.ComboBox}"
+                                                          MinWidth="136" MaxWidth="196"
+                                                          ItemsSource="{Binding Connectors}" SelectedItem="{Binding SelectedConnector}"
+                                                          DisplayMemberPath="Label" IsEnabled="{Binding CanInvite}" VerticalAlignment="Center"
+                                                          AutomationProperties.Name="参与接入端" />
+                                            </Grid>
+                                            <StackPanel Margin="26,10,0,2" Visibility="{Binding IsSelected, Converter={StaticResource VisibleWhen}}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBox Style="{StaticResource FormTextBox}" Text="{Binding WorkspacePath, UpdateSourceTrigger=PropertyChanged}"
+                                                             MaxLength="500"
+                                                             ToolTip="{Binding WorkspaceHint}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                             AutomationProperties.Name="{Binding Friend.Name, StringFormat={}{0} 的工作目录}"
+                                                             AutomationProperties.HelpText="{Binding WorkspaceHint}" />
+                                                    <Button Grid.Column="1" Style="{StaticResource CardSecondaryButton}" Content="{Binding BrowseButtonText}"
+                                                            Margin="8,0,0,0" FontSize="12" Padding="10,5" VerticalAlignment="Stretch"
+                                                            Click="OnBrowseMemberWorkspace"
+                                                            Visibility="{Binding CanBrowseWorkspace, Converter={StaticResource VisibleWhen}}"
+                                                            AutomationProperties.Name="{Binding Friend.Name, StringFormat=浏览 {0} 的工作目录}" />
+                                                </Grid>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                            <Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</UserControl>

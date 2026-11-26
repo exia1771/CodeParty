@@ -1,0 +1,11 @@
+# Shell entrypoints and sourced descriptors run under WSL/Linux.
+*.sh text eol=lf
+service.conf text eol=lf
+
+# JavaScript entrypoints can also be launched through their Node shebang.
+*.mjs text eol=lf
+.gitattributes text eol=lf
+
+# Vite's HTML transform preserves line endings; keep its input and generated entry consistent.
+ui/app/index.html text eol=lf
+

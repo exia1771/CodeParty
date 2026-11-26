@@ -1,0 +1,190 @@
+<!-- 高对比度：全部映射到系统颜色，玻璃与渐变退化为实色。 -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime">
+    <x:Static x:Key="Color.Accent" Member="SystemColors.HighlightColor" />
+    <Color x:Key="Color.Glass.Sheen">#00FFFFFF</Color>
+    <Color x:Key="Color.Shadow">#00000000</Color>
+
+    <x:Static x:Key="Brush.Accent" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.AccentStrong" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.AccentSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.AccentGradient" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.OnAccent" Member="SystemColors.HighlightTextBrush" />
+
+    <x:Static x:Key="Brush.Backdrop" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.BackdropSolid" Member="SystemColors.WindowBrush" />
+
+    <x:Static x:Key="Brush.Surface.Reading" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Surface.ReadingSolid" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Surface.Card" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Surface.Sunken" Member="SystemColors.WindowBrush" />
+
+    <x:Static x:Key="Brush.Glass.Fill" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Glass.FillDense" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Glass.FillSolid" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Glass.Stroke" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Glass.StrokeSolid" Member="SystemColors.WindowTextBrush" />
+
+    <x:Static x:Key="Brush.Text" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.TextMuted" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.TextSubtle" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Border" Member="SystemColors.WindowTextBrush" />
+    <!-- 悬停 / 选中底色不用 Highlight：上面的文字仍是 WindowText，叠在 Highlight 上会看不清。 -->
+    <x:Static x:Key="Brush.Hover" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Pressed" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Selected" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.FocusRing" Member="SystemColors.HighlightBrush" />
+    <SolidColorBrush x:Key="Brush.Scrim" Color="#00000000" />
+
+    <x:Static x:Key="Brush.Bubble.Other" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Bubble.OtherBorder" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Bubble.Mine" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Bubble.MineBorder" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Bubble.MineText" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Bubble.MineMention" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Mention" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.MentionText" Member="SystemColors.HotTrackBrush" />
+
+    <x:Static x:Key="Brush.Presence.Working" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Presence.Waiting" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Presence.Idle" Member="SystemColors.GrayTextBrush" />
+    <x:Static x:Key="Brush.Presence.Unavailable" Member="SystemColors.WindowTextBrush" />
+
+    <!-- 接入点：系统色，靠形状区分（空心圈 / 实心 / 实心带内点 / 小钟 / 叹号） -->
+    <x:Static x:Key="Brush.Connection.Offline" Member="SystemColors.GrayTextBrush" />
+    <x:Static x:Key="Brush.Connection.Ready" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Connection.Busy" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Connection.Waiting" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Connection.Blocked" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Connection.PendingModelSwitch" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Connection.Glyph" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Connection.WaitingGlyph" Member="SystemColors.WindowBrush" />
+
+    <x:Static x:Key="Brush.Warning" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.WarningSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Danger" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.DangerSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.OnDanger" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Info" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.InfoSoft" Member="SystemColors.WindowBrush" />
+
+    <x:Static x:Key="Brush.Demo" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.DemoText" Member="SystemColors.WindowTextBrush" />
+
+    <x:Static x:Key="Brush.Meter.Track" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Meter.Fill" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Ring.Input" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Ring.Output" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Ring.Track" Member="SystemColors.GrayTextBrush" />
+    <!-- 左侧选中会话的主题色底纹强度（2026-11-10 第三轮：浅色下加深；高对比度不画） -->
+    <sys:Double x:Key="Opacity.RailWash">0</sys:Double>
+    <x:Static x:Key="Brush.Tip" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Tip.Text" Member="SystemColors.WindowTextBrush" />
+    <!-- 高对比度下底色都变成 Window 色，选中 / 打开必须靠描边和系统色区分 -->
+    <x:Static x:Key="Brush.SelectedOutline" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.SwitchThumb" Member="SystemColors.WindowTextBrush" />
+    <!-- 成员渐变色不跟系统配色走：高对比度下用不透明的 Window 色盖住，配系统文字色和描边 -->
+    <x:Static x:Key="Brush.AvatarText" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.MemberOverlay" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.MemberOutline" Member="SystemColors.WindowTextBrush" />
+
+    <!-- 层次（2026-11-02 返修）：高对比度下不画阴影（显式透明阴影：x:Null 会被资源查找当成“没找到”，落回浅色主题的阴影），外框与选中竖条用系统色 -->
+    <x:Static x:Key="Brush.BorderStrong" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.SelectionBar" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Caption.CloseHover" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Caption.CloseText" Member="SystemColors.HighlightTextBrush" />
+    <DropShadowEffect x:Key="Effect.Card" Opacity="0" ShadowDepth="0" BlurRadius="0" />
+    <DropShadowEffect x:Key="Effect.Raised" Opacity="0" ShadowDepth="0" BlurRadius="0" />
+    <DropShadowEffect x:Key="Effect.Floating" Opacity="0" ShadowDepth="0" BlurRadius="0" />
+
+    <!-- 设计语言「极光公会」：高对比度下全部退为系统色，“我”的气泡不换色 -->
+    <x:Static x:Key="Brush.Aurora" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Bubble.MineFill" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Bubble.MineOnFill" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Hero.Accent" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Hero.Warning" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Hero.Info" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Hero.Neutral" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.OnHero" Member="SystemColors.HighlightTextBrush" />
+    <x:Static x:Key="Brush.OnHeroMuted" Member="SystemColors.HighlightTextBrush" />
+    <x:Static x:Key="Brush.Usage.Input" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Usage.Output" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Usage.CacheRead" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Usage.CacheWrite" Member="SystemColors.GrayTextBrush" />
+    <ResourceDictionary x:Key="Palette.Mine" />
+
+    <ResourceDictionary x:Key="Palette.OnHero">
+        <x:Static x:Key="Brush.Text" Member="SystemColors.HighlightTextBrush" />
+        <x:Static x:Key="Brush.TextMuted" Member="SystemColors.HighlightTextBrush" />
+        <x:Static x:Key="Brush.TextSubtle" Member="SystemColors.HighlightTextBrush" />
+        <x:Static x:Key="Brush.Accent" Member="SystemColors.HighlightTextBrush" />
+        <x:Static x:Key="Brush.AccentStrong" Member="SystemColors.HighlightTextBrush" />
+        <x:Static x:Key="Brush.Warning" Member="SystemColors.HighlightTextBrush" />
+        <x:Static x:Key="Brush.Info" Member="SystemColors.HighlightTextBrush" />
+    </ResourceDictionary>
+    <!-- 会话工作面板：高对比度下全部系统色；+/− 号、类型字母与状态文字承担区分，光晕 / 脉冲 / 微光关闭 -->
+    <x:Static x:Key="Brush.Diff.Added" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Diff.Removed" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Change.Added" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Change.AddedSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Change.Modified" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Change.ModifiedSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Change.Deleted" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Change.DeletedSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Change.Renamed" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Change.RenamedSoft" Member="SystemColors.WindowBrush" />
+    <SolidColorBrush x:Key="Brush.Work.Pulse" Color="#00000000" />
+    <x:Static x:Key="Brush.Work.Halo" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Work.Done" Member="SystemColors.WindowTextBrush" />
+    <SolidColorBrush x:Key="Brush.Work.Sheen" Color="#00000000" />
+    <SolidColorBrush x:Key="Brush.Work.Bevel" Color="#00000000" />
+    <DropShadowEffect x:Key="Effect.Glow" Opacity="0" ShadowDepth="0" BlurRadius="0" />
+    <DropShadowEffect x:Key="Effect.GlowTight" Opacity="0" ShadowDepth="0" BlurRadius="0" />
+    <!-- 会话卡徽章 / 卡片外框：高对比度下用系统色，不画高光与光晕；透视玻璃在高对比度下不会启用 -->
+    <x:Static x:Key="Brush.Badge.Fill" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Badge.Glyph" Member="SystemColors.HighlightTextBrush" />
+    <DropShadowEffect x:Key="Effect.BadgeGlow" Opacity="0" ShadowDepth="0" BlurRadius="0" />
+    <x:Static x:Key="Brush.Card.Rim" Member="SystemColors.WindowTextBrush" />
+    <SolidColorBrush x:Key="Brush.Card.Sheen" Color="#00000000" />
+    <x:Static x:Key="Brush.Card.Underlay" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Chat.Base" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Composer.Fill" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Liquid.Solid" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Liquid.Panel" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Liquid.Floating" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Liquid.Rim" Member="SystemColors.WindowTextBrush" />
+    <SolidColorBrush x:Key="Brush.Liquid.Clear" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.Sheen" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.Lens" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.InnerRim" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.Caustic" Color="Transparent" />
+    <x:Static x:Key="Brush.Liquid.Row" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Liquid.RowRim" Member="SystemColors.WindowTextBrush" />
+    <SolidColorBrush x:Key="Brush.Liquid.RowSheen" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.RowSlab" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.RowEdge" Color="Transparent" />
+    <x:Static x:Key="Brush.Liquid.Track" Member="SystemColors.GrayTextBrush" />
+    <SolidColorBrush x:Key="Brush.Liquid.Gloss" Color="Transparent" />
+    <!-- 消息富展示：高对比度全部系统色；关键字/标签用超链接色，注释另有斜体，提示块靠文字标签区分 -->
+    <x:Static x:Key="Brush.Code.Keyword" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Code.String" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Code.Comment" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Code.Number" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Code.Type" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Code.Tag" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Code.Attribute" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Svg.Canvas" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Svg.Ink" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Callout.Text" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Callout.Note" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Callout.NoteSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Callout.Tip" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Callout.TipSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Callout.Important" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Callout.ImportantSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Callout.Warning" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Callout.WarningSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Callout.Caution" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Callout.CautionSoft" Member="SystemColors.WindowBrush" />
+</ResourceDictionary>

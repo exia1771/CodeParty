@@ -1,0 +1,98 @@
+<!-- 编辑 Decision 规则（2026-11-26）：命名预设与群聊调度规则共用。每行一条「任务类型 → 推荐好友」，同一好友可对应多行；
+     好友只能从服务端给出的候选里选，已不可用的好友保留并以文字标明。没有默认按钮：Enter 不保存；Esc 关闭，有未保存修改时先确认。 -->
+<Window x:Class="HarnessHub.Client.Views.Decisions.DecisionRuleSetEditWindow" Style="{StaticResource HubWindow}"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        x:Name="Root"
+        Title="{Binding Title}" Width="680" Height="640" MinWidth="520" MinHeight="420"
+        behaviors:HubWindowChrome.TitleIcon="List"
+        WindowStartupLocation="CenterOwner" behaviors:HubWindowChrome.UseBackdrop="False"
+        FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
+        Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Ideal" AutomationProperties.Name="{Binding Title}">
+    <Border Style="{StaticResource Secondary.CanvasSurface}">
+        <DockPanel>
+            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
+                <StackPanel>
+                    <TextBlock x:Name="RulesError" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" Margin="0,0,0,8" TextWrapping="Wrap"
+                               Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
+                    <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,10" Visibility="{Binding ConfirmDiscard, Converter={StaticResource VisibleWhen}}">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="放弃修改" Command="{Binding DiscardCommand}" Style="{StaticResource DangerGhostButton}" AutomationProperties.Name="放弃规则修改并关闭" />
+                            <Button DockPanel.Dock="Right" Content="继续编辑" Command="{Binding KeepEditingCommand}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,6,0" />
+                            <TextBlock Text="放弃未保存的修改？" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        </DockPanel>
+                    </Border>
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Left" Text="{Binding CountText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Content="取消" Click="OnCancel" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="取消规则编辑" />
+                            <Button x:Name="SaveRulesButton" Content="{Binding SaveText}" Command="{Binding SaveCommand}" Style="{StaticResource CardPrimaryButton}" MinWidth="88"
+                                    AutomationProperties.Name="保存规则" />
+                        </StackPanel>
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+
+            <ScrollViewer x:Name="RulesScroll" Style="{StaticResource DialogScrollViewer}" HorizontalScrollBarVisibility="Disabled" Margin="22,14,22,16">
+                <StackPanel IsEnabled="{Binding CanEdit}">
+                    <StackPanel Visibility="{Binding HasName, Converter={StaticResource VisibleWhen}}" Margin="0,0,0,14">
+                        <TextBlock Text="预设名称 *" Style="{StaticResource Secondary.FieldLabel}" />
+                        <TextBox x:Name="PresetNameBox" Style="{StaticResource FormTextBox}" Margin="0,4,0,0" MaxLength="80"
+                                 Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="预设名称（必填）"
+                                 AutomationProperties.HelpText="团队内不能重名（不区分大小写）" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding CandidateNote}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                    <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,8" Visibility="{Binding HasNoCandidates, Converter={StaticResource VisibleWhen}}">
+                        <TextBlock Text="当前没有可选择的好友。先邀请好友或取消归档后再设置规则。" TextWrapping="Wrap" />
+                    </Border>
+                    <Grid Margin="0,4,0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="200" />
+                            <ColumnDefinition Width="40" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="任务类型或擅长的工作" Style="{StaticResource Secondary.FieldLabel}" />
+                        <TextBlock Grid.Column="1" Text="推荐好友" Style="{StaticResource Secondary.FieldLabel}" Margin="8,0,0,0" />
+                    </Grid>
+                    <ItemsControl x:Name="RuleRows" ItemsSource="{Binding Rows}" Focusable="False" AutomationProperties.Name="规则行">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="200" />
+                                            <ColumnDefinition Width="40" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="TaskBox" Style="{StaticResource FormTextBox}" MaxLength="1000" Tag="RuleTask"
+                                                 Text="{Binding TaskText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="任务类型或擅长的工作" />
+                                        <ComboBox Grid.Column="1" Style="{StaticResource Secondary.ComboBox}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                  ItemsSource="{Binding Choices}" SelectedItem="{Binding SelectedAgent}" DisplayMemberPath="Label"
+                                                  AutomationProperties.Name="推荐好友" />
+                                        <Button Grid.Column="2" Style="{StaticResource IconButton}" Width="30" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                Command="{Binding RemoveCommand}" ToolTip="删除这一行" AutomationProperties.Name="{Binding RemoveName}">
+                                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE74D;" FontSize="13" />
+                                        </Button>
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal" Margin="2,4,0,0" Visibility="{Binding IsUnavailable, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock Style="{StaticResource Text.Icon}" FontSize="11" Margin="0,1,6,0" Text="&#xE7BA;" Foreground="{DynamicResource Brush.Warning}" />
+                                        <TextBlock Text="这位好友目前不可用，规则会保留但不会被推荐。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <Button x:Name="AddRuleButton" Style="{StaticResource CardSecondaryButton}" HorizontalAlignment="Left" Margin="0,4,0,0" Command="{Binding AddRowCommand}"
+                            AutomationProperties.Name="添加一条规则">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
+                            <TextBlock Text="添加一行" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</Window>

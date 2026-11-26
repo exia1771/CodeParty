@@ -1,0 +1,13 @@
+<!-- 模型与思考级别选择器的非模态窗口宿主：可移动、四边四角缩放，固定高度防止切好友时窗体跳动；
+     内容承载 ModelPickerPopupView（FillsHost=True），支持左右栏分隔线拖动与右栏独立滚动。 -->
+<Window x:Class="HarnessHub.Client.Views.Chat.ModelPickerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:chat="clr-namespace:HarnessHub.Client.Views.Chat"
+        Title="模型与思考级别"
+        Width="640" Height="500" MinWidth="460" MinHeight="360"
+        WindowStartupLocation="Manual" ShowInTaskbar="True"
+        Style="{StaticResource MemberPanelWindow}"
+        PreviewKeyDown="OnWindowPreviewKeyDown">
+    <chat:ModelPickerPopupView x:Name="PickerView" FillsHost="True" />
+</Window>

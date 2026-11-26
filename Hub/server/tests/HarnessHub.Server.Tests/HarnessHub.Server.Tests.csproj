@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" />
+    <PackageReference Include="ModelContextProtocol" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../HarnessHub.Transports/HarnessHub.Transports.csproj" />
+    <ProjectReference Include="../../HarnessHub.Application/HarnessHub.Application.csproj" />
+    <ProjectReference Include="../../HarnessHub.Infrastructure/HarnessHub.Infrastructure.csproj" />
+    <ProjectReference Include="../../../shared/HarnessHub.Contracts/HarnessHub.Contracts.csproj" />
+    <ProjectReference Include="../../../shared/HarnessHub.Remote/HarnessHub.Remote.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../../docs/contracts/runtime-report.example.json"
+          Link="Contracts/runtime-report.example.json"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../docs/contracts/usage-scenarios.json"
+          Link="Contracts/usage-scenarios.json"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

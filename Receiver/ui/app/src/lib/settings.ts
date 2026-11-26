@@ -1,0 +1,295 @@
+// Model catalog, cost prices and the local initial model as an editable form, and back.
+import type { ModelEntry, ModelSpeed, PriceEntry, Settings } from '../types.ts';
+import type { DraftKind } from './draft.ts';
+
+export const PRICE_FIELDS = [
+  ['input_per_million', '输入'],
+  ['output_per_million', '输出'],
+  ['cache_read_per_million', '缓存读'],
+  ['cache_write_per_million', '缓存写'],
+] as const;
+export type PriceField = typeof PRICE_FIELDS[number][0];
+
+export interface ModelRow { key: string; provider: string; model_id: string; efforts: string[]; noEffort: boolean }
+export interface PriceRow { key: string; model_id: string; currency: string; amounts: Record<PriceField, string> }
+export interface SettingsForm {
+  dsh: boolean;
+  model: string;
+  effortMode: 'inherit' | 'default' | 'custom';
+  effort: string;
+  models: ModelRow[];
+  prices: PriceRow[];
+  serviceTier?: string | null;
+  defaultSpeed?: string | null;
+  modelSpeeds?: ModelSpeed[];
+  importedSpeed?: { tier: string | null; confirmed: boolean };
+  /** Effort columns added by hand that no model has ticked yet. */
+  extraEfforts: string[];
+}
+
+export interface SettingsPayload {
+  model: string | null; reasoning_effort: string | null; models: ModelEntry[]; prices: PriceEntry[];
+  service_tier?: string | null; model_speeds?: ModelSpeed[]; default_speed?: string | null;
+}
+
+export const MAX_MODELS = 32;
+export const MAX_PRICES = 32;
+const STANDARD_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'none'];
+const DECIMAL = /^\d{1,18}(\.\d{1,6})?$/;
+const CURRENCY = /^[A-Z]{3}$/;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+
+let counter = 0;
+export const rowKey = () => `r${++counter}`;
+
+export const effortLabel = (effort: string) => effort === '' ? '提供方默认' : effort;
+export function speedLabel(tier: string | null): string {
+  if (tier === null) return '沿用原生默认';
+  if (tier === 'default') return '标准';
+  return tier === 'priority' || tier === 'fast' ? 'Fast' : tier === 'ultrafast' ? 'Ultrafast' : tier;
+}
+
+export function codexSpeedOptions(form: SettingsForm): string[] {
+  const modelIds = new Set(form.models.filter(item => !item.provider).map(item => item.model_id.trim()));
+  const tiers = (form.modelSpeeds ?? []).filter(item => !item.provider && modelIds.has(item.model_id)).flatMap(item => item.service_tiers);
+  return [...new Set(['default', ...tiers.map(tier => tier === 'priority' ? 'fast' : tier)])];
+}
+
+/** Columns of the model × effort matrix: the usual native levels, then anything seen or added. */
+export function effortColumns(form: SettingsForm): string[] {
+  const seen = form.models.flatMap(row => row.efforts);
+  return [...new Set([...STANDARD_EFFORTS, ...(form.dsh ? [''] : []), ...seen, ...form.extraEfforts])];
+}
+
+export function newModelRow(model_id = '', efforts: string[] = ['medium']): ModelRow {
+  return { key: rowKey(), provider: '', model_id, efforts, noEffort: efforts.length === 0 };
+}
+
+export function newPriceRow(model_id = '', currency = ''): PriceRow {
+  return { key: rowKey(), model_id, currency, amounts: { input_per_million: '', output_per_million: '', cache_read_per_million: '', cache_write_per_million: '' } };
+}
+
+export function settingsToForm(settings: Settings | null): SettingsForm {
+  const dsh = settings?.section === 'dsh';
+  const effort = settings?.reasoning_effort ?? null;
+  return {
+    dsh,
+    model: settings?.model ?? '',
+    effortMode: effort === '' ? 'default' : effort === null ? 'inherit' : 'custom',
+    effort: effort ?? '',
+    serviceTier: settings?.service_tier,
+    defaultSpeed: settings?.default_speed,
+    modelSpeeds: settings?.model_speeds,
+    models: (settings?.models ?? []).map(model => ({ key: rowKey(), provider: model.provider ?? '', model_id: model.model_id, efforts: [...model.reasoning_efforts], noEffort: model.reasoning_efforts.length === 0 })),
+    prices: (settings?.prices ?? []).map(price => ({
+      key: rowKey(), model_id: price.model_id, currency: price.currency,
+      amounts: Object.fromEntries(PRICE_FIELDS.map(([field]) => [field, price[field] ?? ''])) as Record<PriceField, string>,
+    })),
+    extraEfforts: [],
+  };
+}
+
+export const settingsKind: DraftKind<Settings | null, SettingsForm> = {
+  version: settings => settings?.version ?? null,
+  toForm: settingsToForm,
+};
+
+export interface Problem { where: string; message: string }
+
+/** Problems a person can fix before saving; the server validates again either way. */
+export function settingsProblems(form: SettingsForm): Problem[] {
+  const problems: Problem[] = [];
+  const ids = new Map<string, number>();
+  form.models.forEach((row, index) => {
+    const id = row.model_id.trim();
+    const where = `模型第 ${index + 1} 行`;
+    const identity = JSON.stringify([row.provider || null, id]);
+    if (row.provider && (!row.provider.trim() || row.provider.length > 128 || CONTROL.test(row.provider))) {
+      problems.push({ where, message: 'Provider 过长、为空白或含控制字符' });
+    }
+    if (!id) problems.push({ where, message: '模型 ID 不能为空' });
+    else if (id.length > 512 || CONTROL.test(id)) problems.push({ where, message: '模型 ID 过长或含控制字符' });
+    else if (ids.has(identity)) problems.push({ where, message: `与第 ${ids.get(identity)! + 1} 行重复` });
+    else ids.set(identity, index);
+    if (!row.noEffort && row.efforts.length === 0) problems.push({ where, message: '至少勾选一个级别，或标为无可调级别' });
+    if (row.efforts.length > 16) problems.push({ where, message: '最多 16 个级别' });
+  });
+  if (form.models.length > MAX_MODELS) problems.push({ where: '模型目录', message: `最多 ${MAX_MODELS} 个模型` });
+  const priced = new Set<string>();
+  form.prices.forEach((row, index) => {
+    const where = `价格第 ${index + 1} 行`;
+    const id = row.model_id.trim();
+    if (!id) problems.push({ where, message: '模型 ID 不能为空' });
+    else if (priced.has(id)) problems.push({ where, message: '同一模型只能有一组价格' });
+    priced.add(id);
+    if (!CURRENCY.test(row.currency.trim().toUpperCase())) problems.push({ where, message: '币种是三位字母代码，例如 USD' });
+    for (const [field, label] of PRICE_FIELDS) {
+      const value = row.amounts[field].trim();
+      if (value && !DECIMAL.test(value)) problems.push({ where, message: `${label}单价应为非负小数（最多 6 位小数）` });
+    }
+  });
+  if (form.prices.length > MAX_PRICES) problems.push({ where: '价格', message: `最多 ${MAX_PRICES} 组价格` });
+  if (form.effortMode === 'custom' && !form.effort.trim()) problems.push({ where: '本机初始配置', message: '请填写思考级别，或改为沿用原生配置' });
+  return problems;
+}
+
+export function formToSettings(form: SettingsForm): SettingsPayload {
+  const tier = form.importedSpeed?.confirmed ? form.importedSpeed.tier : form.serviceTier;
+  const models = form.models.map(row => ({ ...(row.provider ? { provider: row.provider } : {}), model_id: row.model_id.trim(), reasoning_efforts: row.noEffort ? [] : [...row.efforts] }));
+  const identities = new Set(models.map(model => modelImportKey(model, form.dsh)));
+  return {
+    model: form.model.trim() || null,
+    reasoning_effort: form.effortMode === 'inherit' ? null : form.effortMode === 'default' ? '' : form.effort.trim(),
+    models,
+    ...(tier !== undefined ? { service_tier: tier } : {}),
+    ...(form.defaultSpeed !== undefined ? { default_speed: form.defaultSpeed } : {}),
+    ...(form.modelSpeeds !== undefined ? { model_speeds: form.modelSpeeds.filter(item => identities.has(modelImportKey(item, form.dsh))) } : {}),
+    prices: form.prices.map(row => ({
+      model_id: row.model_id.trim(),
+      currency: row.currency.trim().toUpperCase(),
+      ...Object.fromEntries(PRICE_FIELDS.map(([field]) => [field, row.amounts[field].trim() || null])),
+    }) as PriceEntry),
+  };
+}
+
+/** The raw-JSON editor's text for a form. */
+export function settingsToJson(form: SettingsForm): string {
+  return JSON.stringify(formToSettings(form), null, 2);
+}
+
+/** Parses the raw-JSON editor; the result replaces the form. */
+export function jsonToSettingsForm(text: string, section: Settings['section']): { form?: SettingsForm; error?: string } {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch (error) { return { error: `JSON 格式有误：${(error as Error).message}` }; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: '顶层应是对象：{ "model", "reasoning_effort", "models", "prices" }' };
+  const raw = value as Record<string, unknown>;
+  const allowed = ['model', 'reasoning_effort', 'models', 'prices'];
+  if (section === 'codex') allowed.push('service_tier', 'model_speeds', 'default_speed');
+  const unknown = Object.keys(raw).filter(key => !allowed.includes(key));
+  if (unknown.length) return { error: `不认识的字段：${unknown.join('、')}` };
+  if (raw.model !== undefined && raw.model !== null && typeof raw.model !== 'string') return { error: 'model 应是文本或 null' };
+  if (raw.reasoning_effort !== undefined && raw.reasoning_effort !== null && typeof raw.reasoning_effort !== 'string') return { error: 'reasoning_effort 应是文本或 null' };
+  const models = raw.models ?? [];
+  const prices = raw.prices ?? [];
+  if (!Array.isArray(models) || !models.every(item => item && typeof item.model_id === 'string' && (item.provider == null || typeof item.provider === 'string') && Array.isArray(item.reasoning_efforts) && item.reasoning_efforts.every((e: unknown) => typeof e === 'string'))) {
+    return { error: 'models 应是 [{ "model_id": "…", "reasoning_efforts": ["…"] }] 数组' };
+  }
+  if (!Array.isArray(prices) || !prices.every(item => item && typeof item.model_id === 'string')) {
+    return { error: 'prices 应是 [{ "model_id": "…", "currency": "USD", … }] 数组' };
+  }
+  if (raw.service_tier != null && typeof raw.service_tier !== 'string') return { error: 'service_tier 应是文本或 null' };
+  if (raw.default_speed != null && (typeof raw.default_speed !== 'string' || !raw.default_speed
+    || raw.default_speed !== raw.default_speed.trim() || raw.default_speed.length > 64 || CONTROL.test(raw.default_speed))) {
+    return { error: 'default_speed 应是有效的速度档位或 null' };
+  }
+  const speeds = raw.model_speeds;
+  if (speeds !== undefined && (!Array.isArray(speeds) || !speeds.every(item => item && typeof item.model_id === 'string'
+    && (item.provider == null || typeof item.provider === 'string') && Array.isArray(item.service_tiers)
+    && item.service_tiers.every((tier: unknown) => typeof tier === 'string')
+    && (item.default_service_tier == null || typeof item.default_service_tier === 'string')))) {
+    return { error: 'model_speeds 应是包含 model_id 和 service_tiers 的数组' };
+  }
+  const settings: Settings = {
+    section, version: null,
+    model: (raw.model as string | null | undefined) ?? null,
+    reasoning_effort: (raw.reasoning_effort as string | null | undefined) ?? null,
+    models: models as ModelEntry[],
+    service_tier: raw.service_tier as string | null | undefined,
+    default_speed: raw.default_speed as string | null | undefined,
+    model_speeds: speeds as ModelSpeed[] | undefined,
+    prices: (prices as Partial<PriceEntry>[]).map(item => ({
+      model_id: item.model_id!, currency: typeof item.currency === 'string' ? item.currency : '',
+      ...Object.fromEntries(PRICE_FIELDS.map(([field]) => [field, item[field] == null ? null : String(item[field])])),
+    }) as PriceEntry),
+  };
+  return { form: settingsToForm(settings) };
+}
+
+/** Catalog models that have no price row yet, to add in one click. */
+export function unpricedModels(form: SettingsForm): string[] {
+  const priced = new Set(form.prices.map(row => row.model_id.trim()));
+  return [...new Set(form.models.map(row => row.model_id.trim()).filter(id => id && !priced.has(id)))];
+}
+
+// ----- importing what the Harness offers (common/native-harness.mjs "models") -------------------
+export interface NativeModel extends ModelEntry, Partial<Pick<ModelSpeed, 'service_tiers' | 'default_service_tier'>> {
+  display_name: string; provider: string | null; current?: boolean; hidden?: boolean;
+}
+/** DSH's model ID already encodes its provider; Codex has a separate provider field. */
+export function modelImportKey(model: { model_id: string; provider?: string | null }, dsh: boolean): string {
+  return dsh ? model.model_id.trim() : JSON.stringify([model.provider || null, model.model_id.trim()]);
+}
+export interface ImportChoice {
+  /** modelImportKey values to add (or, with `overwrite`, to refresh). */
+  selected: string[];
+  /** Replace the reasoning levels of models already in the catalog with the Harness's. */
+  overwrite: boolean;
+  /** Remove catalog models the Harness no longer offers. */
+  removeMissing: boolean;
+  serviceTier?: string | null;
+}
+
+/** Catalog models the Harness does not offer (typos, retired or unconfigured models). */
+export function missingFromNative(form: SettingsForm, offered: NativeModel[]): string[] {
+  const ids = new Set(offered.map(model => modelImportKey(model, form.dsh)));
+  return form.models.filter(row => row.model_id.trim() && !ids.has(modelImportKey(row, form.dsh)))
+    .map(row => !form.dsh && row.provider ? `${row.provider} · ${row.model_id.trim()}` : row.model_id.trim());
+}
+
+/** Applies an import to the draft: the new form and how many rows were added, updated, removed or skipped. */
+export function mergeImported(form: SettingsForm, offered: NativeModel[], choice: ImportChoice) {
+  const identity = (model: { model_id: string; provider?: string | null }) => modelImportKey(model, form.dsh);
+  const byId = new Map(offered.map(model => [identity(model), model]));
+  const selected = new Set(choice.selected.filter(id => byId.has(id)));
+  let updated = 0;
+  const kept = form.models.filter(row => !choice.removeMissing || !row.model_id.trim() || byId.has(identity(row))).map(row => {
+    const key = identity(row);
+    const native = byId.get(key);
+    if (!native || !selected.has(key) || !choice.overwrite) return row;
+    const efforts = row.noEffort ? [] : row.efforts;
+    if (efforts.length === native.reasoning_efforts.length && efforts.every(effort => native.reasoning_efforts.includes(effort))) return row;
+    updated++;
+    return { ...row, efforts: [...native.reasoning_efforts], noEffort: native.reasoning_efforts.length === 0 };
+  });
+  const models = [...kept];
+  const present = new Set(models.map(identity));
+  let added = 0;
+  let skipped = 0;
+  for (const id of selected) {
+    if (present.has(id)) continue;
+    if (models.length >= MAX_MODELS) { skipped++; continue; }
+    const native = byId.get(id)!;
+    models.push({ ...newModelRow(native.model_id, [...native.reasoning_efforts]), provider: form.dsh ? '' : native.provider ?? '' });
+    present.add(id);
+    added++;
+  }
+  const speeds = new Map(form.modelSpeeds?.map(speed => [identity(speed), speed]));
+  let speedsUpdated = 0;
+  for (const id of selected) {
+    const native = byId.get(id)!;
+    if (!present.has(id) || native.service_tiers === undefined) continue;
+    const previous = speeds.get(id);
+    const tiers = [...native.service_tiers].sort();
+    const defaultTier = native.default_service_tier === undefined ? previous?.default_service_tier : native.default_service_tier;
+    if (previous && previous.default_service_tier === defaultTier
+      && previous.service_tiers.length === tiers.length && tiers.every(tier => previous.service_tiers.includes(tier))) continue;
+    speeds.set(id, {
+      ...(native.provider ? { provider: native.provider } : {}),
+      model_id: native.model_id,
+      service_tiers: tiers,
+      ...(defaultTier !== undefined ? { default_service_tier: defaultTier } : {}),
+    });
+    speedsUpdated++;
+  }
+  let importedSpeed = form.importedSpeed;
+  if (choice.serviceTier !== undefined) {
+    if (choice.serviceTier === form.serviceTier) importedSpeed = undefined;
+    else if (choice.serviceTier !== importedSpeed?.tier) importedSpeed = { tier: choice.serviceTier, confirmed: false };
+  }
+  return {
+    form: { ...form, models, importedSpeed,
+      modelSpeeds: form.modelSpeeds !== undefined || speeds.size > 0 ? [...speeds.values()].filter(speed => present.has(identity(speed))) : undefined },
+    added, updated, removed: form.models.length - kept.length, skipped,
+    speedsUpdated, defaultSpeedChanged: importedSpeed !== form.importedSpeed,
+  };
+}

@@ -1,0 +1,70 @@
+<Window x:Class="HarnessHub.Client.Views.Members.ReceiverPairingWindow" Style="{StaticResource HubWindow}"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        Title="新增接收端配对 Token" Width="480" Height="420" MinWidth="380" MinHeight="300"
+        behaviors:HubWindowChrome.TitleIcon="Link"
+        ResizeMode="CanResize" WindowStartupLocation="CenterOwner"
+        behaviors:HubWindowChrome.UseBackdrop="False"
+        FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
+        Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Ideal">
+    <Border Style="{StaticResource Secondary.CanvasSurface}">
+        <DockPanel>
+            <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.HeaderBar}">
+                <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Secondary.PageLead}" Margin="0" />
+            </Border>
+
+            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
+                <DockPanel>
+                    <Button x:Name="RefreshReceiversButton" DockPanel.Dock="Left" Style="{StaticResource GhostButton}"
+                            Content="刷新端列表" Command="{Binding RefreshReceiversCommand}" IsEnabled="{Binding CanRefresh}"
+                            AutomationProperties.Name="刷新该好友的接收端列表" />
+                    <Button x:Name="DoneButton" DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" Content="完成"
+                            IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}"
+                            AutomationProperties.Name="完成并关闭配对窗口" Click="OnDoneClick" />
+                </DockPanel>
+            </Border>
+
+            <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="22,14,22,18">
+                <StackPanel>
+                    <Button x:Name="IssueTokenButton" Style="{StaticResource CardPrimaryButton}" HorizontalAlignment="Left"
+                            Content="{Binding IssueButtonText}" Command="{Binding IssueCommand}" IsEnabled="{Binding CanIssue}"
+                            ToolTip="生成一次性配对 Token 并填入目标机器的接收端启动连接，连接成功后刷新端列表即可看到"
+                            ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                            AutomationProperties.Name="{Binding IssueButtonText}"
+                            AutomationProperties.HelpText="生成一次性配对 Token 并填入目标机器的接收端启动连接，连接成功后刷新端列表即可看到" />
+
+                    <Border x:Name="IssuedTokenCard" Style="{StaticResource Secondary.CalloutAccent}" Margin="0,12,0,0"
+                            Visibility="{Binding HasIssuedToken, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel>
+                            <TextBlock Text="一次性配对 Token（只显示这一次）" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,0,8" />
+                            <TextBox x:Name="IssuedTokenBox" Style="{StaticResource Secondary.ReadOnlyCodeBox}"
+                                     Text="{Binding IssuedToken, Mode=OneWay}" TextWrapping="Wrap"
+                                     MinHeight="56" VerticalContentAlignment="Top"
+                                     AutomationProperties.Name="一次性配对 Token" />
+                            <WrapPanel Margin="0,8,0,0" VerticalAlignment="Center">
+                                <Button x:Name="CopyTokenButton" Style="{StaticResource CardPrimaryButton}" Content="复制 Token" FontSize="12.5"
+                                        Command="{Binding CopyTokenCommand}" AutomationProperties.Name="复制配对 Token" Margin="0,0,8,0" />
+                                <TextBlock x:Name="CopyTokenStatus" behaviors:LiveRegion.IsLive="True" Text="{Binding CopyStatus}"
+                                           Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Brush.AccentStrong}"
+                                           VerticalAlignment="Center" Visibility="{Binding CopyStatus, Converter={StaticResource VisibleWhen}}" />
+                            </WrapPanel>
+                            <TextBlock Text="关闭此窗口后无法再次查看该 Token；请只填入该好友的接收端，不要粘贴到群聊。"
+                                       Style="{StaticResource Secondary.Hint}" Foreground="{DynamicResource Brush.Warning}"
+                                       Margin="0,6,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock x:Name="PairingStatus" Text="{Binding Status}" Style="{StaticResource Secondary.Hint}"
+                               behaviors:LiveRegion.IsLive="True" Margin="0,8,0,0"
+                               Visibility="{Binding Status, Converter={StaticResource VisibleWhen}}" />
+                    <TextBlock x:Name="PairingError" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
+                               behaviors:LiveRegion.IsLive="True" behaviors:LiveRegion.IsAssertive="True"
+                               Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</Window>

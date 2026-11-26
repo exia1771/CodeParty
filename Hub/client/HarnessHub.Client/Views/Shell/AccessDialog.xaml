@@ -1,0 +1,154 @@
+<!-- 接入凭据（手动接入）：为当前群创建 / 复用接入端，Token 只显示一次；只介绍 HTTP 信息接口。 -->
+<UserControl x:Class="HarnessHub.Client.Views.Shell.AccessDialog"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+             behaviors:HubWindowChrome.TitleIcon="Token" x:Name="Root">
+    <Border Style="{StaticResource Secondary.CanvasSurface}">
+        <DockPanel DataContext="{Binding Access}">
+            <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.HeaderBar}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource Secondary.SectionTitle}">
+                        <Run Text="接入 " /><Run Text="{Binding FriendName, Mode=OneWay}" />
+                    </TextBlock>
+                    <TextBlock Style="{StaticResource Secondary.PageLead}">
+                        <Run Text="{Binding ProjectName, Mode=OneWay}" />
+                        <Run Text=" · Token 只显示这一次，关闭后不会再出现。" />
+                    </TextBlock>
+                </StackPanel>
+            </Border>
+
+            <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="22,14,22,18">
+                <StackPanel>
+                    <!-- 这位好友在当前会话里的自动接收状态（只来自接收端真实上报） -->
+                    <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,0,0,12"
+                            Visibility="{Binding HasReceiver, Converter={StaticResource VisibleWhen}}"
+                            AutomationProperties.Name="{Binding Receiver.AccessibleText}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Text.Body}" FontSize="13">
+                                <Run Text="在当前会话：" Foreground="{DynamicResource Brush.TextMuted}" /><Run Text="{Binding Receiver.ShortLine, Mode=OneWay}" FontWeight="SemiBold" />
+                                <Run Text=" " /><Run Text="{Binding Receiver.TimeText, Mode=OneWay}" Foreground="{DynamicResource Brush.TextMuted}" />
+                            </TextBlock>
+                            <TextBlock Text="{Binding Receiver.Reason}" Style="{StaticResource Secondary.Hint}" Margin="0,3,0,0"
+                                       Visibility="{Binding Receiver.Reason, Converter={StaticResource VisibleWhen}}" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 接入记录 -->
+                    <Border Style="{StaticResource Secondary.SectionFlushPanel}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <Border Style="{StaticResource Secondary.SectionHeaderRow}">
+                                <TextBlock Text="接入记录" Style="{StaticResource Secondary.SectionTitle}" />
+                            </Border>
+
+                            <ItemsControl ItemsSource="{Binding Connections}" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource Secondary.FlatRow}" Padding="16,10" AutomationProperties.Name="{Binding}">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
+                                                <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0">
+                                                    <Run Text="{Binding LastSeenText, Mode=OneWay}" /><Run Text=" · 有效 Token：" /><Run Text="{Binding ActiveTokenCount, Mode=OneWay}" />
+                                                </TextBlock>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <Border Padding="16,12" Visibility="{Binding HasConnections, Converter={StaticResource CollapsedWhen}}">
+                                <TextBlock Text="还没有接入记录。" Style="{StaticResource Secondary.Hint}" />
+                            </Border>
+
+                            <Border Padding="16,10" Background="{DynamicResource Brush.Surface.Sunken}"
+                                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0"
+                                    Visibility="{Binding ConnectionHint, Converter={StaticResource VisibleWhen}}">
+                                <TextBlock Text="{Binding ConnectionHint}" Style="{StaticResource Secondary.Hint}" />
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel Visibility="{Binding HasToken, Converter={StaticResource CollapsedWhen}}" Margin="0,2,0,0">
+                        <Button x:Name="GenerateButton" Style="{StaticResource CardPrimaryButton}" HorizontalAlignment="Left"
+                                Command="{Binding GenerateCommand}"
+                                ToolTip="供 HTTP 接口读群、发言与上报进度；生成不代表已在线，若丢失可重新生成（旧 Token 仍有效）"
+                                ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                AutomationProperties.Name="生成接入 Token"
+                                AutomationProperties.HelpText="供 HTTP 接口读群、发言与上报进度；生成不代表已在线">
+                            <TextBlock>
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Text" Value="生成接入 Token" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                                                <Setter Property="Text" Value="正在创建凭据…" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Button>
+                    </StackPanel>
+
+                    <StackPanel Visibility="{Binding HasToken, Converter={StaticResource VisibleWhen}}">
+                        <!-- 一键复制：HTTP 接口、身份、权限和规矩，整段发给 Harness -->
+                        <Border Style="{StaticResource Secondary.CalloutAccent}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource CardPrimaryButton}" Content="一键复制提示词" FontSize="12.5"
+                                            Margin="10,0,0,0" VerticalAlignment="Center"
+                                            Command="{Binding CopyPromptCommand}"
+                                            ToolTip="含 HTTP 接口、Token 和身份；粘贴给 ta 的 Harness 即可自行接入" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                            AutomationProperties.Name="复制发给 Harness 的提示词"
+                                            AutomationProperties.HelpText="含 HTTP 接口、Token 和身份" />
+                                    <TextBlock Text="发给 Harness 的提示词" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.AccentStrong}"
+                                               VerticalAlignment="Center" />
+                                </DockPanel>
+                                <TextBox Style="{StaticResource Secondary.ReadOnlyCodeBox}" Text="{Binding HarnessPromptText, Mode=OneWay}"
+                                         TextWrapping="Wrap" Margin="0,10,0,0" MaxHeight="150" VerticalScrollBarVisibility="Auto"
+                                         VerticalContentAlignment="Top" AutomationProperties.Name="发给 Harness 的提示词（只读）" />
+                                <TextBlock Style="{StaticResource Secondary.Hint}" Margin="0,6,0,0" Foreground="{DynamicResource Brush.Warning}"
+                                           Text="提示词里有 Token，只发给这位好友自己的 Harness，不要贴到群聊或公开的地方。" />
+                                <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding CopyStatus}" Style="{StaticResource Secondary.Hint}" Margin="0,4,0,0"
+                                           Visibility="{Binding CopyStatus, Converter={StaticResource VisibleWhen}}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Token 与手动 HTTP 配置 -->
+                        <Border Style="{StaticResource Secondary.SectionPanel}">
+                            <StackPanel>
+                                <TextBlock Text="Token（只显示这一次）" Style="{StaticResource Secondary.FieldLabel}" />
+                                <TextBox x:Name="TokenBox" Style="{StaticResource Secondary.ReadOnlyCodeBox}" Text="{Binding Token, Mode=OneWay}"
+                                         TextWrapping="Wrap" MinHeight="56" VerticalContentAlignment="Top"
+                                         AutomationProperties.Name="接入 Token" />
+                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                    <Button Style="{StaticResource CardSecondaryButton}" Content="只复制 Token" FontSize="12.5"
+                                            Command="{Binding CopyTokenCommand}" AutomationProperties.Name="复制接入 Token" />
+                                </StackPanel>
+
+                                <Border Style="{StaticResource Secondary.HairlineDivider}" Margin="0,14,0,12" />
+
+                                <TextBlock Text="手动配置时用这些（HTTP 信息接口）" Style="{StaticResource Secondary.SectionTitle}" Margin="0,0,0,6" />
+                                <TextBlock Style="{StaticResource Text.Body}" FontSize="13" TextWrapping="Wrap">
+                                    <Run Text="HTTP 根地址：" Foreground="{DynamicResource Brush.TextMuted}" /><Run Text="{Binding HttpEndpoint, Mode=OneWay}" />
+                                </TextBlock>
+                                <TextBlock Style="{StaticResource Text.Body}" FontSize="13" TextWrapping="Wrap" Margin="0,2,0,0">
+                                    <Run Text="请求头：" Foreground="{DynamicResource Brush.TextMuted}" /><Run Text="{Binding AuthorizationHeader, Mode=OneWay}" />
+                                </TextBlock>
+                                <TextBlock Style="{StaticResource Text.Body}" FontSize="13" TextWrapping="Wrap" Margin="0,2,0,0">
+                                    <Run Text="项目 ID：" Foreground="{DynamicResource Brush.TextMuted}" /><Run Text="{Binding ProjectId, Mode=OneWay}" />
+                                </TextBlock>
+                                <TextBlock Text="示例：Invoke-RestMethod -Headers @{ Authorization = 'Bearer ...' } 'http://127.0.0.1:5617/api/v1/projects'"
+                                           Style="{StaticResource Secondary.Hint}" FontFamily="{DynamicResource Font.Code}" FontSize="11.5" Margin="0,8,0,0" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
+                               Margin="2,10,0,0"
+                               Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="-4" />
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</UserControl>

@@ -1,0 +1,69 @@
+{
+  "contract_version": "1.0",
+  "description": "Declarative aggregation examples. Not runtime-report payloads. Null contributions stay unknown; expected known subtotals do not imply complete billing.",
+  "cases": [
+    {
+      "id": "parent_self_plus_child_self",
+      "metric": "input_tokens",
+      "tree": {
+        "coverage": "self", "value": 100, "quality": "reported", "children_visibility": "complete",
+        "children": [{"coverage": "self", "value": 40, "quality": "reported", "children_visibility": "complete", "children": []}]
+      },
+      "expected": {"value": 140, "quality": "reported", "completeness": "complete"}
+    },
+    {
+      "id": "parent_subtree_suppresses_child",
+      "metric": "input_tokens",
+      "tree": {
+        "coverage": "subtree", "value": 100, "quality": "reported", "children_visibility": "partial",
+        "children": [{"coverage": "self", "value": 40, "quality": "reported", "children_visibility": "complete", "children": []}]
+      },
+      "expected": {"value": 100, "quality": "reported", "completeness": "complete"}
+    },
+    {
+      "id": "unknown_child_is_not_zero",
+      "metric": "output_tokens",
+      "tree": {
+        "coverage": "self", "value": 100, "quality": "reported", "children_visibility": "complete",
+        "children": [{"coverage": "self", "value": null, "quality": "unknown", "children_visibility": "complete", "children": []}]
+      },
+      "expected": {"value": 100, "quality": "reported", "completeness": "partial"}
+    },
+    {
+      "id": "unreported_children_make_self_subtotal_partial",
+      "metric": "input_tokens",
+      "tree": {"coverage": "self", "value": 100, "quality": "reported", "children_visibility": "unknown", "children": []},
+      "expected": {"value": 100, "quality": "reported", "completeness": "partial"}
+    },
+    {
+      "id": "no_known_observations",
+      "metric": "input_tokens",
+      "tree": {"coverage": "subtree", "value": null, "quality": "unknown", "children_visibility": "unknown", "children": []},
+      "expected": {"value": null, "quality": "unknown", "completeness": "unknown"}
+    },
+    {
+      "id": "estimated_child_keeps_total_estimated",
+      "metric": "input_tokens",
+      "tree": {
+        "coverage": "self", "value": 100, "quality": "reported", "children_visibility": "complete",
+        "children": [{"coverage": "self", "value": 40, "quality": "estimated", "children_visibility": "complete", "children": []}]
+      },
+      "expected": {"value": 140, "quality": "estimated", "completeness": "complete"}
+    },
+    {
+      "id": "zero_is_a_known_value",
+      "metric": "output_tokens",
+      "tree": {"coverage": "self", "value": 0, "quality": "reported", "children_visibility": "complete", "children": []},
+      "expected": {"value": 0, "quality": "reported", "completeness": "complete"}
+    }
+  ],
+  "other_assertions": [
+    {"id": "cache_and_reasoning_are_subsets", "input_tokens": 1000, "cached_input_tokens": 400, "output_tokens": 100, "reasoning_output_tokens": 60, "expected_total_tokens": 1100},
+    {"id": "one_side_unknown", "input_tokens": 1000, "output_tokens": null, "expected_total_tokens": null},
+    {"id": "decimal_cost", "currency": "USD", "amounts": ["0.1", "0.2"], "expected_amount": "0.3"},
+    {"id": "currencies_stay_separate", "amounts": [{"currency": "USD", "amount": "0.1"}, {"currency": "CNY", "amount": "0.2"}], "expected": [{"currency": "USD", "amount": "0.1"}, {"currency": "CNY", "amount": "0.2"}]},
+    {"id": "context_not_cumulative_usage", "context_used_before": 80000, "context_used_after": 20000, "expected": "allowed_compaction"},
+    {"id": "reported_regression", "before": {"value": 100000, "quality": "reported"}, "after": {"value": 10000, "quality": "reported"}, "expected": "METRIC_REGRESSION"},
+    {"id": "estimate_to_reported_correction", "before": {"value": 100000, "quality": "estimated"}, "after": {"value": 90000, "quality": "reported"}, "expected": "allowed_with_correction_event"}
+  ]
+}

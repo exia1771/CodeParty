@@ -1,0 +1,109 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using HarnessHub.Client.Controls;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Overview;
+
+namespace HarnessHub.Client.Views.Members;
+
+/// <summary>
+/// The friend avatar context menu shared by the overview dock and the input-area activity pills
+/// (2026-11-10 一期：“将右下角头像功能也同步到这里保持一致”): 查看详情 / 模型 / 重开原生会话 + 真实会话状态.
+/// Built when the menu opens so the session state is current.
+/// </summary>
+public static class MemberMenu
+{
+    public static void Build(ContextMenu menu, GroupViewModel? group, MemberViewModel member, ICommand? openDetail,
+        Action<bool>? restarted = null, Action? openModelPicker = null)
+    {
+        menu.Items.Clear();
+        menu.Items.Add(new MenuItem
+        {
+            Header = "查看详情", Command = openDetail, CommandParameter = member,
+            Icon = new HubIcon { Kind = "Person", Width = 14, Height = 14 }
+        });
+
+        if (group is not null)
+        {
+            AddModelPicker(menu, group, member, openModelPicker);
+            AddReceiverPicker(menu, group, member);
+            AddCloneAction(menu, group, member);
+        }
+
+        var action = MemberSessionAction.For(group, member);
+        var restart = new MenuItem
+        {
+            Header = MemberSessionAction.Title, IsEnabled = action.CanRestart, ToolTip = action.Reason,
+            Icon = new HubIcon { Kind = "Refresh", Width = 14, Height = 14 }
+        };
+        ToolTipService.SetShowOnDisabled(restart, true);
+        AutomationProperties.SetHelpText(restart, action.Reason ?? string.Empty);
+        restart.Click += (_, _) => restarted?.Invoke(action.Restart());
+        menu.Items.Add(restart);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(InfoItem("会话状态：" + action.StatusText));
+        if (!action.CanRestart && action.Reason is { Length: > 0 } reason)
+            menu.Items.Add(InfoItem(reason));
+    }
+
+    internal static void AddCloneAction(ContextMenu menu, GroupViewModel? group, MemberViewModel member)
+    {
+        if (group is null || !group.CanCloneMember(member)) return;
+        var item = new System.Windows.Controls.MenuItem { Header = "克隆" };
+        System.Windows.Automation.AutomationProperties.SetName(item, $"克隆 {member.Name}");
+        item.Click += (_, _) =>
+        {
+            var owner = menu.PlacementTarget is System.Windows.DependencyObject target
+                ? System.Windows.Window.GetWindow(target)
+                : null;
+            HarnessHub.Client.Views.Shell.CloneFriendWindow.Open(owner, group, member);
+        };
+        menu.Items.Add(item);
+    }
+
+    internal static void AddModelPicker(ContextMenu menu, GroupViewModel group, MemberViewModel member, Action? open = null)
+    {
+        if (group.GetMemberModelPicker(member) is not { } picker) return;
+        var entry = new MenuItem { Header = "模型与思考级别" };
+        AutomationProperties.SetName(entry, picker.MenuAccessibleName);
+        entry.Click += (_, _) =>
+        {
+            if (open is not null)
+                open();
+            else if (menu.PlacementTarget is FrameworkElement target && Window.GetWindow(target) is { } owner)
+                Chat.ModelPickerWindow.OpenForMember(owner, group, member, target);
+        };
+        menu.Items.Add(entry);
+    }
+
+    internal static void AddReceiverPicker(ContextMenu menu, GroupViewModel group, MemberViewModel member)
+    {
+        if (group.Branches?.CanConfigureReceiver(member) != true) return;
+        var locked = group.ReceiversLocked;
+        var entry = new MenuItem
+        {
+            Header = locked ? "会话接收端（已锁定）" : "会话接收端",
+            Icon = new HubIcon { Kind = "Link", Width = 14, Height = 14 }
+        };
+        AutomationProperties.SetName(entry, locked
+            ? $"查看 {member.Name} 的会话接收端（已锁定）"
+            : $"设置 {member.Name} 的会话接收端");
+        entry.Click += (_, _) =>
+        {
+            if (menu.PlacementTarget is FrameworkElement target && Window.GetWindow(target) is { } owner
+                && group.Branches?.CreateReceiverPicker(member) is { } model)
+                ConversationReceiverWindow.Open(owner, model);
+        };
+        menu.Items.Add(entry);
+    }
+
+    /// <summary>A read-only line in the menu; disabled so it is not an action, still read by screen readers.</summary>
+    private static MenuItem InfoItem(string text) => new()
+    {
+        Header = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 240 },
+        IsEnabled = false
+    };
+}

@@ -1,0 +1,552 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Windows.Input;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Client.ViewModels.Resources;
+using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Branches;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
+
+namespace HarnessHub.Client.ViewModels;
+
+/// <summary>The requested and confirmed native context for each friend in a conversation.</summary>
+public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid projectId) : ObservableObject
+{
+    public ConversationExtensionsViewModel Extensions { get; } = new(gateway, projectId);
+    private WorkspaceMemberViewModel? selectedMember;
+    private GroupViewModel? conversation;
+    private bool isBusy;
+    private string? error;
+    private (Guid Member, bool Change, string? Path, Guid? Branch, long? Generation, string Key)? attempt;
+    private (Guid? Branch, string Path, int Version, string Key)? folderAttempt;
+    private ConversationBranchesViewModel? folderSessions;
+    private Guid? folderScopeId;
+    public RemoteResourceSource? RemoteResources { get; private set; }
+    private bool resourcesSuspended;
+
+    public ObservableCollection<WorkspaceMemberViewModel> Members { get; } = [];
+
+    public bool HasMembers => Members.Count > 0;
+
+    public bool HasMemberChoices => Members.Count > 1;
+
+    public WorkspaceMemberViewModel? SelectedMember
+    {
+        get => selectedMember;
+        set
+        {
+            if (selectedMember == value)
+            {
+                return;
+            }
+
+            if (selectedMember is not null)
+            {
+                selectedMember.PropertyChanged -= OnMemberChanged;
+            }
+
+            SetProperty(ref selectedMember, value);
+            if (value is not null)
+            {
+                value.PropertyChanged += OnMemberChanged;
+            }
+
+            Error = null;
+            feedbackBranch = null;
+            RefreshSelection();
+        }
+    }
+
+    internal void AttachConversation(GroupViewModel value)
+    {
+        if (conversation is not null) conversation.PropertyChanged -= OnConversationChanged;
+        conversation = value;
+        value.PropertyChanged += OnConversationChanged;
+        Extensions.IsReadOnly = () => !value.CanSend;
+        TrackFolderSessions();
+        RaiseFolderState();
+    }
+
+    internal void DetachConversation()
+    {
+        if (conversation is not null) conversation.PropertyChanged -= OnConversationChanged;
+        conversation = null;
+        TrackFolderSessions();
+        WatchBranchFeedback(null);
+        CloseRemoteResources();
+    }
+
+    private void OnConversationChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(GroupViewModel.ViewedFolderLockReason) or nameof(GroupViewModel.CanManageConversation))
+            RaiseFolderState();
+        if (args.PropertyName is nameof(GroupViewModel.Branches)) TrackFolderSessions();
+        if (args.PropertyName is nameof(GroupViewModel.ViewedWorkspacePath))
+        {
+            var scopeId = conversation?.Branches?.ViewedBranchId;
+            if (scopeId != folderScopeId)
+            {
+                folderScopeId = scopeId;
+                Error = null;
+            }
+            RefreshFolderSelection();
+        }
+    }
+
+    private void TrackFolderSessions()
+    {
+        if (folderSessions is not null) folderSessions.SessionStateChanged -= RefreshFolderSelection;
+        folderSessions = conversation?.Branches;
+        if (folderSessions is not null) folderSessions.SessionStateChanged += RefreshFolderSelection;
+    }
+
+    private void RaiseFolderState()
+    {
+        OnPropertyChanged(nameof(CanChangeFolder));
+        OnPropertyChanged(nameof(FolderLockReason));
+        OnPropertyChanged(nameof(IsFolderLocked));
+        OnPropertyChanged(nameof(ChangeFolderHint));
+    }
+
+    /// <summary>
+    /// 2026-11-08 用户：“新会话没有任何记录可以任意更改，如果有了记录就锁定”. Without any chat record the folder can be
+    /// changed freely (receiver readiness is no longer pre-checked here: the service still refuses when a connected
+    /// friend is busy and the reason is shown inline); once the conversation has a record it is locked.
+    /// </summary>
+    public bool CanChangeFolder => conversation is { CanManageConversation: true } && !IsFolderLocked && !IsBusy;
+
+    /// <summary>Why the folder is read-only (shown as text, not only as a greyed button); null when it can change.</summary>
+    public string? FolderLockReason => conversation?.ViewedFolderLockReason;
+
+    public bool IsFolderLocked => FolderLockReason is not null;
+
+    public string ChangeFolderHint => FolderLockReason ?? (conversation?.ViewedWorkspaceBranch is not null
+        ? "当前会话还没有聊天记录。好友会在此会话使用所选文件夹。"
+        : conversation is { IsDirect: true }
+        ? "还没有聊天记录，可以随时更换文件夹；更换后好友会在新文件夹里开新会话。"
+        : "还没有聊天记录，可以随时更换文件夹；更换后群内好友会在新文件夹里开新会话。");
+
+    public bool IsBusy
+    {
+        get => isBusy;
+        private set
+        {
+            if (SetProperty(ref isBusy, value))
+            {
+                OnPropertyChanged(nameof(CanChangeFolder));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    public string? Error
+    {
+        get => error;
+        private set
+        {
+            if (SetProperty(ref error, value)) OnPropertyChanged(nameof(FeedbackText));
+        }
+    }
+
+    internal ReceiverWorkspaceView? FolderWorkspace
+    {
+        get
+        {
+            if (conversation?.ViewedWorkspaceBranch is not { } branch)
+                return SelectedMember?.Workspace;
+            if (SelectedMember is not { } member) return null;
+            var baseWorkspace = member.Workspace?.BranchId == branch.BranchId ? member.Workspace : null;
+            var openWorkspace = conversation.Branches?.ViewedOpenWorkspace(member.MembershipId);
+            var workspace = openWorkspace?.Generation > baseWorkspace?.Generation ? openWorkspace : baseWorkspace ?? openWorkspace;
+            return branch.WorkspacePath is not { } path || string.Equals(path, workspace?.RequestedPath, StringComparison.Ordinal)
+                ? workspace : null;
+        }
+    }
+
+    internal ReceiverWorkspaceReport? FolderReport => WorkspaceMemberViewModel.Confirmed(FolderWorkspace);
+
+    public string? LocalFolder => FolderWorkspace?.State == "ready" ? ReceiverWorkspacePaths.LocalPath(FolderReport) : null;
+
+    public string StatusText => SelectedMember?.StatusText ?? "尚未选择自动参与的接入端";
+
+    public string? BrowseNotice => RemoteResources is { } source
+        ? source.Unavailable ?? "正在浏览接入端的实际目录；文件只读预览，可复制远端路径。"
+        : FolderReport is { State: "ready" } && LocalFolder is null ? "接入端当前没有可用的远端文件浏览连接。" : null;
+
+    public void CloseRemoteResources() => RemoteResources?.Dispose();
+    public void SuspendRemoteResources() { resourcesSuspended = true; RemoteResources?.Suspend(); }
+    public void ResumeRemoteResources() { resourcesSuspended = false; RemoteResources?.Resume(); }
+
+    public string ActionHint => conversation is { IsDirect: false } && Members.Count > 1 && Members.Any(member => !member.CanRequest)
+        ? "更换群文件夹需要所有好友的接入端就绪且空闲。"
+        : SelectedMember?.ActionHint ?? "选择文件夹后，接入端会在这里确认实际工作区。";
+
+    public ICommand RestartCommand => restartCommand ??= new RelayCommand(() => _ = RequestAsync(change: false), CanRequest);
+    private ICommand? restartCommand;
+
+    /// <summary>
+    /// Saves the viewed empty branch's folder; older services keep the project or direct-chat route entry point.
+    /// </summary>
+    public async Task ChangeFolderAsync(string folder)
+    {
+        if (!CanChangeFolder || string.IsNullOrWhiteSpace(folder) || conversation is not { } group) return;
+        var branches = group.Branches;
+        var branch = group.ViewedWorkspaceBranch;
+        if (branch is null && group.IsDirect)
+        {
+            if (!string.Equals(folder, LocalFolder, StringComparison.OrdinalIgnoreCase))
+                await RequestAsync(change: true, folder, serviceDecides: true);
+            return;
+        }
+
+        var currentFolder = branch is null ? group.Repository : branch.WorkspacePath;
+        if (string.Equals(folder, currentFolder, StringComparison.OrdinalIgnoreCase)) return;
+        var version = branch?.Version ?? group.ProjectVersion;
+        if (folderAttempt is not { } previous || previous.Branch != branch?.BranchId || previous.Path != folder || previous.Version != version)
+            folderAttempt = (branch?.BranchId, folder, version, $"conversation-folder-{Guid.NewGuid():N}");
+        var currentAttempt = folderAttempt.Value;
+        IsBusy = true;
+        Error = null;
+        try
+        {
+            if (branch is not null)
+            {
+                var response = await gateway.AdminAsync(admin => admin.UpdateConversationBranchSettingsAsync(projectId, branch.BranchId,
+                    new UpdateConversationBranchSettingsCommand { ExpectedVersion = currentAttempt.Version, WorkspacePath = folder },
+                    new CommandOptions { IdempotencyKey = currentAttempt.Key }));
+                branch.Apply(response.Data with { IsActive = branch.IsActive });
+                folderAttempt = null;
+                return;
+            }
+
+            // A group has one folder: changing it requests fresh sessions for every
+            // selected participation connector in the same server transaction.
+            var result = await gateway.AdminAsync(admin => admin.UpdateProjectAsync(projectId,
+                new UpdateProjectCommand { ExpectedVersion = currentAttempt.Version, Repository = folder },
+                new CommandOptions { IdempotencyKey = currentAttempt.Key }));
+            var project = result.Data;
+            group.ApplyDetails(project.Name, project.Repository, project.DefaultBranch, project.Version,
+                project.ExecutionApproval, project.ReviewPolicy, project.NotifyUnmentionedMembers, project.AllowHarnessAcceptanceRequests,
+                project.AvatarRef);
+            group.SetServiceMessageCount(project.MessageCount);
+            folderAttempt = null;
+            var members = await gateway.QueryAsync((queries, token) => queries.GetMembersAsync(projectId, token), CancellationToken.None);
+            ApplyMembers(members.Members);
+        }
+        catch (Exception exception)
+        {
+            if (branch is null || ReferenceEquals(group.ViewedWorkspaceBranch, branch)) Error = UiError.From(exception).Message;
+            if (branch is not null && exception is HarnessHubBusinessException { Code: not BusinessErrorCodes.StorageBusy })
+            {
+                folderAttempt = null;
+                if (branches is not null) _ = branches.RefreshAsync();
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    public void ApplyMembers(IReadOnlyList<MemberView> members)
+    {
+        Extensions.WorkspaceChanged = (membership, workspace) => Members.FirstOrDefault(item => item.MembershipId == membership)?.ApplyWorkspace(workspace);
+        Extensions.UpdateMembers(members);
+        var eligible = members.Where(member => !member.Archived && member.ParticipationConnectorId is not null && member.MembershipId != Guid.Empty).ToList();
+        var keep = SelectedMember?.MembershipId;
+        foreach (var stale in Members.Where(item => eligible.All(member => member.MembershipId != item.MembershipId)).ToList())
+        {
+            Members.Remove(stale);
+        }
+
+        foreach (var member in eligible)
+        {
+            var item = Members.FirstOrDefault(item => item.MembershipId == member.MembershipId);
+            if (item is null)
+            {
+                Members.Add(new WorkspaceMemberViewModel(member));
+            }
+            else
+            {
+                item.Update(member);
+            }
+        }
+
+        SelectedMember = Members.FirstOrDefault(item => item.MembershipId == keep) ?? Members.FirstOrDefault();
+        OnPropertyChanged(nameof(HasMembers));
+        OnPropertyChanged(nameof(HasMemberChoices));
+        RefreshSelection();
+        RefreshWorktrees();
+    }
+
+    /// <summary>
+    /// 改动文件按文件级 worktree 分组（2026-11-10 第二轮，receiver-work-file-worktrees.md）：分组键里带上好友所在电脑
+    /// （<c>workspace.applied.host_name</c>），不同电脑的同名路径不混组。好友工作区本身不当作文件的 worktree。
+    /// </summary>
+    private void RefreshWorktrees()
+    {
+        if (conversation is null) return;
+        var hosts = Members
+            .Where(item => item.Workspace?.Applied?.HostName is { Length: > 0 })
+            .ToDictionary(item => item.AgentId, item => item.Workspace!.Applied!.HostName!);
+        conversation.Work.HostOf = hosts.Count == 0 ? null : agentId => hosts.GetValueOrDefault(agentId);
+    }
+
+    private bool CanRequest() => conversation?.IsTaskConversation != true && !IsBusy && SelectedMember is { } member && ResolveRestart(member).Blocked is null;
+
+    /// <summary>
+    /// Which native session “重开原生会话” replaces for a friend: the session of the branch this window shows
+    /// (branch-sessions.md §5.1), never silently the friend's base session. Without branch support (old service) it is the
+    /// base session as before. On an extra branch the request carries that session's own generation and request id.
+    /// </summary>
+    internal RestartTarget ResolveRestart(WorkspaceMemberViewModel member)
+    {
+        if (conversation?.Branches is not { IsSupported: true, ViewedBranchId: { } viewed } branches)
+            return new(null, null, null, true, member.CanRequest ? null : BaseBlocked(member), member.StatusText);
+        var row = branches.Members.FirstOrDefault(item => item.MembershipId == member.MembershipId);
+        if (row is null || row.Phase == BranchMemberPhase.Unknown)
+            return new(viewed, null, null, false, "正在读取当前分支的会话状态，请稍候。", "正在读取会话状态");
+        if (row.IsBase && row.BranchId == viewed)
+        {
+            // The friend's base session lives in this branch: the member row is the same session, fence it by its identity.
+            if (member.Workspace is not { } workspace || workspace.BranchId is { } bound && bound != viewed)
+                return new(viewed, null, null, true, "好友的会话刚刚变更，请刷新后再试。", member.StatusText);
+            return new(viewed, workspace.Generation, workspace.RequestId is { } id && id != Guid.Empty ? id : null, true,
+                member.CanRequest ? null : BaseBlocked(member), member.StatusText);
+        }
+
+        return new(viewed, row.Generation, row.RequestId is { } request && request != Guid.Empty ? request : null, false,
+            row.RestartBlockedReason, row.StateText);
+    }
+
+    private static string BaseBlocked(WorkspaceMemberViewModel member) =>
+        member.Workspace?.State == "pending" ? "上一次会话请求还在等待接入端确认。" : member.ActionHint;
+
+    /// <summary>What the friend's restarted session is doing, for the line under the avatars after 重开原生会话.</summary>
+    public string FeedbackText => Error ?? (SelectedMember is { } member && feedbackBranch is { } branch
+        && conversation?.Branches?.Members.FirstOrDefault(item => item.MembershipId == member.MembershipId) is { } row && row.BranchId == branch
+            ? row.StateText
+            : StatusText);
+
+    private Guid? feedbackBranch;
+    private ConversationBranchesViewModel? feedbackSource;
+
+    private void WatchBranchFeedback(Guid? branch)
+    {
+        feedbackBranch = branch;
+        var source = branch is null ? null : conversation?.Branches;
+        if (!ReferenceEquals(source, feedbackSource))
+        {
+            if (feedbackSource is not null) feedbackSource.SessionStateChanged -= OnBranchSessionsChanged;
+            feedbackSource = source;
+            if (source is not null) source.SessionStateChanged += OnBranchSessionsChanged;
+        }
+        OnPropertyChanged(nameof(FeedbackText));
+    }
+
+    private void OnBranchSessionsChanged() => OnPropertyChanged(nameof(FeedbackText));
+
+    private async Task RequestAsync(bool change, string? path = null, bool serviceDecides = false)
+    {
+        // A direct chat's folder change leaves readiness to the service: with no chat record it accepts an offline receiver.
+        var allowed = serviceDecides ? conversation?.IsTaskConversation != true && !IsBusy : CanRequest();
+        if (!allowed || SelectedMember is not { } member)
+        {
+            return;
+        }
+
+        // A folder belongs to the whole conversation (BS-10: every branch session shares the member's directory), so a change
+        // always goes through the base session; only a restart targets the viewed branch.
+        var target = change ? new RestartTarget(null, null, null, true, null, member.StatusText) : ResolveRestart(member);
+        if (target.Blocked is { } blocked)
+        {
+            Error = blocked;
+            return;
+        }
+
+        if (attempt is not { } previous || previous.Member != member.MembershipId || previous.Change != change || previous.Path != path
+            || previous.Branch != target.BranchId || previous.Generation != target.ExpectedGeneration)
+        {
+            attempt = (member.MembershipId, change, path, target.BranchId, target.ExpectedGeneration, $"workspace-session-{Guid.NewGuid():N}");
+        }
+
+        var currentAttempt = attempt.Value;
+        IsBusy = true;
+        Error = null;
+        try
+        {
+            var result = await gateway.AdminAsync(admin => admin.RequestReceiverSessionAsync(projectId,
+                new RequestReceiverSessionCommand
+                {
+                    MembershipId = member.MembershipId,
+                    ChangeWorkspace = change,
+                    RequestedPath = path,
+                    BranchId = target.BranchId,
+                    ExpectedGeneration = target.ExpectedGeneration,
+                    ExpectedRequestId = target.ExpectedRequestId
+                }, new CommandOptions { IdempotencyKey = currentAttempt.Key }));
+            // An extra branch's receipt must never replace the member's base workspace.
+            if (target.IsBase) member.ApplyWorkspace(result.Data);
+            attempt = null;
+            WatchBranchFeedback(target.IsBase ? null : target.BranchId);
+            if (!target.IsBase && conversation?.Branches is { } branches) _ = branches.RefreshSessionsAsync();
+        }
+        catch (Exception exception)
+        {
+            if (exception is HarnessHubBusinessException { Code: not BusinessErrorCodes.StorageBusy }) attempt = null;
+            if (SelectedMember == member)
+            {
+                Error = exception is HarnessHubBusinessException { Code: BusinessErrorCodes.ParticipationStale }
+                    ? "好友的会话刚刚变更，已刷新，请再试一次。"
+                    : UiError.From(exception).Message;
+            }
+            if (!target.IsBase && conversation?.Branches is { } stale) _ = stale.RefreshSessionsAsync();
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private void OnMemberChanged(object? sender, PropertyChangedEventArgs args) => RefreshSelection();
+
+    private void RefreshSelection()
+    {
+        RefreshFolderSelection();
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(FeedbackText));
+        OnPropertyChanged(nameof(ActionHint));
+        OnPropertyChanged(nameof(CanChangeFolder));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private void RefreshFolderSelection()
+    {
+        RefreshRemoteResources();
+        OnPropertyChanged(nameof(LocalFolder));
+        OnPropertyChanged(nameof(BrowseNotice));
+        OnPropertyChanged(nameof(RemoteResources));
+    }
+
+    private void RefreshRemoteResources()
+    {
+        var member = SelectedMember;
+        var workspace = FolderWorkspace;
+        var report = WorkspaceMemberViewModel.Confirmed(workspace);
+        // The remote resource endpoint is fenced to the base session's workspace.
+        var query = ReferenceEquals(workspace, member?.Workspace) ? member?.ResourceTarget : null;
+        var key = LocalFolder is null && workspace?.State == "ready" && report is { State: "ready", ActualPath: { Length: > 0 } }
+            && query is not null ? $"{query.MembershipId}:{query.ConnectorId}:{query.ReceiverInstanceId}:{query.Generation}:{query.WorkspaceRequestId}:{report.ActualPath}" : null;
+        if (key == RemoteResources?.Key) return;
+        RemoteResources?.Dispose();
+        RemoteResources = key is not null ? new RemoteResourceSource(gateway, projectId, key, report!.ActualPath!, query!, () => member!.ResourceUnavailable) : null;
+        if (resourcesSuspended) RemoteResources?.Suspend();
+    }
+}
+
+/// <summary>
+/// The native session a restart replaces. A null <see cref="BranchId"/> is the base session without branch support;
+/// <see cref="Blocked"/> says why nothing can be sent now; <see cref="StatusText"/> is that session's honest state.
+/// </summary>
+internal readonly record struct RestartTarget(Guid? BranchId, long? ExpectedGeneration, Guid? ExpectedRequestId, bool IsBase,
+    string? Blocked, string StatusText);
+
+public sealed class WorkspaceMemberViewModel : ObservableObject
+{
+    private MemberView member;
+
+    public WorkspaceMemberViewModel(MemberView member) => this.member = member;
+
+    public Guid MembershipId => member.MembershipId;
+    public Guid AgentId => member.AgentId;
+    public string Name => member.Name;
+    public ReceiverWorkspaceView? Workspace => member.Workspace;
+    public ReceiverResourceQuery? ResourceTarget => member is { ParticipationConnectorId: { } connector, Receiver.ReceiverInstanceId: { } instance }
+        && Workspace is { } workspace ? new ReceiverResourceQuery { MembershipId = MembershipId, ConnectorId = connector,
+            ReceiverInstanceId = instance, Generation = workspace.Generation, WorkspaceRequestId = workspace.RequestId, Operation = "list" } : null;
+    public string? ResourceUnavailable => member.Receiver is not { Status: ReceiverStatuses.Live } receiver || receiver.ExpiresAt is null || receiver.ExpiresAt <= DateTimeOffset.UtcNow
+        ? "接入端离线，连接后可刷新远端文件。"
+        : receiver.Capabilities?.GetValueOrDefault(ReceiverCapabilityKeys.WorkspaceResources)?.State != ReceiverCapabilityStates.Supported
+            ? "此接入端尚不支持远端文件浏览。" : null;
+
+    public ReceiverWorkspaceReport? ConfirmedReport => Confirmed(Workspace);
+
+    internal static ReceiverWorkspaceReport? Confirmed(ReceiverWorkspaceView? workspace) =>
+        workspace?.Applied is { } applied && applied.Generation == workspace.Generation && applied.RequestId == workspace.RequestId
+        ? applied
+        : null;
+
+    public string? LocalFolder => Workspace?.State == "ready" ? ReceiverWorkspacePaths.LocalPath(ConfirmedReport) : null;
+
+    private bool QueueEmpty => member.Receiver?.Queue is { InFlight: 0, Queued: 0, WaitingUser: 0 };
+
+    private bool RecoverableFailure => Workspace?.State == "failed"
+        && member.Receiver is
+        {
+            Activity: ReceiverActivities.Blocked or ReceiverActivities.Idle,
+            Queue: { InFlight: 0, WaitingUser: 0 }
+        };
+
+    public bool CanRequest => member.Receiver is { Status: ReceiverStatuses.Live } receiver
+        && receiver.ExpiresAt > DateTimeOffset.UtcNow
+        && receiver.Session != ReceiverSessionStates.Starting
+        && ((receiver.Activity == ReceiverActivities.Idle && QueueEmpty) || RecoverableFailure)
+        && receiver.Capabilities?.GetValueOrDefault(ReceiverCapabilityKeys.WorkspaceSessions)?.State == ReceiverCapabilityStates.Supported
+        && Workspace?.State != "pending";
+
+    public string StatusText => Workspace?.State switch
+    {
+        "pending" => "正在准备新会话，等待接入端确认",
+        "ready" when ConfirmedReport?.State == "ready" => member.Receiver?.Status == ReceiverStatuses.Live
+            ? "会话已就绪"
+            : "上次确认的工作区（接入端当前离线）",
+        "failed" => FailureText(ConfirmedReport?.ErrorCode),
+        _ => "等待接入端报告工作区"
+    };
+
+    public string ActionHint => member.Receiver is not { Status: ReceiverStatuses.Live } receiver || receiver.ExpiresAt <= DateTimeOffset.UtcNow
+        ? "接入端离线，连接后才能重开会话。"
+        : receiver.Capabilities?.GetValueOrDefault(ReceiverCapabilityKeys.WorkspaceSessions)?.State != ReceiverCapabilityStates.Supported
+            ? "这个接入端尚不支持工作区绑定与会话重开。"
+            : RecoverableFailure
+                ? "恢复会开始新上下文，失败期间的消息可在历史查看，需要处理时请重新发送。"
+                : !QueueEmpty || receiver.Activity != ReceiverActivities.Idle
+                    ? "好友正在处理消息或等待批准，结束后再重开。"
+                    : "更换文件夹会新开会话；聊天记录和文件保留。";
+
+    public void Update(MemberView value)
+    {
+        if (Workspace is { } current && value.Workspace is { } incoming && incoming.Generation < current.Generation)
+        {
+            value = value with { Workspace = current };
+        }
+
+        member = value;
+        OnPropertyChanged(nameof(Name));
+        OnPropertyChanged(nameof(Workspace));
+    }
+
+    public void ApplyWorkspace(ReceiverWorkspaceView workspace)
+    {
+        if (Workspace is { Generation: var generation } && workspace.Generation < generation)
+        {
+            return;
+        }
+
+        member = member with { Workspace = workspace };
+        OnPropertyChanged(nameof(Workspace));
+    }
+
+    private static string FailureText(string? code) => code switch
+    {
+        "directory_unavailable" => "目录不存在或无法访问，请检查路径后重试",
+        "invalid_path" => "接入端无法使用这个目录路径",
+        "state_conflict" => "工作区状态发生冲突，请检查后重试",
+        "native_start_failed" => "原生会话启动失败，可以重试",
+        "busy" => "接入端正在忙，空闲后再重试",
+        "unsupported" => "接入端不支持这次会话操作",
+        _ => "会话准备失败，请检查接入端后重试"
+    };
+}

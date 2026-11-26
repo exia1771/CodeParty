@@ -1,0 +1,721 @@
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Contracts.Receivers;
+
+namespace HarnessHub.Client.ViewModels.Chat;
+
+/// <summary>
+/// The activity bar above the composer (2026-11-07 user: “改一下全景里好友正在执行，把他放到别的地方去，只要频繁在活动就肯定会有抖动，
+/// 要不然取代现有的输入框上方的思考中，就像是 Codex，或者 DSH 那种任务排版方式”; 2026-11-17 Exia merged member dock):
+/// shows up to <see cref="MaxRows"/> pills for conversation members (working friends first, then stopped / recorded,
+/// then idle/unknown members with their real status — never invented), plus a clickable “+N” when total members exceed
+/// the visible pill slots so the user can view every member's live status/progress and open profile or detail actions.
+/// </summary>
+public sealed class ActivityBarViewModel : ObservableObject, IDisposable
+{
+    public const int MaxRows = 3;
+
+    /// <summary>
+    /// Narrowest pill; each chat view turns its own width into a per-view slot count (see <c>ActivityBarLayout</c>). 2026-11-07 user
+    /// (segmented pills): “宽度不够就增加最小宽度”: wide enough for the friend, “Step N”, a bit of the running operation and the toggle.
+    /// </summary>
+    public const double MinPillWidth = 280;
+
+    private int workingCount;
+
+    private readonly GroupViewModel group;
+    private readonly object workViewer = new();
+    private readonly Action<WorkChange> workChangedHandler;
+    private readonly HashSet<object> viewers = [];
+    private readonly HashSet<MemberViewModel> watchedMembers = [];
+    private readonly Dictionary<string, ActivityRowViewModel> rowPool = new(StringComparer.Ordinal);
+    private INotifyCollectionChanged? watchedMemberCollection;
+    private ReceiverTurnControlsViewModel? controls;
+    private string? overflowText;
+    private string accessibleText = string.Empty;
+    private bool refreshing;
+    private bool disposed;
+
+    public ActivityBarViewModel(GroupViewModel group)
+    {
+        this.group = group;
+        workChangedHandler = change =>
+        {
+            if (disposed) return;
+            // The records themselves were dropped (connection replaced, another branch): so are their pills. A plain refresh that
+            // misses one for a moment keeps it in place.
+            if (change.Cleared)
+            {
+                foreach (var row in AllRows.Where(row => row.IsRecord).ToArray())
+                    rowPool.Remove(row.Key);
+            }
+            Refresh();
+        };
+        group.Thinking.EntriesChanged += Refresh;
+        group.Thinking.Cleared += Clear;
+        group.Work.Changed += workChangedHandler;
+        group.PropertyChanged += OnGroupChanged;
+        group.ModelSwitchStateChanged += RefreshModelSwitches;
+        group.RouteModelPickersInvalidated += Refresh;
+        Watch(group.TurnControls, refresh: false);
+        WatchMembers();
+        Refresh();
+    }
+
+    public ObservableCollection<ActivityRowViewModel> Rows { get; } = [];
+    public ObservableCollection<ActivityRowViewModel> AllRows { get; } = [];
+    public bool HasRows => Rows.Count > 0 || HasOverflow;
+
+    /// <summary>"+2" at the end of the line when total members exceed visible pill slots.</summary>
+    public string? OverflowText => overflowText;
+    public string? OverflowTip => overflowText is null
+        ? null
+        : workingCount > 0
+            ? $"另有 {overflowText[1..]} 位成员 · 共 {AllRows.Count} 位（{workingCount} 位正在执行）"
+            : $"另有 {overflowText[1..]} 位成员 · 共 {AllRows.Count} 位";
+    public bool HasOverflow => overflowText is not null;
+    public string AccessibleText => accessibleText;
+
+    /// <summary>
+    /// The chat view shows (or stops showing) this conversation. While shown, the bar reads work snapshots
+    /// (steps and running operations) even when the 全景 page is hidden.
+    /// </summary>
+    public void SetShown(object viewer, bool value)
+    {
+        if (disposed || !(value ? viewers.Add(viewer) : viewers.Remove(viewer))) return;
+        UpdateWatch();
+    }
+
+    /// <summary>Friends currently shown as working (or with a turn to stop / continue).</summary>
+    public int WorkingCount => workingCount;
+
+    /// <summary>
+    /// How many members this view cannot show in <paramref name="visible"/> slots. Shared <see cref="Rows"/> keep up to
+    /// <see cref="MaxRows"/> members; each window clips them independently, so a narrow pop-out cannot resize the main window's pills.
+    /// </summary>
+    public int OverflowCountFor(int visible)
+    {
+        var shown = Math.Clamp(visible, 0, MaxRows);
+        return Math.Max(0, AllRows.Count - Math.Min(shown, AllRows.Count));
+    }
+
+    private void RefreshModelSwitches()
+    {
+        if (disposed) return;
+        foreach (var row in AllRows)
+        {
+            var membership = row.Member?.MembershipId;
+            row.SetModelSwitching(group.IsSwitchingModel(membership));
+            row.SetPendingModelSwitch(group.PendingModelSwitchTip(membership));
+        }
+    }
+
+    private void OnGroupChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (disposed) return;
+        if (args.PropertyName == nameof(GroupViewModel.ModelChangeNotice))
+            RefreshModelSwitches();
+        if (args.PropertyName is nameof(GroupViewModel.TurnControls) or null or "")
+            Watch(group.TurnControls, refresh: true);
+        if (args.PropertyName is nameof(GroupViewModel.Members) or nameof(GroupViewModel.MemberSummary)
+            or nameof(GroupViewModel.DirectFriend) or null or "")
+        {
+            WatchMembers();
+            Refresh();
+        }
+    }
+
+    private void OnMembersCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args)
+    {
+        if (disposed) return;
+        WatchMembers();
+        Refresh();
+    }
+
+    private void OnMemberPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (disposed) return;
+        if (args.PropertyName is null or "" or nameof(MemberViewModel.Name) or nameof(MemberViewModel.Presence)
+            or nameof(MemberViewModel.StatusText) or nameof(MemberViewModel.ChatStatusText)
+            or nameof(MemberViewModel.ConnectionDot) or nameof(MemberViewModel.ConnectionText)
+            or nameof(MemberViewModel.VisibleStatusText) or nameof(MemberViewModel.IsBusy)
+            or nameof(MemberViewModel.IsUnavailable) or nameof(MemberViewModel.Receiver)
+            or nameof(MemberViewModel.ChatRuntime) or nameof(MemberViewModel.ParticipationState)
+            or nameof(MemberViewModel.ParticipationLine) or nameof(MemberViewModel.ParticipationUpdatedAt)
+            or nameof(MemberViewModel.Role))
+        {
+            if (args.PropertyName is null or "" or nameof(MemberViewModel.ConnectionText))
+                foreach (var row in AllRows)
+                    if (ReferenceEquals(row.Member, sender)) row.NotifyConnectionChanged();
+            Refresh();
+        }
+    }
+
+    private void Watch(ReceiverTurnControlsViewModel? next, bool refresh)
+    {
+        if (ReferenceEquals(controls, next)) return;
+        if (controls is not null) controls.PropertyChanged -= OnControlsChanged;
+        controls = next;
+        if (controls is not null) controls.PropertyChanged += OnControlsChanged;
+        if (refresh) Refresh();
+    }
+
+    private void WatchMembers()
+    {
+        if (!ReferenceEquals(watchedMemberCollection, group.Members))
+        {
+            if (watchedMemberCollection is not null)
+                CollectionChangedEventManager.RemoveHandler(watchedMemberCollection, OnMembersCollectionChanged);
+            watchedMemberCollection = group.Members as INotifyCollectionChanged;
+            if (watchedMemberCollection is not null)
+                CollectionChangedEventManager.AddHandler(watchedMemberCollection, OnMembersCollectionChanged);
+        }
+
+        var current = ConversationMembers().ToHashSet();
+        foreach (var stale in watchedMembers.Where(member => !current.Contains(member)).ToArray())
+        {
+            PropertyChangedEventManager.RemoveHandler(stale, OnMemberPropertyChanged, string.Empty);
+            watchedMembers.Remove(stale);
+        }
+
+        foreach (var member in current)
+        {
+            if (watchedMembers.Add(member))
+                PropertyChangedEventManager.AddHandler(member, OnMemberPropertyChanged, string.Empty);
+        }
+    }
+
+    private IReadOnlyList<MemberViewModel> ConversationMembers()
+    {
+        if (group.Members.Count > 0) return group.Members;
+        return group.IsDirect && group.DirectFriend is { } direct ? [direct] : [];
+    }
+
+    internal static string MemberKey(MemberViewModel member) =>
+        member.AgentId?.ToString("N")
+        ?? (member.MembershipId is { } membershipId ? "m_" + membershipId.ToString("N")
+            : "obj_" + RuntimeHelpers.GetHashCode(member).ToString(CultureInfo.InvariantCulture));
+
+    private void OnControlsChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (disposed) return;
+        // Raised together on every change of the turn state (stop sent / confirmed, pause, continue, busy).
+        if (args.PropertyName is nameof(ReceiverTurnControlsViewModel.CanStop) or nameof(ReceiverTurnControlsViewModel.IsCompactVisible) or null or "")
+            Refresh();
+    }
+
+    /// <summary>The pill's stop / continue toggle for this friend.</summary>
+    public (MemberTurnAction Action, bool Enabled) TurnOf(MemberViewModel? member) =>
+        member?.MembershipId is { } id && controls is { } turn ? turn.TurnFor(id) : (MemberTurnAction.None, false);
+
+    /// <summary>Stop the friend's running execution, or continue its confirmed pause.</summary>
+    public Task ToggleTurnAsync(ActivityRowViewModel row) =>
+        row.Member?.MembershipId is { } id && controls is { } turn ? turn.ToggleMemberAsync(id) : Task.CompletedTask;
+
+    /// <summary>A friend not thinking but with a turn to stop / continue: its plan's step (if any) and the turn's state for the tip.</summary>
+    private void FillTurn(ActivityRowViewModel row, MemberViewModel member)
+    {
+        var membership = member.MembershipId!.Value;
+        var (action, _) = TurnOf(member);
+        var state = action switch
+        {
+            MemberTurnAction.Resume => "已暂停",
+            MemberTurnAction.Resuming => "继续已发送，等待回应",
+            MemberTurnAction.Stopping => "停止请求中",
+            _ => controls?.IsWaitingMember(membership) == true ? "等你决定" : "处理中"
+        };
+        var plan = member.AgentId is { } id ? group.Work.FindPlan(id) : null;
+        var step = plan is { HasPlan: true, Current: { } current } ? current : null;
+        row.Set(member, member.Name, state, false, step is null ? null : $"Step {step.Index} of {step.Total}", step is null ? null : $"Step {step.Index}",
+            plan?.CurrentTask?.Title ?? step?.Text, null, null, null, string.Empty);
+    }
+
+    private void Refresh()
+    {
+        if (disposed || refreshing) return;
+        refreshing = true;
+        try
+        {
+            RefreshCore();
+        }
+        finally
+        {
+            refreshing = false;
+        }
+    }
+
+    private void RefreshCore()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var members = ConversationMembers();
+        var memberByKey = new Dictionary<string, MemberViewModel>(StringComparer.Ordinal);
+        foreach (var member in members)
+            memberByKey[MemberKey(member)] = member;
+
+        var working = new Dictionary<string, Action<ActivityRowViewModel>>(StringComparer.Ordinal);
+        foreach (var entry in group.Thinking.Entries)
+        {
+            var key = entry.AgentId.ToString("N");
+            // Only active members of ConversationMembers may occupy a pill or +N slot; ignore stale thinking entries
+            // when group.Members removes a friend before Thinking.Entries catches up.
+            if (!memberByKey.TryGetValue(key, out var currentMember)) continue;
+            working[key] = row => Fill(row, entry, currentMember, now);
+        }
+
+        // Not shown as thinking but with a turn to stop or continue (paused, waiting for a decision, stop sent):
+        // the pill carries the stop / continue toggle cleanly.
+        foreach (var member in members)
+        {
+            var key = MemberKey(member);
+            if (!working.ContainsKey(key) && TurnOf(member).Action != MemberTurnAction.None)
+                working[key] = row => FillTurn(row, member);
+        }
+
+        if (workingCount != working.Count)
+        {
+            workingCount = working.Count;
+            OnPropertyChanged(nameof(WorkingCount));
+        }
+
+        var nextKeys = new HashSet<string>(memberByKey.Keys, StringComparer.Ordinal);
+
+        foreach (var staleKey in rowPool.Keys.Where(key => !nextKeys.Contains(key)).ToArray())
+            rowPool.Remove(staleKey);
+
+        var nextRows = new List<ActivityRowViewModel>(nextKeys.Count);
+        foreach (var key in nextKeys)
+        {
+            if (!rowPool.TryGetValue(key, out var row))
+                rowPool[key] = row = new ActivityRowViewModel(key);
+
+            if (working.TryGetValue(key, out var build))
+            {
+                build(row);
+            }
+            else if (memberByKey.TryGetValue(key, out var member))
+            {
+                // Preserve a recently-stopped pill's final timestamp until cleared or another run starts.
+                if (row.HasMember && row.IsStopped && !row.IsRecord)
+                {
+                    row.RefreshStoppedMember(member);
+                }
+                else if (row.IsWorking)
+                {
+                    row.RefreshMember(member);
+                    row.Stop(now);
+                }
+                else if (member.AgentId is { } id && group.Work.FindPlan(id) is { } plan)
+                {
+                    row.ShowRecord(member, plan, now);
+                }
+                else
+                {
+                    row.ShowMember(member);
+                }
+            }
+
+            row.SetTurn(TurnOf(row.Member));
+            row.SetModelSwitching(group.IsSwitchingModel(row.Member?.MembershipId));
+            row.SetPendingModelSwitch(group.PendingModelSwitchTip(row.Member?.MembershipId));
+            if (row.Member is { MembershipId: { } membership } current)
+                row.WatchModelSpeed(group.ModelPicker is { } picker && picker.MembershipId == membership ? picker
+                    : current.Receiver.IsCodex ? group.GetMemberModelPicker(current) : null);
+            else row.WatchModelSpeed(null);
+            nextRows.Add(row);
+        }
+
+        var ordered = nextRows
+            .OrderBy(row => row.IsWorking ? 0 : row.IsStopped || row.IsRecord ? 1 : 2)
+            .ThenBy(row => row.Name, StringComparer.Ordinal)
+            .ThenBy(row => row.Key, StringComparer.Ordinal)
+            .ToList();
+
+        SyncCollection(AllRows, ordered);
+        SyncCollection(Rows, ordered.Take(MaxRows).ToList());
+
+        var overflow = Math.Max(0, AllRows.Count - Rows.Count);
+        var nextOverflow = overflow > 0 ? $"+{overflow}" : null;
+        if (nextOverflow != overflowText)
+        {
+            overflowText = nextOverflow;
+            OnPropertyChanged(nameof(OverflowText));
+            OnPropertyChanged(nameof(OverflowTip));
+            OnPropertyChanged(nameof(HasOverflow));
+        }
+        else if (HasOverflow)
+        {
+            OnPropertyChanged(nameof(OverflowTip));
+        }
+
+        var accessible = string.Join("；", Rows.Select(row => row.AccessibleName).Append(OverflowTip ?? string.Empty).Where(text => text.Length > 0));
+        if (accessible != accessibleText)
+        {
+            accessibleText = accessible;
+            OnPropertyChanged(nameof(AccessibleText));
+        }
+
+        OnPropertyChanged(nameof(HasRows));
+        UpdateWatch();
+    }
+
+    private static void SyncCollection(ObservableCollection<ActivityRowViewModel> target, IReadOnlyList<ActivityRowViewModel> wanted)
+    {
+        if (wanted.Count == target.Count && wanted.Select((row, index) => ReferenceEquals(row, target[index])).All(same => same))
+            return;
+        for (var index = target.Count - 1; index >= 0; index--)
+            if (!wanted.Contains(target[index])) target.RemoveAt(index);
+        for (var index = 0; index < wanted.Count; index++)
+        {
+            var at = target.IndexOf(wanted[index]);
+            if (at < 0) target.Insert(index, wanted[index]);
+            else if (at != index) target.Move(at, index);
+        }
+    }
+
+    /// <summary>Another conversation or branch is shown: stopped timestamps clear while live members rebuild cleanly.</summary>
+    private void Clear()
+    {
+        if (disposed) return;
+        rowPool.Clear();
+        AllRows.Clear();
+        Rows.Clear();
+        Refresh();
+    }
+
+    /// <summary>One thinking friend: the plan step in progress and the newest running operation of that friend's current session.</summary>
+    private void Fill(ActivityRowViewModel row, ThinkingIndicatorViewModel.Entry entry, MemberViewModel member, DateTimeOffset now)
+    {
+        var plan = group.Work.FindPlan(entry.AgentId);
+        var step = plan?.Current is { IsActive: true } current ? current : null;
+        // The running operation of the step in progress, else of the newest timeline (a finished last step keeps receiving
+        // activity; plan steps carry no CurrentActivity). Between two operations the newest one stays shown, so the pill
+        // follows the activity instead of going blank (2026-11-08 user: “这个咋显示空的……没有和活动同步”).
+        var timeline = step ?? plan?.LatestTimeline;
+        var running = timeline?.Items.LastOrDefault(item => item.IsRunning) ?? timeline?.Items.LastOrDefault();
+        string? stepBadge = step is null ? null : $"Step {step.Index} of {step.Total}";
+        string? activity = running is null ? null
+            : running.HasCommand ? FirstLine(running.Command!)
+            : running.ActivityTitle ?? running.Title;
+        var elapsed = entry.Since is { } since ? WorkText.Duration(now - since) : string.Empty;
+        row.Set(member, member.Name, entry.Retrying ? "连不上服务，重试中" : "思考中", entry.Retrying,
+            stepBadge, step is null ? null : $"Step {step.Index}", step?.Text, running?.KindIcon, activity, running?.HasCommand == true ? running.Command : running?.Title, elapsed);
+    }
+
+    /// <summary>While some chat view shows the bar it reads the work snapshots: record pills need them even when nobody works now.</summary>
+    private void UpdateWatch() => group.Work.SetWatched(workViewer, !disposed && viewers.Count > 0);
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        group.Thinking.EntriesChanged -= Refresh;
+        group.Thinking.Cleared -= Clear;
+        group.Work.Changed -= workChangedHandler;
+        group.PropertyChanged -= OnGroupChanged;
+        group.ModelSwitchStateChanged -= RefreshModelSwitches;
+        group.RouteModelPickersInvalidated -= Refresh;
+        Watch(null, refresh: false);
+        if (watchedMemberCollection is not null)
+        {
+            CollectionChangedEventManager.RemoveHandler(watchedMemberCollection, OnMembersCollectionChanged);
+            watchedMemberCollection = null;
+        }
+        foreach (var member in watchedMembers)
+            PropertyChangedEventManager.RemoveHandler(member, OnMemberPropertyChanged, string.Empty);
+        watchedMembers.Clear();
+        rowPool.Clear();
+        viewers.Clear();
+        UpdateWatch();
+    }
+
+    private static string FirstLine(string text)
+    {
+        var line = text.TrimStart().Split('\n', 2)[0].TrimEnd('\r');
+        return line.Length > 160 ? line[..160] + "…" : line;
+    }
+}
+
+/// <summary>One fixed-height line of the activity bar; kept per friend and updated in place.</summary>
+public sealed class ActivityRowViewModel(string key) : ObservableObject
+{
+    private MemberViewModel? member;
+    private RouteModelPickerViewModel? modelSpeedPicker;
+    private string? modelSpeed;
+    private string? pendingModelSwitchTip;
+    private string name = string.Empty, state = string.Empty, elapsed = string.Empty;
+    private bool retrying, stopped, record, idle, turnEnabled, switchingModel;
+    private MemberTurnAction turn;
+    private DateTimeOffset? stoppedAt;
+    private string? stepBadge, stepShort, stepText, activityIcon, activityText, activityDetail;
+
+    public string Key { get; } = key;
+    public MemberViewModel? Member => member;
+    public bool HasMember => member is not null;
+    public bool IsSwitchingModel => switchingModel;
+    public string ModelSwitchStatus => IsSwitchingModel ? "正在切换模型" : string.Empty;
+    public bool HasPendingModelSwitch => !string.IsNullOrEmpty(pendingModelSwitchTip);
+    public string? PendingModelSwitchTip => pendingModelSwitchTip;
+    public string? AvatarConnectionText => CombineConnectionText(member?.ConnectionText, pendingModelSwitchTip);
+    internal static string? CombineConnectionText(string? status, string? pendingTip) =>
+        string.IsNullOrEmpty(pendingTip) ? status
+        : string.IsNullOrEmpty(status) ? pendingTip
+        : $"{status}\n{pendingTip}";
+    internal void SetModelSwitching(bool value)
+    {
+        if (SetProperty(ref switchingModel, value, nameof(IsSwitchingModel)))
+            OnPropertyChanged(nameof(ModelSwitchStatus));
+    }
+    internal void SetPendingModelSwitch(string? tip)
+    {
+        var normalized = string.IsNullOrWhiteSpace(tip) ? null : tip;
+        if (SetProperty(ref pendingModelSwitchTip, normalized, nameof(PendingModelSwitchTip)))
+        {
+            OnPropertyChanged(nameof(HasPendingModelSwitch));
+            OnPropertyChanged(nameof(AvatarConnectionText));
+            OnPropertyChanged(nameof(AccessibleName));
+        }
+    }
+    internal void NotifyConnectionChanged() => OnPropertyChanged(nameof(AvatarConnectionText));
+
+    public bool HasModelSpeed => modelSpeed is ModelServiceTiers.Fast or ModelServiceTiers.Ultrafast;
+    public string ModelSpeedIcon => ModelSpeedPresentation.Icon(modelSpeed);
+    public string? ModelSpeedName => HasModelSpeed ? ModelSpeedPresentation.Name(modelSpeed) : null;
+
+    internal void WatchModelSpeed(RouteModelPickerViewModel? picker)
+    {
+        if (!ReferenceEquals(picker, modelSpeedPicker))
+        {
+            if (modelSpeedPicker is not null)
+                PropertyChangedEventManager.RemoveHandler(modelSpeedPicker, OnModelSpeedChanged, nameof(RouteModelPickerViewModel.ConfirmedServiceTier));
+            modelSpeedPicker = picker;
+            if (picker is not null)
+                PropertyChangedEventManager.AddHandler(picker, OnModelSpeedChanged, nameof(RouteModelPickerViewModel.ConfirmedServiceTier));
+        }
+        UpdateModelSpeed();
+    }
+
+    private void OnModelSpeedChanged(object? sender, PropertyChangedEventArgs args) => UpdateModelSpeed();
+
+    private void UpdateModelSpeed()
+    {
+        var speed = member?.Receiver.IsStopped == false ? modelSpeedPicker?.ActiveServiceTier(member.Receiver.Runtime?.Model) : null;
+        if (modelSpeed == speed) return;
+        modelSpeed = speed;
+        OnPropertyChanged(nameof(HasModelSpeed));
+        OnPropertyChanged(nameof(ModelSpeedIcon));
+        OnPropertyChanged(nameof(ModelSpeedName));
+        OnPropertyChanged(nameof(AccessibleName));
+    }
+    public string Name => name;
+    public string StateText => state;
+    /// <summary>
+    /// The status identifier for automation and tooltips: thinking / retrying / stopped / paused / waiting / idle / unavailable / blocked / last.
+    /// </summary>
+    public string Status => retrying ? "retrying"
+        : idle ? (member?.IsUnavailable == true ? "unavailable" : member?.ConnectionDot == ConnectionState.Blocked ? "blocked" : "idle")
+        : record ? (state == "上次" ? "last" : "idle")
+        : stopped ? "stopped"
+        : state switch { "已暂停" or "继续已发送，等待回应" => "paused", "等你决定" or "停止请求中" or "处理中" => "waiting", _ => "thinking" };
+
+    /// <summary>
+    /// The stop / continue toggle at the pill's end (2026-11-07 user: “改成在药丸上加一个停止/继续这个切换按钮，方便好看”):
+    /// stop / stop sent / continue / continue sent, or nothing (its place is kept so the pill's content never shifts).
+    /// </summary>
+    public string? TurnAction => turn switch
+    {
+        MemberTurnAction.Stop => "stop",
+        MemberTurnAction.Stopping => "stopping",
+        MemberTurnAction.Resume => "resume",
+        MemberTurnAction.Resuming => "resuming",
+        _ => null
+    };
+    public bool HasTurn => turn != MemberTurnAction.None;
+    public bool TurnEnabled => turnEnabled;
+    public string TurnTip => turn switch
+    {
+        MemberTurnAction.Stop => turnEnabled ? $"停止 {Name} 当前这一轮执行" : "接入端暂时无法停止这一轮",
+        MemberTurnAction.Stopping => "已请求停止，等待接入端确认",
+        MemberTurnAction.Resume => turnEnabled ? $"继续 {Name} 已暂停的会话" : "已暂停，当前暂不可继续",
+        MemberTurnAction.Resuming => "继续已发送，等待回应",
+        _ => string.Empty
+    };
+
+    internal void SetTurn((MemberTurnAction Action, bool Enabled) value)
+    {
+        if (turn == value.Action && turnEnabled == value.Enabled) return;
+        turn = value.Action;
+        turnEnabled = value.Enabled;
+        OnPropertyChanged(nameof(TurnAction));
+        OnPropertyChanged(nameof(HasTurn));
+        OnPropertyChanged(nameof(TurnEnabled));
+        OnPropertyChanged(nameof(TurnTip));
+    }
+    public bool IsRetrying => retrying;
+    /// <summary>The friend stopped: the row stays in place (no layout change) until another friend takes the slot.</summary>
+    public bool IsStopped => stopped;
+    /// <summary>A conversation member currently idle / offline / unknown (neither working, stopped nor recorded).</summary>
+    public bool IsIdle => idle;
+    /// <summary>A real friend working now (not a stopped, recorded or idle row); views show these first when narrow.</summary>
+    public bool IsWorking => HasMember && !stopped && !record && !idle;
+    public DateTimeOffset? StoppedAt => stoppedAt;
+    /// <summary>A friend not working now, shown from this conversation's recorded work.</summary>
+    public bool IsRecord => record;
+    /// <summary>“Step 3 of 8” (2026-11-07 user: “药丸里如果 harness 正在任务中显示 Step 1 of 8 这类字样，如果挤，直接显示 Step 1”).</summary>
+    public string? StepBadge => stepBadge;
+    /// <summary>What the step segment shows when the pill is crowded: “Step 3”.</summary>
+    public string? StepShortBadge => stepShort ?? stepBadge;
+    public string? StepText => stepText;
+    public bool HasStep => stepBadge is not null;
+    /// <summary>The step segment opens this friend's task list in place.</summary>
+    public string StepTip => StepBadge + (stepText is null ? string.Empty : "：" + stepText) + "\n点击查看任务清单";
+    public string ActivityIcon => activityIcon ?? "Activity";
+    /// <summary>The icon before the inline text: the running operation's kind (command, edit, read…), else the task list.</summary>
+    public string InlineIcon => activityIcon ?? (activityText is null && stepText is not null ? "Tasks" : "Activity");
+    public string? ActivityText => activityText;
+    public bool HasActivity => activityText is not null;
+    /// <summary>The full command (or title) for the expanded details; may span lines.</summary>
+    public string? ActivityDetail => activityDetail;
+    public bool HasDetail => stepText is not null || activityDetail is not null;
+    /// <summary>What fills the rest of the item's width: the running operation, else the step in progress (or the end time).</summary>
+    public string? InlineText => activityText ?? stepText ?? (HasMember ? null : state);
+    public bool HasInline => InlineText is not null;
+    /// <summary>A command (its kind icon is the terminal): monospace, without a "$ " prefix.</summary>
+    public bool InlineIsCode => activityText is not null && activityIcon == "Terminal";
+    public string ElapsedText => elapsed;
+    public bool HasElapsed => elapsed.Length > 0;
+
+    public string AccessibleName => $"{Name} {StateText}"
+        + (HasModelSpeed ? $"，{ModelSpeedName}" : string.Empty)
+        + (HasStep ? $"，{StepBadge} {StepText}" : string.Empty)
+        + (HasActivity ? $"，正在运行 {ActivityText}" : string.Empty);
+
+    public string TipText => $"{Name} · {StateText}" + (HasElapsed ? $" · 已 {ElapsedText}" : string.Empty)
+        + (HasStep ? $"\n{StepBadge} {StepText}" : string.Empty) + (HasActivity ? $"\n{ActivityDetail ?? ActivityText}" : string.Empty)
+        + (HasMember ? "\n点击查看活动" : string.Empty);
+
+    internal void RefreshMember(MemberViewModel member)
+    {
+        if (ReferenceEquals(this.member, member) && name == member.Name) return;
+        this.member = member;
+        name = member.Name;
+        OnPropertyChanged(string.Empty);
+    }
+
+    internal void RefreshStoppedMember(MemberViewModel member)
+    {
+        RefreshMember(member);
+    }
+
+    /// <summary>A member pill without active execution or recorded plan: shows only real status (never invented).</summary>
+    internal void ShowMember(MemberViewModel member)
+    {
+        var nextName = member.Name;
+        var nextState = member.VisibleStatusText is { Length: > 0 } visible ? visible : member.ChatStatusText;
+        var changed = !idle || stopped || record || retrying || !ReferenceEquals(this.member, member)
+            || name != nextName || state != nextState
+            || stepBadge is not null || stepShort is not null || stepText is not null
+            || activityIcon is not null || activityText is not null || activityDetail is not null
+            || elapsed.Length > 0;
+        if (!changed) return;
+        idle = true;
+        stopped = false;
+        record = false;
+        stoppedAt = null;
+        retrying = false;
+        this.member = member;
+        name = nextName;
+        state = nextState;
+        stepBadge = stepShort = stepText = activityIcon = activityText = activityDetail = null;
+        elapsed = string.Empty;
+        OnPropertyChanged(string.Empty);
+    }
+
+    /// <summary>A record pill: "上次" (an earlier receiver instance / session) or "空闲", the step or task, and when it was recorded.</summary>
+    internal void ShowRecord(MemberViewModel member, Overview.Work.WorkPlanViewModel plan, DateTimeOffset now)
+    {
+        var nextName = member.Name;
+        var nextState = plan.IsLastKnown ? "上次" : "空闲";
+        var nextBadge = !plan.HasPlan ? null : plan.Current is { } current ? $"Step {current.Index} of {current.Total}" : plan.IsAllDone ? "已完成" : plan.ProgressText;
+        var nextShort = plan.HasPlan && plan.Current is { } shortCurrent ? $"Step {shortCurrent.Index}" : null;
+        var nextStepText = plan.CurrentTask?.Title ?? plan.Current?.Text ?? plan.UnplannedActivity?.Items.FirstOrDefault()?.Title;
+        var nextElapsed = Overview.Work.WorkText.Clock(plan.UpdatedAt, now);
+        var changed = !stopped || !record || idle || retrying || !ReferenceEquals(this.member, member)
+            || name != nextName || state != nextState
+            || stepBadge != nextBadge || stepShort != nextShort || stepText != nextStepText
+            || activityIcon is not null || activityText is not null || activityDetail is not null;
+        var ticked = elapsed != nextElapsed;
+        idle = false;
+        stopped = true;
+        record = true;
+        stoppedAt = plan.UpdatedAt;
+        this.member = member;
+        name = nextName;
+        state = nextState;
+        retrying = false;
+        stepBadge = nextBadge;
+        stepShort = nextShort;
+        stepText = nextStepText;
+        activityIcon = null;
+        activityText = activityDetail = null;
+        elapsed = nextElapsed;
+        if (changed) OnPropertyChanged(string.Empty);
+        else if (ticked)
+        {
+            OnPropertyChanged(nameof(ElapsedText));
+            OnPropertyChanged(nameof(HasElapsed));
+            OnPropertyChanged(nameof(TipText));
+        }
+    }
+
+    /// <summary>Greys the row: "已停止", the final time kept, the end time where the running operation was.</summary>
+    internal void Stop(DateTimeOffset at)
+    {
+        idle = false;
+        stopped = true;
+        record = false;
+        stoppedAt = at;
+        state = "已停止";
+        retrying = false;
+        stepBadge = stepShort = stepText = activityDetail = null;
+        activityIcon = "Check";
+        activityText = "结束于 " + at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        OnPropertyChanged(string.Empty);
+    }
+
+    internal void Set(MemberViewModel? member, string name, string state, bool retrying, string? stepBadge, string? stepShort, string? stepText,
+        string? activityIcon, string? activityText, string? activityDetail, string elapsed)
+    {
+        var changed = idle || stopped || record || !ReferenceEquals(this.member, member) || this.name != name || this.state != state || this.retrying != retrying
+            || this.stepBadge != stepBadge || this.stepShort != stepShort || this.stepText != stepText || this.activityIcon != activityIcon
+            || this.activityText != activityText || this.activityDetail != activityDetail;
+        idle = false;
+        stopped = false;
+        record = false;
+        stoppedAt = null;
+        this.member = member;
+        this.name = name;
+        this.state = state;
+        this.retrying = retrying;
+        this.stepBadge = stepBadge;
+        this.stepShort = stepShort;
+        this.stepText = stepText;
+        this.activityIcon = activityIcon;
+        this.activityText = activityText;
+        this.activityDetail = activityDetail;
+        var ticked = this.elapsed != elapsed;
+        this.elapsed = elapsed;
+        if (changed) OnPropertyChanged(string.Empty);
+        else if (ticked)
+        {
+            OnPropertyChanged(nameof(ElapsedText));
+            OnPropertyChanged(nameof(HasElapsed));
+            OnPropertyChanged(nameof(TipText));
+        }
+    }
+}

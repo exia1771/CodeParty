@@ -1,0 +1,344 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { access, chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { release, tmpdir } from 'node:os';
+import path from 'node:path';
+import { CloneSupervisor } from '../clone-supervisor.mjs';
+import { windowsDrivePath } from '../workspace.mjs';
+
+const agentId = '11111111-1111-4111-8111-111111111111';
+const sourceInstance = '22222222-2222-4222-8222-222222222222';
+const connectorId = '33333333-3333-4333-8333-333333333333';
+
+function child() {
+  const value = new EventEmitter();
+  value.pid = 1234;
+  value.stdout = new PassThrough();
+  value.stderr = new PassThrough();
+  value.killed = false;
+  value.kill = signal => { value.killed = signal; value.emit('exit', 0, signal); };
+  return value;
+}
+
+test('supervisor claims one pending clone, writes a 0600 clone config, and reports ready from the child', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'source-home');
+  await mkdir(home);
+  await writeFile(path.join(home, 'auth.json'), '{"token":"local-only"}\n');
+  await writeFile(path.join(home, 'session-history.json'), '{}\n');
+  const template = path.join(dir, 'dsh.json');
+  await writeFile(template, JSON.stringify({ hub: { base_url: 'http://old' }, dsh: { home: '/old/home', workspace: '/old/work' }, state_dir: '/old/state' }));
+  const spawned = [];
+  const reports = [];
+  const calls = [];
+  const fakeFetch = async (url, options = {}) => {
+    calls.push({ url, options });
+    if (url.endsWith('/receiver-launches/pending')) return { ok: true, json: async () => ({ data: [{ agent_id: agentId, project_id: '44444444-4444-4444-8444-444444444444', branch_id: '55555555-5555-4555-8555-555555555555', workspace: '/branch/work' }] }) };
+    if (url.endsWith('/receiver-launches/claim')) return { ok: true, json: async () => ({ data: { connector_id: connectorId, access_token: 'clone-token' } }) };
+    if (url.endsWith('/receiver-launches/state')) { reports.push(JSON.parse(options.body)); return { ok: true, json: async () => ({ data: { ok: true } }) }; }
+    throw new Error(`unexpected ${url}`);
+  };
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub', token_env: 'SUPERVISOR_TEST_TOKEN' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(dir, 'state'),
+    host_key: 'host-a',
+    launch: {
+      command: 'node', args: ['connector.mjs', '--config', '{config}'], config_template: template,
+      copy_home_from: home, copy_home_files: ['auth.json'], ready_timeout_ms: 5000,
+      passthrough_env: ['SUPERVISOR_TEST_TOKEN'],
+    },
+  }, { fetchImpl: fakeFetch, spawnImpl: (command, args, options) => { const value = child(); spawned.push({ command, args, options, value }); return value; } });
+  process.env.SUPERVISOR_TEST_TOKEN = 'source-token';
+  t.after(() => { delete process.env.SUPERVISOR_TEST_TOKEN; });
+
+  const [intent] = await supervisor.pending();
+  await supervisor.launch(intent);
+  assert.deepEqual(reports, []);
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].options.env.HARNESSHUB_TOKEN, 'clone-token');
+  assert.equal(spawned[0].options.env.SUPERVISOR_TEST_TOKEN, undefined);
+  const claim = calls.find(call => call.url.endsWith('/receiver-launches/claim'));
+  const cloneInstance = JSON.parse(claim.options.body).clone_receiver_instance_id;
+  assert.equal(spawned[0].options.env.HARNESSHUB_CLONE_RECEIVER_INSTANCE_ID, cloneInstance);
+  const configPath = spawned[0].args[2];
+  if (process.platform !== 'win32') assert.equal((await stat(configPath)).mode & 0o777, 0o600);
+  const config = JSON.parse(await readFile(configPath, 'utf8'));
+  assert.equal(config.hub.base_url, 'http://hub');
+  assert.equal(config.dsh.workspace, path.normalize('/branch/work'));
+  assert.equal((await readFile(path.join(dir, 'state', 'clones', agentId, 'home', 'auth.json'), 'utf8')).includes('local-only'), true);
+  await assert.rejects(access(path.join(dir, 'state', 'clones', agentId, 'home', 'session-history.json')), { code: 'ENOENT' });
+  spawned[0].value.stdout.write('{"event":"connector-started"}\n');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(reports.map(item => item.state), ['ready']);
+  assert.equal(reports[0].agent_id, agentId);
+  assert.equal(reports[0].receiver_instance_id, cloneInstance);
+  assert.notEqual(reports[0].receiver_instance_id, sourceInstance);
+  await supervisor.stopChildren();
+  assert.equal(reports.at(-1).detail, 'source_receiver_stopped');
+
+  reports.length = 0;
+  supervisor.config.launch.ready_timeout_ms = 20;
+  await supervisor.launch(intent);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(reports.map(item => item.state), ['failed']);
+  assert.equal(reports[0].detail, 'ready_timeout');
+  assert.equal(spawned[1].value.killed, 'SIGTERM');
+});
+
+test('stopping the supervisor cancels an in-flight pending request', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-abort-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pending = Promise.withResolvers();
+  const supervisor = new CloneSupervisor({ hub: { base_url: 'http://hub' }, state_dir: path.join(dir, 'state') }, {
+    sourceToken: 'synthetic-source', pollMs: 60_000,
+    fetchImpl: async (_url, { signal }) => {
+      pending.resolve();
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+  });
+  const running = supervisor.start();
+  await pending.promise;
+  await supervisor.stop();
+  await running;
+});
+
+const secondAgent = '77777777-7777-4777-8777-777777777777';
+
+function cloneTemplate(dir) {
+  return path.join(dir, 'clone-template.json');
+}
+
+async function writeTemplate(dir) {
+  const template = cloneTemplate(dir);
+  await writeFile(template, JSON.stringify({ hub: { base_url: 'http://old' }, dsh: { home: '/old/home', workspace: '/old/work' }, state_dir: '/old/state' }));
+  return template;
+}
+
+function fakeHub({ agents, reports, calls }) {
+  return async (url, options = {}) => {
+    calls.push({ url, options, at: Date.now() });
+    if (url.endsWith('/receiver-launches/pending')) {
+      return { ok: true, json: async () => ({ data: agents.map(agent_id => ({ agent_id, project_id: '44444444-4444-4444-8444-444444444444', branch_id: '55555555-5555-4555-8555-555555555555', workspace: '/branch/work' })) }) };
+    }
+    if (url.endsWith('/receiver-launches/claim')) {
+      const agentId = JSON.parse(options.body).agent_id;
+      return { ok: true, json: async () => ({ data: { connector_id: connectorId, access_token: `clone-token-${agentId}` } }) };
+    }
+    if (url.endsWith('/receiver-launches/state')) {
+      reports.push(JSON.parse(options.body));
+      return { ok: true, json: async () => ({ data: { ok: true } }) };
+    }
+    throw new Error(`unexpected ${url}`);
+  };
+}
+
+test('a failing clone backs off independently and does not block a healthy clone', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-backoff-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const template = await writeTemplate(dir);
+  const reports = [];
+  const calls = [];
+  const agents = [agentId, secondAgent];
+  const spawned = [];
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub', token_env: 'SUPERVISOR_TEST_TOKEN_BACKOFF' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(dir, 'state'),
+    poll_ms: 10,
+    launch: {
+      command: 'node', args: ['connector.mjs', '--config', '{config}'], config_template: template,
+      copy_home_from: null, ready_timeout_ms: 5000,
+    },
+  }, {
+    fetchImpl: fakeHub({ agents, reports, calls }),
+    retryBaseMs: 20,
+    retryMaxMs: 40,
+    pollMs: 10,
+    spawnImpl: (command, args, options) => {
+      if (options.env.HARNESSHUB_TOKEN === `clone-token-${agentId}`) {
+        throw Object.assign(new Error('missing executable'), { code: 'ENOENT' });
+      }
+      const value = child();
+      spawned.push(value);
+      setTimeout(() => { if (!value.killed) value.stdout.write('{"event":"connector-started"}\n'); }, 5);
+      return value;
+    },
+  });
+  process.env.SUPERVISOR_TEST_TOKEN_BACKOFF = 'source-token';
+  t.after(() => { delete process.env.SUPERVISOR_TEST_TOKEN_BACKOFF; });
+
+  const running = supervisor.start();
+  try {
+  await new Promise(resolve => setTimeout(resolve, 130));
+  const claims = calls.filter(call => call.url.endsWith('/receiver-launches/claim'))
+    .map(call => JSON.parse(call.options.body).agent_id);
+  const badClaims = calls.filter(call => call.url.endsWith('/receiver-launches/claim')
+    && JSON.parse(call.options.body).agent_id === agentId);
+  assert.equal(claims.filter(id => id === secondAgent).length, 1);
+  assert.ok(badClaims.length >= 2 && badClaims.length <= 5, `bad claims ${badClaims.length}`);
+  assert.ok(badClaims[1].at - badClaims[0].at >= 15, 'first retry respects the backoff gate');
+  assert.ok(reports.some(item => item.agent_id === secondAgent && item.state === 'ready'));
+  assert.equal(spawned.length, 1);
+  } finally {
+    await supervisor.stop();
+    await running;
+  }
+});
+
+test('a clone that recovers after a failed launch clears its backoff', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-recover-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const template = await writeTemplate(dir);
+  const reports = [];
+  const calls = [];
+  let attempts = 0;
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub', token_env: 'SUPERVISOR_TEST_TOKEN_RECOVER' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(dir, 'state'),
+    poll_ms: 10,
+    launch: {
+      command: 'node', args: ['connector.mjs', '--config', '{config}'], config_template: template,
+      copy_home_from: null, ready_timeout_ms: 5000,
+    },
+  }, {
+    fetchImpl: fakeHub({ agents: [agentId], reports, calls }),
+    retryBaseMs: 20,
+    retryMaxMs: 40,
+    pollMs: 10,
+    spawnImpl: () => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error('missing executable'), { code: 'ENOENT' });
+      const value = child();
+      setTimeout(() => { if (!value.killed) value.stdout.write('{"event":"connector-started"}\n'); }, 5);
+      return value;
+    },
+  });
+  process.env.SUPERVISOR_TEST_TOKEN_RECOVER = 'source-token';
+  t.after(() => { delete process.env.SUPERVISOR_TEST_TOKEN_RECOVER; });
+
+  const running = supervisor.start();
+  try {
+    await new Promise(resolve => setTimeout(resolve, 90));
+    assert.ok(reports.some(item => item.state === 'failed'));
+    assert.ok(reports.some(item => item.state === 'ready'));
+    assert.equal(attempts, 2);
+    assert.equal(supervisor.failures.get(agentId), undefined);
+    assert.equal(supervisor.retryAt.get(agentId), undefined);
+  } finally {
+    await supervisor.stop();
+    await running;
+  }
+});
+
+test('unsafe existing state directories are rejected without changing their permissions', async t => {
+  if (process.platform === 'win32') return t.skip('POSIX mode and directory symlinks');
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-existing-state-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const shared = path.join(dir, 'existing');
+  const privateDir = path.join(dir, 'private');
+  const link = path.join(dir, 'linked');
+  await mkdir(shared);
+  await chmod(shared, 0o755);
+  await mkdir(privateDir, { mode: 0o700 });
+  await symlink(privateDir, link, 'dir');
+  process.env.SUPERVISOR_TEST_TOKEN_EXISTING_STATE = 'source-token';
+  t.after(() => { delete process.env.SUPERVISOR_TEST_TOKEN_EXISTING_STATE; });
+
+  for (const stateDir of [shared, link]) {
+    const supervisor = new CloneSupervisor({
+      state_dir: stateDir,
+      hub: { base_url: 'http://hub', token_env: 'SUPERVISOR_TEST_TOKEN_EXISTING_STATE' },
+    }, {
+      pollMs: 1,
+      fetchImpl: async () => {
+        await supervisor.stop();
+        return { ok: true, json: async () => ({ data: [] }) };
+      },
+    });
+    await assert.rejects(supervisor.start(), { code: 'STATE_DIR_PERMISSIONS' });
+    assert.equal((await stat(shared)).mode & 0o777, 0o755);
+    assert.equal((await stat(privateDir)).mode & 0o777, 0o700);
+  }
+});
+
+test('a WSL /mnt state_dir is rejected before the child starts', async t => {
+  if (process.platform !== 'linux' || !/microsoft/i.test(release())) return t.skip('WSL-only permission check');
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-mnt-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const template = await writeTemplate(dir);
+  let spawned = false;
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub', token_env: 'SUPERVISOR_TEST_TOKEN_MNT' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: '/mnt/d/should-not-be-used',
+    launch: {
+      command: 'node', args: ['connector.mjs', '--config', '{config}'], config_template: template,
+      copy_home_from: null, ready_timeout_ms: 5000,
+    },
+  }, {
+    fetchImpl: fakeHub({ agents: [agentId], reports: [], calls: [] }),
+    spawnImpl: () => { spawned = true; return child(); },
+  });
+  process.env.SUPERVISOR_TEST_TOKEN_MNT = 'source-token';
+  t.after(() => { delete process.env.SUPERVISOR_TEST_TOKEN_MNT; });
+
+  await assert.rejects(supervisor.launch({ agent_id: agentId, project_id: '44444444-4444-4444-8444-444444444444', branch_id: '55555555-5555-4555-8555-555555555555' }), error => {
+    assert.equal(error.code, 'STATE_DIR_PERMISSIONS');
+    assert.match(error.message, /Linux filesystem/);
+    assert.match(error.message, /\/tmp/);
+    return true;
+  });
+  assert.equal(spawned, false);
+});
+
+test('WSL Windows Codex gets a distinct Windows home and mapped branch directory while state stays private on Linux', async t => {
+  const mountRoot = process.env.HARNESSHUB_TEST_WINDOWS_CLONE_DIR;
+  if (process.platform !== 'linux' || !/microsoft/i.test(release()) || !mountRoot || !windowsDrivePath(mountRoot))
+    return t.skip('requires a dedicated temporary Windows mount directory under WSL');
+  const windowsRoot = await mkdtemp(path.join(mountRoot, 'codex-clone-'));
+  const linuxRoot = await mkdtemp(path.join(tmpdir(), 'codex-clone-'));
+  t.after(async () => {
+    await rm(windowsRoot, { recursive: true, force: true });
+    await rm(linuxRoot, { recursive: true, force: true });
+  });
+  const sourceHome = path.join(windowsRoot, 'source-home');
+  const branchWorkspace = path.join(windowsRoot, 'branch-workspace');
+  const template = path.join(linuxRoot, 'config.json');
+  await mkdir(sourceHome);
+  await mkdir(branchWorkspace);
+  await writeFile(path.join(sourceHome, 'auth.json'), '{}');
+  await writeFile(path.join(sourceHome, 'history.jsonl'), 'synthetic history');
+  await writeFile(template, JSON.stringify({
+    hub: { base_url: 'http://hub' },
+    codex: { executable: path.join(windowsRoot, 'codex.exe'), home: sourceHome, workspace: branchWorkspace },
+    native_follow: { home: sourceHome },
+  }));
+  let spawnedConfig;
+  const reports = [];
+  const fetchImpl = fakeHub({ agents: [agentId], reports, calls: [] });
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(linuxRoot, 'state'),
+    launch: { command: 'node', args: ['{config}'], config_template: template, copy_home_from: sourceHome, copy_home_files: ['auth.json'] },
+  }, { sourceToken: 'synthetic-source', fetchImpl, spawnImpl: (_command, [file]) => { spawnedConfig = file; return child(); } });
+  try {
+    await supervisor.launch({ agent_id: agentId, workspace: windowsDrivePath(branchWorkspace) });
+    assert.ok(spawnedConfig);
+    const config = JSON.parse(await readFile(spawnedConfig, 'utf8'));
+    assert.equal(config.native_follow, undefined);
+    assert.equal(config.codex.home, path.join(sourceHome, 'harnesshub-clones', agentId));
+    assert.equal(config.codex.workspace, branchWorkspace);
+    assert.equal(config.state_dir, path.join(linuxRoot, 'state', 'clones', agentId, 'state'));
+    assert.equal((await stat(config.state_dir)).mode & 0o777, 0o700);
+    assert.equal(await readFile(path.join(config.codex.home, 'auth.json'), 'utf8'), '{}');
+    await assert.rejects(access(path.join(config.codex.home, 'history.jsonl')), { code: 'ENOENT' });
+  } finally {
+    await supervisor.stopChildren();
+  }
+});

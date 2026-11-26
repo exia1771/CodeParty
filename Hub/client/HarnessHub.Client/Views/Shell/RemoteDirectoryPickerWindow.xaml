@@ -1,0 +1,191 @@
+<Window x:Class="HarnessHub.Client.Views.Shell.RemoteDirectoryPickerWindow" Style="{StaticResource HubWindow}"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+        xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        Title="选择远程工作目录" Width="520" Height="480" MinWidth="400" MinHeight="340"
+        behaviors:HubWindowChrome.TitleIcon="Folder"
+        ResizeMode="CanResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        behaviors:HubWindowChrome.UseBackdrop="False"
+        FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
+        Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Ideal">
+    <Window.Resources>
+        <!-- 地址栏：支持输入与粘贴绝对路径、Enter 前往；沿用 Hub 浅色/深色/高对比度语义色 -->
+        <Style x:Key="AddressTextBox" TargetType="TextBox">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="CaretBrush" Value="{DynamicResource Brush.AccentStrong}" />
+            <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="FontFamily" Value="{DynamicResource Font.Code}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="8,5" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="AddressFrame" CornerRadius="6" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <Grid VerticalAlignment="Center">
+                                <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center"
+                                              HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
+                                <TextBlock x:Name="PlaceholderText" Text="{Binding AddressPlaceholder}"
+                                           FontFamily="{DynamicResource Font.Ui}" FontSize="12"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter TargetName="PlaceholderText" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="AddressFrame" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="AddressFrame" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+                                <Setter TargetName="AddressFrame" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.6" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 目录列表项：保留 RowSurface / SelectionBar 与主题语义色，覆盖浅色、深色与高对比度 -->
+        <Style x:Key="DirectoryListItem" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="Padding" Value="6,5,8,5" />
+            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="RowSurface" CornerRadius="6" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="SelectionBar" Width="3" CornerRadius="1.5" Margin="0,1,7,1"
+                                        Background="{DynamicResource Brush.SelectionBar}" Visibility="Collapsed" />
+                                <ContentPresenter Grid.Column="1" VerticalAlignment="Center"
+                                                  HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="RowSurface" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                                <Setter TargetName="SelectionBar" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="RowSurface" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Border Style="{StaticResource Secondary.CanvasSurface}">
+        <DockPanel>
+            <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.HeaderBar}">
+                <StackPanel>
+                    <TextBlock Text="{Binding ConnectorLabel}" Style="{StaticResource Secondary.PageLead}" TextTrimming="CharacterEllipsis" />
+
+                    <DockPanel Margin="0,10,0,0" Visibility="{Binding ShowsRootPicker, Converter={StaticResource VisibleWhen}}">
+                        <TextBlock DockPanel.Dock="Left" Text="{Binding RootsHeaderText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <ComboBox x:Name="RootPicker" Style="{StaticResource Secondary.ComboBox}"
+                                  ItemsSource="{Binding Roots}" SelectedItem="{Binding SelectedRoot}"
+                                  MinHeight="32" AutomationProperties.Name="远程根目录" />
+                    </DockPanel>
+
+                    <DockPanel Margin="0,8,0,0">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                            <Button x:Name="GoButton" Style="{StaticResource CardSecondaryButton}" Content="前往" FontSize="12" Padding="10,4" MinHeight="32"
+                                    Command="{Binding NavigateToAddressCommand}" Margin="0,0,4,0"
+                                    ToolTip="跳转到地址栏中的目录（Enter）" AutomationProperties.Name="前往地址栏目录" />
+                            <Button x:Name="UpButton" Style="{StaticResource GhostButton}" Content="上一级" FontSize="12" Padding="8,4"
+                                    Command="{Binding GoUpCommand}" IsEnabled="{Binding CanGoUp}" Margin="0,0,4,0"
+                                    AutomationProperties.Name="返回上一级目录" />
+                            <Button x:Name="RefreshButton" Style="{StaticResource IconButton}" Width="32" Height="32" Command="{Binding RefreshCommand}"
+                                    ToolTip="刷新目录" AutomationProperties.Name="刷新远程目录">
+                                <controls:HubIcon Kind="Refresh" />
+                            </Button>
+                        </StackPanel>
+                        <TextBox x:Name="AddressBox" Style="{StaticResource AddressTextBox}"
+                                 Text="{Binding AddressInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                 ToolTip="{Binding CurrentFullPath}" PreviewKeyDown="OnAddressPreviewKeyDown"
+                                 VerticalAlignment="Center" AutomationProperties.Name="当前目录地址栏"
+                                 AutomationProperties.HelpText="可输入或粘贴绝对路径，按 Enter 前往" />
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+
+            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
+                <StackPanel>
+                    <TextBlock x:Name="StatusText" Text="{Binding Status}" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,4"
+                               behaviors:LiveRegion.IsLive="True" Visibility="{Binding Status, Converter={StaticResource VisibleWhen}}" />
+                    <DockPanel Margin="0,0,0,6" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}">
+                        <Button x:Name="RetryButton" DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" Content="重试" FontSize="12"
+                                Padding="10,4" MinHeight="28" Margin="8,0,0,0" VerticalAlignment="Center" Command="{Binding RefreshCommand}"
+                                AutomationProperties.Name="重试读取远程目录" />
+                        <TextBlock x:Name="ErrorText" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" Margin="0"
+                                   VerticalAlignment="Center" behaviors:LiveRegion.IsLive="True" />
+                    </DockPanel>
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                            <Button Style="{StaticResource GhostButton}" Content="取消" Margin="0,0,8,0" FontSize="13" IsCancel="True"
+                                    AutomationProperties.Name="取消选择远程目录" />
+                            <Button x:Name="ConfirmButton" Style="{StaticResource CardPrimaryButton}" Content="选择此目录" IsDefault="True"
+                                    IsEnabled="{Binding CanConfirm}" Click="OnConfirmClick"
+                                    AutomationProperties.Name="确认选择当前远程目录" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding ChosenFullPath, StringFormat=将选择：{0}}" Style="{StaticResource Text.Caption}"
+                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding ChosenFullPath}" VerticalAlignment="Center" />
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource Secondary.SectionFlushPanel}" Margin="22,12,22,12">
+                <ListBox x:Name="DirectoryList" ItemsSource="{Binding Entries}" SelectedItem="{Binding SelectedEntry, Mode=TwoWay}"
+                         ItemContainerStyle="{StaticResource DirectoryListItem}"
+                         BorderThickness="0" Background="Transparent" Padding="4"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         MouseDoubleClick="OnDirectoryDoubleClick" KeyDown="OnDirectoryKeyDown"
+                         AutomationProperties.Name="远程子目录列表">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <DockPanel>
+                                <controls:HubIcon DockPanel.Dock="Left" Kind="Folder" Width="15" Height="15" Margin="0,0,8,0"
+                                                  Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding Name}" Style="{StaticResource Text.Body}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            </DockPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Border>
+        </DockPanel>
+    </Border>
+</Window>

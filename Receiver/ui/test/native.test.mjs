@@ -1,0 +1,183 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createActions, parseDescribe } from '../server.mjs';
+import { followVersion } from '../../common/native-harness.mjs';
+import * as settingsUi from '../app/src/lib/settings.ts';
+
+const describe = (native = 'follow models') => [
+  'hub\thttp://127.0.0.1:5617',
+  'credential\t/home/u/.config/harnesshub/receiver-credential.env',
+  'systemd\tyes',
+  `integration\tdsh-acp\tDSH\tDEEPSEEK_API_KEY\t\t\t\t${native}`,
+  'target\tdsh-acp\tharnesshub-dsh-connector\t/tmp/hh-none\t/tmp/hh-none-data\t/tmp/hh-none.service',
+  `integration\tcodex-app-server\tCodex\t\tdevice\tCODEX_BIN\texperimental\tmodels`,
+  'target\tcodex-app-server\tharnesshub-codex\t/tmp/hh-none-c\t/tmp/hh-none-c-data\t/tmp/hh-none-c.service',
+  '',
+].join('\n');
+
+function fake(outputs = {}, native) {
+  const calls = [];
+  return {
+    calls,
+    run: async (args, input, options) => {
+      calls.push({ args, input, timeoutMs: options?.timeoutMs });
+      if (args[0] === 'describe') return { ok: true, code: 0, output: describe(native) };
+      const key = args.slice(1).join(' ');
+      return outputs[key] ?? { ok: true, code: 0, output: `ok ${key}` };
+    },
+  };
+}
+
+test('describe carries each integration\'s native capabilities; older describe lines have none', () => {
+  const state = parseDescribe(describe());
+  assert.deepEqual(state.integrations.map(item => [item.name, item.native]), [['dsh-acp', ['follow', 'models']], ['codex-app-server', ['models']]]);
+  assert.deepEqual(parseDescribe('integration\tdsh-acp\tDSH\tDEEPSEEK_API_KEY\n').integrations[0].native, []);
+});
+
+test('native model listing and follow detection go through service.sh and only for declared capabilities', async () => {
+  const models = { models: [{ model_id: '["opencode-go","m1"]', display_name: 'M1', provider: 'opencode-go', reasoning_efforts: ['', 'high'] }] };
+  const shown = { saved: { follow: null, invalid: false, version: 'a'.repeat(64) }, detected: { sources: [] } };
+  const recorder = fake({ 'native-models': { ok: true, code: 0, output: JSON.stringify(models) }, 'follow show': { ok: true, code: 0, output: JSON.stringify(shown) } });
+  const actions = createActions({ run: recorder.run });
+  assert.deepEqual(await actions.nativeModels('dsh-acp'), { ok: true, ...models });
+  assert.ok(recorder.calls.find(call => call.args[1] === 'native-models').timeoutMs >= 60000, 'listing starts the Harness: allow it time');
+  assert.deepEqual(await actions.nativeFollowInfo('dsh-acp'), { ok: true, ...shown });
+  await assert.rejects(actions.nativeFollowInfo('codex-app-server'), { status: 400 });
+  const failing = createActions({ run: fake({ 'native-models': { ok: false, code: 1, output: '这个实例的 Codex 还没有登录' } }).run });
+  assert.deepEqual(await failing.nativeModels('codex-app-server'), { ok: false, output: '这个实例的 Codex 还没有登录' });
+  const garbled = createActions({ run: fake({ 'native-models': { ok: true, code: 0, output: 'not json' } }).run });
+  assert.equal((await garbled.nativeModels('dsh-acp')).ok, false);
+  const none = createActions({ run: fake({}, '').run });
+  await assert.rejects(none.nativeModels('dsh-acp'), { status: 400 });
+});
+
+test('Codex speed import refreshes selected rows and requires separate confirmation before saving a default', async () => {
+  const model_id = 'fixed-model';
+  const speeds = { model_id, service_tiers: ['fast', 'ultrafast'], default_service_tier: 'default' };
+  const offered = { service_tier: 'ultrafast', models: [{ ...speeds, provider: null, display_name: 'Fixed', reasoning_efforts: ['high'] }] };
+  const { run } = fake({ 'native-models': { ok: true, code: 0, output: JSON.stringify(offered) } });
+  const received = await createActions({ run }).nativeModels('codex-app-server');
+  const saved = { section: 'codex', model: null, reasoning_effort: null, service_tier: 'fast',
+    models: [{ model_id, reasoning_efforts: ['low'] }] };
+  const form = settingsUi.settingsToForm(saved);
+  const selected = [settingsUi.modelImportKey(received.models[0], false)];
+  const imported = settingsUi.mergeImported(form, received.models, { selected, overwrite: false, removeMissing: false, serviceTier: received.service_tier });
+  assert.equal(imported.added, 0);
+  assert.equal(imported.speedsUpdated, 1);
+  assert.deepEqual(imported.form.importedSpeed, { tier: 'ultrafast', confirmed: false });
+  const unchecked = settingsUi.formToSettings(imported.form);
+  assert.equal(unchecked.service_tier, 'fast');
+  assert.deepEqual(unchecked.models, saved.models);
+  assert.deepEqual(unchecked.model_speeds, [speeds]);
+  const confirmed = { ...imported.form, importedSpeed: { ...imported.form.importedSpeed, confirmed: true } };
+  assert.equal(settingsUi.formToSettings(confirmed).service_tier, 'ultrafast');
+  const reopened = settingsUi.jsonToSettingsForm(settingsUi.settingsToJson(confirmed), 'codex').form;
+  assert.deepEqual(settingsUi.formToSettings(reopened), settingsUi.formToSettings(confirmed));
+  const legacy = settingsUi.mergeImported(reopened, [{ ...received.models[0], service_tiers: undefined }], {
+    selected, overwrite: true, removeMissing: false,
+  });
+  assert.deepEqual(settingsUi.formToSettings(legacy.form).model_speeds, [speeds]);
+  const edited = { ...reopened, models: [{ ...reopened.models[0], model_id: 'other-model' }] };
+  assert.deepEqual(settingsUi.formToSettings(edited).model_speeds, []);
+  assert.deepEqual(settingsUi.codexSpeedOptions(edited), ['default']);
+  assert.deepEqual(settingsUi.codexSpeedOptions(reopened), ['default', 'fast', 'ultrafast']);
+  assert.equal(Object.hasOwn(unchecked, 'default_speed'), false, 'import confirmation must not enable paid speed');
+  const selectedSpeed = { ...reopened, defaultSpeed: 'fast' };
+  assert.equal(settingsUi.formToSettings(selectedSpeed).default_speed, 'fast');
+  assert.equal(settingsUi.jsonToSettingsForm(settingsUi.settingsToJson(selectedSpeed), 'codex').form.defaultSpeed, 'fast');
+});
+
+test('imported Hydrogen xhigh (Extra) remains visible and savable when updating an existing model', () => {
+  const model_id = 'gemini-4-hydrogen';
+  const form = settingsUi.settingsToForm({ section: 'antigravity', model: null, reasoning_effort: null,
+    version: 'a'.repeat(64), models: [{ model_id, reasoning_efforts: ['low', 'medium', 'high'] }], prices: [] });
+  const offered = [{ model_id, display_name: 'Hydrogen', provider: null, reasoning_efforts: ['low', 'medium', 'high', 'xhigh'] }];
+  const imported = settingsUi.mergeImported(form, offered, {
+    selected: [settingsUi.modelImportKey(offered[0], form.dsh)], overwrite: true, removeMissing: false,
+  });
+  assert.equal(imported.updated, 1);
+  assert.ok(settingsUi.effortColumns(imported.form).includes('xhigh'));
+  assert.ok(imported.form.models[0].efforts.includes('xhigh'));
+  assert.deepEqual(settingsUi.settingsProblems(imported.form), []);
+  assert.deepEqual(settingsUi.formToSettings(imported.form).models[0].reasoning_efforts, offered[0].reasoning_efforts);
+});
+
+test('saving a follow choice sends the normalized value with its version on stdin', async () => {
+  const recorder = fake();
+  const actions = createActions({ run: recorder.run });
+  const version = followVersion({});
+  await actions.nativeFollow({ target: 'dsh-acp', follow: { home: '/home/u/.dsh', profile: 'web' }, expectedVersion: version });
+  const call = recorder.calls.at(-1);
+  assert.deepEqual(call.args, ['dsh-acp', 'follow', 'set', version]);
+  assert.deepEqual(JSON.parse(call.input), { home: '/home/u/.dsh', profile: 'web' });
+  await actions.nativeFollow({ target: 'dsh-acp', follow: null, expectedVersion: version });
+  assert.equal(recorder.calls.at(-1).input, 'null\n');
+  await assert.rejects(actions.nativeFollow({ target: 'dsh-acp', follow: { home: 'relative' }, expectedVersion: version }), { status: 400 });
+  await assert.rejects(actions.nativeFollow({ target: 'dsh-acp', follow: null, expectedVersion: 'stale\n' }), { status: 400 });
+  await assert.rejects(actions.nativeFollow({ target: 'codex-app-server', follow: null, expectedVersion: version }), { status: 400 });
+});
+
+test('importing offered models adds new rows, optionally refreshes levels and drops models the Harness lacks', () => {
+  const form = settingsUi.settingsToForm({ section: 'dsh', model: null, reasoning_effort: null, version: 'a'.repeat(64),
+    models: [{ model_id: 'kept', reasoning_efforts: ['low'] }, { model_id: 'stale-free', reasoning_efforts: ['high'] }], prices: [] });
+  const offered = [
+    { model_id: 'kept', display_name: 'Kept', provider: 'p', reasoning_efforts: ['', 'high'] },
+    { model_id: 'new-one', display_name: 'New', provider: 'p', reasoning_efforts: [] },
+  ];
+  assert.deepEqual(settingsUi.missingFromNative(form, offered), ['stale-free']);
+  const plain = settingsUi.mergeImported(form, offered, { selected: ['kept', 'new-one', 'not-offered'], overwrite: false, removeMissing: false });
+  assert.deepEqual([plain.added, plain.updated, plain.removed], [1, 0, 0]);
+  assert.deepEqual(plain.form.models.map(row => [row.model_id, row.efforts, row.noEffort]), [['kept', ['low'], false], ['stale-free', ['high'], false], ['new-one', [], true]]);
+  const full = settingsUi.mergeImported(form, offered, { selected: ['kept'], overwrite: true, removeMissing: true });
+  assert.deepEqual([full.added, full.updated, full.removed], [0, 1, 1]);
+  assert.deepEqual(full.form.models.map(row => [row.model_id, row.efforts]), [['kept', ['', 'high']]]);
+  assert.deepEqual(settingsUi.settingsProblems(full.form), [], 'an import yields a savable catalog');
+  const same = settingsUi.mergeImported(full.form, offered, { selected: ['kept'], overwrite: true, removeMissing: false });
+  assert.equal(same.updated, 0, 'levels that already match are not an update');
+  assert.deepEqual(settingsUi.missingFromNative(form, [...offered, { model_id: 'stale-free', display_name: 'x', provider: null, reasoning_efforts: [], hidden: true }]), [],
+    'a hidden but offered model is never proposed for removal');
+  const crowded = { ...form, models: Array.from({ length: settingsUi.MAX_MODELS }, (_, index) => ({ ...form.models[0], key: `k${index}`, model_id: `m${index}` })) };
+  assert.equal(settingsUi.mergeImported(crowded, offered, { selected: ['new-one'], overwrite: false, removeMissing: false }).skipped, 1);
+});
+
+test('Codex imports distinguish providers for selection, addition, effort replacement and removal', () => {
+  const form = settingsUi.settingsToForm({ section: 'codex', model: null, reasoning_effort: null,
+    models: [{ provider: 'alpha', model_id: 'same', reasoning_efforts: ['low'] },
+      { provider: 'beta', model_id: 'same', reasoning_efforts: ['medium'] },
+      { model_id: 'same', reasoning_efforts: [] }] });
+  const offered = [
+    { provider: 'alpha', model_id: 'same', display_name: 'A', reasoning_efforts: ['high'] },
+    { provider: null, model_id: 'same', display_name: 'Default', reasoning_efforts: ['low'] },
+    { provider: 'gamma', model_id: 'same', display_name: 'G', reasoning_efforts: [] },
+  ];
+  const key = model => settingsUi.modelImportKey(model, false);
+  assert.equal(new Set([...offered, ...form.models].map(key)).size, 4);
+  assert.deepEqual(settingsUi.missingFromNative(form, offered), ['beta · same']);
+  const updated = settingsUi.mergeImported(form, offered, {
+    selected: [key(offered[0]), key(offered[2])], overwrite: true, removeMissing: false,
+  });
+  assert.deepEqual([updated.added, updated.updated, updated.removed], [1, 1, 0]);
+  assert.deepEqual(settingsUi.formToSettings(updated.form).models, [
+    { provider: 'alpha', model_id: 'same', reasoning_efforts: ['high'] },
+    { provider: 'beta', model_id: 'same', reasoning_efforts: ['medium'] },
+    { model_id: 'same', reasoning_efforts: [] }, { provider: 'gamma', model_id: 'same', reasoning_efforts: [] },
+  ]);
+  const removed = settingsUi.mergeImported(form, offered, { selected: [], overwrite: false, removeMissing: true });
+  assert.equal(removed.removed, 1);
+  assert.deepEqual(removed.form.models.map(row => row.provider), ['alpha', '']);
+  assert.deepEqual(settingsUi.missingFromNative(form, [...offered,
+    { provider: 'beta', model_id: 'same', display_name: 'B', reasoning_efforts: [], hidden: true }]), []);
+  // The currently available Codex listing has no provider; it must not refresh an explicit provider's row.
+  const defaults = settingsUi.mergeImported(form, [offered[1]], { selected: [key(offered[1])], overwrite: true, removeMissing: false });
+  assert.deepEqual(defaults.form.models.map(row => row.efforts), [['low'], ['medium'], ['low']]);
+  assert.equal(defaults.updated, 1);
+});
+
+test('DSH imports retain their original provider-encoded IDs without adding separate provider fields', () => {
+  const model = { provider: 'native-provider', model_id: '["native-provider","same"]', display_name: 'Same', reasoning_efforts: ['', 'high'] };
+  const form = settingsUi.settingsToForm({ section: 'dsh', model: null, reasoning_effort: null, models: [] });
+  assert.equal(settingsUi.modelImportKey(model, true), model.model_id);
+  const imported = settingsUi.mergeImported(form, [model], { selected: [model.model_id], overwrite: false, removeMissing: false });
+  assert.deepEqual(settingsUi.formToSettings(imported.form).models, [{ model_id: model.model_id, reasoning_efforts: ['', 'high'] }]);
+  assert.deepEqual(settingsUi.missingFromNative(imported.form, [model]), []);
+});

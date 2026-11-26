@@ -1,0 +1,817 @@
+using System.Collections.ObjectModel;
+using System.Windows.Input;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels.Background;
+using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
+
+namespace HarnessHub.Client.ViewModels.Chat;
+
+/// <summary>One window's read-only search. Never writes to the live group's history or read cursor.</summary>
+public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
+{
+    private readonly ServiceGateway gateway;
+    private readonly AttachmentFiles? attachments;
+    private GroupViewModel? group;
+    private CancellationTokenSource? searchCancellation;
+    private CancellationTokenSource? contextCancellation;
+    private long searchSerial;
+    private long contextSerial;
+    private bool isOpen;
+    private bool isSearching;
+    private bool isContextLoading;
+    private bool hasSearched;
+    private string query = string.Empty;
+    private string? error;
+    private string? contextError;
+    private string? nextCursor;
+    private string? olderCursor;
+    private string? newerCursor;
+    private Guid? hitTarget;
+    private Guid? contextTarget;
+    private Guid? contextBranchId;
+    private readonly HashSet<Guid> deletedBranches = [];
+    private bool contextOpenThread;
+    private bool isThread;
+    private HistoryMessageViewModel? root;
+    private IReadOnlyList<HistoryMessageViewModel> contextItems = [];
+    private long contextRevision;
+    private readonly HashSet<ConversationSearchViewModel> historyWindows = [];
+    private bool isJumping;
+    private long jumpSerial;
+    private CancellationTokenSource? jumpCancellation;
+    private bool disposed;
+    private CancellationTokenSource? backgroundCancellation;
+    private long backgroundSerial;
+    private bool isBackgroundSearching;
+    private bool hasSearchedBackground;
+    private bool backgroundTruncated;
+    private string? backgroundError;
+    private bool showsBackground;
+    private bool sectionChosen;
+
+    public ConversationSearchViewModel(ServiceGateway gateway, AttachmentFiles? attachments = null)
+    {
+        this.gateway = gateway;
+        this.attachments = attachments;
+        OpenCommand = new RelayCommand(Open, () => CanOpen);
+        CloseCommand = new RelayCommand(Close);
+        SearchCommand = new RelayCommand(() => _ = SearchAsync(), () => IsOpen && !IsSearching);
+        MoreCommand = new RelayCommand(() => _ = SearchAsync(append: true), () => HasMore && !IsSearching);
+        OpenHitThreadCommand = new RelayCommand(value => { if (value is MessageSearchHitViewModel hit) _ = OpenHitThreadAsync(hit); },
+            value => value is MessageSearchHitViewModel { HasThread: true } hit && CurrentHit(hit) && !IsJumping);
+        // branch-sessions §11: viewing is local everywhere, so a hit in another branch browses there, then jumps. A branch window
+        // is pinned to its branch: a hit elsewhere opens that branch in its own window instead.
+        JumpHitCommand = new RelayCommand(value => { if (value is MessageSearchHitViewModel hit) _ = JumpHitAsync(hit); },
+            value => value is MessageSearchHitViewModel hit && (!hit.IsOtherBranch || hit.BrowsesLocally && group?.Branches is { IsSupported: true })
+                && CurrentHit(hit) && !IsJumping);
+        // conversation-branches §4: a hit in another branch never jumps the timeline; view it read-only or switch explicitly.
+        ViewHitContextCommand = new RelayCommand(value => { if (value is MessageSearchHitViewModel hit) _ = ViewHitContextAsync(hit); },
+            value => value is MessageSearchHitViewModel hit && CurrentHit(hit) && !IsJumping);
+        SwitchHitBranchCommand = new RelayCommand(value => { if (value is MessageSearchHitViewModel { BranchId: { } branch } && group?.Branches is { } branches) _ = branches.RequestSwitchToAsync(branch); },
+            value => value is MessageSearchHitViewModel { IsOtherBranch: true } hit && CurrentHit(hit) && group?.Branches is { IsSupported: true });
+        OlderCommand = new RelayCommand(() => _ = LoadContextPageAsync(olderCursor), () => olderCursor is not null && !IsContextLoading);
+        NewerCommand = new RelayCommand(() => _ = LoadContextPageAsync(newerCursor), () => newerCursor is not null && !IsContextLoading);
+        BackToHitCommand = new RelayCommand(() => _ = BackToHitAsync(), () => hitTarget is not null && !IsContextLoading);
+        OpenThreadCommand = new RelayCommand(value => { if (value is HistoryMessageViewModel message) _ = OpenThreadAsync(message); },
+            value => value is HistoryMessageViewModel { CanOpenThread: true } && !IsThread && !IsContextLoading && !IsJumping);
+        JumpCommand = new RelayCommand(value => { if (value is HistoryMessageViewModel message) _ = JumpAsync(message); },
+            value => value is HistoryMessageViewModel message && IsOpen && !disposed && group?.Branches?.IsActive(message.BranchId) != false &&
+                (ContextItems.Contains(message) || ReferenceEquals(Root, message)) && !IsContextLoading && !IsJumping);
+        CloseContextCommand = new RelayCommand(CloseContext);
+        RevealBackgroundHitCommand = new RelayCommand(value => { if (value is BackgroundTaskSearchHitViewModel hit) _ = RevealBackgroundHitAsync(hit); },
+            value => value is BackgroundTaskSearchHitViewModel hit && CurrentBackgroundHit(hit) && !IsJumping
+                && (!hit.IsOtherBranch || group?.Branches is { IsSupported: true }));
+    }
+
+    /// <summary>后台任务 hits (receiver-background-tasks §6): every branch of the conversation, newest started first.</summary>
+    public ObservableCollection<BackgroundTaskSearchHitViewModel> BackgroundResults { get; } = [];
+
+    /// <summary>The segmented switch: messages or 后台任务 results.</summary>
+    public bool ShowsBackground
+    {
+        get => showsBackground;
+        set => SetSection(value, chosen: true);
+    }
+
+    public bool ShowsMessages
+    {
+        get => !showsBackground;
+        set => SetSection(!value, chosen: true);
+    }
+
+    private void SetSection(bool background, bool chosen)
+    {
+        if (chosen) sectionChosen = true;
+        if (!SetProperty(ref showsBackground, background, nameof(ShowsBackground))) return;
+        OnPropertyChanged(nameof(ShowsMessages));
+    }
+
+    public string ScopeHint => "范围：所有会话分支 · 后台任务记录";
+    public string MessagesTabText => hasSearched ? $"消息 {Results.Count}{(HasMore ? "+" : string.Empty)}" : "消息";
+    public string BackgroundTabText => hasSearchedBackground ? $"后台任务 {BackgroundResults.Count}{(backgroundTruncated ? "+" : string.Empty)}" : "后台任务";
+    public bool IsBackgroundSearching { get => isBackgroundSearching; private set { if (SetProperty(ref isBackgroundSearching, value)) BackgroundChanged(); } }
+    public string? BackgroundError { get => backgroundError; private set => SetProperty(ref backgroundError, value); }
+    public string BackgroundStatus => IsBackgroundSearching ? "正在搜索后台任务…" : !hasSearchedBackground ? "搜索好友派出的帮手和后台命令：标题、说明 / 命令、结果、最近活动"
+        : BackgroundResults.Count == 0 ? "没有找到匹配的后台任务"
+        : $"已显示 {BackgroundResults.Count} 条后台任务" + (backgroundTruncated ? "，只列出最新的部分" : string.Empty);
+    public ICommand RevealBackgroundHitCommand { get; }
+
+    public ObservableCollection<MessageSearchHitViewModel> Results { get; } = [];
+    public GroupViewModel? Conversation => group;
+    public bool CanOpen => !disposed && group?.ProjectId is not null;
+    public string Title => group is null ? "搜索聊天记录" : $"搜索 · {group.Name}";
+    public string Query
+    {
+        get => query;
+        set
+        {
+            if (!SetProperty(ref query, value ?? string.Empty)) return;
+            CancelSearch();
+            Results.Clear();
+            nextCursor = null;
+            hasSearched = false;
+            Error = null;
+            ResetBackground();
+            CloseContext();
+            Changed();
+        }
+    }
+    public bool IsOpen { get => isOpen; private set => SetProperty(ref isOpen, value); }
+    public bool IsSearching { get => isSearching; private set { SetProperty(ref isSearching, value); Changed(); } }
+    public bool IsContextLoading { get => isContextLoading; private set { SetProperty(ref isContextLoading, value); Changed(); } }
+    public bool IsJumping { get => isJumping; private set { SetProperty(ref isJumping, value); Changed(); } }
+    public bool NavigationSucceeded { get; private set; }
+    public string? Error { get => error; private set => SetProperty(ref error, value); }
+    public string? ContextError { get => contextError; private set => SetProperty(ref contextError, value); }
+    public bool HasMore => nextCursor is not null;
+    public bool HasOlder => olderCursor is not null;
+    public bool HasNewer => newerCursor is not null;
+    public bool HasContext => hitTarget is not null;
+    public bool IsThread { get => isThread; private set => SetProperty(ref isThread, value); }
+    public string ContextTitle => (IsThread ? "历史位置 · 话题" : "历史位置") + (ContextBranchText is { } branch ? $" · {branch}" : string.Empty);
+
+    /// <summary>"分支「X」（只读）" when the history shown belongs to a branch other than the active one.</summary>
+    public string? ContextBranchText => (Root?.BranchId ?? ContextItems.FirstOrDefault()?.BranchId) is { } branch && group?.Branches is { } branches && !branches.IsActive(branch)
+        ? $"分支「{branches.TitleOf(branch) ?? "其他分支"}」，只读" : null;
+    public string HistoryTitle => $"{group?.Name} · {(IsThread ? "话题" : "历史消息")}";
+    public string ResultStatus => IsJumping ? "正在定位会话…" : IsSearching ? "正在搜索…" : !hasSearched ? "搜索当前会话全部公开正文，包含话题回复" :
+        Results.Count == 0 ? "没有找到匹配的消息" : $"已显示 {Results.Count} 条结果";
+    public HistoryMessageViewModel? Root { get => root; private set => SetProperty(ref root, value); }
+    public IReadOnlyList<HistoryMessageViewModel> ContextItems { get => contextItems; private set => SetProperty(ref contextItems, value); }
+    /// <summary>Only the separate history view observes this, to locate the hit after layout.</summary>
+    public long ContextRevision { get => contextRevision; private set => SetProperty(ref contextRevision, value); }
+    public Guid? VisibleTargetId => contextTarget;
+    public string? ResourceFolder => group?.ResourceFolder;
+    public ICommand OpenCommand { get; }
+    public ICommand CloseCommand { get; }
+    public ICommand SearchCommand { get; }
+    public ICommand MoreCommand { get; }
+    public ICommand OpenHitThreadCommand { get; }
+    public ICommand JumpHitCommand { get; }
+    public ICommand ViewHitContextCommand { get; }
+    public ICommand SwitchHitBranchCommand { get; }
+    public ICommand OlderCommand { get; }
+    public ICommand NewerCommand { get; }
+    public ICommand BackToHitCommand { get; }
+    public ICommand OpenThreadCommand { get; }
+    public ICommand JumpCommand { get; }
+    public ICommand CloseContextCommand { get; }
+
+    /// <summary>The owning window navigates to this message, resolving its actual thread as needed.</summary>
+    public event Func<Guid, CancellationToken, Task>? JumpRequested;
+    public event Action<ConversationSearchViewModel>? HistoryRequested;
+    public event Action? HistoryClosed;
+
+    public void SetConversation(GroupViewModel? value)
+    {
+        if (ReferenceEquals(group, value)) return;
+        CloseHistoryWindows();
+        Close();
+        UnobserveBranches();
+        observedBranches = null;
+        deletedBranches.Clear();
+        group = value;
+        OnPropertyChanged(nameof(Conversation));
+        OnPropertyChanged(nameof(CanOpen));
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(ResourceFolder));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    public void Open()
+    {
+        if (CanOpen)
+        {
+            if (!IsOpen) NavigationSucceeded = false;
+            IsOpen = true;
+            ObserveBranches();
+        }
+    }
+
+    public void Close()
+    {
+        var wasOpen = IsOpen;
+        IsOpen = false;
+        CloseHistoryWindows();
+        CancelSearch();
+        CloseContext();
+        Results.Clear();
+        nextCursor = null;
+        hasSearched = false;
+        ResetBackground();
+        sectionChosen = false;
+        SetSection(false, chosen: false);
+        query = string.Empty;
+        OnPropertyChanged(nameof(Query));
+        Error = null;
+        Changed();
+        if (wasOpen) HistoryClosed?.Invoke();
+    }
+
+    private Branches.ConversationBranchesViewModel? observedBranches;
+
+    /// <summary>After a switch, "当前分支 / 其他分支" of every shown hit is recomputed (the hits themselves stay).</summary>
+    private void OnViewedBranchChanged()
+    {
+        CancelJump();
+        for (var index = 0; index < Results.Count; index++) Results[index] = new(Results[index].Source, group?.Branches, BrowsesLocally(group));
+        for (var index = 0; index < BackgroundResults.Count; index++)
+            BackgroundResults[index] = new(BackgroundResults[index].Source, BackgroundResults[index].ProjectId, group?.Branches, BrowsesLocally(group));
+        OnPropertyChanged(nameof(ContextBranchText));
+        OnPropertyChanged(nameof(ContextTitle));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private void ObserveBranches()
+    {
+        var next = group?.Branches;
+        if (ReferenceEquals(observedBranches, next)) return;
+        UnobserveBranches();
+        observedBranches = next;
+        if (next is not null)
+        {
+            next.ViewedBranchChanged += OnViewedBranchChanged;
+            next.BranchDeleted += OnBranchDeleted;
+        }
+    }
+
+    private void UnobserveBranches()
+    {
+        if (observedBranches is null) return;
+        observedBranches.ViewedBranchChanged -= OnViewedBranchChanged;
+        observedBranches.BranchDeleted -= OnBranchDeleted;
+    }
+
+    private void OnBranchDeleted(Guid branchId)
+    {
+        deletedBranches.Add(branchId);
+        var affected = IsSearching || Results.Any(hit => hit.BranchId == branchId);
+        CancelSearch();
+        CancelJump();
+        foreach (var hit in Results.Where(hit => hit.BranchId == branchId).ToArray()) Results.Remove(hit);
+        var backgroundAffected = IsBackgroundSearching || BackgroundResults.Any(hit => hit.BranchId == branchId);
+        if (IsBackgroundSearching) CancelBackground();
+        foreach (var hit in BackgroundResults.Where(hit => hit.BranchId == branchId).ToArray()) BackgroundResults.Remove(hit);
+        if (backgroundAffected) BackgroundError = "会话已删除，相关后台任务结果已移除；可以重新搜索。";
+        BackgroundChanged();
+        nextCursor = null;
+        if (affected) Error = "会话已删除，相关搜索结果已移除；可以重新搜索。";
+        if (contextBranchId == branchId || Root?.BranchId == branchId || ContextItems.Any(item => item.BranchId == branchId)) Close();
+        Changed();
+    }
+
+    /// <summary>Read-only history around a hit (any branch): the existing history window, nothing switches.</summary>
+    public Task ViewHitContextAsync(MessageSearchHitViewModel hit) => CurrentHit(hit) && !IsJumping
+        ? OpenHistoryWindowAsync(hit.MessageId, hit.IsReply, hit.BranchId) : Task.CompletedTask;
+
+    public async Task SearchAsync(bool append = false)
+    {
+        if (!IsOpen || group?.ProjectId is not { } projectId || disposed || append && (IsSearching || nextCursor is null)) return;
+        if (ValidationError(Query) is { } validation)
+        {
+            Error = validation;
+            return;
+        }
+        var owner = group;
+        var keyword = Query;
+        var cursor = append ? nextCursor : null;
+        CancelSearch();
+        var request = searchSerial;
+        var cancellation = searchCancellation = new CancellationTokenSource();
+        if (!append) { Results.Clear(); nextCursor = null; hasSearched = false; CloseContext(); _ = SearchBackgroundAsync(owner, projectId, keyword); }
+        Error = null;
+        IsSearching = true;
+        try
+        {
+            var page = await gateway.QueryAsync((queries, token) => queries.SearchMessagesAsync(projectId, keyword, cursor, token), cancellation.Token);
+            if (!SearchCurrent(owner, request)) return;
+            ObserveBranches();
+            if (page.Items.Any(hit => hit.BranchId is not null) && owner.Branches is { IsListLoaded: false } branches)
+            {
+                // Branch names for hits outside the current branch; a failed read only leaves them generic.
+                await branches.EnsureListAsync();
+                if (!SearchCurrent(owner, request)) return;
+            }
+            var known = Results.Select(hit => hit.MessageId).ToHashSet();
+            foreach (var hit in page.Items.Where(hit => hit.ProjectId == projectId && (hit.BranchId is not { } branch || !deletedBranches.Contains(branch))
+                && known.Add(hit.MessageId))) Results.Add(new(hit, owner.Branches, BrowsesLocally(owner)));
+            nextCursor = page.NextCursor;
+            hasSearched = true;
+            PreferNonEmptySection();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception) { if (SearchCurrent(owner, request)) Error = DescribeError(exception); }
+        finally { if (SearchCurrent(owner, request)) IsSearching = false; }
+    }
+
+    public Task OpenHitThreadAsync(MessageSearchHitViewModel hit)
+    {
+        if (!CurrentHit(hit) || !hit.HasThread || IsJumping) return Task.CompletedTask;
+        return OpenHistoryWindowAsync(hit.MessageId, true, hit.BranchId);
+    }
+
+    public Task JumpHitAsync(MessageSearchHitViewModel hit)
+    {
+        if (!CurrentHit(hit) || IsJumping) return Task.CompletedTask;
+        if (!hit.IsOtherBranch) return JumpMessageAsync(hit.MessageId, fromHit: true);
+        return hit.BrowsesLocally && hit.BranchId is { } branch ? BrowseThenJumpAsync(hit.MessageId, branch) : Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Group conversations browse locally (conversation-branches, browsing separated from activation): view the hit's branch
+    /// first — nothing moves the harnesses — then navigate; the connection waits for the branch's timeline to be rebuilt.
+    /// </summary>
+    private async Task BrowseThenJumpAsync(Guid messageId, Guid branchId)
+    {
+        if (group is not { } owner) return;
+        Error = null;
+        if (!await BrowseToBranchAsync(owner, branchId, message => Error = message)) return;
+        await JumpMessageAsync(messageId, fromHit: true);
+    }
+
+    /// <summary>
+    /// Shows <paramref name="branchId"/> in this conversation: a local browse in groups, the explicit (confirmed in the branch
+    /// window) switch in direct chats. True once that branch is the viewed one.
+    /// </summary>
+    private async Task<bool> BrowseToBranchAsync(GroupViewModel owner, Guid branchId, Action<string> fail)
+    {
+        if (owner.Branches is not { } branches) return false;
+        if (branches.ViewedBranchId == branchId) return true;
+        var request = ++jumpSerial;
+        IsJumping = true;
+        bool Current() => !disposed && IsOpen && ReferenceEquals(group, owner);
+        try
+        {
+            if (!BrowsesLocally(owner))
+            {
+                await branches.RequestSwitchToAsync(branchId);
+                return Current() && branches.ViewedBranchId == branchId;
+            }
+            await branches.EnsureListAsync();
+            if (!Current() || request != jumpSerial) return false;
+            if (branches.Branches.FirstOrDefault(item => item.BranchId == branchId) is not { } target || deletedBranches.Contains(branchId))
+            {
+                fail("这个会话分支已不存在");
+                return false;
+            }
+            if (!branches.RequestSwitchCommand.CanExecute(target))
+            {
+                fail("现在无法打开这个会话，请稍后重试");
+                return false;
+            }
+            // Browsing raises ViewedBranchChanged synchronously: hits are re-projected and stale navigation is cancelled.
+            branches.RequestSwitchCommand.Execute(target);
+            return Current() && branches.ViewedBranchId == branchId;
+        }
+        finally
+        {
+            if (request == jumpSerial) IsJumping = false;
+        }
+    }
+
+    /// <summary>Viewing another branch is local (branch-sessions §11); only a branch window, pinned to one branch, cannot.</summary>
+    private static bool BrowsesLocally(GroupViewModel? owner) => owner?.Branches is { IsPinned: false };
+
+    /// <summary>"查看" on a 后台任务 hit: show its branch if needed, then open the header flyout on that task.</summary>
+    public async Task RevealBackgroundHitAsync(BackgroundTaskSearchHitViewModel hit)
+    {
+        if (!CurrentBackgroundHit(hit) || IsJumping || group is not { } owner) return;
+        BackgroundError = null;
+        if (hit.IsOtherBranch && !await BrowseToBranchAsync(owner, hit.BranchId, message => BackgroundError = message)) return;
+        if (disposed || !ReferenceEquals(group, owner)) return;
+        owner.Background.Reveal(hit.Key);
+        NavigationSucceeded = true;
+    }
+
+    private bool CurrentBackgroundHit(BackgroundTaskSearchHitViewModel hit) =>
+        IsOpen && !disposed && group?.ProjectId == hit.ProjectId && BackgroundResults.Contains(hit);
+
+    private async Task SearchBackgroundAsync(GroupViewModel owner, Guid projectId, string keyword)
+    {
+        CancelBackground();
+        BackgroundResults.Clear();
+        hasSearchedBackground = false;
+        backgroundTruncated = false;
+        BackgroundError = null;
+        var request = backgroundSerial;
+        var cancellation = backgroundCancellation = new CancellationTokenSource();
+        IsBackgroundSearching = true;
+        bool Current() => !disposed && IsOpen && ReferenceEquals(group, owner) && request == backgroundSerial;
+        try
+        {
+            // The query is never logged; errors below never echo it.
+            var token = cancellation.Token;
+            var result = await gateway.AdminAsync(admin => admin.SearchBackgroundTasksAsync(projectId, keyword, token));
+            if (!Current()) return;
+            if (result.Items.Count > 0 && owner.Branches is { IsListLoaded: false } branches)
+            {
+                // Branch names for every hit (current branch included); a failed read only leaves them generic.
+                await branches.EnsureListAsync();
+                if (!Current()) return;
+            }
+            var known = new HashSet<BackgroundTaskKey>();
+            foreach (var hit in result.Items.Where(hit => !deletedBranches.Contains(hit.BranchId)))
+            {
+                var item = new BackgroundTaskSearchHitViewModel(hit, projectId, owner.Branches, BrowsesLocally(owner));
+                if (known.Add(item.Key)) BackgroundResults.Add(item);
+            }
+            backgroundTruncated = result.Truncated;
+            hasSearchedBackground = true;
+            PreferNonEmptySection();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception)
+        {
+            if (Current())
+            {
+                hasSearchedBackground = true;
+                BackgroundError = exception is NotImplementedException or NotSupportedException ? "这个版本的 Hub 还不能搜索后台任务" : DescribeError(exception);
+            }
+        }
+        finally { if (Current()) IsBackgroundSearching = false; BackgroundChanged(); }
+    }
+
+    /// <summary>Until the user picks a section, an empty message result with background hits shows the background hits.</summary>
+    private void PreferNonEmptySection()
+    {
+        if (sectionChosen || !hasSearched || !hasSearchedBackground) return;
+        if (Results.Count == 0 && BackgroundResults.Count > 0) SetSection(true, chosen: false);
+    }
+
+    private void CancelBackground()
+    {
+        backgroundSerial++;
+        backgroundCancellation?.Cancel();
+        backgroundCancellation?.Dispose();
+        backgroundCancellation = null;
+        IsBackgroundSearching = false;
+    }
+
+    private void ResetBackground()
+    {
+        CancelBackground();
+        BackgroundResults.Clear();
+        hasSearchedBackground = false;
+        backgroundTruncated = false;
+        BackgroundError = null;
+        BackgroundChanged();
+    }
+
+    private void BackgroundChanged()
+    {
+        OnPropertyChanged(nameof(BackgroundStatus));
+        OnPropertyChanged(nameof(BackgroundTabText));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private bool CurrentHit(MessageSearchHitViewModel hit) => IsOpen && !disposed && group?.ProjectId == hit.ProjectId && Results.Contains(hit);
+
+    public Task BackToHitAsync() => hitTarget is { } target ? LoadContextAsync(target, contextOpenThread, null, clear: true) : Task.CompletedTask;
+
+    public Task OpenThreadAsync(HistoryMessageViewModel message)
+    {
+        if (!message.CanOpenThread || IsThread || IsContextLoading || IsJumping || !ContextItems.Contains(message)) return Task.CompletedTask;
+        return OpenHistoryWindowAsync(message.MessageId, true, message.BranchId);
+    }
+
+    private async Task OpenHistoryWindowAsync(Guid target, bool openThread, Guid? branchId)
+    {
+        if (disposed || group is not { } sourceGroup) return;
+        var child = new ConversationSearchViewModel(gateway, attachments);
+        child.SetConversation(sourceGroup);
+        child.Open();
+        child.hitTarget = target;
+        child.contextBranchId = branchId;
+        child.IsThread = openThread;
+        child.JumpRequested += async (messageId, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (disposed || !ReferenceEquals(group, sourceGroup)) throw new OperationCanceledException(token);
+            if (JumpRequested is not { } navigate) throw new InvalidOperationException("No navigation host");
+            await navigate(messageId, token);
+            token.ThrowIfCancellationRequested();
+            if (disposed || !ReferenceEquals(group, sourceGroup)) throw new OperationCanceledException(token);
+        };
+        child.HistoryClosed += () => historyWindows.Remove(child);
+        historyWindows.Add(child);
+        HistoryRequested?.Invoke(child);
+        await child.LoadContextAsync(target, openThread, null, clear: true);
+    }
+
+    public void CloseHistoryWindows()
+    {
+        foreach (var window in historyWindows.ToArray()) window.Dispose();
+        historyWindows.Clear();
+    }
+
+    public Task JumpAsync(HistoryMessageViewModel message)
+    {
+        if (!IsOpen || IsJumping || IsContextLoading || group is null || group.Branches?.IsActive(message.BranchId) == false ||
+            !(ContextItems.Contains(message) || ReferenceEquals(Root, message))) return Task.CompletedTask;
+        return JumpMessageAsync(message.MessageId, fromHit: false);
+    }
+
+    private async Task JumpMessageAsync(Guid messageId, bool fromHit)
+    {
+        if (!IsOpen || IsJumping || disposed || group is null) return;
+        CancelJump();
+        var owner = group;
+        var request = ++jumpSerial;
+        var cancellation = jumpCancellation = new CancellationTokenSource();
+        if (fromHit) Error = null;
+        else ContextError = null;
+        IsJumping = true;
+        bool Current() => !disposed && IsOpen && ReferenceEquals(group, owner) && request == jumpSerial;
+        try
+        {
+            if (JumpRequested is not { } navigate) throw new InvalidOperationException("No navigation host");
+            await navigate(messageId, cancellation.Token);
+            if (Current()) NavigationSucceeded = true;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception)
+        {
+            if (Current())
+            {
+                if (fromHit) Error = DescribeError(exception);
+                else ContextError = DescribeError(exception);
+            }
+        }
+        finally { if (Current()) IsJumping = false; }
+    }
+
+    private Task LoadContextPageAsync(string? cursor) => cursor is not null && contextTarget is { } target
+        ? LoadContextAsync(target, contextOpenThread, cursor, clear: false) : Task.CompletedTask;
+
+    private async Task LoadContextAsync(Guid target, bool openThread, string? cursor, bool clear)
+    {
+        if (!IsOpen || group?.ProjectId is not { } projectId || disposed) return;
+        CancelJump();
+        CancelContext();
+        var owner = group;
+        var request = contextSerial;
+        var cancellation = contextCancellation = new CancellationTokenSource();
+        contextTarget = target;
+        contextOpenThread = openThread;
+        if (clear) { Root = null; ContextItems = []; olderCursor = newerCursor = null; }
+        ContextError = null;
+        IsContextLoading = true;
+        Changed();
+        try
+        {
+            var page = await gateway.QueryAsync((queries, token) => queries.GetMessageContextAsync(projectId, target, openThread, cursor, token), cancellation.Token);
+            if (!ContextCurrent(owner, request)) return;
+            if (page.ProjectId != projectId || page.TargetMessageId != target) throw new InvalidOperationException("Invalid history identity");
+            if (page.Root?.BranchId is { } rootBranch && deletedBranches.Contains(rootBranch)
+                || page.Items.Any(message => message.BranchId is { } branch && deletedBranches.Contains(branch)))
+            {
+                Close();
+                return;
+            }
+            contextBranchId = page.Root?.BranchId ?? page.Items.FirstOrDefault()?.BranchId ?? contextBranchId;
+            IsThread = page.IsThread;
+            Root = page.Root is { } rootMessage ? new(rootMessage, target, attachments) : null;
+            ContextItems = page.Items.Select(message => new HistoryMessageViewModel(message, target, attachments)).ToArray();
+            olderCursor = page.OlderCursor;
+            newerCursor = page.NewerCursor;
+            ContextRevision++;
+            OnPropertyChanged(nameof(ContextTitle));
+            OnPropertyChanged(nameof(ContextBranchText));
+            OnPropertyChanged(nameof(HistoryTitle));
+            OnPropertyChanged(nameof(VisibleTargetId));
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception) { if (ContextCurrent(owner, request)) ContextError = DescribeError(exception); }
+        finally { if (ContextCurrent(owner, request)) IsContextLoading = false; }
+    }
+
+    private bool SearchCurrent(GroupViewModel owner, long request) => !disposed && IsOpen && ReferenceEquals(group, owner) && request == searchSerial;
+    private bool ContextCurrent(GroupViewModel owner, long request) => !disposed && IsOpen && ReferenceEquals(group, owner) && request == contextSerial;
+    private void CancelSearch() { searchSerial++; searchCancellation?.Cancel(); searchCancellation?.Dispose(); searchCancellation = null; IsSearching = false; }
+    private void CancelContext() { contextSerial++; contextCancellation?.Cancel(); contextCancellation?.Dispose(); contextCancellation = null; IsContextLoading = false; }
+    public void CloseContext()
+    {
+        CancelContext();
+        CancelJump();
+        hitTarget = contextTarget = null;
+        contextBranchId = null;
+        Root = null;
+        ContextItems = [];
+        olderCursor = newerCursor = null;
+        ContextError = null;
+        IsThread = false;
+        Changed();
+    }
+    private void Changed()
+    {
+        OnPropertyChanged(nameof(ResultStatus));
+        OnPropertyChanged(nameof(MessagesTabText));
+        OnPropertyChanged(nameof(HasMore));
+        OnPropertyChanged(nameof(HasOlder));
+        OnPropertyChanged(nameof(HasNewer));
+        OnPropertyChanged(nameof(HasContext));
+        CommandManager.InvalidateRequerySuggested();
+    }
+    private void CancelJump()
+    {
+        jumpSerial++;
+        jumpCancellation?.Cancel();
+        jumpCancellation?.Dispose();
+        jumpCancellation = null;
+        IsJumping = false;
+    }
+    private static string? ValidationError(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "请输入正文关键词";
+        if (value.Length > 200) return "关键词最多 200 个字符";
+        for (var index = 0; index < value.Length; index++)
+        {
+            if (value[index] == '\0') return "关键词含有不支持的字符";
+            if (char.IsHighSurrogate(value[index])) { if (++index >= value.Length || !char.IsLowSurrogate(value[index])) return "关键词含有不支持的字符"; }
+            else if (char.IsLowSurrogate(value[index])) return "关键词含有不支持的字符";
+        }
+        return null;
+    }
+    private static string DescribeError(Exception exception) => exception is HarnessHubBusinessException business ? business.Code switch
+    {
+        BusinessErrorCodes.NotFound or BusinessErrorCodes.Forbidden => "消息已不存在，或当前会话不可访问",
+        BusinessErrorCodes.InvalidCursor => "这页结果已不可用，请重新搜索或回到命中",
+        BusinessErrorCodes.ValidationError => "关键词不符合要求，请检查后重试",
+        _ => "暂时无法读取，请重试"
+    } : "暂时无法读取，请重试";
+    public void Dispose()
+    {
+        if (disposed) return;
+        CloseHistoryWindows();
+        Close();
+        UnobserveBranches();
+        observedBranches = null;
+        disposed = true;
+        OnPropertyChanged(nameof(CanOpen));
+    }
+}
+
+/// <summary>Plain excerpt segments. No HTML/Markdown parsing is permitted here.</summary>
+public sealed class MessageSearchHitViewModel
+{
+    public MessageSearchHitViewModel(MessageSearchHitView hit, Branches.ConversationBranchesViewModel? branches = null, bool browsesLocally = false)
+    {
+        Source = hit;
+        BranchId = hit.BranchId;
+        IsOtherBranch = branches is not null && !branches.IsActive(hit.BranchId);
+        BrowsesLocally = browsesLocally;
+        BranchName = hit.BranchId is { } branch ? branches?.TitleOf(branch) ?? "其他分支" : null;
+        MessageId = hit.MessageId;
+        ThreadId = hit.ThreadId;
+        ProjectId = hit.ProjectId;
+        IsReply = hit.ParentMessageId is not null;
+        HasThread = IsReply || hit.HasThread || hit.ThreadReplyCount > 0;
+        ThreadReplyCount = hit.ThreadReplyCount;
+        AuthorName = hit.AuthorName ?? (hit.AuthorAgentId is null ? "我" : "好友");
+        TimeText = hit.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        var start = Math.Clamp(hit.MatchStart, 0, hit.Excerpt.Length);
+        var length = Math.Clamp(hit.MatchLength, 0, hit.Excerpt.Length - start);
+        Before = hit.Excerpt[..start];
+        Match = hit.Excerpt.Substring(start, length);
+        After = hit.Excerpt[(start + length)..];
+    }
+    public MessageSearchHitView Source { get; }
+    public Guid MessageId { get; }
+    public Guid? BranchId { get; }
+
+    /// <summary>
+    /// The hit lives in a branch the timeline does not show. Groups that browse locally can still "跳转到会话" (browse there first);
+    /// otherwise only "查看上下文" or an explicit switch.
+    /// </summary>
+    public bool IsOtherBranch { get; }
+    /// <summary>Browsing another branch only changes this view (group, harnesses stay): jumping across branches is allowed.</summary>
+    public bool BrowsesLocally { get; }
+    public bool CanJumpHere => !IsOtherBranch || BrowsesLocally;
+    public bool OffersSwitch => IsOtherBranch && !BrowsesLocally;
+    public string? BranchName { get; }
+    public string? BranchText => IsOtherBranch ? $"分支「{BranchName}」· {(BrowsesLocally ? "其他会话" : "其他会话 · 新窗口打开")}" : null;
+    public string JumpTip => IsOtherBranch ? $"打开分支「{BranchName}」并跳转（只改变你看到的会话，其他会话照常运行）" : "跳转到会话";
+    public Guid ThreadId { get; }
+    public Guid ProjectId { get; }
+    public bool IsReply { get; }
+    public bool HasThread { get; }
+    public int ThreadReplyCount { get; }
+    public string ReplyCountText => ThreadReplyCount > 0 ? ThreadReplyCount.ToString(System.Globalization.CultureInfo.CurrentCulture) : string.Empty;
+    public string TopicTip => ThreadReplyCount > 0 ? $"查看话题，共 {ThreadReplyCount} 条回复" : "查看话题";
+    public string ReplyCountTip => ThreadReplyCount > 0 ? $"话题共 {ThreadReplyCount} 条回复" : "话题回复数未提供";
+    public string AuthorName { get; }
+    public string TimeText { get; }
+    public string LocationText => IsReply ? "话题回复" : "聊天消息";
+    public string Before { get; }
+    public string Match { get; }
+    public string After { get; }
+    public string AccessibleName => $"{AuthorName}，{TimeText}，{LocationText}，" + (BranchText is { } branch ? branch + "，" : string.Empty) + $"{Before}{Match}{After}";
+}
+
+/// <summary>Public display fields only: deliberately has no thought, interaction or command projection.</summary>
+public sealed class HistoryMessageViewModel
+{
+    public HistoryMessageViewModel(MessageView message, Guid target, AttachmentFiles? files)
+    {
+        MessageId = message.MessageId;
+        BranchId = message.BranchId;
+        Body = message.Body;
+        AuthorName = message.AuthorName ?? (message.AuthorAgentId is null ? "我" : "好友");
+        TimeText = message.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        IsTarget = MessageId == target;
+        CanOpenThread = message.ParentMessageId is null;
+        Attachments = message.Attachments.Select(attachment => new MessageAttachmentViewModel(attachment.Kind, attachment.Name,
+            attachment.MediaType, attachment.ByteSize, attachment.Width, attachment.Height, files?.Resolve(attachment.StorageRef), files)).ToArray();
+    }
+    public Guid MessageId { get; }
+    public Guid? BranchId { get; }
+    public string Body { get; }
+    public string AuthorName { get; }
+    public string TimeText { get; }
+    public bool IsTarget { get; }
+    public bool CanOpenThread { get; }
+    public IReadOnlyList<MessageAttachmentViewModel> Attachments { get; }
+    public string AccessibleName => $"{(IsTarget ? "定位消息，" : string.Empty)}{AuthorName}，{TimeText}，{Body}";
+}
+
+/// <summary>One 后台任务 search hit: plain excerpt segments (never parsed as markup), kind / owner / status / branch.</summary>
+public sealed class BackgroundTaskSearchHitViewModel
+{
+    public BackgroundTaskSearchHitViewModel(BackgroundTaskSearchHitView hit, Guid projectId, Branches.ConversationBranchesViewModel? branches = null, bool browsesLocally = false)
+    {
+        Source = hit;
+        ProjectId = projectId;
+        Key = new BackgroundTaskKey(hit.MembershipId, hit.BranchId, hit.SessionKey, hit.TaskId);
+        BranchId = hit.BranchId;
+        IsOtherBranch = branches is not null && !branches.IsActive(hit.BranchId);
+        BrowsesLocally = browsesLocally;
+        BranchName = branches?.TitleOf(hit.BranchId) ?? "其他分支";
+        var kind = BackgroundTaskText.KindKey(hit.Kind);
+        KindKey = kind;
+        KindIcon = BackgroundTaskText.KindIcon(kind);
+        KindLabel = BackgroundTaskText.KindLabel(kind);
+        Title = BackgroundTaskText.Title(kind, hit.Title, null);
+        OwnerLine = BackgroundTaskText.OwnerLine(kind, hit.AgentName);
+        StatusKey = BackgroundTaskText.StatusKey(hit.Status, hit.Live);
+        StatusText = BackgroundTaskText.StatusLabel(StatusKey);
+        StatusIcon = BackgroundTaskText.StatusIcon(StatusKey);
+        IsLastKnown = !hit.Live;
+        FieldLabel = BackgroundTaskText.FieldLabel(hit.Field);
+        TimeText = hit.StartedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        var start = Math.Clamp(hit.MatchStart, 0, hit.Excerpt.Length);
+        var length = Math.Clamp(hit.MatchLength, 0, hit.Excerpt.Length - start);
+        Before = hit.Excerpt[..start];
+        Match = hit.Excerpt.Substring(start, length);
+        After = hit.Excerpt[(start + length)..];
+    }
+
+    public BackgroundTaskSearchHitView Source { get; }
+    public Guid ProjectId { get; }
+    public BackgroundTaskKey Key { get; }
+    public Guid BranchId { get; }
+    public bool IsOtherBranch { get; }
+    public bool BrowsesLocally { get; }
+    public string BranchName { get; }
+    /// <summary>Always shown: the branch the task ran in ("· 当前会话" when it is the viewed one).</summary>
+    public string BranchText => $"分支「{BranchName}」· " + (!IsOtherBranch ? "当前会话" : BrowsesLocally ? "其他会话" : "其他会话 · 新窗口打开");
+    public string KindKey { get; }
+    public string KindIcon { get; }
+    public string KindLabel { get; }
+    public string Title { get; }
+    public string OwnerLine { get; }
+    public string StatusKey { get; }
+    public string StatusText { get; }
+    public string StatusIcon { get; }
+    public bool IsLastKnown { get; }
+    public string FieldLabel { get; }
+    public string TimeText { get; }
+    public string Before { get; }
+    public string Match { get; }
+    public string After { get; }
+    public string RevealTip => !IsOtherBranch ? "在后台任务面板中查看" : BrowsesLocally
+        ? $"打开分支「{BranchName}」并查看这个后台任务（其他会话照常运行）" : $"在新窗口打开分支「{BranchName}」";
+    public string AccessibleName => $"{Title}，{OwnerLine}，{StatusText}{(IsLastKnown && StatusKey != BackgroundTaskText.Unconfirmed ? "（上次记录）" : string.Empty)}，{BranchText}，{TimeText}，{FieldLabel}：{Before}{Match}{After}";
+}

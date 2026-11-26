@@ -1,0 +1,1805 @@
+using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Shell;
+using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
+using HarnessHub.Client.Controls;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Views.Chat;
+using HarnessHub.Client.Views.Shell;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Receivers;
+
+internal static class ModelPickerWindowChecks
+{
+    public static void Run(string? screenshots)
+    {
+        CheckSessionListActiveHighlight(screenshots);
+        CheckWindowHostAndChatIntegration();
+        CheckWindowSizePersistenceAndScreenClamp();
+        CheckCloseAndEscDiscardDraftsInDirectAndGroupWindows(screenshots);
+        CheckViewLayoutScrollingSplitterAndEffortRail(screenshots);
+        Console.WriteLine("PASS: session list active green fill, model picker unified green highlight, multi-friend draft batching and per-route receipts, close/Esc draft discard, window host, size/splitter persistence, effort rail, and scrolling");
+    }
+
+    private static void CheckSessionListActiveHighlight(string? screenshots)
+    {
+        var viewed = new BranchRowFixture("UI 增强 v6", isViewed: true, sessionTone: "run", tokens: "≈263M", time: "23:45");
+        var second = new BranchRowFixture("UI 增强 v7", isViewed: false, sessionTone: "idle", tokens: "", time: "23:41");
+        var third = new BranchRowFixture("UI 增强 v5", isViewed: false, sessionTone: "idle", tokens: "", time: "02:16");
+        var hostModel = new RailDetailsFixture("HarnessHub", [viewed, second, third]);
+        var details = new GroupRailDetails { DataContext = hostModel };
+        var window = new Window
+        {
+            Content = details,
+            Width = 300,
+            Height = 420,
+            ShowInTaskbar = false,
+            ShowActivated = false,
+            Title = "Synthetic session list active highlight"
+        };
+        window.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
+        window.Show();
+        try
+        {
+            Drain();
+            window.UpdateLayout();
+            Drain();
+
+            var accentSoft = (Brush)Application.Current.FindResource("Brush.AccentSoft");
+            var buttons = Descendants<Button>(details).Where(b => b.Name == "BranchMain").ToArray();
+            Assert(buttons.Length == 3, $"Expected 3 branch rows, found {buttons.Length}");
+
+            var fill0 = (Border)buttons[0].Template.FindName("Fill", buttons[0]);
+            var fill1 = (Border)buttons[1].Template.FindName("Fill", buttons[1]);
+            var fill2 = (Border)buttons[2].Template.FindName("Fill", buttons[2]);
+
+            Assert(Equals(fill0.Background, accentSoft) && Math.Abs(fill0.Opacity - 1) < 0.01,
+                "Active session row did not receive Brush.AccentSoft background");
+            Assert(fill1.Opacity == 0 && fill2.Opacity == 0,
+                "Inactive session rows must not show active background fill");
+            Save(window, screenshots, "session-list-active-light.png");
+
+            // Switch active session to second row -> pale green highlight follows cleanly.
+            viewed.IsViewed = false;
+            second.IsViewed = true;
+            Drain();
+            window.UpdateLayout();
+            Drain();
+
+            Assert(fill0.Opacity == 0 && !Equals(fill0.Background, accentSoft),
+                "Previous session row retained active green fill after switching");
+            Assert(Equals(fill1.Background, accentSoft) && Math.Abs(fill1.Opacity - 1) < 0.01,
+                "Newly selected session row did not receive Brush.AccentSoft background");
+            Assert(fill2.Opacity == 0, "Third session row should remain unhighlighted");
+            Save(window, screenshots, "session-list-switched-light.png");
+
+            // Verify Dark palette parity.
+            var dark = new ResourceDictionary { Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.Dark.xaml") };
+            Application.Current.Resources.MergedDictionaries.Add(dark);
+            Drain();
+            var darkAccentSoft = (Brush)Application.Current.FindResource("Brush.AccentSoft");
+            Assert(Equals(fill1.Background, darkAccentSoft) && Math.Abs(fill1.Opacity - 1) < 0.01,
+                "Active session row did not resolve Dark Brush.AccentSoft");
+            Save(window, screenshots, "session-list-active-dark.png");
+            Application.Current.Resources.MergedDictionaries.Remove(dark);
+            Drain();
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static void CheckCloseAndEscDiscardDraftsInDirectAndGroupWindows(string? screenshots)
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        const string astra = "gpt-6.2-astra";
+        const string sol = "gpt-6.2-sol";
+        var project = Guid.NewGuid();
+        var branch = Guid.NewGuid();
+        var membership1 = Guid.NewGuid();
+        var membership2 = Guid.NewGuid();
+        var membership3 = Guid.NewGuid();
+        var agent1 = Guid.NewGuid();
+        var agent2 = Guid.NewGuid();
+        var agent3 = Guid.NewGuid();
+        var connector1 = Guid.NewGuid();
+        var connector2 = Guid.NewGuid();
+        var connector3 = Guid.NewGuid();
+
+        var catalog = new ReceiverModelCatalog
+        {
+            Version = "cat-discard",
+            SpeedBilling = "chatgpt",
+            Models =
+            [
+                new ReceiverModelOption
+                {
+                    Provider = "openai", ModelId = astra, ReasoningEfforts = ["low", "medium", "high"],
+                    ServiceTiers = [ModelServiceTiers.Fast, ModelServiceTiers.Ultrafast], DefaultServiceTier = ModelServiceTiers.Standard
+                },
+                new ReceiverModelOption
+                {
+                    Provider = "openai", ModelId = sol, ReasoningEfforts = ["low", "medium", "high"],
+                    ServiceTiers = [ModelServiceTiers.Fast], DefaultServiceTier = ModelServiceTiers.Standard
+                }
+            ]
+        };
+
+        var states = new ConcurrentDictionary<Guid, RouteModelSettingsView>
+        {
+            [membership1] = MakeRouteState(project, membership1, branch, agent1, connector1, catalog, "openai", astra, "medium", null, "applied", ModelServiceTiers.Standard),
+            [membership2] = MakeRouteState(project, membership2, branch, agent2, connector2, catalog, "openai", sol, "low", null, "applied", ModelServiceTiers.Standard),
+            [membership3] = MakeRouteState(project, membership3, branch, agent3, connector3, catalog, "openai", sol, "medium", null, "applied", ModelServiceTiers.Standard)
+        };
+        var writes = new ConcurrentQueue<RequestRouteModelOverrideCommand>();
+        var writeKeys = new ConcurrentQueue<(Guid Membership, string? Key)>();
+        Guid? failMembership = null;
+        TaskCompletionSource? finishApply = null;
+        var gateway = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<IAdminService>((method, args) =>
+            {
+                if (method.Name == nameof(IAdminService.GetRouteModelSettingsAsync))
+                {
+                    var mId = (Guid)args![1]!;
+                    return Task.FromResult(states[mId]);
+                }
+                if (method.Name != nameof(IAdminService.RequestRouteModelOverrideAsync)) throw new NotSupportedException(method.Name);
+                var command = (RequestRouteModelOverrideCommand)args![1]!;
+                writes.Enqueue(command);
+                writeKeys.Enqueue((command.MembershipId, ((CommandOptions)args[2]!).IdempotencyKey));
+                if (failMembership == command.MembershipId)
+                    return Task.FromException<CommandResult<RouteModelSettingsView>>(
+                        new HarnessHubBusinessException(BusinessErrorCodes.StorageBusy, "Synthetic temporary storage busy"));
+                var prev = states[command.MembershipId];
+                var nextRev = prev.RouteRevision + 1;
+                var prevApplied = prev.AppliedReceipt ?? (prev.Receipt?.State == "applied" ? prev.Receipt : null);
+                var matchesApplied = prev.SessionActive != false && prevApplied is not null
+                    && prevApplied.Provider == command.Provider && prevApplied.ModelId == command.ModelId
+                    && prevApplied.ReasoningEffort == command.ReasoningEffort && prevApplied.ServiceTier == command.ServiceTier;
+                var nextReceipt = prev.SessionActive == false ? null : new RouteModelReceipt
+                {
+                    ProjectId = project, MembershipId = command.MembershipId, RouteRevision = nextRev,
+                    State = matchesApplied ? "applied" : "deferred", Provider = command.Provider, ModelId = command.ModelId,
+                    ReasoningEffort = command.ReasoningEffort, ServiceTier = command.ServiceTier
+                };
+                var updated = prev with
+                {
+                    RouteRevision = nextRev,
+                    Override = new RouteModelOverrideView
+                    {
+                        ProjectId = project, MembershipId = command.MembershipId, BranchId = branch, Revision = nextRev,
+                        Provider = command.Provider, ModelId = command.ModelId, ReasoningEffort = command.ReasoningEffort,
+                        ServiceTier = command.ServiceTier
+                    },
+                    Effective = new RouteModelEffectiveSelection
+                    {
+                        Source = RouteModelSources.Override, Provider = command.Provider, ModelId = command.ModelId,
+                        ReasoningEffort = command.ReasoningEffort, ServiceTier = command.ServiceTier
+                    },
+                    Receipt = nextReceipt,
+                    AppliedReceipt = matchesApplied ? nextReceipt : prevApplied
+                };
+                states[command.MembershipId] = updated;
+                var response = new CommandResult<RouteModelSettingsView>
+                {
+                    Data = updated, RequestId = "discard-check", CommandId = Guid.NewGuid()
+                };
+                return finishApply is { } gate
+                    ? gate.Task.ContinueWith(_ => response, TaskScheduler.Default)
+                    : Task.FromResult(response);
+            }),
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)));
+
+        // --- A. Direct chat real ModelPickerWindow: Close (×) & Esc discard model + effort + speed drafts, while applied persists ---
+        using var directPicker = new RouteModelPickerViewModel(gateway, project);
+        directPicker.SetBranch(branch);
+        directPicker.SetRoute(membership1);
+        PumpTask(directPicker.RefreshAsync());
+        var friend1 = new MemberViewModel("Codex", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = agent1, MembershipId = membership1
+        };
+        friend1.UpdateConnection(1, DateTimeOffset.UtcNow, true);
+        var directGroup = new GroupViewModel("Codex", "私聊", [Colors.CadetBlue, Colors.SteelBlue], [friend1], new NullChannel())
+        {
+            ProjectId = project, IsDirect = true, DirectAgentId = agent1
+        };
+        directGroup.SetModelPicker(directPicker);
+        var directChat = new ChatView { DataContext = new ChatFixture(directGroup) };
+        var directHost = new Window { Content = directChat, Width = 900, Height = 640, ShowInTaskbar = false, ShowActivated = false };
+        directHost.Show();
+        try
+        {
+            Drain();
+            // 1. Open -> stage model + effort + speed -> click CloseButton (×) -> 0 writes, reopen restores saved astra/medium/null.
+            var popup = directChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("direct model window failed to open");
+            Drain();
+            var view = directChat.ModelPickerView!;
+            Assert(popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == astra) is { IsHighlighted: true, IsApplied: true, IsSelected: false },
+                "Opening picker did not highlight current applied model");
+
+            directPicker.SetDraftModel("openai", sol, "high");
+            directPicker.SetDraftServiceTier(ModelServiceTiers.Fast);
+            Drain();
+            Assert(writes.Count == 0 && popup.HasDraft && popup.CanApply
+                && directPicker.DraftModelId == sol && directPicker.DraftEffort == "high" && directPicker.DraftServiceTier == ModelServiceTiers.Fast,
+                "Draft model/effort/speed did not stage cleanly");
+            Assert(popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol) is { IsHighlighted: true, IsSelected: true, IsApplied: false }
+                && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == astra) is { IsHighlighted: false, IsApplied: true, IsSelected: false },
+                "Pre-selecting next model did not move highlight cleanly while keeping applied badge");
+
+            var closeButton = (Button)view.FindName("CloseButton");
+            closeButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Assert(directChat.ModelPickerWindow is null && writes.Count == 0 && !directPicker.HasDraft,
+                "Clicking Close button did not close window or discard unapplied draft without submitting");
+
+            popup = directChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("direct model window failed to reopen");
+            Drain();
+            Assert(!popup.HasDraft && !popup.CanApply && directPicker.DraftModelId == astra
+                && directPicker.DraftEffort == "medium" && directPicker.DraftServiceTier is null,
+                "Reopening after Close did not restore saved model/effort/speed");
+
+            // 2. Stage model + effort + speed -> press Esc -> 0 writes, reopen restores saved settings.
+            directPicker.SetDraftModel("openai", sol, "low");
+            directPicker.SetDraftServiceTier(ModelServiceTiers.Fast);
+            Drain();
+            var window = directChat.ModelPickerWindow!;
+            window.PickerContent.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window)!, 0, Key.Escape)
+            {
+                RoutedEvent = UIElement.PreviewKeyDownEvent
+            });
+            Drain();
+            Assert(directChat.ModelPickerWindow is null && writes.Count == 0 && !directPicker.HasDraft,
+                "Pressing Esc did not discard unapplied draft without submitting");
+
+            popup = directChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("direct model window failed to reopen after Esc");
+            Drain();
+            Assert(!popup.HasDraft && directPicker.DraftModelId == astra && directPicker.DraftEffort == "medium" && directPicker.DraftServiceTier is null,
+                "Reopening after Esc did not restore saved settings");
+
+            // 3. Apply a change -> verify 1 write + deferred receipt -> stage another unapplied draft -> Close -> applied setting & deferred receipt stay!
+            directPicker.SetDraftModel("openai", sol, "high");
+            directPicker.SetDraftServiceTier(ModelServiceTiers.Fast);
+            Drain();
+            finishApply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var apply = (Button)directChat.ModelPickerView!.FindName("ApplyButton");
+            ((IInvokeProvider)new ButtonAutomationPeer(apply).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitForCondition(() => directChat.ModelPickerWindow is not null && directPicker.IsSubmitting && popup.IsApplyingAll,
+                "Apply should keep the window until its save response");
+            Assert(!apply.IsEnabled && !((Button)directChat.ModelPickerView!.FindName("CloseButton")).IsEnabled,
+                "saving should prevent duplicate submission or accidentally losing the in-window draft");
+            var switchRing = Descendants<ContextRing>(directChat).Single(ring => ring.Name == "ContextRing");
+            Assert(switchRing.IsSwitchingModel, "submitting state did not connect to the activity ring");
+            if (screenshots is not null)
+            {
+                switchRing.SetCurrentValue(ContextRing.ValueProperty, 0.72d);
+                PumpTask(Task.Delay(500));
+                UiPhase1Checks.Save((FrameworkElement)directChat.FindName("ActivityBar"), screenshots, "model-switch-activity.png");
+            }
+            finishApply.SetResult();
+            finishApply = null;
+            WaitForCondition(() => writes.Count == 1 && !directPicker.IsSubmitting && directChat.ModelPickerWindow is null,
+                "direct Apply should close only after a confirmed save");
+            Drain();
+            var notice = (TextBlock)directChat.FindName("ModelChangeNotice");
+            var avatar = Descendants<Avatar>(directChat).Single(item => item.Name == "ActivityAvatar");
+            var avatarDot = (Grid)avatar.Template.FindName("Dot", avatar);
+            var avatarDotFill = (System.Windows.Shapes.Ellipse)avatar.Template.FindName("DotFill", avatar);
+            var pendingBrush = directChat.FindResource("Brush.Connection.PendingModelSwitch");
+            Assert(!switchRing.IsSwitchingModel && !notice.IsVisible && avatar.HasPendingModelSwitch
+                && avatarDot.IsVisible && ReferenceEquals(avatarDotFill.Fill, pendingBrush)
+                && Equals(avatarDot.ToolTip, "正在执行\n已安排切换，好友完全空闲后生效")
+                && directPicker.StateText == "已安排切换，好友完全空闲后生效" && directPicker.Settings!.Effective.ModelId == sol
+                && directPicker.Settings.Effective.ReasoningEffort == "high" && directPicker.Settings.Effective.ServiceTier == ModelServiceTiers.Fast,
+                "Applied direct setting did not move deferred indicator to avatar status dot and hide composer notice");
+            if (screenshots is not null)
+            {
+                UiPhase1Checks.Save((FrameworkElement)directChat.FindName("ActivityBar"), screenshots, "model-switch-pending-dot.png");
+            }
+
+            popup = directChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("direct model window failed to reopen after Apply");
+            Drain();
+            directPicker.SetDraftModel("openai", astra, "low");
+            directPicker.SetDraftServiceTier(ModelServiceTiers.Ultrafast);
+            Drain();
+            ((Button)directChat.ModelPickerView!.FindName("CloseButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Assert(writes.Count == 1 && !directPicker.HasDraft, "Closing after staging a second draft submitted unexpectedly or left draft dirty");
+
+            popup = directChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("direct model window failed to reopen after Apply+Close");
+            Drain();
+            Assert(!popup.HasDraft && directPicker.DraftModelId == sol && directPicker.DraftEffort == "high"
+                && directPicker.DraftServiceTier == ModelServiceTiers.Fast && popup.ActiveStateText == "已安排切换，好友完全空闲后生效",
+                "Reopening after Apply+discard did not retain applied settings and deferred receipt");
+            directChat.CloseModelPickerPopup(restoreFocus: false);
+            states[membership1] = states[membership1] with { Receipt = states[membership1].Receipt! with { State = "applying" } };
+            PumpTask(directPicker.RefreshAsync());
+            Drain();
+            Assert(switchRing.IsSwitchingModel && !notice.IsVisible && !avatar.HasPendingModelSwitch,
+                "the activity ring did not animate or pending dot did not clear when the deferred change began");
+            var appliedSol = states[membership1].Receipt! with { State = "applied" };
+            states[membership1] = states[membership1] with { Receipt = appliedSol, AppliedReceipt = appliedSol };
+            PumpTask(directPicker.RefreshAsync());
+            Drain();
+            Assert(directPicker.StateText == "已生效" && !switchRing.IsSwitchingModel && !notice.IsVisible && !avatar.HasPendingModelSwitch
+                && Equals(avatarDot.ToolTip, "正在执行"),
+                "switching indicator remained after the receiver applied the setting");
+
+            states[membership1] = states[membership1] with { SessionActive = true, ReceiverBusy = true };
+            PumpTask(directPicker.RefreshAsync());
+            popup = directChat.OpenModelPickerPopup()!;
+            directPicker.SetDraftModel("openai", astra, "low");
+            var confirmations = 0;
+            popup.Confirm = request =>
+            {
+                Assert(request.Message.Contains("上下文可能无法继续使用", StringComparison.Ordinal), "missing context warning");
+                return Task.FromResult(++confirmations == 2);
+            };
+            popup.ApplyCommand.Execute(null);
+            WaitForCondition(() => confirmations == 1 && popup.CanApply, "cancel busy confirmation after refreshing the route");
+            Assert(confirmations == 1 && writes.Count == 1 && directPicker.HasDraft, "cancel submitted a busy switch");
+            finishApply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            popup.ApplyCommand.Execute(null);
+            WaitForCondition(() => writes.Count == 2, "confirmed busy switch request");
+            Assert(confirmations == 2 && writes.Count == 2 && directPicker.IsSubmitting &&
+                !directPicker.IsSwitchingModel && directChat.ModelPickerWindow is not null, "confirmed busy switch started the avatar animation");
+            finishApply.SetResult();
+            finishApply = null;
+            WaitForCondition(() => !directPicker.IsSubmitting, "busy Apply submission");
+            Drain();
+            Assert(popup.ActiveStateText == "已安排切换，好友完全空闲后生效" && !switchRing.IsSwitchingModel
+                && avatar.HasPendingModelSwitch && !notice.IsVisible
+                && Equals(avatarDot.ToolTip, "正在执行\n已安排切换，好友完全空闲后生效"),
+                "busy switch did not remain visible in the picker or avatar status dot");
+            var pendingView = directChat.ModelPickerView!;
+            var statusViewport = (ScrollViewer)pendingView.FindName("StateStatusViewport");
+            var statusText = (TextBlock)pendingView.FindName("StateStatusText");
+            var statusOffset = (TranslateTransform)statusText.RenderTransform;
+            statusViewport.Width = 100;
+            statusViewport.UpdateLayout();
+            Drain();
+            Assert(statusViewport.ScrollableWidth > 0 &&
+                (string)statusViewport.ToolTip == popup.ActiveStateText && statusOffset.HasAnimatedProperties == !Motion.IsReduced,
+                $"overflowing switch status had no readable marquee (text={statusText.ActualWidth}, viewport={statusViewport.ViewportWidth}, " +
+                $"tooltip={statusViewport.ToolTip}, animated={statusOffset.HasAnimatedProperties}, reduced={Motion.IsReduced})");
+            statusViewport.Width = double.NaN;
+
+            // Switching to another model while busy supersedes the previous pending switch (latest wins).
+            directPicker.SetDraftModel("openai", astra, "high");
+            popup.Confirm = _ => Task.FromResult(true);
+            popup.ApplyCommand.Execute(null);
+            WaitForCondition(() => writes.Count == 3 && !directPicker.IsSubmitting, "override busy pending switch");
+            Drain();
+            Assert(writes.Last().ReasoningEffort == "high" && avatar.HasPendingModelSwitch && !notice.IsVisible,
+                "overriding a pending busy switch did not keep latest choice or pending dot");
+
+            // Switching back to the currently applied model (sol, high, fast) cancels the pending request without busy confirm.
+            var cancelConfirms = 0;
+            popup.Confirm = _ => { cancelConfirms++; return Task.FromResult(false); };
+            var solChoice = popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol);
+            Assert(solChoice.IsApplied, "currently running model was not marked as applied while another switch is deferred");
+            solChoice.SelectCommand.Execute(null);
+            Drain();
+            Assert(directPicker.IsCancellingPendingSwitch && directPicker.DraftEffort == "high"
+                && directPicker.DraftServiceTier == ModelServiceTiers.Fast,
+                "selecting the running model did not stage its applied effort/speed for cancellation");
+            popup.ApplyCommand.Execute(null);
+            WaitForCondition(() => writes.Count == 4 && !directPicker.IsSubmitting && directChat.ModelPickerWindow is null, "cancel busy pending switch");
+            Drain();
+            var busyBrush = directChat.FindResource("Brush.Connection.Busy");
+            Assert(cancelConfirms == 0 && !avatar.HasPendingModelSwitch && ReferenceEquals(avatarDotFill.Fill, busyBrush)
+                && Equals(avatarDot.ToolTip, "正在执行") && directPicker.StateText == "已生效",
+                "reverting to running model did not cancel pending switch and restore avatar status dot");
+
+            popup = directChat.OpenModelPickerPopup()!;
+            PumpTask(directPicker.RefreshAsync());
+            Assert(directPicker.Settings?.ReceiverBusy == true, "expected the model picker to cache the earlier busy hint");
+            states[membership1] = states[membership1] with { SessionActive = false, ReceiverBusy = false, Receipt = null, AppliedReceipt = null };
+            var staleConfirms = 0;
+            popup.Confirm = _ => { staleConfirms++; return Task.FromResult(false); };
+            directPicker.SetDraftModel("openai", astra, "low");
+            popup.ApplyCommand.Execute(null);
+            WaitForCondition(() => writes.Count == 5 && !directPicker.IsSubmitting, "inactive Apply submission after refreshing the busy hint");
+            Assert(writes.Count == 5 && directPicker.Settings?.Effective.ModelId == astra && directPicker.Settings.Receipt is null &&
+                staleConfirms == 0 &&
+                directPicker.StateText == "已保存，将在会话启动时使用" && !directPicker.IsSwitchingModel && !avatar.HasPendingModelSwitch,
+                "an old busy hint prevented saving the inactive branch choice");
+        }
+        finally
+        {
+            directHost.Close();
+        }
+
+        // --- B. Group chat: multiple independent drafts, one batch, and actual per-friend results ---
+        writes.Clear();
+        writeKeys.Clear();
+        states[membership1] = MakeRouteState(project, membership1, branch, agent1, connector1, catalog, "openai", astra, "medium", null, "applied", ModelServiceTiers.Standard);
+        states[membership2] = MakeRouteState(project, membership2, branch, agent2, connector2, catalog, "openai", sol, "low", null, "applied", ModelServiceTiers.Standard);
+        using var groupPicker1 = new RouteModelPickerViewModel(gateway, project, routeMemberName: "Codex");
+        using var groupPicker2 = new RouteModelPickerViewModel(gateway, project, routeMemberName: "哈基米");
+        using var groupPicker3 = new RouteModelPickerViewModel(gateway, project, routeMemberName: "大肥鱼");
+        groupPicker1.SetBranch(branch);
+        groupPicker1.SetRoute(membership1);
+        groupPicker2.SetBranch(branch);
+        groupPicker2.SetRoute(membership2);
+        groupPicker3.SetBranch(branch);
+        groupPicker3.SetRoute(membership3);
+        PumpTask(groupPicker1.RefreshAsync());
+        PumpTask(groupPicker2.RefreshAsync());
+        PumpTask(groupPicker3.RefreshAsync());
+
+        var member1 = new MemberViewModel("Codex", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = agent1, MembershipId = membership1
+        };
+        var member2 = new MemberViewModel("哈基米", "developer", Colors.MediumPurple, Colors.SlateBlue, Presence.Idle, "", [])
+        {
+            AgentId = agent2, MembershipId = membership2
+        };
+        var member3 = new MemberViewModel("大肥鱼", "developer", Colors.DodgerBlue, Colors.RoyalBlue, Presence.Idle, "", [])
+        {
+            AgentId = agent3, MembershipId = membership3
+        };
+        var group = new GroupViewModel("模型批量编辑群", "", [Colors.CadetBlue, Colors.SteelBlue], [member1, member2, member3], new NullChannel())
+        {
+            ProjectId = project,
+            MemberModelPickerProvider = m => m.MembershipId == membership1 ? groupPicker1
+                : m.MembershipId == membership2 ? groupPicker2 : m.MembershipId == membership3 ? groupPicker3 : null
+        };
+        group.NotifyRouteModelPickersChanged();
+
+        var groupChat = new ChatView { DataContext = new ChatFixture(group) };
+        var groupHost = new Window { Content = groupChat, Width = 960, Height = 640, ShowInTaskbar = false, ShowActivated = false };
+        groupHost.Show();
+        try
+        {
+            Drain();
+            // Open via group chat bottom-left ModelButton -> stage drafts on BOTH friends -> close via × -> 0 writes, both discarded!
+            var groupPopup = groupChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("group model window failed to open");
+            Drain();
+            groupPicker1.SetDraftModel("openai", sol, "high");
+            groupPicker1.SetDraftServiceTier(ModelServiceTiers.Fast);
+            groupPopup.SelectedMember = groupPopup.Members.Single(m => ReferenceEquals(m.Member, member2));
+            Drain();
+            groupPicker2.SetDraftModel("openai", astra, "high");
+            groupPicker2.SetDraftServiceTier(ModelServiceTiers.Ultrafast);
+            groupPopup.SelectedMember = groupPopup.Members.Single(m => ReferenceEquals(m.Member, member3));
+            Drain();
+            Assert(writes.Count == 0 && groupPicker1.HasDraft && groupPicker2.HasDraft && !groupPicker3.HasDraft
+                && groupPopup.DraftCount == 2 && groupPopup.CanApply && groupPopup.ApplyButtonText == "应用全部（2）",
+                "Group drafts were not aggregated while selecting an untouched friend");
+            var memberList = (ListBox)groupChat.ModelPickerView!.FindName("MemberList");
+            Assert(Descendants<TextBlock>(memberList).Count(text => text.Name == "FriendEditBadge" && text.IsVisible && text.Text == "未应用") == 2
+                && groupPopup.Members[0].EditHint.Contains(sol, StringComparison.Ordinal)
+                && groupPopup.Members[1].EditHint.Contains("Ultrafast", StringComparison.Ordinal)
+                && !groupPopup.Members[2].HasEditBadge,
+                "left rail did not show local draft badges and target details only on edited friends");
+            Assert(((Button)groupChat.ModelPickerView.FindName("ApplyButton")).Content as string == "应用全部（2）",
+                "Apply All caption did not reflect all staged friends");
+            if (screenshots is not null) Save(groupChat.ModelPickerWindow!, screenshots, "model-picker-batch-drafts.png");
+
+            groupPopup.SelectedMember = groupPopup.Members[1];
+            Drain();
+            var reset = (Button)groupChat.ModelPickerView.FindName("ResetDraftButton");
+            Assert(reset.IsVisible && reset.IsEnabled, "edited friend did not expose a local-only undo");
+            reset.Command.Execute(null);
+            Drain();
+            Assert(groupPicker1.HasDraft && !groupPicker2.HasDraft && groupPopup.DraftCount == 1 && writes.IsEmpty,
+                "undoing one friend affected another draft or submitted a server request");
+            groupPicker2.SetDraftModel("openai", astra, "high");
+            groupPicker2.SetDraftServiceTier(ModelServiceTiers.Ultrafast);
+            Drain();
+
+            ((Button)groupChat.ModelPickerView!.FindName("CloseButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Assert(groupChat.ModelPickerWindow is null && writes.Count == 0 && !groupPicker1.HasDraft && !groupPicker2.HasDraft,
+                "Closing group model picker did not discard unapplied drafts across all friends");
+
+            // Open via a member entry, then stage both independently. One confirmation covers both busy routes.
+            groupPopup = groupChat.OpenModelPickerPopup(member2) ?? throw new InvalidOperationException("group member entry failed to open");
+            Drain();
+            Assert(ReferenceEquals(groupPopup.SelectedMember?.Member, member2) && !groupPicker1.HasDraft && !groupPicker2.HasDraft,
+                "Reopened group window retained stale drafts or failed to select target member");
+            states[membership1] = states[membership1] with { ReceiverBusy = true, SessionActive = true };
+            states[membership2] = states[membership2] with { ReceiverBusy = true, SessionActive = true };
+            PumpTask(groupPicker1.RefreshAsync());
+            PumpTask(groupPicker2.RefreshAsync());
+            groupPopup.SelectedMember = groupPopup.Members.Single(m => ReferenceEquals(m.Member, member1));
+            groupPicker1.SetDraftModel("openai", sol, "high");
+            groupPicker1.SetDraftServiceTier(ModelServiceTiers.Fast);
+            groupPopup.SelectedMember = groupPopup.Members.Single(m => ReferenceEquals(m.Member, member2));
+            groupPicker2.SetDraftModel("openai", astra, "medium");
+            groupPicker2.SetDraftServiceTier(ModelServiceTiers.Ultrafast);
+            groupPopup.SelectedMember = groupPopup.Members.Single(m => ReferenceEquals(m.Member, member3));
+            var row1 = groupPopup.Members[0];
+            var row2 = groupPopup.Members[1];
+            var row3 = groupPopup.Members[2];
+            var batchConfirms = 0;
+            groupPopup.Confirm = request =>
+            {
+                Assert(request.Message.Contains("Codex", StringComparison.Ordinal) && request.Message.Contains("哈基米", StringComparison.Ordinal)
+                    && request.Message.Contains("上下文可能无法继续使用", StringComparison.Ordinal),
+                    "one combined busy confirmation must name both changed friends and explain session context");
+                return Task.FromResult(++batchConfirms == 2);
+            };
+            Drain();
+            groupPopup.ApplyCommand.Execute(null);
+            WaitForCondition(() => batchConfirms == 1 && !groupPopup.IsApplyingAll, "cancel the combined busy confirmation");
+            Assert(writes.IsEmpty && groupPopup.DraftCount == 2 && groupPopup.CanApply,
+                "cancelling a combined confirmation submitted a route or discarded another friend's draft");
+
+            // Hold the first successful save response while a second friend fails. Both requests are independent.
+            failMembership = membership2;
+            finishApply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            groupPopup.ApplyCommand.Execute(null);
+            WaitForCondition(() => writes.Count == 2 && groupPicker1.IsSubmitting && row2.SaveFailure is not null,
+                "both batch write attempts and the independent failure");
+            Assert(batchConfirms == 2 && groupPopup.IsApplyingAll && groupChat.ModelPickerWindow is not null
+                && row1.EditBadgeText == "保存中" && row2.EditBadgeText == "未应用" && !row3.HasEditBadge,
+                "batch closed early or did not expose per-friend save progress");
+            var request1 = writes.Single(command => command.MembershipId == membership1);
+            var request2 = writes.Single(command => command.MembershipId == membership2);
+            var failedKey = writeKeys.Single(entry => entry.Membership == membership2).Key;
+            Assert(request1 is { ModelId: sol, ReasoningEffort: "high", ServiceTier: ModelServiceTiers.Fast, ExpectedRouteRevision: 0 }
+                && request2 is { ModelId: astra, ReasoningEffort: "medium", ServiceTier: ModelServiceTiers.Ultrafast, ExpectedRouteRevision: 0 }
+                && request1.ExpectedConnectorId == connector1 && request2.ExpectedConnectorId == connector2
+                && request1.BranchId == branch && request2.BranchId == branch
+                && request1.ExpectedCatalogVersion == catalog.Version && request2.ExpectedCatalogVersion == catalog.Version
+                && !string.IsNullOrWhiteSpace(failedKey) && writeKeys.Select(entry => entry.Key).Distinct().Count() == 2,
+                "batch writes did not preserve separate provider/model/effort/speed, route CAS versions and idempotency keys");
+            finishApply.SetResult();
+            finishApply = null;
+            WaitForCondition(() => !groupPopup.IsApplyingAll && !groupPicker1.IsSubmitting, "finish the partially successful batch");
+            Assert(groupChat.ModelPickerWindow is not null && row1.HasSavedResult && row1.EditBadgeText == "待空闲"
+                && !groupPicker1.HasDraft && row2.SaveFailure is not null && groupPicker2.HasDraft
+                && groupPicker2.DraftModelId == astra && groupPicker2.DraftServiceTier == ModelServiceTiers.Ultrafast
+                && groupPopup.CanApply && groupPopup.DraftCount == 1 && groupPopup.ApplyButtonText == "应用全部（1）",
+                "partial batch result lost the failed draft or labelled a deferred switch as applied");
+            if (screenshots is not null) Save(groupChat.ModelPickerWindow!, screenshots, "model-picker-batch-partial.png");
+
+            // Retry only the failed row with its original idempotency key; a saved or untouched friend is never resubmitted.
+            failMembership = null;
+            groupPopup.Confirm = request =>
+            {
+                Assert(request.Message.Contains("哈基米", StringComparison.Ordinal) && !request.Message.Contains("Codex", StringComparison.Ordinal),
+                    "retry confirmation included a friend whose settings were already saved");
+                return Task.FromResult(true);
+            };
+            groupPopup.ApplyCommand.Execute(null);
+            WaitForCondition(() => writes.Count == 3 && !groupPopup.IsApplyingAll, "retry only the failed friend's draft");
+            Assert(writes.Count(command => command.MembershipId == membership1) == 1
+                && writes.Count(command => command.MembershipId == membership2) == 2
+                && writes.All(command => command.MembershipId != membership3)
+                && writeKeys.Where(entry => entry.Membership == membership2).All(entry => entry.Key == failedKey)
+                && row2.HasSavedResult && row2.SaveFailure is null && !groupPicker2.HasDraft && !groupPopup.CanApply,
+                "retry changed the saved/untouched routes or lost the failed request's idempotency identity");
+
+            // Receipts still update even while the selected friend is someone else. Saved != natively applied.
+            var applied1 = states[membership1].Receipt! with { State = "applied" };
+            states[membership1] = states[membership1] with { Receipt = applied1, AppliedReceipt = applied1 };
+            states[membership2] = states[membership2] with { Receipt = states[membership2].Receipt! with { State = "failed", ErrorCode = "native_rejected" } };
+            PumpTask(groupPicker1.RefreshAsync());
+            PumpTask(groupPicker2.RefreshAsync());
+            Drain();
+            Assert(row1.EditBadgeText == "已生效" && row2.EditBadgeText == "应用失败"
+                && row2.HasSavedResult && !row2.HasDraft && row2.EditHint.Contains("原生会话拒绝了选择", StringComparison.Ordinal)
+                && !row3.HasEditBadge,
+                "individual native receipts were not reflected correctly in the left rail");
+
+            // Esc still discards newly staged local changes without undoing any persisted batch result.
+            groupPopup.SelectedMember = row2;
+            groupPicker2.SetDraftModel("openai", sol, "medium");
+            Drain();
+            var groupWindow = groupChat.ModelPickerWindow!;
+            groupWindow.PickerContent.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(groupWindow)!, 0, Key.Escape)
+            {
+                RoutedEvent = UIElement.PreviewKeyDownEvent
+            });
+            Drain();
+            Assert(groupChat.ModelPickerWindow is null && writes.Count == 3 && !groupPicker1.HasDraft && !groupPicker2.HasDraft,
+                "Group Esc close submitted member2 draft or failed to reset draft");
+
+            groupPopup = groupChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("group model window failed to reopen after Esc");
+            Drain();
+            Assert(groupPicker1.DraftModelId == sol && groupPicker1.DraftEffort == "high" && groupPicker1.DraftServiceTier == ModelServiceTiers.Fast
+                && groupPicker1.StateText == "已生效",
+                "Applied group member1 setting/receipt was lost after closing and reopening");
+            Assert(groupPicker2.DraftModelId == astra && groupPicker2.DraftEffort == "medium" && groupPicker2.DraftServiceTier == ModelServiceTiers.Ultrafast
+                && !groupPicker2.HasDraft,
+                "Unapplied group member2 draft survived Esc close");
+
+            // Catalog CAS changes while confirming keep only that friend's draft. The other friend's save still proceeds.
+            groupPicker1.SetDraftModel("openai", astra, "low");
+            groupPicker2.SetDraftModel("openai", sol, "medium");
+            var newCatalog = catalog with { Version = "cat-updated-while-confirming" };
+            var changedConfirms = 0;
+            groupPopup.Confirm = _ =>
+            {
+                changedConfirms++;
+                states[membership1] = states[membership1] with { Catalog = newCatalog };
+                return Task.FromResult(true);
+            };
+            groupPopup.ApplyCommand.Execute(null);
+            WaitForCondition(() => writes.Count == 4 && !groupPopup.IsApplyingAll, "batch catalog changed during confirmation");
+            Assert(changedConfirms == 1 && writes.Last().MembershipId == membership2 && groupPicker1.HasDraft
+                && groupPopup.Members[0].SaveFailure?.Contains("已更新", StringComparison.Ordinal) == true
+                && !groupPicker2.HasDraft && groupPopup.DraftCount == 1,
+                "catalog race silently rebased another friend's submitted draft or blocked unrelated saves");
+
+            groupPopup.Confirm = _ => Task.FromResult(true);
+            groupPopup.ApplyCommand.Execute(null);
+            WaitForCondition(() => writes.Count == 5 && !groupPopup.IsApplyingAll, "explicit retry against refreshed catalog");
+            Assert(writes.Last().MembershipId == membership1 && writes.Last().ExpectedCatalogVersion == newCatalog.Version,
+                "explicit retry did not capture the refreshed catalog CAS version");
+
+            // A response captured for the old branch must never overwrite the selection or mark the new branch saved.
+            groupPicker1.SetDraftModel("openai", sol, "low");
+            finishApply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            groupPopup.ApplyCommand.Execute(null);
+            WaitForCondition(() => writes.Count == 6 && groupPicker1.IsSubmitting, "hold an old branch save response");
+            var newBranch = Guid.NewGuid();
+            states[membership1] = MakeRouteState(project, membership1, newBranch, agent1, connector1, newCatalog,
+                "openai", sol, "medium", null, "applied", ModelServiceTiers.Standard);
+            groupPicker1.SetBranch(newBranch);
+            PumpTask(groupPicker1.RefreshAsync());
+            finishApply.SetResult();
+            finishApply = null;
+            WaitForCondition(() => !groupPopup.IsApplyingAll, "discard stale batch response after branch switch");
+            Assert(groupPicker1.Settings is { RouteRevision: 0 } newState && newState.BranchId == newBranch
+                && groupPicker1.DraftModelId == sol && groupPicker1.DraftEffort == "medium" && !groupPicker1.HasDraft
+                && !groupPopup.Members[0].HasEditBadge && writes.All(command => command.BranchId == branch && command.MembershipId != membership3),
+                "late response mutated the new branch or marked an untouched route as edited");
+            groupChat.CloseModelPickerPopup(restoreFocus: false);
+            Drain();
+        }
+        finally
+        {
+            groupHost.Close();
+        }
+    }
+
+    private static RouteModelSettingsView MakeRouteState(
+        Guid project, Guid membership, Guid branch, Guid agent, Guid connector, ReceiverModelCatalog catalog,
+        string provider, string modelId, string effort, string? serviceTier, string receiptState, string? receiptTier) => new()
+    {
+        ProjectId = project, MembershipId = membership, BranchId = branch, AgentId = agent, ConnectorId = connector,
+        Supported = true, Online = true, RouteRevision = 0, Catalog = catalog,
+        Effective = new RouteModelEffectiveSelection
+        {
+            Source = RouteModelSources.Connector, Provider = provider, ModelId = modelId, ReasoningEffort = effort, ServiceTier = serviceTier
+        },
+        Receipt = new RouteModelReceipt
+        {
+            ProjectId = project, MembershipId = membership, RouteRevision = 0, State = receiptState,
+            Provider = provider, ModelId = modelId, ReasoningEffort = effort, ServiceTier = receiptTier
+        },
+        AppliedReceipt = receiptState == "applied" ? new RouteModelReceipt
+        {
+            ProjectId = project, MembershipId = membership, RouteRevision = 0, State = "applied",
+            Provider = provider, ModelId = modelId, ReasoningEffort = effort, ServiceTier = receiptTier
+        } : null
+    };
+
+    private static void PumpTask(Task task)
+    {
+        var frame = new DispatcherFrame();
+        _ = task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+        Dispatcher.PushFrame(frame);
+        task.GetAwaiter().GetResult();
+    }
+
+    private static void WaitForCondition(Func<bool> predicate, string label)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!predicate() && DateTime.UtcNow < deadline)
+        {
+            Drain();
+            Thread.Sleep(15);
+        }
+        Assert(predicate(), "Timed out waiting for " + label);
+    }
+
+    private static void CheckWindowHostAndChatIntegration()
+    {
+        var friend = new MemberViewModel("哈基米", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid()
+        };
+        var group = new GroupViewModel("模型窗口宿主测试群", "UI 增强 v6", [Colors.CadetBlue, Colors.SteelBlue], [friend], new NullChannel())
+        {
+            ProjectId = Guid.NewGuid()
+        };
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var hostWindow = new Window
+        {
+            Content = chat,
+            Width = 900,
+            Height = 640,
+            ShowInTaskbar = false,
+            ShowActivated = false,
+            Title = "Synthetic chat host for model picker window"
+        };
+        hostWindow.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        hostWindow.Show();
+        try
+        {
+            Drain();
+            // Open ModelPickerWindow directly against the host window and verify window chrome + resize/move capabilities.
+            var pickerWindow = new ModelPickerWindow(hostWindow, group, (FrameworkElement)chat.FindName("ModelButton"));
+            pickerWindow.Show();
+            try
+            {
+                Drain();
+                Assert(pickerWindow.IsVisible, "ModelPickerWindow did not become visible");
+                Assert(pickerWindow.ResizeMode == ResizeMode.CanResize, "ModelPickerWindow must be resizable");
+                Assert(WindowChrome.GetWindowChrome(pickerWindow) is { ResizeBorderThickness.Left: > 0 }, "ModelPickerWindow lost WindowChrome resize border");
+                Assert(pickerWindow.PickerContent.FillsHost, "ModelPickerWindow content did not enable FillsHost");
+                var minimize = (Button)pickerWindow.PickerContent.FindName("MinimizeButton");
+                Assert(pickerWindow.ShowInTaskbar && minimize.IsVisible && !ComponentDispatcher.IsThreadModal,
+                    "model picker window is not independently minimizable");
+                SystemCommands.MinimizeWindowCommand.Execute(null, minimize);
+                Assert(pickerWindow.WindowState == WindowState.Minimized, "model picker did not minimize");
+                SystemCommands.RestoreWindow(pickerWindow);
+                Drain();
+                Assert(pickerWindow.PickerContent.FindName("FollowFriendButton") is null, "FollowFriendButton was not removed");
+                Assert(pickerWindow.PickerContent.FindName("ApplyButton") is Button { Content: "应用" }, "ApplyButton missing");
+                Assert(pickerWindow.PickerContent.FindName("PaneSplitter") is GridSplitter, "PaneSplitter missing");
+
+                var headerTexts = Descendants<TextBlock>((DependencyObject)pickerWindow.PickerContent.FindName("PickerHeader"))
+                    .Select(tb => tb.Text)
+                    .ToArray();
+                Assert(headerTexts.Contains("模型与思考级别") && headerTexts.All(t => !t.Contains("UI 增强 v6", StringComparison.Ordinal)),
+                    "Session/branch title still appeared in picker header: " + string.Join(", ", headerTexts));
+
+                // Move & resize the real window.
+                var initialLeft = pickerWindow.Left;
+                var initialTop = pickerWindow.Top;
+                pickerWindow.Left = initialLeft + 44;
+                pickerWindow.Top = initialTop + 28;
+                pickerWindow.Width = 760;
+                pickerWindow.Height = 580;
+                Drain();
+                Assert(Math.Abs(pickerWindow.Left - (initialLeft + 44)) < 1 && Math.Abs(pickerWindow.Top - (initialTop + 28)) < 1,
+                    "ModelPickerWindow did not move cleanly");
+                Assert(Math.Abs(pickerWindow.ActualWidth - 760) < 2 && Math.Abs(pickerWindow.ActualHeight - 580) < 2,
+                    $"ModelPickerWindow did not resize cleanly ({pickerWindow.ActualWidth:0.#}x{pickerWindow.ActualHeight:0.#})");
+
+                // Escape closes the window cleanly.
+                pickerWindow.PickerContent.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(pickerWindow)!, 0, Key.Escape)
+                {
+                    RoutedEvent = UIElement.PreviewKeyDownEvent
+                });
+                Drain();
+                Assert(!pickerWindow.IsVisible && pickerWindow.ViewModel is null, "Escape did not close and dispose ModelPickerWindow");
+            }
+            finally
+            {
+                if (pickerWindow.IsVisible) pickerWindow.Close();
+            }
+        }
+        finally
+        {
+            hostWindow.Close();
+        }
+    }
+
+    private static void CheckWindowSizePersistenceAndScreenClamp()
+    {
+        var tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"hh-model-picker-size-{Guid.NewGuid():N}");
+        var previousStore = ShellLayoutStore.Shared;
+        var friend = new MemberViewModel("哈基米", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid()
+        };
+        var group = new GroupViewModel("窗口大小记忆测试群", "UI 增强 v6", [Colors.CadetBlue, Colors.SteelBlue], [friend], new NullChannel())
+        {
+            ProjectId = Guid.NewGuid()
+        };
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var hostWindow = new Window
+        {
+            Content = chat,
+            Width = 960,
+            Height = 680,
+            ShowInTaskbar = false,
+            ShowActivated = false,
+            Title = "Synthetic host for size persistence"
+        };
+        hostWindow.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        hostWindow.Show();
+        try
+        {
+            Drain();
+            var anchor = (FrameworkElement)chat.FindName("ModelButton");
+            var store = new ShellLayoutStore(tempDir);
+            ShellLayoutStore.Shared = store;
+
+            // 1. Open -> resize to 970 x 500 & drag splitter to 340 -> close.
+            var first = new ModelPickerWindow(hostWindow, group, anchor, store, new Rect(0, 0, 1440, 900));
+            first.Show();
+            try
+            {
+                Drain();
+                Assert(Math.Abs(first.Width - 640) < 1 && Math.Abs(first.Height - 500) < 1,
+                    $"Initial default size wrong ({first.Width:0.#}x{first.Height:0.#})");
+                Assert(Math.Abs(first.PickerContent.LeftPaneWidth - 240) < 2,
+                    $"Initial default left pane width wrong ({first.PickerContent.LeftPaneWidth:0.#})");
+                first.Width = 970;
+                first.Height = 500;
+                Drain();
+                first.UpdateLayout();
+                Drain();
+                var splitter = (GridSplitter)first.PickerContent.FindName("PaneSplitter");
+                var leftCol = (ColumnDefinition)first.PickerContent.FindName("LeftColumn");
+                // Trigger disk persistence solely through PaneSplitter events (no manual left-width save call).
+                splitter.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+                leftCol.Width = new GridLength(340);
+                Drain();
+                splitter.RaiseEvent(new DragCompletedEventArgs(100, 0, canceled: false) { RoutedEvent = Thumb.DragCompletedEvent });
+                Drain();
+                first.SaveSizeNowAsync().GetAwaiter().GetResult();
+                store.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+                Assert(new ShellLayoutStore(tempDir).ModelPickerLeftWidth is { } writtenByDrag && Math.Abs(writtenByDrag - 340) < 1,
+                    $"PaneSplitter DragCompleted event did not persist left width 340 to disk ({new ShellLayoutStore(tempDir).ModelPickerLeftWidth})");
+            }
+            finally
+            {
+                first.Close();
+            }
+            Drain();
+
+            // 2. Reopen in the same process -> restores 970 x 500 and splitter 340.
+            var reopened = new ModelPickerWindow(hostWindow, group, anchor, store, new Rect(0, 0, 1440, 900));
+            reopened.Show();
+            try
+            {
+                Drain();
+                reopened.UpdateLayout();
+                Drain();
+                Assert(Math.Abs(reopened.Width - 970) < 1 && Math.Abs(reopened.Height - 500) < 1,
+                    $"Reopened window did not restore saved size ({reopened.Width:0.#}x{reopened.Height:0.#})");
+                Assert(Math.Abs(reopened.PickerContent.LeftPaneWidth - 340) < 2,
+                    $"Reopened window did not restore saved left splitter width ({reopened.PickerContent.LeftPaneWidth:0.#})");
+            }
+            finally
+            {
+                reopened.Close();
+            }
+            Drain();
+
+            // 3. Simulate full client restart with a brand-new ShellLayoutStore reading client-layout.json from disk.
+            var restartedStore = new ShellLayoutStore(tempDir);
+            ShellLayoutStore.Shared = restartedStore;
+            Assert(restartedStore.ModelPickerSize is { Width: 970, Height: 500 },
+                "Saved model picker size did not persist to client-layout.json across restart");
+            Assert(restartedStore.ModelPickerLeftWidth is { } savedLeft && Math.Abs(savedLeft - 340) < 1,
+                $"Saved model picker left splitter width did not persist across restart ({restartedStore.ModelPickerLeftWidth})");
+
+            var afterRestart = new ModelPickerWindow(hostWindow, group, anchor, restartedStore, new Rect(0, 0, 1440, 900));
+            afterRestart.Show();
+            try
+            {
+                Drain();
+                afterRestart.UpdateLayout();
+                Drain();
+                Assert(Math.Abs(afterRestart.Width - 970) < 1 && Math.Abs(afterRestart.Height - 500) < 1,
+                    $"Window after restart did not restore saved size ({afterRestart.Width:0.#}x{afterRestart.Height:0.#})");
+                Assert(Math.Abs(afterRestart.PickerContent.LeftPaneWidth - 340) < 2,
+                    $"Window after restart did not restore saved left splitter width ({afterRestart.PickerContent.LeftPaneWidth:0.#})");
+
+                // Shrink to narrow width -> left pane temporarily clamps so right pane stays >= 260;
+                // clicking the splitter without moving OR pressing Right at the clamped upper limit must NOT clobber 340!
+                afterRestart.Width = 480;
+                Drain();
+                afterRestart.UpdateLayout();
+                Drain();
+                Assert(afterRestart.PickerContent.RightPaneWidth >= 255 && afterRestart.PickerContent.LeftPaneWidth <= 225
+                    && Math.Abs(afterRestart.PickerContent.PreferredLeftPaneWidth - 340) < 1,
+                    $"Narrow window did not temporarily clamp left pane while preserving preference (left={afterRestart.PickerContent.LeftPaneWidth:0.#}, right={afterRestart.PickerContent.RightPaneWidth:0.#}, pref={afterRestart.PickerContent.PreferredLeftPaneWidth:0.#})");
+
+                var narrowSplitter = (GridSplitter)afterRestart.PickerContent.FindName("PaneSplitter");
+                var clampedLeftBefore = afterRestart.PickerContent.LeftPaneWidth;
+                // Repro 1: Click splitter in narrow window without moving (DragStarted -> DragCompleted with 0 displacement).
+                narrowSplitter.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+                narrowSplitter.RaiseEvent(new DragCompletedEventArgs(0, 0, canceled: false) { RoutedEvent = Thumb.DragCompletedEvent });
+                Drain();
+                restartedStore.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+                Assert(Math.Abs(afterRestart.PickerContent.PreferredLeftPaneWidth - 340) < 1
+                    && new ShellLayoutStore(tempDir).ModelPickerLeftWidth is { } afterClickLeft && Math.Abs(afterClickLeft - 340) < 1,
+                    $"Clicking splitter without moving in narrow window clobbered saved 340 (pref={afterRestart.PickerContent.PreferredLeftPaneWidth:0.#}, disk={new ShellLayoutStore(tempDir).ModelPickerLeftWidth})");
+
+                // Repro 2: Focus splitter at clamped upper limit in narrow window and press Right arrow (0 displacement).
+                narrowSplitter.Focus();
+                var keySource = PresentationSource.FromVisual(afterRestart)!;
+                narrowSplitter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Right) { RoutedEvent = UIElement.PreviewKeyDownEvent });
+                narrowSplitter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Right) { RoutedEvent = UIElement.KeyDownEvent });
+                narrowSplitter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Right) { RoutedEvent = UIElement.KeyUpEvent });
+                Drain();
+                restartedStore.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+                Assert(Math.Abs(afterRestart.PickerContent.LeftPaneWidth - clampedLeftBefore) < 1
+                    && Math.Abs(afterRestart.PickerContent.PreferredLeftPaneWidth - 340) < 1
+                    && new ShellLayoutStore(tempDir).ModelPickerLeftWidth is { } afterRightKeyLeft && Math.Abs(afterRightKeyLeft - 340) < 1,
+                    $"Pressing Right at clamped limit in narrow window clobbered saved 340 (pref={afterRestart.PickerContent.PreferredLeftPaneWidth:0.#}, disk={new ShellLayoutStore(tempDir).ModelPickerLeftWidth})");
+
+                // Widen back to 970 -> original 340 preference is still intact and restored!
+                afterRestart.Width = 970;
+                Drain();
+                afterRestart.UpdateLayout();
+                Drain();
+                Assert(Math.Abs(afterRestart.PickerContent.LeftPaneWidth - 340) < 2,
+                    $"Widening window back did not restore preferred left pane width ({afterRestart.PickerContent.LeftPaneWidth:0.#})");
+
+                // Real keyboard Left displacement DOES save through splitter events and restores on reopen.
+                narrowSplitter.Focus();
+                narrowSplitter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Left) { RoutedEvent = UIElement.PreviewKeyDownEvent });
+                narrowSplitter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Left) { RoutedEvent = UIElement.KeyDownEvent });
+                narrowSplitter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Left) { RoutedEvent = UIElement.KeyUpEvent });
+                Drain();
+                afterRestart.UpdateLayout();
+                Drain();
+                restartedStore.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+                var keyboardMovedWidth = Math.Round(afterRestart.PickerContent.LeftPaneWidth);
+                Assert(keyboardMovedWidth < 339
+                    && new ShellLayoutStore(tempDir).ModelPickerLeftWidth is { } afterKeyLeft && Math.Abs(afterKeyLeft - keyboardMovedWidth) < 1,
+                    $"Actual keyboard Left splitter move did not persist to disk (visible={keyboardMovedWidth:0.#}, disk={new ShellLayoutStore(tempDir).ModelPickerLeftWidth})");
+            }
+            finally
+            {
+                afterRestart.Close();
+            }
+            Drain();
+
+            // Verify keyboard-moved width restores on reopen, then drag back to 340 via splitter events for small-screen check.
+            var expectedKeyWidth = new ShellLayoutStore(tempDir).ModelPickerLeftWidth!.Value;
+            var reopenAfterKey = new ModelPickerWindow(hostWindow, group, anchor, restartedStore, new Rect(0, 0, 1440, 900));
+            reopenAfterKey.Show();
+            try
+            {
+                Drain();
+                reopenAfterKey.UpdateLayout();
+                Drain();
+                Assert(Math.Abs(reopenAfterKey.PickerContent.LeftPaneWidth - expectedKeyWidth) < 2,
+                    $"Reopened window did not restore keyboard-adjusted splitter width ({reopenAfterKey.PickerContent.LeftPaneWidth:0.#} vs {expectedKeyWidth:0.#})");
+                var splitter2 = (GridSplitter)reopenAfterKey.PickerContent.FindName("PaneSplitter");
+                var leftCol2 = (ColumnDefinition)reopenAfterKey.PickerContent.FindName("LeftColumn");
+                splitter2.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+                leftCol2.Width = new GridLength(340);
+                Drain();
+                splitter2.RaiseEvent(new DragCompletedEventArgs(10, 0, canceled: false) { RoutedEvent = Thumb.DragCompletedEvent });
+                Drain();
+                restartedStore.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+            }
+            finally
+            {
+                reopenAfterKey.Close();
+            }
+            Drain();
+
+            // 4. Open on a smaller screen work area -> clamps both window size & left pane cleanly without clobbering saved preferences.
+            var smallWork = new Rect(0, 0, 560, 440);
+            var onSmallScreen = new ModelPickerWindow(hostWindow, group, anchor, restartedStore, smallWork);
+            onSmallScreen.Show();
+            try
+            {
+                Drain();
+                onSmallScreen.UpdateLayout();
+                Drain();
+                Assert(onSmallScreen.Width <= 520.5 && onSmallScreen.Height <= 400.5
+                    && onSmallScreen.Left >= 19.5 && onSmallScreen.Top >= 19.5
+                    && onSmallScreen.Left + onSmallScreen.Width <= 540.5
+                    && onSmallScreen.Top + onSmallScreen.Height <= 420.5,
+                    $"Window did not clamp to small work area ({onSmallScreen.Left:0.#},{onSmallScreen.Top:0.#} {onSmallScreen.Width:0.#}x{onSmallScreen.Height:0.#})");
+                Assert(onSmallScreen.PickerContent.RightPaneWidth >= 255
+                    && Math.Abs(onSmallScreen.PickerContent.PreferredLeftPaneWidth - 340) < 1,
+                    $"Small screen did not clamp left pane while keeping saved preference (left={onSmallScreen.PickerContent.LeftPaneWidth:0.#}, right={onSmallScreen.PickerContent.RightPaneWidth:0.#})");
+            }
+            finally
+            {
+                onSmallScreen.Close();
+            }
+            Drain();
+
+            var reloadedAfterSmall = new ShellLayoutStore(tempDir);
+            Assert(reloadedAfterSmall.ModelPickerSize is { Width: 970, Height: 500 },
+                "Opening and closing on a smaller screen without resizing must preserve the saved preferred size");
+            Assert(reloadedAfterSmall.ModelPickerLeftWidth is { } reloadedLeft && Math.Abs(reloadedLeft - 340) < 1,
+                "Opening and closing on a smaller screen without dragging splitter must preserve the saved left width");
+        }
+        finally
+        {
+            ShellLayoutStore.Shared = previousStore;
+            hostWindow.Close();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void CheckViewLayoutScrollingSplitterAndEffortRail(string? screenshots)
+    {
+        var fixture = new SyntheticPickerViewModel();
+        var view = new ModelPickerPopupView { FillsHost = true, DataContext = fixture };
+        var window = new Window
+        {
+            Content = view,
+            Title = "模型与思考级别",
+            Width = 640,
+            Height = 500,
+            MinWidth = 460,
+            MinHeight = 360,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 120,
+            Top = 100,
+            ShowInTaskbar = false,
+            ShowActivated = false
+        };
+        window.Style = (Style)Application.Current.FindResource("MemberPanelWindow");
+        window.Show();
+        try
+        {
+            Drain();
+            window.UpdateLayout();
+            Drain();
+
+            // 1. Header has no session title, footer has ApplyButton and no FollowFriendButton, and no duplicate right effort text.
+            var header = (FrameworkElement)view.FindName("PickerHeader");
+            Assert(header is Border { Background: not null }, "PickerHeader must have a hit-testable background for DragMove");
+            Assert(view.FindName("FollowFriendButton") is null, "FollowFriendButton must be removed");
+            Assert(view.FindName("EffortValueText") is null, "Duplicate right-side EffortValueText must be removed");
+            var effortHeaderTexts = Descendants<TextBlock>((DependencyObject)view.FindName("EffortHeaderRow"))
+                .Select(tb => tb.Text)
+                .ToArray();
+            Assert(effortHeaderTexts.SequenceEqual(["思考级别"]),
+                "EffortHeaderRow should only retain the left '思考级别' title: " + string.Join(", ", effortHeaderTexts));
+            var applyButton = (Button)view.FindName("ApplyButton");
+            Assert(Equals(applyButton.Content, "应用全部") && !applyButton.IsEnabled, "Apply All should start disabled when draft matches applied");
+
+            // 1b. Left rail friend row scale (~50% larger: avatar 42, name 18.5, model 16, chevron 18, row height >= 72).
+            var memberList = (ListBox)view.FindName("MemberList");
+            var firstFriendRow = Descendants<ListBoxItem>(memberList).First();
+            var friendAvatar = Descendants<Avatar>(firstFriendRow).Single();
+            var friendTexts = Descendants<TextBlock>(firstFriendRow).Where(tb => tb.Text == "Codex" || tb.Text == "gpt-6.2-sol").ToArray();
+            var friendChevron = Descendants<HubIcon>(firstFriendRow).Single(icon => icon.Kind == "ChevronRight");
+            Assert(Math.Abs(friendAvatar.Size - 42) < 0.5, $"Left rail avatar expected 42 DIP, got {friendAvatar.Size:0.#}");
+            Assert(friendTexts.Single(tb => tb.Text == "Codex").FontSize >= 18 && friendTexts.Single(tb => tb.Text == "gpt-6.2-sol").FontSize >= 15.5,
+                "Left rail friend name/model font sizes were not scaled up ~50%");
+            Assert(Math.Abs(friendChevron.Width - 18) < 0.5 && Math.Abs(friendChevron.Height - 18) < 0.5,
+                $"Left rail chevron expected 18x18, got {friendChevron.Width:0.#}x{friendChevron.Height:0.#}");
+            Assert(firstFriendRow.ActualHeight >= 72, $"Left rail friend row height too compact ({firstFriendRow.ActualHeight:0.#})");
+
+            // 2. Switching between 2-model friend, 30-model friend, and 3-model friend keeps window and left rail completely stable.
+            var initialWidth = window.ActualWidth;
+            var initialHeight = window.ActualHeight;
+            var initialLeft = window.Left;
+            var initialTop = window.Top;
+            var catalogScroll = (ScrollViewer)view.FindName("CatalogScroll");
+            double[] initialRowYs = CaptureMemberRowTops(memberList, window);
+            Assert(initialRowYs.Length == 3, "Expected 3 friend rows in left pane");
+
+            // Switch to friend with 30 models (大肥鱼).
+            fixture.SelectedMember = fixture.Members[2];
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(Math.Abs(window.ActualWidth - initialWidth) < 0.5 && Math.Abs(window.ActualHeight - initialHeight) < 0.5
+                && Math.Abs(window.Left - initialLeft) < 0.5 && Math.Abs(window.Top - initialTop) < 0.5,
+                "Window geometry shifted when switching to a friend with 30 models");
+            var afterLongListRowYs = CaptureMemberRowTops(memberList, window);
+            for (var i = 0; i < initialRowYs.Length; i++)
+            {
+                Assert(Math.Abs(afterLongListRowYs[i] - initialRowYs[i]) < 0.5,
+                    $"Left friend row {i} shifted Y from {initialRowYs[i]:0.#} to {afterLongListRowYs[i]:0.#}");
+            }
+            Assert(catalogScroll.ScrollableHeight > 120 && catalogScroll.ComputedVerticalScrollBarVisibility == Visibility.Visible,
+                $"Long model list did not activate right-pane scrollbar (ScrollableHeight={catalogScroll.ScrollableHeight:0.#})");
+
+            Save(window, screenshots, "model-picker-long-list.png");
+
+            // Scroll down right pane, then switch to 哈基米 (3 models) -> right scroll resets, window & left pane stay fixed.
+            catalogScroll.ScrollToVerticalOffset(180);
+            Drain();
+            Assert(catalogScroll.VerticalOffset > 100, "CatalogScroll did not scroll");
+
+            fixture.SelectedMember = fixture.Members[1];
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(catalogScroll.VerticalOffset == 0, "CatalogScroll did not reset to top on friend switch");
+            Assert(Math.Abs(window.ActualHeight - initialHeight) < 0.5, "Window height changed when switching back to short model list");
+            var afterShortListRowYs = CaptureMemberRowTops(memberList, window);
+            for (var i = 0; i < initialRowYs.Length; i++)
+            {
+                Assert(Math.Abs(afterShortListRowYs[i] - initialRowYs[i]) < 0.5,
+                    $"Left friend row {i} shifted after switching back");
+            }
+
+            // 3. Effort rail: pure English low -> ultra, single-selection highlight ONLY, smooth thumb transition.
+            fixture.SelectedMember = fixture.Members[0]; // Codex with 5 efforts: low, medium, high, max, ultra
+            Drain();
+            window.UpdateLayout();
+            Drain();
+
+            var effortStepsList = (ItemsControl)view.FindName("EffortStepsList");
+            var stepButtons = Descendants<Button>(effortStepsList).ToArray();
+            Assert(stepButtons.Length == 5, $"Expected 5 effort step buttons, found {stepButtons.Length}");
+            var stepLabels = stepButtons.Select(btn => Descendants<TextBlock>(btn).Single().Text).ToArray();
+            Assert(stepLabels.SequenceEqual(["low", "medium", "high", "max", "ultra"]),
+                "Effort labels were not pure English low..ultra: " + string.Join(", ", stepLabels));
+
+            // On open (before any draft edit): applied current model (gpt-6.2-sol) has the unified
+            // Brush.AccentSoft pale green highlight + "已生效" badge, Apply is disabled, and NO blue fill or left AppliedBar exists.
+            var providerList = (DependencyObject)view.FindName("ProviderGroupsList");
+            var initialButtons = Descendants<Button>(providerList).ToArray();
+            var initialAppliedButton = initialButtons.Single(b => b.DataContext is SyntheticModelOption { ModelId: "gpt-6.2-sol" });
+            var initialOtherButton = initialButtons.Single(b => b.DataContext is SyntheticModelOption { ModelId: "gpt-6.2-astra" });
+            VerifyInitialCurrentModelHighlight(initialAppliedButton, initialOtherButton);
+            Assert(!applyButton.IsEnabled, "ApplyButton must remain disabled before any draft change");
+            Save(window, screenshots, "model-picker-open-current-light.png");
+
+            // Select "max" (index 3) and assert ONLY index 3 is highlighted; indices 0..2 dots remain neutral Brush.BorderStrong.
+            fixture.SelectDraftEffort("max");
+            Drain();
+            var effortHost = (FrameworkElement)view.FindName("EffortBarHost");
+            var thumbElement = (FrameworkElement)view.FindName("EffortActiveThumb");
+            var expectedMaxX = (3 + 0.5) * (effortHost.ActualWidth / 5.0) - thumbElement.Width / 2.0;
+            WaitForCondition(() => view.IsEffortThumbVisible && Math.Abs(view.EffortThumbX - expectedMaxX) < 1.5,
+                "effort thumb to align to index 3");
+            var neutralDotBrush = Application.Current.FindResource("Brush.BorderStrong");
+            var activeLabelBrush = Application.Current.FindResource("Brush.AccentStrong");
+            for (var i = 0; i < stepButtons.Length; i++)
+            {
+                var dot = Descendants<Ellipse>(stepButtons[i]).Single();
+                var label = Descendants<TextBlock>(stepButtons[i]).Single();
+                if (i == 3)
+                {
+                    Assert(label.FontWeight == FontWeights.SemiBold && Equals(label.Foreground, activeLabelBrush) && dot.Opacity == 0,
+                        "Active effort step did not receive single-selection highlight");
+                }
+                else
+                {
+                    Assert(Equals(dot.Fill, neutralDotBrush) && label.FontWeight != FontWeights.SemiBold,
+                        $"Non-active effort step {i} ({stepLabels[i]}) was erroneously highlighted");
+                }
+            }
+
+            // Draft model change: pale green highlight moves cleanly to pre-selected draft (gpt-6.2-astra) with Check;
+            // previously applied model (gpt-6.2-sol) returns to plain transparent background while keeping its "已生效" badge.
+            fixture.SelectDraftModel("gpt-6.2-astra");
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(applyButton.IsEnabled, "ApplyButton did not enable after draft change");
+            var pendingSummary = (TextBlock)view.FindName("PendingSummaryText");
+            Assert(pendingSummary.Text.Contains("gpt-6.2-astra", StringComparison.Ordinal), "PendingSummary did not reflect draft model");
+            var appliedBadges = Descendants<TextBlock>(providerList)
+                .Where(tb => tb.Text == "已生效" && tb.IsVisible)
+                .ToArray();
+            Assert(appliedBadges.Length == 1, $"Expected 1 visible '已生效' badge on previously applied model, found {appliedBadges.Length}");
+
+            var choiceButtons = Descendants<Button>(providerList).ToArray();
+            var draftButton = choiceButtons.Single(b => b.DataContext is SyntheticModelOption { ModelId: "gpt-6.2-astra" });
+            var appliedButton = choiceButtons.Single(b => b.DataContext is SyntheticModelOption { ModelId: "gpt-6.2-sol" });
+            var hoverButton = choiceButtons.Single(b => b.DataContext is SyntheticModelOption { ModelId: "gpt-6.2-mini" });
+
+            VerifyDraftSwitchedHighlightStates(draftButton, appliedButton, hoverButton);
+            SaveWithSimulatedHoverRow(window, hoverButton, screenshots, "model-picker-draft-switched-light.png");
+            Save(window, screenshots, "model-picker-draft-light.png");
+
+            // Keyboard Right on effort bar steps max -> ultra smoothly without recreating buttons.
+            var firstButtonBefore = stepButtons[0];
+            var source = PresentationSource.FromVisual(effortHost)!;
+            effortHost.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Right) { RoutedEvent = UIElement.PreviewKeyDownEvent });
+            Drain();
+            var expectedUltraX = (4 + 0.5) * (effortHost.ActualWidth / 5.0) - thumbElement.Width / 2.0;
+            WaitForCondition(() => view.IsEffortThumbVisible && Math.Abs(view.EffortThumbX - expectedUltraX) < 1.5,
+                "effort thumb to align to index 4");
+            Assert(fixture.SelectedEffortIndex == 4 && fixture.EffortText == "ultra", "Keyboard Right did not step to ultra");
+            Assert(ReferenceEquals(Descendants<Button>(effortStepsList).First(), firstButtonBefore),
+                "Effort buttons were destroyed/recreated during step switch (would cause stutter)");
+
+            // Clicking Apply executes ApplyCommand.
+            Assert(fixture.ApplyCount == 0, "Draft edits must not commit before clicking Apply");
+            applyButton.Command!.Execute(null);
+            Drain();
+            Assert(fixture.ApplyCount == 1 && !applyButton.IsEnabled, "ApplyButton did not invoke ApplyCommand or reset dirty state");
+
+            // 4. Dragging internal splitter & resizing window (970x500 wide -> 468x420 narrow -> 970x500 wide) updates column widths,
+            // clamps temporarily on narrow width, restores preferred left width on widening, and keeps thumb centered.
+            var beforeLeftWidth = view.LeftPaneWidth;
+            window.Width = 970;
+            window.Height = 500;
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            view.CommitLeftColumnWidth(340);
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(Math.Abs(view.LeftPaneWidth - 340) < 1.5 && view.LeftPaneWidth > beforeLeftWidth + 80,
+                $"Pane splitter resize did not widen left column ({beforeLeftWidth:0.#} -> {view.LeftPaneWidth:0.#})");
+            var expectedUltraAfterSplit = (4 + 0.5) * (effortHost.ActualWidth / 5.0) - thumbElement.Width / 2.0;
+            Assert(Math.Abs(view.EffortThumbX - expectedUltraAfterSplit) < 1.5,
+                "Thumb did not re-center after pane splitter resize");
+            Save(window, screenshots, "model-picker-970x500.png");
+
+            // Shrinking window clamps left column temporarily so right pane remains readable, then widening restores 340!
+            window.Width = 468;
+            window.Height = 420;
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            var searchBox = (FrameworkElement)view.FindName("SearchBox");
+            Assert(view.RightPaneWidth >= 250 && view.LeftPaneWidth <= 210 && searchBox.ActualWidth >= 160 && applyButton.IsVisible,
+                $"Narrow window collapsed right pane readability (left={view.LeftPaneWidth:0.#}, right={view.RightPaneWidth:0.#}, search={searchBox.ActualWidth:0.#})");
+            Assert(Math.Abs(view.PreferredLeftPaneWidth - 340) < 1, "Shrinking window clobbered preferred left pane width");
+            Save(window, screenshots, "model-picker-narrow-468.png");
+
+            window.Width = 970;
+            window.Height = 500;
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(Math.Abs(view.LeftPaneWidth - 340) < 1.5,
+                $"Widening back to 970x500 did not restore preferred left width 340 ({view.LeftPaneWidth:0.#})");
+            var expectedUltraAfterWindowResize = (4 + 0.5) * (effortHost.ActualWidth / 5.0) - thumbElement.Width / 2.0;
+            Assert(Math.Abs(view.EffortThumbX - expectedUltraAfterWindowResize) < 1.5,
+                "Thumb did not re-center after window resize");
+            Save(window, screenshots, "model-picker-resized.png");
+
+            // 5. Long left friend list scrolls inside left pane without changing window height.
+            var heightBeforeManyFriends = window.ActualHeight;
+            fixture.AddExtraFriends(8);
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            var leftScroll = Descendants<ScrollViewer>(memberList).First();
+            Assert(leftScroll.ScrollableHeight > 120 && leftScroll.ComputedVerticalScrollBarVisibility == Visibility.Visible,
+                $"Long left friend list did not enable vertical scroll (ScrollableHeight={leftScroll.ScrollableHeight:0.#})");
+            leftScroll.ScrollToVerticalOffset(160);
+            Drain();
+            Assert(leftScroll.VerticalOffset > 100 && Math.Abs(window.ActualHeight - heightBeforeManyFriends) < 0.5,
+                "Long left friend list did not scroll cleanly or altered window height");
+            Save(window, screenshots, "model-picker-many-friends.png");
+            fixture.TrimExtraFriends(3);
+            Drain();
+
+            // Dark and HighContrast parity screenshots (gpt-6.2-astra is now applied; pre-select gpt-6.2-sol as draft).
+            window.Width = 640;
+            window.Height = 500;
+            view.RestoreLeftColumnWidth(null, 640);
+            fixture.SelectDraftModel("gpt-6.2-sol");
+            fixture.SelectDraftEffort("high");
+            Drain();
+            WaitForThumbSettle();
+            foreach (var (palette, file, threeStateFile) in new[]
+            {
+                ("Dark", "model-picker-dark.png", "model-picker-three-states-dark.png"),
+                ("HighContrast", "model-picker-hc.png", "model-picker-three-states-hc.png")
+            })
+            {
+                var dict = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml") };
+                Application.Current.Resources.MergedDictionaries.Add(dict);
+                Drain();
+                Save(window, screenshots, file);
+                var themedButtons = Descendants<Button>((DependencyObject)view.FindName("ProviderGroupsList")).ToArray();
+                var themedDraft = themedButtons.Single(b => b.DataContext is SyntheticModelOption { ModelId: "gpt-6.2-sol" });
+                var themedApplied = themedButtons.Single(b => b.DataContext is SyntheticModelOption { ModelId: "gpt-6.2-astra" });
+                var themedHover = themedButtons.Single(b => b.DataContext is SyntheticModelOption { ModelId: "gpt-6.2-mini" });
+                if (palette == "Dark") VerifyDraftSwitchedHighlightStates(themedDraft, themedApplied, themedHover);
+                SaveWithSimulatedHoverRow(window, themedHover, screenshots, threeStateFile);
+                Application.Current.Resources.MergedDictionaries.Remove(dict);
+                Drain();
+            }
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static void VerifyInitialCurrentModelHighlight(Button appliedCurrentButton, Button otherButton)
+    {
+        var currentRow = (Border)appliedCurrentButton.Template.FindName("Row", appliedCurrentButton);
+        var otherRow = (Border)otherButton.Template.FindName("Row", otherButton);
+        var accentSoft = (SolidColorBrush)Application.Current.FindResource("Brush.AccentSoft");
+
+        Assert(appliedCurrentButton.Template.FindName("AppliedBar", appliedCurrentButton) is null,
+            "Legacy blue AppliedBar must be removed");
+        Assert(Equals(currentRow.Background, accentSoft),
+            "Current applied model on open did not receive unified Brush.AccentSoft highlight");
+        Assert(Equals(otherRow.Background, Brushes.Transparent),
+            "Non-active model row should have transparent background on open");
+        Assert(Descendants<TextBlock>(appliedCurrentButton).Any(tb => tb.Text == "已生效" && tb.IsVisible),
+            "Applied model on open must still show '已生效' badge");
+    }
+
+    private static void VerifyDraftSwitchedHighlightStates(Button draftButton, Button appliedButton, Button normalButton)
+    {
+        var draftRow = (Border)draftButton.Template.FindName("Row", draftButton);
+        var appliedRow = (Border)appliedButton.Template.FindName("Row", appliedButton);
+        var normalRow = (Border)normalButton.Template.FindName("Row", normalButton);
+
+        var accentSoft = (SolidColorBrush)Application.Current.FindResource("Brush.AccentSoft");
+        var infoSoft = (SolidColorBrush)Application.Current.FindResource("Brush.InfoSoft");
+        var hover = (SolidColorBrush)Application.Current.FindResource("Brush.Hover");
+
+        Assert(draftButton.Template.FindName("AppliedBar", draftButton) is null
+            && appliedButton.Template.FindName("AppliedBar", appliedButton) is null,
+            "Legacy blue AppliedBar must be removed");
+        Assert(Equals(draftRow.Background, accentSoft),
+            "Pre-selected draft model row did not receive unified Brush.AccentSoft highlight");
+        Assert(Equals(appliedRow.Background, Brushes.Transparent) && !Equals(appliedRow.Background, infoSoft) && !Equals(appliedRow.Background, accentSoft),
+            "Previously applied model row must return to normal transparent background once another model is pre-selected");
+        Assert(Descendants<TextBlock>(appliedButton).Any(tb => tb.Text == "已生效" && tb.IsVisible),
+            "Previously applied model must retain its '已生效' badge to stay distinguishable from draft");
+        Assert(Descendants<HubIcon>(draftButton).Any(icon => icon.Kind == "Check" && icon.IsVisible),
+            "Pre-selected draft model must show Check icon");
+        Assert(Equals(normalRow.Background, Brushes.Transparent) && accentSoft.Color != hover.Color,
+            "Normal row or hover color conflicted with active pale green highlight");
+    }
+
+    private static void SaveWithSimulatedHoverRow(Window window, Button hoverButton, string? folder, string name)
+    {
+        if (folder is null) return;
+        var row = (Border)hoverButton.Template.FindName("Row", hoverButton);
+        var previous = row.ReadLocalValue(Border.BackgroundProperty);
+        row.Background = (Brush)Application.Current.FindResource("Brush.Hover");
+        try
+        {
+            Save(window, folder, name);
+        }
+        finally
+        {
+            if (previous == DependencyProperty.UnsetValue) row.ClearValue(Border.BackgroundProperty);
+            else row.SetValue(Border.BackgroundProperty, previous);
+            Drain();
+        }
+    }
+
+    private static double[] CaptureMemberRowTops(ListBox memberList, Window window)
+    {
+        var rows = Descendants<ListBoxItem>(memberList).ToArray();
+        return rows.Select(row => row.TranslatePoint(new Point(), window).Y).ToArray();
+    }
+
+    private static void WaitForThumbSettle()
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(260);
+        while (DateTime.UtcNow < deadline)
+        {
+            Drain();
+            Thread.Sleep(15);
+        }
+        Drain();
+    }
+
+    private static void Drain()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => frame.Continue = false);
+        Dispatcher.PushFrame(frame);
+    }
+
+    internal static void Save(Window window, string? folder, string name)
+    {
+        if (folder is null) return;
+        window.UpdateLayout();
+        Drain();
+        var root = VisualTreeHelper.GetChildrenCount(window) > 0 && VisualTreeHelper.GetChild(window, 0) is FrameworkElement frame
+            ? frame
+            : (FrameworkElement)window.Content;
+        var width = Math.Max(1, (int)Math.Ceiling(root.ActualWidth));
+        var height = Math.Max(1, (int)Math.Ceiling(root.ActualHeight));
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(root);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = File.Create(System.IO.Path.Combine(folder, name));
+        encoder.Save(stream);
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match) yield return match;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private sealed class NullChannel : IMessageChannel
+    {
+        public Task<SendOutcome> SendAsync(MessageItemViewModel message) => Task.FromResult(new SendOutcome(SendState.Received));
+    }
+
+    /// <summary>
+    /// Synthetic view model matching the agreed ModelPickerPopupViewModel binding contract:
+    /// ApplyCommand, CanApply, ApplyButtonToolTip, PendingSummary, SelectedEffortIndex,
+    /// in-place ObservableObject EffortSteps (low..ultra), and draft IsSelected vs applied IsApplied.
+    /// </summary>
+    private sealed class SyntheticPickerViewModel : ObservableObject
+    {
+        private SyntheticMember selectedMember;
+        private string searchQuery = string.Empty;
+        private int selectedEffortIndex;
+        private string appliedModel = "gpt-6.2-sol";
+        private string appliedEffort = "medium";
+        private string draftModel = "gpt-6.2-sol";
+        private string draftEffort = "medium";
+
+        public SyntheticPickerViewModel()
+        {
+            var codex = new SyntheticMember(
+                new MemberViewModel("Codex", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []),
+                "gpt-6.2-sol",
+                [("openai", ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-mini", "gpt-6.2-nano"])],
+                ["low", "medium", "high", "max", "ultra"]);
+            var hakimi = new SyntheticMember(
+                new MemberViewModel("哈基米", "developer", Colors.MediumPurple, Colors.SlateBlue, Presence.Idle, "", []),
+                "gemini-4-neon",
+                [("google", ["gemini-4-neon", "gemini-4-flash", "gemini-4-pro"])],
+                ["low", "medium", "high"]);
+            var dafeiyu = new SyntheticMember(
+                new MemberViewModel("大肥鱼", "developer", Colors.DodgerBlue, Colors.RoyalBlue, Presence.Idle, "", []),
+                "opencode-go · deepseek-v4",
+                [
+                    ("deepseek", Enumerable.Range(1, 10).Select(i => $"deepseek-v4-build-{i:00}").ToArray()),
+                    ("opencode-go", Enumerable.Range(1, 10).Select(i => $"opencode-pro-model-{i:00}").ToArray()),
+                    ("anthropic", Enumerable.Range(1, 10).Select(i => $"claude-sonnet-variant-{i:00}").ToArray())
+                ],
+                ["low", "medium", "high", "max", "ultra"]);
+
+            Members.Add(codex);
+            Members.Add(hakimi);
+            Members.Add(dafeiyu);
+            selectedMember = codex;
+
+            ClearSearchCommand = new RelayCommand(() => SearchQuery = string.Empty, () => HasSearchQuery);
+            ApplyCommand = new RelayCommand(ApplyDraft, () => CanApply);
+
+            RebuildForMember();
+        }
+
+        public int ApplyCount { get; private set; }
+        public ObservableCollection<SyntheticMember> Members { get; } = [];
+        public ObservableCollection<SyntheticProviderGroup> ProviderGroups { get; } = [];
+        public ObservableCollection<SyntheticEffortStep> EffortSteps { get; } = [];
+
+        public ICommand ClearSearchCommand { get; }
+        public ICommand ApplyCommand { get; }
+        public ICommand? CycleSpeedCommand => null;
+
+        public string HeaderTitle => "模型与思考级别";
+        public string BranchScopeTag => "仅当前分支";
+        public string ActiveScopeDescription => "只影响当前分支的模型与思考级别";
+        public string ActiveStateText => "已生效（接收端已确认）";
+        public string ActiveTone => "ok";
+        public string ActiveSourceText => "仅此会话";
+        public string? ActiveDisabledReason => null;
+        public bool HasDisabledReason => false;
+        public bool HasVisibleGroups => ProviderGroups.Count > 0;
+        public string EmptyCatalogText => "没有匹配的模型";
+        public string EffortText => draftEffort;
+        public bool HasEfforts => EffortSteps.Count > 0;
+        public bool CanPickEffort => EffortSteps.Count > 0;
+        public bool HasServiceTiers => false;
+        public string SpeedTitle => string.Empty;
+        public string SpeedIcon => "Lightning";
+        public string SpeedToolTip => string.Empty;
+        public string SpeedButtonName => "切换模型速度";
+        public string EffortSummaryHint => string.Empty;
+        public int SelectedEffortIndex => selectedEffortIndex;
+        public bool CanApply => !string.Equals(draftModel, appliedModel, StringComparison.Ordinal)
+            || !string.Equals(draftEffort, appliedEffort, StringComparison.Ordinal);
+        public string ApplyButtonText => CanApply ? "应用全部（1）" : "应用全部";
+        public bool CanClose => true;
+        public bool HasActiveDraft => false;
+        public ICommand? ResetDraftCommand => null;
+        public string ApplyButtonToolTip => CanApply ? "提交当前预选的模型与思考级别" : "当前没有未应用的修改";
+        public string PendingSummary => CanApply
+            ? $"预选：{draftModel} · {draftEffort}，尚未提交"
+            : $"当前已生效：{appliedModel} · {appliedEffort}";
+
+        public SyntheticMember SelectedMember
+        {
+            get => selectedMember;
+            set
+            {
+                if (ReferenceEquals(selectedMember, value)) return;
+                selectedMember = value;
+                OnPropertyChanged();
+                RebuildForMember();
+            }
+        }
+
+        public string SearchQuery
+        {
+            get => searchQuery;
+            set
+            {
+                var next = value ?? string.Empty;
+                if (searchQuery == next) return;
+                searchQuery = next;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasSearchQuery));
+                RebuildProviders();
+            }
+        }
+
+        public bool HasSearchQuery => !string.IsNullOrWhiteSpace(SearchQuery);
+
+        public void AddExtraFriends(int count)
+        {
+            for (var i = 1; i <= count; i++)
+            {
+                Members.Add(new SyntheticMember(
+                    new MemberViewModel($"好友 {i:00}", "developer", Colors.Teal, Colors.DarkSlateGray, Presence.Idle, "", []),
+                    $"model-extra-{i:00}",
+                    [("openai", [$"model-extra-{i:00}"])],
+                    ["low", "medium", "high"]));
+            }
+        }
+
+        public void TrimExtraFriends(int keepCount)
+        {
+            while (Members.Count > keepCount) Members.RemoveAt(Members.Count - 1);
+        }
+
+        public void SelectDraftModel(string modelId)
+        {
+            draftModel = modelId;
+            foreach (var group in ProviderGroups)
+            {
+                foreach (var option in group.Models)
+                {
+                    option.IsSelected = !string.Equals(option.ModelId, appliedModel, StringComparison.Ordinal)
+                        && string.Equals(option.ModelId, draftModel, StringComparison.Ordinal);
+                    option.IsHighlighted = string.Equals(option.ModelId, draftModel, StringComparison.Ordinal);
+                }
+            }
+            RaiseDraftState();
+        }
+
+        public void SelectDraftEffort(string effort)
+        {
+            var nextIndex = -1;
+            for (var i = 0; i < EffortSteps.Count; i++)
+            {
+                var match = string.Equals(EffortSteps[i].Value, effort, StringComparison.Ordinal);
+                EffortSteps[i].IsCurrent = match;
+                if (match) nextIndex = i;
+            }
+            if (nextIndex < 0) return;
+            draftEffort = effort;
+            selectedEffortIndex = nextIndex;
+            OnPropertyChanged(nameof(SelectedEffortIndex));
+            OnPropertyChanged(nameof(EffortText));
+            RaiseDraftState();
+        }
+
+        public void StepEffort(int delta)
+        {
+            if (EffortSteps.Count <= 1) return;
+            var target = Math.Clamp(selectedEffortIndex + delta, 0, EffortSteps.Count - 1);
+            if (target != selectedEffortIndex) SelectDraftEffort(EffortSteps[target].Value);
+        }
+
+        private void ApplyDraft()
+        {
+            if (!CanApply) return;
+            ApplyCount++;
+            appliedModel = draftModel;
+            appliedEffort = draftEffort;
+            foreach (var group in ProviderGroups)
+            {
+                foreach (var option in group.Models)
+                {
+                    var isApplied = string.Equals(option.ModelId, appliedModel, StringComparison.Ordinal);
+                    option.IsApplied = isApplied;
+                    option.IsSelected = false;
+                    option.IsHighlighted = isApplied;
+                }
+            }
+            RaiseDraftState();
+        }
+
+        private void RebuildForMember()
+        {
+            appliedModel = selectedMember.Catalog[0].Models.Contains("gpt-6.2-sol")
+                ? "gpt-6.2-sol"
+                : selectedMember.Catalog[0].Models.Last();
+            draftModel = appliedModel;
+            appliedEffort = selectedMember.Efforts.Contains("medium") ? "medium" : selectedMember.Efforts[0];
+            draftEffort = appliedEffort;
+            RebuildProviders();
+
+            EffortSteps.Clear();
+            selectedEffortIndex = -1;
+            for (var i = 0; i < selectedMember.Efforts.Length; i++)
+            {
+                var value = selectedMember.Efforts[i];
+                var current = string.Equals(value, draftEffort, StringComparison.Ordinal);
+                if (current) selectedEffortIndex = i;
+                EffortSteps.Add(new SyntheticEffortStep(i, selectedMember.Efforts.Length, value, current, new RelayCommand(() => SelectDraftEffort(value))));
+            }
+            OnPropertyChanged(nameof(SelectedEffortIndex));
+            OnPropertyChanged(nameof(EffortText));
+            OnPropertyChanged(nameof(HasEfforts));
+            OnPropertyChanged(nameof(CanPickEffort));
+            RaiseDraftState();
+        }
+
+        private void RebuildProviders()
+        {
+            ProviderGroups.Clear();
+            var query = SearchQuery.Trim();
+            foreach (var (provider, models) in selectedMember.Catalog)
+            {
+                var matched = string.IsNullOrEmpty(query)
+                    ? models
+                    : models.Where(m => m.Contains(query, StringComparison.OrdinalIgnoreCase) || provider.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (matched.Length == 0) continue;
+                var items = matched.Select(m => new SyntheticModelOption(
+                    provider,
+                    m,
+                    !string.Equals(m, appliedModel, StringComparison.Ordinal) && string.Equals(m, draftModel, StringComparison.Ordinal),
+                    string.Equals(m, appliedModel, StringComparison.Ordinal),
+                    string.Equals(m, draftModel, StringComparison.Ordinal),
+                    new RelayCommand(() => SelectDraftModel(m)))).ToArray();
+                ProviderGroups.Add(new SyntheticProviderGroup(provider, items));
+            }
+            OnPropertyChanged(nameof(HasVisibleGroups));
+        }
+
+        private void RaiseDraftState()
+        {
+            OnPropertyChanged(nameof(CanApply));
+            OnPropertyChanged(nameof(ApplyButtonText));
+            OnPropertyChanged(nameof(ApplyButtonToolTip));
+            OnPropertyChanged(nameof(PendingSummary));
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private sealed class SyntheticMember(MemberViewModel member, string subtitle, (string Provider, string[] Models)[] catalog, string[] efforts)
+    {
+        public MemberViewModel Member { get; } = member;
+        public string Name => Member.Name;
+        public string Subtitle { get; } = subtitle;
+        public bool HasConfirmedAcceleration => false;
+        public string ConfirmedSpeedIcon => "Lightning";
+        public bool HasEditBadge => false;
+        public string EditBadgeText => string.Empty;
+        public string EditBadgeTone => "idle";
+        public string EditDetail => string.Empty;
+        public string EditHint => string.Empty;
+        public string AccessibleName => $"{Name}，{Subtitle}";
+        public (string Provider, string[] Models)[] Catalog { get; } = catalog;
+        public string[] Efforts { get; } = efforts;
+    }
+
+    private sealed class SyntheticProviderGroup(string header, IReadOnlyList<SyntheticModelOption> models)
+    {
+        public string Header { get; } = header;
+        public bool HasHeader => !string.IsNullOrEmpty(Header);
+        public IReadOnlyList<SyntheticModelOption> Models { get; } = models;
+    }
+
+    private sealed class SyntheticModelOption(string provider, string modelId, bool isSelected, bool isApplied, bool isHighlighted, ICommand selectCommand) : ObservableObject
+    {
+        private bool selected = isSelected;
+        private bool applied = isApplied;
+        private bool highlighted = isHighlighted;
+        public string ModelId { get; } = modelId;
+        public string Label { get; } = $"{provider} · {modelId}";
+        public bool IsEnabled => true;
+        public ICommand SelectCommand { get; } = selectCommand;
+        public string AccessibleName => $"模型 {Label}";
+        public bool IsSelected { get => selected; set => SetProperty(ref selected, value); }
+        public bool IsApplied { get => applied; set => SetProperty(ref applied, value); }
+        public bool IsHighlighted { get => highlighted; set => SetProperty(ref highlighted, value); }
+    }
+
+    private sealed class RailDetailsFixture
+    {
+        public RailDetailsFixture(string name, IReadOnlyList<BranchRowFixture> branches)
+        {
+            SelectedRailEntry = new RailEntryFixture(name, branches);
+        }
+
+        public RailEntryFixture SelectedRailEntry { get; }
+        public ObservableCollection<object> TaskConversations { get; } = [];
+        public ICommand OpenGroupSettingsCommand { get; } = new RelayCommand(() => { });
+        public ICommand OpenContextDetailCommand { get; } = new RelayCommand(() => { });
+    }
+
+    private sealed class RailEntryFixture(string name, IReadOnlyList<BranchRowFixture> branches)
+    {
+        public string Name { get; } = name;
+        public bool IsGroup => true;
+        public bool IsFriend => false;
+        public bool IsHidden => false;
+        public bool HasDirectConversation => false;
+        public object Group => this;
+        public object? Friend => null;
+        public RailConversationFixture Conversation { get; } = new(branches);
+    }
+
+    private sealed class RailConversationFixture(IReadOnlyList<BranchRowFixture> branches)
+    {
+        public ObservableCollection<BranchRowFixture> RailBranchesShown { get; } = new(branches);
+        public bool HasRailBranches => RailBranchesShown.Count > 0;
+        public bool ShowsRailMore => false;
+        public string RailMoreHint => string.Empty;
+        public string RailMoreText => string.Empty;
+    }
+
+    private sealed class BranchRowFixture(string title, bool isViewed, string sessionTone, string tokens, string time) : ObservableObject
+    {
+        private bool viewed = isViewed;
+        public string Title { get; } = title;
+        public bool IsViewed { get => viewed; set => SetProperty(ref viewed, value); }
+        public string SessionTone { get; } = sessionTone;
+        public string TokenText { get; } = tokens;
+        public string TokenTip => TokenText;
+        public string LastActiveShortText { get; } = time;
+        public bool HasUnread => false;
+        public int UnreadCount => 0;
+        public string UnreadText => string.Empty;
+        public bool IsEditing => false;
+        public string EditTitle { get; set; } = title;
+        public string? RenameError => null;
+        public string AccessibleName => Title;
+    }
+
+    private sealed class SyntheticEffortStep(int index, int count, string value, bool isCurrent, ICommand selectCommand) : ObservableObject
+    {
+        private bool current = isCurrent;
+        public int Index { get; } = index;
+        public int Count { get; } = count;
+        public string Value { get; } = value;
+        public string DisplayName { get; } = value;
+        public bool IsEnabled => true;
+        public ICommand SelectCommand { get; } = selectCommand;
+        public string AccessibleName => $"思考级别：{DisplayName}";
+        public bool IsCurrent
+        {
+            get => current;
+            set
+            {
+                if (SetProperty(ref current, value)) OnPropertyChanged(nameof(IsSelected));
+            }
+        }
+        public bool IsSelected => current;
+    }
+}

@@ -1,0 +1,116 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { CodexExtensions } from '../src/native/extensions.mjs';
+import { loadExtensionDefinitions, nativeExtensionName } from '../../common/extensions.mjs';
+import { NativeRuntime } from '../src/native/runtime.mjs';
+
+async function fixture(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'hh-codex-extension-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const selected = path.join(root, 'selected', 'SKILL.md');
+  await mkdir(path.dirname(selected));
+  await writeFile(selected, 'Fixed synthetic Skill.');
+  const definitions = await loadExtensionDefinitions([
+    { extension_id: 'chosen-skill', kind: 'skill', display_name: 'Chosen Skill', skill: { path: selected } },
+    { extension_id: 'chosen-mcp', kind: 'mcp', display_name: 'Chosen MCP', mcp: { transport: 'http', url: 'https://example.invalid/mcp' } },
+  ]);
+  const native = new CodexExtensions(definitions);
+  const rpc = {
+    skills: [{ path: selected, name: 'chosen-skill', enabled: true }, { path: path.join(root, 'unselected', 'SKILL.md'), name: 'other-skill', enabled: true }],
+    status: [{ name: 'harnesshub', tools: { fixture_tool: {} } }, { name: 'harnesshub_local', tools: { attachments_send: {}, attachments_cache: {} } }, { name: nativeExtensionName('chosen-mcp'), tools: { selected_tool: {} } }, { name: 'ambient', tools: {} }],
+    calls: [],
+    async request(method, params) {
+      this.calls.push({ method, params });
+      if (method === 'skills/extraRoots/set') return {};
+      if (method === 'skills/list') return { data: [{ skills: this.skills, errors: [] }] };
+      if (method === 'config/read') return { config: { mcp_servers: { ambient: { url: 'https://unused.invalid' }, harnesshub: {} } } };
+      if (method === 'mcpServerStatus/list') return { data: this.status, nextCursor: null };
+      throw new Error('Unexpected fixture request');
+    },
+  };
+  return { root, selected, definitions, native, rpc, request: rpc.request.bind(rpc), intent: { catalog_version: native.catalog.version, extension_ids: ['chosen-skill', 'chosen-mcp'] } };
+}
+
+test('managed thread explicitly disables ambient MCP and every unselected Skill and confirms Hub tools', async t => {
+  const f = await fixture(t);
+  const state = await f.native.prepare(f.request, f.root, f.intent, '0.166.0-alpha.5.1');
+  assert.equal(state.config.mcp_servers.ambient.enabled, false);
+  assert.equal(state.config.mcp_servers[nativeExtensionName('chosen-mcp')].required, true);
+  assert.equal(state.config.skills.config.find(item => item.path === f.selected).enabled, true);
+  assert.equal(state.config.skills.config.find(item => item.path !== f.selected).enabled, false);
+  assert.equal((await f.native.verify(f.request, 'fixture-thread', state)).state, 'applied');
+  f.rpc.status[0].tools = {};
+  await assert.rejects(f.native.verify(f.request, 'fixture-thread', state), { code: 'EXTENSIONS_UNCONFIRMED' });
+});
+
+test('extra native tools, new automatically discovered skills and changed bundle resources invalidate readiness', async t => {
+  const f = await fixture(t);
+  const state = await f.native.prepare(f.request, f.root, f.intent, '0.166.0-alpha.5.1');
+  f.rpc.status.find(item => item.name === 'ambient').tools = { unauthorized: {} };
+  await assert.rejects(f.native.verify(f.request, 'fixture-thread', state), { code: 'EXTENSIONS_UNCONFIRMED' });
+  f.rpc.status.find(item => item.name === 'ambient').tools = {};
+  f.rpc.skills.push({ path: path.join(f.root, 'late', 'SKILL.md'), name: 'late' });
+  await assert.rejects(f.native.verify(f.request, 'fixture-thread', state), { code: 'EXTENSIONS_CHANGED' });
+  f.rpc.skills.pop();
+  await writeFile(path.join(path.dirname(f.selected), 'resource.txt'), 'Changed synthetic resource.');
+  await assert.rejects(f.native.verify(f.request, 'fixture-thread', state), { code: 'EXTENSIONS_CATALOG_CHANGED' });
+});
+
+test('unknown native versions, missing selections and failed Skill inventory never return applied', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.native.prepare(f.request, f.root, f.intent, 'synthetic-unknown'), { code: 'EXTENSIONS_UNSUPPORTED' });
+  await assert.rejects(f.native.prepare(f.request, f.root, { ...f.intent, extension_ids: ['missing'] }, '0.166.0-alpha.5.1'), { code: 'EXTENSIONS_CATALOG_CHANGED' });
+  f.rpc.skills = [];
+  await assert.rejects(f.native.prepare(f.request, f.root, f.intent, '0.166.0-alpha.5.1'), { code: 'EXTENSIONS_UNAVAILABLE' });
+});
+
+test('empty imports are an actual empty extension configuration while retaining the transport Hub', async t => {
+  const f = await fixture(t);
+  const state = await f.native.prepare(f.request, f.root, { ...f.intent, extension_ids: [] }, '0.166.0-alpha.5.1');
+  assert.ok(state.config.skills.config.every(item => !item.enabled));
+  assert.equal(state.config.features.apps, false, 'ChatGPT built-in Apps must not bypass the empty selection');
+  assert.ok(Object.values(state.config.mcp_servers).every(item => !item.enabled));
+  assert.deepEqual(state.names, ['harnesshub', 'harnesshub_local']);
+  f.rpc.status = [f.rpc.status[0], f.rpc.status[1], { name: 'ambient', tools: {} }];
+  assert.deepEqual((await f.native.verify(f.request, 'empty-thread', state)).extension_ids, []);
+});
+
+test('thread snapshots ignore unselected library edits and mark selected preflight failures as never submitted', async t => {
+  const f = await fixture(t);
+  const intent = { ...f.intent, definition_versions: Object.fromEntries(f.native.catalog.entries.map(item => [item.extension_id, item.definition_version])) };
+  const state = await f.native.prepare(f.request, f.root, intent, '0.166.0-alpha.5.1');
+  const runtime = new NativeRuntime({ executable: process.execPath, home: path.join(f.root, 'native-home'), workspace: f.root,
+    token: 'SYNTHETIC_TOKEN', hubUrl: 'http://127.0.0.1:1', extensions: f.definitions });
+  runtime.ready = true;
+  runtime._request = f.request;
+  runtime.threads.set('fixed-thread', { active: null, closing: null, extensionState: state, extensionManager: f.native });
+  const extra = { extension_id: 'unselected-new', kind: 'mcp', display_name: 'Fixed extra', mcp: { transport: 'http', url: 'https://extra.invalid/mcp' } };
+  runtime.updateExtensions(await loadExtensionDefinitions([...f.definitions, extra]));
+  const receipt = await runtime.verifyExtensions('fixed-thread');
+  assert.equal(receipt.state, 'applied');
+  assert.equal(receipt.catalog_version, intent.catalog_version);
+  assert.equal(Object.hasOwn(receipt, 'definition_versions'), false);
+  const changed = f.definitions.map(item => item.kind === 'mcp' ? { ...item, mcp: { ...item.mcp, url: 'https://changed.invalid/mcp' } } : item);
+  runtime.updateExtensions(await loadExtensionDefinitions(changed));
+  let submitted = false;
+  await assert.rejects(runtime.prompt('fixed-thread', 'Synthetic input must not be sent.', { onInputSubmitted: () => { submitted = true; } }),
+    error => error.code === 'EXTENSIONS_CATALOG_CHANGED' && error.nativeInputNotSubmitted === true);
+  assert.equal(submitted, false);
+  assert.equal(f.rpc.calls.some(call => call.method === 'turn/start'), false);
+  assert.equal(runtime.threads.get('fixed-thread').active, null);
+});
+
+test('shared stdio without a usable local command is unavailable before native thread creation', async t => {
+  const f = await fixture(t);
+  const { sharedDefinitions, sharedExtensionId } = await import('../../common/shared-mcp.mjs');
+  const id = '00000000-0000-4000-8000-000000000001', team = '00000000-0000-4000-8000-000000000002';
+  const definitions = await loadExtensionDefinitions(sharedDefinitions([{ mcp_id: id, team_id: team, version: 1,
+    extension_id: sharedExtensionId(id, 1), display_name: 'Unbound synthetic stdio', mcp: { transport: 'stdio', command: null, args: [], env: {} } }]));
+  const native = new CodexExtensions(definitions);
+  await assert.rejects(native.prepare(f.request, f.root, { catalog_version: native.catalog.version,
+    extension_ids: [definitions[0].extension_id] }, '0.166.0-alpha.5.1'), { code: 'EXTENSIONS_UNAVAILABLE' });
+  assert.equal(f.rpc.calls.some(call => call.method === 'thread/start'), false);
+});

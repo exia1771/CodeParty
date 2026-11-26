@@ -1,0 +1,125 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace HarnessHub.Client.Controls;
+
+/// <summary>Shared, font-independent 24-unit icons. The owning control supplies its accessible name.</summary>
+public sealed class HubIcon : Control
+{
+    public static readonly DependencyProperty KindProperty = DependencyProperty.Register(
+        nameof(Kind), typeof(string), typeof(HubIcon),
+        new FrameworkPropertyMetadata("More", FrameworkPropertyMetadataOptions.AffectsRender));
+
+    private static readonly IReadOnlyDictionary<string, Geometry> Shapes = CreateShapes();
+
+    static HubIcon()
+    {
+        WidthProperty.OverrideMetadata(typeof(HubIcon), new FrameworkPropertyMetadata(18d));
+        HeightProperty.OverrideMetadata(typeof(HubIcon), new FrameworkPropertyMetadata(18d));
+        FocusableProperty.OverrideMetadata(typeof(HubIcon), new FrameworkPropertyMetadata(false));
+        IsHitTestVisibleProperty.OverrideMetadata(typeof(HubIcon), new FrameworkPropertyMetadata(false));
+        ForegroundProperty.OverrideMetadata(typeof(HubIcon), new FrameworkPropertyMetadata(Brushes.Black,
+            FrameworkPropertyMetadataOptions.Inherits | FrameworkPropertyMetadataOptions.AffectsRender));
+    }
+
+    public string Kind { get => (string)GetValue(KindProperty); set => SetValue(KindProperty, value); }
+
+    protected override void OnRender(DrawingContext drawing)
+    {
+        base.OnRender(drawing);
+        var size = Math.Min(ActualWidth, ActualHeight);
+        if (size <= 0 || Foreground is null) return;
+        var kind = Kind ?? "More";
+        var shape = Shapes.TryGetValue(kind, out var found) ? found : Shapes["More"];
+        drawing.PushTransform(new TranslateTransform((ActualWidth - size) / 2, (ActualHeight - size) / 2));
+        drawing.PushTransform(new ScaleTransform(size / 24, size / 24));
+        if (kind.Equals("LightningFast", StringComparison.OrdinalIgnoreCase)
+            || kind.Equals("LightningUltrafast", StringComparison.OrdinalIgnoreCase))
+        {
+            drawing.DrawGeometry(Foreground, null, shape);
+        }
+        else
+        {
+            var pen = new Pen(Foreground, 1.7) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
+            drawing.DrawGeometry(null, pen, shape);
+        }
+        drawing.Pop();
+        drawing.Pop();
+    }
+
+    private static IReadOnlyDictionary<string, Geometry> CreateShapes()
+    {
+        var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Search"] = "M 16 16 L 21 21 M 18 10.5 A 7.5 7.5 0 1 1 3 10.5 A 7.5 7.5 0 1 1 18 10.5",
+            ["Add"] = "M 12 5 V 19 M 5 12 H 19",
+            ["Send"] = "M 12 20 V 4 M 5 11 L 12 4 L 19 11",
+            ["More"] = "M 4 12 H 4.2 M 12 12 H 12.2 M 20 12 H 20.2",
+            ["Folder"] = "M 3 7 V 19 H 21 V 7 H 12 L 10 4 H 3 V 7 Z",
+            ["Activity"] = "M 2 12 H 6 L 9 5 L 14 19 L 17 12 H 22",
+            ["Broadcast"] = "M 13.7 12 A 1.7 1.7 0 1 1 10.3 12 A 1.7 1.7 0 1 1 13.7 12 M 8.5 8.5 A 5 5 0 0 0 8.5 15.5 M 15.5 8.5 A 5 5 0 0 1 15.5 15.5 M 5.5 5.5 A 9.2 9.2 0 0 0 5.5 18.5 M 18.5 5.5 A 9.2 9.2 0 0 1 18.5 18.5",
+            ["BroadcastOff"] = "M 4 4 L 20 20 M 5.5 8.2 A 9.2 9.2 0 0 0 5.5 18.5 M 8.3 11.2 A 5 5 0 0 0 8.5 15.5 M 15.5 8.5 A 5 5 0 0 1 16.8 12.8 M 18.5 5.5 A 9.2 9.2 0 0 1 19.6 16.4",
+            ["History"] = "M 3 4 V 10 H 9 M 3 10 A 9 9 0 1 1 5 18 M 12 7 V 12 L 16 14",
+            ["Settings"] = "M 4 7 H 20 M 4 17 H 20 M 8 4 V 10 M 16 14 V 20",
+            ["Shield"] = "M 12 3 L 20 6 V 11 C 20 16 16 20 12 22 C 8 20 4 16 4 11 V 6 Z M 8 12 L 11 15 L 16 10",
+            ["Close"] = "M 6 6 L 18 18 M 18 6 L 6 18",
+            ["People"] = "M 14 7 A 4 4 0 1 1 6 7 A 4 4 0 1 1 14 7 M 3 21 V 18 C 3 12 17 12 17 18 V 21 M 18 4 C 23 5 23 10 18 11 M 19 14 C 22 15 22 18 22 21",
+            ["Person"] = "M 16 7 A 4 4 0 1 1 8 7 A 4 4 0 1 1 16 7 M 5 21 V 18 C 5 12 19 12 19 18 V 21",
+            ["PopOut"] = "M 14 3 H 21 V 10 M 21 3 L 11 13 M 10 5 H 4 V 20 H 19 V 14",
+            ["Tasks"] = "M 9 5 H 21 M 9 12 H 21 M 9 19 H 21 M 2 5 L 4 7 L 7 3 M 2 12 L 4 14 L 7 10 M 3 19 H 5",
+            ["Extensions"] = "M 4 4 H 10 V 10 H 4 Z M 14 4 H 20 V 10 H 14 Z M 4 14 H 10 V 20 H 4 Z M 14 17 H 21 M 17.5 13.5 V 20.5",
+            ["Token"] = "M 12 2 L 21 7 V 17 L 12 22 L 3 17 V 7 Z M 3 7 L 12 12 L 21 7 M 12 12 V 22",
+            ["BarChart"] = "M 4 20 H 20 M 6 20 V 13 H 9 V 20 M 11 20 V 6 H 14 V 20 M 16 20 V 10 H 19 V 20",
+            ["Cost"] = "M 21 12 A 9 9 0 1 1 3 12 A 9 9 0 1 1 21 12 M 15 8 H 10 A 2 2 0 0 0 10 12 H 14 A 2 2 0 0 1 14 16 H 9 M 12 6 V 18",
+            ["Check"] = "M 4 12 L 9 17 L 20 6",
+            ["ArrowRight"] = "M 4 12 H 20 M 13 5 L 20 12 L 13 19",
+            ["ArrowLeft"] = "M 20 12 H 4 M 11 5 L 4 12 L 11 19",
+            ["ChevronDown"] = "M 6 9 L 12 15 L 18 9",
+            ["ChevronUp"] = "M 6 15 L 12 9 L 18 15",
+            ["Refresh"] = "M 20 3 V 9 H 14 M 20 9 A 8 8 0 0 0 5 6 M 4 21 V 15 H 10 M 4 15 A 8 8 0 0 0 19 18",
+            ["Copy"] = "M 8 8 H 20 V 21 H 8 Z M 16 4 V 3 H 3 V 16 H 4",
+            ["Edit"] = "M 15 4 L 20 9 L 9 20 L 3 21 L 4 15 Z M 13 6 L 18 11",
+            ["Trash"] = "M 3 6 H 21 M 8 6 V 3 H 16 V 6 M 5 6 L 6 21 H 18 L 19 6 M 10 10 V 17 M 14 10 V 17",
+            ["Emoji"] = "M 21 12 A 9 9 0 1 1 3 12 A 9 9 0 1 1 21 12 M 9 9.5 H 9.2 M 14.8 9.5 H 15 M 8 14 C 9.5 16.5 14.5 16.5 16 14",
+            ["Attach"] = "M 8 13 L 15 6 C 19 2 23 7 19 11 L 10 20 C 5 25 0 19 5 14 L 14 5 M 8 13 C 5 16 8 19 11 16 L 17 10",
+            ["Pause"] = "M 8 5 V 19 M 16 5 V 19",
+            ["Play"] = "M 7 4 L 20 12 L 7 20 Z",
+            ["Lightning"] = "M 13 2 L 4 14 H 11 L 10 22 L 20 10 H 13 Z",
+            ["LightningFast"] = "M 13 2 L 4 14 H 11 L 10 22 L 20 10 H 13 Z",
+            ["LightningUltrafast"] = "M 11 2 L 2 13 H 8 L 6 22 L 16 10 H 9 Z M 17 3 H 18.5 L 17.6 8 H 23 L 13.5 21 H 11.7 L 20 9.5 H 15.8 Z",
+            ["Stop"] = "M 5 5 H 19 V 19 H 5 Z",
+            ["Panel"] = "M 3 4 H 21 V 20 H 3 Z M 15 4 V 20",
+            ["Tiles"] = "M 4 4 H 17 V 10.5 H 4 Z M 7 13.5 H 20 V 20 H 7 Z",
+            ["Chat"] = "M 4 4 H 20 V 17 H 9 L 4 21 Z M 8 9 H 16 M 8 13 H 13",
+            ["Link"] = "M 9 15 L 15 9 M 8 12 L 5 15 C 1 19 5 23 9 19 L 12 16 M 12 8 L 15 5 C 19 1 23 5 19 9 L 16 12",
+            ["Download"] = "M 12 3 V 16 M 6 10 L 12 16 L 18 10 M 4 17 V 21 H 20 V 17",
+            ["List"] = "M 9 6 H 20 M 9 12 H 20 M 9 18 H 20 M 4 6 H 4.2 M 4 12 H 4.2 M 4 18 H 4.2",
+            // 会话工作面板（2026-11-03）：思考 / 命令 / 文件 / 抓取 / 取消 / 未知
+            ["Sparkle"] = "M 11 3 L 12.8 9.2 L 19 11 L 12.8 12.8 L 11 19 L 9.2 12.8 L 3 11 L 9.2 9.2 Z M 18.5 16 V 21 M 16 18.5 H 21",
+            ["Terminal"] = "M 3 5 H 21 V 19 H 3 Z M 7 10 L 10 12.5 L 7 15 M 12.5 15 H 17",
+            ["File"] = "M 6 3 H 14 L 19 8 V 21 H 6 Z M 14 3 V 8 H 19 M 9 13 H 16 M 9 17 H 14",
+            ["Globe"] = "M 21 12 A 9 9 0 1 1 3 12 A 9 9 0 1 1 21 12 M 3.5 9 H 20.5 M 3.5 15 H 20.5 M 12 3 C 8 7 8 17 12 21 C 16 17 16 7 12 3",
+            ["Cancel"] = "M 21 12 A 9 9 0 1 1 3 12 A 9 9 0 1 1 21 12 M 5.7 5.7 L 18.3 18.3",
+            ["Question"] = "M 9 9.5 A 3 3 0 1 1 13.5 12 C 12.5 12.6 12 13.2 12 14.5 M 12 18 H 12.2",
+            ["Info"] = "M 21 12 A 9 9 0 1 1 3 12 A 9 9 0 1 1 21 12 M 12 11 V 16 M 12 7.8 H 12.2",
+            ["Flag"] = "M 5 21 V 4 M 5 4 H 17 L 14.5 8 L 17 12 H 5",
+            ["ChevronRight"] = "M 9 6 L 15 12 L 9 18",
+            ["ChevronLeft"] = "M 15 6 L 9 12 L 15 18",
+            // 会话分支：主干与一条分出的支线（2026-11-04）
+            ["Branch"] = "M 6 3 V 15.5 M 8.5 18 A 2.5 2.5 0 1 1 3.5 18 A 2.5 2.5 0 1 1 8.5 18 M 20.5 6 A 2.5 2.5 0 1 1 15.5 6 A 2.5 2.5 0 1 1 20.5 6 M 18 8.5 C 18 13 6 11.5 6 15.5",
+            // 网页作品与独立预览窗（2026-11-25）
+            ["Code"] = "M 8 7 L 3 12 L 8 17 M 16 7 L 21 12 L 16 17 M 14 5 L 10 19",
+            ["Desktop"] = "M 3 5 H 21 V 16 H 3 Z M 9 20 H 15 M 12 16 V 20",
+            ["Mobile"] = "M 7 3 H 17 V 21 H 7 Z M 11 18 H 13",
+            // Decision API 群聊调度规则入口（2026-11-26）
+            ["Decision"] = "M 12 3 L 19 10 L 12 17 L 5 10 Z M 12 17 V 21 M 8 21 H 16"
+        };
+        return paths.ToDictionary(pair => pair.Key, pair =>
+        {
+            var geometry = Geometry.Parse(pair.Value);
+            geometry.Freeze();
+            return geometry;
+        }, StringComparer.OrdinalIgnoreCase);
+    }
+}

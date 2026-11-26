@@ -1,0 +1,889 @@
+using System.Collections.ObjectModel;
+using System.Collections;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.Controls;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Views.Chat;
+using HarnessHub.Client.Views.Shell;
+using HarnessHub.Contracts.Receivers;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Theme.xaml")
+        });
+        if (args.Contains("--switch-benchmark")) return SwitchBenchmark.Run();
+        if (args.Contains("--composer-perf")) return ComposerBenchmark.Run();
+        if (args.Contains("--long-chat-perf")) return LongChatBenchmark.Run();
+        if (args.Contains("--long-chat-profile")) return LongChatBenchmark.Run(profile: true);
+        var outputIndex = Array.IndexOf(args, "--screenshots");
+        var output = outputIndex >= 0 && outputIndex + 1 < args.Length ? args[outputIndex + 1] : null;
+        if (output is not null) Directory.CreateDirectory(output);
+        var errors = new BindingErrors();
+        PresentationTraceSources.DataBindingSource.Listeners.Add(errors);
+        PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Error;
+        try
+        {
+            if (args.Contains("--composer-review-only"))
+            {
+                ComposerReviewChecks.Run(output);
+                ConversationBranchChecks.CheckMentionPicker();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--emoji-layout-case"))
+            {
+                var caseIndex = int.Parse(args[Array.IndexOf(args, "--emoji-layout-case") + 1]);
+                WindowComposerChecks.CheckEmojiLayoutStress(output, caseIndex);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--emoji-layout-only"))
+            {
+                WindowComposerChecks.CheckEmojiLayoutStress(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--dual-rail-only"))
+            {
+                DualRailChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--file-fold-only"))
+            {
+                FileFoldChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--mention-picker-only"))
+            {
+                ConversationBranchChecks.CheckMentionPicker();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--history-switch-only"))
+            {
+                ChatSwitchCoverChecks.Run(output);
+                ChatLinkSwitchChecks.Run();
+                ChatHistoryHostChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--composer-state-only"))
+            {
+                ComposerStateChecks.Run();
+                return 0;
+            }
+            if (args.Contains("--message-basics-only"))
+            {
+                CheckThread(output);
+                MarkdownChatChecks.Run(output);
+                ChatHistoryHostChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--receiver-event-retry-only"))
+            {
+                ReceiverEventRetryChecks.Run();
+                return 0;
+            }
+            if (args.Contains("--location-only"))
+            {
+                ConversationLocationChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--ui-phase2-navigation-only"))
+            {
+                UiPhase2NavigationChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--ui-phase2-cards-only"))
+            {
+                UiPhase2CardChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--approval-runs-only"))
+            {
+                ApprovalRunChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--remote-latency-only"))
+            {
+                RemoteLatencyChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--server-connection-only"))
+            {
+                ServerConnectionChecks.Run();
+                UiStateChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--ui-phase1-only"))
+            {
+                UiPhase1Checks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--approval-only"))
+            {
+                InteractionApprovalChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--pending-browse-send-only"))
+            {
+                PendingBrowseSendChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--model-picker-window-only"))
+            {
+                ModelPickerWindowChecks.Run(output);
+                ModelSpeedChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--model-speed-only"))
+            {
+                ModelSpeedChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--member-model-only"))
+            {
+                MemberModelMenuChecks.Run(output);
+                ModelProviderChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--search-only"))
+            {
+                ConversationSearchChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--background-only")) { BackgroundTasksChecks.Run(output); Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages)); return 0; }
+            if (args.Contains("--branch-surfaces-only"))
+            {
+                ConversationBranchChecks.CheckSurfaceModes(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--branch-window-lifetime-only"))
+            {
+                ConversationBranchChecks.CheckWindowLifetime();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--permission-menu-only"))
+            {
+                ConversationBranchChecks.RunPermissionMenu(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--branches-only"))
+            {
+                ConversationBranchChecks.Run(output);
+                GroupNotificationChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--group-avatar-only"))
+            {
+                GroupAvatarChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--window-composer-only")) { WindowComposerChecks.Run(output); Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages)); return 0; }
+            if (args.Contains("--member-removal-only"))
+            {
+                ConversationBranchChecks.RunMemberRemoval();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--staged-attachment-send-only")) { StagedAttachmentSendChecks.Run(); return 0; }
+            if (args.Contains("--flat-shell-only"))
+            {
+                FlatShellChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--extensions-only"))
+            {
+                ConversationExtensionChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--activity-only-thoughts") || args.Contains("--message-thoughts-only"))
+            {
+                CheckActivityOnlyThoughts(output);
+                if (!args.Contains("--message-thoughts-only")) WorkPanelChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--runtime-card-only"))
+            {
+                MemberRuntimeCardChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--receiver-cost-only"))
+            {
+                ReceiverCostChecks.Run(output);
+                MemberRuntimeCardChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--liquid-preview-only"))
+            {
+                var directory = output ?? throw new InvalidOperationException("--liquid-preview-only needs --screenshots <folder>");
+                WorkPanelChecks.LiquidPreviewRun(directory);
+                ConversationBranchChecks.LiquidPreviewRun(directory);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--glass-only"))
+            {
+                GlassEffectsChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--overview-only"))
+            {
+                OverviewRingChecks.Run(output);
+                WorkPanelChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--overview-tiles-only"))
+            {
+                WorkPanelChecks.CheckOverviewTiles(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--overview-layout-only"))
+            {
+                OverviewRingChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--work-only"))
+            {
+                WorkPanelChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--activity-bar-only"))
+            {
+                WorkPanelChecks.CheckActivityBar(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--rail-only"))
+            {
+                CheckRail(output);
+                RailAvatarChecks.Run(output);
+                FriendConversationMenuChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--quota-only"))
+            {
+                FriendQuotaChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--priority-only"))
+            {
+                ConversationBranchChecks.RunPriorityRepro();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--scroll-regression-stable-only"))
+            {
+                ConversationBranchChecks.RunScrollRegressionStable();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--scroll-regression-pending-only"))
+            {
+                ConversationBranchChecks.RunScrollRegressionPending();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--scroll-regression-event-only"))
+            {
+                ConversationBranchChecks.RunScrollRegressionEventOnly();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--scroll-regression-folded-only"))
+            {
+                ConversationBranchChecks.RunScrollRegressionFoldedOnly();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--scroll-regression-only"))
+            {
+                ConversationBranchChecks.RunScrollRegression();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--turn-controls-only"))
+            {
+                ReceiverTurnControlsChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--interaction-forms-only"))
+            {
+                InteractionFormChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--clone-only"))
+            {
+                FriendCloneChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--usage-dashboard-only") || args.Contains("--usage-only"))
+            {
+                UsageDashboardChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--client-update-only"))
+            {
+                ClientUpdateChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--friend-receivers-only"))
+            {
+                FriendReceiversChecks.Run(output);
+                FriendModelSettingsChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--secondary-windows-only"))
+            {
+                SecondaryWindowsChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--web-preview-only"))
+            {
+                WebPreviewChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--web-draft-only"))
+            {
+                LiveWebDraftChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--decision-only"))
+            {
+                DecisionChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            CheckStatus(output);
+            GroupNotificationChecks.Run(output);
+            FriendReceiversChecks.Run(output);
+            FriendModelSettingsChecks.Run(output);
+            ConversationExtensionChecks.Run(output);
+            FriendConversationMenuChecks.Run();
+            ReceiverCostChecks.Run(output);
+            MemberRuntimeCardChecks.Run(output);
+            FriendLifetimeCostChecks.Run(output);
+            FriendQuotaChecks.Run(output);
+            OverviewRingChecks.Run(output);
+            WorkPanelChecks.Run(output);
+            FileFoldChecks.Run();
+            BackgroundTasksChecks.Run(output);
+            InteractionApprovalChecks.Run(output);
+            InteractionFormChecks.Run(output);
+            ChatSwitchCoverChecks.Run(output);
+            ChatLinkSwitchChecks.Run();
+            ChatHistoryHostChecks.Run();
+            ConversationSearchChecks.Run(output);
+            ConversationLocationChecks.Run(output);
+            MemberModelMenuChecks.Run(output);
+            ModelProviderChecks.Run();
+            PendingBrowseSendChecks.Run();
+            RemoteLatencyChecks.Run();
+            ReceiverTurnControlsChecks.Run(output);
+            CheckThread(output);
+            MarkdownChatChecks.Run(output);
+            CheckRail(output);
+            RailAvatarChecks.Run(output);
+            CheckActivityOnlyThoughts(output);
+            FlatShellChecks.Run(output);
+            WindowComposerChecks.Run(output);
+            StagedAttachmentSendChecks.Run();
+            ComposerReviewChecks.Run();
+            ConversationBranchChecks.Run(output);
+            ConversationBranchChecks.RunPriorityRepro();
+            FriendCloneChecks.Run(output);
+            UsageDashboardChecks.Run(output);
+            SecondaryWindowsChecks.Run(output);
+            WebPreviewChecks.Run(output);
+            LiveWebDraftChecks.Run(output);
+            ServerConnectionChecks.Run();
+            DecisionChecks.Run(output);
+            UiStateChecks.Run();
+            ClientUpdateChecks.Run(output);
+            Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+            Console.WriteLine("PASS: group notification toggle, direct status updates, private/group thinking visibility, full-row rail hit targets, UIA actions and thoughts confined to activity");
+            return 0;
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine(exception);
+            return 1;
+        }
+        finally
+        {
+            app.Shutdown();
+        }
+    }
+
+    private static void CheckStatus(string? output)
+    {
+        var member = new MemberViewModel("合成好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        { AgentId = Guid.NewGuid() };
+        Assert(member.ChatStatusText == "状态未知" && member.ChatStatusState is null, "unknown friend must not claim online");
+        member.UpdateConnection(0, null, false);
+        Assert(member.ChatStatusText == "未接入", "unconfigured connection must stay explicit");
+        member.UpdateConnection(1, DateTimeOffset.UtcNow, false);
+        var group = new GroupViewModel("合成好友", "私聊", [Colors.CadetBlue, Colors.SteelBlue], [member], new Channel())
+        { IsDirect = true, DirectAgentId = member.AgentId };
+        group.Append(new MessageItemViewModel(null, "这是一段固定测试消息，请检查局部选择与聊天布局。", DateTimeOffset.Now));
+        group.Append(new MessageItemViewModel(member, "可以拖选这段回复中的部分文字。\n@合成好友 和 `inline code` 保持原有格式。", DateTimeOffset.Now)
+        {
+            CodeBlock = "var message = \"固定合成示例\";\nConsole.WriteLine(message);",
+            CodeLanguage = "csharp"
+        });
+        group.Append(new MessageItemViewModel(member, "短句", DateTimeOffset.Now));
+        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(view, 760, 600);
+        try
+        {
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)view.FindName("MessageHistory"));
+            foreach (var (activity, error, status, expected, state) in new[]
+            {
+                (ReceiverActivities.Responding, (string?)null, ReceiverStatuses.Live, "思考中", ConnectionState.Busy),
+                (ReceiverActivities.WaitingUser, (string?)null, ReceiverStatuses.Live, "等你决定", ConnectionState.WaitingUser),
+                (ReceiverActivities.Responding, ReceiverErrorCodes.AgentUpstreamUnavailable, ReceiverStatuses.Live, "连不上服务", ConnectionState.WaitingUser),
+                (ReceiverActivities.Blocked, ReceiverErrorCodes.AgentStartFailed, ReceiverStatuses.Live, "接入受阻", ConnectionState.Blocked),
+                (ReceiverActivities.Idle, (string?)null, ReceiverStatuses.Expired, "失联", ConnectionState.Lost),
+                (ReceiverActivities.Idle, (string?)null, ReceiverStatuses.Live, "在线", ConnectionState.Ready)
+            })
+            {
+                member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+                {
+                    Status = status, Session = ReceiverSessionStates.Ready, Activity = activity,
+                    ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1),
+                    Error = error is null ? null : new ReceiverError { Code = error, At = DateTimeOffset.UtcNow }
+                }, true, DateTimeOffset.UtcNow));
+                group.Thinking.Update([member]);
+                Drain();
+                Assert(((TextBlock)view.FindName("DirectStatusText")).Text == expected, "header did not follow receiver " + expected);
+                Assert(member.ChatStatusState == state, "header dot disagrees with state " + expected);
+                Assert(!((FrameworkElement)view.FindName("ActivityBar")).IsVisible, "private chat repeats thinking above input");
+            }
+            var dot = (Ellipse)view.FindName("DirectStatusDot");
+            Assert(Equals(dot.Fill, view.FindResource("Brush.Connection.Ready")), "header did not use ready palette brush");
+            var text = (TextBlock)view.FindName("DirectStatusText");
+            Assert(dot.TranslatePoint(new Point(), view).X > text.TranslatePoint(new Point(), view).X, "status dot must follow text");
+            var mine = Descendants<SelectableMessage>(view).Single(item => item.Name == "BodyText" && item.DataContext is MessageItemViewModel { IsMine: true });
+            // The filled "我" bubble scopes its own palette: text resolves to the bubble's inverted Brush.Text, not the page's.
+            var expectedForeground = (Brush)mine.FindResource("Brush.Text");
+            Assert(Equals(mine.Foreground, expectedForeground) && !Equals(expectedForeground, view.FindResource("Brush.Text")),
+                "outgoing message did not take the filled bubble's inverted foreground");
+            var mineRun = ((Paragraph)mine.Document.Blocks.FirstBlock).Inlines.OfType<Run>().First();
+            Assert(Equals(mineRun.Foreground, expectedForeground), "outgoing document text did not inherit the bubble's foreground");
+            var shortBody = Descendants<SelectableMessage>(view).Single(item => item.Name == "BodyText" && item.DataContext is MessageItemViewModel { Body: "短句" });
+            Assert(shortBody.ActualWidth < 100, "short main-chat text stretched across the conversation");
+            CheckMessageRow(mine);
+            CheckMessageRow(shortBody);
+            Save(window, output, "chat-private.png");
+            foreach (var palette in new[] { "Dark", "HighContrast", "Light" })
+            {
+                Application.Current.Resources.MergedDictionaries.Add(new ResourceDictionary
+                {
+                    Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml")
+                });
+                Drain();
+                // The bubble re-scopes on every theme swap; high contrast scopes nothing, so "我" uses the system text color.
+                var paletteForeground = (Brush)mine.FindResource("Brush.Text");
+                Assert(Equals(mine.Foreground, paletteForeground) && Equals(mineRun.Foreground, paletteForeground)
+                    && Equals(palette == "HighContrast", Equals(paletteForeground, view.FindResource("Brush.Text"))),
+                    "outgoing text did not follow " + palette + " palette");
+                if (palette == "Dark") Save(window, output, "chat-private-dark.png");
+            }
+        }
+        finally { group.Thinking.Reset(); window.Close(); }
+
+        var publicGroup = new GroupViewModel("合成群聊", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [member], new Channel());
+        member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1)
+        }, true, DateTimeOffset.UtcNow));
+        publicGroup.Thinking.Update([member]);
+        view = new ChatView { DataContext = new ChatFixture(publicGroup) };
+        window = Show(view, 760, 600);
+        Assert(((FrameworkElement)view.FindName("ActivityBar")).IsVisible, "group activity bar was removed");
+        Assert(!((StackPanel)view.FindName("DirectStatusLine")).IsVisible, "group shows direct status line");
+        publicGroup.Thinking.Reset();
+        window.Close();
+    }
+
+    /// <summary>
+    /// 2026-11-02: threads unfold inline. Replies are indented bubbles inside the root's own timeline row, 回复 on a
+    /// reply answers inside the same thread (never the main timeline), and folding hides them again.
+    /// </summary>
+    private static void CheckThread(string? output)
+    {
+        var friend = new MemberViewModel("合成好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []);
+        var group = new GroupViewModel("合成群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [friend], new Channel());
+        var root = new MessageItemViewModel(friend, "固定话题原消息", DateTimeOffset.Now) { MessageId = Guid.NewGuid(), ReplyCount = 3 };
+        group.Append(root);
+        // Live groups open threads through the connection; here the thread is set directly, as the opener would.
+        group.ThreadOpener = _ => Task.CompletedTask;
+        group.Thread = new ThreadViewModel(root, group.Name, new Channel(), _ => []) { IsLoading = false };
+        var parent = root.MessageId;
+        var shortReply = new MessageItemViewModel(friend, "短句", DateTimeOffset.Now) { MessageId = Guid.NewGuid(), ParentMessageId = parent, SupportsReply = false };
+        group.Thread.Append(shortReply);
+        group.Thread.Append(new MessageItemViewModel(friend, string.Concat(Enumerable.Repeat("固定长句应该在话题里自动换行。", 12)), DateTimeOffset.Now)
+            { MessageId = Guid.NewGuid(), ParentMessageId = parent, SupportsReply = false });
+        group.Thread.Append(new MessageItemViewModel(null, "我的回复", DateTimeOffset.Now) { MessageId = Guid.NewGuid(), ParentMessageId = parent, SupportsReply = false });
+        Assert(root.IsThreadExpanded && ReferenceEquals(root.InlineThread, group.Thread), "open thread did not unfold under its root");
+        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(view, 560, 760);
+        try
+        {
+            var bodies = Descendants<SelectableMessage>(view).ToArray();
+            var rootBody = bodies.Single(item => item.Name == "BodyText" && ReferenceEquals(item.DataContext, root));
+            var shortBody = bodies.Single(item => item.Name == "BodyText" && ReferenceEquals(item.DataContext, shortReply));
+            var threadArea = Descendants<Grid>(view).First(area => area.Name == "ThreadArea" && area.IsVisible && ReferenceEquals(area.DataContext, root));
+            Assert(threadArea.Margin.Left >= 20
+                && shortBody.TranslatePoint(new Point(), view).X >= threadArea.TranslatePoint(new Point(), view).X + 12
+                && shortBody.TranslatePoint(new Point(), view).Y > rootBody.TranslatePoint(new Point(), view).Y,
+                "reply is not indented within the thread below its centered root bubble");
+            Assert(shortBody.ActualWidth < 100, "short reply text stretched across the conversation");
+            var longBody = bodies.Single(item => item.Name == "BodyText" && item.DataContext is MessageItemViewModel message && message.Body.Length > 100);
+            Assert(longBody.ActualWidth < view.ActualWidth - 60 && longBody.ActualHeight > 60, "long reply escaped the viewport instead of wrapping");
+            var mine = bodies.Single(item => item.Name == "BodyText" && item.DataContext is MessageItemViewModel { IsMine: true });
+            Assert(Equals(mine.Foreground, mine.FindResource("Brush.Text")) && !Equals(mine.Foreground, view.FindResource("Brush.Text")),
+                "my reply did not take the filled bubble's inverted foreground");
+            CheckMessageRow(mine);
+            CheckMessageRow(shortBody);
+            Save(window, output, "chat-thread.png");
+
+            // 回复 on a reply: quoted above the composer, sent into the same thread (no nesting), never the main timeline.
+            var mainCount = group.Items.Count;
+            var replies = group.Thread.Replies.Count;
+            group.ReplyCommand.Execute(shortReply);
+            Assert(ReferenceEquals(group.ReplyTarget, shortReply) && group.ReplyPreview is not null, "回复 did not quote the chosen reply");
+            Drain();
+            Save(window, output, "chat-thread-replying.png");
+            group.Draft = "固定话题内回复";
+            group.SendCommand.Execute(null);
+            Drain();
+            var sent = group.Thread.Replies.OfType<MessageItemViewModel>().Last();
+            Assert(group.Items.Count == mainCount && group.Thread.Replies.Count == replies + 1 && sent.Body == "固定话题内回复"
+                && sent.ReplyToMessageId == shortReply.MessageId && sent.ParentMessageId == parent && group.ReplyTarget is null && group.Draft.Length == 0,
+                "answering a reply did not stay inside its thread");
+
+            group.ToggleThreadCommand.Execute(root);
+            Drain();
+            Assert(group.Thread is not null && root.IsThreadFolded && !root.IsThreadExpanded && !shortBody.IsVisible,
+                "folding must hide replies while retaining their delivery scope");
+        }
+        finally { window.Close(); }
+    }
+
+    private static void CheckRail(string? output)
+    {
+        foreach (var expanded in new[] { true, false })
+        {
+            var fixture = new RailFixture { IsRailExpanded = expanded };
+            var rail = new GroupRail { DataContext = fixture };
+            var window = Show(rail, expanded ? 320 : 96, 700);
+            try
+            {
+                var add = (Button)rail.FindName("AddAction");
+                var discover = (Button)rail.FindName("DiscoverAction");
+                var settings = (ToggleButton)rail.FindName("SettingsAction");
+                var cards = Descendants<HarnessHub.Client.Controls.GlassCard>(rail).ToArray();
+                Assert(cards.All(card => !card.IsAncestorOf(add) && !card.IsAncestorOf(settings)),
+                    "bottom actions must not retain the old floating card background");
+                Assert(Descendants<Rectangle>(rail).Any(line => line.Height == 1 && line.Width is >= 16 and <= 40),
+                    "rail actions need a short divider above them");
+                Assert(Math.Abs(((Border)rail.Content).ActualWidth - 72) < 1, "the avatar track must remain 72 DIP in both states");
+                foreach (ButtonBase action in new ButtonBase[] { discover, add, settings })
+                {
+                    Assert(action.ActualWidth >= 40 && action.ActualHeight >= 38, "rail action lost its keyboard/pointer target");
+                    var hit = action.InputHitTest(new Point(action.ActualWidth - 12, action.ActualHeight / 2)) as DependencyObject;
+                    Assert(hit is not null && IsWithin(hit, action), "rail label/right edge is outside button hit target");
+                    Assert(action.Focusable, "rail action lost keyboard focus");
+                }
+                ((IInvokeProvider)new ButtonAutomationPeer(add).GetPattern(PatternInterface.Invoke)).Invoke();
+                ((IInvokeProvider)new ButtonAutomationPeer(discover).GetPattern(PatternInterface.Invoke)).Invoke();
+                ((IToggleProvider)new ToggleButtonAutomationPeer(settings).GetPattern(PatternInterface.Toggle)).Toggle();
+                Drain();
+                Assert(fixture.AddCount == 1 && fixture.DiscoverCount == 1 && fixture.IsSettingsOpen, "rail UIA action did not execute");
+                Save(window, output, expanded ? "rail-expanded.png" : "rail-collapsed.png");
+            }
+            finally { window.Close(); }
+        }
+    }
+
+    private static void CheckActivityOnlyThoughts(string? output)
+    {
+        var friend = new MemberViewModel("合成好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []);
+        var group = new GroupViewModel("合成群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [friend], new Channel());
+        var reads = 0;
+        MessageThoughtViewModel LegacyThought(Guid id) => new(id, new MessageThoughtSummary
+        {
+            MessageId = id, CharCount = 4, Truncated = false, UpdatedAt = DateTimeOffset.UtcNow
+        }, messageId =>
+        {
+            reads++;
+            return Task.FromResult(new MessageThoughtView
+            {
+                MessageId = messageId, Text = "固定合成文字", Truncated = false, UpdatedAt = DateTimeOffset.UtcNow
+            });
+        });
+        var root = new MessageItemViewModel(friend, "固定话题原消息", DateTimeOffset.Now)
+        {
+            MessageId = Guid.NewGuid(), ReplyCount = 1
+        };
+        root.Thought = LegacyThought(root.MessageId.Value);
+        group.Append(root);
+        group.ThreadOpener = _ => Task.CompletedTask;
+        group.Thread = new ThreadViewModel(root, group.Name, new Channel(), _ => []) { IsLoading = false };
+        var reply = new MessageItemViewModel(friend, "固定话题回复", DateTimeOffset.Now)
+        {
+            MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId, SupportsReply = false
+        };
+        reply.Thought = LegacyThought(reply.MessageId.Value);
+        group.Thread.Append(reply);
+        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(view, 600, 700);
+        try
+        {
+            Assert(Descendants<SelectableMessage>(view).Count(body => body.Name == "BodyText") >= 2, "root and thread reply did not render");
+            Assert(!Descendants<ThoughtFold>(view).Any(), "message or thread reply still renders a thought fold");
+            Assert(!Descendants<ContentControl>(view).Any(control => control.Content is MessageThoughtViewModel), "legacy thoughts still enter the chat visual tree");
+            foreach (var message in new[] { root, reply })
+            {
+                Assert(!message.AccessibleText.Contains("思考过程", StringComparison.Ordinal), "chat accessibility still offers the removed thought entry");
+                foreach (var key in new[] { "MessageMenu", "BubbleMenu" })
+                {
+                    var menu = (ContextMenu)view.Resources[key];
+                    menu.DataContext = message;
+                    Drain();
+                    Assert(menu.Items.OfType<MenuItem>().All(item => !ReferenceEquals(item.Command, message.Thought!.ToggleCommand)
+                        && !ReferenceEquals(item.Command, message.Thought.CopyCommand)), "message menu still exposes thought commands");
+                }
+            }
+            var row = Descendants<ListBoxItem>(view).Single(item => ReferenceEquals(item.DataContext, root));
+            foreach (var key in new[] { Key.Enter, Key.Space })
+            {
+                row.Focus();
+                row.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(row), Environment.TickCount, key)
+                {
+                    RoutedEvent = Keyboard.KeyDownEvent
+                });
+                Drain();
+                Assert(reads == 0 && !root.Thought.IsExpanded, "row keyboard action still opened historical message thoughts");
+            }
+            Assert(reads == 0, "rendering chat queried historical message thought text");
+            Assert(friend.ShowThoughts, "hiding message thoughts disabled the preference used by activity");
+            Save(window, output, "activity-only-thoughts-chat.png");
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS: message and thread thought folds/menus/accessibility removed; activity preference retained (synthetic data)");
+    }
+
+    private static Window Show(FrameworkElement content, double width, double height)
+    {
+        var window = new Window { Content = content, Width = width, Height = height, ShowInTaskbar = false, ShowActivated = false, Title = "HarnessHub synthetic UI check" };
+        window.Show(); Drain(); window.UpdateLayout(); Drain(); return window;
+    }
+    private static void Drain()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => frame.Continue = false);
+        Dispatcher.PushFrame(frame);
+    }
+    /// <summary>
+    /// 2026-11-02 second pass: a message is one opaque, rounded, outlined bubble that carries its own speaker header
+    /// (avatar + name + time) above the body; incoming bubbles align left, outgoing right within the centered column.
+    /// </summary>
+    internal static void CheckMessageRow(SelectableMessage text)
+    {
+        DependencyObject? current = text;
+        while (current is not null && current is not Grid { Name: "Row" }) current = VisualTreeHelper.GetParent(current);
+        var row = current as Grid ?? throw new InvalidOperationException("message has no realized row");
+        var body = Descendants<StackPanel>(row).First(panel => panel.Name == "Body");
+        var header = Descendants<StackPanel>(row).First(panel => panel.Name == "Header");
+        var surface = Descendants<Border>(row).First(border => border.Name == "Bubble");
+        static bool Opaque(Brush? brush) => brush switch
+        {
+            SolidColorBrush solid => solid.Color.A == 255,
+            GradientBrush gradient => gradient.GradientStops.All(stop => stop.Color.A == 255),
+            _ => false
+        };
+        Assert(surface.CornerRadius.BottomRight > 0 && surface.BorderThickness.Left >= 1 && Opaque(surface.Background),
+            "message lost its opaque, rounded bubble");
+        Assert(surface.IsAncestorOf(text) && body.HorizontalAlignment == HorizontalAlignment.Stretch
+            && text.HorizontalAlignment == HorizontalAlignment.Left
+            && surface.HorizontalAlignment == (text.DataContext is MessageItemViewModel { IsMine: true }
+                ? HorizontalAlignment.Right : HorizontalAlignment.Left),
+            "incoming/outgoing bubbles must align left/right within the column while their text remains left-aligned");
+        if (header.IsVisible)
+        {
+            var headerTop = header.TranslatePoint(new Point(), surface).Y;
+            var textTop = text.TranslatePoint(new Point(), surface).Y;
+            Assert(surface.IsAncestorOf(header) && headerTop + header.ActualHeight <= textTop + 1,
+                "speaker header is no longer inside the bubble, above the text");
+        }
+    }
+
+    private static void Save(Window window, string? folder, string name)
+    {
+        if (folder is null) return;
+        window.UpdateLayout();
+        Drain();
+        var content = (FrameworkElement)window.Content;
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(content.ActualWidth), (int)Math.Ceiling(content.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(content);
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = File.Create(System.IO.Path.Combine(folder, name)); encoder.Save(stream);
+    }
+    private static bool IsWithin(DependencyObject child, DependencyObject ancestor)
+    {
+        for (DependencyObject? item = child; item is not null; item = VisualTreeHelper.GetParent(item)) if (ReferenceEquals(item, ancestor)) return true;
+        return false;
+    }
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T value) yield return value;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+    private static void Assert(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
+    private sealed class BindingErrors : TraceListener
+    {
+        public List<string> Messages { get; } = [];
+        public override void Write(string? message) { if (message is not null) Messages.Add(message); }
+        public override void WriteLine(string? message) => Write(message);
+    }
+    private sealed class Channel : IMessageChannel
+    { public Task<SendOutcome> SendAsync(MessageItemViewModel message) => Task.FromResult(new SendOutcome(SendState.Received)); }
+}
+
+public sealed class ChatFixture(GroupViewModel group, ConversationSearchViewModel? search = null) : ObservableObject, IChatHost
+{
+    private GroupViewModel selectedGroup = group;
+    public GroupViewModel SelectedGroup
+    {
+        get => selectedGroup;
+        set
+        {
+            search?.SetConversation(value);
+            SetProperty(ref selectedGroup, value);
+        }
+    }
+    public ConversationSearchViewModel? Search => search;
+    public SettingsViewModel Settings { get; } = new();
+    public bool HasGroup => true;
+    public bool ShowFirstRun => false;
+    public bool IsLoading => false;
+    public bool ShowsGroupTools => false;
+    public bool CanPopOut => false;
+    public bool ShowsDirectSetup => false;
+    public bool DirectNeedsAccess => false;
+    public string? ServiceErrorText => null;
+    public string? DirectSetupText => null;
+    public string? DirectError => null;
+    public ObservableCollection<object> DirectConnectors { get; } = [];
+    private static readonly ICommand NoOp = new RelayCommand(() => { });
+    public ICommand OpenGroupSettingsCommand => NoOp;
+    public ICommand OpenWorkspaceCommand => NoOp;
+    public ICommand PopOutCommand { get; set; } = NoOp;
+    public ICommand? OpenMemberCommand { get; set; }
+    public ICommand? OpenInviteCommand { get; set; }
+    public ICommand OpenCreateGroupCommand => NoOp;
+    public ICommand RetryCommand => NoOp;
+    public ICommand ChooseDirectConnectorCommand => NoOp;
+    public ICommand SetUpDirectAccessCommand => NoOp;
+}
+
+public sealed class RailFixture
+{
+        public ListCollectionView RailEntries { get; } = new(new ArrayList());
+        public object? SelectedRailEntry { get; set; }
+        public bool IsOverviewOpen { get; set; }
+        public bool ShowsOverviewButton => false;
+        public string RightPanelTitle => "Overview";
+        public int DiscoverCount { get; private set; }
+        public ICommand OpenCreateGroupCommand => new RelayCommand(() => AddCount++);
+        public ICommand OpenFriendsCommand => new RelayCommand(() => DiscoverCount++);
+        public ICommand OpenUsageDashboardCommand { get; } = new RelayCommand(() => { });
+        public ICommand OpenSearchCommand { get; } = new RelayCommand(() => { });
+    public bool IsRailExpanded { get; set; }
+    public bool IsSettingsOpen { get; set; }
+    public bool IsDemo => false;
+    public bool IsConversationsSection { get; set; } = true;
+    public bool IsGroupsSection { get; set; }
+    public bool IsFriendsSection { get; set; }
+    public object? SelectedConversationEntry { get; set; }
+    public object? SelectedGroupEntry { get; set; }
+    public object? SelectedFriend { get; set; }
+    public ListCollectionView ConversationEntries { get; } = new(new ArrayList());
+    public ListCollectionView GroupEntries { get; } = new(new ArrayList());
+    public ListCollectionView Friends { get; } = new(new ArrayList());
+    public string AddInSectionText => "新建群";
+    public int AddCount { get; private set; }
+    public ICommand AddInSectionCommand => new RelayCommand(() => AddCount++);
+    public ICommand PopOutCommand { get; } = new RelayCommand(() => { });
+}

@@ -1,0 +1,82 @@
+using System.Text.Json.Serialization;
+
+namespace HarnessHub.Contracts.Receivers;
+
+public sealed record ReceiverModelOption
+{
+    /// <summary>Optional provider; the model identity is (provider, model_id). Null when the harness has none (receiver-model-settings.md §Provider).</summary>
+    [JsonPropertyName("provider")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Provider { get; init; }
+    [JsonPropertyName("model_id")] public required string ModelId { get; init; }
+    [JsonPropertyName("reasoning_efforts")] public required IReadOnlyList<string> ReasoningEfforts { get; init; }
+    /// <summary>Additional speeds reported by the native model catalog.</summary>
+    [JsonPropertyName("service_tiers")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? ServiceTiers { get; init; }
+    [JsonPropertyName("default_service_tier")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DefaultServiceTier { get; init; }
+}
+
+public sealed record ReceiverModelCatalog
+{
+    [JsonPropertyName("version")] public required string Version { get; init; }
+    [JsonPropertyName("models")] public required IReadOnlyList<ReceiverModelOption> Models { get; init; }
+    /// <summary>The native authentication type used for speed pricing: chatgpt or api.</summary>
+    [JsonPropertyName("speed_billing")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SpeedBilling { get; init; }
+}
+
+public sealed record ReceiverModelSelection
+{
+    [JsonPropertyName("revision")] public required long Revision { get; init; }
+    /// <summary>Optional provider; the model identity is (provider, model_id). Null when the harness has none (receiver-model-settings.md §Provider).</summary>
+    [JsonPropertyName("provider")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Provider { get; init; }
+    [JsonPropertyName("model_id")] public required string ModelId { get; init; }
+    [JsonPropertyName("reasoning_effort")] public string? ReasoningEffort { get; init; }
+}
+
+public sealed record ReceiverModelReceipt
+{
+    [JsonPropertyName("revision")] public required long Revision { get; init; }
+    [JsonPropertyName("state")] public required string State { get; init; }
+    /// <summary>Optional provider; the model identity is (provider, model_id). Null when the harness has none (receiver-model-settings.md §Provider).</summary>
+    [JsonPropertyName("provider")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Provider { get; init; }
+    [JsonPropertyName("model_id")] public required string ModelId { get; init; }
+    [JsonPropertyName("reasoning_effort")] public string? ReasoningEffort { get; init; }
+    [JsonPropertyName("pending_routes")] public int PendingRoutes { get; init; }
+    [JsonPropertyName("applied_routes")] public int AppliedRoutes { get; init; }
+    [JsonPropertyName("error_code")] public string? ErrorCode { get; init; }
+}
+
+public sealed record ReceiverModelSettingsSync
+{
+    [JsonPropertyName("receiver_instance_id")] public required Guid ReceiverInstanceId { get; init; }
+    [JsonPropertyName("catalog")] public required ReceiverModelCatalog Catalog { get; init; }
+    [JsonPropertyName("receipt")] public ReceiverModelReceipt? Receipt { get; init; }
+    /// <summary>receiver-route-model-settings.md §3: only sent when meta.entries.receiver_route_model_overrides is true; omitted keeps old request hashes.</summary>
+    [JsonPropertyName("supports_route_overrides")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? SupportsRouteOverrides { get; init; }
+    /// <summary>Present only when the Hub advertises receiver_branch_model_overrides; old receivers omit it.</summary>
+    [JsonPropertyName("supports_branch_overrides")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? SupportsBranchOverrides { get; init; }
+    /// <summary>Present when the receiver understands service tiers in branch-route overrides and receipts.</summary>
+    [JsonPropertyName("supports_service_tiers")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? SupportsServiceTiers { get; init; }
+    /// <summary>Changed per-route receipts, at most 200 per sync; requires supports_route_overrides=true.</summary>
+    [JsonPropertyName("route_receipts")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<RouteModelReceipt>? RouteReceipts { get; init; }
+}
+
+public sealed record ReceiverModelSettingsView
+{
+    [JsonPropertyName("connector_id")] public required Guid ConnectorId { get; init; }
+    [JsonPropertyName("receiver_instance_id")] public Guid? ReceiverInstanceId { get; init; }
+    [JsonPropertyName("catalog")] public ReceiverModelCatalog? Catalog { get; init; }
+    [JsonPropertyName("revision")] public long Revision { get; init; }
+    [JsonPropertyName("desired")] public ReceiverModelSelection? Desired { get; init; }
+    [JsonPropertyName("receipt")] public ReceiverModelReceipt? Receipt { get; init; }
+    [JsonPropertyName("online")] public bool Online { get; init; }
+    /// <summary>Every route of this connector with route revision &gt; 0; only for an instance that declared supports_route_overrides.</summary>
+    [JsonPropertyName("route_overrides")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<RouteModelOverrideView>? RouteOverrides { get; init; }
+}
+
+public sealed record RequestReceiverModelSettingsCommand
+{
+    [JsonPropertyName("expected_catalog_version")] public required string ExpectedCatalogVersion { get; init; }
+    [JsonPropertyName("expected_revision")] public required long ExpectedRevision { get; init; }
+    /// <summary>Optional provider; the model identity is (provider, model_id). Null when the harness has none (receiver-model-settings.md §Provider).</summary>
+    [JsonPropertyName("provider")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Provider { get; init; }
+    [JsonPropertyName("model_id")] public required string ModelId { get; init; }
+    [JsonPropertyName("reasoning_effort")] public string? ReasoningEffort { get; init; }
+}

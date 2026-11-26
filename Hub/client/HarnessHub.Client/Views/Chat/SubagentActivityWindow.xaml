@@ -1,0 +1,471 @@
+<!-- 小帮手活动历史独立窗口（2026-11-24）：复用好友执行详情窗口（ActivityDetailWindow）与活动时间线（WorkTimelineTemplates）的视觉与交互。
+     支持同时打开多个不同帮手的窗口；再次点击同一帮手激活已有窗口。
+     展示：头部（帮手标题 / 所属好友 / 状态 / 用时 / 关闭）、运行中最新活动与未确认提示、操作历史时间线（Tool + 时间 + 可选 Summary / Status / DurationMs / ExitCode，缺字段留空不捏造）、以及可选的帮手说明与结果复制区。
+     DataContext = BackgroundTaskItemViewModel。 -->
+<Window x:Class="HarnessHub.Client.Views.Chat.SubagentActivityWindow" Style="{StaticResource MemberPanelWindow}"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+        xmlns:background="clr-namespace:HarnessHub.Client.ViewModels.Background"
+        Title="{Binding WindowTitle}" Width="440" Height="640" MinWidth="340" MinHeight="320" WindowStartupLocation="CenterOwner">
+    <Window.Resources>
+        <Style x:Key="WorkCardFrame" TargetType="Border" BasedOn="{StaticResource Secondary.MonitorCard}" />
+        <Style x:Key="TinyChip" TargetType="Border" BasedOn="{StaticResource Secondary.MonitorChip}">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+            <Setter Property="TextElement.FontSize" Value="10.5" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.TextMuted}" />
+        </Style>
+        <Style x:Key="SectionLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="CopyButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="DockPanel.Dock" Value="Right" />
+        </Style>
+        <Style x:Key="CodeBlock" TargetType="TextBox" BasedOn="{StaticResource SelectableText}">
+            <Setter Property="FontFamily" Value="{StaticResource Font.Code}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="IsTabStop" Value="True" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        </Style>
+
+        <!-- 一条操作历史（沿用 WorkTimelineTemplates.xaml 视觉：竖轨 + 节点图标 + 行卡；缺省字段保持隐藏留空） -->
+        <DataTemplate x:Key="OperationTimelineTemplate" DataType="{x:Type background:BackgroundTaskOperationItem}">
+            <Grid AutomationProperties.Name="{Binding AccessibleName}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="32" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Rectangle Width="2" HorizontalAlignment="Center" Fill="{DynamicResource Brush.Border}" IsHitTestVisible="False" />
+                <controls:LiquidBorder x:Name="Node" Width="26" Height="26" CornerRadius="9" VerticalAlignment="Top" Margin="0,7,0,0" IsRow="True"
+                                       Background="{DynamicResource Brush.Liquid.Row}" BorderBrush="{DynamicResource Brush.Liquid.RowRim}" BorderThickness="1">
+                    <controls:HubIcon x:Name="NodeIcon" Kind="{Binding CategoryIcon}" Width="14" Height="14" Foreground="{DynamicResource Brush.TextMuted}" />
+                </controls:LiquidBorder>
+                <controls:LiquidBorder Grid.Column="1" Margin="6,3,0,3" Padding="10,6" CornerRadius="11"
+                                       Background="{DynamicResource Brush.Liquid.Row}" IsRow="True"
+                                       BorderBrush="{DynamicResource Brush.Liquid.RowRim}" BorderThickness="1">
+                    <StackPanel>
+                        <DockPanel ToolTip="{Binding FullTimeText}">
+                            <TextBlock x:Name="OpTimeText" DockPanel.Dock="Right" Text="{Binding TimeText}" FontFamily="{StaticResource Font.Code}"
+                                       FontSize="10.5" Margin="8,1,0,0" VerticalAlignment="Top" Foreground="{DynamicResource Brush.TextSubtle}" />
+                            <TextBlock x:Name="OpHeadline" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}">
+                                <Run Text="{Binding CategoryPrefix, Mode=OneWay}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" /><Run
+                                     Text="{Binding Title, Mode=OneWay}" FontSize="12.5" FontWeight="SemiBold" />
+                            </TextBlock>
+                        </DockPanel>
+                        <!-- 仅渲染实际已上报的列：Status / ExitCode / DurationMs + 原始 Tool 名；未上报字段不占位不捏造 -->
+                        <WrapPanel Margin="0,5,0,0" Visibility="{Binding HasMetadataRow, Converter={StaticResource VisibleWhen}}">
+                            <Border x:Name="StatusChip" CornerRadius="6" Padding="5,1,7,1" Margin="0,0,5,2" Background="{DynamicResource Brush.Hover}"
+                                    Visibility="{Binding HasStatus, Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal">
+                                    <Grid Width="11" Height="11" VerticalAlignment="Center">
+                                        <controls:HubIcon x:Name="StatusIcon" Kind="{Binding StatusIcon}" Width="11" Height="11" Foreground="{DynamicResource Brush.TextMuted}" />
+                                        <Ellipse x:Name="Spinner" StrokeThickness="1.8" Stroke="{DynamicResource Brush.AccentStrong}" StrokeDashArray="2.6,1.6"
+                                                 Visibility="Collapsed" />
+                                    </Grid>
+                                    <TextBlock x:Name="StatusText" Text="{Binding StatusLabel}" FontSize="11" Margin="4,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
+                                </StackPanel>
+                            </Border>
+                            <Border x:Name="ExitChip" CornerRadius="6" Padding="6,1" Margin="0,0,5,2" Background="{DynamicResource Brush.Hover}"
+                                    Visibility="{Binding HasExitCode, Converter={StaticResource VisibleWhen}}">
+                                <TextBlock x:Name="ExitText" Text="{Binding ExitCodeText}" FontSize="11" FontFamily="{StaticResource Font.Code}" Foreground="{DynamicResource Brush.TextMuted}" />
+                            </Border>
+                            <Border x:Name="DurationChip" CornerRadius="6" Padding="6,1" Margin="0,0,5,2" Background="{DynamicResource Brush.Hover}"
+                                    Visibility="{Binding HasDuration, Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal">
+                                    <controls:HubIcon Kind="History" Width="11" Height="11" Foreground="{DynamicResource Brush.TextMuted}" />
+                                    <TextBlock x:Name="DurationText" Text="{Binding DurationText}" FontSize="11" FontFamily="{StaticResource Font.Code}" Margin="4,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
+                                </StackPanel>
+                            </Border>
+                            <Border x:Name="RawToolChip" CornerRadius="6" Padding="6,1" Margin="0,0,5,2" Background="{DynamicResource Brush.Surface.Sunken}"
+                                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" ToolTip="原始工具名"
+                                    Visibility="{Binding HasRawTool, Converter={StaticResource VisibleWhen}}">
+                                <TextBlock x:Name="RawToolText" Text="{Binding Tool}" FontSize="10.5" FontFamily="{StaticResource Font.Code}" Foreground="{DynamicResource Brush.TextSubtle}" />
+                            </Border>
+                        </WrapPanel>
+
+                        <!-- 原生文件目标列表（最多 8 项；未确认完成时统一展示为「目标 · …」，不编造完成态或未知行数） -->
+                        <ItemsControl x:Name="OpFilesList" ItemsSource="{Binding Files}" Margin="0,6,0,0" Focusable="False"
+                                      Visibility="{Binding HasFiles, Converter={StaticResource VisibleWhen}}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type background:BackgroundTaskOperationFileItem}">
+                                    <DockPanel Margin="0,2" AutomationProperties.Name="{Binding AccessibleName}">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                    Visibility="{Binding HasLines, Converter={StaticResource VisibleWhen}}">
+                                            <TextBlock x:Name="FileAddedText" Text="{Binding AddedText}" FontFamily="{StaticResource Font.Code}" FontSize="10.5"
+                                                       FontWeight="SemiBold" Foreground="{DynamicResource Brush.Diff.Added}"
+                                                       Visibility="{Binding HasAdded, Converter={StaticResource VisibleWhen}}" />
+                                            <TextBlock x:Name="FileRemovedText" Text="{Binding RemovedText}" FontFamily="{StaticResource Font.Code}" FontSize="10.5"
+                                                       FontWeight="SemiBold" Margin="4,0,0,0" Foreground="{DynamicResource Brush.Diff.Removed}"
+                                                       Visibility="{Binding HasRemoved, Converter={StaticResource VisibleWhen}}" />
+                                        </StackPanel>
+                                        <Border x:Name="FileKindChip" DockPanel.Dock="Left" CornerRadius="5" Padding="5,1" Margin="0,0,6,0"
+                                                VerticalAlignment="Center" Background="{DynamicResource Brush.Hover}">
+                                            <TextBlock x:Name="FileKindText" Text="{Binding KindLabel}" FontSize="10.5"
+                                                       Foreground="{DynamicResource Brush.TextMuted}" />
+                                        </Border>
+                                        <TextBlock x:Name="FilePathText" Text="{Binding DisplayPath}" FontFamily="{StaticResource Font.Code}" FontSize="11"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text}"
+                                                   ToolTip="{Binding DisplayPath}" />
+                                    </DockPanel>
+                                    <DataTemplate.Triggers>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding IsConfirmedCompleted}" Value="True" />
+                                                <Condition Binding="{Binding KindKey}" Value="added" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter TargetName="FileKindChip" Property="Background" Value="{DynamicResource Brush.Change.AddedSoft}" />
+                                            <Setter TargetName="FileKindText" Property="Foreground" Value="{DynamicResource Brush.Change.Added}" />
+                                        </MultiDataTrigger>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding IsConfirmedCompleted}" Value="True" />
+                                                <Condition Binding="{Binding KindKey}" Value="modified" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter TargetName="FileKindChip" Property="Background" Value="{DynamicResource Brush.Change.ModifiedSoft}" />
+                                            <Setter TargetName="FileKindText" Property="Foreground" Value="{DynamicResource Brush.Change.Modified}" />
+                                        </MultiDataTrigger>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding IsConfirmedCompleted}" Value="True" />
+                                                <Condition Binding="{Binding KindKey}" Value="deleted" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter TargetName="FileKindChip" Property="Background" Value="{DynamicResource Brush.Change.DeletedSoft}" />
+                                            <Setter TargetName="FileKindText" Property="Foreground" Value="{DynamicResource Brush.Change.Deleted}" />
+                                        </MultiDataTrigger>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding IsConfirmedCompleted}" Value="True" />
+                                                <Condition Binding="{Binding KindKey}" Value="renamed" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter TargetName="FileKindChip" Property="Background" Value="{DynamicResource Brush.Change.RenamedSoft}" />
+                                            <Setter TargetName="FileKindText" Property="Foreground" Value="{DynamicResource Brush.Change.Renamed}" />
+                                        </MultiDataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- 群消息回执跳转入口：仅在有已确认 MessageId 时显示 -->
+                        <Button x:Name="JumpMessageButton" HorizontalAlignment="Left" Margin="0,6,0,0" Padding="8,3"
+                                Style="{StaticResource GhostButton}" Click="OnJumpMessageClick"
+                                Visibility="{Binding HasMessageId, Converter={StaticResource VisibleWhen}}"
+                                AutomationProperties.Name="查看原消息">
+                            <StackPanel Orientation="Horizontal">
+                                <controls:HubIcon Kind="Chat" Width="12" Height="12" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                <TextBlock Text="查看原消息" FontSize="11.5" Margin="5,0,0,0" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </controls:LiquidBorder>
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                    <Setter TargetName="StatusIcon" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Spinner" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="Spinner" Property="behaviors:WorkMotion.Spin" Value="True" />
+                    <Setter TargetName="StatusChip" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                    <Setter TargetName="StatusText" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                    <Setter TargetName="Node" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
+                    <Setter TargetName="NodeIcon" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding StatusKey}" Value="completed">
+                    <Setter TargetName="StatusIcon" Property="Foreground" Value="{DynamicResource Brush.Work.Done}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding StatusKey}" Value="failed">
+                    <Setter TargetName="StatusChip" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                    <Setter TargetName="StatusIcon" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                    <Setter TargetName="StatusText" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                    <Setter TargetName="Node" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
+                    <Setter TargetName="NodeIcon" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding StatusKey}" Value="cancelled">
+                    <Setter TargetName="StatusChip" Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
+                    <Setter TargetName="StatusIcon" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                    <Setter TargetName="StatusText" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsNonZeroExit}" Value="True">
+                    <Setter TargetName="ExitChip" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                    <Setter TargetName="ExitText" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </Window.Resources>
+
+    <controls:LiquidBorder x:Name="DetailSurface" Style="{StaticResource MemberPanelSurface}">
+        <DockPanel Margin="16,14,16,12">
+            <!-- 头部：与 ActivityDetailWindow 一致的可拖动无边框标题栏 -->
+            <DockPanel x:Name="WindowHeader" DockPanel.Dock="Top" Margin="0,0,0,10" Background="Transparent" behaviors:WindowDrag.IsEnabled="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                    <Button x:Name="HeaderRetryButton" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,4,0"
+                            Command="{Binding RetryHistoryCommand}" ToolTip="重新读取操作历史" AutomationProperties.Name="重新读取操作历史"
+                            Visibility="{Binding CanRetryHistory, Converter={StaticResource VisibleWhen}}">
+                        <controls:HubIcon Kind="Refresh" Width="13" Height="13" />
+                    </Button>
+                    <Button x:Name="DetailMinimize" Style="{StaticResource IconButton}" Width="28" Height="28"
+                            Command="{x:Static SystemCommands.MinimizeWindowCommand}" Content="&#xE921;" FontFamily="{DynamicResource Font.Icon}" FontSize="12"
+                            ToolTip="最小化" AutomationProperties.Name="最小化" />
+                    <Button x:Name="DetailClose" Style="{StaticResource IconButton}" Width="28" Height="28"
+                            Click="OnCloseClick" ToolTip="关闭（Esc）" AutomationProperties.Name="关闭">
+                        <controls:HubIcon Kind="Close" Width="12" Height="12" />
+                    </Button>
+                </StackPanel>
+                <Grid DockPanel.Dock="Left" Width="46" Height="46" VerticalAlignment="Center">
+                    <Ellipse Fill="{DynamicResource Brush.Change.RenamedSoft}" />
+                    <controls:HubIcon Kind="Sparkle" Width="20" Height="20" Foreground="{DynamicResource Brush.Change.Renamed}" />
+                    <Border Width="24" Height="24" CornerRadius="12" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-2,-2"
+                            Background="{DynamicResource Brush.Surface.Card}" Padding="1.5">
+                        <controls:Avatar Size="21" Initial="{Binding Owner.Initial}" StartColor="{Binding Owner.StartColor}" EndColor="{Binding Owner.EndColor}"
+                                         ImageSource="{Binding Owner.Image}" />
+                    </Border>
+                </Grid>
+                <StackPanel Margin="12,0,8,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="HeaderTitle" Text="{Binding Title}" FontSize="16" FontWeight="SemiBold" FontFamily="{StaticResource Font.Display}"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}" Foreground="{DynamicResource Brush.Text}" />
+                    <WrapPanel Margin="0,3,0,0">
+                        <TextBlock Text="{Binding OwnerLine}" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,6,0" />
+                        <Border x:Name="HeaderStatusPill" CornerRadius="7" Padding="6,1,7,1" Margin="0,0,6,0" VerticalAlignment="Center"
+                                BorderThickness="1" BorderBrush="{DynamicResource Brush.SelectedOutline}">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding StatusKey}" Value="running">
+                                            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding StatusKey}" Value="completed">
+                                            <Setter Property="Background" Value="{DynamicResource Brush.Change.AddedSoft}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding StatusKey}" Value="failed">
+                                            <Setter Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding StatusKey}" Value="cancelled">
+                                            <Setter Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <StackPanel Orientation="Horizontal">
+                                <Grid Width="9" Height="9" Margin="0,0,4,0" VerticalAlignment="Center"
+                                      Visibility="{Binding IsLiveRunning, Converter={StaticResource VisibleWhen}}">
+                                    <Ellipse Fill="{DynamicResource Brush.Work.Halo}" RenderTransformOrigin="0.5,0.5" behaviors:WorkMotion.Halo="True" IsHitTestVisible="False" />
+                                    <Ellipse Width="5" Height="5" Fill="{DynamicResource Brush.Work.Halo}" />
+                                </Grid>
+                                <TextBlock x:Name="HeaderStatusText" Text="{Binding StatusText}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"
+                                           behaviors:LiveRegion.IsLive="True">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding StatusKey}" Value="running">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding StatusKey}" Value="completed">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Change.Added}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding StatusKey}" Value="failed">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding StatusKey}" Value="cancelled">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+                        <TextBlock Text="{Binding ElapsedText}" FontFamily="{StaticResource Font.Code}" FontSize="11.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,0,6,0"
+                                   Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
+                        <Border Style="{StaticResource TinyChip}" Background="{DynamicResource Brush.WarningSoft}"
+                                Visibility="{Binding IsLastKnown, Converter={StaticResource VisibleWhen}}">
+                            <TextBlock Text="上次" Foreground="{DynamicResource Brush.Warning}" />
+                        </Border>
+                    </WrapPanel>
+                </StackPanel>
+            </DockPanel>
+
+            <!-- 状态未确认提示（上次记录为运行中） -->
+            <Border x:Name="UnconfirmedBanner" DockPanel.Dock="Top" Margin="0,0,0,8" Style="{StaticResource Secondary.CalloutWarning}" Padding="10,7"
+                    Visibility="{Binding HasStatusNote, Converter={StaticResource VisibleWhen}}">
+                <TextBlock Text="{Binding StatusNote}" FontSize="11.5" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" />
+            </Border>
+
+            <!-- 正在运行时的最新活动条（沿用 ActivityDetailWindow 的 RunningBlock 风格，只显示真实上报的 LatestActivity） -->
+            <controls:LiquidBorder x:Name="RunningBlock" DockPanel.Dock="Top" Margin="0,0,0,10" Padding="10,8" CornerRadius="12"
+                                   Background="{DynamicResource Brush.AccentSoft}" BorderBrush="{DynamicResource Brush.SelectedOutline}" BorderThickness="1">
+                <controls:LiquidBorder.Style>
+                    <Style TargetType="controls:LiquidBorder">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding IsLiveRunning}" Value="True" />
+                                    <Condition Binding="{Binding HasLatestActivity}" Value="True" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="Visibility" Value="Visible" />
+                            </MultiDataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </controls:LiquidBorder.Style>
+                <DockPanel>
+                    <controls:HubIcon DockPanel.Dock="Left" Kind="Activity" Width="13" Height="13" Margin="0,1,6,0" VerticalAlignment="Top"
+                                      Foreground="{DynamicResource Brush.AccentStrong}" />
+                    <TextBlock x:Name="RunningActivityText" Text="{Binding LatestActivity}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"
+                               Foreground="{DynamicResource Brush.AccentStrong}" />
+                </DockPanel>
+            </controls:LiquidBorder>
+
+            <!-- 元信息胶囊（起止时间 / 模型 / 帮手类型 / 观察到的操作数） -->
+            <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                <Border Style="{StaticResource TinyChip}" Margin="0,0,6,4">
+                    <DockPanel>
+                        <controls:HubIcon DockPanel.Dock="Left" Kind="History" Width="11" Height="11" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          Foreground="{DynamicResource Brush.TextMuted}" />
+                        <TextBlock Text="{Binding TimesText}" FontFamily="{StaticResource Font.Code}" Margin="4,0,0,0" TextWrapping="Wrap" />
+                    </DockPanel>
+                </Border>
+                <Border Style="{StaticResource TinyChip}" Margin="0,0,6,4" Visibility="{Binding HasModel, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock Text="{Binding Model}" FontFamily="{StaticResource Font.Code}" MaxWidth="180" TextTrimming="CharacterEllipsis" />
+                </Border>
+                <Border Style="{StaticResource TinyChip}" Margin="0,0,6,4" Visibility="{Binding HasAgentLabel, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock Text="{Binding AgentLabel}" FontFamily="{StaticResource Font.Code}" MaxWidth="220" TextTrimming="CharacterEllipsis" />
+                </Border>
+                <Border Style="{StaticResource TinyChip}" Margin="0,0,6,4" Visibility="{Binding HasActivityCount, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock Text="{Binding ActivityText}" FontFamily="{StaticResource Font.Code}" />
+                </Border>
+            </WrapPanel>
+
+            <!-- 可选的帮手说明与结果区（停靠底部、紧凑可滚可复制，把主视口留给活动历史时间线） -->
+            <StackPanel x:Name="DetailsFooter" DockPanel.Dock="Bottom" Margin="0,10,0,0">
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Setter Property="Visibility" Value="Visible" />
+                        <Style.Triggers>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding HasDetail}" Value="False" />
+                                    <Condition Binding="{Binding HasResult}" Value="False" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </MultiDataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+                <StackPanel x:Name="DetailSection" Visibility="{Binding HasDetail, Converter={StaticResource VisibleWhen}}" Margin="0,0,0,8">
+                    <DockPanel Margin="0,0,0,4">
+                        <Button Style="{StaticResource CopyButton}" Command="{Binding CopyDetailCommand}" ToolTip="复制"
+                                AutomationProperties.Name="{Binding DetailLabel, StringFormat=复制{0}}">
+                            <controls:HubIcon Kind="Copy" Width="13" Height="13" />
+                        </Button>
+                        <TextBlock Text="{Binding DetailLabel}" Style="{StaticResource SectionLabel}" />
+                    </DockPanel>
+                    <Border Style="{StaticResource Secondary.InsetPanel}" Padding="9,7">
+                        <ScrollViewer MaxHeight="96" Style="{StaticResource DialogScrollViewer}">
+                            <TextBox Style="{StaticResource CodeBlock}" Text="{Binding Detail, Mode=OneWay}" AutomationProperties.Name="{Binding DetailLabel}" />
+                        </ScrollViewer>
+                    </Border>
+                </StackPanel>
+                <StackPanel x:Name="ResultSection" Visibility="{Binding HasResult, Converter={StaticResource VisibleWhen}}">
+                    <DockPanel Margin="0,0,0,4">
+                        <Button Style="{StaticResource CopyButton}" Command="{Binding CopyResultCommand}" ToolTip="复制" AutomationProperties.Name="复制结果">
+                            <controls:HubIcon Kind="Copy" Width="13" Height="13" />
+                        </Button>
+                        <TextBlock Text="结果" Style="{StaticResource SectionLabel}" />
+                        <TextBlock Text="较早的输出已省略" FontSize="10.5" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}"
+                                   Visibility="{Binding ResultTruncated, Converter={StaticResource VisibleWhen}}" />
+                    </DockPanel>
+                    <Border Style="{StaticResource Secondary.InsetPanel}" Padding="9,7">
+                        <ScrollViewer MaxHeight="110" Style="{StaticResource DialogScrollViewer}">
+                            <TextBox Style="{StaticResource CodeBlock}" Text="{Binding Result, Mode=OneWay}" FontFamily="{StaticResource Font.Ui}" FontSize="12"
+                                     AutomationProperties.Name="结果" />
+                        </ScrollViewer>
+                    </Border>
+                </StackPanel>
+            </StackPanel>
+
+            <!-- 主体：活动历史时间线卡片 -->
+            <Border Style="{StaticResource WorkCardFrame}" Padding="12,10,12,10">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <Button x:Name="RetryHistoryButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="11.5"
+                                Content="重试" Command="{Binding RetryHistoryCommand}" AutomationProperties.Name="重新读取操作历史"
+                                Visibility="{Binding CanRetryHistory, Converter={StaticResource VisibleWhen}}" />
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <controls:HubIcon Kind="Activity" Width="14" Height="14" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="HistoryHeadingText" Text="{Binding HistoryHeading}" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Text}" Margin="6,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </DockPanel>
+                    <TextBlock x:Name="HistoryStaleNotice" DockPanel.Dock="Top" Text="{Binding HistoryStaleText}" FontSize="11"
+                               Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="0,0,0,6"
+                               Visibility="{Binding IsHistoryStale, Converter={StaticResource VisibleWhen}}" />
+                    <TextBlock x:Name="JumpNoticeText" DockPanel.Dock="Top" FontSize="11"
+                               Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="0,0,0,6"
+                               Visibility="Collapsed" behaviors:LiveRegion.IsLive="True" />
+
+                    <Grid>
+                        <!-- 空 / 读取中 / 旧版本 / 未上报 / 404 / 失败状态 -->
+                        <StackPanel x:Name="HistoryMessagePanel" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16"
+                                    Visibility="{Binding HasHistoryMessage, Converter={StaticResource VisibleWhen}}">
+                            <controls:HubIcon Kind="Refresh" Width="18" Height="18" HorizontalAlignment="Center" Margin="0,0,0,8"
+                                              Foreground="{DynamicResource Brush.TextSubtle}" behaviors:WorkMotion.Spin="{Binding IsHistoryLoading}"
+                                              Visibility="{Binding IsHistoryLoading, Converter={StaticResource VisibleWhen}}" />
+                            <TextBlock x:Name="HistoryMessageText" Text="{Binding HistoryMessage}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
+                                       TextWrapping="Wrap" TextAlignment="Center" behaviors:LiveRegion.IsLive="True" />
+                        </StackPanel>
+
+                        <!-- 时间线列表（旧到新，真虚拟化；后续文件与消息详情行继续挂在同一时间线模板内） -->
+                        <ListBox x:Name="OperationsList" ItemsSource="{Binding Operations}" ItemTemplate="{StaticResource OperationTimelineTemplate}"
+                                 Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="True"
+                                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                 VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="1,1" VirtualizingPanel.CacheLengthUnit="Page"
+                                 KeyboardNavigation.TabNavigation="Continue" FocusVisualStyle="{x:Null}"
+                                 Margin="-4,0,-8,0"
+                                 AutomationProperties.Name="{Binding HistoryHeading}"
+                                 Visibility="{Binding HasOperations, Converter={StaticResource VisibleWhen}}">
+                            <ListBox.Template>
+                                <ControlTemplate TargetType="ListBox">
+                                    <ScrollViewer x:Name="PART_TimelineScroll" Style="{StaticResource PageScrollViewer}"
+                                                  CanContentScroll="True" Padding="4,0,8,0"
+                                                  ScrollChanged="OnTimelineScrollChanged">
+                                        <ItemsPresenter />
+                                    </ScrollViewer>
+                                </ControlTemplate>
+                            </ListBox.Template>
+                            <ListBox.ItemsPanel>
+                                <ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate>
+                            </ListBox.ItemsPanel>
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="Padding" Value="0" />
+                                    <Setter Property="Focusable" Value="False" />
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="ListBoxItem"><ContentPresenter /></ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                        </ListBox>
+
+                        <!-- 阅读较早记录时有新操作到达：不强抢滚动位置，提供一键回到最新 -->
+                        <Button x:Name="NewActivityButton" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="8,0,8,8" Padding="10,4"
+                                Panel.ZIndex="10" Style="{StaticResource SoftButton}" Visibility="Collapsed" Click="OnNewActivityClick"
+                                Effect="{DynamicResource Effect.Floating}"
+                                AutomationProperties.Name="有新的活动，回到最新" Content="有新的活动 · 回到最新" />
+                    </Grid>
+                </DockPanel>
+            </Border>
+        </DockPanel>
+    </controls:LiquidBorder>
+</Window>

@@ -1,0 +1,103 @@
+<Window x:Class="HarnessHub.Client.Views.Settings.AddSkillWindow" Style="{StaticResource HubWindow}"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        Title="{Binding Title}" Width="560" Height="660" MinWidth="420" MinHeight="480"
+        behaviors:HubWindowChrome.TitleIcon="Extensions"
+        WindowStartupLocation="CenterOwner" behaviors:HubWindowChrome.UseBackdrop="False"
+        FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
+        Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Ideal" AutomationProperties.Name="{Binding Title}">
+    <Border Style="{StaticResource Secondary.CanvasSurface}">
+        <DockPanel>
+            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
+                <StackPanel>
+                    <DockPanel Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}" Margin="0,0,0,10">
+                        <Button DockPanel.Dock="Right" Content="重试" Command="{Binding RetryCommand}" Style="{StaticResource CardSecondaryButton}" Margin="10,0,0,0"
+                                Visibility="{Binding ShowRetry, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="用同一幂等键重试添加 Skill" />
+                        <TextBlock Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" Margin="0" VerticalAlignment="Center" behaviors:LiveRegion.IsLive="True" />
+                    </DockPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="关闭" Click="OnClose" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="关闭添加 Skill" />
+                        <Button Content="{Binding SubmitText}" Command="{Binding SubmitCommand}" IsEnabled="{Binding CanSubmit}"
+                                Style="{StaticResource CardPrimaryButton}"
+                                ToolTip="把目标接收端上的 SKILL.md 路径发给 Hub 排队；接收端回执后即保存"
+                                ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                AutomationProperties.Name="发送添加 Skill 请求"
+                                AutomationProperties.HelpText="把目标接收端上的 SKILL.md 路径发给 Hub 排队；接收端回执后即保存" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="22,14,22,18">
+                <StackPanel>
+                    <Border Style="{StaticResource Secondary.SectionPanel}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <Button DockPanel.Dock="Right" Content="重新读取" Command="{Binding ReloadTargetsCommand}" Style="{StaticResource GhostButton}"
+                                        FontSize="12" Padding="8,4" Margin="8,0,0,0" AutomationProperties.Name="重新读取接收端状态" />
+                                <TextBlock Text="目标接收端" Style="{StaticResource Secondary.FieldLabel}" Margin="0" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <ComboBox x:Name="ReceiverBox" Style="{StaticResource Secondary.ComboBox}"
+                                      ItemsSource="{Binding Targets}" SelectedItem="{Binding SelectedTarget, Mode=TwoWay}"
+                                      ToolTip="Hub 只向目标接收端转发 SKILL.md 路径请求，不读写对方磁盘；接收端回执后即保存"
+                                      AutomationProperties.Name="目标接收端" AutomationProperties.HelpText="显示好友名、Harness 名和在线状态；离线可选，连接失效的不可选">
+                                <ComboBox.ItemContainerStyle>
+                                    <Style TargetType="ComboBoxItem" BasedOn="{StaticResource Secondary.ComboBoxItem}">
+                                        <Setter Property="IsEnabled" Value="{Binding IsSelectable}" />
+                                    </Style>
+                                </ComboBox.ItemContainerStyle>
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{Binding Display}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding OnlineText}" Style="{StaticResource Text.Caption}" Margin="10,0,0,0" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Text="正在读取接收端…" Style="{StaticResource Secondary.Hint}" Margin="2,6,0,0"
+                                       Visibility="{Binding IsLoadingTargets, Converter={StaticResource VisibleWhen}}" />
+                            <TextBlock Text="没有可用的接收端。先让好友接入 Harness，再来添加 Skill。" Style="{StaticResource Secondary.Hint}" Margin="2,6,0,0"
+                                       Visibility="{Binding IsTargetListEmpty, Converter={StaticResource VisibleWhen}}" />
+                            <TextBlock Text="{Binding TargetWarning}" Style="{StaticResource Secondary.Hint}" Margin="2,6,0,0"
+                                       Foreground="{DynamicResource Brush.Warning}" Visibility="{Binding ShowTargetWarning, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
+
+                            <Border Style="{StaticResource Secondary.HairlineDivider}" Margin="0,14,0,12" />
+
+                            <TextBlock Text="接收端上的 SKILL.md 路径" Style="{StaticResource Secondary.FieldLabel}" />
+                            <TextBox x:Name="PathBox" Style="{StaticResource FormTextBox}" FontFamily="{DynamicResource Font.Code}" FontSize="13"
+                                     Text="{Binding SkillPath, UpdateSourceTrigger=PropertyChanged}" MaxLength="4096"
+                                     AutomationProperties.Name="接收端 SKILL.md 绝对路径" AutomationProperties.HelpText="接收端机器上的绝对路径，必须以 SKILL.md 结尾；这里不浏览本机文件" />
+                            <TextBlock Text="{Binding PathExample}" Style="{StaticResource Secondary.Hint}" Margin="2,5,0,0" />
+
+                            <TextBlock Text="名字（可选）" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
+                            <TextBox Style="{StaticResource FormTextBox}" Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="200" AutomationProperties.Name="Skill 名字" />
+
+                            <TextBlock Text="说明（可选）" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
+                            <TextBox Style="{StaticResource FormTextBox}" Text="{Binding Description, UpdateSourceTrigger=PropertyChanged}" MaxLength="1000"
+                                     TextWrapping="Wrap" AcceptsReturn="True" MinHeight="58" MaxHeight="100" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Skill 说明" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Secondary.InsetPanel}" Visibility="{Binding HasReceipt, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="{Binding RefreshReceiptText}" Command="{Binding RefreshReceiptCommand}" Style="{StaticResource GhostButton}"
+                                        Margin="8,0,0,0" AutomationProperties.Name="重新读取这条 Skill 请求的状态" />
+                                <TextBlock Text="{Binding StatusText}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" behaviors:LiveRegion.IsLive="True" />
+                            </DockPanel>
+                            <TextBlock Text="{Binding ReceiptPath}" Style="{StaticResource Secondary.Hint}" FontFamily="{DynamicResource Font.Code}" Margin="0,4,0,0" />
+                            <TextBlock Text="{Binding StageSentText}" Style="{StaticResource Text.Body}" FontSize="13" Margin="0,8,0,0" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding StageSavedText}" Style="{StaticResource Text.Body}" FontSize="13" Margin="0,3,0,0" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding StageCatalogText}" Style="{StaticResource Text.Body}" FontSize="13" Margin="0,3,0,0" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding StatusDetail}" Style="{StaticResource Secondary.Hint}" Margin="0,7,0,0" />
+                            <TextBlock Text="修改内容后再次发送会生成新的请求，不会复用旧的回执。" Style="{StaticResource Secondary.Hint}" Margin="0,6,0,0"
+                                       Visibility="{Binding ShowsResendHint, Converter={StaticResource VisibleWhen}}" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</Window>

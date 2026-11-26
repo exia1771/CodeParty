@@ -1,0 +1,24 @@
+{
+  "hub": {
+    "base_url": "http://127.0.0.1:5617",
+    "token_env": "HARNESSHUB_TOKEN",
+    "credential_env": "HARNESSHUB_RECEIVER_CREDENTIAL",
+    "suggested_name": "Antigravity",
+    "browse_roots": []
+  },
+  "antigravity": {
+    "executable": "/absolute/path/to/agy",
+    "home": "/absolute/path/to/dedicated-antigravity-home",
+    "workspace": "/absolute/path/to/workspace",
+    "model": null,
+    "reasoning_effort": null
+  },
+  "state_dir": "/absolute/path/to/connector-state",
+  "models": [],
+  "poll": {
+    "inbox_ms": 2000,
+    "discovery_ms": 10000,
+    "backoff_ms": [1000, 2000, 5000, 10000, 30000],
+    "permission_timeout_ms": 600000
+  }
+}

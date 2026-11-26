@@ -1,0 +1,437 @@
+using System.Collections.ObjectModel;
+using System.Windows.Input;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Decisions;
+
+namespace HarnessHub.Client.ViewModels.Decisions;
+
+/// <summary>
+/// The group's own Decision rules (opened from 「全部成员」). Rules are saved per group; eligibility is projected for the
+/// branch being viewed, so a temporary friend of another branch shows "不在当前分支" instead of being rebound. The list
+/// is read-only; editing opens the rule-set window and importing opens the preset import window.
+/// </summary>
+public sealed class DecisionProjectRulesViewModel : ObservableObject
+{
+    private readonly ServiceGateway gateway;
+    private readonly Guid projectId;
+    private readonly Guid? teamId;
+    private readonly Func<Guid?> branchId;
+    private readonly Func<Guid, bool>? isInGroup;
+    private DecisionProjectRulesView? view;
+    private DecisionRuleSetEditorViewModel? editor;
+    private DecisionImportViewModel? importer;
+    private bool loading;
+    private long epoch;
+    private string? error, notice;
+
+    public DecisionProjectRulesViewModel(ServiceGateway gateway, Guid projectId, Guid? teamId, string groupName, Func<Guid?> branchId,
+        Func<Guid, bool>? isInGroup = null)
+    {
+        this.gateway = gateway;
+        this.projectId = projectId;
+        this.teamId = teamId;
+        this.branchId = branchId;
+        this.isInGroup = isInGroup;
+        GroupName = groupName;
+        EditCommand = new RelayCommand(OpenEditor, () => view is not null && !loading);
+        ImportCommand = new RelayCommand(OpenImport, () => view is not null && !loading && teamId is not null);
+        RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => !loading);
+    }
+
+    public Guid ProjectId => projectId;
+    public string GroupName { get; }
+    public string Title => $"Decision 调度规则 · {GroupName}";
+    public ObservableCollection<DecisionRuleRow> Rules { get; } = [];
+    public ICommand EditCommand { get; }
+    public ICommand ImportCommand { get; }
+    public ICommand RefreshCommand { get; }
+    public event Action<DecisionRuleSetEditorViewModel>? EditorRequested;
+    public event Action<DecisionImportViewModel>? ImportRequested;
+    public event Action? WindowClosed;
+
+    public bool IsLoading => loading && view is null;
+    public bool IsEmpty => view is not null && Rules.Count == 0;
+    public int InvalidCount => Rules.Count(rule => !rule.IsAvailable);
+    public bool HasInvalid => InvalidCount > 0;
+    public string SummaryText => view is null
+        ? string.Empty
+        : HasInvalid
+            ? $"{Rules.Count} 条规则，{InvalidCount} 条暂不可用（不会被推荐，保留以便好友重新加入后恢复）"
+            : $"{Rules.Count} 条规则";
+    public string BranchNote => "可用状态按当前查看的分支计算；“可用”只表示可以被推荐，不代表好友在线或空闲。";
+
+    public string? Error
+    {
+        get => error;
+        private set => SetProperty(ref error, value);
+    }
+
+    /// <summary>Result of the last import or save, e.g. "已导入 3 条，跳过 1 条".</summary>
+    public string? Notice
+    {
+        get => notice;
+        private set => SetProperty(ref notice, value);
+    }
+
+    internal int Version => view?.Version ?? 0;
+
+    public void Closed()
+    {
+        epoch++;
+        WindowClosed?.Invoke();
+    }
+
+    public async Task RefreshAsync()
+    {
+        if (loading) return;
+        if (branchId() is not { } branch)
+        {
+            Error = "这个会话的分支信息还没有加载完成，请稍后刷新。";
+            return;
+        }
+
+        var owner = ++epoch;
+        loading = true;
+        Changed();
+        try
+        {
+            var value = await gateway.AdminAsync(admin => admin.GetDecisionProjectRulesAsync(projectId, branch));
+            if (owner != epoch) return;
+            Apply(value, allowSameVersion: true);
+            Error = null;
+        }
+        catch (Exception exception)
+        {
+            if (owner == epoch) Error = UiError.From(exception).Message;
+        }
+        finally
+        {
+            if (owner == epoch)
+            {
+                loading = false;
+                Changed();
+            }
+        }
+    }
+
+    /// <summary>A project event announced a newer rules version (SSE carries no content): re-read if it is newer.</summary>
+    public void OnRulesChanged(int version)
+    {
+        if (version > Version) _ = RefreshAsync();
+    }
+
+    private void Apply(DecisionProjectRulesView value, bool allowSameVersion)
+    {
+        if (view is not null && (value.Version < view.Version || (!allowSameVersion && value.Version == view.Version && value.BranchId == view.BranchId)))
+        {
+            return;
+        }
+
+        view = value;
+        Rules.Clear();
+        foreach (var rule in value.Rules) Rules.Add(new DecisionRuleRow(rule));
+        Changed();
+    }
+
+    private void OpenEditor()
+    {
+        if (view is not { } current) return;
+        if (editor is not null)
+        {
+            EditorRequested?.Invoke(editor);
+            return;
+        }
+
+        var version = current.Version;
+        var branch = current.BranchId;
+        editor = new DecisionRuleSetEditorViewModel(
+            $"编辑调度规则 · {GroupName}",
+            hasName: false,
+            null,
+            current.Rules,
+            current.Candidates,
+            "可选择当前分支里的好友（不含已归档好友）。当前分支的临时好友也可以选，切换到其他分支时会显示“不在当前分支”，不会改绑。",
+            async (_, rules, key) =>
+            {
+                var command = new SaveDecisionProjectRulesCommand { BranchId = branch, ExpectedVersion = version, Rules = rules };
+                var result = await gateway.AdminAsync(admin => admin.SaveDecisionProjectRulesAsync(projectId, command, new CommandOptions { IdempotencyKey = key }));
+                Apply(result.Data, allowSameVersion: true);
+                Notice = "规则已保存。";
+            });
+        editor.WindowClosed += () => editor = null;
+        EditorRequested?.Invoke(editor);
+    }
+
+    private void OpenImport()
+    {
+        if (teamId is not { } team || view is null) return;
+        if (importer is null)
+        {
+            importer = new DecisionImportViewModel(gateway, team, projectId, () => view?.BranchId, () => Version, result =>
+            {
+                Apply(result.Rules, allowSameVersion: true);
+                Notice = $"已导入 {result.ImportedCount} 条，跳过 {result.SkippedCount} 条。";
+            }, () => view?.Candidates, isInGroup);
+            importer.WindowClosed += () => importer = null;
+        }
+
+        ImportRequested?.Invoke(importer);
+    }
+
+    private void Changed()
+    {
+        foreach (var name in new[] { nameof(IsLoading), nameof(IsEmpty), nameof(InvalidCount), nameof(HasInvalid), nameof(SummaryText) })
+        {
+            OnPropertyChanged(name);
+        }
+
+        CommandManager.InvalidateRequerySuggested();
+    }
+}
+
+/// <summary>
+/// 「从预设导入」: choose a named preset and copy its rules into this group. merge (default) keeps the group's existing
+/// mapping for a task with the same name and only adds missing rows; replace overwrites the whole set and must be
+/// confirmed. The service performs the import atomically and reports imported / skipped counts.
+/// </summary>
+public sealed class DecisionImportViewModel : ObservableObject
+{
+    private readonly ServiceGateway gateway;
+    private readonly Guid teamId;
+    private readonly Guid projectId;
+    private readonly Func<Guid?> branchId;
+    private readonly Func<int> rulesVersion;
+    private readonly Action<DecisionPresetImportResult> imported;
+    private readonly Func<IReadOnlyList<DecisionAgentOption>?>? branchCandidates;
+    private readonly Func<Guid, bool>? isInGroup;
+    private DecisionPresetSummary? selected;
+    private DecisionPresetView? preview;
+    private int previewUnavailableCount;
+    private bool loading, busy, replace, replaceConfirmed, done;
+    private string? error, result;
+    private string importKey = NewKey();
+    private long previewEpoch;
+
+    public DecisionImportViewModel(ServiceGateway gateway, Guid teamId, Guid projectId, Func<Guid?> branchId, Func<int> rulesVersion,
+        Action<DecisionPresetImportResult> imported,
+        Func<IReadOnlyList<DecisionAgentOption>?>? branchCandidates = null,
+        Func<Guid, bool>? isInGroup = null)
+    {
+        this.gateway = gateway;
+        this.teamId = teamId;
+        this.projectId = projectId;
+        this.branchId = branchId;
+        this.rulesVersion = rulesVersion;
+        this.imported = imported;
+        this.branchCandidates = branchCandidates;
+        this.isInGroup = isInGroup;
+        ImportCommand = new RelayCommand(() => _ = ImportAsync(), () => CanImport);
+    }
+
+    public string Title => "从预设导入调度规则";
+    public ObservableCollection<DecisionPresetSummary> Presets { get; } = [];
+    public ObservableCollection<DecisionRuleRow> PreviewRules { get; } = [];
+    public ICommand ImportCommand { get; }
+    public event Action? WindowClosed;
+
+    public bool IsLoading => loading;
+    public bool IsBusy => busy;
+    public bool HasNoPresets => !loading && Presets.Count == 0 && Error is null;
+    public bool IsDone => done;
+    public bool CanImport => !busy && !loading && !done && selected is not null && (!replace || replaceConfirmed);
+    public string ImportText => busy ? "导入中…" : replace ? "替换并导入" : "导入";
+
+    public DecisionPresetSummary? SelectedPreset
+    {
+        get => selected;
+        set
+        {
+            if (!SetProperty(ref selected, value)) return;
+            importKey = NewKey();
+            OnPropertyChanged(nameof(PreviewText));
+            _ = LoadPreviewAsync();
+            Changed();
+        }
+    }
+
+    public string PreviewText => selected is null
+        ? "请选择一个预设。"
+        : preview is not null && preview.PresetId == selected.PresetId
+            ? previewUnavailableCount > 0
+                ? $"「{selected.Name}」共 {preview.Rules.Count} 条规则，其中 {previewUnavailableCount} 条的好友在当前群聊或分支不可用；导入后仍会保留并标明不可用。"
+                : $"「{selected.Name}」共 {preview.Rules.Count} 条规则，全部在当前群聊可用。"
+            : selected.InvalidRuleCount > 0
+                ? $"「{selected.Name}」共 {selected.RuleCount} 条规则，其中 {selected.InvalidRuleCount} 条的好友在团队里已不可用；导入后仍会保留并标明不可用。"
+                : $"「{selected.Name}」共 {selected.RuleCount} 条规则。";
+
+    public bool IsMerge
+    {
+        get => !replace;
+        set
+        {
+            if (value && replace)
+            {
+                replace = false;
+                ModeChanged();
+            }
+        }
+    }
+
+    public bool IsReplace
+    {
+        get => replace;
+        set
+        {
+            if (value && !replace)
+            {
+                replace = true;
+                ModeChanged();
+            }
+        }
+    }
+
+    /// <summary>replace overwrites every rule of this group; the import stays disabled until this is ticked.</summary>
+    public bool IsReplaceConfirmed
+    {
+        get => replaceConfirmed;
+        set
+        {
+            if (SetProperty(ref replaceConfirmed, value)) Changed();
+        }
+    }
+
+    public string? Error
+    {
+        get => error;
+        private set => SetProperty(ref error, value);
+    }
+
+    public string? Result
+    {
+        get => result;
+        private set => SetProperty(ref result, value);
+    }
+
+    public async Task LoadAsync()
+    {
+        if (loading) return;
+        loading = true;
+        Changed();
+        try
+        {
+            var catalog = await gateway.AdminAsync(admin => admin.GetDecisionPresetsAsync(teamId));
+            var keep = selected?.PresetId;
+            Presets.Clear();
+            foreach (var preset in catalog.Presets) Presets.Add(preset);
+            SelectedPreset = Presets.FirstOrDefault(preset => preset.PresetId == keep) ?? Presets.FirstOrDefault();
+            Error = null;
+        }
+        catch (Exception exception)
+        {
+            Error = UiError.From(exception).Message;
+        }
+        finally
+        {
+            loading = false;
+            Changed();
+        }
+    }
+
+    public void Closed() => WindowClosed?.Invoke();
+
+    private async Task LoadPreviewAsync()
+    {
+        var owner = ++previewEpoch;
+        PreviewRules.Clear();
+        preview = null;
+        previewUnavailableCount = 0;
+        if (selected is not { } summary) return;
+        try
+        {
+            var value = await gateway.AdminAsync(admin => admin.GetDecisionPresetAsync(teamId, summary.PresetId));
+            if (owner != previewEpoch) return;
+            preview = value;
+            var availableInBranch = branchCandidates?.Invoke()?.Select(option => option.AgentId).ToHashSet();
+            foreach (var rule in value.Rules)
+            {
+                var projected = rule;
+                if (DecisionText.IsAvailable(rule.AgentState) && availableInBranch is not null && !availableInBranch.Contains(rule.AgentId))
+                {
+                    projected = rule with { AgentState = isInGroup?.Invoke(rule.AgentId) == true ? "not_in_branch" : "not_in_project" };
+                }
+
+                if (!DecisionText.IsAvailable(projected.AgentState)) previewUnavailableCount++;
+                PreviewRules.Add(new DecisionRuleRow(projected));
+            }
+
+            OnPropertyChanged(nameof(PreviewText));
+        }
+        catch (Exception exception)
+        {
+            if (owner == previewEpoch) Error = UiError.From(exception).Message;
+        }
+    }
+
+    private async Task ImportAsync()
+    {
+        if (selected is not { } summary || branchId() is not { } branch) return;
+        Error = null;
+        busy = true;
+        Changed();
+        try
+        {
+            var command = new ImportDecisionPresetCommand
+            {
+                BranchId = branch,
+                PresetId = summary.PresetId,
+                ExpectedPresetVersion = preview?.PresetId == summary.PresetId ? preview.Version : summary.Version,
+                ExpectedVersion = rulesVersion(),
+                Mode = replace ? "replace" : "merge"
+            };
+            var key = importKey;
+            var value = await gateway.AdminAsync(admin => admin.ImportDecisionPresetAsync(projectId, command, new CommandOptions { IdempotencyKey = key }));
+            imported(value.Data);
+            Result = value.Data.SkippedCount > 0 && !replace
+                ? $"已导入 {value.Data.ImportedCount} 条，跳过 {value.Data.SkippedCount} 条（这些任务类型群聊里已有设置，保留原来的推荐）。"
+                : $"已导入 {value.Data.ImportedCount} 条，跳过 {value.Data.SkippedCount} 条。";
+            done = true;
+        }
+        catch (Exception exception)
+        {
+            var failure = UiError.From(exception);
+            Error = failure.IsVersionConflict
+                ? "预设或群聊规则刚刚有更新，没有导入。请关闭后刷新查看最新内容，再重新导入。"
+                : failure.Message;
+            if (!failure.Retryable) importKey = NewKey();
+        }
+        finally
+        {
+            busy = false;
+            Changed();
+        }
+    }
+
+    private void ModeChanged()
+    {
+        replaceConfirmed = false;
+        importKey = NewKey();
+        OnPropertyChanged(nameof(IsMerge));
+        OnPropertyChanged(nameof(IsReplace));
+        OnPropertyChanged(nameof(IsReplaceConfirmed));
+        Changed();
+    }
+
+    private void Changed()
+    {
+        foreach (var name in new[] { nameof(IsLoading), nameof(IsBusy), nameof(HasNoPresets), nameof(IsDone), nameof(CanImport), nameof(ImportText) })
+        {
+            OnPropertyChanged(name);
+        }
+
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private static string NewKey() => "decision-preset-import-" + Guid.NewGuid().ToString("N");
+}

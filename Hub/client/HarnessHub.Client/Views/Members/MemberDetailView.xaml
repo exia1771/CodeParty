@@ -1,0 +1,643 @@
+<!-- 成员详情浮层：详情模式——统一不透明画布、清晰头图与动作锚点、8px 平面信息分区；所有指标与来源固定可见，不依赖悬停提示。 -->
+<UserControl x:Class="HarnessHub.Client.Views.Members.MemberDetailView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:members="clr-namespace:HarnessHub.Client.ViewModels.Members"
+             behaviors:HubWindowChrome.TitleIcon="Person" x:Name="Root">
+    <UserControl.Resources>
+        <Style x:Key="DetailCard" TargetType="Border" BasedOn="{StaticResource Secondary.SectionPanel}">
+            <Setter Property="Padding" Value="15,12" />
+            <Setter Property="Margin" Value="0,0,0,10" />
+        </Style>
+        <Style x:Key="DetailCardLeft" TargetType="Border" BasedOn="{StaticResource DetailCard}">
+            <Setter Property="Margin" Value="0,0,5,10" />
+        </Style>
+        <Style x:Key="DetailCardRight" TargetType="Border" BasedOn="{StaticResource DetailCard}">
+            <Setter Property="Margin" Value="5,0,0,10" />
+        </Style>
+        <Style x:Key="BigValue" TargetType="TextBlock" BasedOn="{StaticResource Secondary.MetricValue}" />
+        <Style x:Key="RunTabs" TargetType="ListBox" BasedOn="{StaticResource Secondary.SegmentedList}">
+            <Setter Property="DisplayMemberPath" Value="TaskTitle" />
+            <Setter Property="ItemContainerStyle">
+                <Setter.Value>
+                    <Style TargetType="ListBoxItem" BasedOn="{StaticResource Secondary.SegmentedListItem}">
+                        <Setter Property="AutomationProperties.Name" Value="{Binding TaskTitle}" />
+                    </Style>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 子 Agent：展平成缩进的行（虚拟化），下级帮手按需展开 -->
+        <DataTemplate DataType="{x:Type members:HelperRow}">
+            <Border Margin="{Binding Indent}" Padding="0,0,0,6">
+                <Border x:Name="Card" Style="{StaticResource Secondary.InsetPanel}" Padding="12,9">
+                    <StackPanel DataContext="{Binding Helper}">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding ActivityText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                                <!-- 归属：第一层是好友的帮手，更深的是上一级帮手的帮手 -->
+                                <TextBlock FontSize="13" Margin="4,0,0,0" Foreground="{DynamicResource Brush.TextMuted}"
+                                           Text="{Binding DataContext.DetailMember.Name, RelativeSource={RelativeSource AncestorType=UserControl}, StringFormat=· {0}的帮手}"
+                                           Visibility="{Binding DataContext.IsTopLevel, RelativeSource={RelativeSource AncestorType=ListBoxItem}, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock FontSize="13" Margin="4,0,0,0" Foreground="{DynamicResource Brush.TextMuted}"
+                                           Text="{Binding DataContext.ParentName, RelativeSource={RelativeSource AncestorType=ListBoxItem}, StringFormat=· {0}的帮手}"
+                                           Visibility="{Binding DataContext.IsTopLevel, RelativeSource={RelativeSource AncestorType=ListBoxItem}, Converter={StaticResource CollapsedWhen}}" />
+                            </StackPanel>
+                        </DockPanel>
+                        <TextBlock Text="{Binding ActivitySummary}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"
+                                   Visibility="{Binding ActivitySummary, Converter={StaticResource VisibleWhen}}" />
+                        <TextBlock Text="{Binding ModelSummary}" FontSize="12.5" Margin="0,5,0,0" Foreground="{DynamicResource Brush.Text}" />
+                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0">
+                            <Run Text="上下文 " /><Run Text="{Binding ContextText, Mode=OneWay}" />
+                        </TextBlock>
+                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap">
+                            <Run Text="{Binding UsageLine, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding CostText, Mode=OneWay}" /><Run Text=" · " /><Run
+                                 Text="{Binding UsageCoverageText, Mode=OneWay}" />
+                        </TextBlock>
+                        <TextBlock Text="上下文已超过报告的窗口" FontSize="12" Margin="0,3,0,0" Foreground="{DynamicResource Brush.Warning}"
+                                   Visibility="{Binding IsOverLimit, Converter={StaticResource VisibleWhen}}" />
+                        <TextBlock FontSize="12" Margin="0,3,0,0" Foreground="{DynamicResource Brush.Warning}"
+                                   Visibility="{Binding IsStale, Converter={StaticResource VisibleWhen}}">
+                            <Run Text="{Binding UpdatedText, Mode=OneWay}" /><Run Text="，以下是最后一次记录" />
+                        </TextBlock>
+                        <TextBlock Text="{Binding SubAgentSummaryText}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0"
+                                   Visibility="{Binding SubAgentSummaryText, Converter={StaticResource VisibleWhen}}" />
+                        <Button Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Margin="0,6,0,0" Padding="8,4" FontSize="12.5"
+                                Content="{Binding DataContext.ToggleText, RelativeSource={RelativeSource AncestorType=ListBoxItem}}"
+                                Command="{Binding DataContext.HelperTree.ToggleCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                CommandParameter="{Binding DataContext, RelativeSource={RelativeSource AncestorType=ListBoxItem}}"
+                                AutomationProperties.Name="{Binding DataContext.ToggleText, RelativeSource={RelativeSource AncestorType=ListBoxItem}}"
+                                Visibility="{Binding DataContext.HasChildren, RelativeSource={RelativeSource AncestorType=ListBoxItem}, Converter={StaticResource VisibleWhen}}" />
+                    </StackPanel>
+                </Border>
+            </Border>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <Border Style="{StaticResource Secondary.CanvasSurface}">
+        <DockPanel>
+            <!-- 头图：齐边色带 + 头像压边 + 右下编辑主按钮（固定 150px 高度，文字完全落在色带下方不透明画布上；编辑按钮仍处于 104..150 区域，满足 RailAvatarChecks） -->
+            <Grid DockPanel.Dock="Top" Height="150">
+                <Border Height="66" VerticalAlignment="Top" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Brush.Border}">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                            <GradientStop Offset="0" Color="{Binding DetailMember.StartColor}" />
+                            <GradientStop Offset="1" Color="{Binding DetailMember.EndColor}" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
+                <Border Height="66" VerticalAlignment="Top" IsHitTestVisible="False">
+                    <Border.Background>
+                        <RadialGradientBrush Center="0.85,0.1" GradientOrigin="0.85,0.1" RadiusX="0.6" RadiusY="1.2">
+                            <GradientStop Offset="0" Color="#66FFFFFF" />
+                            <GradientStop Offset="1" Color="#00FFFFFF" />
+                        </RadialGradientBrush>
+                    </Border.Background>
+                </Border>
+                <!-- 高对比度：盖住成员渐变 -->
+                <Border Height="66" VerticalAlignment="Top" IsHitTestVisible="False"
+                        Background="{DynamicResource Brush.MemberOverlay}" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Brush.MemberOutline}" />
+                <Grid VerticalAlignment="Bottom" Margin="20,0,20,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="122" Height="122" CornerRadius="61" Background="{DynamicResource Brush.Surface.ReadingSolid}"
+                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="3" Margin="0,0,0,6">
+                        <controls:Avatar Size="114" Initial="{Binding DetailMember.Initial}" StartColor="{Binding DetailMember.StartColor}"
+                                         EndColor="{Binding DetailMember.EndColor}" ImageSource="{Binding DetailMember.AvatarImage}"
+                                         Connection="{Binding DetailMember.ConnectionDot}" ConnectionText="{Binding DetailMember.ConnectionText}" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="14,0,0,8" VerticalAlignment="Bottom">
+                        <TextBlock Text="{Binding DetailMember.Name}" FontFamily="{StaticResource Font.Display}" FontSize="22" FontWeight="Bold"
+                                   Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding DetailMember.ConnectionText}" Style="{StaticResource Text.Caption}"
+                                   ToolTip="{Binding DetailMember.ConnectionAccessibleText}" AutomationProperties.HelpText="{Binding DetailMember.ConnectionAccessibleText}"
+                                   Visibility="{Binding DetailMember.ConnectionText, Converter={StaticResource VisibleWhen}}" />
+                        <TextBlock Text="{Binding DetailMember.ParticipationText}" Style="{StaticResource Text.Caption}" />
+                        <TextBlock Text="{Binding DetailMember.VisibleStatusText}" Style="{StaticResource Text.Caption}"
+                                   Visibility="{Binding DetailMember.VisibleStatusText, Converter={StaticResource VisibleWhen}}" />
+                    </StackPanel>
+                    <Button x:Name="EditFriendButton" Grid.Column="2" Style="{StaticResource CardPrimaryButton}"
+                            HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                            Margin="12,0,0,7" Padding="14,6" MinHeight="32" FontSize="13"
+                            Command="{Binding OpenContextFriendEditorCommand}" CommandParameter="{Binding DetailMember}"
+                            ToolTip="编辑当前好友资料，不切换聊天" AutomationProperties.Name="编辑好友资料"
+                            Visibility="{Binding DetailMember.AgentId, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <controls:HubIcon Kind="Edit" Width="14" Height="14" Margin="0,0,6,0" VerticalAlignment="Center" />
+                            <TextBlock Text="编辑好友" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+                <Border VerticalAlignment="Bottom" Style="{StaticResource Secondary.HairlineDivider}" IsHitTestVisible="False" />
+            </Grid>
+
+            <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="20,14,20,20">
+                <StackPanel DataContext="{Binding DetailMember}">
+                    <Border Style="{StaticResource DetailCard}"
+                            ToolTip="{Binding LifetimeCostNote}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                            AutomationProperties.Name="{Binding LifetimeCostAccessibleText}"
+                            AutomationProperties.HelpText="{Binding LifetimeCostNote}">
+                        <StackPanel>
+                            <TextBlock Text="累计费用" Style="{StaticResource Text.Section}" />
+                            <TextBlock x:Name="MemberLifetimeCostValue" Text="{Binding LifetimeCostText}" Style="{StaticResource BigValue}"
+                                       ToolTip="{Binding LifetimeCostNote}"
+                                       AutomationProperties.Name="{Binding LifetimeCostAccessibleText}" />
+                            <TextBlock Text="{Binding LifetimeCostUpdatedText}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding LifetimeCostFrozenNote}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource Brush.Warning}"
+                                       Visibility="{Binding LifetimeCostFrozenNote, Converter={StaticResource VisibleWhen}}" />
+                        </StackPanel>
+                    </Border>
+                    <!-- 剩余额度（receiver-quotas.md §5）：账号级，独立于运行与当前会话；没有上报时写明原因，不显示为 0 -->
+                    <Border Style="{StaticResource DetailCard}" AutomationProperties.Name="{Binding QuotaAccessibleText}"
+                            ToolTip="账号级剩余额度，独立于当前会话；未上报时不显示数值，也不算作 0"
+                            AutomationProperties.HelpText="账号级剩余额度，独立于当前会话；未上报时不显示数值，也不算作 0">
+                        <StackPanel>
+                            <TextBlock Text="剩余额度" Style="{StaticResource Text.Section}" />
+                            <ItemsControl x:Name="MemberQuotaSources" ItemsSource="{Binding Quota.Sources}" ItemTemplate="{StaticResource QuotaSourceTemplate}"
+                                          Focusable="False" Visibility="{Binding HasQuota, Converter={StaticResource VisibleWhen}}" />
+                            <TextBlock x:Name="MemberQuotaAbsent" Text="{Binding QuotaAbsentText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
+                                       Visibility="{Binding HasQuota, Converter={StaticResource CollapsedWhen}}" />
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource DetailCard}">
+                        <StackPanel>
+                            <TextBlock Text="接入" Style="{StaticResource Text.Section}" />
+                            <TextBlock Text="{Binding HarnessText}" Style="{StaticResource Text.Body}" />
+
+                            <!-- 自动接收（acp-participation §6.1）：状态只来自接收端真实上报，文字本身说明状态，颜色只是辅助 -->
+                            <StackPanel DataContext="{Binding Receiver}" Margin="0,10,0,0"
+                                        AutomationProperties.Name="{Binding AccessibleText}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="自动接收" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <Border CornerRadius="6" Padding="8,2" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" VerticalAlignment="Center">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Tone}" Value="Ready">
+                                                        <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Tone}" Value="Active">
+                                                        <Setter Property="Background" Value="{DynamicResource Brush.InfoSoft}" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Tone}" Value="Attention">
+                                                        <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Tone}" Value="Problem">
+                                                        <Setter Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Tone}" Value="Lost">
+                                                        <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <TextBlock Text="{Binding Headline}" FontSize="12" FontWeight="SemiBold">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Tone}" Value="Ready">
+                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Tone}" Value="Active">
+                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Info}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Tone}" Value="Attention">
+                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Tone}" Value="Problem">
+                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Tone}" Value="Lost">
+                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Border>
+                                    <TextBlock Text="{Binding TimeText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="8,0,0,0"
+                                               Visibility="{Binding TimeText, Converter={StaticResource VisibleWhen}}" />
+                                </StackPanel>
+                                <TextBlock Text="{Binding Reason}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                           Visibility="{Binding Reason, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock Text="{Binding Note}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                           Foreground="{DynamicResource Brush.Warning}"
+                                           Visibility="{Binding Note, Converter={StaticResource VisibleWhen}}" />
+                                <ToggleButton x:Name="ReceiverDetailToggle" Style="{StaticResource Secondary.DisclosureToggle}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                              FontSize="12.5" Content="能力与版本" AutomationProperties.Name="自动接收的能力与版本"
+                                              ToolTip="能力由接收端按实际协商和实测上报，「未验证」不代表支持" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                              AutomationProperties.HelpText="能力由接收端按实际协商和实测上报，未验证不代表支持"
+                                              Visibility="{Binding HasCapabilities, Converter={StaticResource VisibleWhen}}" />
+                                <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,6,0,0"
+                                        Visibility="{Binding IsChecked, ElementName=ReceiverDetailToggle, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel>
+                                        <ItemsControl ItemsSource="{Binding Capabilities}" Focusable="False">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <DockPanel Margin="0,2" AutomationProperties.Name="{Binding AccessibleText}">
+                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding State}" Style="{StaticResource Text.Caption}" />
+                                                        <TextBlock Text="{Binding Label}" Style="{StaticResource Text.Body}" FontSize="12.5" />
+                                                    </DockPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock Text="{Binding ImplementationText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                   Visibility="{Binding ImplementationText, Converter={StaticResource VisibleWhen}}" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource DetailCard}" Visibility="{Binding HasRuns, Converter={StaticResource CollapsedWhen}}"
+                            ToolTip="没有执行不代表离线或不能参与，仍可正常聊天；有执行记录时这里会显示执行的模型、上下文和用量"
+                            AutomationProperties.HelpText="没有执行不代表离线或不能参与，仍可正常聊天；有执行记录时这里会显示执行的模型、上下文和用量">
+                        <StackPanel>
+                            <TextBlock Text="当前没有执行" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding ChatRuntimeAbsentText}" Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                       Visibility="{Binding HasChatRuntime, Converter={StaticResource CollapsedWhen}}" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 没有执行时：接收端自述的聊天运行信息（最近一轮，acp-participation §15.1）；不是执行记录，不计入用量合计 -->
+                    <StackPanel AutomationProperties.Name="聊天（最近一轮）" Visibility="{Binding HasRuns, Converter={StaticResource CollapsedWhen}}">
+                        <StackPanel DataContext="{Binding ChatRuntime}" Visibility="{Binding Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                            <DockPanel Margin="2,4,2,8">
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding UpdatedText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                                <TextBlock Text="聊天（最近一轮）" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <UniformGrid Columns="2">
+                                <Border Style="{StaticResource DetailCardLeft}"
+                                        ToolTip="「配置为」是接收端读到的设置，不代表实际执行的路由"
+                                        AutomationProperties.HelpText="配置为是接收端读到的设置，不代表实际执行的路由">
+                                    <StackPanel>
+                                        <TextBlock Text="模型" Style="{StaticResource Text.Section}" />
+                                        <TextBlock Text="{Binding ChatModelText}" Style="{StaticResource BigValue}" />
+                                        <TextBlock Text="{Binding ChatReasoningText}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Style="{StaticResource DetailCardRight}">
+                                    <StackPanel>
+                                        <TextBlock Text="上下文" Style="{StaticResource Text.Section}" />
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding ChatContextText}" Style="{StaticResource BigValue}" VerticalAlignment="Center" />
+                                            <Grid Grid.Column="1" Width="54" Height="54" Margin="8,0,0,0">
+                                                <controls:RingGauge Thickness="6" Value="{Binding ContextRatioValue}"
+                                                                    TrackBrush="{DynamicResource Brush.Ring.Track}" FillBrush="{DynamicResource Brush.AccentGradient}"
+                                                                    Visibility="{Binding HasContextRatio, Converter={StaticResource VisibleWhen}}" />
+                                                <controls:RingGauge Thickness="6" Value="NaN" TrackBrush="{DynamicResource Brush.Ring.Track}"
+                                                                    Visibility="{Binding HasContextRatio, Converter={StaticResource CollapsedWhen}}" />
+                                                <TextBlock Text="{Binding ContextBadgeText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}"
+                                                           AutomationProperties.Name="{Binding ContextAccessibleText}" />
+                                            </Grid>
+                                        </Grid>
+                                        <TextBlock Text="{Binding ChatContextDetail}" Style="{StaticResource Text.Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                                        <TextBlock Text="已用量超过报告的窗口，按实际值显示" FontSize="12" Margin="0,4,0,0" Foreground="{DynamicResource Brush.Warning}"
+                                                   Visibility="{Binding IsContextOverWindow, Converter={StaticResource VisibleWhen}}" />
+                                        <!-- 上下文构成（Phase 2）：启发式估计，三项不必相加等于已用 -->
+                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                   Visibility="{Binding HasBreakdown, Converter={StaticResource VisibleWhen}}">
+                                            <Run Text="构成 " /><Run Text="{Binding BreakdownText, Mode=OneWay}" />
+                                        </TextBlock>
+                                        <TextBlock Text="{Binding BreakdownDetail}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap"
+                                                   Visibility="{Binding HasBreakdown, Converter={StaticResource VisibleWhen}}" />
+                                    </StackPanel>
+                                </Border>
+                            </UniformGrid>
+                            <UniformGrid Columns="2">
+                                <Border Style="{StaticResource DetailCardLeft}"
+                                        ToolTip="从接收端把消息交给 Harness 到这一轮结束的时间，不是思考时间"
+                                        AutomationProperties.HelpText="从接收端把消息交给 Harness 到这一轮结束的时间，不是思考时间">
+                                    <StackPanel>
+                                        <TextBlock Text="回应用时" Style="{StaticResource Text.Section}" />
+                                        <TextBlock Text="{Binding TurnDurationValue}" Style="{StaticResource BigValue}" />
+                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,4,0,0">
+                                            <Run Text="结束方式 " /><Run Text="{Binding TurnOutcomeText, Mode=OneWay}" />
+                                        </TextBlock>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Style="{StaticResource DetailCardRight}"
+                                        ToolTip="{Binding ChatTokenNote}"
+                                        AutomationProperties.HelpText="{Binding ChatTokenNote}">
+                                    <StackPanel>
+                                        <TextBlock Text="Token（这一轮）" Style="{StaticResource Text.Section}" />
+                                        <UniformGrid Columns="2" Margin="0,2,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="输入" Style="{StaticResource Text.Caption}" />
+                                                <TextBlock Text="{Binding ChatInputText}" Style="{StaticResource BigValue}" />
+                                            </StackPanel>
+                                            <StackPanel>
+                                                <TextBlock Text="输出" Style="{StaticResource Text.Caption}" />
+                                                <TextBlock Text="{Binding ChatOutputText}" Style="{StaticResource BigValue}" />
+                                            </StackPanel>
+                                        </UniformGrid>
+                                        <TextBlock Text="{Binding ChatCacheTokenLine}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+                            </UniformGrid>
+
+                            <!-- 输出吞吐（最近完成样本，receiver-output-throughput.md）：客户端派生 tok/s，不冒充实时或纯生成 -->
+                            <Border Style="{StaticResource DetailCard}">
+                                <StackPanel AutomationProperties.Name="{Binding ThroughputAccessibleText}">
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding ThroughputScopeText}" Style="{StaticResource Text.Caption}"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Text="输出吞吐" Style="{StaticResource Text.Section}" Margin="0" />
+                                    </DockPanel>
+                                    <TextBlock Text="{Binding ThroughputValueText}" Style="{StaticResource BigValue}" />
+                                    <TextBlock Text="{Binding ThroughputDetail}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 工具（这一轮，Phase 2）：只有次数、粗分类、状态和耗时，不含工具名 / 参数 / 结果 -->
+                            <Border Style="{StaticResource DetailCard}"
+                                    ToolTip="{Binding ToolsNote}" AutomationProperties.HelpText="{Binding ToolsNote}">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Right" Text="这一轮" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                                        <TextBlock Text="工具" Style="{StaticResource Text.Section}" Margin="0" />
+                                    </DockPanel>
+                                    <TextBlock Text="{Binding ToolsCountLine}" Style="{StaticResource Text.Body}" FontWeight="SemiBold" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding ToolsActiveText}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" />
+                                    <TextBlock Text="{Binding ToolsActiveDetail}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0"
+                                               Visibility="{Binding ToolsActiveDetail, Converter={StaticResource VisibleWhen}}" />
+                                    <TextBlock Text="{Binding ToolsLastText}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 本次会话：原生会话累计（receiver-runtime-metrics §4.1）；与“这一轮”作用域不同，不能相加 -->
+                            <Border Style="{StaticResource DetailCard}"
+                                    ToolTip="{Binding ChatSessionTokenNote}" AutomationProperties.HelpText="{Binding ChatSessionTokenNote}">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Right" Text="接收端自述" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                                        <TextBlock Text="Token（本次会话）" Style="{StaticResource Text.Section}" Margin="0" />
+                                    </DockPanel>
+                                    <UniformGrid Columns="3" Margin="0,2,0,0">
+                                        <StackPanel>
+                                            <TextBlock Text="输入" Style="{StaticResource Text.Caption}" />
+                                            <TextBlock Text="{Binding SessionInputText}" Style="{StaticResource BigValue}" />
+                                        </StackPanel>
+                                        <StackPanel>
+                                            <TextBlock Text="输出" Style="{StaticResource Text.Caption}" />
+                                            <TextBlock Text="{Binding SessionOutputText}" Style="{StaticResource BigValue}" />
+                                        </StackPanel>
+                                        <StackPanel ToolTip="{Binding ChatCacheHitNote}" AutomationProperties.HelpText="{Binding ChatCacheHitNote}">
+                                            <TextBlock x:Name="CacheHitScopeLabel" Text="{Binding CacheHitDetailLabel}" Style="{StaticResource Text.Caption}" />
+                                            <TextBlock Text="{Binding ChatCacheHitText}" Style="{StaticResource BigValue}"
+                                                       AutomationProperties.Name="{Binding ChatCacheHitAccessibleText}" />
+                                        </StackPanel>
+                                    </UniformGrid>
+                                    <!-- 2026-11-08: 缓存命中率的紧凑比例条；填充 = 命中，空轨 = 未命中。未知 / 输入为 0 时整条不出现，
+                                         但上面的“缓存命中”文字仍写明未提供 / 不提供 / 无法计算，不画成 0%。 -->
+                                    <controls:QuotaBar x:Name="CacheHitBar" Height="6" Margin="0,7,0,0" Ratio="{Binding CacheHitBarRatio}"
+                                                       TrackBrush="{DynamicResource Brush.Meter.Track}" FillBrush="{DynamicResource Brush.Meter.Fill}" AutomationProperties.Name="{Binding CacheHitBarAccessibleText}"
+                                                       Visibility="{Binding HasCacheHitBar, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                    <TextBlock Text="{Binding SessionCacheTokenLine}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource DetailCard}" AutomationProperties.Name="{Binding ChatCostAccessibleText}">
+                                <StackPanel>
+                                    <TextBlock Text="费用估算" Style="{StaticResource Text.Section}" Margin="0" />
+                                    <StackPanel ToolTip="{Binding ChatCostNote}" AutomationProperties.HelpText="{Binding ChatCostNote}">
+                                        <TextBlock Text="这一轮" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" />
+                                        <TextBlock x:Name="ChatCostValue" Text="{Binding ChatCostText}" Style="{StaticResource BigValue}"
+                                                   AutomationProperties.Name="{Binding ChatCostLine}" />
+                                    </StackPanel>
+                                    <StackPanel ToolTip="{Binding SessionCostNote}" AutomationProperties.HelpText="{Binding SessionCostNote}">
+                                        <TextBlock Text="本次会话" Style="{StaticResource Text.Caption}" Margin="0,10,0,0" />
+                                        <TextBlock x:Name="SessionCostValue" Text="{Binding SessionCostText}" Style="{StaticResource BigValue}"
+                                                   AutomationProperties.Name="{Binding SessionCostLine}" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="CostUpdatedValue" Text="{Binding CostUpdatedText}" Style="{StaticResource Text.Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding ChatCostPriceSource}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                               Visibility="{Binding ChatCostPriceSource, Converter={StaticResource VisibleWhen}}" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel Visibility="{Binding HasRuns, Converter={StaticResource VisibleWhen}}">
+                        <TextBlock Style="{StaticResource Secondary.SectionTitle}" Margin="2,4,0,8" Visibility="{Binding HasMultipleRuns, Converter={StaticResource VisibleWhen}}">
+                            <Run Text="{Binding Runs.Count, Mode=OneWay}" /><Run Text=" 个执行，分开显示" />
+                        </TextBlock>
+                        <ListBox Style="{StaticResource RunTabs}" ItemsSource="{Binding Runs}" SelectedItem="{Binding SelectedRun}"
+                                 AutomationProperties.Name="选择执行"
+                                 Visibility="{Binding HasMultipleRuns, Converter={StaticResource VisibleWhen}}" />
+
+                        <StackPanel x:Name="RunDetail" DataContext="{Binding SelectedRun}">
+                            <Border Style="{StaticResource DetailCard}">
+                                <StackPanel>
+                                    <TextBlock Text="正在做" Style="{StaticResource Text.Section}" />
+                                    <TextBlock Text="{Binding TaskTitle}" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding ActivityLine}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                    <Border Style="{StaticResource Secondary.Badge}" Background="{DynamicResource Brush.WarningSoft}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                            Visibility="{Binding ExecutionNote, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock Text="{Binding ExecutionNote}" FontSize="12" Foreground="{DynamicResource Brush.Warning}" />
+                                    </Border>
+                                    <Border Style="{StaticResource Secondary.Badge}" Background="{DynamicResource Brush.WarningSoft}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                            Visibility="{Binding IsStale, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock FontSize="12" Foreground="{DynamicResource Brush.Warning}">
+                                            <Run Text="{Binding UpdatedText, Mode=OneWay}" /><Run Text="，以下是最后一次记录" />
+                                        </TextBlock>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <UniformGrid Columns="2">
+                                <Border Style="{StaticResource DetailCardLeft}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="模型" Style="{StaticResource Text.Section}" />
+                                            <TextBlock Text="{Binding ModelName}" Style="{StaticResource BigValue}" />
+                                            <Border x:Name="BasisChip" Style="{StaticResource Secondary.Badge}" HorizontalAlignment="Left" Margin="0,5,0,0">
+                                                <TextBlock Text="{Binding ModelBasisText}" FontSize="11.5" Foreground="{DynamicResource Brush.TextMuted}" />
+                                            </Border>
+                                            <TextBlock Text="{Binding ConfiguredModelNote}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"
+                                                       Visibility="{Binding ConfiguredModelNote, Converter={StaticResource VisibleWhen}}" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Margin="14,0,0,0">
+                                            <TextBlock Text="思考级别" Style="{StaticResource Text.Section}" />
+                                            <TextBlock Text="{Binding ReasoningText}" Style="{StaticResource BigValue}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <Border Style="{StaticResource DetailCardRight}">
+                                    <StackPanel>
+                                        <TextBlock Text="上下文" Style="{StaticResource Text.Section}" />
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding ContextText}" Style="{StaticResource BigValue}" VerticalAlignment="Center" />
+                                            <Grid Grid.Column="1" Width="54" Height="54" Margin="8,0,0,0">
+                                                <controls:RingGauge Thickness="6" Value="{Binding ContextRatioValue}"
+                                                                    TrackBrush="{DynamicResource Brush.Ring.Track}" FillBrush="{DynamicResource Brush.AccentGradient}"
+                                                                    Visibility="{Binding HasContextRatio, Converter={StaticResource VisibleWhen}}" />
+                                                <controls:RingGauge Thickness="6" Value="NaN" TrackBrush="{DynamicResource Brush.Ring.Track}"
+                                                                    Visibility="{Binding HasContextRatio, Converter={StaticResource CollapsedWhen}}" />
+                                                <!-- 读屏读完整的一句（“上下文 24k · 窗口未知”），而不是环里的“?” -->
+                                                <TextBlock Text="{Binding ContextBadgeText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}"
+                                                           AutomationProperties.Name="{Binding ContextAccessibleText}" />
+                                            </Grid>
+                                        </Grid>
+                                        <TextBlock Text="{Binding ContextDetail}" Style="{StaticResource Text.Caption}" Margin="0,6,0,0" />
+                                        <TextBlock Text="已用量超过报告的窗口，按实际值显示" FontSize="12" Margin="0,4,0,0" Foreground="{DynamicResource Brush.Warning}"
+                                                   Visibility="{Binding IsContextOverWindow, Converter={StaticResource VisibleWhen}}" />
+                                        <Border Margin="0,8,0,0" Padding="10,6" BorderThickness="2,0,0,0" BorderBrush="{DynamicResource Brush.Accent}"
+                                                Visibility="{Binding ContextPublicSummary, Converter={StaticResource VisibleWhen}}">
+                                            <StackPanel>
+                                                <TextBlock Text="接入方公开的摘要" Style="{StaticResource Text.Caption}" />
+                                                <TextBlock Text="{Binding ContextPublicSummary}" Style="{StaticResource Text.Body}" FontSize="13" />
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+                            </UniformGrid>
+
+                            <UniformGrid Columns="2">
+                                <Border Style="{StaticResource DetailCardLeft}">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <Border DockPanel.Dock="Right" Style="{StaticResource Secondary.Badge}">
+                                                <TextBlock Text="{Binding UsageCoverageText}" FontSize="11.5" Foreground="{DynamicResource Brush.TextMuted}" />
+                                            </Border>
+                                            <TextBlock Text="Token（本次执行累计）" Style="{StaticResource Text.Section}" />
+                                        </DockPanel>
+                                        <UniformGrid Columns="2" Margin="0,2,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="输入" Style="{StaticResource Text.Caption}" />
+                                                <TextBlock Text="{Binding InputFullText}" Style="{StaticResource BigValue}" />
+                                            </StackPanel>
+                                            <StackPanel>
+                                                <TextBlock Text="输出" Style="{StaticResource Text.Caption}" />
+                                                <TextBlock Text="{Binding OutputFullText}" Style="{StaticResource BigValue}" />
+                                            </StackPanel>
+                                        </UniformGrid>
+                                        <ToggleButton Style="{StaticResource Secondary.DisclosureToggle}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                                      FontSize="12.5" Content="缓存与推理明细" IsChecked="{Binding IsTokenDetailExpanded}" />
+                                        <UniformGrid Columns="2" Margin="0,6,0,0"
+                                                     Visibility="{Binding IsTokenDetailExpanded, Converter={StaticResource VisibleWhen}}">
+                                            <StackPanel>
+                                                <TextBlock Text="其中缓存输入" Style="{StaticResource Text.Caption}" />
+                                                <TextBlock Text="{Binding CachedInputText}" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
+                                            </StackPanel>
+                                            <StackPanel>
+                                                <TextBlock Text="其中推理输出" Style="{StaticResource Text.Caption}" />
+                                                <TextBlock Text="{Binding ReasoningOutputText}" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
+                                            </StackPanel>
+                                        </UniformGrid>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Style="{StaticResource DetailCardRight}">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <Border DockPanel.Dock="Right" Style="{StaticResource Secondary.Badge}">
+                                                <TextBlock Text="{Binding CostCoverageText}" FontSize="11.5" Foreground="{DynamicResource Brush.TextMuted}" />
+                                            </Border>
+                                            <TextBlock Text="费用" Style="{StaticResource Text.Section}" />
+                                        </DockPanel>
+                                        <TextBlock Text="{Binding CostText}" Style="{StaticResource BigValue}" />
+                                        <TextBlock Text="{Binding CostQualityText}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                        <TextBlock Text="{Binding CostBasis}" Style="{StaticResource Text.Caption}"
+                                                   Visibility="{Binding CostBasis, Converter={StaticResource VisibleWhen}}" />
+                                        <TextBlock Text="{Binding CostCompletenessText}" FontSize="12" Margin="0,4,0,0" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
+                                                   Visibility="{Binding CostCompletenessText, Converter={StaticResource VisibleWhen}}" />
+                                    </StackPanel>
+                                </Border>
+                            </UniformGrid>
+
+                            <Border Style="{StaticResource DetailCard}">
+                                <StackPanel>
+                                    <TextBlock Text="子 Agent" Style="{StaticResource Text.Section}" />
+                                    <TextBlock Text="{Binding SubAgentSummary}" Style="{StaticResource Text.Body}" />
+                                    <!-- 整棵执行树的合计：由服务端去重汇总，客户端不相加 -->
+                                    <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,8,0,4"
+                                            Visibility="{Binding HasTotal, Converter={StaticResource VisibleWhen}}">
+                                        <StackPanel>
+                                            <TextBlock Text="本次执行合计（含帮手）" Style="{StaticResource Text.Caption}" />
+                                            <TextBlock Text="{Binding TotalLine}" Style="{StaticResource Text.Body}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding TotalNote}" FontSize="12" Margin="0,2,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextMuted}"
+                                                       Visibility="{Binding TotalNote, Converter={StaticResource VisibleWhen}}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <!-- 帮手列表：自己滚动、虚拟化；首屏只铺第一层 -->
+                                    <DockPanel Margin="0,8,0,6" Visibility="{Binding HasSubAgents, Converter={StaticResource VisibleWhen}}">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
+                                                    Visibility="{Binding HelperTree.HasNested, Converter={StaticResource VisibleWhen}}">
+                                            <Button Style="{StaticResource GhostButton}" Content="全部展开" FontSize="12.5" Command="{Binding HelperTree.ExpandAllCommand}" />
+                                            <Button Style="{StaticResource GhostButton}" Content="全部收起" FontSize="12.5" Command="{Binding HelperTree.CollapseAllCommand}" />
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding HelperTree.CountText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                    <ListBox ItemsSource="{Binding HelperTree.Rows}" MaxHeight="420" Background="Transparent" BorderThickness="0" Padding="0"
+                                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="True"
+                                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                             VirtualizingPanel.ScrollUnit="Pixel" AutomationProperties.Name="帮手列表"
+                                             Visibility="{Binding HasSubAgents, Converter={StaticResource VisibleWhen}}">
+                                        <ListBox.ItemContainerStyle>
+                                            <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                                <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+                                                <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
+                                                <Setter Property="AutomationProperties.HelpText" Value="Enter 或右方向键展开下级帮手，左方向键收起" />
+                                                <EventSetter Event="KeyDown" Handler="OnHelperKeyDown" />
+                                                <Setter Property="Template">
+                                                    <Setter.Value>
+                                                        <ControlTemplate TargetType="ListBoxItem">
+                                                            <ContentPresenter />
+                                                        </ControlTemplate>
+                                                    </Setter.Value>
+                                                </Setter>
+                                            </Style>
+                                        </ListBox.ItemContainerStyle>
+                                    </ListBox>
+                                </StackPanel>
+                            </Border>
+
+                            <StackPanel Orientation="Horizontal" Margin="2,2,0,6">
+                                <TextBlock Text="&#xE946;" Style="{StaticResource Text.Icon}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" />
+                                <TextBlock x:Name="SourceLine" Style="{StaticResource Text.Caption}" Margin="6,0,0,0">
+                                    <Run Text="来源：" /><Run Text="{Binding SourceText, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding UpdatedText, Mode=OneWay}" />
+                                </TextBlock>
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- 移出这个群（只在当前群的好友上出现） -->
+                    <Button Style="{StaticResource DangerGhostButton}" Content="移出这个群" HorizontalAlignment="Left" Margin="0,4,0,0"
+                            Command="{Binding DataContext.RemoveFromGroupCommand, ElementName=Root}" CommandParameter="{Binding}" AutomationProperties.Name="把 ta 移出当前群，并收回 ta 对这个群的接入权限；之后可以再邀请回来"
+                            Visibility="{Binding DataContext.CanRemoveDetailMember, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
+                    <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding DataContext.DetailError, ElementName=Root}" Style="{StaticResource Secondary.FieldError}"
+                               Margin="2,6,0,0"
+                               Visibility="{Binding DataContext.DetailError, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</UserControl>

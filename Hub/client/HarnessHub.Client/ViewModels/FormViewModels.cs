@@ -1,0 +1,1474 @@
+using System.Collections.ObjectModel;
+using System.Windows.Input;
+using System.Windows.Media;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Collaboration;
+using HarnessHub.Contracts.Security;
+using HarnessHub.Client.ViewModels.Members;
+
+namespace HarnessHub.Client.ViewModels;
+
+/// <summary>Shared shape of a small dialog form: busy while submitting, error near the action, retry keeps the same key.</summary>
+public abstract class FormViewModel : ObservableObject
+{
+    private bool isBusy;
+    private string? error;
+
+    protected FormViewModel()
+    {
+        SubmitCommand = new RelayCommand(() => _ = SubmitAsync(), () => !IsBusy && IsValid);
+    }
+
+    /// <summary>One idempotency key per opened form, so a retried submit cannot create twice.</summary>
+    public string Key { get; private set; } = NewKey();
+
+    public bool IsBusy
+    {
+        get => isBusy;
+        protected set => SetProperty(ref isBusy, value);
+    }
+
+    public string? Error
+    {
+        get => error;
+        protected set => SetProperty(ref error, value);
+    }
+
+    public ICommand SubmitCommand { get; }
+
+    /// <summary>Runs the submit; set by the shell.</summary>
+    public Func<Task<string?>>? Submit { get; set; }
+
+    protected abstract bool IsValid { get; }
+
+    /// <summary>
+    /// Last check before sending; false stops this press (e.g. the first press arms a confirmation and the
+    /// form shows what will happen). Nothing is sent and the idempotency key is kept.
+    /// </summary>
+    protected virtual bool ReadyToSubmit() => true;
+
+    public virtual void Reset()
+    {
+        Key = NewKey();
+        Error = null;
+        IsBusy = false;
+    }
+
+    private async Task SubmitAsync()
+    {
+        if (Submit is null || !ReadyToSubmit())
+        {
+            return;
+        }
+
+        IsBusy = true;
+        Error = null;
+        try
+        {
+            Error = await Submit();
+        }
+        finally
+        {
+            IsBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private static string NewKey() => Guid.NewGuid().ToString("N");
+}
+
+/// <summary>A connector that can be selected as one member's automatic participation entry.</summary>
+public sealed class ConnectorOption
+{
+    public ConnectorOption(ConnectorView connector, string? localDeviceFingerprint = null, bool supportsAbsoluteDirectoryBrowse = false)
+    {
+        Connector = connector;
+        var metadata = ConnectorContractFields.Read(connector);
+        ConnectorId = connector.ConnectorId;
+        Label = ConnectorContractFields.ShortLabel(connector, metadata);
+        DefaultWorkspace = ConnectorContractFields.EffectiveDefaultWorkspace(connector, metadata);
+        PathKind = metadata.ReceiverPathKind;
+        PathKindLabel = ConnectorContractFields.PathKindLabel(metadata.ReceiverPathKind);
+        BrowseRoots = metadata.ReceiverBrowseRoots;
+        IsLocalWindows = ConnectorContractFields.IsLocalWindows(connector, localDeviceFingerprint, metadata);
+        SupportsAbsoluteDirectoryBrowse = supportsAbsoluteDirectoryBrowse;
+    }
+
+    public ConnectorView Connector { get; }
+    public Guid ConnectorId { get; }
+    public string Label { get; }
+    public string? DefaultWorkspace { get; }
+    public string? PathKind { get; }
+    public string? PathKindLabel { get; }
+    public IReadOnlyList<string> BrowseRoots { get; }
+    public bool IsLocalWindows { get; }
+    public bool SupportsAbsoluteDirectoryBrowse { get; }
+    public bool CanBrowseRemote => !IsLocalWindows
+        && (BrowseRoots.Count > 0
+            || (SupportsAbsoluteDirectoryBrowse
+                && !string.IsNullOrWhiteSpace(PathKind)
+                && !string.IsNullOrWhiteSpace(DefaultWorkspace)));
+    public string LocationBadge => IsLocalWindows
+        ? "本机"
+        : PathKindLabel ?? (BrowseRoots.Count > 0 ? "远程" : "未上报设备");
+    public string BrowseButtonText => IsLocalWindows ? "选择本机目录" : "浏览远程目录";
+
+    public override string ToString() => Label;
+}
+
+/// <summary>One verified (or legacy-unverified) manually typed workspace path outside a receiver's published browse roots.</summary>
+public sealed record OutsideRootConfirmationItem(
+    Guid AgentId,
+    Guid ConnectorId,
+    string FriendName,
+    string ConnectorLabel,
+    string RequestedPath,
+    string CanonicalPath,
+    bool VerifiedByReceiver,
+    IReadOnlyList<string> BrowseRootsSnapshot,
+    Guid? ReceiverInstanceId = null)
+{
+    public string DisplayLine => VerifiedByReceiver
+        ? $"{FriendName}（{ConnectorLabel}）：{CanonicalPath}"
+        : $"{FriendName}（{ConnectorLabel}）：{RequestedPath}（旧版服务端或接收端暂不支持在线核对）";
+}
+
+/// <summary>One-time confirmation armed before creating/inviting with manually entered out-of-root paths.</summary>
+public sealed class OutsideRootConfirmation
+{
+    public required IReadOnlyList<OutsideRootConfirmationItem> Items { get; init; }
+    public required string Fingerprint { get; init; }
+    public required DateTimeOffset ExpiresAt { get; init; }
+
+    public bool AllVerified => Items.All(item => item.VerifiedByReceiver);
+
+    public string Summary => AllVerified
+        ? "以上目录不在接收端已开放的浏览根目录内。接收端已只读核对目录存在且可读可遍历（未检查写入权限，实际执行权限仍由接收端和原生 Harness 决定）。仅本次会话使用，不会新增浏览根目录。"
+        : "以上目录尚未完成在线核对（旧版服务端或接收端暂不支持该能力），将沿用原有工作区流程（实际可用性与执行权限仍由接收端和原生 Harness 决定）。仅本次会话使用，不会新增浏览根目录。";
+
+    public static string ComputeFingerprint(IEnumerable<FriendChoice> choices) => string.Join(
+        "\n",
+        choices
+            .Where(choice => choice.IsSelected && choice.SelectedConnector is not null && choice.Friend.AgentId is not null)
+            .OrderBy(choice => choice.Friend.AgentId!.Value)
+            .Select(choice =>
+            {
+                var connector = choice.SelectedConnector!;
+                var roots = string.Join("|", connector.BrowseRoots);
+                return $"{choice.Friend.AgentId!.Value:N}:{connector.ConnectorId:N}:{choice.EffectiveWorkspacePath ?? string.Empty}:{roots}";
+            }));
+}
+
+/// <summary>A friend offered in a picker (new group, invite) with per-row receiver and directory selection.</summary>
+public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
+{
+    private bool isSelected;
+    private ConnectorOption? selectedConnector;
+    private string workspacePath = string.Empty;
+    private string localDefaultFolder = string.Empty;
+    private bool hasCustomWorkspace;
+    private Guid? pickedFromRemotePickerConnectorId;
+    private string? pickedFromRemotePickerPath;
+
+    public event Action? SelectionStateChanged;
+
+    public MemberViewModel Friend { get; } = friend;
+
+    public ObservableCollection<ConnectorOption> Connectors { get; } = [];
+
+    public ConnectorOption? SelectedConnector
+    {
+        get => selectedConnector;
+        set
+        {
+            var previous = selectedConnector;
+            if (!SetProperty(ref selectedConnector, value))
+            {
+                return;
+            }
+
+            if (value?.ConnectorId != pickedFromRemotePickerConnectorId)
+            {
+                pickedFromRemotePickerConnectorId = null;
+                pickedFromRemotePickerPath = null;
+            }
+
+            if (previous is not null && value is not null && previous.IsLocalWindows != value.IsLocalWindows)
+            {
+                // Switching between local Windows and remote/POSIX resets incompatible manual paths.
+                hasCustomWorkspace = false;
+                workspacePath = value.IsLocalWindows ? localDefaultFolder : string.Empty;
+                OnPropertyChanged(nameof(WorkspacePath));
+            }
+            else if (!hasCustomWorkspace)
+            {
+                workspacePath = value is { IsLocalWindows: true } ? localDefaultFolder : string.Empty;
+                OnPropertyChanged(nameof(WorkspacePath));
+            }
+
+            OnPropertyChanged(nameof(CanInvite));
+            OnPropertyChanged(nameof(CanBrowseWorkspace));
+            OnPropertyChanged(nameof(BrowseButtonText));
+            OnPropertyChanged(nameof(IsPickedFromRemoteDirectoryPicker));
+            OnPropertyChanged(nameof(RequiresRemoteDirectoryVerification));
+            OnPropertyChanged(nameof(WorkspaceHint));
+            OnPropertyChanged(nameof(LocationBadge));
+            OnPropertyChanged(nameof(ParticipationHint));
+            SelectionStateChanged?.Invoke();
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    public bool CanInvite => Connectors.Count > 0;
+    public bool CanBrowseWorkspace => SelectedConnector is { } connector && (connector.IsLocalWindows || connector.CanBrowseRemote);
+    public string BrowseButtonText => SelectedConnector?.BrowseButtonText ?? "选择目录";
+    public string LocationBadge => SelectedConnector?.LocationBadge ?? string.Empty;
+
+    public string WorkspacePath
+    {
+        get => workspacePath;
+        set
+        {
+            var next = value ?? string.Empty;
+            if (!SetProperty(ref workspacePath, next))
+            {
+                return;
+            }
+
+            var trimmed = next.Trim();
+            if (SelectedConnector?.ConnectorId != pickedFromRemotePickerConnectorId
+                || !string.Equals(next, pickedFromRemotePickerPath, StringComparison.Ordinal))
+            {
+                pickedFromRemotePickerConnectorId = null;
+                pickedFromRemotePickerPath = null;
+            }
+
+            hasCustomWorkspace = trimmed.Length > 0
+                && !(SelectedConnector is { IsLocalWindows: true } && string.Equals(trimmed, localDefaultFolder, StringComparison.OrdinalIgnoreCase));
+            OnPropertyChanged(nameof(IsPickedFromRemoteDirectoryPicker));
+            OnPropertyChanged(nameof(RequiresRemoteDirectoryVerification));
+            OnPropertyChanged(nameof(WorkspaceHint));
+            SelectionStateChanged?.Invoke();
+        }
+    }
+
+    public void ApplyRemotePickedWorkspace(Guid connectorId, string pickedPath)
+    {
+        pickedFromRemotePickerConnectorId = connectorId;
+        pickedFromRemotePickerPath = pickedPath;
+        if (string.Equals(workspacePath, pickedPath, StringComparison.Ordinal))
+        {
+            OnPropertyChanged(nameof(IsPickedFromRemoteDirectoryPicker));
+            OnPropertyChanged(nameof(RequiresRemoteDirectoryVerification));
+            OnPropertyChanged(nameof(WorkspaceHint));
+            SelectionStateChanged?.Invoke();
+            return;
+        }
+
+        WorkspacePath = pickedPath;
+    }
+
+    public bool IsPickedFromRemoteDirectoryPicker =>
+        SelectedConnector is { IsLocalWindows: false } connector
+        && pickedFromRemotePickerConnectorId == connector.ConnectorId
+        && !string.IsNullOrWhiteSpace(pickedFromRemotePickerPath)
+        && string.Equals(workspacePath, pickedFromRemotePickerPath, StringComparison.Ordinal);
+
+    public bool RequiresRemoteDirectoryVerification =>
+        SelectedConnector is { IsLocalWindows: false }
+        && EffectiveWorkspacePath is { Length: > 0 }
+        && !IsPickedFromRemoteDirectoryPicker;
+
+    public bool IsWorkspaceOutsideBrowseRoots =>
+        SelectedConnector is { IsLocalWindows: false } connector
+        && EffectiveWorkspacePath is { Length: > 0 } path
+        && !RemoteDirectoryPickerViewModel.IsInsideBrowseRoots(connector.BrowseRoots, path, connector.PathKind);
+
+    public string WorkspaceHint
+    {
+        get
+        {
+            if (SelectedConnector is not { } connector)
+            {
+                return "选择接收端后可设置工作目录。";
+            }
+
+            if (!CanBrowseWorkspace)
+            {
+                return connector.PathKind is null
+                    ? "尚未收到接收端的目录信息。更新接收端并重连后可刷新。可手填该机器的绝对路径，留空使用默认工作区。"
+                    : "接收端未开放可浏览目录。可手填该机器的绝对路径，提交前需接收端按规范路径只读核对并单次确认；留空使用默认工作区。";
+            }
+
+            if (!string.IsNullOrWhiteSpace(workspacePath))
+            {
+                if (IsPickedFromRemoteDirectoryPicker)
+                {
+                    return $"已从远程目录选择器选中（{connector.LocationBadge}）";
+                }
+
+                if (RequiresRemoteDirectoryVerification)
+                {
+                    return "手填路径将在提交前由接收端按规范路径只读核对；若实际位于已开放根目录之外，需单次确认（不会新增浏览根目录）。";
+                }
+
+                return connector.IsLocalWindows && !hasCustomWorkspace && !string.IsNullOrWhiteSpace(localDefaultFolder)
+                    ? "已自动填充底部本机默认目录，可单独修改。"
+                    : $"目录类型：{connector.LocationBadge}";
+            }
+
+            if (connector.IsLocalWindows && !string.IsNullOrWhiteSpace(localDefaultFolder))
+            {
+                return $"留空将使用底部本机默认目录：{localDefaultFolder}";
+            }
+
+            return connector.DefaultWorkspace is { Length: > 0 } def
+                ? $"留空将使用接收端默认目录：{def}"
+                : $"留空将使用该接收端（{connector.LocationBadge}）的默认工作区。";
+        }
+    }
+
+    public string? EffectiveWorkspacePath
+    {
+        get
+        {
+            if (IsPickedFromRemoteDirectoryPicker) return workspacePath;
+
+            var trimmed = workspacePath.Trim();
+            if (trimmed.Length > 0)
+            {
+                return trimmed;
+            }
+
+            if (SelectedConnector is { IsLocalWindows: true } && localDefaultFolder.Length > 0)
+            {
+                return localDefaultFolder;
+            }
+
+            return null;
+        }
+    }
+
+    public string ParticipationHint => SelectedConnector is { } connector
+        ? $"{connector.LocationBadge} · 入群后锁定此接收端"
+        : "暂无可用接收端";
+
+    public bool IsSelected
+    {
+        get => isSelected;
+        set
+        {
+            if (SetProperty(ref isSelected, value))
+            {
+                SelectionStateChanged?.Invoke();
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    public void ApplyLocalDefaultFolder(string? folder)
+    {
+        localDefaultFolder = string.IsNullOrWhiteSpace(folder) ? string.Empty : folder.Trim();
+        if (SelectedConnector is { IsLocalWindows: true } && !hasCustomWorkspace)
+        {
+            workspacePath = localDefaultFolder;
+            OnPropertyChanged(nameof(WorkspacePath));
+        }
+
+        OnPropertyChanged(nameof(WorkspaceHint));
+    }
+
+    public void SetConnectors(IEnumerable<ConnectorView> connectors, string? localDeviceFingerprint = null, bool supportsAbsoluteDirectoryBrowse = false)
+    {
+        Connectors.Clear();
+        foreach (var connector in connectors.Where(item => ConnectorContractFields.IsInvitable(item)))
+        {
+            Connectors.Add(new ConnectorOption(connector, localDeviceFingerprint, supportsAbsoluteDirectoryBrowse));
+        }
+
+        SelectedConnector = Connectors.FirstOrDefault();
+        OnPropertyChanged(nameof(CanInvite));
+        OnPropertyChanged(nameof(ParticipationHint));
+        if (!CanInvite)
+        {
+            IsSelected = false;
+        }
+    }
+
+    internal void RestoreSelection(FriendChoice? previous)
+    {
+        if (previous?.SelectedConnector is not { } selected ||
+            Connectors.FirstOrDefault(option => option.ConnectorId == selected.ConnectorId) is not { } current)
+            return;
+
+        SelectedConnector = current;
+        if (previous.hasCustomWorkspace)
+        {
+            if (previous.IsPickedFromRemoteDirectoryPicker
+                && current.BrowseRoots.SequenceEqual(selected.BrowseRoots, StringComparer.Ordinal))
+            {
+                ApplyRemotePickedWorkspace(current.ConnectorId, previous.WorkspacePath);
+            }
+            else
+            {
+                WorkspacePath = previous.WorkspacePath;
+            }
+        }
+        IsSelected = previous.IsSelected;
+    }
+
+    public override string ToString() => Friend.Name;
+}
+
+/// <summary>Picks friends to bring into a group and one participation connector + directory per friend.</summary>
+public sealed class InviteFriendsViewModel : FormViewModel
+{
+    private int hiddenUnavailableCount;
+    private OutsideRootConfirmation? pendingOutsideRootConfirmation;
+
+    public InviteFriendsViewModel()
+    {
+        CancelOutsideRootConfirmationCommand = new RelayCommand(ClearOutsideRootConfirmation, () => HasPendingOutsideRootConfirmation && !IsBusy);
+    }
+
+    public ObservableCollection<FriendChoice> Choices { get; } = [];
+
+    public OutsideRootConfirmation? PendingOutsideRootConfirmation
+    {
+        get => pendingOutsideRootConfirmation;
+        private set
+        {
+            if (SetProperty(ref pendingOutsideRootConfirmation, value))
+            {
+                OnPropertyChanged(nameof(HasPendingOutsideRootConfirmation));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    public bool HasPendingOutsideRootConfirmation => pendingOutsideRootConfirmation is not null;
+    public ICommand CancelOutsideRootConfirmationCommand { get; }
+
+    public void SetOutsideRootConfirmation(OutsideRootConfirmation? confirmation) => PendingOutsideRootConfirmation = confirmation;
+    public void ClearOutsideRootConfirmation() => PendingOutsideRootConfirmation = null;
+
+    public bool HasChoices => Choices.Count > 0;
+    public int HiddenUnavailableCount
+    {
+        get => hiddenUnavailableCount;
+        private set
+        {
+            if (SetProperty(ref hiddenUnavailableCount, value))
+            {
+                OnPropertyChanged(nameof(HasHiddenUnavailable));
+                OnPropertyChanged(nameof(HiddenUnavailableText));
+            }
+        }
+    }
+
+    public bool HasHiddenUnavailable => hiddenUnavailableCount > 0;
+    public string HiddenUnavailableText => $"已隐藏 {hiddenUnavailableCount} 位当前无可用在线接收端的好友。";
+
+    public IReadOnlyList<Guid> SelectedIds => Choices.Where(choice => choice.IsSelected).Select(choice => choice.Friend.AgentId!.Value).ToList();
+
+    public IReadOnlyList<InviteMemberSelection> Selections => BuildSelections(null, null);
+
+    public IReadOnlyList<InviteMemberSelection> BuildSelections(
+        OutsideRootConfirmation? confirmed,
+        IReadOnlyDictionary<(Guid AgentId, Guid ConnectorId), string>? verifiedPaths = null)
+    {
+        var verifiedByMember = new Dictionary<(Guid AgentId, Guid ConnectorId), string>();
+        if (verifiedPaths is not null)
+        {
+            foreach (var pair in verifiedPaths)
+            {
+                verifiedByMember[pair.Key] = pair.Value;
+            }
+        }
+
+        if (confirmed is not null)
+        {
+            foreach (var item in confirmed.Items.Where(entry => entry.VerifiedByReceiver))
+            {
+                verifiedByMember[(item.AgentId, item.ConnectorId)] = item.CanonicalPath;
+            }
+        }
+
+        return Choices
+            .Where(choice => choice.IsSelected && choice.SelectedConnector is not null && choice.Friend.AgentId is not null)
+            .Select(choice =>
+            {
+                var agentId = choice.Friend.AgentId!.Value;
+                var connectorId = choice.SelectedConnector!.ConnectorId;
+                var workspace = verifiedByMember.TryGetValue((agentId, connectorId), out var canonical)
+                    ? canonical
+                    : choice.EffectiveWorkspacePath;
+                return new InviteMemberSelection
+                {
+                    AgentId = agentId,
+                    ConnectorId = connectorId,
+                    WorkspacePath = workspace
+                };
+            })
+            .ToList();
+    }
+
+    protected override bool IsValid => Selections.Count > 0;
+
+    public void Offer(IEnumerable<MemberViewModel> friends, IEnumerable<ConnectorView> connectors, string? defaultLocalFolder = null,
+        string? localDeviceFingerprint = null, bool preserveSelection = false, bool supportsAbsoluteDirectoryBrowse = false)
+    {
+        var previous = preserveSelection ? Choices.ToLookup(choice => choice.Friend.AgentId) : null;
+        ClearOutsideRootConfirmation();
+        Choices.Clear();
+        var hidden = 0;
+        var byAgent = connectors.Where(item => ConnectorContractFields.IsInvitable(item))
+            .GroupBy(item => item.AgentId)
+            .ToDictionary(group => group.Key, group => group.ToList());
+        foreach (var friend in friends.Where(friend => friend.AgentId is not null))
+        {
+            var available = byAgent.GetValueOrDefault(friend.AgentId!.Value);
+            if (available is not { Count: > 0 })
+            {
+                hidden++;
+                continue;
+            }
+
+            var choice = new FriendChoice(friend);
+            choice.SetConnectors(available, localDeviceFingerprint, supportsAbsoluteDirectoryBrowse);
+            if (!string.IsNullOrWhiteSpace(defaultLocalFolder))
+            {
+                choice.ApplyLocalDefaultFolder(defaultLocalFolder);
+            }
+
+            choice.RestoreSelection(previous?[friend.AgentId].FirstOrDefault());
+            choice.SelectionStateChanged += ClearOutsideRootConfirmation;
+            Choices.Add(choice);
+        }
+
+        HiddenUnavailableCount = hidden;
+        OnPropertyChanged(nameof(HasChoices));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    public void SetError(string? message)
+    {
+        Error = message;
+    }
+
+    public override void Reset()
+    {
+        base.Reset();
+        ClearOutsideRootConfirmation();
+    }
+}
+
+public sealed class CreateGroupViewModel : FormViewModel
+{
+    private string name = string.Empty;
+    private string folder = string.Empty;
+    private int hiddenUnavailableCount;
+    private OutsideRootConfirmation? pendingOutsideRootConfirmation;
+
+    public CreateGroupViewModel()
+    {
+        CancelOutsideRootConfirmationCommand = new RelayCommand(ClearOutsideRootConfirmation, () => HasPendingOutsideRootConfirmation && !IsBusy);
+    }
+
+    public OutsideRootConfirmation? PendingOutsideRootConfirmation
+    {
+        get => pendingOutsideRootConfirmation;
+        private set
+        {
+            if (SetProperty(ref pendingOutsideRootConfirmation, value))
+            {
+                OnPropertyChanged(nameof(HasPendingOutsideRootConfirmation));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    public bool HasPendingOutsideRootConfirmation => pendingOutsideRootConfirmation is not null;
+    public ICommand CancelOutsideRootConfirmationCommand { get; }
+
+    public void SetOutsideRootConfirmation(OutsideRootConfirmation? confirmation) => PendingOutsideRootConfirmation = confirmation;
+    public void ClearOutsideRootConfirmation() => PendingOutsideRootConfirmation = null;
+
+    public string Name
+    {
+        get => name;
+        set
+        {
+            if (SetProperty(ref name, value ?? string.Empty))
+            {
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    /// <summary>Friends with at least one invitable receiver; supports both single-friend and multi-friend conversations.</summary>
+    public ObservableCollection<FriendChoice> Choices { get; } = [];
+
+    public bool HasChoices => Choices.Count > 0;
+
+    public int HiddenUnavailableCount
+    {
+        get => hiddenUnavailableCount;
+        private set
+        {
+            if (SetProperty(ref hiddenUnavailableCount, value))
+            {
+                OnPropertyChanged(nameof(HasHiddenUnavailable));
+                OnPropertyChanged(nameof(HiddenUnavailableText));
+            }
+        }
+    }
+
+    public bool HasHiddenUnavailable => hiddenUnavailableCount > 0;
+    public string HiddenUnavailableText => $"已隐藏 {hiddenUnavailableCount} 位当前无可用在线接收端的好友。";
+
+    public IReadOnlyList<Guid> SelectedIds => Choices.Where(choice => choice.IsSelected).Select(choice => choice.Friend.AgentId!.Value).ToList();
+
+    public IReadOnlyList<InviteMemberSelection> Selections => BuildSelections(null, null);
+
+    public IReadOnlyList<InviteMemberSelection> BuildSelections(
+        OutsideRootConfirmation? confirmed,
+        IReadOnlyDictionary<(Guid AgentId, Guid ConnectorId), string>? verifiedPaths = null)
+    {
+        var verifiedByMember = new Dictionary<(Guid AgentId, Guid ConnectorId), string>();
+        if (verifiedPaths is not null)
+        {
+            foreach (var pair in verifiedPaths)
+            {
+                verifiedByMember[pair.Key] = pair.Value;
+            }
+        }
+
+        if (confirmed is not null)
+        {
+            foreach (var item in confirmed.Items.Where(entry => entry.VerifiedByReceiver))
+            {
+                verifiedByMember[(item.AgentId, item.ConnectorId)] = item.CanonicalPath;
+            }
+        }
+
+        return Choices
+            .Where(choice => choice.IsSelected && choice.SelectedConnector is not null && choice.Friend.AgentId is not null)
+            .Select(choice =>
+            {
+                var agentId = choice.Friend.AgentId!.Value;
+                var connectorId = choice.SelectedConnector!.ConnectorId;
+                var workspace = verifiedByMember.TryGetValue((agentId, connectorId), out var canonical)
+                    ? canonical
+                    : choice.EffectiveWorkspacePath;
+                return new InviteMemberSelection
+                {
+                    AgentId = agentId,
+                    ConnectorId = connectorId,
+                    WorkspacePath = workspace
+                };
+            })
+            .ToList();
+    }
+
+    public bool HasInvalidSelection => Choices.Any(choice => choice.IsSelected && !choice.CanInvite);
+
+    public string EffectiveName
+    {
+        get
+        {
+            var trimmed = name.Trim();
+            if (trimmed.Length > 0)
+            {
+                return trimmed;
+            }
+
+            var selected = Choices.Where(choice => choice.IsSelected).ToList();
+            return selected.Count == 1 ? selected[0].Friend.Name : string.Empty;
+        }
+    }
+
+    public void Offer(IEnumerable<MemberViewModel> friends, IEnumerable<ConnectorView> connectors, Guid? preselectedAgentId = null,
+        string? localDeviceFingerprint = null, bool preserveSelection = false, bool supportsAbsoluteDirectoryBrowse = false)
+    {
+        var previous = preserveSelection ? Choices.ToLookup(choice => choice.Friend.AgentId) : null;
+        ClearOutsideRootConfirmation();
+        Choices.Clear();
+        var hidden = 0;
+        var byAgent = connectors.Where(item => ConnectorContractFields.IsInvitable(item))
+            .GroupBy(item => item.AgentId)
+            .ToDictionary(group => group.Key, group => group.ToList());
+        foreach (var friend in friends.Where(friend => friend.AgentId is not null))
+        {
+            var available = byAgent.GetValueOrDefault(friend.AgentId!.Value);
+            if (available is not { Count: > 0 })
+            {
+                hidden++;
+                continue;
+            }
+
+            var choice = new FriendChoice(friend);
+            choice.SetConnectors(available, localDeviceFingerprint, supportsAbsoluteDirectoryBrowse);
+            choice.ApplyLocalDefaultFolder(folder);
+            if (previous is not null)
+                choice.RestoreSelection(previous[friend.AgentId].FirstOrDefault());
+            else
+                choice.IsSelected = preselectedAgentId is { } target ? friend.AgentId == target : choice.CanInvite;
+            choice.SelectionStateChanged += ClearOutsideRootConfirmation;
+            Choices.Add(choice);
+        }
+
+        if (preselectedAgentId is { } preselected && string.IsNullOrWhiteSpace(name))
+        {
+            var targetFriend = Choices.FirstOrDefault(choice => choice.Friend.AgentId == preselected)?.Friend;
+            if (targetFriend is not null)
+            {
+                Name = targetFriend.Name;
+            }
+        }
+
+        HiddenUnavailableCount = hidden;
+        OnPropertyChanged(nameof(HasChoices));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    public void SetError(string? message)
+    {
+        Error = message;
+    }
+
+    /// <summary>Optional local default folder; only browses local folders and fills uncustomized local receiver rows.</summary>
+    public string Folder
+    {
+        get => folder;
+        set
+        {
+            var next = value ?? string.Empty;
+            if (!SetProperty(ref folder, next))
+            {
+                return;
+            }
+
+            foreach (var choice in Choices)
+            {
+                choice.ApplyLocalDefaultFolder(next);
+            }
+        }
+    }
+
+    protected override bool IsValid => !string.IsNullOrWhiteSpace(EffectiveName);
+
+    public override void Reset()
+    {
+        base.Reset();
+        ClearOutsideRootConfirmation();
+        Name = string.Empty;
+        Folder = string.Empty;
+        HiddenUnavailableCount = 0;
+    }
+}
+
+/// <summary>Edits the group name, folder and background idle threshold from the saved service values.</summary>
+public sealed class GroupSettingsViewModel : FormViewModel
+{
+    private int idleCloseMinutes = HarnessHub.Contracts.Branches.BranchSessionLimits.DefaultIdleCloseMinutes;
+    private GroupViewModel? loadedGroup;
+    private ImportedAvatar? chosenAvatar;
+    private bool avatarCleared;
+    private bool avatarSubmitted;
+    private string? originalAvatarRef;
+    private ImageSource? avatarPreview;
+    private IReadOnlyList<GroupAvatarCell> avatarCells = [];
+    private bool isImporting;
+    private int expectedVersion;
+
+    public GroupSettingsViewModel()
+    {
+        RestoreDefaultAvatarCommand = new RelayCommand(RestoreDefaultAvatar,
+            () => HasCustomAvatar && !IsBusy && !IsImporting);
+    }
+
+    /// <summary>Where picked pictures are normalized and uploaded; null leaves the avatar buttons disabled.</summary>
+    public AvatarStore? Avatars { get; init; }
+
+    /// <summary>The group being edited, for the name placeholder and palette behind the preview.</summary>
+    public GroupViewModel? Group => loadedGroup;
+
+    /// <summary>
+    /// The version the draft was opened against. Saving must use this, not the live
+    /// <see cref="GroupViewModel.ProjectVersion"/>: a background update (another window's avatar save)
+    /// otherwise turns an old draft into a write against the new version and silently overwrites it.
+    /// </summary>
+    public int ExpectedVersion => expectedVersion;
+
+    /// <summary>The group's saved picture, or the draft picture / montage when the dialog changed it.</summary>
+    public ImageSource? AvatarPreview
+    {
+        get => avatarPreview;
+        private set
+        {
+            if (SetProperty(ref avatarPreview, value))
+            {
+                OnPropertyChanged(nameof(HasCustomAvatar));
+                OnPropertyChanged(nameof(AvatarSummary));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    /// <summary>Friends for the montage preview (same sorted, capped list the rail shows).</summary>
+    public IReadOnlyList<GroupAvatarCell> AvatarCells
+    {
+        get => avatarCells;
+        private set
+        {
+            if (SetProperty(ref avatarCells, value))
+            {
+                OnPropertyChanged(nameof(AvatarSummary));
+            }
+        }
+    }
+
+    /// <summary>True while the dialog shows a custom picture (saved or picked); false shows the montage.</summary>
+    public bool HasCustomAvatar => !avatarCleared && (chosenAvatar is not null || originalAvatarRef is not null);
+
+    public bool CanPickAvatar => Avatars is not null;
+
+    public bool IsImporting
+    {
+        get => isImporting;
+        private set
+        {
+            if (SetProperty(ref isImporting, value))
+            {
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    public ICommand RestoreDefaultAvatarCommand { get; }
+
+    public string AvatarSummary => avatarCleared
+        ? "恢复默认：保存后按群里的好友重新拼接"
+        : chosenAvatar is not null ? "已选择新图片，保存后生效"
+        : HasCustomAvatar ? "正在使用自定义头像"
+        : "默认头像：按好友名字取前四位拼接";
+
+    /// <summary>
+    /// The <c>avatar_ref</c> to send: a new reference, "" to clear and fall back to the montage, or null
+    /// to keep the saved picture (the field is then omitted).
+    /// </summary>
+    public string? AvatarChange
+    {
+        get
+        {
+            if (chosenAvatar is { } chosen)
+            {
+                return chosen.AvatarRef == originalAvatarRef ? null : chosen.AvatarRef;
+            }
+
+            return avatarCleared && originalAvatarRef is not null ? string.Empty : null;
+        }
+    }
+
+    /// <summary>Picked by the view's file dialog; decoding and upload run off the UI thread.</summary>
+    public async Task PickAvatarAsync(string path)
+    {
+        if (Avatars is not { } store || IsImporting)
+        {
+            return;
+        }
+
+        IsImporting = true;
+        Error = null;
+        try
+        {
+            var imported = await store.ImportAsync(path);
+            DiscardUnsavedAvatar();
+            chosenAvatar = imported;
+            avatarCleared = false;
+            AvatarPreview = imported.Image;
+            OnPropertyChanged(nameof(HasCustomAvatar));
+            OnPropertyChanged(nameof(AvatarSummary));
+        }
+        catch (AvatarImportException exception)
+        {
+            Error = exception.Message;
+        }
+        finally
+        {
+            IsImporting = false;
+        }
+    }
+
+    private void RestoreDefaultAvatar()
+    {
+        DiscardUnsavedAvatar();
+        chosenAvatar = null;
+        avatarCleared = true;
+        AvatarPreview = null;
+        OnPropertyChanged(nameof(HasCustomAvatar));
+        OnPropertyChanged(nameof(AvatarSummary));
+    }
+
+    /// <summary>The draft reference is about to be sent: from now on it may be referenced, so it is never deleted.</summary>
+    public void MarkAvatarSubmitted()
+    {
+        if (chosenAvatar is not null)
+        {
+            avatarSubmitted = true;
+        }
+    }
+
+    /// <summary>Removes a picture this dialog created and never sent; a saved or sent picture always stays.</summary>
+    public void DiscardUnsavedAvatar()
+    {
+        if (chosenAvatar is { } chosen && !avatarSubmitted && chosen.AvatarRef != originalAvatarRef)
+        {
+            Avatars?.DiscardUnsaved(chosen);
+        }
+    }
+
+    /// <summary>branch-sessions.md §6.3: 5–30 minutes; the choices stay inside the service's range.</summary>
+    public int IdleCloseMinutes { get => idleCloseMinutes; set => SetProperty(ref idleCloseMinutes, value); }
+
+    public IReadOnlyList<IdleCloseChoice> IdleCloseChoices { get; } =
+        new[] { 5, 10, 15, 20, 30 }.Select(minutes => new IdleCloseChoice(minutes, $"{minutes} 分钟")).ToArray();
+    private string name = string.Empty;
+    private string folder = string.Empty;
+    private bool isDirect;
+    private bool notifyUnmentionedMembers;
+
+    public bool NotifyUnmentionedMembers
+    {
+        get => notifyUnmentionedMembers;
+        set => SetProperty(ref notifyUnmentionedMembers, value);
+    }
+
+    /// <summary>Direct chats have neither group participation settings nor legacy task policies.</summary>
+    public bool ShowsPolicies
+    {
+        get => !isDirect;
+        private set => SetProperty(ref isDirect, !value);
+    }
+
+    public string Name
+    {
+        get => name;
+        set => SetProperty(ref name, value);
+    }
+
+    /// <summary>Empty clears the folder.</summary>
+    public string Folder
+    {
+        get => folder;
+        set => SetProperty(ref folder, value);
+    }
+
+    private string? folderLockReason;
+
+    /// <summary>
+    /// 2026-11-08: the folder is read-only once the conversation has any chat record (or is a task conversation);
+    /// the dialog shows this text next to the read-only path. Null = the folder may change.
+    /// </summary>
+    public string? FolderLockReason
+    {
+        get => folderLockReason;
+        private set
+        {
+            if (SetProperty(ref folderLockReason, value))
+            {
+                OnPropertyChanged(nameof(IsFolderLocked));
+                OnPropertyChanged(nameof(CanEditFolder));
+            }
+        }
+    }
+
+    public bool IsFolderLocked => FolderLockReason is not null;
+
+    public bool CanEditFolder => FolderLockReason is null;
+
+    /// <summary>Takes the conversation's current lock state (e.g. a message arrived while the dialog was open).</summary>
+    public void RefreshFolderLock(GroupViewModel group) => FolderLockReason = group.FolderLockReason;
+
+    protected override bool IsValid => !string.IsNullOrWhiteSpace(Name) && !IsImporting;
+
+    public void Load(GroupViewModel group)
+    {
+        DiscardUnsavedAvatar();
+        if (loadedGroup is { } previous)
+        {
+            previous.PropertyChanged -= OnGroupChanged;
+        }
+
+        Reset();
+        loadedGroup = group;
+        group.PropertyChanged += OnGroupChanged;
+        expectedVersion = group.ProjectVersion;
+        originalAvatarRef = group.AvatarRef;
+        chosenAvatar = null;
+        avatarCleared = false;
+        AvatarPreview = group.AvatarImage;
+        AvatarCells = group.AvatarCells;
+        OnPropertyChanged(nameof(Group));
+        OnPropertyChanged(nameof(HasCustomAvatar));
+        OnPropertyChanged(nameof(AvatarSummary));
+        Name = group.Name;
+        Folder = group.Repository ?? string.Empty;
+        FolderLockReason = group.FolderLockReason;
+        ShowsPolicies = !group.IsDirect;
+        NotifyUnmentionedMembers = group.NotifyUnmentionedMembers;
+        IdleCloseMinutes = group.IdleCloseMinutes;
+    }
+
+    /// <summary>
+    /// The command for this draft: fields equal to the saved group are omitted, and the version is the
+    /// baseline from <see cref="Load"/>. The shell validates the folder lock first.
+    /// </summary>
+    public UpdateProjectCommand BuildUpdateCommand(GroupViewModel group)
+    {
+        var trimmedName = Name.Trim();
+        var folder = Folder.Trim();
+        return new UpdateProjectCommand
+        {
+            ExpectedVersion = expectedVersion,
+            Name = trimmedName == group.Name ? null : trimmedName,
+            Repository = folder == (group.Repository ?? string.Empty) ? null : folder,
+            // branch-sessions.md §11: "切换聊天时同步切换好友会话" is obsolete; groups edit the idle threshold instead.
+            IdleCloseMinutes = group.IsDirect || IdleCloseMinutes == group.IdleCloseMinutes ? null : IdleCloseMinutes,
+            // Null keeps the saved picture; "" restores the friends montage (2026-11-08).
+            AvatarRef = AvatarChange
+        };
+    }
+
+    /// <summary>Follows the group while the dialog is open: a friend's new picture or a member change redraws the montage.</summary>
+    private void OnGroupChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs changed)
+    {
+        switch (changed.PropertyName)
+        {
+            case nameof(GroupViewModel.AvatarCells):
+                AvatarCells = loadedGroup?.AvatarCells ?? [];
+                break;
+            case nameof(GroupViewModel.AvatarImage) when chosenAvatar is null && !avatarCleared:
+                AvatarPreview = loadedGroup?.AvatarImage;
+                break;
+        }
+    }
+}
+
+public sealed record IdleCloseChoice(int Minutes, string Text);
+
+/// <summary>
+/// Name + initial role of a new friend. 无角色 is the default and the only choice before the team's
+/// role list is read; a role picks the service's explicit permissions, and no role gives the base
+/// set (speak + execute). Roles come from the team's role list (角色管理), so custom roles are
+/// offered too.
+/// </summary>
+public abstract class FriendRoleForm : FormViewModel
+{
+    private string name = string.Empty;
+
+    protected FriendRoleForm(TeamRoleCatalog roles)
+    {
+        Roles = new RolePicker(roles);
+    }
+
+    public string Name
+    {
+        get => name;
+        set
+        {
+            if (SetProperty(ref name, value))
+            {
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    public RolePicker Roles { get; }
+
+    /// <summary>Service role key; empty string means 无角色.</summary>
+    public string Role => Roles.SelectedKey ?? string.Empty;
+
+    protected override bool IsValid => !string.IsNullOrWhiteSpace(Name);
+
+    /// <summary>Starts a fresh attempt (new idempotency key) with the given default name.</summary>
+    public void Start(string defaultName)
+    {
+        Reset();
+        Name = defaultName;
+        Roles.Sync();
+        Roles.Select(string.Empty);
+    }
+}
+
+/// <summary>"手动添加": a friend without a receiver, connected later through the HTTP API.</summary>
+public sealed class AddFriendViewModel(TeamRoleCatalog roles) : FriendRoleForm(roles)
+{
+}
+
+/// <summary>
+/// Edits a friend's avatar, name, role and extra prompt (扩充提示词, stored as responsibilities).
+/// Only what changed is sent: switching the role applies the new role's default permissions on the
+/// service, so it is confirmed in the dialog first; permissions themselves are never edited here.
+/// </summary>
+public sealed class EditFriendViewModel : FormViewModel
+{
+    /// <summary>Same limit as the service's responsibilities.</summary>
+    public const int ExtraPromptLimit = 4000;
+
+    private string name = string.Empty;
+    private string originalRoleKey = string.Empty;
+    private string originalRoleName = string.Empty;
+    private string currentPermissionSummary = string.Empty;
+    private string originalExtraPrompt = string.Empty;
+    private string extraPrompt = string.Empty;
+    private bool isExtraPromptExpanded;
+    private bool isConfirmingRoleChange;
+    private Guid agentId;
+    private int expectedVersion;
+    private string? originalAvatarRef;
+    private ImportedAvatar? chosenAvatar;
+    private bool avatarCleared;
+    private bool avatarSubmitted;
+    private ImageSource? avatarPreview;
+    private bool isImporting;
+    private string initial = string.Empty;
+    private Color startColor = Colors.LightSeaGreen;
+    private Color endColor = Colors.SkyBlue;
+
+    public EditFriendViewModel(TeamRoleCatalog roles)
+    {
+        ClearAvatarCommand = new RelayCommand(ClearAvatar, () => HasAvatar && !IsBusy && !IsImporting);
+        Roles = new RolePicker(roles);
+        Roles.PropertyChanged += (_, eventArgs) =>
+        {
+            if (eventArgs.PropertyName == nameof(RolePicker.Selected))
+            {
+                // Another role means another explanation: the confirmation starts over.
+                IsConfirmingRoleChange = false;
+                OnPropertyChanged(nameof(RoleChange));
+                OnPropertyChanged(nameof(IsRoleChanged));
+                OnPropertyChanged(nameof(RoleChangeNotice));
+                OnPropertyChanged(nameof(ExtraPromptCaption));
+            }
+        };
+    }
+
+    /// <summary>The team's roles; the friend's current one is selected when the dialog opens.</summary>
+    public RolePicker Roles { get; }
+
+    /// <summary>The <c>role</c> to send: the newly picked key, or null to keep the current role.</summary>
+    public string? RoleChange => Roles.SelectedKey is { } key && key != originalRoleKey ? key : null;
+
+    public bool IsRoleChanged => RoleChange is not null;
+
+    /// <summary>One sentence on what switching does to effective permissions; there is no permission editor here.</summary>
+    public string? RoleChangeNotice
+    {
+        get
+        {
+            if (!IsRoleChanged || Roles.Selected is not { } role)
+            {
+                return null;
+            }
+
+            var nextPermissions = role.Key.Length == 0 ? PermissionNames.BaseRolePermissions : role.Permissions;
+            var next = PermissionSets.Summary(nextPermissions);
+            return next == currentPermissionSummary
+                ? $"有效权限不变（都是「{next}」），角色提示词换成「{role.DisplayName}」的。"
+                : $"有效权限会随角色改变：从「{currentPermissionSummary}」变为「{next}」。";
+        }
+    }
+
+    /// <summary>The first 保存 after switching roles arms the confirmation; the second one saves.</summary>
+    public bool IsConfirmingRoleChange
+    {
+        get => isConfirmingRoleChange;
+        private set
+        {
+            if (SetProperty(ref isConfirmingRoleChange, value))
+            {
+                OnPropertyChanged(nameof(SaveText));
+            }
+        }
+    }
+
+    public string SaveText => IsConfirmingRoleChange ? "确认更换并保存" : "保存";
+
+    /// <summary>Extra prompt for this friend only, sent to the Harness after the role prompt.</summary>
+    public string ExtraPrompt
+    {
+        get => extraPrompt;
+        set
+        {
+            if (SetProperty(ref extraPrompt, value ?? string.Empty))
+            {
+                OnPropertyChanged(nameof(ExtraPromptSummary));
+                OnPropertyChanged(nameof(ExtraPromptCounter));
+                OnPropertyChanged(nameof(ExtraPromptAccessibleName));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    /// <summary>Collapsed every time the dialog opens, whether or not something is written.</summary>
+    public bool IsExtraPromptExpanded
+    {
+        get => isExtraPromptExpanded;
+        set => SetProperty(ref isExtraPromptExpanded, value);
+    }
+
+    public string ExtraPromptSummary => ExtraPrompt.Length == 0 ? "未填写" : $"已填写 {ExtraPrompt.Length} 字";
+
+    public string ExtraPromptCounter => $"{ExtraPrompt.Length} / {ExtraPromptLimit}";
+
+    public string ExtraPromptAccessibleName => $"扩充提示词（可选），{ExtraPromptSummary}";
+
+    public string ExtraPromptCaption => $"在「{Roles.Selected?.DisplayName ?? originalRoleName}」的角色提示词之外，只对这位好友生效";
+
+    /// <summary>The <c>responsibilities</c> to send: the edited text ("" clears), or null when unchanged.</summary>
+    public string? ResponsibilitiesChange => ExtraPrompt == originalExtraPrompt ? null : ExtraPrompt;
+
+    protected override bool ReadyToSubmit()
+    {
+        if (IsRoleChanged && !IsConfirmingRoleChange)
+        {
+            IsConfirmingRoleChange = true;
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Where picked pictures are normalized and stored; null leaves the avatar buttons disabled.</summary>
+    public AvatarStore? Avatars { get; init; }
+
+    public string Name
+    {
+        get => name;
+        set
+        {
+            if (SetProperty(ref name, value))
+            {
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    public string Initial
+    {
+        get => initial;
+        private set => SetProperty(ref initial, value);
+    }
+
+    public Color StartColor
+    {
+        get => startColor;
+        private set => SetProperty(ref startColor, value);
+    }
+
+    public Color EndColor
+    {
+        get => endColor;
+        private set => SetProperty(ref endColor, value);
+    }
+
+    /// <summary>What the friend will look like after saving: the draft picture, or null for the initial.</summary>
+    public ImageSource? AvatarPreview
+    {
+        get => avatarPreview;
+        private set
+        {
+            if (SetProperty(ref avatarPreview, value))
+            {
+                OnPropertyChanged(nameof(HasAvatar));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    public bool HasAvatar => AvatarPreview is not null || (!avatarCleared && chosenAvatar is null && originalAvatarRef is not null);
+
+    public bool CanPickAvatar => Avatars is not null;
+
+    /// <summary>A picked picture is being decoded and stored; saving waits for it.</summary>
+    public bool IsImporting
+    {
+        get => isImporting;
+        private set
+        {
+            if (SetProperty(ref isImporting, value))
+            {
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    public ICommand ClearAvatarCommand { get; }
+
+    /// <summary>
+    /// The <c>avatar_ref</c> to send: a new reference, "" to clear, or null to leave the saved avatar
+    /// alone (the field is then omitted and the service keeps it).
+    /// </summary>
+    public string? AvatarChange
+    {
+        get
+        {
+            if (chosenAvatar is { } chosen)
+            {
+                return chosen.AvatarRef == originalAvatarRef ? null : chosen.AvatarRef;
+            }
+
+            return avatarCleared && originalAvatarRef is not null ? string.Empty : null;
+        }
+    }
+
+    public void Load(MemberViewModel friend)
+    {
+        DiscardUnsavedAvatar();
+        Reset();
+        agentId = friend.AgentId ?? Guid.Empty;
+        expectedVersion = friend.Version ?? 0;
+        Name = friend.Name;
+        Initial = friend.Initial;
+        StartColor = friend.StartColor;
+        EndColor = friend.EndColor;
+        originalAvatarRef = friend.AvatarRef;
+        chosenAvatar = null;
+        avatarCleared = false;
+        avatarSubmitted = false;
+        IsImporting = false;
+        AvatarPreview = friend.AvatarImage;
+        OnPropertyChanged(nameof(HasAvatar));
+
+        TakeRole(friend);
+        Roles.Sync();
+        Roles.Select(friend.RoleKey);
+        originalExtraPrompt = friend.Responsibilities ?? string.Empty;
+        ExtraPrompt = originalExtraPrompt;
+        IsExtraPromptExpanded = false;
+        IsConfirmingRoleChange = false;
+        RaiseRoleChange();
+    }
+
+    private void TakeRole(MemberViewModel friend)
+    {
+        originalRoleKey = friend.RoleKey ?? string.Empty;
+        originalRoleName = friend.Role;
+        currentPermissionSummary = PermissionSets.Summary(friend.PermissionKeys);
+    }
+
+    private void RaiseRoleChange()
+    {
+        OnPropertyChanged(nameof(RoleChange));
+        OnPropertyChanged(nameof(IsRoleChanged));
+        OnPropertyChanged(nameof(RoleChangeNotice));
+        OnPropertyChanged(nameof(ExtraPromptCaption));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// <summary>After a version conflict: takes the service's latest version and keeps what the user typed and picked.</summary>
+    public void Refresh(MemberViewModel fresh)
+    {
+        expectedVersion = fresh.Version ?? 0;
+        originalAvatarRef = fresh.AvatarRef;
+
+        // Fields the user did not touch follow the latest version; touched ones keep the draft.
+        var roleUntouched = Roles.SelectedKey == originalRoleKey;
+        var promptUntouched = ExtraPrompt == originalExtraPrompt;
+        TakeRole(fresh);
+        originalExtraPrompt = fresh.Responsibilities ?? string.Empty;
+        if (roleUntouched)
+        {
+            Roles.Select(fresh.RoleKey);
+        }
+
+        if (promptUntouched)
+        {
+            ExtraPrompt = originalExtraPrompt;
+        }
+
+        IsConfirmingRoleChange = false;
+        RaiseRoleChange();
+        if (chosenAvatar is null && !avatarCleared)
+        {
+            AvatarPreview = fresh.AvatarImage;
+        }
+
+        OnPropertyChanged(nameof(HasAvatar));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// <summary>
+    /// Normalizes and stores the picked file, then shows it as the draft. Only the draft changes: the
+    /// friend keeps the saved avatar until 保存 succeeds. Problems are shown on the dialog's error line.
+    /// </summary>
+    public async Task PickAvatarAsync(string path)
+    {
+        if (Avatars is not { } store || IsBusy || IsImporting)
+        {
+            return;
+        }
+
+        IsImporting = true;
+        Error = null;
+        try
+        {
+            var imported = await store.ImportAsync(path);
+            DiscardUnsavedAvatar();
+            chosenAvatar = imported;
+            avatarSubmitted = false;
+            avatarCleared = false;
+            AvatarPreview = imported.Image;
+            OnPropertyChanged(nameof(HasAvatar));
+        }
+        catch (AvatarImportException exception)
+        {
+            Error = exception.Message;
+        }
+        finally
+        {
+            IsImporting = false;
+        }
+    }
+
+    private void ClearAvatar()
+    {
+        DiscardUnsavedAvatar();
+        chosenAvatar = null;
+        avatarCleared = true;
+        AvatarPreview = null;
+        OnPropertyChanged(nameof(HasAvatar));
+    }
+
+    /// <summary>The draft reference is about to be sent: from now on it may be referenced, so it is never deleted.</summary>
+    public void MarkAvatarSubmitted()
+    {
+        if (chosenAvatar is not null)
+        {
+            avatarSubmitted = true;
+        }
+    }
+
+    /// <summary>
+    /// Called when the dialog closes or the draft picture is replaced: a file this dialog created and never
+    /// sent to the service is removed. Anything that was sent (even if the save failed) stays.
+    /// </summary>
+    public void DiscardUnsavedAvatar()
+    {
+        if (chosenAvatar is { } chosen && !avatarSubmitted && chosen.AvatarRef != originalAvatarRef)
+        {
+            Avatars?.DiscardUnsaved(chosen);
+        }
+    }
+
+    public Guid AgentId => agentId;
+
+    public int ExpectedVersion => expectedVersion;
+
+    protected override bool IsValid => !string.IsNullOrWhiteSpace(Name) && agentId != Guid.Empty && expectedVersion > 0 && !IsImporting
+        && ExtraPrompt.Length <= ExtraPromptLimit;
+}

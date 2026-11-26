@@ -1,0 +1,260 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Shell;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Controls;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.Views;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Queries;
+
+internal static class FlatShellChecks
+{
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
+
+    public static void Run(string? screenshots)
+    {
+        var model = new MainWindowViewModel(new Info(),
+            ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name switch
+            {
+                nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
+                _ => throw new NotSupportedException(method.Name)
+            }),
+            ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            ContextMenuServiceProxy.Make<IAdminService>((method, _) => method.Name switch
+            {
+                nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult { Teams = [] }),
+                _ => throw new NotSupportedException(method.Name)
+            }),
+            ContextMenuServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            new AvatarStore(Path.Combine(Path.GetTempPath(), "HarnessHub-flat-ui-synthetic")));
+        SyntheticShellData.AttachTo(model);
+        model.Settings.IsMaterialEnabled = false;
+        model.Settings.IsReducedMotion = true;
+        model.Settings.Theme = ThemeChoice.Light;
+        model.IsRailExpanded = true;
+        var window = new MainWindow(model) { ShowActivated = false, ShowInTaskbar = false, Width = 2560, Height = 840 };
+        window.Show();
+        try
+        {
+            Drain();
+            var chat = (HarnessHub.Client.Views.Chat.ChatView)window.FindName("ChatView");
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            Save(window, screenshots, "hub-flat-light.png");
+            var rail = (FrameworkElement)window.FindName("Rail");
+            var details = (FrameworkElement)window.FindName("RailDetailsHost");
+            var overview = (FrameworkElement)window.FindName("OverviewPane");
+            Assert(Math.Abs(rail.ActualWidth - 72) < 1 && details.IsVisible && details.ActualWidth >= 260 && overview.IsVisible,
+                "wide shell lost its permanent avatar track, details list or context pane");
+            // No native title bar: the glass frame stays empty except the 1 px bottom edge that keeps the DWM shadow and
+            // Windows 11 rounded corners (2026-11-08 Exia：“给窗口化的界面增加圆角和边框阴影”).
+            Assert(WindowChrome.GetWindowChrome(window) is { UseAeroCaptionButtons: false, CaptionHeight: 0,
+                    GlassFrameThickness: { Left: 0, Top: 0, Right: 0, Bottom: > 0 and <= 1 } },
+                "standalone title bar or native caption buttons returned");
+            Assert(Math.Abs(chat.TranslatePoint(new Point(), window).Y) < 1,
+                "chat still reserves a title-bar row");
+            Assert(Math.Abs(rail.TranslatePoint(new Point(rail.ActualWidth, 0), window).X - details.TranslatePoint(new Point(), window).X) < 1
+                && Math.Abs(details.TranslatePoint(new Point(details.ActualWidth, 0), window).X - chat.TranslatePoint(new Point(), window).X) < 1
+                && chat.BodyInsetRight == 0,
+                "workspace panels still have gutters or floating tiles reduced chat width");
+            // 2026-11-24: floating tiles sit directly over the chat area below the header without a docked frame or column.
+            Assert(Math.Abs(chat.TranslatePoint(new Point(chat.ActualWidth, 0), window).X - window.ActualWidth) < 12
+                && overview.TranslatePoint(new Point(), window).Y >= chat.Header.ActualHeight - 1,
+                "the chat header does not span the window, or the floating tiles overlap the header");
+            var frame = (Border)window.FindName("OverviewFrame");
+            Assert(!frame.IsVisible, "floating tiles should not draw the retired docked right-panel border frame");
+            var navigation = (HarnessHub.Client.Views.Shell.GroupRail)rail;
+            Assert(navigation.FindName("WindowMenuButton") is null, "obsolete bottom window menu remains");
+
+            // 2026-11-02: titleless, but minimize / maximize / close live in the top-right corner and never cover pane controls.
+            var caption = (FrameworkElement)window.FindName("CaptionButtons");
+            var maximizeButton = (Button)window.FindName("MaximizeButton");
+            Assert(caption.IsVisible && ((Button)window.FindName("MinimizeButton")).IsVisible && maximizeButton.IsVisible
+                && ((Button)window.FindName("CloseButton")).IsVisible, "caption buttons are missing from the titleless window");
+            Assert(Math.Abs(caption.TranslatePoint(new Point(caption.ActualWidth, 0), window).X - ((FrameworkElement)window.Content).ActualWidth) < 1
+                && Math.Abs(caption.TranslatePoint(new Point(), window).Y) < 1, "caption buttons are not in the top-right corner");
+            ((IInvokeProvider)new ButtonAutomationPeer(maximizeButton).GetPattern(PatternInterface.Invoke)!).Invoke(); WaitFor(() => window.WindowState == WindowState.Maximized);
+            Assert(window.WindowState == WindowState.Maximized && AutomationProperties.GetName(maximizeButton) == "向下还原", "caption maximize failed or kept its maximize name");
+            ((IInvokeProvider)new ButtonAutomationPeer(maximizeButton).GetPattern(PatternInterface.Invoke)!).Invoke(); WaitFor(() => window.WindowState == WindowState.Normal);
+            Assert(window.WindowState == WindowState.Normal, "caption restore failed");
+            AssertCaptionClear(window, caption, overview, "wide overview header");
+
+            // 2026-11-09 Exia "右上角有重叠": see-through extends the DWM frame, which makes DWM draw the system caption
+            // buttons too. Only one set may show: the system set (hit-tested through WindowChrome) while see-through is on.
+            model.PopOutCommand.Execute(model.SelectedGroup);
+            Drain();
+            var pop = Application.Current.Windows.OfType<HarnessHub.Client.Views.Chat.ChatWindow>().Single();
+            model.Settings.IsMaterialEnabled = true;
+            model.Settings.IsSeeThroughGlass = true;
+            Drain();
+            var seeThroughChrome = WindowChrome.GetWindowChrome(window);
+            if (seeThroughChrome.GlassFrameThickness == new Thickness(-1))
+            {
+                Assert(seeThroughChrome.UseAeroCaptionButtons && !caption.IsVisible,
+                    "see-through shows our caption buttons on top of the DWM ones");
+                Assert(WindowChrome.GetWindowChrome(pop) is { UseAeroCaptionButtons: true, GlassFrameThickness.Left: -1 }
+                    && pop.Background is SolidColorBrush { Color.A: 0 }
+                    && ((Grid)pop.FindName("FrameRoot")).Background is SolidColorBrush { Color.A: <= 0x40 }
+                    && !((FrameworkElement)pop.FindName("CaptionButtons")).IsVisible,
+                    "the already open conversation pop-out did not follow see-through or duplicated its caption");
+                // The system buttons must really take the clicks: ask the window what sits under each of them.
+                var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+                int HitTest(double fromRight)
+                {
+                    var screen = window.PointToScreen(new Point(window.ActualWidth - fromRight, 14));
+                    var lParam = (IntPtr)((((int)screen.Y & 0xFFFF) << 16) | ((int)screen.X & 0xFFFF));
+                    return (int)SendMessage(handle, 0x0084, IntPtr.Zero, lParam);
+                }
+                Assert(HitTest(23) == 20 && HitTest(69) == 9 && HitTest(115) == 8,
+                    $"system caption buttons do not answer hit tests (close {HitTest(23)}, maximize {HitTest(69)}, minimize {HitTest(115)})");
+            }
+            else
+            {
+                Console.WriteLine("NOTE: see-through unavailable here (transparency off or Windows < 22H2); checked the solid caption only");
+                Assert(!seeThroughChrome.UseAeroCaptionButtons && caption.IsVisible, "unavailable see-through hid the caption buttons");
+            }
+            model.Settings.IsSeeThroughGlass = false;
+            model.Settings.IsMaterialEnabled = false;
+            Drain();
+            Assert(WindowChrome.GetWindowChrome(window) is { UseAeroCaptionButtons: false, GlassFrameThickness: { Left: 0, Top: 0, Right: 0, Bottom: > 0 and <= 1 } }
+                && caption.IsVisible, "turning see-through off did not bring our caption buttons back");
+            Assert(WindowChrome.GetWindowChrome(pop).GlassFrameThickness.Bottom == 1
+                && ((Grid)pop.FindName("FrameRoot")).Background is SolidColorBrush { Color.A: 0xFF }
+                && ((FrameworkElement)pop.FindName("CaptionButtons")).IsVisible,
+                "the conversation pop-out did not restore its solid surface and custom caption");
+            pop.Close();
+            // Tooltips open above their target so a large pointer never covers them (implicit style must beat Fluent's).
+            var tip = new ToolTip { Content = "固定提示", PlacementTarget = maximizeButton };
+            tip.IsOpen = true; Drain();
+            Assert(tip.Placement == PlacementMode.Top && tip.VerticalOffset < 0, "tooltips still open at the pointer instead of above their target");
+            tip.IsOpen = false; Drain();
+            Assert(tip.FontFamily.Equals(window.FindResource("Font.Ui")), "tooltip inherited an icon font");
+            var extensionsButton = (Button)chat.FindName("ExtensionsButton");
+            Assert(chat.FindName("BackgroundTasksSlot") is null,
+                "chat header still contains the moved BackgroundTasksSlot button");
+            var friendsTileList = (HarnessHub.Client.Views.Chat.ActivityOverflowView)((HarnessHub.Client.Views.Overview.OverviewPanel)overview).FindName("FriendsList");
+            Assert(friendsTileList.FindName("BackgroundTasksOpenButton") is Button
+                && friendsTileList.FindName("BackgroundTasksView") is HarnessHub.Client.Views.Chat.BackgroundTasksPanelView,
+                "「全部成员」 tile did not host the in-card background tasks entry and panel");
+            Assert(extensionsButton.ContextMenu is null && AutomationProperties.GetName(extensionsButton) == "会话扩展"
+                && extensionsButton.Content is HubIcon { Kind: "Extensions" }, "extensions must have their own named button");
+            Assert(!extensionsButton.IsVisible, "a fixture without a workspace should not expose workspace actions");
+            foreach (var kind in new[] { "group", "direct", "task" })
+            {
+                extensionsButton.DataContext = new { ShowsGroupTools = kind == "group", SelectedGroup = new
+                { IsDirect = kind == "direct", IsTaskConversation = kind == "task", WorkspaceSessions = new object() } };
+                Drain();
+                Assert(extensionsButton.IsVisible, $"{kind} chat hid the direct extensions entry");
+            }
+            extensionsButton.ClearValue(FrameworkElement.DataContextProperty);
+            var editGroup = (Button)chat.FindName("EditGroupButton");
+            Assert(ReferenceEquals(editGroup.Command, model.OpenGroupSettingsCommand) && editGroup.ContextMenu is null
+                && AutomationProperties.GetName(editGroup) == "编辑群信息", "group edit must directly invoke the group form");
+            var edits = 0;
+            var groupHeader = new { ShowsGroupTools = true, SelectedGroup = model.SelectedGroup,
+                OpenGroupSettingsCommand = new HarnessHub.Client.Mvvm.RelayCommand(() => edits++) };
+            editGroup.DataContext = groupHeader; Drain();
+            Assert(editGroup.IsVisible, "group header lost direct editing");
+            ((IInvokeProvider)new ButtonAutomationPeer(editGroup).GetPattern(PatternInterface.Invoke)!).Invoke(); Drain();
+            Assert(edits == 1, "group edit entry did not invoke its command once");
+            Save(window, screenshots, "group-edit-entry.png");
+            editGroup.ClearValue(FrameworkElement.DataContextProperty); Drain();
+            AssertCaptionClear(window, caption, chat, "wide chat header");
+
+            // Delegation is retired (2026-11-05): the synthetic timeline has no task card, and no visible text uses the retired words.
+            var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+            Assert(!model.SelectedGroup!.Items.OfType<HarnessHub.Client.ViewModels.Chat.TaskCardViewModel>().Any(), "synthetic timeline still shows a retired task card");
+            Assert(!Descendants<TextBlock>(window).Any(block => block.IsVisible && (block.Text.Contains("委托", StringComparison.Ordinal)
+                || block.Text.Contains("承接", StringComparison.Ordinal) || block.Text.Contains("裁定", StringComparison.Ordinal))), "retired delegation wording is still visible");
+            model.Settings.Theme = ThemeChoice.Dark; Drain();
+            history.ActiveList!.ScrollIntoView(model.SelectedGroup.Items.Last()); Drain();
+            Save(window, screenshots, "hub-flat-dark.png");
+            model.Settings.Theme = ThemeChoice.Light;
+            model.IsRailExpanded = false; window.Width = ShellLayout.RightPanelCompactWidth - 32; Drain();
+            var compactChatWidth = chat.ActualWidth;
+            Assert(overview.IsVisible && chat.ActualWidth >= ShellLayout.ChatMinWidth && chat.BodyInsetRight == 0,
+                "compact shell should keep floating tiles over full-width chat");
+            model.ToggleTiles(); Drain();
+            Assert(!overview.IsVisible && Math.Abs(chat.ActualWidth - compactChatWidth) < 0.5,
+                "toggling floating tiles in a narrow window changed chat width or failed to hide tiles");
+            model.ToggleTiles(); Drain();
+            Assert(overview.IsVisible && Math.Abs(chat.ActualWidth - compactChatWidth) < 0.5,
+                "showing floating tiles again in a narrow window changed chat width");
+            AssertCaptionClear(window, caption, chat, "compact chat header");
+            Save(window, screenshots, "hub-flat-compact.png");
+            var overviewAction = (ToggleButton)navigation.FindName("OverviewAction");
+            Assert(!overviewAction.IsVisible, "redundant compact rail overview button should stay hidden now that tiles float at all widths");
+            SettingsStabilityChecks.Run(window, model, screenshots);
+        }
+        finally { window.Close(); model.Shutdown(); }
+        Console.WriteLine("PASS: flat shell wide/compact layout, light/dark palettes and contextual panel dismissal (synthetic data)");
+    }
+
+    /// <summary>No visible button of the pane may sit under the caption buttons.</summary>
+    private static void AssertCaptionClear(Window window, FrameworkElement caption, FrameworkElement pane, string where)
+    {
+        window.UpdateLayout();
+        var captionRect = new Rect(caption.TranslatePoint(new Point(), window), caption.RenderSize);
+        foreach (var button in Descendants<ButtonBase>(pane).Where(button => button.IsVisible && button.ActualWidth > 0))
+        {
+            var rect = new Rect(button.TranslatePoint(new Point(), window), button.RenderSize);
+            Assert(!rect.IntersectsWith(captionRect) || rect.Width >= captionRect.Width * 2,
+                $"{where}: '{AutomationProperties.GetName(button)}' sits under the caption buttons");
+        }
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is T value) yield return value;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+
+    private static void WaitFor(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(3);
+        while (!condition() && DateTime.UtcNow < deadline)
+        {
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+            timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+            timer.Start();
+            Dispatcher.PushFrame(frame);
+        }
+    }
+
+    private static void Drain()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => frame.Continue = false);
+        Dispatcher.PushFrame(frame);
+    }
+    private static void Save(Window window, string? folder, string name)
+    {
+        if (folder is null) return;
+        window.UpdateLayout();
+        var content = (FrameworkElement)window.Content;
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(content.ActualWidth), (int)Math.Ceiling(content.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(content);
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = File.Create(Path.Combine(folder, name)); encoder.Save(stream);
+    }
+    private static void Assert(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
+    private sealed class Info : IApplicationInfoQuery
+    { public ApplicationInfo GetApplicationInfo() => new("Code Party", "1.0"); }
+}

@@ -1,0 +1,1441 @@
+#!/usr/bin/env node
+// Local web page over bin/service.sh: store the receiver credential, install receivers, set
+// their keys, sign their Harness in, set their proxy, migrate old installs, start / stop them and
+// read their logs, without typing commands. Every change still goes through service.sh, so the
+// page and the CLI never disagree.
+//
+// It listens on loopback only, answers only requests whose Host is loopback (no DNS rebinding)
+// and API calls carrying the per-run token embedded in the page (no cross-site requests).
+// Secrets reach service.sh on stdin and are never logged, stored here or sent back.
+import { execFile, spawn } from 'node:child_process';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { access, readFile } from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { configuredSettings, settingsVersion, validateSettings } from '../common/runtime-settings.mjs';
+import { normalizeExtensions, extensionConfigVersion, extensionSecretNames } from '../common/extensions.mjs';
+import { readSharedMcpCache, sharedDefinitions, normalizeSharedBindings, sharedBindingsVersion, stateDirOf } from '../common/shared-mcp.mjs';
+import { followOf, followVersion, normalizeFollow } from '../common/native-harness.mjs';
+import { accessToken, connectionSettings } from '../common/connection-settings.mjs';
+import { configuredBrowseRootsState, inspectBrowseRoots, normalizeConfiguredBrowseRoots, PROFILE_ROOTS_MAX, readEndpointProfileSnapshot } from '../common/endpoint-profile.mjs';
+import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
+import { HarnessUpdateManager } from '../common/harness-updates.mjs';
+import { readProgramProxy, setProgramProxy } from '../common/program-transfer.mjs';
+import { listProgramProviders, normalizeProgramDownloads, programProviderForIntegration, resolveProgramExecutable } from '../common/program-providers.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SERVICE = path.resolve(HERE, '..', 'bin', 'service.sh');
+const WINDOWS_SERVICE = path.resolve(HERE, '..', 'bin', 'windows-service.mjs');
+const TARGET = /^[a-z0-9][a-z0-9-]*(@[a-z0-9][a-z0-9-]*)?$/;
+const serviceIsStopped = (active, mainPid) => (active === 'inactive' || active === 'failed')
+  && !(Number.isSafeInteger(mainPid) && mainPid > 0);
+const updateManagers = new Map();
+function harnessUpdates(env = process.env) {
+  const key = env.HARNESSHUB_UPDATE_STATE_DIR ?? '';
+  if (!updateManagers.has(key)) updateManagers.set(key, new HarnessUpdateManager({ env, enforcePlatform: true }));
+  return updateManagers.get(key);
+}
+
+/** Only the fixed sources declared by the current Receiver set are accepted. */
+export function normalizeProgramProviders(value, integrationNames = null) {
+  const allowed = integrationNames ? new Set(integrationNames) : null;
+  const list = Array.isArray(value) ? value : Array.isArray(value?.programs) ? value.programs : [];
+  const byIntegration = new Map();
+  for (const item of list) {
+    if (!item || typeof item.integration !== 'string' || !item.integration) continue;
+    if (allowed && !allowed.has(item.integration)) continue;
+    const display_name = typeof item.display_name === 'string' && item.display_name.trim()
+      ? item.display_name.trim() : item.integration;
+    const downloads = normalizeProgramDownloads(item.downloads, display_name);
+    if (!downloads.length) continue;
+    byIntegration.set(item.integration, {
+      integration: item.integration,
+      harness: typeof item.harness === 'string' ? item.harness : '',
+      display_name,
+      downloads,
+      update_sources: item.update_sources ?? null,
+    });
+  }
+  return [...byIntegration.values()];
+}
+
+export function findProgramDownload(providers, integration, sourceId) {
+  const provider = (providers ?? []).find(item => item.integration === integration);
+  const source = provider?.downloads?.find(item => item.id === sourceId);
+  return provider && source ? { provider, source } : null;
+}
+
+async function loadProgramProviders(integrationNames) {
+  return normalizeProgramProviders(listProgramProviders(integrationNames), integrationNames);
+}
+const INSTANCE = /^[a-z0-9][a-z0-9-]*$/;
+const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SETTINGS_SECTION = { 'codex-app-server': 'codex', 'dsh-acp': 'dsh', 'claude-code': 'claude', 'antigravity': 'antigravity' };
+const ACTIONS = { start: ['start'], stop: ['stop'], restart: ['restart'], discover: ['discover'], uninstall: ['uninstall'], purge: ['uninstall', '--purge'], logout: ['logout'] };
+const MAX_BODY = 256 * 1024;
+// A device code is valid for 15 minutes; give up on a sign-in a little after that.
+const LOGIN_TIMEOUT_MS = 16 * 60 * 1000;
+const LOGIN_OUTPUT_MAX = 32 * 1024;
+const LOGIN_STATUS_TTL_MS = 30 * 1000;
+// Build the page from ui/app into ui/dist before starting: see ui/app/README.md.
+const DIST = path.join(HERE, 'dist');
+const ASSET = /^\/assets\/([A-Za-z0-9][A-Za-z0-9._-]*\.(js|css|woff2|svg))$/;
+const ASSET_TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', woff2: 'font/woff2', svg: 'image/svg+xml' };
+const ANSI = /\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007/g;
+
+function launchService(args, env, script, detached = false) {
+  const nativeWindows = process.platform === 'win32' && script === SERVICE;
+  const program = nativeWindows ? process.execPath : 'bash';
+  const entry = nativeWindows ? WINDOWS_SERVICE : script;
+  return spawn(program, [entry, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'], detached, windowsHide: true });
+}
+
+/** Runs the local receiver manager with input on stdin. */
+export function runService(args, input = '', { env = process.env, timeoutMs = 120000, script = SERVICE } = {}) {
+  return new Promise(resolve => {
+    const child = launchService(args, env, script);
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    child.stderr.on('data', chunk => { output += chunk; });
+    const timer = setTimeout(() => child.kill('SIGTERM'), timeoutMs);
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve({ ok: false, code: null, output: '无法启动接收端管理程序。' });
+    });
+    child.on('close', code => {
+      clearTimeout(timer);
+      resolve({ ok: code === 0, code, output: output.trim() });
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
+function capture(file, args) {
+  return new Promise(resolve => {
+    execFile(file, args, { timeout: 10000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => resolve(error && !stdout ? '' : String(stdout)));
+  });
+}
+
+export function parseDescribe(text) {
+  const state = { hubUrl: null, credentialFile: null, systemd: false, integrations: [] };
+  for (const line of text.split('\n')) {
+    const [kind, ...fields] = line.split('\t');
+    if (kind === 'hub') state.hubUrl = fields[0];
+    else if (kind === 'credential') state.credentialFile = fields[0];
+    else if (kind === 'systemd') state.systemd = fields[0] === 'yes';
+    else if (kind === 'manager' && fields[0] === 'windows') state.manager = 'windows';
+    else if (kind === 'integration') {
+      state.integrations.push({
+        name: fields[0], description: fields[1], secrets: (fields[2] ?? '').split(' ').filter(Boolean),
+        login: (fields[3] ?? '').split(' ').filter(Boolean), binVar: fields[4] || null, experimental: fields[5] || null,
+        native: (fields[6] ?? '').split(' ').filter(Boolean), targets: [],
+      });
+    } else if (kind === 'target') {
+      const [target, service, configDir, dataDir, unitFile] = fields;
+      state.integrations.at(-1)?.targets.push({ target, service, configDir, dataDir, unitFile });
+    }
+  }
+  return state;
+}
+
+// ----- status ----------------------------------------------------------------
+const TRACKED = new Set([
+  'connector-started', 'discovery-mode', 'discovery-pending', 'discovery-dismissed', 'discovery-accepted',
+  'discovery-retry', 'discovery-restarted', 'auth-required', 'startup-failed', 'shutdown-requested',
+  // A turn's own trouble, so a long "thinking" in the Hub can be explained here.
+  'native-retrying', 'native-error', 'codex-request-unsupported', 'turn-done',
+  'session-settings-failed',
+]);
+
+// The bounded journal may no longer contain connector-started. These events
+// prove an authenticated Hub exchange; use them only when no status is known or
+// when startup/discovery still claims to be waiting. Do not hide turn warnings.
+const HUB_CONNECTED = new Set(['context-refreshed', 'project-discovered', 'session-ready', 'prompt-start', 'prompt-done']);
+const CONNECTING = new Set(['discovery-mode', 'discovery-pending', 'discovery-dismissed', 'discovery-accepted',
+  'discovery-retry', 'discovery-restarted', 'auth-required']);
+
+/** The last receiver event worth showing and the last startup failure since the last start. */
+export function summarizeJournal(text) {
+  let last = null;
+  let failure = null;
+  for (const line of text.split('\n')) {
+    const start = line.indexOf('{"ts"');
+    if (start < 0) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line.slice(start));
+    } catch {
+      continue;
+    }
+    if (!TRACKED.has(entry.event)) {
+      if (HUB_CONNECTED.has(entry.event) && (!last || CONNECTING.has(last.event)))
+        last = { event: 'hub-connected', at: entry.ts };
+      continue;
+    }
+    if (entry.event === 'startup-failed') failure = { code: entry.code ?? 'UNKNOWN', message: entry.message ?? '', at: entry.ts };
+    if (entry.event === 'connector-started' || entry.event === 'discovery-mode') failure = null;
+    last = { event: entry.event, at: entry.ts };
+    for (const field of ['kind', 'outcome', 'method']) if (typeof entry[field] === 'string') last[field] = entry[field];
+  }
+  return { last, failure };
+}
+
+/** A plain-language hint for a startup failure the receiver logged. */
+export function failureHint(failure, followingNativeHome = false) {
+  if (!failure) return null;
+  const { code, message } = failure;
+  if (/^[A-Z0-9]+_AUTH_REQUIRED$/.test(code)) {
+    return followingNativeHome ? '本机 Harness 配置认证失败。请在 Harness 自身检查配置，然后重启接收端。'
+      : '还没有登录 Harness 自己的账号：到“凭据与代理”里登录。';
+  }
+  if (code === 'DISCOVERY_CONFLICT') return 'Hub 里这位好友还绑着接收端已经换掉的旧 Token：在 Hub 删除这位好友（或撤销它的接入）后点“启动”，再从「发现好友」里加回来；Harness 自己的登录不受影响。';
+  if (code === 'AUTH_MISSING') return '没有接收端凭证，也没有接入 Token：先在左下角保存接收端凭证。';
+  if (code === 'AUTH_REQUIRED' && /receiver credential/.test(message)) return '接收端凭证无效或已撤销：在 Hub 重新生成接收端凭证，再在左下角“接收端凭证”里保存。';
+  if (code === 'AUTH_REQUIRED' && /different access token/.test(message)) return '这台机器已经是某位好友，但它的 Token 丢了：在 Hub 删除这位好友或撤销接入后点“启动”。';
+  if (code === 'AUTH_REQUIRED' && /is not set/.test(message)) return '模型 Key 没有设置：到“凭据与代理”的密钥里填写。';
+  if (code === 'AUTH_REQUIRED') return '接入 Token 被 Hub 拒绝：点“改用发现好友”重新加为好友，或换一个 Token。';
+  if (code === 'DISCOVERY_UNSUPPORTED') return '这个 Hub 还不支持发现好友：升级 Hub 后点“启动”。';
+  if (code === 'CONFIG_INVALID' && /api_key_source/.test(message)) return '需要迁移：模型 Key 改由本机保存，用概览里的“一键迁移”。';
+  if (code === 'INSTANCE_LOCKED') return '另一个实例占用了这个数据目录。';
+  if (code === 'NATIVE_FOLLOW_CREDENTIALS_INSECURE') return '跟随的本机配置里 .credentials.yaml 权限过宽（需 0600）：chmod 600 后点“启动”。';
+  if (code === 'NATIVE_FOLLOW_UNREADABLE' || code === 'NATIVE_FOLLOW_UNSUPPORTED') return '跟随的本机 Harness 配置读不了：到“凭据与代理”检查或停止跟随后点“启动”。';
+  if (code === 'NETWORK') return 'Hub 没开，服务会自动重试。';
+  return null;
+}
+
+const RETRYING = {
+  network: 'Harness 连不上自己的服务（模型接口），正在重试：检查“凭据与代理”里的代理端口是否正确',
+  limited: 'Harness 的服务限流或额度用尽，正在重试',
+  auth: 'Harness 的登录失效了，正在重试：需要时重新登录',
+  context: 'Harness 的上下文超长，正在重试',
+  other: 'Harness 这一轮出错，正在重试',
+};
+
+const EXIT_HINTS = { 3: '凭据需要处理', 4: '另一个实例占用了数据目录', 5: '配置、Hub 或 Harness 不兼容' };
+
+/** One line a person can act on, from the systemd state plus the receiver's own log. */
+export function describeStatus({ active, sub, exitStatus, journal, mode, followingNativeHome }) {
+  const { last, failure } = journal;
+  const hint = failureHint(failure, followingNativeHome);
+  if (active === 'active') {
+    switch (last?.event) {
+      case 'hub-connected':
+      case 'connector-started': return { tone: 'ok', text: '工作中' };
+      case 'turn-done': return { tone: 'ok', text: last.outcome === 'no_public_reply' ? '工作中（上一轮没有在 Hub 发言）' : '工作中' };
+      case 'native-retrying': return { tone: 'warn', text: RETRYING[last.kind] ?? RETRYING.other };
+      case 'native-error': return { tone: 'warn', text: `上一轮 Harness 出错（${last.kind ?? 'other'}），没有完成` };
+      case 'codex-request-unsupported': return { tone: 'warn', text: `Harness 发来接收端还不支持的请求（${last.method ?? '未知'}），这一轮可能发不出回复` };
+      case 'session-settings-failed': return { tone: 'warn', text: '会话模型设置未能应用：修正模型设置并重启，再在 Hub 对受影响的聊天新开会话（保留聊天历史，重建原生上下文）' };
+      case 'discovery-pending': return { tone: 'wait', text: '等你在 Hub 的「发现好友」里把它加为好友' };
+      case 'discovery-dismissed': return { tone: 'warn', text: '在 Hub 里被忽略了；仍可在「发现好友」里加为好友' };
+      case 'discovery-accepted': return { tone: 'wait', text: '已加为好友，正在连接' };
+      case 'discovery-retry': return { tone: 'warn', text: '连不上 Hub；Hub 打开后会自动报到' };
+      case 'auth-required':
+      case 'discovery-restarted': return { tone: 'wait', text: '好友被删除或接入被撤销，正在重新报到' };
+      case 'discovery-mode': return { tone: 'wait', text: '正在向 Hub 报到' };
+      default: return { tone: 'wait', text: mode === 'token' ? '正在连接 Hub' : '启动中' };
+    }
+  }
+  if (active === 'activating' || sub === 'auto-restart') {
+    return { tone: 'warn', text: hint ?? 'Hub 没开或暂时出错，稍后自动重试', detail: failure?.message ?? null };
+  }
+  if (active === 'failed' || (active === 'inactive' && exitStatus && exitStatus !== '0')) {
+    const reason = EXIT_HINTS[exitStatus] ?? `退出码 ${exitStatus}`;
+    return { tone: 'error', text: hint ?? `已停止：${reason}`, detail: failure?.message ?? null };
+  }
+  return { tone: 'off', text: '已停止' };
+}
+
+async function exists(file) {
+  try {
+    await access(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** service.sh login-status: `signed_in|signed_out|none<TAB>summary`. */
+export function parseLoginStatus(text) {
+  const [state, summary = ''] = String(text).trim().split('\n').at(-1).split('\t');
+  return ['signed_in', 'signed_out'].includes(state) ? { state, summary } : { state: 'unknown', summary: '' };
+}
+
+/** A proxy URL with its whole user-info hidden (user:password@ or a bare token@). */
+export function maskProxy(url) {
+  return url.replace(/^([a-z0-9]+:\/\/)[^@/]*@/i, '$1***@');
+}
+
+/**
+ * The proxy of the terminal running this page, offered as a suggestion: services do not inherit it.
+ * A URL with user-info is only shown masked and never handed back to the page.
+ */
+export function terminalProxyOf(env) {
+  const url = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || env.ALL_PROXY || env.all_proxy;
+  if (!url || /[\s"'\\$`]/.test(url)) return null;
+  return { url: maskProxy(url), fill: url.includes('@') ? null : url };
+}
+
+/** proxy.env as the page shows it: the masked URL and the bypass list, never a password. */
+export function proxyOf(text) {
+  const values = Object.fromEntries(text.split('\n').map(line => line.split(/=(.*)/s)).filter(([key]) => key));
+  return values.HTTPS_PROXY ? { url: maskProxy(values.HTTPS_PROXY), noProxy: values.NO_PROXY ?? '' } : null;
+}
+
+/** Names present in an env file, never the values. */
+export function envNames(text) {
+  return new Set(text.split('\n').map(line => line.match(/^([A-Za-z_][A-Za-z0-9_]*)=./)?.[1]).filter(Boolean));
+}
+
+export function settingsOf(config) {
+  const section = config?.codex ? 'codex' : config?.dsh ? 'dsh' : config?.claude ? 'claude' : config?.antigravity ? 'antigravity' : null;
+  if (!section) return null;
+  const version = settingsVersion(config, section);
+  try { return { section, ...configuredSettings(config, section), version }; }
+  catch { return { section, invalid: true, version }; }
+}
+
+export function extensionsOf(config) {
+  if (!config?.codex && !config?.dsh && !config?.claude) return null;
+  try { return { definitions: normalizeExtensions(config.extensions ?? []), version: extensionConfigVersion(config.extensions ?? []),
+    // Claude Code: exclusive loading verified per session (claude-code/src/native/extensions.mjs).
+    exclusive: Boolean(config.codex || config.claude) }; }
+  catch { return { invalid: true }; }
+}
+
+export function extensionSecretsOf(config, sharedMcp = []) {
+  try { return extensionSecretNames([...(config?.extensions ?? []), ...sharedDefinitions(sharedMcp, config?.shared_mcp_bindings ?? {})], [config?.hub?.token_env, config?.hub?.credential_env]); }
+  catch { return []; }
+}
+
+const BROWSE_DIAGNOSTICS_TTL_MS = 30 * 1000;
+const browseDiagnosticsCache = new Map();
+
+export function forgetBrowseDiagnostics(targetKey = null) {
+  if (!targetKey) { browseDiagnosticsCache.clear(); return; }
+  for (const key of browseDiagnosticsCache.keys()) {
+    if (key.startsWith(`${targetKey}\0`)) browseDiagnosticsCache.delete(key);
+  }
+}
+
+function browseDiagnosticsCacheKey(targetKey, configuredVersion, workspace, attachmentRoots, env) {
+  return `${targetKey ?? ''}\0${JSON.stringify([
+    configuredVersion,
+    workspace ?? null,
+    Array.isArray(attachmentRoots) ? attachmentRoots : null,
+    env?.HARNESSHUB_BROWSE_ROOTS ?? null,
+  ])}`;
+}
+
+function startBrowseDiagnosticsRefresh(key, params, inspect = inspectBrowseRoots) {
+  const existing = browseDiagnosticsCache.get(key) ?? { value: null, checkedAt: 0, inFlight: null };
+  if (existing.inFlight) return existing.inFlight;
+  const pending = Promise.resolve()
+    .then(() => inspect(params))
+    .then(inspected => {
+      const checkedAt = Date.now();
+      browseDiagnosticsCache.set(key, {
+        value: {
+          defaultWorkspace: inspected.defaultWorkspace,
+          pathKind: inspected.pathKind,
+          effective: inspected.published,
+          entries: inspected.entries,
+          limit: inspected.limit,
+        },
+        checkedAt,
+        inFlight: null,
+      });
+      return browseDiagnosticsCache.get(key).value;
+    })
+    .catch(() => {
+      const current = browseDiagnosticsCache.get(key);
+      if (current) current.inFlight = null;
+      return current?.value ?? null;
+    });
+  browseDiagnosticsCache.set(key, { ...existing, inFlight: pending });
+  return pending;
+}
+
+export async function browseRootsOf(config, section, env = process.env, {
+  targetKey = null,
+  active = null,
+  mainPid = null,
+  waitDiagnostics = false,
+  forceRefresh = false,
+  inspect = inspectBrowseRoots,
+} = {}) {
+  if (!config || typeof config !== 'object') return null;
+  const configured = configuredBrowseRootsState(config);
+  const nativeSection = section && config[section] && typeof config[section] === 'object' ? config[section] : {};
+  const snapshot = await readEndpointProfileSnapshot(stateDirOf(config));
+  const key = browseDiagnosticsCacheKey(targetKey, configured.version, nativeSection.workspace, config.attachment_read_roots, env);
+  const params = {
+    config: { hub: { browseRoots: configured.roots }, attachment_read_roots: config.attachment_read_roots },
+    native: { workspace: nativeSection.workspace, attachmentReadRoots: config.attachment_read_roots },
+    env,
+  };
+
+  let entry = browseDiagnosticsCache.get(key);
+  const fresh = Boolean(entry?.value && !forceRefresh && Date.now() - entry.checkedAt < BROWSE_DIAGNOSTICS_TTL_MS);
+  if (!fresh) {
+    const refresh = startBrowseDiagnosticsRefresh(key, params, inspect);
+    if (waitDiagnostics) await refresh;
+    entry = browseDiagnosticsCache.get(key);
+  }
+
+  const diagValue = entry?.value ?? null;
+  const diagState = diagValue ? (entry?.inFlight ? 'refreshing' : 'ready') : 'pending';
+  const defaultPathKind = snapshot?.pathKind ?? diagValue?.pathKind ?? (process.platform === 'win32' ? 'windows' : 'posix');
+  const isCurrent = Boolean(
+    snapshot
+    && active === 'active'
+    && (mainPid == null || snapshot.pid == null || snapshot.pid === mainPid)
+  );
+
+  return {
+    configured: configured.roots,
+    version: configured.version,
+    invalid: configured.invalid,
+    limit: diagValue?.limit ?? PROFILE_ROOTS_MAX,
+    pathKind: defaultPathKind,
+    defaultWorkspace: diagValue?.defaultWorkspace ?? snapshot?.defaultWorkspace ?? (typeof nativeSection.workspace === 'string' ? nativeSection.workspace : null),
+    effective: diagValue?.effective ?? null,
+    entries: diagValue?.entries ?? [],
+    diagnostics: {
+      state: diagState,
+      checkedAt: entry?.checkedAt ? new Date(entry.checkedAt).toISOString() : null,
+    },
+    live: snapshot ? {
+      browseRoots: snapshot.browseRoots,
+      defaultWorkspace: snapshot.defaultWorkspace,
+      syncedAt: snapshot.syncedAt,
+      instanceId: snapshot.instanceId,
+      isCurrent,
+    } : null,
+  };
+}
+
+// Asking the Harness whether it is signed in starts it once; cache the answer between refreshes.
+const loginStatusCache = new Map();
+export function forgetLoginStatus(target) {
+  loginStatusCache.delete(target);
+}
+
+async function loginStatusOf(target, env) {
+  const cached = loginStatusCache.get(target);
+  if (cached && Date.now() - cached.at < LOGIN_STATUS_TTL_MS) return cached.value;
+  const value = parseLoginStatus((await runService([target, 'login-status'], '', { env, timeoutMs: 30000 })).output);
+  loginStatusCache.set(target, { at: Date.now(), value });
+  return value;
+}
+
+async function managerStatus(target, manager, env, serviceRunner = runService) {
+  if (manager === 'windows') {
+    const [status, log] = await Promise.all([
+      serviceRunner([target.target, 'status', '--json'], '', { env, timeoutMs: 10000 }),
+      serviceRunner([target.target, 'logs'], '', { env, timeoutMs: 10000 }),
+    ]);
+    let value = {};
+    if (status.ok) {
+      try { value = JSON.parse(status.output); } catch { /* keep status unknown */ }
+    }
+    const mainPid = Number.isSafeInteger(value.pid) && value.pid > 0 ? value.pid : null;
+    return { active: value.active, sub: value.sub, exitStatus: value.exitStatus, autostart: value.autostart, mainPid, unit: '', journalText: log.ok ? log.output : '' };
+  }
+  const [show, journalText, unit] = await Promise.all([
+    capture('systemctl', ['--user', 'show', `${target.service}.service`, '-p', 'ActiveState', '-p', 'SubState', '-p', 'ExecMainStatus', '-p', 'MainPID']),
+    capture('journalctl', ['--user', '-u', `${target.service}.service`, '-n', '400', '--no-pager', '-o', 'cat']),
+    readFile(target.unitFile, 'utf8').catch(() => ''),
+  ]);
+  const props = Object.fromEntries(show.split('\n').filter(Boolean).map(line => line.split(/=(.*)/s).slice(0, 2)));
+  const parsedPid = Number.parseInt(props.MainPID ?? '', 10);
+  const mainPid = Number.isSafeInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
+  return { active: props.ActiveState, sub: props.SubState, exitStatus: props.ExecMainStatus, mainPid, unit, journalText };
+}
+
+async function inspectTarget(target, integration, credentialSaved, env, manager) {
+  const [managed, hasToken, secretsText, configText, proxyText] = await Promise.all([
+    managerStatus(target, manager, env),
+    exists(path.join(target.configDir, 'token.env')),
+    readFile(path.join(target.configDir, 'secrets.env'), 'utf8').catch(() => ''),
+    readFile(path.join(target.configDir, 'config.json'), 'utf8').catch(() => ''),
+    readFile(path.join(target.configDir, 'proxy.env'), 'utf8').catch(() => ''),
+  ]);
+  const { active, sub, exitStatus, autostart, mainPid, unit, journalText } = managed;
+  let config = null;
+  try {
+    config = JSON.parse(configText);
+  } catch { /* missing or hand-edited */ }
+  const supportsFollow = config && integration.native.includes('follow');
+  const follow = supportsFollow ? followOf(config) : null;
+  const followingNativeHome = Boolean(follow && ['codex-app-server', 'claude-code'].includes(integration.name));
+  const names = envNames(secretsText);
+  const configFile = path.join(target.configDir, 'config.json');
+  const [sharedMcp, login, browseRoots] = await Promise.all([
+    config ? readSharedMcpCache(config, { configFile }) : [],
+    integration.login.length && !followingNativeHome ? loginStatusOf(target.target, env) : null,
+    config ? browseRootsOf(config, SETTINGS_SECTION[integration.name], env, { targetKey: target.target, active, mainPid, waitDiagnostics: false }) : null,
+  ]);
+  const extensionSecrets = extensionSecretsOf(config, sharedMcp);
+  const mode = hasToken ? 'token' : credentialSaved ? 'discovery' : 'none';
+  const journal = summarizeJournal(journalText);
+  const status = describeStatus({ active, sub, exitStatus, journal, mode, followingNativeHome });
+  const connection = connectionSettings(config, SETTINGS_SECTION[integration.name]);
+  const provider = programProviderForIntegration(integration.name);
+  const executable = await resolveProgramExecutable(integration.name, config);
+  let updates = null;
+  if (provider && executable) {
+    const manager = harnessUpdates(env);
+    updates = await manager.inspect({
+      harness: provider.harness, executable,
+      running: { instances: active === 'active' ? 1 : 0, busy: active === 'active' },
+    }).catch(error => ({ install_id: null, error_code: error?.code ?? 'INSPECT_FAILED' }));
+    if (updates?.install_id) {
+      updates.jobs = await manager.jobsForInstall(updates.install_id).catch(() => []);
+      updates.instances = await manager.instances({ installId: updates.install_id, serviceStopped: serviceIsStopped(active, mainPid) }).catch(() => null);
+    }
+  }
+  return {
+    target: target.target,
+    service: target.service,
+    instance: target.target.includes('@') ? target.target.split('@')[1] : null,
+    active: active ?? 'unknown',
+    mainPid: mainPid ?? null,
+    autostart,
+    mode,
+    secrets: Object.fromEntries([...new Set([...integration.secrets, ...extensionSecrets])].map(name => [name, names.has(name)])),
+    extensionSecrets,
+    // Installs from before 2026-10-24: the model key came from the Hub and the unit only read token.env.
+    needsMigration: config?.dsh?.api_key_source === 'hub' || (unit !== '' && !unit.includes('EnvironmentFile=-')),
+    login,
+    proxy: proxyOf(proxyText),
+    // Units written before proxy.env existed; saving a proxy rewrites them.
+    proxyReady: unit === '' || unit.includes('proxy.env'),
+    experimental: config?.experimental?.note ?? null,
+    executable,
+    workspace: config?.codex?.workspace ?? config?.dsh?.workspace ?? config?.claude?.workspace ?? config?.antigravity?.workspace ?? null,
+    hubUrl: typeof config?.hub?.base_url === 'string' ? config.hub.base_url : null,
+    connectionVersion: connection?.version ?? null,
+    browseRoots,
+    settings: settingsOf(config),
+    // The shared native_follow section (common/native-harness.mjs); detection runs on request only.
+    nativeFollow: supportsFollow ? { follow: follow ?? null, invalid: follow === undefined, version: followVersion(config) } : null,
+    extensions: extensionsOf(config),
+    sharedMcp: { entries: sharedMcp, bindings: normalizeSharedBindings(config?.shared_mcp_bindings ?? {}), version: sharedBindingsVersion(config?.shared_mcp_bindings ?? {}) },
+    status,
+    updates,
+    lastEventAt: journal.last?.at ?? null,
+  };
+}
+
+async function hubStatus(url) {
+  try {
+    const response = await fetch(`${url}/api/v1/meta`, { signal: AbortSignal.timeout(2000) });
+    const body = await response.json();
+    const meta = body.data ?? body;
+    return { reachable: true, discovery: meta?.entries?.receiver_discovery === true, version: meta?.contract_version ?? null };
+  } catch {
+    return { reachable: false, discovery: false, version: null };
+  }
+}
+
+export async function collectState(env = process.env) {
+  const described = parseDescribe((await runService(['describe'], '', { env, timeoutMs: 20000 })).output);
+  const credentialSaved = described.credentialFile ? await exists(described.credentialFile) : false;
+  const [hub, integrations] = await Promise.all([
+    hubStatus(described.hubUrl),
+    Promise.all(described.integrations.map(async integration => ({
+      name: integration.name,
+      description: integration.description,
+      secrets: integration.secrets,
+      login: integration.login,
+      binVar: integration.binVar,
+      experimental: integration.experimental,
+      native: integration.native,
+      targets: await Promise.all(integration.targets.map(target => inspectTarget(target, integration, credentialSaved, env, described.manager))),
+    }))),
+  ]);
+  const updateListing = await harnessUpdates(env).list({ entries: [] }).catch(() => null);
+  const programs = await loadProgramProviders(described.integrations.map(item => item.name));
+  return {
+    hub: { url: described.hubUrl, ...hub }, credentialSaved, systemd: described.systemd, manager: described.manager,
+    terminalProxy: terminalProxyOf(env), integrations,
+    updates: updateListing
+      ? { allow_execute: updateListing.allow_execute, state_dir: updateListing.state_dir, jobs: updateListing.jobs, programs }
+      : { allow_execute: false, jobs: { active: [], recent: [] }, programs },
+  };
+}
+
+// ----- actions -----------------------------------------------------------------
+function badRequest(message) {
+  return Object.assign(new Error(message), { status: 400 });
+}
+
+function oneLine(value, field) {
+  if (typeof value !== 'string') throw badRequest(`${field} 必须是文本。`);
+  const text = value.trim();
+  if (!text || /[\r\n]/.test(text)) throw badRequest(`${field} 不能为空，也不能换行。`);
+  return text;
+}
+
+/** Starts a long service.sh command (a sign-in) whose output the page follows. */
+export function spawnService(args, env, script = SERVICE) {
+  // stdin stays open: a sign-in that prints a link may read the authorization code back (Claude Code).
+  return launchService(args, env, script, true);
+}
+
+export function createActions({ env = process.env, run = runService, start = spawnService, loginTimeoutMs = LOGIN_TIMEOUT_MS, providers = loadProgramProviders,
+  programDownloader = (manager, request) => manager.downloadProgram(request), updateManager = harnessUpdates } = {}) {
+  let chain = Promise.resolve();
+  // One service.sh change at a time: two installs must not interleave their systemctl calls.
+  const serial = operation => {
+    const result = chain.then(operation, operation);
+    chain = result.then(() => {}, () => {});
+    return result;
+  };
+  const exec = (args, input, extra) => run(args, input, { env: extra ? { ...env, ...extra } : env });
+  // Sign-ins in progress, one per target. Their output (a sign-in link and one-time code) lives
+  // here only, for the page that started it; it is never logged or written anywhere.
+  const logins = new Map();
+  const updateRestorations = new Map();
+  const programDownloads = new Map();
+  const terminalUpdate = state => ['succeeded', 'failed', 'blocked', 'cancelled'].includes(state);
+  const pendingRestoration = job => job?.restore_managed === true &&
+    Array.isArray(job.restore_targets) && job.restore_targets.length > 0 &&
+    ['pending', 'restoring'].includes(job.restoration?.state);
+  const rejectedBeforeJob = (code, output) => ({ ok: false, code, output, job_submitted: false });
+
+  async function integrationOf(name) {
+    const state = parseDescribe((await exec(['describe'], '')).output);
+    const integration = state.integrations.find(item => item.name === name);
+    if (!integration) throw badRequest(`没有这个接入：${name}`);
+    return { state, integration };
+  }
+
+  async function installedTarget(target) {
+    if (typeof target !== 'string' || !TARGET.test(target)) throw badRequest('目标名无效。');
+    const { integration } = await integrationOf(target.split('@')[0]);
+    if (!integration.targets.some(item => item.target === target)) throw badRequest(`${target} 还没有安装。`);
+    return integration;
+  }
+
+  async function candidatesOf(name) {
+    const text = (await exec([name, 'candidates'], '')).output;
+    return text.split('\n').map(line => line.split('\t')).filter(([file]) => file &&
+      (path.win32.isAbsolute(file) || path.posix.isAbsolute(file))).map(([file, label]) => ({ path: file, label: label ?? file }));
+  }
+
+  function startLogin(target, method) {
+    const id = randomBytes(12).toString('base64url');
+    const child = start([target, 'login', method], env);
+    const job = { id, target, done: false, closed: false, ok: false, output: '', child };
+    child.stdin?.on('error', () => {});
+    const append = chunk => {
+      job.output = (job.output + String(chunk).replace(ANSI, '').replaceAll('\r', '')).slice(-LOGIN_OUTPUT_MAX);
+    };
+    const finish = (ok, note) => {
+      if (job.done) return;
+      clearTimeout(timer);
+      job.done = true;
+      job.ok = ok;
+      try { child.stdin?.end(); } catch { /* already closed */ }
+      if (note) append(`\n${note}\n`);
+      forgetLoginStatus(target);
+      // Keep the result around long enough for the page to read it, then forget it.
+      setTimeout(() => logins.delete(id), 10 * 60 * 1000).unref();
+    };
+    const signal = name => {
+      // The sign-in runs in its own process group: stop service.sh and the Harness it started.
+      try { process.kill(-child.pid, name); } catch { try { child.kill(name); } catch { /* gone */ } }
+    };
+    job.stop = note => {
+      signal('SIGTERM');
+      // Anything still alive a few seconds later is killed; the job stays "running" until then.
+      setTimeout(() => { if (!job.closed) signal('SIGKILL'); }, 5000).unref?.();
+      finish(false, note);
+    };
+    const timer = setTimeout(() => job.stop('登录超时，已停止。'), loginTimeoutMs);
+    timer.unref?.();
+    child.stdout.on('data', append);
+    child.stderr.on('data', append);
+    child.on('error', () => finish(false, '无法启动登录。'));
+    child.on('close', code => { job.closed = true; finish(code === 0); });
+    logins.set(id, job);
+    return job;
+  }
+
+  /** Runs steps in order and stops at the first failure; the outputs are joined for the page. */
+  async function steps(list) {
+    const outputs = [];
+    for (const [args, input, extra] of list) {
+      const result = await exec(args, input, extra);
+      if (result.output) outputs.push(result.output);
+      if (!result.ok) return { ok: false, output: outputs.join('\n') };
+    }
+    return { ok: true, output: outputs.join('\n') };
+  }
+
+  function secretSteps(target, integration, secrets) {
+    const list = [];
+    for (const [name, value] of Object.entries(secrets ?? {})) {
+      if (value === undefined || value === null || value === '') continue;
+      if (!SECRET_NAME.test(name) || !integration.secrets.includes(name)) throw badRequest(`${integration.name} 没有声明密钥 ${name}。`);
+      list.push([[target, 'secret', name], `${oneLine(value, name)}\n`]);
+    }
+    return list;
+  }
+
+  async function updateContext(targetName, candidateVersion = null, { freshProbe = false } = {}) {
+    if (typeof targetName !== 'string' || !TARGET.test(targetName)) throw badRequest('目标名无效。');
+    const { state, integration } = await integrationOf(targetName.split('@')[0]);
+    const target = integration.targets.find(item => item.target === targetName);
+    if (!target) throw badRequest(`${targetName} 还没有安装。`);
+    const configText = await readFile(path.join(target.configDir, 'config.json'), 'utf8').catch(() => '');
+    let config = null;
+    try { config = JSON.parse(configText); } catch { /* missing or hand-edited */ }
+    const provider = programProviderForIntegration(integration.name);
+    if (!provider) throw badRequest('当前接入没有可用的程序更新实现。');
+    const executable = await resolveProgramExecutable(integration.name, config);
+    if (!executable) throw badRequest('这个实例还没有选择 Harness 程序。');
+    const manager = updateManager(env);
+    const managed = await managerStatus(target, state.manager, env, exec);
+    const install = await manager.inspect({
+      harness: provider.harness, executable,
+      running: { instances: managed.active === 'active' ? 1 : 0, busy: managed.active === 'active' },
+      candidateVersion, freshProbe,
+    });
+    if (!install.install_id) throw badRequest('无法识别这个安装入口。');
+    return { state, integration, target, harness: provider.harness, executable, manager, managed, install };
+  }
+
+  async function programUpdateOwnsTarget(targetName, integration) {
+    const target = integration.targets.find(item => item.target === targetName);
+    const provider = programProviderForIntegration(integration.name);
+    if (!target || !provider) return false;
+    const text = await readFile(path.join(target.configDir, 'config.json'), 'utf8').catch(() => '');
+    let config;
+    try { config = JSON.parse(text); } catch { return false; }
+    const executable = await resolveProgramExecutable(integration.name, config);
+    if (!executable) return false;
+    const manager = updateManager(env);
+    const maintenance = await manager.maintenanceStateFor({ harness: provider.harness, executable });
+    if (maintenance.active && String(maintenance.reason ?? '').startsWith('update:')) return true;
+    if (!maintenance.install_id) return false;
+    const listing = await manager.list({ entries: [] });
+    return (listing.jobs?.active ?? []).some(job => job.install_id === maintenance.install_id);
+  }
+
+  // The browser may reload or lose its response while a long npm job is running.
+  // Restoring the previously running service(s) belongs to the local server, not
+  // the lifetime of the page that confirmed the update.
+  function scheduleUpdateRestoration(manager, job) {
+    if (!pendingRestoration(job) || updateRestorations.has(job.job_id)) return;
+    const id = job.job_id;
+    const work = (async () => {
+      const final = await manager.waitFor(id);
+      if (!terminalUpdate(final?.state) || !pendingRestoration(final)) return;
+      const version = final.recovery?.installed_version;
+      if (final.recovery?.safe_to_restore !== true || typeof version !== 'string' ||
+        ![final.from_version, final.to_version].includes(version)) {
+        await manager.setRestoration(id, { state: 'skipped', message: '安装入口和版本尚未验证，不启动接收端。',
+          targets: final.restore_targets.map(target => ({ target, state: 'skipped', code: 'INSTALL_UNVERIFIED' })) });
+        return;
+      }
+      await manager.setRestoration(id, { state: 'restoring' });
+      const targets = await serial(async () => {
+        const results = [];
+        for (const target of final.restore_targets) {
+          try {
+            const context = await updateContext(target, null, { freshProbe: true });
+            const active = context.install.active_job;
+            const maintenance = await manager.maintenanceState(final.install_id);
+            if (context.install.install_id !== final.install_id || context.install.probed_version !== version ||
+              (context.install.source === 'npm-global' && context.install.manifest_version !== version) ||
+              maintenance.active || (active && (active.job_id !== id || !terminalUpdate(active.state)))) {
+              results.push({ target, state: 'failed', code: 'INSTALL_UNVERIFIED' }); continue;
+            }
+            if (context.managed.active === 'active') {
+              results.push({ target, state: 'succeeded' }); continue;
+            }
+            if (!serviceIsStopped(context.managed.active, context.managed.mainPid)) {
+              results.push({ target, state: 'failed', code: 'SERVICE_STATE_UNCONFIRMED' }); continue;
+            }
+            const started = await exec([target, 'start'], '');
+            if (!started.ok) {
+              results.push({ target, state: 'failed', code: 'SERVICE_START_FAILED' }); continue;
+            }
+            const deadline = Date.now() + 30000;
+            let activeStatus = false;
+            do {
+              const fresh = await managerStatus(context.target, context.state.manager, env, exec);
+              if (fresh.active === 'active') { activeStatus = true; break; }
+              if (fresh.active === 'failed') break;
+              if (Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 500));
+            } while (Date.now() < deadline);
+            results.push(activeStatus ? { target, state: 'succeeded' } : { target, state: 'failed', code: 'SERVICE_START_UNCONFIRMED' });
+          } catch {
+            results.push({ target, state: 'failed', code: 'RESTORE_CHECK_FAILED' });
+          }
+        }
+        return results;
+      });
+      const succeeded = targets.every(target => target.state === 'succeeded');
+      await manager.setRestoration(id, {
+        state: succeeded ? 'succeeded' : 'failed', targets,
+        message: succeeded ? '原运行接收端已恢复。' : '部分接收端未能安全恢复，请查看各目标状态。',
+      });
+    })().catch(async () => {
+      await manager.setRestoration(id, { state: 'failed', message: '恢复接收端的回执未确认。' }).catch(() => {});
+    }).finally(() => updateRestorations.delete(id));
+    updateRestorations.set(id, work);
+  }
+
+  // Also recover a persisted terminal restore plan when the management server
+  // is opened again. A still-running installation is never restarted here.
+  let restorationScan = null;
+  let restorationScannedAt = 0;
+  function resumeUpdateRestorations() {
+    if (restorationScan || Date.now() - restorationScannedAt < 3000) return restorationScan;
+    const manager = updateManager(env);
+    restorationScan = (async () => {
+      // Reconcile only abandoned workers. A persisted/live npm process or an
+      // owned install lock must remain active; never resume an install merely
+      // because a page reconnects.
+      if (typeof manager.reconcile === 'function') await manager.reconcile({ resume: false, staleMs: 2000 });
+      const listing = await manager.list({ entries: [] });
+      const jobs = [...(listing.jobs?.active ?? []), ...(listing.jobs?.recent ?? [])];
+      for (const job of jobs) if (terminalUpdate(job.state)) scheduleUpdateRestoration(manager, job);
+    })().catch(() => {}).finally(() => {
+      restorationScannedAt = Date.now();
+      restorationScan = null;
+    });
+    return restorationScan;
+  }
+
+  return {
+    resumeUpdateRestorations,
+    harnessUpdateCheck: async body => {
+      const context = await updateContext(body.target);
+      return context.manager.check({
+        installId: context.install.install_id,
+        harness: context.harness,
+        executable: context.executable,
+        running: { instances: context.managed.active === 'active' ? 1 : 0, busy: context.managed.active === 'active' },
+      });
+    },
+
+    harnessUpdateCheckAll: async () => {
+      const described = parseDescribe((await exec(['describe'], '')).output);
+      const entries = [];
+      for (const integration of described.integrations) {
+        for (const target of integration.targets) {
+          const configText = await readFile(path.join(target.configDir, 'config.json'), 'utf8').catch(() => '');
+          let config = null;
+          try { config = JSON.parse(configText); } catch { /* invalid */ }
+          const provider = programProviderForIntegration(integration.name);
+          const executable = await resolveProgramExecutable(integration.name, config);
+          if (!provider || !executable) continue;
+          const managed = await managerStatus(target, described.manager, env, exec);
+          entries.push({
+            target: target.target, harness: provider.harness, executable,
+            running: { instances: managed.active === 'active' ? 1 : 0, busy: managed.active === 'active' },
+          });
+        }
+      }
+      return updateManager(env).checkAll({ entries });
+    },
+
+    harnessUpdateAllow: async body => {
+      if (typeof body.allow !== 'boolean') throw badRequest('allow 必须是布尔值。');
+      return updateManager(env).setAllowExecute(body.allow, { actor: 'ui' });
+    },
+
+    harnessUpdateMaintenance: async body => {
+      if (typeof body.active !== 'boolean') throw badRequest('active 必须是布尔值。');
+      const context = await updateContext(body.target);
+      const active = body.active;
+      const reason = body.reason != null ? oneLine(body.reason, '维护原因') : active ? 'ui:maintenance' : null;
+      const marked = await context.manager.maintenanceState(context.install.install_id);
+      // A different page, or a stale finally block, must not clear or overwrite the
+      // accepted installation's maintenance flag (including an unverified recovery).
+      if (context.install.active_job || marked.active && (
+        String(marked.reason ?? '').startsWith('update:') ||
+        reason != null && marked.reason !== reason
+      )) return rejectedBeforeJob('INSTALL_BUSY', '这份安装已有另一项维护或恢复任务，未变更维护状态。');
+      const maintenance = await context.manager.maintenance({
+        installId: context.install.install_id,
+        active,
+        reason: active ? reason : null,
+      });
+      // The UI gates the idle/stop phase on an explicit successful API receipt.
+      // A persisted maintenance state by itself has no `ok` field.
+      return { ok: true, ...maintenance };
+    },
+
+    harnessUpdateRequest: async body => {
+      if (body.execute !== true) {
+        return rejectedBeforeJob('EXPLICIT_AUTHORIZATION_REQUIRED', '本次更新没有明确的确认授权，未提交。');
+      }
+      let context, toVersion, restoreTargets, checkedTargets, runningProvider;
+      // Only errors before calling manager.request can affirm that no job was
+      // submitted. After submission a lost response remains a requestId query.
+      try {
+        toVersion = oneLine(body.toVersion, '目标版本');
+        context = await updateContext(body.target, toVersion);
+        if (body.requestId && typeof context.manager.status === 'function') {
+          const previous = await context.manager.status({ requestId: body.requestId }).catch(error => {
+            if (error?.code === 'JOB_NOT_FOUND') return null;
+            throw error;
+          });
+          if (previous?.job) {
+            const job = previous.job;
+            if (job.install_id !== context.install.install_id || job.to_version !== toVersion)
+              return rejectedBeforeJob('REQUEST_ID_CONFLICT', '此前的更新请求不属于这份安装或目标版本。');
+            scheduleUpdateRestoration(context.manager, job);
+            return { ok: true, replay: true, job, restore_managed: job.restore_managed === true };
+          }
+        }
+        if (context.install.active_job) return rejectedBeforeJob('INSTALL_BUSY', '这份安装仍在更新或恢复中，未重复提交。');
+        if (context.install.update?.available !== true)
+          return rejectedBeforeJob('UP_TO_DATE', '候选版本不高于当前安装或安装不可更新，未提交更新。');
+        const maintenance = await context.manager.maintenanceState(context.install.install_id);
+        if (maintenance.active && (String(maintenance.reason ?? '').startsWith('update:') ||
+          body.requestId && maintenance.reason !== `ui:${body.requestId}`))
+          return rejectedBeforeJob('INSTALL_BUSY', '这份安装由另一项维护任务占用，未提交更新。');
+        if (body.restoreTargets !== undefined) {
+          if (!Array.isArray(body.restoreTargets) || body.restoreTargets.some(target => typeof target !== 'string' || !TARGET.test(target)))
+            return rejectedBeforeJob('INVALID_RESTORE_TARGETS', '原运行接收端列表无效，未提交更新。');
+          restoreTargets = [...new Set(body.restoreTargets)];
+        }
+        const targets = new Map([[context.target.target, context]]);
+        for (const target of restoreTargets ?? []) {
+          if (targets.has(target)) continue;
+          const other = await updateContext(target);
+          if (other.install.install_id !== context.install.install_id)
+            return rejectedBeforeJob('RESTORE_TARGET_MISMATCH', '原运行接收端不属于选定的同一物理安装，未提交更新。');
+          targets.set(target, other);
+        }
+        checkedTargets = [...targets.values()];
+        runningProvider = async () => {
+          const statuses = await Promise.all(checkedTargets.map(item => managerStatus(item.target, item.state.manager, env, exec)));
+          const stopped = statuses.every(item => serviceIsStopped(item.active, item.mainPid));
+          const instances = await context.manager.instances({ installId: context.install.install_id, serviceStopped: stopped });
+          return {
+            busy: !stopped || instances.busy, instances: instances.alive, queued: instances.queued,
+            background: instances.background, waiting: instances.waiting,
+            confirmed_idle: stopped && instances.confirmed_idle,
+          };
+        };
+        const running = await runningProvider();
+        if (running.busy || !running.confirmed_idle || running.instances > 0)
+          return rejectedBeforeJob('SERVICE_STOP_REQUIRED', '服务或实例未确认停止（只接受 inactive/failed 且 alive=0），未提交更新。');
+      } catch (error) {
+        return rejectedBeforeJob(error?.code ?? 'UPDATE_PREFLIGHT_FAILED', error?.status ? error.message : '更新前置核验失败，未提交更新任务。');
+      }
+      let result;
+      try { result = await context.manager.request({
+        installId: context.install.install_id,
+        executable: context.executable,
+        toVersion,
+        expectedInstalledVersion: body.expectedInstalledVersion ?? context.install.installed_version,
+        requestId: body.requestId,
+        ...(restoreTargets !== undefined ? { restoreTargets } : {}),
+        execute: true,
+        waitForIdle: true,
+        running: { instances: 0, busy: false },
+        runningProvider,
+        idleTimeoutMs: 10 * 60 * 1000,
+      }); } catch (error) {
+        // A lock/version conflict can race the preflight. Recover a persisted
+        // request before deciding that this failure happened before submission.
+        const beforeSubmission = new Set(['INVALID_ARGUMENT','UNKNOWN_INSTALL','INSTALL_CHANGED','UNSUPPORTED_SOURCE',
+          'INSTALL_BUSY','INSTALL_BUSY_RUNNING','VERSION_CONFLICT','ENTRY_MISSING','INVALID_EXECUTABLE','INSTALL_UNVERIFIED']);
+        let knownAbsent = !body.requestId;
+        if (body.requestId) {
+          try {
+            const recovered = await context.manager.status({ requestId: body.requestId });
+            if (recovered?.job?.install_id === context.install.install_id && recovered.job.to_version === toVersion) {
+              scheduleUpdateRestoration(context.manager, recovered.job);
+              return { ok: true, replay: true, job: recovered.job, restore_managed: recovered.job.restore_managed === true };
+            }
+          } catch (lookup) { knownAbsent = lookup?.code === 'JOB_NOT_FOUND'; }
+        }
+        if (knownAbsent && beforeSubmission.has(error?.code))
+          return rejectedBeforeJob(error.code, error.message);
+        throw error;
+      }
+      scheduleUpdateRestoration(context.manager, result.job);
+      return { ok: true, ...result, restore_managed: result.job?.restore_managed === true };
+    },
+
+    harnessUpdateCancel: async body => {
+      const jobId = oneLine(body.jobId, '任务 ID');
+      return updateManager(env).cancel({ jobId });
+    },
+
+    programProxy: async () => ({ ok: true, ...await readProgramProxy(updateManager(env).stateDir, env) }),
+
+    setProgramProxy: async body => ({ ok: true, ...await setProgramProxy(updateManager(env).stateDir, body, env) }),
+
+    programDownloads: () => [...programDownloads.values()].map(({ result, ...download }) => ({ ...download })),
+
+    programDownloadProgress: requestId => {
+      const entry = programDownloads.get(requestId);
+      if (!entry) return { ok: false, code: 'DOWNLOAD_NOT_FOUND', output: '没有这次下载的进度记录。' };
+      const { result, ...download } = entry;
+      return { ok: true, download: { ...download } };
+    },
+
+    harnessProgramDownload: async body => {
+      const integration = oneLine(body.integration, '接入');
+      const sourceId = oneLine(body.sourceId, '下载来源');
+      if (body.execute !== true) {
+        return { ok: false, code: 'EXPLICIT_AUTHORIZATION_REQUIRED', output: '本次下载没有明确的确认授权，未执行。' };
+      }
+      const described = parseDescribe((await exec(['describe'], '')).output);
+      if (!described.integrations.some(item => item.name === integration)) {
+        throw badRequest('当前环境没有接入这个应用。');
+      }
+      const available = await providers(described.integrations.map(item => item.name));
+      const match = findProgramDownload(available, integration, sourceId);
+      if (!match) {
+        return { ok: false, code: 'PROGRAM_SOURCE_NOT_FOUND', output: '这个下载来源不在当前接入的固定来源里。' };
+      }
+      const manager = updateManager(env);
+      // Old callers can still use the simple request/response contract. The current
+      // UI supplies a per-download ID so read-only progress survives a page reload.
+      if (body.requestId === undefined) return programDownloader(manager, { integration, sourceId, execute: true });
+      const requestId = oneLine(body.requestId, '下载请求 ID');
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(requestId)) throw badRequest('下载请求 ID 无效。');
+      const previous = programDownloads.get(requestId);
+      if (previous) {
+        if (previous.integration !== integration || previous.source_id !== sourceId)
+          return { ok: false, code: 'REQUEST_ID_CONFLICT', output: '下载请求 ID 与原操作不一致。' };
+        if (previous.state === 'downloading') return { ok: false, code: 'DOWNLOAD_IN_PROGRESS', output: '这次下载仍在进行，请查看进度。' };
+        return previous.result ?? { ok: false, output: '这次下载没有完成。' };
+      }
+      if ([...programDownloads.values()].some(item => item.state === 'downloading' && item.integration === integration && item.source_id === sourceId))
+        return { ok: false, code: 'DOWNLOAD_IN_PROGRESS', output: '已有同一来源的下载正在进行，请查看进度。' };
+      const now = () => new Date().toISOString();
+      const entry = { request_id: requestId, integration, source_id: sourceId, state: 'downloading', updated_at: now(), progress: null };
+      programDownloads.set(requestId, entry);
+      const finished = [...programDownloads.values()].filter(item => item.state !== 'downloading');
+      for (const old of finished.slice(0, Math.max(0, finished.length - 40))) programDownloads.delete(old.request_id);
+      try {
+        const result = await programDownloader(manager, { integration, sourceId, execute: true,
+          onProgress: progress => { entry.progress = progress; entry.updated_at = now(); } });
+        entry.result = result;
+        entry.state = result?.ok === true ? 'succeeded' : 'failed';
+        if (entry.state === 'succeeded') {
+          for (const key of ['kind','file_path','version','size_bytes','url']) if (result[key] !== undefined) entry[key] = result[key];
+        } else entry.error = { code: result?.code ?? 'DOWNLOAD_FAILED', message: '下载没有完成。' };
+        entry.updated_at = now();
+        return result;
+      } catch (error) {
+        entry.state = 'failed';
+        entry.updated_at = now();
+        entry.error = { code: error?.code ?? 'DOWNLOAD_FAILED', message: '下载没有完成。' };
+        throw error;
+      }
+    },
+
+    credential: body => serial(async () => {
+      const credential = oneLine(body.credential, '接收端凭证');
+      const saved = await exec(['credential'], `${credential}\n`);
+      if (!saved.ok) return saved;
+      // Instances without a token announce with the credential: restart them so they use the new one.
+      const state = parseDescribe((await exec(['describe'], '')).output);
+      const outputs = [saved.output];
+      for (const integration of state.integrations) {
+        for (const target of integration.targets) {
+          if (await exists(path.join(target.configDir, 'token.env'))) continue;
+          const restarted = await exec([target.target, 'restart'], '');
+          outputs.push(restarted.output);
+        }
+      }
+      return { ok: true, output: outputs.filter(Boolean).join('\n') };
+    }),
+
+    install: body => serial(async () => {
+      const { integration, state } = await integrationOf(body.integration);
+      let target = integration.name;
+      if (body.instance) {
+        if (typeof body.instance !== 'string' || !INSTANCE.test(body.instance)) throw badRequest('实例名只能用小写字母、数字和 -。');
+        target = `${integration.name}@${body.instance}`;
+      }
+      if (integration.experimental && body.acceptExperimental !== true) throw badRequest(`${integration.name} 是实验性接入，需要先确认。`);
+      let hubUrl;
+      try { hubUrl = normalizeHubUrl(body.hubUrl?.trim() || state.hubUrl); }
+      catch { throw badRequest('请输入有效的 HTTP 或 HTTPS Hub 地址。'); }
+      const customHub = hubUrl !== normalizeHubUrl(state.hubUrl);
+      if (customHub && !body.token) throw badRequest('请填写这个 Hub 签发的接入 Token。');
+      const extra = { HUB_URL: hubUrl };
+      if (body.bin) {
+        if (!integration.binVar) throw badRequest(`${integration.name} 不能选择 Harness 程序。`);
+        const program = oneLine(body.bin, 'Harness 程序位置');
+        const candidates = await candidatesOf(integration.name);
+        if (candidates.some(item => item.path === program)) extra[integration.binVar] = program;
+        else {
+          const resolved = await exec([integration.name, 'resolve-program', program], '');
+          if (!resolved.ok) throw badRequest(resolved.output || '指定位置没有找到可运行的 Harness 程序。');
+          const executable = resolved.output.trim();
+          if (!path.win32.isAbsolute(executable) && !path.posix.isAbsolute(executable)) {
+            throw badRequest('无法解析 Harness 程序的绝对路径。');
+          }
+          extra[integration.binVar] = executable;
+        }
+      }
+      const list = [];
+      if (body.token) {
+        let token;
+        try { token = accessToken(body.token); } catch (error) { throw badRequest(error.message); }
+        list.push([[target, 'token'], `${token}\n`, extra]);
+      }
+      list.push(...secretSteps(target, integration, body.secrets));
+      list.push([[target, 'install', ...(integration.experimental ? ['--accept-experimental'] : [])], '', extra]);
+      forgetLoginStatus(target);
+      return steps(list);
+    }),
+
+    connection: body => serial(async () => {
+      await installedTarget(body.target);
+      if (typeof body.expectedVersion !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedVersion)) {
+        throw badRequest('请重新载入连接设置后保存。');
+      }
+      const settings = { hubUrl: body.hubUrl, executable: body.executable ?? null, token: body.token };
+      return steps([[[body.target, 'connection', 'set', body.expectedVersion], JSON.stringify(settings) + '\n']]);
+    }),
+
+    browseRoots: body => serial(async () => {
+      await installedTarget(body.target);
+      if (typeof body.expectedVersion !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedVersion)) {
+        throw badRequest('请重新载入可浏览根目录设置后保存。');
+      }
+      let roots;
+      try { roots = normalizeConfiguredBrowseRoots(body.roots); }
+      catch (error) { throw badRequest(error.message); }
+      forgetBrowseDiagnostics(body.target);
+      return steps([[[body.target, 'browse-roots', 'set', body.expectedVersion], JSON.stringify({ roots }) + '\n']]);
+    }),
+
+    browseRootsDiagnostics: async target => {
+      const described = parseDescribe((await exec(['describe'], '')).output);
+      let matched = null;
+      let integrationName = null;
+      for (const integration of described.integrations) {
+        const found = integration.targets.find(item => item.target === target);
+        if (found) { matched = found; integrationName = integration.name; break; }
+      }
+      if (!matched || !integrationName) throw badRequest('未找到该接收端实例。');
+      const configText = await readFile(path.join(matched.configDir, 'config.json'), 'utf8').catch(() => '');
+      let config = null;
+      try { config = JSON.parse(configText); } catch { /* invalid */ }
+      if (!config) return { ok: false, output: '无法读取配置文件。' };
+      const managed = await managerStatus(matched, described.manager, env);
+      const info = await browseRootsOf(config, SETTINGS_SECTION[integrationName], env, {
+        targetKey: matched.target,
+        active: managed.active,
+        mainPid: managed.mainPid,
+        waitDiagnostics: true,
+        forceRefresh: true,
+      });
+      return { ok: true, browseRoots: info };
+    },
+
+    candidates: async name => {
+      const { integration } = await integrationOf(name);
+      return integration.binVar ? candidatesOf(integration.name) : [];
+    },
+
+    settings: body => serial(async () => {
+      const integration = await installedTarget(body.target);
+      const section = SETTINGS_SECTION[integration.name];
+      if (!section) throw badRequest('这个接入还不支持模型设置。');
+      const settings = validateSettings(body.settings, section);
+      if (body.expectedVersion !== undefined && (typeof body.expectedVersion !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedVersion))) throw badRequest('模型设置版本无效，请重新载入。');
+      return steps([[[body.target, 'settings', 'set', ...(body.expectedVersion === undefined ? [] : [body.expectedVersion])], JSON.stringify(settings) + '\n']]);
+    }),
+
+    extensions: body => serial(async () => {
+      const integration = await installedTarget(body.target);
+      if (!['codex-app-server', 'dsh-acp', 'claude-code'].includes(integration.name)) throw badRequest('这个接入还不支持扩展目录。');
+      const definitions = normalizeExtensions(body.definitions);
+      if (typeof body.expectedVersion !== 'string' || body.expectedVersion.length !== 64 || !/^[a-f0-9]{64}$/.test(body.expectedVersion)) throw badRequest('请重新载入扩展目录后保存。');
+      return steps([[[body.target, 'extensions', 'set', body.expectedVersion], JSON.stringify(definitions) + '\n']]);
+    }),
+
+    sharedBindings: body => serial(async () => {
+      await installedTarget(body.target);
+      const bindings = normalizeSharedBindings(body.bindings);
+      if (typeof body.expectedVersion !== 'string' || body.expectedVersion.length !== 64 || !/^[a-f0-9]{64}$/.test(body.expectedVersion)) throw badRequest('请重新载入本机绑定后保存。');
+      return steps([[[body.target, 'extensions', 'bindings-set', body.expectedVersion], JSON.stringify(bindings) + '\n']]);
+    }),
+
+    proxy: body => serial(async () => {
+      await installedTarget(body.target);
+      if (body.clear === true) return steps([[[body.target, 'proxy', 'clear'], '']]);
+      const url = oneLine(body.url, '代理地址');
+      const noProxy = body.noProxy === undefined || body.noProxy === null || body.noProxy === '' ? '' : oneLine(body.noProxy, '不走代理的地址');
+      return steps([[[body.target, 'proxy', 'set'], `${url}\n${noProxy}\n`]]);
+    }),
+
+    /** api_key runs to completion; device and browser start a sign-in the page follows. */
+    login: async body => {
+      const integration = await installedTarget(body.target);
+      if (!integration.login.includes(body.method)) throw badRequest(`${integration.name} 不支持这种登录方式。`);
+      if (await programUpdateOwnsTarget(body.target, integration))
+        return { ok: false, code: 'PROGRAM_UPDATE_ACTIVE', output: '这份程序正在更新或恢复中，暂不启动原生登录。' };
+      forgetLoginStatus(body.target);
+      // A cancelled sign-in counts until its processes are gone.
+      const running = [...logins.values()].find(job => job.target === body.target && !job.closed);
+      if (running && body.method === 'api_key') throw badRequest('这个实例正在登录，先取消或等它结束。');
+      if (body.method === 'api_key') {
+        const key = oneLine(body.key, 'API Key');
+        return serial(() => steps([[[body.target, 'login', 'api_key'], `${key}\n`]]));
+      }
+      if (running) return { ok: true, job: running.id, output: '这个实例已经在登录中。' };
+      return { ok: true, job: startLogin(body.target, body.method).id, output: '' };
+    },
+
+    loginProgress: id => {
+      const job = logins.get(id);
+      if (!job) throw badRequest('没有这个登录任务（可能已结束很久）。');
+      return { done: job.done, ok: job.ok, output: job.output };
+    },
+
+    /** Stops every sign-in still running, e.g. when the page server shuts down. */
+    stopLogins: () => {
+      for (const job of logins.values()) if (!job.closed) job.stop('管理页面已关闭，登录已停止。');
+    },
+
+    /** The authorization code (or redirect URL) a sign-in page showed, written once to that sign-in's stdin; never stored or echoed. */
+    loginCode: body => {
+      const job = logins.get(body.job);
+      if (!job) throw badRequest('没有这个登录任务。');
+      if (job.done || !job.child?.stdin || job.child.stdin.destroyed) throw badRequest('登录已经结束。');
+      const code = oneLine(body.code, '授权码');
+      if (code.length > 2048 || /\s/.test(code)) throw badRequest('授权码格式不对。');
+      job.child.stdin.write(`${code}\n`);
+      return { ok: true, output: '已提交授权码，正在完成登录…' };
+    },
+
+    loginCancel: body => {
+      const job = logins.get(body.job);
+      if (!job) throw badRequest('没有这个登录任务。');
+      if (!job.done) job.stop('已取消登录。');
+      return { ok: true, output: '已取消登录。' };
+    },
+
+    migrate: body => serial(async () => {
+      const integration = await installedTarget(body.target);
+      return steps([...secretSteps(body.target, integration, body.secrets), [[body.target, 'install'], '']]);
+    }),
+
+    secret: body => serial(async () => {
+      const integration = await installedTarget(body.target);
+      const target = integration.targets.find(item => item.target === body.target);
+      let config = null;
+      try { config = JSON.parse(await readFile(path.join(target.configDir, 'config.json'), 'utf8')); } catch { /* default keys only */ }
+      const shared = config ? await readSharedMcpCache(config, { configFile: path.join(target.configDir, 'config.json') }) : [];
+      const permitted = { ...integration, secrets: [...new Set([...integration.secrets, ...extensionSecretsOf(config, shared)])] };
+      const list = secretSteps(body.target, permitted, { [body.name]: body.value });
+      if (list.length === 0) throw badRequest('没有收到密钥。');
+      return steps(list);
+    }),
+
+    token: body => serial(async () => {
+      await installedTarget(body.target);
+      return steps([[[body.target, 'token'], `${oneLine(body.token, '接入 Token')}\n`]]);
+    }),
+
+    action: body => serial(async () => {
+      const integration = await installedTarget(body.target);
+      if (['start', 'restart', 'discover', 'logout', 'autostart-enable'].includes(body.action) && await programUpdateOwnsTarget(body.target, integration))
+        return { ok: false, code: 'PROGRAM_UPDATE_ACTIVE', output: '这份程序正在更新、恢复或尚未确认可用，未启动接收端。' };
+      if (body.action === 'autostart-enable' || body.action === 'autostart-disable') {
+        const { state } = await integrationOf(body.target.split('@')[0]);
+        if (state.manager !== 'windows') throw badRequest('此运行方式由系统服务管理。');
+        return steps([[[body.target, 'autostart', body.action === 'autostart-enable' ? 'enable' : 'disable'], '']]);
+      }
+      const args = ACTIONS[body.action];
+      if (!args) throw badRequest('不支持的操作。');
+      if (body.action === 'logout') forgetLoginStatus(body.target);
+      return steps([[[body.target, ...args], '']]);
+    }),
+
+    /** What the Harness offers (service.sh native-models): starts it briefly, may take a while. */
+    nativeModels: async target => {
+      const integration = await installedTarget(target);
+      if (!integration.native.includes('models')) throw badRequest(`${integration.name} 不能列出原生模型。`);
+      if (await programUpdateOwnsTarget(target, integration))
+        return { ok: false, code: 'PROGRAM_UPDATE_ACTIVE', output: '这份程序正在更新或恢复中，暂不启动原生模型探测。' };
+      const result = await run([target, 'native-models'], '', { env, timeoutMs: 150000 });
+      if (!result.ok) return { ok: false, output: result.output || '读取原生模型失败。' };
+      try { return { ok: true, ...JSON.parse(result.output.split('\n').at(-1)) }; }
+      catch { return { ok: false, output: '原生模型列表格式无效。' }; }
+    },
+
+    /** The saved follow setting plus the local setups that could be followed. */
+    nativeFollowInfo: async target => {
+      const integration = await installedTarget(target);
+      if (!integration.native.includes('follow')) throw badRequest(`${integration.name} 不支持跟随本机配置。`);
+      const result = await run([target, 'follow', 'show'], '', { env, timeoutMs: 60000 });
+      if (!result.ok) return { ok: false, output: result.output || '读取跟随设置失败。' };
+      try { return { ok: true, ...JSON.parse(result.output.split('\n').at(-1)) }; }
+      catch { return { ok: false, output: '跟随设置格式无效。' }; }
+    },
+
+    nativeFollow: body => serial(async () => {
+      const integration = await installedTarget(body.target);
+      if (!integration.native.includes('follow')) throw badRequest(`${integration.name} 不支持跟随本机配置。`);
+      let follow;
+      try { follow = normalizeFollow(body.follow); } catch { throw badRequest('跟随设置无效：需要绝对路径和简单的 profile 名。'); }
+      if (typeof body.expectedVersion !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedVersion)) throw badRequest('请重新载入跟随设置后保存。');
+      return steps([[[body.target, 'follow', 'set', body.expectedVersion], JSON.stringify(follow) + '\n']]);
+    }),
+
+    logs: async target => {
+      await installedTarget(target);
+      const { state } = await integrationOf(target.split('@')[0]);
+      if (state.manager === 'windows') return (await exec([target, 'logs'], '')).output;
+      const service = state.integrations.flatMap(item => item.targets).find(item => item.target === target).service;
+      return capture('journalctl', ['--user', '-u', `${service}.service`, '-n', '200', '--no-pager', '-o', 'short-iso']);
+    },
+  };
+}
+
+// ----- HTTP ------------------------------------------------------------------------
+// Scripts, styles and fonts only from this server's own /assets; no inline code at all.
+export const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+export function createServer({ port, token = randomBytes(24).toString('base64url'), env = process.env, actions = createActions({ env }), state = () => collectState(env) }) {
+  const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
+  const expected = Buffer.from(token);
+  // Read per request: a rebuild of ui/dist takes effect without restarting the page server.
+  const page = () => readFile(path.join(DIST, 'index.html'), 'utf8').catch(() => null);
+
+  const send = (response, status, body, type = 'application/json; charset=utf-8', extra = {}) => {
+    response.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', ...extra });
+    response.end(typeof body === 'string' ? body : JSON.stringify(body));
+  };
+
+  const readBody = request => new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    request.on('data', chunk => {
+      size += chunk.length;
+      if (size > MAX_BODY) {
+        reject(badRequest('请求太大。'));
+        request.destroy();
+      } else chunks.push(chunk);
+    });
+    request.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+      } catch {
+        reject(badRequest('请求不是 JSON。'));
+      }
+    });
+    request.on('error', reject);
+  });
+
+  const server = http.createServer(async (request, response) => {
+    try {
+      // DNS rebinding: a page on another name that resolves to 127.0.0.1 still sends its own Host.
+      if (!hosts.has(request.headers.host ?? '')) return send(response, 403, { error: 'forbidden host' });
+      const url = new URL(request.url, `http://${request.headers.host}`);
+      if (request.method === 'GET' && url.pathname === '/') {
+        const html = await page();
+        if (html === null) return send(response, 500, '管理页还没有构建：运行 npm --prefix ui/app ci && npm --prefix ui/app run build。', 'text/plain; charset=utf-8');
+        return send(response, 200, html.replaceAll('__UI_TOKEN__', token), 'text/html; charset=utf-8', { 'Content-Security-Policy': CSP });
+      }
+      // Built scripts, styles and fonts: fixed names under ui/dist/assets only, no secrets inside.
+      const asset = request.method === 'GET' ? url.pathname.match(ASSET) : null;
+      if (asset) {
+        const body = await readFile(path.join(DIST, 'assets', asset[1])).catch(() => null);
+        if (!body) return send(response, 404, { error: 'not found' });
+        response.writeHead(200, { 'Content-Type': ASSET_TYPES[asset[2]], 'Cache-Control': 'public, max-age=31536000, immutable',
+          'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin' });
+        return response.end(body);
+      }
+      if (!url.pathname.startsWith('/api/')) return send(response, 404, { error: 'not found' });
+      const given = Buffer.from(String(request.headers['x-ui-token'] ?? ''));
+      if (given.length !== expected.length || !timingSafeEqual(given, expected)) return send(response, 403, { error: 'forbidden' });
+
+      if (request.method === 'GET' && url.pathname === '/api/state') {
+        void actions.resumeUpdateRestorations?.();
+        const value = await state();
+        const downloads = actions.programDownloads?.();
+        return send(response, 200, downloads ? { ...value, program_downloads: downloads } : value);
+      }
+      if (request.method === 'GET' && url.pathname === '/api/harness-program-proxy') return send(response, 200, await actions.programProxy());
+      if (request.method === 'GET' && url.pathname === '/api/harness-program-download-progress')
+        return send(response, 200, actions.programDownloadProgress(url.searchParams.get('requestId')));
+      if (request.method === 'GET' && url.pathname === '/api/logs') {
+        return send(response, 200, await actions.logs(url.searchParams.get('target')), 'text/plain; charset=utf-8');
+      }
+      if (request.method === 'GET' && url.pathname === '/api/candidates') return send(response, 200, await actions.candidates(url.searchParams.get('integration')));
+      if (request.method === 'GET' && url.pathname === '/api/login') return send(response, 200, actions.loginProgress(url.searchParams.get('job')));
+      if (request.method === 'GET' && url.pathname === '/api/native-models') return send(response, 200, await actions.nativeModels(url.searchParams.get('target')));
+      if (request.method === 'GET' && url.pathname === '/api/native-follow') return send(response, 200, await actions.nativeFollowInfo(url.searchParams.get('target')));
+      if (request.method === 'GET' && url.pathname === '/api/browse-roots-diagnostics') return send(response, 200, await actions.browseRootsDiagnostics(url.searchParams.get('target')));
+      if (request.method === 'POST') {
+        const name = url.pathname.slice('/api/'.length);
+        const posts = {
+          credential: 'credential', install: 'install', connection: 'connection', 'browse-roots': 'browseRoots',
+          migrate: 'migrate', secret: 'secret', token: 'token', action: 'action', proxy: 'proxy',
+          settings: 'settings', extensions: 'extensions', 'shared-bindings': 'sharedBindings',
+          login: 'login', 'login-code': 'loginCode', 'login-cancel': 'loginCancel', 'native-follow': 'nativeFollow',
+          'harness-update-check': 'harnessUpdateCheck', 'harness-update-check-all': 'harnessUpdateCheckAll',
+          'harness-update-allow': 'harnessUpdateAllow', 'harness-update-maintenance': 'harnessUpdateMaintenance',
+          'harness-update-request': 'harnessUpdateRequest', 'harness-update-cancel': 'harnessUpdateCancel',
+          'harness-program-download': 'harnessProgramDownload', 'harness-program-proxy': 'setProgramProxy',
+        };
+        if (!posts[name]) return send(response, 404, { error: 'not found' });
+        if (!String(request.headers['content-type'] ?? '').startsWith('application/json')) throw badRequest('需要 JSON。');
+        return send(response, 200, await actions[posts[name]](await readBody(request)));
+      }
+      return send(response, 405, { error: 'method not allowed' });
+    } catch (error) {
+      // Messages are ours (validation) or service.sh output; neither carries a secret.
+      return send(response, error.status ?? 500, { ok: false, output: error.status ? error.message : '内部错误。' });
+    }
+  });
+  return { server, token };
+}
+
+function openBrowser(url) {
+  // WSL: the Windows default browser; elsewhere xdg-open. Best effort only.
+  for (const [file, args] of [['explorer.exe', [url]], ['wslview', [url]], ['xdg-open', [url]]]) {
+    const child = spawn(file, args, { stdio: 'ignore', detached: true });
+    child.on('error', () => {});
+    child.unref();
+    if (child.pid) return;
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const port = Number(process.env.UI_PORT ?? 5619);
+  const noOpen = process.argv.includes('--no-open') || process.env.UI_NO_OPEN === '1';
+  const actions = createActions();
+  const { server } = createServer({ port, actions });
+  server.on('error', error => {
+    process.stderr.write(error.code === 'EADDRINUSE'
+      ? `端口 ${port} 已被占用：可能已经开着一个，直接打开 http://127.0.0.1:${port}/ ，或用 UI_PORT=<端口> 换一个。\n`
+      : `无法启动：${error.message}\n`);
+    process.exit(1);
+  });
+  server.listen(port, '127.0.0.1', () => {
+    void actions.resumeUpdateRestorations?.();
+    const url = `http://127.0.0.1:${port}/`;
+    process.stdout.write(`HarnessHub 接收端管理页：${url}\n只在本机可用；关掉这个终端（Ctrl+C）页面就停了。\n`);
+    if (!noOpen) openBrowser(url);
+  });
+  const quit = () => {
+    actions.stopLogins();
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGINT', quit);
+  process.on('SIGTERM', quit);
+}

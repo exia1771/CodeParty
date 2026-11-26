@@ -1,0 +1,335 @@
+<!-- Flat workspace palette. Semantic keys match Light / Dark / HighContrast. -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime">
+    <Color x:Key="Color.Accent">#427F70</Color>
+    <Color x:Key="Color.Glass.Sheen">#B3FFFFFF</Color>
+    <Color x:Key="Color.Shadow">#1E3A2F</Color>
+
+    <SolidColorBrush x:Key="Brush.Accent" Color="#427F70" />
+    <SolidColorBrush x:Key="Brush.AccentStrong" Color="#286653" />
+    <SolidColorBrush x:Key="Brush.AccentSoft" Color="#DDEDE5" />
+    <SolidColorBrush x:Key="Brush.AccentGradient" Color="#286653" />
+    <SolidColorBrush x:Key="Brush.OnAccent" Color="#FFFFFF" />
+
+    <SolidColorBrush x:Key="Brush.Backdrop" Color="#EAEEF0EC" />
+    <SolidColorBrush x:Key="Brush.BackdropSolid" Color="#EEF0EC" />
+
+    <SolidColorBrush x:Key="Brush.Surface.Reading" Color="#FAFBF9" />
+    <SolidColorBrush x:Key="Brush.Surface.ReadingSolid" Color="#FAFBF9" />
+    <SolidColorBrush x:Key="Brush.Surface.Card" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.Surface.Sunken" Color="#F1F3EF" />
+
+    <SolidColorBrush x:Key="Brush.Glass.Fill" Color="#F0F2EE" />
+    <SolidColorBrush x:Key="Brush.Glass.FillDense" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.Glass.FillSolid" Color="#F0F2EE" />
+    <SolidColorBrush x:Key="Brush.Glass.Stroke" Color="#D6DCD3" />
+    <SolidColorBrush x:Key="Brush.Glass.StrokeSolid" Color="#D6DCD3" />
+
+    <SolidColorBrush x:Key="Brush.Text" Color="#262C28" />
+    <SolidColorBrush x:Key="Brush.TextMuted" Color="#55605A" />
+    <SolidColorBrush x:Key="Brush.TextSubtle" Color="#6C756E" />
+    <SolidColorBrush x:Key="Brush.Border" Color="#DCE1D9" />
+    <SolidColorBrush x:Key="Brush.Hover" Color="#14253B2E" />
+    <SolidColorBrush x:Key="Brush.Pressed" Color="#24253B2E" />
+    <SolidColorBrush x:Key="Brush.Selected" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.FocusRing" Color="#286653" />
+    <SolidColorBrush x:Key="Brush.Scrim" Color="#3314222E" />
+
+    <SolidColorBrush x:Key="Brush.Bubble.Other" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.Bubble.OtherBorder" Color="#E1E6DE" />
+    <SolidColorBrush x:Key="Brush.Bubble.Mine" Color="#E3F0E9" />
+    <SolidColorBrush x:Key="Brush.Bubble.MineBorder" Color="#C3DCCD" />
+    <SolidColorBrush x:Key="Brush.Bubble.MineText" Color="#262C28" />
+    <!-- 自己气泡里的 @：只换字色，渐变底上用暖黄 -->
+    <SolidColorBrush x:Key="Brush.Bubble.MineMention" Color="#286653" />
+    <SolidColorBrush x:Key="Brush.Mention" Color="#D6EAE0" />
+    <SolidColorBrush x:Key="Brush.MentionText" Color="#286653" />
+
+    <SolidColorBrush x:Key="Brush.Presence.Working" Color="#26AE9C" />
+    <SolidColorBrush x:Key="Brush.Presence.Waiting" Color="#F0A23B" />
+    <SolidColorBrush x:Key="Brush.Presence.Idle" Color="#A6B3C0" />
+    <SolidColorBrush x:Key="Brush.Presence.Unavailable" Color="#E2737D" />
+
+    <!-- 头像接入点：灰 = 没连上（空心圈），绿 = 已连上，暖橙红 = 忙，黄 = 等你决定，红 = 受阻，紫 = 待空闲切换模型；形状另有区分 -->
+    <SolidColorBrush x:Key="Brush.Connection.Offline" Color="#9AA7B4" />
+    <SolidColorBrush x:Key="Brush.Connection.Ready" Color="#2DB36A" />
+    <SolidColorBrush x:Key="Brush.Connection.Busy" Color="#F2683C" />
+    <SolidColorBrush x:Key="Brush.Connection.Waiting" Color="#F5C02E" />
+    <SolidColorBrush x:Key="Brush.Connection.Blocked" Color="#D43A4B" />
+    <SolidColorBrush x:Key="Brush.Connection.PendingModelSwitch" Color="#7C5CE0" />
+    <SolidColorBrush x:Key="Brush.Connection.Glyph" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.Connection.WaitingGlyph" Color="#5A4200" />
+
+    <SolidColorBrush x:Key="Brush.Warning" Color="#8F5308" />
+    <SolidColorBrush x:Key="Brush.WarningSoft" Color="#FCEFD9" />
+    <SolidColorBrush x:Key="Brush.Danger" Color="#C23B49" />
+    <SolidColorBrush x:Key="Brush.DangerSoft" Color="#FDE6E9" />
+    <SolidColorBrush x:Key="Brush.OnDanger" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.Info" Color="#245FA8" />
+    <SolidColorBrush x:Key="Brush.InfoSoft" Color="#E2ECFA" />
+
+    <SolidColorBrush x:Key="Brush.Demo" Color="#FFE7D3" />
+    <SolidColorBrush x:Key="Brush.DemoText" Color="#8A3F10" />
+
+    <SolidColorBrush x:Key="Brush.Meter.Track" Color="#DDE2DA" />
+    <SolidColorBrush x:Key="Brush.Ring.Input" Color="#427F70" />
+    <SolidColorBrush x:Key="Brush.Ring.Output" Color="#A17B57" />
+    <SolidColorBrush x:Key="Brush.Ring.Track" Color="#DDE2DA" />
+    <!-- 左侧选中会话的主题色底纹强度（2026-11-10 第三轮：浅色下加深；高对比度不画） -->
+    <sys:Double x:Key="Opacity.RailWash">1.0</sys:Double>
+    <SolidColorBrush x:Key="Brush.Tip" Color="#FFFFFF" />
+    <!-- 提示文字单独一个键：局部配色（Palette.Mine / OnHero）会把 Brush.Text 换成白色，提示框却仍是白底（2026-11-09 Exia：图片悬停出现空白框） -->
+    <SolidColorBrush x:Key="Brush.Tip.Text" Color="#262C28" />
+    <SolidColorBrush x:Key="Brush.Meter.Fill" Color="#427F70" />
+
+    <!-- 选中 / 打开状态的描边：普通主题靠底色区分，不画线；高对比度下画系统高亮色 -->
+    <SolidColorBrush x:Key="Brush.SelectedOutline" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.SwitchThumb" Color="White" />
+    <!-- 头像与好友头图：普通主题用成员自己的渐变，盖层透明 -->
+    <SolidColorBrush x:Key="Brush.AvatarText" Color="#263445" />
+    <SolidColorBrush x:Key="Brush.MemberOverlay" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.MemberOutline" Color="Transparent" />
+
+    <!-- 层次（2026-11-02 返修）：卡片外框、选中竖条、窗口按钮与柔和阴影 -->
+    <SolidColorBrush x:Key="Brush.BorderStrong" Color="#C9D2C6" />
+    <SolidColorBrush x:Key="Brush.SelectionBar" Color="#427F70" />
+    <SolidColorBrush x:Key="Brush.Caption.CloseHover" Color="#C42B1C" />
+    <SolidColorBrush x:Key="Brush.Caption.CloseText" Color="#FFFFFF" />
+    <DropShadowEffect x:Key="Effect.Card" BlurRadius="14" ShadowDepth="2" Direction="270" Opacity="0.10" Color="#1E3A2F" RenderingBias="Performance" />
+    <DropShadowEffect x:Key="Effect.Raised" BlurRadius="8" ShadowDepth="1" Direction="270" Opacity="0.08" Color="#1E3A2F" RenderingBias="Performance" />
+    <DropShadowEffect x:Key="Effect.Floating" BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.18" Color="#1E3A2F" RenderingBias="Performance" />
+
+    <!-- 设计语言「极光公会」（2026-11-02 第二轮）：阅读区极光底、好友身份色气泡、“我”的实心渐变气泡、卡片标题色带、用量条分段色 -->
+    <LinearGradientBrush x:Key="Brush.Aurora" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Offset="0" Color="#F5FAF7" />
+        <GradientStop Offset="0.55" Color="#EEF6F3" />
+        <GradientStop Offset="1" Color="#F3F1FA" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Bubble.MineFill" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Offset="0" Color="#256652" />
+        <GradientStop Offset="1" Color="#357F6B" />
+    </LinearGradientBrush>
+    <SolidColorBrush x:Key="Brush.Bubble.MineOnFill" Color="#FFFFFF" />
+    <LinearGradientBrush x:Key="Brush.Hero.Accent" StartPoint="0,0" EndPoint="1,0.4">
+        <GradientStop Offset="0" Color="#256652" />
+        <GradientStop Offset="1" Color="#3E8C78" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Hero.Warning" StartPoint="0,0" EndPoint="1,0.4">
+        <GradientStop Offset="0" Color="#9A4F12" />
+        <GradientStop Offset="1" Color="#B8691F" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Hero.Info" StartPoint="0,0" EndPoint="1,0.4">
+        <GradientStop Offset="0" Color="#24508F" />
+        <GradientStop Offset="1" Color="#3468AE" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Hero.Neutral" StartPoint="0,0" EndPoint="1,0.4">
+        <GradientStop Offset="0" Color="#4A544E" />
+        <GradientStop Offset="1" Color="#5F6A63" />
+    </LinearGradientBrush>
+    <SolidColorBrush x:Key="Brush.OnHero" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.OnHeroMuted" Color="#DDEDE6" />
+    <SolidColorBrush x:Key="Brush.Usage.Input" Color="#2F8A72" />
+    <SolidColorBrush x:Key="Brush.Usage.Output" Color="#E0943A" />
+    <SolidColorBrush x:Key="Brush.Usage.CacheRead" Color="#5AAFD6" />
+    <SolidColorBrush x:Key="Brush.Usage.CacheWrite" Color="#9C82D4" />
+    <!-- “我”的实心渐变气泡里局部换色：正文 / 代码 / 表格 / 提及 / 链接都跟着反白（RichText 用 SetResourceReference 按元素树取色） -->
+    <ResourceDictionary x:Key="Palette.Mine">
+        <SolidColorBrush x:Key="Brush.Text" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="Brush.TextMuted" Color="#D7EEE5" />
+        <SolidColorBrush x:Key="Brush.TextSubtle" Color="#BFE2D6" />
+        <SolidColorBrush x:Key="Brush.Surface.Sunken" Color="#26FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Border" Color="#40FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Info" Color="#E4F1FF" />
+        <SolidColorBrush x:Key="Brush.Mention" Color="#33FFFFFF" />
+        <SolidColorBrush x:Key="Brush.MentionText" Color="#FFF1B8" />
+        <SolidColorBrush x:Key="Brush.Accent" Color="#E6FFFFFF" />
+        <SolidColorBrush x:Key="Brush.AccentStrong" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Hover" Color="#1FFFFFFF" />
+        <SolidColorBrush x:Key="Brush.Pressed" Color="#33FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Code.Keyword" Color="#F1D6FF" />
+        <SolidColorBrush x:Key="Brush.Code.String" Color="#FFE0B5" />
+        <SolidColorBrush x:Key="Brush.Code.Comment" Color="#CFE6DC" />
+        <SolidColorBrush x:Key="Brush.Code.Number" Color="#CDEBFF" />
+        <SolidColorBrush x:Key="Brush.Code.Type" Color="#C2F5EA" />
+        <SolidColorBrush x:Key="Brush.Code.Tag" Color="#D5F7DF" />
+        <SolidColorBrush x:Key="Brush.Code.Attribute" Color="#FFF1B8" />
+        <SolidColorBrush x:Key="Brush.Callout.Text" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Callout.Note" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Callout.NoteSoft" Color="#26FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Callout.Tip" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Callout.TipSoft" Color="#26FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Callout.Important" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Callout.ImportantSoft" Color="#26FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Callout.Warning" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Callout.WarningSoft" Color="#26FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Callout.Caution" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Callout.CautionSoft" Color="#26FFFFFF" />
+    </ResourceDictionary>
+
+    <!-- 卡片标题色带上的局部配色：标题条用 Hero 渐变时，里面的字和图标都换成反白 -->
+    <ResourceDictionary x:Key="Palette.OnHero">
+        <SolidColorBrush x:Key="Brush.Text" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="Brush.TextMuted" Color="#E2F0EA" />
+        <SolidColorBrush x:Key="Brush.TextSubtle" Color="#CFE4DB" />
+        <SolidColorBrush x:Key="Brush.Accent" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="Brush.AccentStrong" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="Brush.Warning" Color="#FFE4BC" />
+        <SolidColorBrush x:Key="Brush.Info" Color="#DDEBFF" />
+        <SolidColorBrush x:Key="Brush.Hover" Color="#1FFFFFFF" />
+        <SolidColorBrush x:Key="Brush.Pressed" Color="#33FFFFFF" />
+    </ResourceDictionary>
+    <!-- 会话工作面板（2026-11-03）：改动行数、改动类型徽标（另有字母，不只靠颜色）、进行中任务的光晕与新改动脉冲 -->
+    <SolidColorBrush x:Key="Brush.Diff.Added" Color="#1C7F45" />
+    <SolidColorBrush x:Key="Brush.Diff.Removed" Color="#BF3440" />
+    <SolidColorBrush x:Key="Brush.Change.Added" Color="#1C7F45" />
+    <SolidColorBrush x:Key="Brush.Change.AddedSoft" Color="#DDF2E4" />
+    <SolidColorBrush x:Key="Brush.Change.Modified" Color="#9A5B0E" />
+    <SolidColorBrush x:Key="Brush.Change.ModifiedSoft" Color="#FBEBD3" />
+    <SolidColorBrush x:Key="Brush.Change.Deleted" Color="#BF3440" />
+    <SolidColorBrush x:Key="Brush.Change.DeletedSoft" Color="#FCE3E6" />
+    <SolidColorBrush x:Key="Brush.Change.Renamed" Color="#6A4FB8" />
+    <SolidColorBrush x:Key="Brush.Change.RenamedSoft" Color="#ECE6FA" />
+    <SolidColorBrush x:Key="Brush.Work.Pulse" Color="#472F8A72" />
+    <SolidColorBrush x:Key="Brush.Work.Halo" Color="#2F8A72" />
+    <SolidColorBrush x:Key="Brush.Work.Done" Color="#2F8A72" />
+    <SolidColorBrush x:Key="Brush.Work.Sheen" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Work.Bevel" Color="Transparent" />
+    <LinearGradientBrush x:Key="Brush.Work.Sheen.SeeThrough" StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Offset="0" Color="#00FFFFFF" />
+        <GradientStop Offset="0.5" Color="#59FFFFFF" />
+        <GradientStop Offset="1" Color="#00FFFFFF" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Work.Bevel.SeeThrough" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Offset="0" Color="#66FFFFFF" />
+        <GradientStop Offset="0.45" Color="#14FFFFFF" />
+        <GradientStop Offset="1" Color="#00FFFFFF" />
+    </LinearGradientBrush>
+    <DropShadowEffect x:Key="Effect.Glow" BlurRadius="22" ShadowDepth="5" Direction="270" Opacity="0.42" Color="#2F8A72" RenderingBias="Performance" />
+    <DropShadowEffect x:Key="Effect.GlowTight" BlurRadius="9" ShadowDepth="0" Opacity="0.7" Color="#2F8A72" RenderingBias="Performance" />
+    <!-- 会话卡徽章（2026-11-09 Exia：“本次会话的图标感觉太扁平了”）：与用量条同色系的渐变方块 + 玻璃高光 + 白色魔晶 -->
+    <LinearGradientBrush x:Key="Brush.Badge.Fill" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Offset="0" Color="#2F9A7E" />
+        <GradientStop Offset="0.55" Color="#3EA3C7" />
+        <GradientStop Offset="1" Color="#8E74D9" />
+    </LinearGradientBrush>
+    <SolidColorBrush x:Key="Brush.Badge.Glyph" Color="#FFFFFF" />
+    <DropShadowEffect x:Key="Effect.BadgeGlow" BlurRadius="12" ShadowDepth="2" Direction="270" Opacity="0.45" Color="#3EA3C7" RenderingBias="Performance" />
+
+    <!-- 卡片外框与顶部高光：平时等同普通描边 / 透明；“透视玻璃”开启时由 AppearanceManager 换成 *.SeeThrough -->
+    <SolidColorBrush x:Key="Brush.Card.Rim" Color="#DCE1D9" />
+    <SolidColorBrush x:Key="Brush.Card.Sheen" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Card.Underlay" Color="#FFFFFF" />
+    <!-- 会话区整片底色 / 输入卡片：平时与阅读底、卡片底一致；透视玻璃时换成 *.SeeThrough -->
+    <SolidColorBrush x:Key="Brush.Chat.Base" Color="#FAFBF9" />
+    <SolidColorBrush x:Key="Brush.Composer.Fill" Color="#FFFFFF" />
+
+    <!-- 透视玻璃（2026-11-09 Exia：“类似毛玻璃，液态玻璃效果，能够透出窗口背后的窗口或者背景”；第二轮“肉眼几乎看不出来……和附件这个图片效果差不多”）：
+         DWM 亚克力负责模糊，这些层只留一层很薄的白雾；面板 / 卡片靠亮白描边与顶部柔光做出磨砂玻璃的边缘，气泡和输入卡片保留较高不透明度保证读得清 -->
+    <SolidColorBrush x:Key="Brush.Backdrop.SeeThrough" Color="#0FF4F6F2" />
+    <SolidColorBrush x:Key="Brush.Glass.Fill.SeeThrough" Color="#3DF6F8F4" />
+    <SolidColorBrush x:Key="Brush.Chat.Base.SeeThrough" Color="#1FFCFDFB" />
+    <LinearGradientBrush x:Key="Brush.Aurora.SeeThrough" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Offset="0" Color="#47FFFFFF" />
+        <GradientStop Offset="0.55" Color="#38F2FAF7" />
+        <GradientStop Offset="1" Color="#47F7F5FF" />
+    </LinearGradientBrush>
+    <SolidColorBrush x:Key="Brush.Bubble.Other.SeeThrough" Color="#D1FFFFFF" />
+    <SolidColorBrush x:Key="Brush.Composer.Fill.SeeThrough" Color="#B8FFFFFF" />
+    <LinearGradientBrush x:Key="Brush.Card.Rim.SeeThrough" StartPoint="0,0" EndPoint="0.35,1">
+        <GradientStop Offset="0" Color="#B3A3B4C6" />
+        <GradientStop Offset="0.45" Color="#8CA3B4C6" />
+        <GradientStop Offset="1" Color="#A69AAEC2" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Card.Sheen.SeeThrough" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Offset="0" Color="#8CFFFFFF" />
+        <GradientStop Offset="0.3" Color="#1FFFFFFF" />
+        <GradientStop Offset="1" Color="#05FFFFFF" />
+    </LinearGradientBrush>
+    <SolidColorBrush x:Key="Brush.Card.Underlay.SeeThrough" Color="#24FFFFFF" />
+    <!-- Ordinary surfaces are the default; convex paint is opt-in through SeeThroughOverrides. -->
+    <SolidColorBrush x:Key="Brush.Liquid.Panel" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.Liquid.Floating" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.Liquid.Rim" Color="#DCE1D9" />
+    <SolidColorBrush x:Key="Brush.Liquid.InnerRim" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.Sheen" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.Lens" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.Caustic" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.Solid" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.Liquid.Clear" Color="Transparent" />
+    <!-- 行 / 进度轨道（2026-11-10 Exia：“个别窗口为了风格牺牲了可读性，无法辨析行之间的间隔”；参考 iOS 进度条）。
+         普通模式与原来一致：行 = 白卡 + 普通描边，轨道 = Ring.Track，光泽透明。 -->
+    <SolidColorBrush x:Key="Brush.Liquid.Row" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.Liquid.RowRim" Color="#DCE1D9" />
+    <SolidColorBrush x:Key="Brush.Liquid.RowSheen" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.RowSlab" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.RowEdge" Color="Transparent" />
+    <SolidColorBrush x:Key="Brush.Liquid.Track" Color="#DDE2DA" />
+    <SolidColorBrush x:Key="Brush.Liquid.Gloss" Color="Transparent" />
+    <!-- 透视玻璃（2026-11-10 第三轮，Exia：“改动文件、本次会话、活动窗口、任务清单、会话分支……感觉不到类似 iOS 的液态玻璃风格”“玻璃的风格有些灰了……加入其它主题色，明亮一些”）：
+         面板更通透（白雾约 45%～70%，带天空蓝 / 薄荷 / 淡紫的冷暖偏色），边缘是 iOS 式的亮白高光 + 对角的彩色折射；
+         面板里的行用更白、更实的磨砂底，下沿一条冷灰细线，行与行一眼分得开。 -->
+    <LinearGradientBrush x:Key="Brush.Liquid.Panel.SeeThrough" StartPoint="0,0" EndPoint=".8,1">
+        <GradientStop Offset="0" Color="#C2FFFFFF" /><GradientStop Offset=".4" Color="#99E6F2FF" /><GradientStop Offset=".75" Color="#94E3F8EF" /><GradientStop Offset="1" Color="#A3EFE6FF" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Liquid.Floating.SeeThrough" StartPoint="0,0" EndPoint=".8,1">
+        <GradientStop Offset="0" Color="#FFFFFFFF" /><GradientStop Offset=".45" Color="#FFF3F8FE" /><GradientStop Offset=".8" Color="#FFF2FAF6" /><GradientStop Offset="1" Color="#FFF6F2FD" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Liquid.Rim.SeeThrough" StartPoint="0,0" EndPoint=".7,1">
+        <GradientStop Offset="0" Color="#B39AAEC4" /><GradientStop Offset=".35" Color="#8C9DB2C8" /><GradientStop Offset=".6" Color="#999BB6D0" /><GradientStop Offset="1" Color="#B3AE9CC6" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Liquid.InnerRim.SeeThrough" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Offset="0" Color="#FFFFFFFF" /><GradientStop Offset=".18" Color="#59FFFFFF" /><GradientStop Offset=".7" Color="#14FFFFFF" /><GradientStop Offset="1" Color="#B3FFFFFF" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Liquid.Sheen.SeeThrough" StartPoint="0,0" EndPoint=".25,1">
+        <GradientStop Offset="0" Color="#B3FFFFFF" /><GradientStop Offset=".1" Color="#3DFFFFFF" /><GradientStop Offset=".4" Color="#00FFFFFF" /><GradientStop Offset=".85" Color="#0090C8F5" /><GradientStop Offset="1" Color="#2E90C8F5" />
+    </LinearGradientBrush>
+    <RadialGradientBrush x:Key="Brush.Liquid.Lens.SeeThrough" GradientOrigin=".7,.3">
+        <GradientStop Offset="0" Color="#B3FFFFFF" /><GradientStop Offset=".55" Color="#40FFFFFF" /><GradientStop Offset="1" Color="#00FFFFFF" />
+    </RadialGradientBrush>
+    <RadialGradientBrush x:Key="Brush.Liquid.Caustic.SeeThrough" GradientOrigin=".6,.5">
+        <GradientStop Offset="0" Color="#7AA6DCFF" /><GradientStop Offset=".4" Color="#4CB9A8F5" /><GradientStop Offset=".72" Color="#33FFB8D4" /><GradientStop Offset="1" Color="#00FFFFFF" />
+    </RadialGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Liquid.Row.SeeThrough" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Offset="0" Color="#F2FFFFFF" /><GradientStop Offset="1" Color="#E0FAFCFF" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Liquid.RowRim.SeeThrough" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Offset="0" Color="#A6B4C3D2" /><GradientStop Offset=".5" Color="#99A9B9C9" /><GradientStop Offset="1" Color="#BF8296AA" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Liquid.RowSlab.SeeThrough" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Offset="0" Color="#F2FFFFFF" /><GradientStop Offset="1" Color="#E0FAFCFF" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Liquid.RowEdge.SeeThrough" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Offset="0" Color="#A6B4C3D2" /><GradientStop Offset=".5" Color="#99A9B9C9" /><GradientStop Offset="1" Color="#BF8296AA" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Liquid.RowSheen.SeeThrough" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Offset="0" Color="#CCFFFFFF" /><GradientStop Offset=".35" Color="#00FFFFFF" /><GradientStop Offset="1" Color="#00FFFFFF" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Liquid.Track.SeeThrough" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Offset="0" Color="#4D7F93A8" /><GradientStop Offset="1" Color="#8CFFFFFF" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Brush.Liquid.Gloss.SeeThrough" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Offset="0" Color="#CCFFFFFF" /><GradientStop Offset=".5" Color="#26FFFFFF" /><GradientStop Offset="1" Color="#00FFFFFF" />
+    </LinearGradientBrush>
+    <!-- 消息富展示（2026-11-10）：代码高亮 / SVG 画布 / 提示块。都在不透明底上；提示块另有文字标签，不只靠颜色 -->
+    <SolidColorBrush x:Key="Brush.Code.Keyword" Color="#7A3EB1" />
+    <SolidColorBrush x:Key="Brush.Code.String" Color="#A04A0C" />
+    <SolidColorBrush x:Key="Brush.Code.Comment" Color="#646E67" />
+    <SolidColorBrush x:Key="Brush.Code.Number" Color="#0E62A3" />
+    <SolidColorBrush x:Key="Brush.Code.Type" Color="#12746A" />
+    <SolidColorBrush x:Key="Brush.Code.Tag" Color="#1C6E3D" />
+    <SolidColorBrush x:Key="Brush.Code.Attribute" Color="#875800" />
+    <SolidColorBrush x:Key="Brush.Svg.Canvas" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.Svg.Ink" Color="#262C28" />
+    <SolidColorBrush x:Key="Brush.Callout.Text" Color="#262C28" />
+    <SolidColorBrush x:Key="Brush.Callout.Note" Color="#245FA8" />
+    <SolidColorBrush x:Key="Brush.Callout.NoteSoft" Color="#E8F0FB" />
+    <SolidColorBrush x:Key="Brush.Callout.Tip" Color="#1C7F45" />
+    <SolidColorBrush x:Key="Brush.Callout.TipSoft" Color="#E3F4E9" />
+    <SolidColorBrush x:Key="Brush.Callout.Important" Color="#6A4FB8" />
+    <SolidColorBrush x:Key="Brush.Callout.ImportantSoft" Color="#EFEAFB" />
+    <SolidColorBrush x:Key="Brush.Callout.Warning" Color="#8F5308" />
+    <SolidColorBrush x:Key="Brush.Callout.WarningSoft" Color="#FCF1DF" />
+    <SolidColorBrush x:Key="Brush.Callout.Caution" Color="#B8303E" />
+    <SolidColorBrush x:Key="Brush.Callout.CautionSoft" Color="#FCE9EB" />
+</ResourceDictionary>

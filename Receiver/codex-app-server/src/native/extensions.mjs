@@ -1,0 +1,114 @@
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { normalizeExtensions, extensionCatalog, selectExtensions, nativeExtensionName, extensionFault, loadExtensionDefinitions } from '../../../common/extensions.mjs';
+import { LOCAL_SERVER_NAME } from '../../../common/local-attachments.mjs';
+
+const knownVersions = new Set(['0.166.0-alpha.5.1']);
+const fault = (code, nativeStage) => Object.assign(extensionFault(code), { nativeStage });
+const samePath = (left, right) => process.platform === 'win32' || /^[a-z]:/i.test(left)
+  ? left.replaceAll('\\', '/').toLowerCase() === right.replaceAll('\\', '/').toLowerCase() : left === right;
+const nativePath = (value, windows) => {
+  if (!windows) return value;
+  const match = /^\/mnt\/([a-z])(?:\/(.*))?$/i.exec(value);
+  if (match) return `${match[1].toUpperCase()}:\\${(match[2] ?? '').replaceAll('/', '\\')}`;
+  if (path.win32.isAbsolute(value)) return value;
+  throw extensionFault('EXTENSIONS_UNSUPPORTED');
+};
+const parent = value => /^[a-z]:/i.test(value) ? path.win32.dirname(path.win32.dirname(value)) : path.dirname(path.dirname(value));
+
+// A selection is applied to thread config, never to the instance's config.toml.
+export class CodexExtensions {
+  constructor(definitions = [], windows = false) {
+    this.definitions = normalizeExtensions(definitions);
+    this.windows = windows;
+    this.catalog = extensionCatalog(definitions, true);
+    this.rootsReady = false;
+    this.rootOperation = null;
+  }
+  supported(version) { return knownVersions.has(version); }
+  async inventory(request, cwd) {
+    const response = await request('skills/list', { cwds: [cwd], forceReload: true });
+    if (!Array.isArray(response?.data) || response.data.length !== 1 || !Array.isArray(response.data[0].skills)
+      || !Array.isArray(response.data[0].errors) || response.data[0].errors.length) throw fault('EXTENSIONS_UNCONFIRMED', 'skills_inventory');
+    const skills = response.data[0].skills;
+    if (skills.some(item => typeof item.path !== 'string' || typeof item.name !== 'string')) throw fault('EXTENSIONS_UNCONFIRMED', 'skills_inventory');
+    const identity = skills.map(item => ({ path: item.path, name: item.name, description: item.description ?? '' }))
+      .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    return { skills, fingerprint: createHash('sha256').update(JSON.stringify(identity)).digest('hex') };
+  }
+  async prepare(request, cwd, intent, version) {
+    if (!this.supported(version)) throw extensionFault('EXTENSIONS_UNSUPPORTED');
+    const selected = selectExtensions(this.definitions, intent, this.catalog.version);
+    await this.checkDefinitions();
+    if (!this.rootsReady) {
+      if (!this.rootOperation) this.rootOperation = request('skills/extraRoots/set', { extraRoots: [...new Set(this.definitions
+        .filter(item => item.kind === 'skill').map(item => parent(nativePath(item.skill.path, this.windows))))] })
+        .then(() => { this.rootsReady = true; }).finally(() => { this.rootOperation = null; });
+      await this.rootOperation;
+    }
+    const inventory = await this.inventory(request, cwd);
+    const selectedSkills = selected.filter(item => item.kind === 'skill');
+    for (const item of selectedSkills) if (!inventory.skills.some(skill => samePath(skill.path, nativePath(item.skill.path, this.windows)))) {
+      throw extensionFault('EXTENSIONS_UNAVAILABLE');
+    }
+    const skills = { config: inventory.skills.map(skill => ({ path: skill.path,
+      enabled: selectedSkills.some(item => samePath(skill.path, nativePath(item.skill.path, this.windows))) })) };
+    const config = await request('config/read', { cwd, includeLayers: false });
+    if (!config?.config || typeof config.config !== 'object') throw fault('EXTENSIONS_UNCONFIRMED', 'extensions_config');
+    const servers = {};
+    for (const name of Object.keys(config.config.mcp_servers ?? {})) servers[name] = { enabled: false };
+    const names = ['harnesshub', LOCAL_SERVER_NAME];
+    for (const item of selected.filter(item => item.kind === 'mcp')) {
+      const name = nativeExtensionName(item.extension_id);
+      const definition = item.mcp;
+      const references = [definition.bearer_token_env, ...Object.values(definition.headers_env ?? {}), ...Object.values(definition.env ?? {})].filter(Boolean);
+      if (references.some(name => !process.env[name])) throw extensionFault('EXTENSIONS_UNAVAILABLE');
+      names.push(name);
+      if (definition.transport === 'http') servers[name] = { enabled: true, required: true, url: definition.url,
+        ...(definition.bearer_token_env ? { bearer_token_env_var: definition.bearer_token_env } : {}), env_http_headers: definition.headers_env };
+      else {
+        if (!definition.command) throw extensionFault('EXTENSIONS_UNAVAILABLE');
+        // Config env_vars forwards references without materializing secret values.
+        // Renamed variables cannot be expressed by Codex's reference-only config.
+        if (Object.entries(definition.env).some(([key, value]) => key !== value)) throw extensionFault('EXTENSIONS_UNSUPPORTED');
+        servers[name] = { enabled: true, required: true, command: nativePath(definition.command, this.windows),
+          args: definition.args, env_vars: Object.keys(definition.env) };
+      }
+    }
+    // ChatGPT accounts add the built-in codex_apps server independently of
+    // mcp_servers. Managed selections contain only explicit local imports, so
+    // disable automatic Apps for this thread before checking its tool catalog.
+    return { config: { mcp_servers: servers, skills, features: { apps: false } }, cwd, intent: { catalog_version: intent.catalog_version,
+      extension_ids: [...intent.extension_ids].sort(),
+      ...(intent.definition_versions != null ? { definition_versions: { ...intent.definition_versions } } : {}) }, names, fingerprint: inventory.fingerprint };
+  }
+  async checkDefinitions() {
+    const current = await loadExtensionDefinitions(this.definitions);
+    if (current.some((item, index) => item.definition_version !== this.catalog.entries[index].definition_version)) throw extensionFault('EXTENSIONS_CATALOG_CHANGED');
+  }
+  async verify(request, threadId, state, { checkInventory = true } = {}) {
+    await this.checkDefinitions();
+    if (checkInventory && (await this.inventory(request, state.cwd)).fingerprint !== state.fingerprint) throw extensionFault('EXTENSIONS_CHANGED');
+    let cursor = null;
+    const seen = new Set();
+    let hubToolsConfirmed = false;
+    for (let page = 0; page < 20; page++) {
+      const status = await request('mcpServerStatus/list', { threadId, limit: 100, ...(cursor ? { cursor } : {}) });
+      if (!Array.isArray(status?.data)) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
+      for (const server of status.data) {
+        if (typeof server.name !== 'string' || seen.has(server.name)) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
+        seen.add(server.name);
+        if (server.name === 'harnesshub' && Object.keys(server.tools ?? {}).length > 0) hubToolsConfirmed = true;
+        if (!state.names.includes(server.name) && (Object.keys(server.tools ?? {}).length
+          || (server.resources?.length ?? 0) || (server.resourceTemplates?.length ?? 0))) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
+      }
+      if (status.nextCursor == null) {
+        if (!hubToolsConfirmed || state.names.some(name => !seen.has(name))) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
+        return { catalog_version: state.intent.catalog_version, extension_ids: [...state.intent.extension_ids], state: 'applied' };
+      }
+      if (typeof status.nextCursor !== 'string' || !status.nextCursor || status.nextCursor === cursor) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
+      cursor = status.nextCursor;
+    }
+    throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
+  }
+}

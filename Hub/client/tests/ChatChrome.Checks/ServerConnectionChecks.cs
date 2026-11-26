@@ -1,0 +1,1128 @@
+using System.Collections.Concurrent;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Windows.Threading;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.Data.Connection;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Desktop;
+using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Serialization;
+using HarnessHub.Remote;
+
+/// <summary>
+/// 连接服务 page and connection generations (2026-11-08 server / client split), against small loopback fake
+/// desktop servers (raw TCP, no URL ACL). Covers: address rule, DPAPI storage and launch defaults, 测试连接
+/// not touching the live connection, unauthorized / offline states, and switching — a new factory per
+/// generation, Switching before the old set is retired, calls bound to the generation they started on, and a
+/// late failure from the old server not marking the new connection offline. Uses a temporary client
+/// directory only; no user data, no real service.
+/// </summary>
+internal static class ServerConnectionChecks
+{
+    // Tenant tokens (hht.<tenant N>.<secret>) connect directly; anything else is an initialization token that enrolls.
+    private static readonly Guid TenantA = Guid.NewGuid();
+    private static readonly Guid TenantB = Guid.NewGuid();
+    private static readonly string TokenA = TenantToken(TenantA, "fixed-secret-a");
+    private static readonly string TokenB = TenantToken(TenantB, "fixed-secret-b");
+    private const string InitToken = "fixed-initialization-token";
+
+    // TenantProtocol requires a secret of at least 32 URL-safe characters.
+    private static string TenantToken(Guid tenant, string secret) => $"hht.{tenant:N}.{secret.PadRight(40, 'x')}";
+
+    public static void Run()
+    {
+        // Launch defaults from the developer's shell must not leak into these checks.
+        Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, null);
+        Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, null);
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+
+        CheckAddressRule();
+        var directory = Path.Combine(Path.GetTempPath(), "HarnessHub-connection-checks-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            CheckStore(directory);
+            CheckNotConfigured(Path.Combine(directory, "empty"));
+            CheckStatesAndSwitching(Path.Combine(directory, "live"));
+            CheckEnrollment(Path.Combine(directory, "enroll"));
+            CheckProxyStore(Path.Combine(directory, "proxy-store"));
+            CheckProxyProblemHoldsConnection(Path.Combine(directory, "proxy-problem"));
+            CheckProxyChangeKeepsTenant(Path.Combine(directory, "proxy-change"));
+            CheckEnrollmentKeepsProxy(Path.Combine(directory, "proxy-enroll"));
+            CheckTransportFailures(Path.Combine(directory, "proxy-transport"));
+            CheckEventStreamFailures(Path.Combine(directory, "event-stream"));
+            CheckTestCancellation(Path.Combine(directory, "proxy-cancel"));
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+
+        Console.WriteLine("PASS: server connection address rule, DPAPI store, test/save/reconnect states and generation switching");
+        Console.WriteLine("PASS: connection method (direct / HTTP proxy): legacy files, unreadable settings held, proxy kept through enrollment and proxy-only changes, 407/TLS held, draft test cancellation");
+    }
+
+    private static void CheckAddressRule()
+    {
+        Assert(ServerEndpoint.NormalizeUrl(" http://127.0.0.1:5617/ ") == "http://127.0.0.1:5617", "loopback http with trailing slash is accepted and trimmed");
+        Assert(ServerEndpoint.NormalizeUrl("http://localhost:5617") == "http://localhost:5617", "localhost is loopback");
+        Assert(ServerEndpoint.NormalizeUrl("http://[::1]:5617") is not null, "IPv6 loopback is accepted");
+        Assert(ServerEndpoint.NormalizeUrl("http://LOCALHOST.:5617") is not null, "localhost in any case with a trailing dot is loopback (Remote's rule)");
+        Assert(ServerEndpoint.NormalizeUrl("http://[::ffff:127.0.0.1]:5617") is not null, "IPv4-mapped IPv6 loopback is accepted (Remote's rule)");
+        Assert(ServerEndpoint.NormalizeUrl("http://192.168.1.10:5617") is null && ServerEndpoint.NormalizeUrl("http://localhost.example.test:5617") is null &&
+               ServerEndpoint.NormalizeUrl("http://[::ffff:192.168.1.10]:5617") is null, "plain http to non-loopback hosts stays refused");
+        Assert(ServerEndpoint.NormalizeUrl("https://hub.example.test") == "https://hub.example.test", "https remote is accepted");
+        Assert(ServerEndpoint.NormalizeUrl("http://hub.example.test") is null, "plain http to a remote host is refused");
+        Assert(ServerEndpoint.NormalizeUrl("http://127.0.0.1:5617/api") is null, "a path is refused");
+        Assert(ServerEndpoint.NormalizeUrl("https://user:pw@hub.example.test") is null, "credentials in the URL are refused");
+        Assert(ServerEndpoint.NormalizeUrl("https://hub.example.test/?a=1") is null, "a query is refused");
+        Assert(ServerEndpoint.NormalizeUrl("https://hub.example.test/#x") is null, "a fragment is refused");
+        Assert(ServerEndpoint.NormalizeUrl("ftp://127.0.0.1") is null && ServerEndpoint.NormalizeUrl("") is null, "other schemes / empty are refused");
+    }
+
+    private static void CheckStore(string root)
+    {
+        var directory = Path.Combine(root, "store");
+        var store = new ServerConnectionStore(directory);
+        Assert(store.Load() is null, "nothing saved and no launch defaults: not configured");
+
+        // Launch defaults (development scripts) are the first default only.
+        var tokenFile = Path.Combine(root, "desktop-access-token");
+        File.WriteAllText(tokenFile, TokenA + "\r\n");
+        Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, "http://127.0.0.1:6001/");
+        Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, tokenFile);
+        try
+        {
+            var bootstrap = store.Load();
+            Assert(bootstrap == new ServerEndpoint("http://127.0.0.1:6001", TokenA), "launch defaults give the first endpoint (token trimmed)");
+
+            Wait(store.SaveAsync(new ServerEndpoint("http://127.0.0.1:6002", TokenB)));
+            var text = File.ReadAllText(store.FilePath);
+            Assert(!text.Contains(TokenB, StringComparison.Ordinal) && !text.Contains(TokenA, StringComparison.Ordinal), "the saved file never holds the token in clear text");
+            Assert(text.Contains("protected_token", StringComparison.Ordinal), "the token is saved as a protected blob");
+            Assert(store.Load() is { ServerUrl: "http://127.0.0.1:6002" } reloaded && reloaded.AccessToken == TokenB && reloaded.TenantId == TenantB,
+                "a saved connection wins over launch defaults, round-trips through DPAPI and knows its tenant");
+
+            // The device identity is created once and reused (another store on the same directory sees the same id).
+            var id = store.ClientId;
+            Assert(id != Guid.Empty && new ServerConnectionStore(directory).ClientId == id, "the client id persists in the client directory");
+            Assert(new ServerConnectionStore(Path.Combine(root, "other-client")).ClientId != id, "another client directory is another device");
+            Assert(ServerEndpoint.TenantOf(TokenA) == TenantA && !ServerEndpoint.IsTenantToken(InitToken) && !ServerEndpoint.IsTenantToken("hht.notaguid.x") && !ServerEndpoint.IsTenantToken($"hht.{TenantA:N}.short-secret"),
+                "tenant tokens are recognised by their hht.<tenant>.<secret> form only");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, null);
+            Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, null);
+        }
+
+        // A damaged blob reads as "no token" (the page asks again) instead of failing start-up.
+        File.WriteAllText(store.FilePath, "{\"server_url\":\"http://127.0.0.1:6003\",\"protected_token\":\"bm90LWEtZHBhcGktYmxvYg==\"}");
+        Assert(store.Load() == new ServerEndpoint("http://127.0.0.1:6003", string.Empty), "an unreadable token blob keeps the address and drops the token");
+    }
+
+    private static void CheckNotConfigured(string directory)
+    {
+        var connection = new ServerConnection(new ServerConnectionStore(directory), Dispatcher.CurrentDispatcher);
+        try
+        {
+            Assert(connection.State == ServerConnectionState.NotConfigured && connection.NeedsAttention, "no endpoint: not configured, needs attention");
+            var failure = Catch(() => connection.Gateway.QueryAsync((queries, token) => queries.GetProjectsAsync(token), CancellationToken.None));
+            Assert(failure is ServerNotConnectedException, "a call without a server fails clearly instead of reaching a default address");
+            Assert(UiError.From(failure!).Message.Contains("连接服务", StringComparison.Ordinal), "the error points at 全部设置 → 连接服务");
+
+            // The window still opens: nothing loads, the setup card shows and 连接服务 is opened.
+            var main = new MainWindowViewModel(connection, new AvatarStore(directory, connection), new AttachmentFiles(directory, connection));
+            Wait(main.InitializeAsync());
+            Assert(!main.IsLoading && main.ShowServerSetup && !main.ShowFirstRun, "offline start shows the server setup card, not 还没有群");
+            Assert(main.AllSettings.IsServerCategory && main.IsAllSettingsOpen, "an unconfigured start opens 全部设置 → 连接服务");
+            main.Shutdown();
+
+            // Page validation never sends anything.
+            var page = new ServerConnectionViewModel(connection) { UrlDraft = "http://hub.example.test" };
+            page.TestCommand.Execute(null);
+            Assert(page.Error is { } urlError && urlError.Contains("https", StringComparison.Ordinal), "a remote http address is refused on the page");
+            page.UrlDraft = "http://127.0.0.1:6010";
+            page.TestCommand.Execute(null);
+            Assert(page.Error?.StartsWith("请填写令牌", StringComparison.Ordinal) == true, "a missing token is refused on the page");
+        }
+        finally
+        {
+            Wait(connection.DisposeAsync().AsTask());
+        }
+    }
+
+    private static void CheckStatesAndSwitching(string directory)
+    {
+        using var serverA = new FakeDesktopServer(TokenA, Guid.NewGuid());
+        using var serverB = new FakeDesktopServer(TokenB, Guid.NewGuid());
+        var connection = new ServerConnection(new ServerConnectionStore(directory), Dispatcher.CurrentDispatcher);
+        var page = new ServerConnectionViewModel(connection);
+        var switches = new List<bool>();
+        var connects = new List<bool>();
+        connection.Switching += changed => switches.Add(changed);
+        connection.Connected += changed => connects.Add(changed);
+        try
+        {
+            // 测试连接 on a throwaway factory: success and refusal are reported, the live state is untouched.
+            var ok = Wait(connection.TestAsync(new ServerEndpoint(serverA.Url, TokenA), CancellationToken.None));
+            Assert(ok.Succeeded && ok.Message.Contains("连接成功", StringComparison.Ordinal), "测试连接 succeeds against a reachable server with the right token");
+            var wrong = TenantToken(Guid.NewGuid(), "wrong-secret");
+            var refused = Wait(connection.TestAsync(new ServerEndpoint(serverA.Url, wrong), CancellationToken.None));
+            Assert(refused.State == ServerConnectionState.Unauthorized && !refused.Message.Contains("wrong-secret", StringComparison.Ordinal), "a wrong tenant token is reported as unauthorized without echoing it");
+            var initial = Wait(connection.TestAsync(new ServerEndpoint(serverA.Url, InitToken), CancellationToken.None));
+            Assert(initial.Succeeded && initial.Message.Contains("初始化令牌有效", StringComparison.Ordinal), "a valid initialization token is validated by the service");
+            var badInitial = Wait(connection.TestAsync(new ServerEndpoint(serverA.Url, "wrong-initialization-token"), CancellationToken.None));
+            Assert(badInitial.State == ServerConnectionState.Unauthorized && badInitial.Message.Contains("初始化令牌无效", StringComparison.Ordinal), "a wrong initialization token is reported");
+            Assert(serverA.BootstrapCount == 2 && serverA.ProbeCount == 2 && serverA.EnrollCount == 0, "测试连接 only validates an initialization token: no probe, no enrollment");
+            Assert(serverA.ClientIds.All(seen => seen == connection.ClientId.ToString("D")), "every request carries this computer's client id");
+            Assert(connection.State == ServerConnectionState.NotConfigured && connection.Endpoint is null && switches.Count == 0, "测试连接 neither saves nor switches");
+
+            // 保存并连接 → connected to A.
+            page.UrlDraft = serverA.Url;
+            page.TokenDraft = TokenA;
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => connection.IsConnected, "save and connect reaches A");
+            var generationA = connection.Gateway.Generation;
+            Assert(switches.SequenceEqual([true]) && connects.SequenceEqual([false]), "first save switches (another server) and connects once");
+            Assert(page.TokenDraft.Length == 0 && page.HasSavedToken, "after saving the token draft is cleared and the token is kept saved");
+
+            // A call started on A stays bound to A even when the user switches to B meanwhile.
+            serverA.HoldRpc = true;
+            var pending = connection.Gateway.QueryAsync((queries, token) => queries.GetProjectsAsync(token), CancellationToken.None);
+            PumpUntil(() => serverA.RpcCount == 1, "the held call reached A");
+
+            page.UrlDraft = serverB.Url;
+            page.TokenDraft = TokenB;
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => connection.IsConnected && connection.Gateway.Generation != generationA, "switch to B connects a new generation");
+            Assert(switches.SequenceEqual([true, true]), "switching to another address announces a server change before retiring the old set");
+            Assert(connection.Endpoint!.ServerUrl == serverB.Url && connection.Meta?.HubInstanceId == serverB.InstanceId, "the live connection is B");
+
+            serverA.ReleaseHeld();
+            var late = Catch(() => pending);
+            Assert(late is not null, "the call started on A fails once its generation is retired");
+            Pump(TimeSpan.FromMilliseconds(300));
+            Assert(connection.State == ServerConnectionState.Connected, "a late failure from A does not mark B offline");
+            Assert(serverB.RpcCount == 0, "the call started on A was never re-sent to B");
+
+            // New calls go to B with B's token.
+            serverB.HoldRpc = false;
+            _ = Catch(() => connection.Gateway.QueryAsync((queries, token) => queries.GetProjectsAsync(token), CancellationToken.None));
+            Assert(serverB.RpcCount == 1 && serverA.RpcCount == 1, "a call after the switch goes to B only");
+
+            // Same server, new token: still a new generation, announced as same-server.
+            var generationB = connection.Gateway.Generation;
+            Wait(connection.ReconnectAsync());
+            PumpUntil(() => connection.IsConnected, "reconnect");
+            Assert(connection.Gateway.Generation > generationB && switches[^1] == false, "重新连接 builds a new generation without a server-change reset");
+
+            // Token refused → unauthorized, not retried.
+            serverB.Token = "rotated-token";
+            Wait(connection.ReconnectAsync());
+            PumpUntil(() => connection.State == ServerConnectionState.Unauthorized, "rotated token is refused");
+            Assert(connection.NeedsAttention && !connection.IsRetrying && connection.StatusText.Contains("租户令牌", StringComparison.Ordinal), "unauthorized needs attention and is not retried");
+            var probes = serverB.ProbeCount;
+            Pump(TimeSpan.FromSeconds(3));
+            Assert(serverB.ProbeCount == probes, "an unauthorized connection does not keep probing");
+
+            // Service goes away → offline and retried in the background.
+            serverB.Token = TokenB;
+            Wait(connection.ReconnectAsync());
+            PumpUntil(() => connection.IsConnected, "fixed token connects again");
+            serverB.Stop();
+            Wait(connection.ReconnectAsync());
+            PumpUntil(() => connection.State == ServerConnectionState.Offline, "a stopped service reads as offline");
+            Assert(connection.IsRetrying && !connection.NeedsAttention, "offline is retried automatically");
+        }
+        finally
+        {
+            Wait(connection.DisposeAsync().AsTask());
+        }
+    }
+
+    /// <summary>
+    /// One tenant per computer: an initialization token enrolls exactly once (the tenant token is saved, the
+    /// initialization token is not), a restart reuses the tenant token without enrolling, a refused tenant token is
+    /// reported and never triggers a new enrollment, an answer for another client id is refused and nothing is saved,
+    /// and first-run launch defaults enroll automatically once. Enrollment itself is a fake (its HTTP route belongs to
+    /// HarnessHub.Remote); the probes go to a loopback fake server that checks the tenant token and client id.
+    /// </summary>
+    private static void CheckEnrollment(string directory)
+    {
+        var tenant = Guid.NewGuid();
+        var tenantToken = TenantToken(tenant, "fixed-enrolled-secret");
+        using var server = new FakeDesktopServer(tenantToken, Guid.NewGuid());
+        var enrollments = new List<(string Token, Guid ClientId, string Name)>();
+        // Like the service: a client id is bound to the first enrollment key; the same id with another key is refused.
+        var keys = new Dictionary<Guid, string>();
+        Guid? answerClientId = null;
+        TenantEnroller fake = (initial, clientId, name, key, _) =>
+        {
+            lock (enrollments) enrollments.Add((initial.AccessToken, clientId, name));
+            if (initial.AccessToken != InitToken || key.Length < 43)
+            {
+                throw new HarnessHubBusinessException(BusinessErrorCodes.DesktopUnauthorized, "synthetic");
+            }
+
+            lock (keys)
+            {
+                if (keys.TryGetValue(clientId, out var bound) && bound != key)
+                {
+                    throw new HarnessHubBusinessException(BusinessErrorCodes.DesktopUnauthorized, "synthetic");
+                }
+
+                keys[clientId] = key;
+            }
+
+            return Task.FromResult(new TenantEnrollment(tenant, tenantToken, answerClientId ?? clientId, "合成电脑"));
+        };
+
+        // An answer for another computer is refused: nothing saved, still not configured.
+        var refusing = new ServerConnection(new ServerConnectionStore(directory), Dispatcher.CurrentDispatcher, fake);
+        try
+        {
+            answerClientId = Guid.NewGuid();
+            var page = new ServerConnectionViewModel(refusing) { UrlDraft = server.Url, TokenDraft = InitToken };
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => !page.IsBusy, "refused enrollment finishes");
+            Assert(page.Error is { } mismatch && mismatch.Contains("不属于本机", StringComparison.Ordinal), "an enrollment answer for another client id is refused");
+            Assert(!File.Exists(Path.Combine(directory, ServerConnectionStore.FileName)) && refusing.State == ServerConnectionState.NotConfigured,
+                "nothing is saved when enrollment does not belong to this computer");
+
+            // A wrong initialization token: explained, nothing saved.
+            answerClientId = null;
+            page.TokenDraft = "wrong-initialization-token";
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => !page.IsBusy, "wrong initialization token finishes");
+            Assert(page.Error is { } invalid && invalid.Contains("初始化令牌无效", StringComparison.Ordinal) && !File.Exists(Path.Combine(directory, ServerConnectionStore.FileName)),
+                "a refused initialization token is explained and nothing is saved");
+        }
+        finally
+        {
+            Wait(refusing.DisposeAsync().AsTask());
+        }
+
+        enrollments.Clear();
+        var first = new ServerConnection(new ServerConnectionStore(directory), Dispatcher.CurrentDispatcher, fake);
+        Guid clientId;
+        try
+        {
+            clientId = first.ClientId;
+            var page = new ServerConnectionViewModel(first) { UrlDraft = server.Url, TokenDraft = InitToken };
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => first.IsConnected, "first enrollment connects");
+            Assert(enrollments.Count == 1 && enrollments[0].ClientId == clientId && enrollments[0].Name == ServerConnection.ClientName,
+                "the first save enrolls exactly once with this computer's id and name");
+            Assert(first.TenantId == tenant && page.TenantText.Contains(tenant.ToString("D"), StringComparison.Ordinal) && page.ClientIdText == clientId.ToString("D"),
+                "the page shows this computer's id and tenant");
+            var saved = new ServerConnectionStore(directory).Load();
+            Assert(saved is { } s && s.AccessToken == tenantToken && s.TenantId == tenant && s.TenantName == "合成电脑", "the tenant token (not the initialization token) is saved");
+        }
+        finally
+        {
+            Wait(first.DisposeAsync().AsTask());
+        }
+
+        // Restart: same client id, the saved tenant token connects directly, no second enrollment.
+        var restarted = new ServerConnection(new ServerConnectionStore(directory), Dispatcher.CurrentDispatcher, fake);
+        try
+        {
+            Assert(restarted.ClientId == clientId, "a restart keeps the client id");
+            restarted.Start();
+            PumpUntil(() => restarted.IsConnected, "restart connects with the tenant token");
+            Assert(enrollments.Count == 1, "a restart never enrolls again");
+            Assert(server.ClientIds.All(seen => seen == clientId.ToString("D")), "probes carry this computer's client id");
+
+            // The tenant token is refused later (revoked / bound elsewhere): reported, never replaced by a new enrollment.
+            server.Token = TenantToken(tenant, "rotated");
+            Wait(restarted.ReconnectAsync());
+            PumpUntil(() => restarted.State == ServerConnectionState.Unauthorized, "a refused tenant token is unauthorized");
+            Pump(TimeSpan.FromSeconds(1));
+            Assert(enrollments.Count == 1 && restarted.State == ServerConnectionState.Unauthorized, "a failing tenant token does not trigger a new enrollment");
+        }
+        finally
+        {
+            Wait(restarted.DisposeAsync().AsTask());
+        }
+
+        // The enrollment key is a DPAPI blob only, never the key text, and survives restarts unchanged.
+        var keyFile = Path.Combine(directory, ServerConnectionStore.EnrollmentKeyFileName);
+        var keyText = new ServerConnectionStore(directory).EnrollmentKey;
+        Assert(File.Exists(keyFile) && !File.ReadAllText(keyFile).Contains(keyText, StringComparison.Ordinal) && new ServerConnectionStore(directory).EnrollmentKey == keyText,
+            "the enrollment key is stored DPAPI-protected and reused");
+        Assert(Convert.FromBase64String(keyText.Replace('-', '+').Replace('_', '/') + "=").Length == 32, "the enrollment key has 32 random bytes");
+
+        // Impersonation: another computer copies the public client id but has its own enrollment key → refused, nothing saved.
+        var impostorDirectory = directory + "-impostor";
+        Directory.CreateDirectory(impostorDirectory);
+        File.Copy(Path.Combine(directory, ServerConnectionStore.ClientIdFileName), Path.Combine(impostorDirectory, ServerConnectionStore.ClientIdFileName));
+        var impostor = new ServerConnection(new ServerConnectionStore(impostorDirectory), Dispatcher.CurrentDispatcher, fake);
+        try
+        {
+            Assert(impostor.ClientId == clientId, "the impostor presents the same public client id");
+            var page = new ServerConnectionViewModel(impostor) { UrlDraft = server.Url, TokenDraft = InitToken };
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => !page.IsBusy, "impostor enrollment finishes");
+            Assert(page.Error is { } refusedImpostor && refusedImpostor.Contains("注册被拒绝", StringComparison.Ordinal) && !impostor.IsConnected,
+                "the same client id with a different enrollment key is refused");
+            Assert(!File.Exists(Path.Combine(impostorDirectory, ServerConnectionStore.FileName)), "the impostor saves no tenant token");
+        }
+        finally
+        {
+            Wait(impostor.DisposeAsync().AsTask());
+        }
+
+        // The real computer (same id, its own key) re-enrolling gets its tenant back.
+        var owner = new ServerConnection(new ServerConnectionStore(directory), Dispatcher.CurrentDispatcher, fake);
+        try
+        {
+            server.Token = tenantToken;
+            Wait(owner.SaveAndConnectAsync(new ServerEndpoint(server.Url, InitToken)));
+            PumpUntil(() => owner.IsConnected, "the owner re-enrolls with its own key");
+            Assert(owner.TenantId == tenant, "re-enrolling with the matching key returns the existing tenant");
+        }
+        finally
+        {
+            Wait(owner.DisposeAsync().AsTask());
+        }
+
+        // First run with launch defaults (development scripts): enrolls once automatically, then the saved tenant token wins.
+        var launchDirectory = directory + "-launch";
+        var tokenFile = Path.Combine(launchDirectory + "-token", "desktop-access-token");
+        Directory.CreateDirectory(Path.GetDirectoryName(tokenFile)!);
+        File.WriteAllText(tokenFile, InitToken);
+        server.Token = tenantToken;
+        enrollments.Clear();
+        Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, server.Url);
+        Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, tokenFile);
+        try
+        {
+            var launched = new ServerConnection(new ServerConnectionStore(launchDirectory), Dispatcher.CurrentDispatcher, fake);
+            try
+            {
+                launched.Start();
+                PumpUntil(() => launched.IsConnected, "launch defaults enroll and connect");
+                Assert(enrollments.Count == 1, "launch defaults enroll once");
+            }
+            finally
+            {
+                Wait(launched.DisposeAsync().AsTask());
+            }
+
+            var again = new ServerConnection(new ServerConnectionStore(launchDirectory), Dispatcher.CurrentDispatcher, fake);
+            try
+            {
+                again.Start();
+                PumpUntil(() => again.IsConnected, "second launch connects");
+                Assert(enrollments.Count == 1, "the saved tenant token wins over launch defaults on later starts");
+            }
+            finally
+            {
+                Wait(again.DisposeAsync().AsTask());
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, null);
+            Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, null);
+        }
+    }
+
+    // ---- Connection method (2026-11-08 Cloudflare Tunnel task: 直连 / HTTP 代理) ----
+    // The real proxy path (CONNECT, 407, TLS) is HarnessHub.Remote's and covered by its network tests; these checks cover
+    // the client's storage, mapping, generation and state rules. HTTP 代理 with a loopback server goes direct (Remote's
+    // rule), which lets the fake loopback server stand in for a reachable service.
+
+    private static readonly DesktopProxyOptions LocalProxy = new() { Mode = DesktopProxyMode.Http, Address = "http://127.0.0.1:7890" };
+
+    private static string SavedJson(string serverUrl, string token, string extra) =>
+        "{\"server_url\":" + JsonSerializer.Serialize(serverUrl) + ",\"protected_token\":" + JsonSerializer.Serialize(TokenProtector.Protect(token)) + extra + "}";
+
+    private static void CheckProxyStore(string directory)
+    {
+        var store = new ServerConnectionStore(directory);
+        Directory.CreateDirectory(directory);
+        const string url = "http://127.0.0.1:6101";
+
+        // A file written before the proxy option (no proxy fields at all) is direct.
+        File.WriteAllText(store.FilePath, SavedJson(url, TokenA, ""));
+        Assert(store.Load() is { HasProxyProblem: false, Proxy.Mode: DesktopProxyMode.Direct, Proxy.Address: null } legacy && legacy.AccessToken == TokenA && legacy.TenantId == TenantA,
+            "a legacy connection.json without proxy fields reads as direct");
+
+        // HTTP proxy round-trips normalized; the token is still only a DPAPI blob.
+        var http = new ServerEndpoint("https://hub.example.test", TokenA) { Proxy = new DesktopProxyOptions { Mode = DesktopProxyMode.Http, Address = " http://proxy.example.test:8080/ " } };
+        Wait(store.SaveAsync(http));
+        var text = File.ReadAllText(store.FilePath);
+        using (var document = JsonDocument.Parse(text))
+        {
+            Assert(document.RootElement.GetProperty("proxy_mode").GetString() == ServerConnectionStore.HttpMode &&
+                   document.RootElement.GetProperty("proxy_address").GetString() == "http://proxy.example.test:8080",
+                "HTTP proxy is saved as proxy_mode \"http\" with the normalized address");
+        }
+
+        Assert(!text.Contains(TokenA, StringComparison.Ordinal), "saving a proxy never writes the token in clear text");
+        Assert(store.Load() is { HasProxyProblem: false } reloaded && reloaded.Proxy == new DesktopProxyOptions { Mode = DesktopProxyMode.Http, Address = "http://proxy.example.test:8080" } &&
+               reloaded.ServerUrl == "https://hub.example.test" && reloaded.TenantId == TenantA,
+            "a saved HTTP proxy reloads with the same address, server and tenant");
+
+        // Direct drops a left-over address.
+        Wait(store.SaveAsync(new ServerEndpoint(url, TokenA) { Proxy = new DesktopProxyOptions { Mode = DesktopProxyMode.Direct, Address = "http://127.0.0.1:7890" } }));
+        using (var document = JsonDocument.Parse(File.ReadAllText(store.FilePath)))
+        {
+            Assert(document.RootElement.GetProperty("proxy_mode").GetString() == ServerConnectionStore.DirectMode &&
+                   document.RootElement.GetProperty("proxy_address").ValueKind == JsonValueKind.Null,
+                "direct is saved as proxy_mode \"direct\" with proxy_address null");
+        }
+
+        File.WriteAllText(store.FilePath, SavedJson(url, TokenA, ",\"proxy_mode\":\"direct\",\"proxy_address\":\"http://127.0.0.1:7890\""));
+        Assert(store.Load() is { HasProxyProblem: false, Proxy.Mode: DesktopProxyMode.Direct, Proxy.Address: null }, "a left-over address under direct is ignored");
+
+        // Unreadable settings are visible problems that keep address, token and tenant — and never fall back to launch defaults.
+        var tokenFile = Path.Combine(directory, "launch-token");
+        File.WriteAllText(tokenFile, TokenB);
+        Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, "http://127.0.0.1:6199");
+        Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, tokenFile);
+        try
+        {
+            foreach (var (extra, what) in new[]
+                     {
+                         (",\"proxy_mode\":\"socks\"", "an unknown mode"),
+                         (",\"proxy_mode\":null,\"proxy_address\":null", "explicit null mode and address (present fields, not a legacy file)"),
+                         (",\"proxy_mode\":null", "an explicit null mode"),
+                         (",\"proxy_address\":null", "an explicit null address without a mode"),
+                         (",\"proxy_mode\":1", "a mode of the wrong type"),
+                         (",\"proxy_address\":\"http://127.0.0.1:7890\"", "an address without a mode"),
+                         (",\"proxy_mode\":\"http\",\"proxy_address\":\"http://user:pw@proxy.example.test:8080\"", "an HTTP proxy address with credentials"),
+                         (",\"proxy_mode\":\"http\",\"proxy_address\":\"http://proxy.example.test\"", "an HTTP proxy address without a port"),
+                         (",\"proxy_mode\":\"http\"", "HTTP without an address")
+                     })
+            {
+                File.WriteAllText(store.FilePath, SavedJson(url, TokenA, extra));
+                Assert(store.Load() is { HasProxyProblem: true, ServerUrl: url } problem && problem.AccessToken == TokenA && problem.TenantId == TenantA,
+                    what + " is a visible proxy problem that keeps the address, token and tenant (no launch-default fallback)");
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, null);
+            Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, null);
+        }
+
+        File.WriteAllText(store.FilePath, SavedJson(url, TokenA, ",\"proxy_mode\":\"http\",\"proxy_address\":\"http://proxy.example.test\""));
+        Assert(store.Load() is { HasProxyProblem: true, Proxy: { Mode: DesktopProxyMode.Http, Address: "http://proxy.example.test" } },
+            "an invalid HTTP proxy address is kept as typed so the page can show it for correction");
+
+        var refused = store.SaveAsync(new ServerEndpoint(url, TokenA) { HasProxyProblem = true });
+        PumpUntil(() => refused.IsCompleted, "saving a problem endpoint completes");
+        Assert(refused.IsFaulted, "an endpoint with an unusable proxy setting is never saved");
+
+        // The single options mapping carries the proxy and refuses a problem endpoint.
+        var id = Guid.NewGuid();
+        var mapped = ServerConnection.Options(new ServerEndpoint(url, TokenA) { Proxy = LocalProxy }, id);
+        Assert(mapped.Proxy == LocalProxy && mapped.ClientId == id && mapped.ServerUrl == url, "Options maps the proxy with the address and client id");
+        Assert(Catch(() => Task.FromResult(ServerConnection.Options(new ServerEndpoint(url, TokenA) { HasProxyProblem = true }, id))) is InvalidOperationException,
+            "Options refuses an endpoint whose proxy setting is unusable instead of mapping it to direct");
+    }
+
+    /// <summary>An unreadable saved proxy setting holds the connection: nothing is sent (not even directly) until the user chooses again.</summary>
+    private static void CheckProxyProblemHoldsConnection(string directory)
+    {
+        using var server = new FakeDesktopServer(TokenA, Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, ServerConnectionStore.FileName), SavedJson(server.Url, TokenA, ",\"proxy_mode\":\"socks\""));
+        var connection = new ServerConnection(new ServerConnectionStore(directory), Dispatcher.CurrentDispatcher);
+        try
+        {
+            Assert(connection.State == ServerConnectionState.ConnectionBlocked && connection.NeedsAttention && !connection.IsRetrying,
+                "an unreadable proxy setting starts blocked: needs attention, not retried");
+            Assert(connection.StatusText.Contains("不会改为直连", StringComparison.Ordinal) && connection.LastError == connection.StatusText && !connection.StatusText.Contains(TokenA, StringComparison.Ordinal),
+                "the status says the connection is held and will not go direct");
+            Assert(connection.ErrorDetail is null, "the held reason is not repeated under the status line");
+            Assert(connection.TenantId == TenantA && connection.Endpoint!.AccessToken == TokenA, "the tenant and token are kept");
+
+            connection.Start();
+            Wait(connection.ReconnectAsync());
+            Pump(TimeSpan.FromMilliseconds(500));
+            Assert(server.ProbeCount == 0 && server.RpcCount == 0 && connection.State == ServerConnectionState.ConnectionBlocked,
+                "start and 重新连接 send nothing while the proxy setting is unusable");
+            Assert(Catch(() => connection.Gateway.QueryAsync((queries, token) => queries.GetProjectsAsync(token), CancellationToken.None)) is ServerNotConnectedException,
+                "a call while held fails clearly instead of reaching the server directly");
+
+            var main = new MainWindowViewModel(connection, new AvatarStore(directory, connection), new AttachmentFiles(directory, connection));
+            Wait(main.InitializeAsync());
+            Assert(main.AllSettings.IsProxyCategory && main.IsAllSettingsOpen, "a held start opens 全部设置 → 代理");
+            main.Shutdown();
+
+            var page = new ServerConnectionViewModel(connection);
+            page.Open();
+            Assert(page.ProxyModeDraft is null && !page.IsDirectProxy && !page.IsHttpProxy && page.HasProxyProblem, "an unknown saved mode selects neither method");
+            Assert(page.Error == ServerConnectionStore.ProxyProblemText && !page.ReconnectCommand.CanExecute(null), "the page explains the problem and 重新连接 is unavailable");
+            page.SaveCommand.Execute(null);
+            Assert(page.Error?.StartsWith("请选择连接方式", StringComparison.Ordinal) == true && server.ProbeCount == 0, "saving without choosing a method is refused on the page");
+
+            page.IsDirectProxy = true;
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => connection.IsConnected, "choosing 直连 again connects");
+            Assert(connection.TenantId == TenantA && connection.Endpoint is { HasProxyProblem: false, Proxy.Mode: DesktopProxyMode.Direct } && !page.HasProxyProblem,
+                "the explicit choice clears the problem and keeps the tenant");
+            Assert(new ServerConnectionStore(directory).Load() is { HasProxyProblem: false, Proxy.Mode: DesktopProxyMode.Direct } saved && saved.TenantId == TenantA,
+                "the explicit choice is saved");
+        }
+        finally
+        {
+            Wait(connection.DisposeAsync().AsTask());
+        }
+    }
+
+    /// <summary>Changing only the proxy rebuilds the generation but keeps the server, tenant, token, client id and the views' content.</summary>
+    private static void CheckProxyChangeKeepsTenant(string directory)
+    {
+        using var server = new FakeDesktopServer(TokenA, Guid.NewGuid());
+        var connection = new ServerConnection(new ServerConnectionStore(directory), Dispatcher.CurrentDispatcher);
+        var page = new ServerConnectionViewModel(connection);
+        var switches = new List<bool>();
+        connection.Switching += changed => switches.Add(changed);
+        try
+        {
+            Assert(page.IsDirectProxy && !page.IsHttpProxy, "a new page defaults to 直连");
+            page.UrlDraft = server.Url;
+            page.TokenDraft = TokenA;
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => connection.IsConnected, "direct save connects");
+            Assert(connection.RouteText == "连接方式：直连", "the status area names the route");
+            var generation = connection.Gateway.Generation;
+            var clientId = connection.ClientId;
+
+            page.IsHttpProxy = true;
+            page.ProxyAddressDraft = "http://proxy.example.test";
+            page.SaveCommand.Execute(null);
+            Assert(page.Error?.StartsWith("代理地址不可用", StringComparison.Ordinal) == true && connection.Gateway.Generation == generation,
+                "a proxy address without a port is refused on the page and nothing switches");
+            page.ProxyAddressDraft = "http://user:pw@127.0.0.1:7890";
+            page.TestCommand.Execute(null);
+            Assert(page.Error is { } credentialError && credentialError.StartsWith("代理地址不可用", StringComparison.Ordinal) && !credentialError.Contains("pw", StringComparison.Ordinal),
+                "a proxy address with credentials is refused without echoing them");
+
+            page.ProxyAddressDraft = " http://127.0.0.1:7890/ ";
+            Assert(page.ShowProxyBypassNote, "HTTP 代理 for a local server shows that it always goes direct");
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => connection.IsConnected && connection.Gateway.Generation != generation, "a proxy-only change connects a new generation");
+            Assert(switches.SequenceEqual([true, false]), "a proxy-only change is announced as the same server, so views keep their content");
+            Assert(connection.TenantId == TenantA && connection.Endpoint!.AccessToken == TokenA && connection.ClientId == clientId && page.HasSavedToken,
+                "a proxy-only change keeps the tenant, token and client id (no new enrollment)");
+            Assert(connection.Endpoint!.Proxy == LocalProxy, "the saved proxy address is normalized");
+            Assert(connection.RouteText!.Contains("始终直连", StringComparison.Ordinal), "the route text says a local server bypasses the proxy");
+            Assert(new ServerConnectionStore(directory).Load() is { HasProxyProblem: false } saved && saved.Proxy == LocalProxy && saved.AccessToken == TokenA && saved.TenantId == TenantA,
+                "the proxy is saved with the same tenant");
+
+            page.IsDirectProxy = true;
+            page.Open();
+            Assert(page.IsHttpProxy && page.ProxyAddressDraft == LocalProxy.Address && page.Error is null, "reopening the page shows the saved method and address");
+
+            page.IsDirectProxy = true;
+            Assert(page.ProxyAddressDraft == LocalProxy.Address && !page.ShowProxyBypassNote, "switching to 直连 keeps the typed address in the draft");
+            generation = connection.Gateway.Generation;
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => connection.IsConnected && connection.Gateway.Generation != generation, "back to direct connects");
+            Assert(connection.Endpoint!.Proxy == new DesktopProxyOptions() && connection.TenantId == TenantA && switches[^1] == false,
+                "back to direct saves no address and keeps the tenant");
+        }
+        finally
+        {
+            Wait(connection.DisposeAsync().AsTask());
+        }
+    }
+
+    /// <summary>Enrollment goes through the chosen proxy and its result keeps it (the identity is replaced, the transport is not).</summary>
+    private static void CheckEnrollmentKeepsProxy(string directory)
+    {
+        var tenant = Guid.NewGuid();
+        var tenantToken = TenantToken(tenant, "fixed-proxy-enrolled-secret");
+        using var server = new FakeDesktopServer(tenantToken, Guid.NewGuid());
+        DesktopProxyOptions? seen = null;
+        TenantEnroller fake = (initial, clientId, _, _, _) =>
+        {
+            seen = initial.Proxy;
+            return Task.FromResult(new TenantEnrollment(tenant, tenantToken, clientId, "合成电脑"));
+        };
+
+        var connection = new ServerConnection(new ServerConnectionStore(directory), Dispatcher.CurrentDispatcher, fake);
+        try
+        {
+            var page = new ServerConnectionViewModel(connection) { UrlDraft = server.Url, TokenDraft = InitToken, IsHttpProxy = true, ProxyAddressDraft = LocalProxy.Address! };
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => connection.IsConnected, "enrollment with HTTP 代理 connects");
+            Assert(seen == LocalProxy, "enrollment receives the chosen proxy");
+            Assert(connection.Endpoint is { } enrolled && enrolled.Proxy == LocalProxy && connection.TenantId == tenant && enrolled.AccessToken == tenantToken,
+                "the enrollment result keeps the proxy alongside the new tenant token");
+            Assert(new ServerConnectionStore(directory).Load() is { } saved && saved.Proxy == LocalProxy && saved.TenantId == tenant,
+                "the enrolled endpoint is saved with its proxy");
+        }
+        finally
+        {
+            Wait(connection.DisposeAsync().AsTask());
+        }
+
+        // A proxy that wants authentication during enrollment is explained as the proxy, never as a bad initialization token.
+        TenantEnroller refusing = (_, _, _, _, _) =>
+            throw new DesktopTransportException(DesktopTransportError.ProxyAuthenticationRequired, usesProxy: true, retryable: false, HttpStatusCode.ProxyAuthenticationRequired);
+        var refusedDirectory = directory + "-407";
+        var refused = new ServerConnection(new ServerConnectionStore(refusedDirectory), Dispatcher.CurrentDispatcher, refusing);
+        try
+        {
+            var page = new ServerConnectionViewModel(refused) { UrlDraft = "https://hub.example.test", TokenDraft = InitToken, IsHttpProxy = true, ProxyAddressDraft = LocalProxy.Address! };
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => !page.IsBusy, "enrollment through a 407 proxy finishes");
+            Assert(page.Error is { } message && message.Contains("407", StringComparison.Ordinal) && !message.Contains("初始化令牌无效", StringComparison.Ordinal) && !message.Contains(InitToken, StringComparison.Ordinal),
+                "a 407 during enrollment names the proxy, not the initialization token");
+            Assert(!File.Exists(Path.Combine(refusedDirectory, ServerConnectionStore.FileName)) && refused.State == ServerConnectionState.NotConfigured,
+                "nothing is saved when enrollment fails at the proxy");
+        }
+        finally
+        {
+            Wait(refused.DisposeAsync().AsTask());
+        }
+    }
+
+    /// <summary>
+    /// Transport failures on the live generation (as RPC / SSE / files / lease renewal report them through Observe): 407,
+    /// TLS and a refused tunnel are held without retrying and never read as the tenant's Unauthorized; a timeout is retried;
+    /// a failure from a retired generation is ignored.
+    /// </summary>
+    private static void CheckTransportFailures(string directory)
+    {
+        using var server = new FakeDesktopServer(TokenA, Guid.NewGuid());
+        var connection = new ServerConnection(new ServerConnectionStore(directory), Dispatcher.CurrentDispatcher);
+        try
+        {
+            Wait(connection.SaveAndConnectAsync(new ServerEndpoint(server.Url, TokenA)));
+            PumpUntil(() => connection.IsConnected, "connected before transport failures");
+            var switchCount = 0;
+            connection.Switching += _ => switchCount++;
+
+            // A held state retires its generation (factory disposed: no lease renewal, no stream reconnects), keeps the
+            // endpoint and tenant, announces no switch, and gateway calls send nothing until 重新连接 / 保存并连接.
+            void AssertRetired(string what, int switchesBefore)
+            {
+                Assert(connection.CurrentSet is null && connection.Gateway.Generation == 0, what + ": the held generation is retired");
+                Assert(switchCount == switchesBefore, what + ": holding announces no server switch (views keep their content)");
+                Assert(connection.Endpoint is { AccessToken: var token } && token == TokenA && connection.TenantId == TenantA, what + ": endpoint and tenant are kept");
+                var rpcs = server.RpcCount;
+                Assert(Catch(() => connection.Gateway.QueryAsync((queries, cancellation) => queries.GetProjectsAsync(cancellation), CancellationToken.None)) is ServerNotConnectedException &&
+                       server.RpcCount == rpcs, what + ": gateway calls fail locally and send nothing");
+            }
+
+            var switches = switchCount;
+            connection.Observe(new DesktopTransportException(DesktopTransportError.ProxyAuthenticationRequired, usesProxy: true, retryable: false, HttpStatusCode.ProxyAuthenticationRequired), connection.CurrentSet!);
+            PumpUntil(() => connection.State == ServerConnectionState.ConnectionBlocked, "407 blocks the connection");
+            AssertRetired("407", switches);
+            Assert(connection.NeedsAttention && !connection.IsRetrying && connection.LastError!.Contains("407", StringComparison.Ordinal) &&
+                   !connection.LastError.Contains("租户令牌被拒绝", StringComparison.Ordinal) && !connection.LastError.Contains(TokenA, StringComparison.Ordinal),
+                "407 needs attention, is not retried and is not reported as a refused tenant token");
+            var probes = server.ProbeCount;
+            Pump(TimeSpan.FromSeconds(3));
+            Assert(server.ProbeCount == probes && connection.State == ServerConnectionState.ConnectionBlocked, "a 407 connection does not keep probing");
+            Assert(connection.Endpoint!.AccessToken == TokenA && connection.TenantId == TenantA, "a proxy failure never touches the tenant token");
+
+            Wait(connection.ReconnectAsync());
+            PumpUntil(() => connection.IsConnected, "重新连接 recovers after 407");
+
+            // A late failure attributed to a retired generation does not mark the new one.
+            var retired = connection.CurrentSet!;
+            Wait(connection.ReconnectAsync());
+            PumpUntil(() => connection.IsConnected && !ReferenceEquals(connection.CurrentSet, retired), "a new generation after reconnect");
+            connection.Observe(new DesktopTransportException(DesktopTransportError.TlsFailure, usesProxy: false, retryable: false), retired);
+            Pump(TimeSpan.FromMilliseconds(300));
+            Assert(connection.State == ServerConnectionState.Connected, "a TLS failure from a retired generation is ignored");
+
+            switches = switchCount;
+            connection.Observe(new DesktopTransportException(DesktopTransportError.TlsFailure, usesProxy: false, retryable: false), connection.CurrentSet!);
+            PumpUntil(() => connection.State == ServerConnectionState.ConnectionBlocked, "TLS failure blocks the connection");
+            AssertRetired("TLS", switches);
+            Assert(connection.LastError!.Contains("证书", StringComparison.Ordinal) && !connection.IsRetrying, "a TLS failure explains the certificate and is not retried");
+            probes = server.ProbeCount;
+            Pump(TimeSpan.FromSeconds(3));
+            Assert(server.ProbeCount == probes, "a TLS failure does not keep probing");
+
+            Wait(connection.ReconnectAsync());
+            PumpUntil(() => connection.IsConnected, "重新连接 recovers after TLS");
+            switches = switchCount;
+            connection.Observe(new DesktopTransportException(DesktopTransportError.ProxyTunnelFailed, usesProxy: true, retryable: false, HttpStatusCode.Forbidden), connection.CurrentSet!);
+            PumpUntil(() => connection.State == ServerConnectionState.ConnectionBlocked, "a refused tunnel blocks the connection");
+            AssertRetired("refused tunnel", switches);
+            Assert(connection.LastError!.Contains("403", StringComparison.Ordinal) && !connection.LastError.Contains("407", StringComparison.Ordinal),
+                "a refused tunnel shows its status and is not called an authentication failure");
+
+            Wait(connection.ReconnectAsync());
+            PumpUntil(() => connection.IsConnected, "重新连接 recovers after a refused tunnel");
+            connection.Observe(new DesktopTransportException(DesktopTransportError.Timeout, usesProxy: true, retryable: true), connection.CurrentSet!);
+            PumpUntil(() => connection.State == ServerConnectionState.Offline, "a timeout reads as offline");
+            Assert(connection.IsRetrying && connection.LastError!.Contains("超时", StringComparison.Ordinal), "a timeout is retried and says so");
+            Assert(connection.ErrorDetail?.Contains("超时", StringComparison.Ordinal) == true && connection.StatusText.Contains("秒后重试", StringComparison.Ordinal),
+                "while retrying the status line counts down and the reason stays visible underneath");
+
+            // While offline (retry pending), the event stream / lease renewal reports 407: the retry stops, nothing is
+            // probed any more and a late retry cannot turn the held state back into Connected.
+            switches = switchCount;
+            connection.Observe(new DesktopTransportException(DesktopTransportError.ProxyAuthenticationRequired, usesProxy: true, retryable: false, HttpStatusCode.ProxyAuthenticationRequired), connection.CurrentSet!);
+            PumpUntil(() => connection.State == ServerConnectionState.ConnectionBlocked, "407 while offline blocks the connection");
+            AssertRetired("407 while offline", switches);
+            probes = server.ProbeCount;
+            Pump(TimeSpan.FromSeconds(4));
+            Assert(server.ProbeCount == probes && connection.State == ServerConnectionState.ConnectionBlocked && !connection.IsRetrying,
+                "after offline → blocked the pending retry no longer probes or reconnects");
+
+            // A timeout on its own is retried and recovers.
+            Wait(connection.ReconnectAsync());
+            PumpUntil(() => connection.IsConnected, "重新连接 recovers after 407 while offline");
+            connection.Observe(new DesktopTransportException(DesktopTransportError.Timeout, usesProxy: true, retryable: true), connection.CurrentSet!);
+            PumpUntil(() => connection.State == ServerConnectionState.Offline, "a second timeout reads as offline");
+            PumpUntil(() => connection.IsConnected, "the retried probe recovers after a timeout");
+        }
+        finally
+        {
+            Wait(connection.DisposeAsync().AsTask());
+        }
+    }
+
+    private static void CheckEventStreamFailures(string directory)
+    {
+        using var server = new FakeDesktopServer(TokenA, Guid.NewGuid());
+        var connection = new ServerConnection(new ServerConnectionStore(directory), Dispatcher.CurrentDispatcher);
+        try
+        {
+            Wait(connection.SaveAndConnectAsync(new ServerEndpoint(server.Url, TokenA)));
+            Assert(connection.IsConnected, "connected before opening event streams");
+            var set = connection.CurrentSet;
+            var meta = connection.Meta;
+            var reconnects = 0;
+            var offline = 0;
+            connection.Connected += _ => reconnects++;
+            connection.PropertyChanged += (_, change) =>
+            {
+                if (change.PropertyName == nameof(ServerConnection.State) && connection.State == ServerConnectionState.Offline) offline++;
+            };
+
+            var probes = server.ProbeCount;
+            var errors = Wait(Task.WhenAll(Enumerable.Range(0, 8).Select(_ => ReadEndedStreamAsync())));
+            Assert(errors.All(code => code == BusinessErrorCodes.ServiceUnreachable), "the stream still fails for its project to retry");
+            PumpUntil(() => !ReferenceEquals(connection.Meta, meta), "the isolated stream failures trigger a healthy tenant probe");
+            Assert(connection.IsConnected && ReferenceEquals(connection.CurrentSet, set) && offline == 0 && reconnects == 0,
+                "a healthy confirmation keeps the current connection and does not restart the desktop's live views");
+            Assert(server.ProbeCount == probes + 1, "concurrent stream failures share one confirmation probe");
+
+            server.Token = TokenB;
+            Assert(Wait(ReadEndedStreamAsync()) == BusinessErrorCodes.DesktopUnauthorized, "project stream exposes rejected credentials");
+            PumpUntil(() => connection.State == ServerConnectionState.Unauthorized, "stream authentication failure changes global state immediately");
+            Assert(server.ProbeCount == probes + 1, "stream authentication failure does not require another probe");
+
+            server.Token = TokenA;
+            Wait(connection.ReconnectAsync());
+            server.FailProbe = true;
+            Assert(Wait(ReadEndedStreamAsync()) == BusinessErrorCodes.ServiceUnreachable, "a closed stream can also accompany a real outage");
+            PumpUntil(() => connection.IsRetrying, "a failed confirmation probe starts global retry");
+            Assert(offline == 1 && connection.StatusText.Contains("2 秒后重试", StringComparison.Ordinal),
+                "confirmed unavailability retains the normal retry countdown");
+            server.FailProbe = false;
+            PumpUntil(() => connection.IsConnected, "global retry recovers after the service returns");
+        }
+        finally
+        {
+            Wait(connection.DisposeAsync().AsTask());
+        }
+
+        async Task<string?> ReadEndedStreamAsync()
+        {
+            try
+            {
+                await using var stream = connection.Gateway.Events.ReadAsync(Guid.NewGuid(), 0).GetAsyncEnumerator();
+                await stream.MoveNextAsync();
+                return null;
+            }
+            catch (HarnessHubBusinessException exception)
+            {
+                return exception.Code;
+            }
+        }
+    }
+
+    /// <summary>A running 测试连接 is abandoned quietly when the page closes or the draft changes; a test never saves.</summary>
+    private static void CheckTestCancellation(string directory)
+    {
+        // Accepts connections (OS backlog) and never answers.
+        var silent = new TcpListener(IPAddress.Loopback, 0);
+        silent.Start();
+        var url = $"http://127.0.0.1:{((IPEndPoint)silent.LocalEndpoint).Port}";
+        var connection = new ServerConnection(new ServerConnectionStore(directory), Dispatcher.CurrentDispatcher);
+        try
+        {
+            var page = new ServerConnectionViewModel(connection) { UrlDraft = url, TokenDraft = TokenA };
+            page.TestCommand.Execute(null);
+            Assert(page.IsBusy, "the test is running");
+            page.Close();
+            PumpUntil(() => !page.IsBusy, "closing the page abandons the test");
+            Assert(page.TestResult is null && page.Error is null, "an abandoned test reports nothing");
+
+            page.TestCommand.Execute(null);
+            Assert(page.IsBusy, "the second test is running");
+            page.IsHttpProxy = true;
+            PumpUntil(() => !page.IsBusy, "editing the draft abandons the running test");
+            Assert(page.TestResult is null && page.Error is null, "a test abandoned by an edit reports nothing");
+            Assert(connection.State == ServerConnectionState.NotConfigured && connection.Endpoint is null &&
+                   !File.Exists(Path.Combine(directory, ServerConnectionStore.FileName)), "测试连接 never saves or switches");
+        }
+        finally
+        {
+            Wait(connection.DisposeAsync().AsTask());
+            silent.Stop();
+        }
+    }
+
+    /// <summary>Just enough of /desktop/v1 for the client: the probe and an RPC endpoint that can be held open.</summary>
+    private sealed class FakeDesktopServer : IDisposable
+    {
+        private readonly TcpListener listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource stop = new();
+        private readonly ConcurrentBag<TcpClient> held = [];
+        private int rpcCount;
+        private int probeCount;
+
+        public FakeDesktopServer(string token, Guid instanceId)
+        {
+            Token = token;
+            InstanceId = instanceId;
+            listener.Start();
+            Url = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+            _ = AcceptAsync();
+        }
+
+        public string Url { get; }
+        public Guid InstanceId { get; }
+        public volatile string Token;
+        public volatile bool HoldRpc;
+        public volatile bool FailProbe;
+        public int RpcCount => Volatile.Read(ref rpcCount);
+        public int BootstrapCount => Volatile.Read(ref bootstrapCount);
+        public int EnrollCount => Volatile.Read(ref enrollCount);
+        private int bootstrapCount;
+        private int enrollCount;
+
+        /// <summary>The X-HarnessHub-Client-Id of every request, in arrival order.</summary>
+        public ConcurrentQueue<string> ClientIds { get; } = new();
+        public int ProbeCount => Volatile.Read(ref probeCount);
+
+        public void ReleaseHeld()
+        {
+            foreach (var client in held) client.Dispose();
+        }
+
+        public void Stop()
+        {
+            stop.Cancel();
+            listener.Stop();
+            ReleaseHeld();
+        }
+
+        public void Dispose() => Stop();
+
+        private async Task AcceptAsync()
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                TcpClient client;
+                try { client = await listener.AcceptTcpClientAsync(stop.Token); }
+                catch (Exception) { return; }
+                _ = Task.Run(() => ServeAsync(client));
+            }
+        }
+
+        private async Task ServeAsync(TcpClient client)
+        {
+            try
+            {
+                var stream = client.GetStream();
+                var (requestLine, headers, _) = await ReadRequestAsync(stream);
+                var path = requestLine.Split(' ')[1];
+                ClientIds.Enqueue(headers.GetValueOrDefault("x-harnesshub-client-id") ?? "(missing)");
+                var authorized = headers.TryGetValue("authorization", out var auth) && auth == "Bearer " + Token;
+                if (path == DesktopProtocol.Path + "/tenants/bootstrap")
+                {
+                    Interlocked.Increment(ref bootstrapCount);
+                    var bootstrapAuthorized = headers.TryGetValue("authorization", out var bootstrapAuth) && bootstrapAuth == "Bearer " + InitToken;
+                    await RespondAsync(stream, bootstrapAuthorized ? 200 : 401, "{}");
+                    return;
+                }
+
+                if (path.StartsWith(DesktopProtocol.Path + "/tenants", StringComparison.Ordinal))
+                {
+                    // Enrollment is never expected from 测试连接 / probe paths in these checks.
+                    Interlocked.Increment(ref enrollCount);
+                    await RespondAsync(stream, 401, "{}");
+                    return;
+                }
+
+                if (path == DesktopProtocol.Path + "/connection")
+                {
+                    Interlocked.Increment(ref probeCount);
+                    if (!authorized) { await RespondAsync(stream, 401, "{}"); return; }
+                    if (FailProbe) { await RespondAsync(stream, 503, "{}"); return; }
+                    // Confirms the tenant named by the token, as the service does (HarnessHub.Remote checks it).
+                    var probe = new DesktopProbeResult(Meta(), new ApplicationInfo(ContractInfo.ProductName, ContractInfo.Version))
+                    {
+                        TenantId = ServerEndpoint.TenantOf(Token)
+                    };
+                    await RespondAsync(stream, 200, JsonSerializer.Serialize(probe, HarnessJson.Options));
+                    return;
+                }
+
+                if (path.StartsWith(DesktopProtocol.Path + "/projects/", StringComparison.Ordinal) && path.Contains("/events?", StringComparison.Ordinal))
+                {
+                    if (!authorized) { await RespondAsync(stream, 401, "{}"); return; }
+                    await RespondAsync(stream, 200, ": connected\n\n", "text/event-stream");
+                    return;
+                }
+
+                if (path.StartsWith(DesktopProtocol.Path + "/rpc/", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref rpcCount);
+                    if (HoldRpc)
+                    {
+                        // Never answered; the connection is dropped by ReleaseHeld / Stop.
+                        held.Add(client);
+                        return;
+                    }
+
+                    // An error body keeps the fake small: the check only cares where the call went.
+                    await RespondAsync(stream, 404, "{\"error\":{\"code\":\"" + BusinessErrorCodes.NotFound + "\",\"message\":\"synthetic\",\"retryable\":false}}");
+                    return;
+                }
+
+                await RespondAsync(stream, 404, "{}");
+            }
+            catch (Exception)
+            {
+                // A dropped socket is part of the scenarios.
+            }
+            finally
+            {
+                if (!held.Contains(client)) client.Dispose();
+            }
+        }
+
+        private MetaView Meta() => new()
+        {
+            ProductName = ContractInfo.ProductName,
+            ApplicationVersion = ContractInfo.ApplicationVersion,
+            ContractVersion = ContractInfo.Version,
+            HubInstanceId = InstanceId,
+            ServerTime = DateTimeOffset.UtcNow,
+            Entries = new MetaEntriesView { Http = true, Mcp = true, A2a = false, EventStream = true },
+            Limits = new MetaLimits
+            {
+                PageDefault = 50, PageMax = 200, TeamMembers = 50, ActiveRunsPerProject = 10,
+                RootTaskDescendants = 100, SpanDepth = 8, SpansPerRun = 500, CommandBodyBytes = 1 << 20
+            },
+            UiCapabilities = [],
+            ProtocolSupport = []
+        };
+
+        private static async Task<(string RequestLine, Dictionary<string, string> Headers, byte[] Body)> ReadRequestAsync(NetworkStream stream)
+        {
+            var buffer = new List<byte>();
+            var one = new byte[1];
+            while (true)
+            {
+                if (await stream.ReadAsync(one) == 0) throw new IOException("closed");
+                buffer.Add(one[0]);
+                var n = buffer.Count;
+                if (n >= 4 && buffer[n - 4] == '\r' && buffer[n - 3] == '\n' && buffer[n - 2] == '\r' && buffer[n - 1] == '\n') break;
+            }
+
+            var lines = Encoding.ASCII.GetString(buffer.ToArray()).Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+            var headers = lines.Skip(1)
+                .Select(line => line.Split(':', 2))
+                .Where(parts => parts.Length == 2)
+                .ToDictionary(parts => parts[0].Trim().ToLowerInvariant(), parts => parts[1].Trim());
+            var body = Array.Empty<byte>();
+            if (headers.TryGetValue("content-length", out var lengthText) && int.TryParse(lengthText, out var length) && length > 0)
+            {
+                body = new byte[length];
+                var read = 0;
+                while (read < length)
+                {
+                    var got = await stream.ReadAsync(body.AsMemory(read));
+                    if (got == 0) break;
+                    read += got;
+                }
+            }
+
+            return (lines[0], headers, body);
+        }
+
+        private static async Task RespondAsync(NetworkStream stream, int status, string text, string contentType = "application/json")
+        {
+            var body = Encoding.UTF8.GetBytes(text);
+            var head = $"HTTP/1.1 {status} {(status == 200 ? "OK" : "Error")}\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(head));
+            await stream.WriteAsync(body);
+            await stream.FlushAsync();
+        }
+    }
+
+    private static T Wait<T>(Task<T> task)
+    {
+        PumpUntil(() => task.IsCompleted, "task completes");
+        return task.GetAwaiter().GetResult();
+    }
+
+    private static void Wait(Task task)
+    {
+        PumpUntil(() => task.IsCompleted, "task completes");
+        task.GetAwaiter().GetResult();
+    }
+
+    private static Exception? Catch<T>(Func<Task<T>> call)
+    {
+        try
+        {
+            var task = call();
+            PumpUntil(() => task.IsCompleted, "call completes");
+            task.GetAwaiter().GetResult();
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return exception;
+        }
+    }
+
+    private static void PumpUntil(Func<bool> condition, string what)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new InvalidOperationException("Timed out: " + what);
+            Pump(TimeSpan.FromMilliseconds(20));
+        }
+    }
+
+    private static void Pump(TimeSpan duration)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = duration };
+        timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+        timer.Start();
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException("FAIL: " + message);
+    }
+}

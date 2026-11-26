@@ -1,0 +1,41 @@
+# 客户端测试
+
+设置稳定性：`ChatChrome.Checks -- --flat-shell-only` 包含底部菜单移除/群编辑直接入口、提示字体、两种关闭偏好下6次关闭重开、120次连续打开、最小化恢复、12次快捷关闭方式和36次双向主题UIA选择；验证共享主题控件尺寸、各自单选同步、选中字对比度、全部设置无关闭项残留、主题缓存复用及资源数不增长。主题计时仅为合成调度耗时，不代表桌面帧率。
+
+卡片展开：`ChatScroll.Checks/CardExpansionChecks`使用实际ChatList/CardHeaderToggle，检查鼠标/焦点与UIA点击展开首3帧标题Y不变、历史收起保持位置、新消息不强制追底，以及主动回底后恢复正常跟随。
+
+公告板吸顶：`ChatChrome.Checks -- --task-conversations-only`包含`DelegationPinChecks`，验证740/400宽点击展开保持原位置、手动滚动到顶部才吸顶、吸顶栏滚轮、右侧UIA收起只作用当前委托、刷新/筛选清理，以及短末卡连续3次展开/收起不累积留白。`--screenshots`导出`delegation-pinned-740/400.png`和`delegation-short-in-place.png`。
+
+委托列表关闭：`ChatChrome.Checks -- --flat-shell-only`包含`DelegationOwnerChecks`，验证普通关闭和原生系统关闭保留主窗状态，以及关闭后注入意外还原时恢复最大化、用户主动还原/最小化/隐藏时不被强行唤醒。注入场景用于验证状态保护，未将其当作用户环境中原生问题的自然复现。
+
+`FriendModelSettingsChecks.CheckApplyDisablesImmediately`验证真实按钮提交期间立即禁用、待回执/已应用选择不重复提交、改选/失败可重试；`FriendConversationMenuChecks`打开实际ContextMenu并经UIA调用，验证“选中甲、右键乙”目标隔离、最新资料版本与群聊/无身份/演示隐藏。
+
+好友模型设置：`ChatChrome.Checks/FriendModelSettingsChecks`用真实`FriendModelSettingsPanel`验证明确接收端、模型级别联动、空默认/无思考、提交≠应用、busy/部分/失败、目录撤回、旧revision/错误值、目标切换/迟到完成、幂等重试、离线。`--screenshots <绝对目录>`导出`friend-model-settings.png`；不连接用户库或真实模型。
+
+客户端 Agent 在此添加 ViewModel、交互与原生 UI 检查；新增项目由集成负责人加入解决方案，依赖版本集中管理。
+
+测试通过共享接口的测试替身验证展示，不引用 server 实现，不把演示数据称为真实 Harness 联调。
+
+以下原生WPF检查程序在Windows上运行，使用合成消息、临时文件和独立测试窗口，不读取用户数据库：
+
+| 检查 | 运行方式 | 覆盖 |
+| --- | --- | --- |
+| ResourcePaths.Checks | `dotnet.exe run --project client/tests/ResourcePaths.Checks` | 路径解析、资源索引、文件树/拖入、工作区卡片和文件链接焦点 |
+| ChatScroll.Checks | `dotnet.exe run --project client/tests/ChatScroll.Checks` | 快速切源首帧、旧定位取消、历史锚点、新消息计数和窗口重载 |
+| SelectableMessages.Checks | `dotnet.exe run --project client/tests/SelectableMessages.Checks` | 只读正文选择、资源链接和异步重绘兼容性 |
+| ChatChrome.Checks | `dotnet.exe run --project client/tests/ChatChrome.Checks` | 左栏整行命中、私聊真实状态、思考区独立滚轮和实际布局 |
+| ConversationResume.Checks | `dotnet.exe run --project client/tests/ConversationResume.Checks` | 最近连接有界休眠、原对象恢复、未读交接、失败重试与取消/删除/退出竞态 |
+
+`ChatChrome.Checks -- --switch-benchmark`使用真实ChatView与长合成正文/代码连续切换，记录首个可见帧、最大帧间隔、可见错误位置帧数及原生Document引用复用，并检查从历史返回和高于视口的末条；默认检查另含原生列表缓存的LRU/删除/宿主清理。
+
+默认检查中的`ChatSwitchCoverChecks`验证选择前遮罩、目标历史等待、快速切换与旧完成、不同RenderingTime帧后揭罩、三套主题不透明背景和空会话/卸载。`--screenshots <绝对目录>`可导出`switch-loading.png`合成加载界面。ConversationResume另验证初始snapshot/page加载等待、失败结束与取消owner隔离。
+
+`SelectableMessages.Checks/LinkGeometryChecks`比较异步文件链接发现前后及文档脱树重挂接的实际字符坐标、字体和高度；`ChatChrome.Checks/ChatLinkSwitchChecks`比较窄/宽真实ChatView连续三次缓存返回时普通路径及代码路径的位置，防止链接确认后字距/换行偏移。
+
+这些检查不代替真实鼠标拖选、中文IME、屏幕阅读器或多DPI人工验收。
+
+群消息参与开关：`ChatChrome.Checks/GroupNotificationChecks`使用实际群设置模板验证默认关闭、UIA切换、双向草稿与私聊隐藏；`--screenshots <绝对目录>`导出`group-notifications-settings.png`。`ConversationResume.Checks`验证真实提交路径的null/true/false字段、无变化不提交、保存前不修改服务状态、版本冲突回填、旧版本保护，以及后台事件/初次快照/休眠恢复同步。
+
+连接服务（2026-11-08 服务端/客户端拆分；2026-11-26 独立代理页）：`ChatChrome.Checks -- --server-connection-only`（默认检查也包含）用回环假桌面服务（原始 TCP，不需 URL ACL）验证地址规则、令牌 DPAPI 保存与开发启动默认值、不可用代理阻断时打开「全部设置 → 代理」、测试连接不改当前连接、令牌无效不重试、离线自动重试，以及代次切换：每次保存/重连新建 factory、先通知 Switching 再释放旧代次、切换前发起的调用仍指向旧服务器且迟到失败不会把新连接改成离线、切换后调用只到新服务器。只用临时客户端目录，不连接真实服务或用户数据。
+
+Decision API 与独立代理界面（2026-11-26）：`ChatChrome.Checks -- --decision-only`（默认检查也包含）使用 `IAdminService` 内存替身与真实 `AllSettingsWindow`、`DecisionProviderEditWindow`、`DecisionRuleSetEditWindow`、`DecisionProjectRulesWindow`、`DecisionImportWindow` 与 `ActivityOverflowView`，验证旧 Hub 无 `decision-api/1` 能力时的降级提示与群聊按钮隐藏、A 型二级导航展开、Provider 新建/草稿测试/只写密钥/单活切换与全部停用、命名预设只读展开/弹窗编辑/两步删除确认、服务端代理校验保存、主窗与弹出群聊窗的 Decision 按钮/规则窗口/SSE 版本刷新、以及预设导入弹窗对当前群聊不可用好友的预览与替换模式显式确认；`--screenshots <绝对目录>` 导出合成界面截图。不连接真实服务、不读写用户库、不调用真实外部 Provider。

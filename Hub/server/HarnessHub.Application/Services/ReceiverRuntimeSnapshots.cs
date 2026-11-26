@@ -1,0 +1,87 @@
+using System.Globalization;
+using System.Text.Json;
+using HarnessHub.Application.Abstractions;
+using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Serialization;
+using HarnessHub.Domain;
+
+namespace HarnessHub.Application.Services;
+
+internal static class ReceiverRuntimeSnapshots
+{
+    internal readonly record struct Key(Guid MembershipId, Guid BranchId, Guid ConnectorId, long Generation, string SessionKey);
+
+    private static readonly JsonSerializerOptions StoredOptions = new(HarnessJson.Options)
+    { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Skip };
+
+    public static ReceiverRuntime? ReadRuntime(string? json)
+    {
+        if (string.IsNullOrEmpty(json)) return null;
+        try { return JsonSerializer.Deserialize<ReceiverRuntime>(json, StoredOptions); }
+        catch (JsonException) { return null; }
+    }
+
+    public static void Record(IDataSession session, ProjectMember member, IRouteSession route, Guid branchId, ReceiverRuntime runtime)
+    {
+        if (Scope(member, route, branchId) is not { } key || Summary(runtime) is not { } summary) return;
+        var row = session.Query<ReceiverRuntimeSnapshot>().SingleOrDefault(item => item.ProjectId == member.ProjectId &&
+            item.MembershipId == key.MembershipId && item.BranchId == key.BranchId && item.ConnectorId == key.ConnectorId &&
+            item.Generation == key.Generation && item.SessionKey == key.SessionKey);
+        var json = JsonSerializer.Serialize(summary, HarnessJson.Options);
+        if (row is null)
+            session.Add(ReceiverRuntimeSnapshot.Create(member.ProjectId, key.MembershipId, key.BranchId,
+                key.ConnectorId, key.Generation, key.SessionKey, summary.ObservedAt, json));
+        else
+            row.Record(summary.ObservedAt, json);
+    }
+
+    public static IReadOnlyDictionary<Key, ReceiverRuntimeSnapshot> Load(IDataSession session, Project project,
+        IEnumerable<(ProjectMember Member, IRouteSession Route)> routes)
+    {
+        var scopes = routes.Select(item => Scope(item.Member, item.Route, BranchSessions.BranchOf(item.Route, project)))
+            .OfType<Key>().ToHashSet();
+        var sessionKeys = scopes.Select(key => key.SessionKey).Distinct().ToArray();
+        return session.QueryNoTracking<ReceiverRuntimeSnapshot>()
+            .Where(row => row.ProjectId == project.Id && sessionKeys.Contains(row.SessionKey))
+            .AsEnumerable().Select(row => (Row: row, Key: new Key(row.MembershipId, row.BranchId, row.ConnectorId, row.Generation, row.SessionKey)))
+            .Where(item => scopes.Contains(item.Key)).ToDictionary(item => item.Key, item => item.Row);
+    }
+
+    public static ReceiverHistoricalRuntime? Read(ProjectMember member, IRouteSession route, Guid branchId,
+        IReadOnlyDictionary<Key, ReceiverRuntimeSnapshot> rows)
+    {
+        if (Scope(member, route, branchId) is not { } key) return null;
+        if (rows.TryGetValue(key, out var row) && ReadRuntime(row.RuntimeJson) is { } runtime)
+            return new ReceiverHistoricalRuntime { Runtime = runtime, ObservedAt = row.ObservedAt, Generation = key.Generation };
+        // An old extra-branch row records runtime only for a matching accepted branch element;
+        // opening another generation clears it. The old aggregate base runtime has no such stamp.
+        return route is BranchSession branch && ReadRuntime(branch.RuntimeJson) is { } legacy && Summary(legacy) is { } summary
+            ? new ReceiverHistoricalRuntime { Runtime = summary, ObservedAt = summary.ObservedAt, Generation = key.Generation } : null;
+    }
+
+    private static Key? Scope(ProjectMember member, IRouteSession route, Guid branchId)
+    {
+        if (member.ParticipationConnectorId is not { } connectorId || route.SessionCloseReason == RouteSessionCloseReasons.BranchDeleted ||
+            route is BranchSession branch && branch.ConnectorId != connectorId) return null;
+        // Connector switches reset the base's generation counter, so its request identifies the
+        // binding when the same connector and number are seen again.
+        var sessionKey = route.SessionGeneration == 0
+            ? "legacy-" + member.ReceiverRoutingRevision.ToString(CultureInfo.InvariantCulture)
+            : route.SessionRequestId?.ToString("N");
+        return sessionKey is null ? null : new Key(member.MembershipId, branchId, connectorId, route.SessionGeneration, sessionKey);
+    }
+
+    private static ReceiverRuntime? Summary(ReceiverRuntime runtime)
+    {
+        var sessionCosts = runtime.CostEstimates?.Session;
+        if (runtime.Model is null && runtime.Reasoning is null && runtime.Context is null && runtime.SessionUsage is null &&
+            sessionCosts is null) return null;
+        return new ReceiverRuntime
+        {
+            ObservedAt = runtime.ObservedAt, Model = runtime.Model, Reasoning = runtime.Reasoning,
+            Context = runtime.Context is { } context ? context with { PublicSummary = null } : null,
+            SessionUsage = runtime.SessionUsage,
+            CostEstimates = sessionCosts is null ? null : new ReceiverCostEstimates { Session = sessionCosts }
+        };
+    }
+}

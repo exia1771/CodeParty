@@ -1,0 +1,17 @@
+{
+  "name": "@harnesshub/antigravity-connector",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HarnessHub receiver driving a dedicated Antigravity ACP session (experimental).",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "antigravity-connector": "./bin/connector.mjs"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "license": "MIT"
+}

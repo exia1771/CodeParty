@@ -1,0 +1,1082 @@
+using System.ComponentModel;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using HarnessHub.Client.Controls;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Views.Chat;
+using HarnessHub.Client.Views.Members;
+using HarnessHub.Client.Views.Shell;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Branches;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
+
+internal static class FriendCloneChecks
+{
+    public static void Run(string? screenshots)
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckSilentReceiverLeaseRenewal();
+        var hub = new CloneHub();
+        var group = new GroupViewModel("合成克隆群", "分支克隆联调测试群", [Colors.CadetBlue, Colors.SteelBlue], [],
+            new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+        {
+            ProjectId = hub.ProjectId,
+            TeamId = hub.TeamId
+        };
+        var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Pump(connection.StartAsync());
+
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window
+        {
+            Content = chat,
+            Width = 980,
+            Height = 700,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Title = "Friend clone checks"
+        };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        window.Show();
+
+        try
+        {
+            Drain();
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            WaitFor(() => group.Branches is { IsListLoaded: true, ViewedBranchId: { } } && group.Members.Count >= 1,
+                "initial branch and base members");
+
+            var source = group.Members.Single(m => m.AgentId == hub.SourceAgentId);
+            Assert(group.CanCloneMember(source), "branch conversation did not enable clone capability on agent member");
+
+            // 1. Timeline avatar right-click menu & MemberMenu.Build offer "克隆" for branch groups, not direct/read-only.
+            var avatarButton = Descendants<Button>(chat)
+                .FirstOrDefault(btn => btn.CommandParameter is MemberViewModel mm && mm.AgentId == hub.SourceAgentId && btn.ContextMenu is not null);
+            Assert(avatarButton is not null, "timeline message avatar button with context menu not found");
+            var avatarMenu = avatarButton!.ContextMenu!;
+            avatarMenu.PlacementTarget = avatarButton;
+            avatarMenu.IsOpen = true;
+            Drain();
+            Assert(avatarMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "克隆")),
+                "avatar right-click context menu did not expose 克隆 entry");
+            avatarMenu.IsOpen = false;
+            Drain();
+
+            var pillMenu = new ContextMenu { PlacementTarget = avatarButton };
+            MemberMenu.Build(pillMenu, group, source, openDetail: null);
+            Assert(pillMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "克隆")),
+                "MemberMenu.Build did not expose 克隆 entry");
+
+            var readOnlyGroup = new GroupViewModel("只读群检查", "只读", [Colors.SteelBlue, Colors.CadetBlue], [source], new NoOpChannel());
+            readOnlyGroup.ApplyReadOnly(true, "已归档");
+            var readOnlyMenu = new ContextMenu { PlacementTarget = avatarButton };
+            MemberMenu.Build(readOnlyMenu, readOnlyGroup, source, openDetail: null);
+            Assert(!readOnlyMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "克隆")),
+                "read-only conversation wrongly offered 克隆 menu entry");
+
+            // 2. Open CloneFriendWindow via CloneFriendWindow.Open -> verify preview prefill & theme screenshots.
+            var cloneWindow = CloneFriendWindow.Open(window, group, source)
+                ?? throw new InvalidOperationException("CloneFriendWindow.Open returned null");
+            var vm = (CloneFriendViewModel)cloneWindow.DataContext!;
+            WaitFor(() => !vm.IsLoading && vm.CanCreate, "clone preview loaded");
+
+            Assert(hub.PreviewCalls.Count == 1
+                && hub.PreviewCalls[0].BranchId == hub.BranchA
+                && hub.PreviewCalls[0].SourceMembershipId == hub.SourceMembershipId,
+                "clone preview did not target viewed branch and source membership");
+            Assert(vm.Name == "小岚 - 2", $"expected default name 小岚 - 2, got '{vm.Name}'");
+            Assert(vm.SelectedRole?.RoleKey == "architect", $"expected branch role architect, got '{vm.SelectedRole?.RoleKey}'");
+            Assert(vm.SelectedModel?.ModelId == "synthetic-pro" && vm.SelectedModel.SourceTag == "分支已选",
+                "clone preview did not reflect branch-effective model override");
+            Assert(vm.SelectedEffort == "high" && vm.SelectedSpeed?.Value == "fast",
+                "clone preview did not prefill reasoning effort and service tier");
+            Assert(vm.Prompt == "先给结构与关键边界，再动手。", "clone preview did not prefill personal prompt");
+            Assert(vm.EffectivePromptSummary.Contains("系统架构师职责", StringComparison.Ordinal)
+                && vm.EffectivePromptSummary.Contains("先给结构与关键边界", StringComparison.Ordinal),
+                "effective prompt summary missed combined role/personal prompt");
+
+            CaptureCloneThemes(cloneWindow, screenshots);
+
+            // 3. Edit Name/Role/Model + clear Prompt ("" overrides/clears source preferences) -> create in branchA.
+            vm.Name = "小岚 - 分支特化";
+            vm.SelectedRole = vm.Roles.Single(r => r.RoleKey == "reviewer");
+            vm.SelectedModel = vm.Models.Single(m => m.ModelId == "synthetic-mini");
+            vm.Prompt = "   ";
+            vm.CreateCommand.Execute(null);
+            WaitFor(() => !vm.IsCreating && vm.CreatedResult is not null, "clone creation completed");
+            Drain();
+
+            Assert(hub.CreateCalls.Count == 1, "expected 1 CreateFriendCloneAsync call");
+            var createdCmd = hub.CreateCalls[0];
+            Assert(createdCmd.BranchId == hub.BranchA
+                && createdCmd.Name == "小岚 - 分支特化"
+                && createdCmd.Role == "reviewer"
+                && createdCmd.Prompt == string.Empty
+                && createdCmd.Model is { ModelId: "synthetic-mini", Provider: "openai" },
+                "CreateFriendCloneAsync command carried unexpected field values");
+
+            WaitFor(() => group.Members.Any(m => m.Name == "小岚 - 分支特化"), "cloned friend visible in branch members");
+            var cloneMember = group.Members.Single(m => m.Name == "小岚 - 分支特化");
+            Assert(cloneMember.IsClone && cloneMember.ScopeBranchId == hub.BranchA && cloneMember.SourceAgentId == hub.SourceAgentId,
+                "cloned member lost branch/source attribution");
+            Assert(cloneMember.CloneBadgeText == "分支克隆 · 待启动",
+                $"unexpected initial clone badge: '{cloneMember.CloneBadgeText}'");
+            Assert(group.MentionMembers.Any(m => m.AgentId == cloneMember.AgentId),
+                "cloned friend missing from MentionMembers");
+
+            var resolved = group.ResolveMentions("请 @小岚 - 分支特化 先分析这个分支");
+            Assert(resolved.Count == 1 && resolved[0] == cloneMember.AgentId!.Value,
+                "mention resolver did not resolve newly cloned friend");
+
+            group.Draft = "请 @小岚 - 分支特化 先分析这个分支";
+            group.SendCommand.Execute(null);
+            WaitFor(() => hub.Sends.Count == 1, "message sent to clone");
+            Assert(hub.Sends[0].BranchId == hub.BranchA
+                && hub.Sends[0].Mentions?.Contains(cloneMember.AgentId!.Value) == true,
+                "sent message did not carry viewed branch_id and clone mention_id");
+
+            // 4. Clone startup progression ("pending" -> "starting" -> "ready") via real Hub SSE events
+            //    ("receiver.clone_state_changed" scoped to branch_id + "project.member_added"), ignoring unrelated branches.
+            var branchMemberReadsBeforeOtherEvent = hub.BranchMemberQueries.Count;
+            hub.EmitCloneEvent(Guid.NewGuid(), hub.BranchB, FriendCloneStartStates.Starting, null);
+            WaitFor(() => hub.LastDeliveredSeq >= hub.CurrentEventSeq, "other-branch clone event drained");
+            Drain();
+            Assert(hub.BranchMemberQueries.Count == branchMemberReadsBeforeOtherEvent,
+                "receiver.clone_state_changed for another branch unexpectedly triggered GetBranchMembersAsync");
+
+            hub.AdvanceCloneState(cloneMember.AgentId!.Value, FriendCloneStartStates.Starting, null);
+            hub.EmitCloneEvent(cloneMember.AgentId!.Value, hub.BranchA, FriendCloneStartStates.Starting, null);
+            WaitFor(() => cloneMember.CloneStartState == FriendCloneStartStates.Starting, "clone starting update");
+            Assert(cloneMember.CloneBadgeText == "分支克隆 · 启动中", "starting badge mismatch");
+            Assert(hub.BranchMemberQueries.Count > branchMemberReadsBeforeOtherEvent && hub.BranchMemberQueries.Last() == hub.BranchA,
+                "receiver.clone_state_changed for viewed branch did not call GetBranchMembersAsync(projectId, branchId)");
+
+            hub.AdvanceCloneState(cloneMember.AgentId!.Value, FriendCloneStartStates.Ready, null);
+            hub.EmitCloneEvent(cloneMember.AgentId!.Value, hub.BranchA, FriendCloneStartStates.Ready, null);
+            WaitFor(() => cloneMember.CloneStartState == FriendCloneStartStates.Ready, "clone ready update");
+            Assert(cloneMember.CloneBadgeText == "分支克隆", "ready badge mismatch");
+
+            var externalClone = hub.AddServerSideClone(hub.BranchA, "小岚 - 外部创建");
+            hub.EmitMemberAddedEvent(externalClone.AgentId, externalClone.MembershipId, hub.BranchA);
+            WaitFor(() => group.Members.Any(m => m.AgentId == externalClone.AgentId), "project.member_added clone arrival");
+
+            CheckFailedCloneProfile(screenshots);
+
+            // 5. Switch to branchB -> branchA's clone stays isolated from branchB members & @mentions.
+            Pump(group.Branches!.RequestSwitchToAsync(hub.BranchB));
+            WaitFor(() => group.Branches.ViewedBranchId == hub.BranchB
+                && group.Members.All(m => m.ScopeBranchId != hub.BranchA),
+                "branch isolation hid branchA clone in branchB");
+            Assert(!group.MentionMembers.Any(m => m.AgentId == cloneMember.AgentId)
+                && !group.ResolveMentions("@小岚 - 分支特化").Contains(cloneMember.AgentId!.Value),
+                "branchB mention resolution leaked branchA clone");
+
+            // Switch back to branchA -> clone re-appears and second clone preview skips taken "原名 - 2" -> "原名 - 3".
+            Pump(group.Branches.RequestSwitchToAsync(hub.BranchA));
+            WaitFor(() => group.Branches.ViewedBranchId == hub.BranchA
+                && group.Members.Any(m => m.AgentId == cloneMember.AgentId),
+                "branchA clone restored when returning to branchA");
+
+            hub.ReserveName2AndForceConflict = true;
+            var secondWindow = CloneFriendWindow.Open(window, group, source)!;
+            var secondVm = (CloneFriendViewModel)secondWindow.DataContext!;
+            WaitFor(() => !secondVm.IsLoading && secondVm.CanCreate, "second clone preview loaded");
+            Assert(secondVm.Name == "小岚 - 3", $"expected next available default name 小岚 - 3, got '{secondVm.Name}'");
+            secondVm.CreateCommand.Execute(null);
+            WaitFor(() => !secondVm.IsCreating && secondVm.HasError, "branch conflict surface in dialog");
+            Assert(secondWindow.IsVisible && secondVm.Error!.Contains("刚有变化", StringComparison.Ordinal),
+                "BRANCH_CONFLICT closed dialog or lost localized message");
+            secondWindow.Close();
+
+            // 6. Verify branch-enabled direct conversation cloning (pinned pop-out + main direct chat) & 80-char emoji name limit.
+            CheckDirectChatCloningAndLongNames();
+            CheckCloseFocus(window, group, source);
+
+            Console.WriteLine("PASS: friend cloning menu entry, prefilled editable dialog, clear-prompt override, branch-scoped @mentions/send, startup state transitions, branch isolation, direct-chat branch cloning, 80-char CJK/emoji names, and next-number naming");
+        }
+        finally
+        {
+            connection.Dispose();
+            window.Close();
+            SetPalette("Light");
+        }
+    }
+
+    private static void CheckCloseFocus(Window chat, GroupViewModel group, MemberViewModel source)
+    {
+        using var layout = new ActivityBarLayout(group.Activity, group);
+        var host = new ChatFixture(group);
+        var members = ActivityOverflowWindow.Open(chat, host, group, layout);
+        WaitFor(() => members.IsActive, "all-member window foreground");
+        var clone = CloneFriendWindow.Open(members, group, source)!;
+        var other = new Window { Width = 320, Height = 240, ShowInTaskbar = false, Title = "Synthetic unrelated window" };
+        try
+        {
+            WaitFor(() => clone.IsActive, "clone window foreground");
+            CancelEventHandler cancel = (_, args) => args.Cancel = true;
+            clone.Closing += cancel;
+            try
+            {
+                clone.Close();
+                Assert(clone.IsActive && clone.IsVisible, "cancelled closing moved focus away from the clone");
+            }
+            finally
+            {
+                clone.Closing -= cancel;
+            }
+
+            CloseToOwner(clone, members);
+            CloseToOwner(members, chat);
+
+            members = ActivityOverflowWindow.Open(chat, host, group, layout);
+            WaitFor(() => members.IsActive, "reopened all-member window foreground");
+            clone = CloneFriendWindow.Open(members, group, source)!;
+            WaitFor(() => clone.IsActive, "reopened clone window foreground");
+            other.Show();
+            other.Activate();
+            WaitFor(() => other.IsActive, "unrelated foreground window");
+            clone.Close();
+            members.Close();
+            Assert(other.IsActive, "closing inactive owned windows took focus from the unrelated window");
+        }
+        finally
+        {
+            if (clone.IsVisible) clone.Close();
+            if (members.IsVisible) members.Close();
+            other.Close();
+        }
+
+        static void CloseToOwner(Window child, Window owner)
+        {
+            var handedOffWhileVisible = false;
+            EventHandler onActivated = (_, _) => handedOffWhileVisible = child.IsVisible;
+            owner.Activated += onActivated;
+            try
+            {
+                child.Close();
+                Assert(handedOffWhileVisible && owner.IsActive && !child.IsVisible,
+                    $"{child.GetType().Name} did not activate its owner before closing (handoff {handedOffWhileVisible}, owner active {owner.IsActive}, child visible {child.IsVisible})");
+            }
+            finally
+            {
+                owner.Activated -= onActivated;
+            }
+        }
+
+        Console.WriteLine("PASS: active clone and all-member windows hand off focus before closing, with cancelled and inactive closes preserving foreground");
+    }
+
+    private static void CheckSilentReceiverLeaseRenewal()
+    {
+        var hub = new CloneHub();
+        var now = DateTimeOffset.UtcNow;
+        var renewedExpiry = now.AddMinutes(5);
+        hub.SetSourceReceiverLease(ReceiverStatuses.Expired, now.AddSeconds(-1));
+        var group = new GroupViewModel("接收端续期", "接收端在线状态回归", [Colors.CadetBlue, Colors.SteelBlue], [],
+            new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+        {
+            ProjectId = hub.ProjectId,
+            TeamId = hub.TeamId
+        };
+        using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Pump(connection.StartAsync());
+        WaitFor(() => hub.BranchMemberQueries.Contains(hub.BranchA) && group.Members.Count == 1, "cached branch members");
+        Drain();
+
+        var source = group.Members.Single();
+        Assert(source.Connection?.State == ConnectionState.Lost, "expired receiver lease should show lost");
+        var branchReads = hub.BranchMemberQueries.Count;
+        hub.SetSourceReceiverLease(ReceiverStatuses.Live, renewedExpiry);
+        Pump(connection.RefreshAsync());
+        Assert(hub.BranchMemberQueries.Count == branchReads, "silent renewal unexpectedly re-read branch members");
+        Assert(source.Connection?.State == ConnectionState.Ready && source.Receiver.ExpiresAt == renewedExpiry,
+            "new lease expiry from the chat snapshot was ignored when the report time was unchanged");
+
+        hub.EmitMemberAddedEvent(hub.SourceAgentId, hub.SourceMembershipId, hub.BranchA);
+        WaitFor(() => hub.BranchMemberQueries.Count > branchReads, "active lease cached with branch members");
+        Drain();
+        var shortenedExpiry = now.AddMinutes(1);
+        hub.SetSourceReceiverLease(ReceiverStatuses.Live, shortenedExpiry);
+        Pump(connection.RefreshAsync());
+        Assert(source.Receiver.ExpiresAt == shortenedExpiry, "a newer, shorter lease was ignored in favor of the cached expiry");
+
+        hub.SetSourceReceiverLease(ReceiverStatuses.Expired, shortenedExpiry);
+        Pump(connection.RefreshAsync());
+        Assert(source.Connection?.State == ConnectionState.Lost, "cached live lease hid the Hub's expired status");
+
+        hub.SetSourceReceiverLease(ReceiverStatuses.Stopped, shortenedExpiry, now);
+        Pump(connection.RefreshAsync());
+        Assert(source.Receiver.IsStopped && source.Connection?.State == ConnectionState.NotSeen,
+            "cached live lease hid a stop with the same report time");
+        Console.WriteLine("PASS: branch member presence uses renewed and shortened leases and preserves genuine expiry and stop");
+    }
+
+    private static void CheckDirectChatCloningAndLongNames()
+    {
+        var longEmojiName = new string('中', 70) + "测🧑‍🚀";
+        var hub = new CloneHub(isDirect: true, sourceName: longEmojiName);
+        var group = new GroupViewModel(longEmojiName, "私聊", [Colors.CadetBlue, Colors.SteelBlue], [],
+            new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+        {
+            ProjectId = hub.ProjectId,
+            TeamId = hub.TeamId,
+            IsDirect = true,
+            DirectAgentId = hub.SourceAgentId,
+            PinnedBranchId = hub.BranchA
+        };
+        var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Pump(connection.StartAsync());
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window
+        {
+            Content = chat,
+            Width = 860,
+            Height = 640,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Title = "Direct branch clone check"
+        };
+        window.Show();
+        try
+        {
+            Drain();
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            WaitFor(() => group.Branches is { IsListLoaded: true, ViewedBranchId: { } } && group.DirectFriend is not null,
+                "direct chat branch & friend ready");
+
+            var directFriend = group.DirectFriend!;
+            Assert(group.CanCloneMember(directFriend), "branch-enabled direct conversation did not allow cloning DirectFriend");
+
+            // Header context menu offers 克隆 even on a clean empty/branched direct chat.
+            var heading = (FrameworkElement)chat.FindName("ConversationHeading");
+            var headingMenu = heading.ContextMenu!;
+            headingMenu.PlacementTarget = heading;
+            headingMenu.IsOpen = true;
+            Drain();
+            Assert(headingMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "克隆")),
+                "direct chat header ContextMenu did not expose 克隆 entry");
+            headingMenu.IsOpen = false;
+            Drain();
+
+            // Open CloneFriendWindow and confirm NameBox.MaxLength == 80 + long CJK+emoji name preserves >64 chars cleanly.
+            var cloneWindow = CloneFriendWindow.Open(window, group, directFriend)!;
+            var nameBox = (TextBox)cloneWindow.FindName("NameBox");
+            Assert(nameBox.MaxLength == 80, $"expected NameBox.MaxLength == 80, got {nameBox.MaxLength}");
+            var vm = (CloneFriendViewModel)cloneWindow.DataContext!;
+            WaitFor(() => !vm.IsLoading && vm.CanCreate, "direct clone preview loaded");
+            Assert(vm.Name.Length > 64 && vm.Name.Length <= 80 && vm.Name.Contains("🧑‍🚀", StringComparison.Ordinal),
+                $"long CJK/emoji default name lost characters or exceeded 80: '{vm.Name}' (len={vm.Name.Length})");
+            nameBox.Text = vm.Name;
+            Assert(nameBox.Text.Length > 64 && nameBox.Text == vm.Name,
+                $"NameBox truncated name below 80 chars: got len={nameBox.Text.Length}");
+
+            var expectedName = vm.Name;
+            vm.CreateCommand.Execute(null);
+            WaitFor(() => !vm.IsCreating && vm.CreatedResult is not null, "direct clone created");
+            Drain();
+
+            var clone = group.Members.Single(m => m.Name == expectedName);
+            Assert(group.DirectFriend!.AgentId == hub.SourceAgentId, "DirectFriend drifted away from original direct friend");
+            Assert(group.MentionMembers.Any(m => m.AgentId == clone.AgentId), "direct clone missing from MentionMembers");
+
+            // Ordinary unmentioned message in direct chat goes without Mentions; @clone routes explicitly to clone.
+            group.Draft = "普通私聊消息（不提及）";
+            group.SendCommand.Execute(null);
+            WaitFor(() => hub.Sends.Count == 1, "unmentioned direct message sent");
+            Assert(hub.Sends[0].BranchId == hub.BranchA && (hub.Sends[0].Mentions is null || hub.Sends[0].Mentions!.Count == 0),
+                "ordinary direct chat send unexpectedly attached mentions");
+
+            group.Draft = $"请 @{expectedName} 处理这个私聊分支";
+            group.SendCommand.Execute(null);
+            WaitFor(() => hub.Sends.Count == 2, "clone-targeted direct message sent");
+            Assert(hub.Sends[1].BranchId == hub.BranchA && hub.Sends[1].Mentions?.Contains(clone.AgentId!.Value) == true,
+                "direct branch @clone send did not target clone AgentId");
+        }
+        finally
+        {
+            connection.Dispose();
+            window.Close();
+        }
+    }
+
+    private static void CaptureCloneThemes(CloneFriendWindow dialog, string? screenshots)
+    {
+        if (screenshots is null) return;
+        foreach (var (palette, fileName) in new[]
+        {
+            ("Light", "clone-dialog-light.png"),
+            ("Dark", "clone-dialog-dark.png"),
+            ("HighContrast", "clone-dialog-highcontrast.png")
+        })
+        {
+            SetPalette(palette);
+            dialog.UpdateLayout();
+            Drain();
+            SaveWindow(dialog, screenshots, fileName);
+        }
+        SetPalette("Light");
+    }
+
+    private static void CheckFailedCloneProfile(string? screenshots)
+    {
+        var failed = new MemberViewModel("阿澈 - 2", "developer", Colors.Crimson, Colors.DarkRed, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            ScopeBranchId = Guid.NewGuid(),
+            SourceAgentId = Guid.NewGuid(),
+            CloneStartState = FriendCloneStartStates.Failed,
+            CloneStartDetail = "接收端工作区初始化超时"
+        };
+        var profile = new FriendProfileView { DataContext = new FailedCloneHost(failed) };
+        var win = new Window { Content = profile, Width = 640, Height = 460, ShowActivated = false, ShowInTaskbar = false };
+        win.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        win.Show();
+        try
+        {
+            Drain();
+            Assert(Descendants<TextBlock>(profile).Any(tb => tb.Text == "分支克隆 · 启动失败" && tb.IsVisible),
+                "failed clone badge missing from FriendProfileView");
+            Assert(Descendants<TextBlock>(profile).Any(tb => tb.Text == "接收端工作区初始化超时" && tb.IsVisible),
+                "failed clone start detail missing from FriendProfileView");
+            if (screenshots is not null) SaveWindow(win, screenshots, "clone-profile-failed.png");
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private sealed class FailedCloneHost(MemberViewModel selected)
+    {
+        public MemberViewModel? SelectedFriend => selected;
+        public System.Windows.Input.ICommand OpenFriendsCommand { get; } = new NoOpCommand();
+        public System.Windows.Input.ICommand OpenDirectChatCommand { get; } = new NoOpCommand();
+        public System.Windows.Input.ICommand OpenEditFriendCommand { get; } = new NoOpCommand();
+        public System.Windows.Input.ICommand OpenAccessSetupCommand { get; } = new NoOpCommand();
+    }
+
+    private sealed class NoOpCommand : System.Windows.Input.ICommand
+    {
+        public event EventHandler? CanExecuteChanged { add { } remove { } }
+        public bool CanExecute(object? parameter) => true;
+        public void Execute(object? parameter) { }
+    }
+
+    private sealed class NoOpChannel : IMessageChannel
+    {
+        public Task<SendOutcome> SendAsync(MessageItemViewModel message) => Task.FromResult(new SendOutcome(SendState.Received));
+    }
+
+    private sealed class CloneHub
+    {
+        public readonly Guid TeamId = Guid.NewGuid();
+        public readonly Guid ProjectId = Guid.NewGuid();
+        public readonly Guid BranchA = Guid.NewGuid();
+        public readonly Guid BranchB = Guid.NewGuid();
+        public readonly Guid SourceAgentId = Guid.NewGuid();
+        public readonly Guid SourceMembershipId = Guid.NewGuid();
+        public readonly Guid ConnectorId = Guid.NewGuid();
+
+        public readonly List<FriendClonePreviewQuery> PreviewCalls = [];
+        public readonly List<CreateFriendCloneCommand> CreateCalls = [];
+        public readonly List<SendMessageCommand> Sends = [];
+        public readonly List<Guid> BranchMemberQueries = [];
+        public long CurrentEventSeq => Interlocked.Read(ref eventSeq);
+        public long LastDeliveredSeq { get; private set; }
+        public bool ReserveName2AndForceConflict;
+
+        private long branchRevision = 3;
+        private long eventSeq = 10;
+        private readonly List<MemberView> baseMembers = [];
+        private readonly List<MemberView> cloneMembers = [];
+        private readonly Dictionary<Guid, List<MessageView>> branchMessages = [];
+        private readonly System.Threading.Channels.Channel<ProjectEventView> events =
+            System.Threading.Channels.Channel.CreateUnbounded<ProjectEventView>();
+
+        public ServiceGateway Gateway { get; }
+        private readonly bool isDirectHub;
+        private readonly string sourceDisplayName;
+
+        public CloneHub(bool isDirect = false, string sourceName = "小岚")
+        {
+            isDirectHub = isDirect;
+            sourceDisplayName = sourceName;
+            var now = DateTimeOffset.UtcNow;
+            baseMembers.Add(new MemberView
+            {
+                AgentId = SourceAgentId,
+                MembershipId = SourceMembershipId,
+                ParticipationConnectorId = ConnectorId,
+                ParticipationState = "ready",
+                Name = sourceDisplayName,
+                Role = "architect",
+                RoleDisplayName = "系统架构师",
+                Responsibilities = "先给结构与关键边界，再动手。",
+                Permissions = ["files.read", "commands.run"],
+                Archived = false,
+                Version = 2,
+                ActiveConnectorCount = 1,
+                ActiveRunCount = 0,
+                ShowThoughts = true,
+                Receiver = new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live,
+                    Session = ReceiverSessionStates.Ready,
+                    Activity = ReceiverActivities.Idle,
+                    ReceiverInstanceId = Guid.NewGuid(),
+                    ReportedAt = now,
+                    ExpiresAt = now.AddMinutes(5)
+                }
+            });
+
+            branchMessages[BranchA] =
+            [
+                new MessageView
+                {
+                    MessageId = Guid.NewGuid(),
+                    ProjectId = ProjectId,
+                    ThreadId = Guid.NewGuid(),
+                    BranchId = BranchA,
+                    AuthorPrincipalId = SourceAgentId.ToString("N"),
+                    AuthorAgentId = SourceAgentId,
+                    AuthorName = "小岚",
+                    Kind = "text",
+                    Body = "我在分支 A 已完成结构初稿，可以克隆我来做对比方案。",
+                    Mentions = [],
+                    CreatedAt = now.AddMinutes(-5)
+                }
+            ];
+            branchMessages[BranchB] =
+            [
+                new MessageView
+                {
+                    MessageId = Guid.NewGuid(),
+                    ProjectId = ProjectId,
+                    ThreadId = Guid.NewGuid(),
+                    BranchId = BranchB,
+                    AuthorPrincipalId = "user",
+                    Kind = "text",
+                    Body = "这是分支 B 的独立上下文。",
+                    Mentions = [],
+                    CreatedAt = now.AddMinutes(-2)
+                }
+            ];
+
+            var queries = SearchChecksProxy.Make<IQueryService>((method, args) => method.Name switch
+            {
+                nameof(IQueryService.GetSnapshotAsync) => Task.FromResult(Snapshot()),
+                nameof(IQueryService.GetMessagesAsync) => Task.FromResult(Page(BranchA)),
+                nameof(IQueryService.GetBranchMessagesAsync) => Task.FromResult(Page((Guid)args![1]!)),
+                nameof(IQueryService.GetConversationBranchesAsync) => Task.FromResult(BranchesView()),
+                nameof(IQueryService.GetBranchMembersAsync) => Task.FromResult(QueryBranchMembers((Guid)args![1]!)),
+                nameof(IQueryService.GetFriendClonePreviewAsync) => Task.FromResult(BuildPreview((FriendClonePreviewQuery)args![1]!)),
+                _ => throw new NotSupportedException(method.Name)
+            });
+
+            var admin = SearchChecksProxy.Make<IAdminService>((method, args) => method.Name switch
+            {
+                nameof(IAdminService.GetFriendClonePreviewAsync) => Task.FromResult(BuildPreview((FriendClonePreviewQuery)args![1]!)),
+                nameof(IAdminService.CreateFriendCloneAsync) => Task.FromResult(CreateClone((CreateFriendCloneCommand)args![1]!)),
+                nameof(IAdminService.GetTeamRolesAsync) => Task.FromResult(RolesResult()),
+                nameof(IAdminService.GetRouteModelSettingsAsync) => Task.FromResult(ModelSettings((Guid)args![1]!, (Guid?)args[2])),
+                nameof(IAdminService.GetBranchSessionsAsync) => Task.FromResult(new BranchSessionListView
+                {
+                    ProjectId = ProjectId,
+                    UnsupportedMembershipIds = [],
+                    Items = []
+                }),
+                nameof(IAdminService.GetBranchPermissionSettingsAsync) => Task.FromResult(new BranchPermissionSettingsView
+                {
+                    BranchId = (Guid)args![1]!,
+                    DefaultPermissionMode = "default",
+                    Version = 1,
+                    FollowerCount = 0,
+                    OverrideCount = 0,
+                    UnavailableCount = 0,
+                    Members = []
+                }),
+                nameof(IAdminService.GetReceiverWorkAsync) => Task.FromResult(new ReceiverWorkListView { ProjectId = ProjectId, Items = [] }),
+                nameof(IAdminService.SetForegroundBranchesAsync) => Task.CompletedTask,
+                _ => throw new NotSupportedException(method.Name)
+            });
+
+            var commands = SearchChecksProxy.Make<ICommandService>((method, args) => method.Name switch
+            {
+                nameof(ICommandService.SendMessageAsync) => Task.FromResult(RecordSend((SendMessageCommand)args![1]!)),
+                nameof(ICommandService.CreateFriendCloneAsync) => Task.FromResult(CreateClone((CreateFriendCloneCommand)args![1]!)),
+                _ => throw new NotSupportedException(method.Name)
+            });
+
+            var stream = SearchChecksProxy.Make<IEventStreamService>((_, args) =>
+                ReadEvents((long)args![1]!, (CancellationToken)args[2]!));
+
+            Gateway = new ServiceGateway(queries, commands, admin, stream);
+        }
+
+        public void SetSourceReceiverLease(string status, DateTimeOffset expiresAt, DateTimeOffset? stoppedAt = null)
+        {
+            var source = baseMembers[0];
+            baseMembers[0] = source with { Receiver = source.Receiver! with { Status = status, ExpiresAt = expiresAt, StoppedAt = stoppedAt } };
+        }
+
+        public void AdvanceCloneState(Guid cloneAgentId, string startState, string? detail)
+        {
+            var idx = cloneMembers.FindIndex(m => m.AgentId == cloneAgentId);
+            if (idx < 0) return;
+            var current = cloneMembers[idx];
+            cloneMembers[idx] = current with
+            {
+                Version = current.Version + 1,
+                CloneStartState = startState,
+                CloneStartDetail = detail
+            };
+        }
+
+        private MembersResult QueryBranchMembers(Guid branchId)
+        {
+            BranchMemberQueries.Add(branchId);
+            return new MembersResult { Members = MembersForBranch(branchId) };
+        }
+
+        public MemberView AddServerSideClone(Guid branchId, string name)
+        {
+            var member = new MemberView
+            {
+                AgentId = Guid.NewGuid(),
+                MembershipId = Guid.NewGuid(),
+                Name = name,
+                Role = "developer",
+                Responsibilities = string.Empty,
+                Permissions = [],
+                Archived = false,
+                Version = 1,
+                ActiveRunCount = 0,
+                ScopeBranchId = branchId,
+                SourceAgentId = SourceAgentId,
+                CloneStartState = FriendCloneStartStates.Starting,
+                ShowThoughts = true
+            };
+            cloneMembers.Add(member);
+            return member;
+        }
+
+        public void EmitMemberAddedEvent(Guid agentId, Guid membershipId, Guid branchId)
+        {
+            var payload = JsonSerializer.Serialize(new
+            {
+                agent_id = agentId,
+                membership_id = membershipId,
+                branch_id = branchId
+            });
+            events.Writer.TryWrite(new ProjectEventView
+            {
+                Seq = Interlocked.Increment(ref eventSeq),
+                EventId = Guid.NewGuid(),
+                ProjectId = ProjectId,
+                Type = "project.member_added",
+                EntityId = agentId,
+                Payload = JsonDocument.Parse(payload).RootElement.Clone(),
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+        }
+
+        public void EmitCloneEvent(Guid cloneAgentId, Guid branchId, string startState, string? startDetail)
+        {
+            var member = cloneMembers.FirstOrDefault(m => m.AgentId == cloneAgentId);
+            var payload = JsonSerializer.Serialize(new
+            {
+                project_id = ProjectId,
+                agent_id = cloneAgentId,
+                membership_id = member?.MembershipId ?? Guid.NewGuid(),
+                branch_id = branchId,
+                start_state = startState,
+                start_detail = startDetail
+            });
+            events.Writer.TryWrite(new ProjectEventView
+            {
+                Seq = Interlocked.Increment(ref eventSeq),
+                EventId = Guid.NewGuid(),
+                ProjectId = ProjectId,
+                Type = "receiver.clone_state_changed",
+                EntityId = cloneAgentId,
+                Payload = JsonDocument.Parse(payload).RootElement.Clone(),
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+        }
+
+        private FriendClonePreviewView BuildPreview(FriendClonePreviewQuery query)
+        {
+            PreviewCalls.Add(query);
+            var existingNames = MembersForBranch(query.BranchId).Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
+            if (ReserveName2AndForceConflict) existingNames.Add($"{sourceDisplayName} - 2");
+            var nextNum = 2;
+            while (existingNames.Contains($"{sourceDisplayName} - {nextNum}")) nextNum++;
+            var suffix = $" - {nextNum}";
+            var budget = 80 - suffix.Length;
+            var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(sourceDisplayName);
+            var sb = new System.Text.StringBuilder();
+            while (enumerator.MoveNext())
+            {
+                var element = enumerator.GetTextElement();
+                if (sb.Length + element.Length > budget) break;
+                sb.Append(element);
+            }
+            var defaultName = sb.ToString() + suffix;
+
+            return new FriendClonePreviewView
+            {
+                SourceAgentId = SourceAgentId,
+                SourceName = sourceDisplayName,
+                DefaultName = defaultName,
+                Role = "architect",
+                RoleDisplayName = "系统架构师",
+                RolePrompt = "系统架构师职责：输出模块边界、状态机与契约约束。",
+                AgentPreferences = "先给结构与关键边界，再动手。",
+                EffectivePrompt = "系统架构师职责 + 先给结构与关键边界，再动手。",
+                PromptOverrideAllowed = true,
+                Permissions = ["files.read", "commands.run"],
+                ShowThoughts = true,
+                Model = new RouteModelEffectiveSelection
+                {
+                    Source = RouteModelSources.Override,
+                    Provider = "openai",
+                    ModelId = "synthetic-pro",
+                    ReasoningEffort = "high",
+                    ServiceTier = ModelServiceTiers.Fast
+                },
+                NameAvailable = true,
+                Warnings = []
+            };
+        }
+
+        private CommandResult<FriendCloneResult> CreateClone(CreateFriendCloneCommand command)
+        {
+            CreateCalls.Add(command);
+            if (ReserveName2AndForceConflict)
+                throw new HarnessHubBusinessException(BusinessErrorCodes.BranchConflict, "分支刚发生了更新");
+
+            var agentId = Guid.NewGuid();
+            var membershipId = Guid.NewGuid();
+            var cloneName = string.IsNullOrWhiteSpace(command.Name) ? "小岚 - 2" : command.Name.Trim();
+            var role = command.Role ?? "architect";
+            var member = new MemberView
+            {
+                AgentId = agentId,
+                MembershipId = membershipId,
+                ParticipationConnectorId = ConnectorId,
+                ParticipationState = "pending",
+                Name = cloneName,
+                Role = role,
+                RoleDisplayName = role == "reviewer" ? "代码审查" : "系统架构师",
+                Responsibilities = command.Prompt ?? string.Empty,
+                Permissions = ["files.read", "commands.run"],
+                Archived = false,
+                Version = 1,
+                ActiveRunCount = 0,
+                ScopeBranchId = command.BranchId,
+                SourceAgentId = SourceAgentId,
+                CloneStartState = FriendCloneStartStates.Pending,
+                ShowThoughts = true
+            };
+            cloneMembers.Add(member);
+
+            return new CommandResult<FriendCloneResult>
+            {
+                RequestId = "clone-create",
+                CommandId = Guid.NewGuid(),
+                Data = new FriendCloneResult
+                {
+                    AgentId = agentId,
+                    MembershipId = membershipId,
+                    ConnectorId = ConnectorId,
+                    Name = cloneName,
+                    ScopeBranchId = command.BranchId,
+                    SourceAgentId = SourceAgentId,
+                    StartState = FriendCloneStartStates.Pending
+                }
+            };
+        }
+
+        private IReadOnlyList<MemberView> MembersForBranch(Guid branchId) =>
+            baseMembers.Concat(cloneMembers.Where(m => m.ScopeBranchId == branchId)).ToArray();
+
+        private TeamRolesResult RolesResult()
+        {
+            var now = DateTimeOffset.UtcNow;
+            return new TeamRolesResult
+            {
+                Roles =
+                [
+                    new TeamRoleView
+                    {
+                        RoleKey = "architect",
+                        DisplayName = "系统架构师",
+                        Prompt = "系统架构师职责：输出模块边界、状态机与契约约束。",
+                        Permissions = ["files.read", "commands.run"],
+                        AgentCount = 1,
+                        HolderCount = 1,
+                        Version = 1,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    },
+                    new TeamRoleView
+                    {
+                        RoleKey = "reviewer",
+                        DisplayName = "代码审查",
+                        Prompt = "重点检查并发竞争、空状态与测试遗漏。",
+                        Permissions = ["files.read"],
+                        AgentCount = 0,
+                        HolderCount = 0,
+                        Version = 1,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    }
+                ]
+            };
+        }
+
+        private RouteModelSettingsView ModelSettings(Guid membershipId, Guid? branchId) => new()
+        {
+            ProjectId = ProjectId,
+            MembershipId = membershipId,
+            BranchId = branchId,
+            AgentId = SourceAgentId,
+            ConnectorId = ConnectorId,
+            Supported = true,
+            Online = true,
+            RouteRevision = 1,
+            Catalog = new ReceiverModelCatalog
+            {
+                Version = "clone-check-v1",
+                Models =
+                [
+                    new ReceiverModelOption
+                    {
+                        Provider = "openai",
+                        ModelId = "synthetic-pro",
+                        ReasoningEfforts = ["medium", "high"],
+                        ServiceTiers = [ModelServiceTiers.Standard, ModelServiceTiers.Fast]
+                    },
+                    new ReceiverModelOption
+                    {
+                        Provider = "openai",
+                        ModelId = "synthetic-mini",
+                        ReasoningEfforts = ["low", "medium"],
+                        ServiceTiers = [ModelServiceTiers.Standard]
+                    }
+                ]
+            },
+            Effective = new RouteModelEffectiveSelection
+            {
+                Source = RouteModelSources.Override,
+                Provider = "openai",
+                ModelId = "synthetic-pro",
+                ReasoningEffort = "high",
+                ServiceTier = ModelServiceTiers.Fast
+            }
+        };
+
+        private CommandResult<Guid> RecordSend(SendMessageCommand command)
+        {
+            Sends.Add(command);
+            var id = Guid.NewGuid();
+            var branch = command.BranchId ?? BranchA;
+            branchMessages[branch].Add(new MessageView
+            {
+                MessageId = id,
+                ProjectId = ProjectId,
+                ThreadId = id,
+                BranchId = branch,
+                AuthorPrincipalId = "user",
+                Kind = "text",
+                Body = command.Body,
+                Mentions = command.Mentions ?? [],
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+            return new CommandResult<Guid> { RequestId = "send-clone-check", CommandId = Guid.NewGuid(), Data = id };
+        }
+
+        private ProjectSnapshotView Snapshot()
+        {
+            var now = DateTimeOffset.UtcNow;
+            return new ProjectSnapshotView
+            {
+                Project = new ProjectView
+                {
+                    ProjectId = ProjectId,
+                    TeamId = TeamId,
+                    Name = isDirectHub ? sourceDisplayName : "合成克隆群",
+                    ConversationKind = isDirectHub ? ConversationKinds.Direct : ConversationKinds.Group,
+                    DirectAgentId = isDirectHub ? SourceAgentId : null,
+                    DispatchPaused = false,
+                    Version = 1,
+                    CreatedAt = now.AddDays(-1),
+                    ActiveBranchId = BranchA,
+                    BranchRevision = branchRevision
+                },
+                Members = baseMembers.ToArray(),
+                RecentMessages = branchMessages[BranchA],
+                Tasks = [],
+                ActiveRuns = [],
+                Usage = new UsageSummaryView
+                {
+                    Scope = UsageScopes.Project,
+                    ScopeId = ProjectId,
+                    InputTokens = new UsageMetricSummary { Quality = "unknown", Completeness = "unknown" },
+                    OutputTokens = new UsageMetricSummary { Quality = "unknown", Completeness = "unknown" },
+                    TotalTokens = new UsageMetricSummary { Quality = "unknown", Completeness = "unknown" },
+                    CostByCurrency = []
+                },
+                EventCursor = eventSeq,
+                GeneratedAt = now
+            };
+        }
+
+        private ConversationBranchesView BranchesView()
+        {
+            var now = DateTimeOffset.UtcNow;
+            return new ConversationBranchesView
+            {
+                ProjectId = ProjectId,
+                ActiveBranchId = BranchA,
+                BranchRevision = branchRevision,
+                Branches =
+                [
+                    new ConversationBranchView
+                    {
+                        BranchId = BranchA,
+                        ProjectId = ProjectId,
+                        Ordinal = 1,
+                        Title = "实验分支 A",
+                        TitleIsCustom = true,
+                        IsActive = true,
+                        MessageCount = branchMessages[BranchA].Count,
+                        CreatedAt = now.AddHours(-2),
+                        LastActiveAt = now.AddMinutes(-1),
+                        Version = 1
+                    },
+                    new ConversationBranchView
+                    {
+                        BranchId = BranchB,
+                        ProjectId = ProjectId,
+                        Ordinal = 2,
+                        Title = "实验分支 B",
+                        TitleIsCustom = true,
+                        IsActive = false,
+                        MessageCount = branchMessages[BranchB].Count,
+                        CreatedAt = now.AddHours(-1),
+                        LastActiveAt = now.AddMinutes(-3),
+                        Version = 1
+                    }
+                ]
+            };
+        }
+
+        private PageResult<MessageView> Page(Guid branchId) => new()
+        {
+            Items = branchMessages.TryGetValue(branchId, out var list) ? list.ToArray() : []
+        };
+
+        private async IAsyncEnumerable<ProjectEventView> ReadEvents(long after,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await foreach (var ev in events.Reader.ReadAllAsync(cancellationToken))
+            {
+                LastDeliveredSeq = ev.Seq;
+                if (ev.Seq > after) yield return ev;
+            }
+        }
+    }
+
+    private static void SetPalette(string palette)
+    {
+        var uri = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml");
+        var dicts = Application.Current.Resources.MergedDictionaries;
+        var existing = dicts.FirstOrDefault(d => d.Source is not null
+            && d.Source.OriginalString.Contains("Themes/Palette.", StringComparison.OrdinalIgnoreCase));
+        var next = new ResourceDictionary { Source = uri };
+        if (existing is not null)
+            dicts[dicts.IndexOf(existing)] = next;
+        else
+            dicts.Add(next);
+        Drain();
+    }
+
+    private static void SaveWindow(Window window, string? folder, string name)
+    {
+        if (folder is null || window.ActualWidth < 1 || window.ActualHeight < 1) return;
+        Directory.CreateDirectory(folder);
+        var dpi = VisualTreeHelper.GetDpi(window);
+        var bitmap = new RenderTargetBitmap(
+            (int)Math.Ceiling(window.ActualWidth * dpi.DpiScaleX),
+            (int)Math.Ceiling(window.ActualHeight * dpi.DpiScaleY),
+            96 * dpi.DpiScaleX, 96 * dpi.DpiScaleY, PixelFormats.Pbgra32);
+        bitmap.Render(window);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var file = File.Create(Path.Combine(folder, name));
+        encoder.Save(file);
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match) yield return match;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+
+    private static void Drain()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => frame.Continue = false);
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void WaitFor(Func<bool> condition, string what, int milliseconds = 6000)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(milliseconds);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new InvalidOperationException("timed out waiting for " + what);
+            Drain();
+            Thread.Sleep(10);
+        }
+        Drain();
+    }
+
+    private static void Pump(Task task)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!task.IsCompleted)
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("task did not complete");
+            Drain();
+            Thread.Sleep(5);
+        }
+        task.GetAwaiter().GetResult();
+        Drain();
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

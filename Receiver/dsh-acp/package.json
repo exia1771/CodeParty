@@ -1,0 +1,17 @@
+{
+  "name": "@harnesshub/dsh-acp-connector",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DeepSeek Harness自接入：把 HarnessHub 的定向事项持续送入本机 ACP 会话，并把用户决定回传到原生请求。",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "dsh-acp-connector": "./bin/connector.mjs"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\" \"../common/test/*.test.mjs\""
+  },
+  "license": "MIT"
+}

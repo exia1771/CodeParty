@@ -1,0 +1,398 @@
+using System.Collections.ObjectModel;
+using System.Windows.Input;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Decisions;
+
+namespace HarnessHub.Client.ViewModels.Decisions;
+
+/// <summary>
+/// 全部设置 → Decision API → 预设: the team's named presets (each a simple task → friend rule set). The page only lists
+/// existing presets (name, rule count, unusable rows) and expands one read-only; 新建 / 编辑 open the rule-set window,
+/// and delete asks for confirmation on the card. Group chats copy a preset with 「从预设导入」, so editing a preset
+/// later does not change groups that already imported it.
+/// </summary>
+public sealed class DecisionPresetsViewModel : ObservableObject
+{
+    private readonly ServiceGateway gateway;
+    private readonly Func<Task<Guid?>> resolveTeam;
+    private readonly List<DecisionRuleSetEditorViewModel> editors = [];
+    private readonly Dictionary<DecisionRuleSetEditorViewModel, Guid?> editorTargets = [];
+    private DecisionPresetCatalogView? catalog;
+    private Guid? teamId;
+    private bool opened, loading;
+    private long epoch;
+    private string? error;
+
+    public DecisionPresetsViewModel(ServiceGateway gateway, Func<Task<Guid?>> resolveTeam)
+    {
+        this.gateway = gateway;
+        this.resolveTeam = resolveTeam;
+        NewCommand = new RelayCommand(() => OpenEditor(null, null), () => catalog is not null && !loading);
+        RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => opened && !loading && IsSupported);
+        DismissErrorCommand = new RelayCommand(() => Error = null);
+    }
+
+    public ObservableCollection<DecisionPresetItem> Items { get; } = [];
+    public ICommand NewCommand { get; }
+    public ICommand RefreshCommand { get; }
+    public ICommand DismissErrorCommand { get; }
+    public event Action<DecisionRuleSetEditorViewModel>? EditorRequested;
+
+    public bool IsSupported => gateway.SupportsDecisionApi;
+    public bool IsUnsupported => !IsSupported;
+    public string UnsupportedText => DecisionText.UnsupportedNotice;
+    public bool ShowsNoTeam => IsSupported && opened && !loading && teamId is null && Error is null;
+    public bool IsLoading => loading && catalog is null;
+    public bool IsEmpty => IsSupported && !loading && catalog is not null && Items.Count == 0;
+
+    public string? Error
+    {
+        get => error;
+        private set
+        {
+            if (SetProperty(ref error, value)) OnPropertyChanged(nameof(HasError));
+        }
+    }
+
+    public bool HasError => Error is not null;
+
+    internal ServiceGateway Gateway => gateway;
+    internal Guid? TeamId => teamId;
+
+    public async Task OpenAsync()
+    {
+        opened = true;
+        Changed();
+        await RefreshAsync();
+    }
+
+    public void Close()
+    {
+        opened = false;
+        epoch++;
+        loading = false;
+        Changed();
+    }
+
+    public void OnConnectionChanged()
+    {
+        Changed();
+        if (opened && IsSupported) _ = RefreshAsync();
+    }
+
+    public void Reset()
+    {
+        epoch++;
+        loading = false;
+        catalog = null;
+        teamId = null;
+        Items.Clear();
+        Error = null;
+        Changed();
+    }
+
+    public async Task RefreshAsync()
+    {
+        if (!opened || loading) return;
+        if (!IsSupported)
+        {
+            Changed();
+            return;
+        }
+
+        var owner = ++epoch;
+        loading = true;
+        Changed();
+        try
+        {
+            var team = await resolveTeam();
+            if (owner != epoch) return;
+            if (team != teamId)
+            {
+                teamId = team;
+                catalog = null;
+                Items.Clear();
+            }
+
+            if (team is not { } id)
+            {
+                Error = null;
+                return;
+            }
+
+            var value = await gateway.AdminAsync(admin => admin.GetDecisionPresetsAsync(id));
+            if (owner != epoch || teamId != value.TeamId) return;
+            ApplyCatalog(value);
+            Error = null;
+            foreach (var item in Items.Where(item => item.IsExpanded)) _ = item.LoadDetailAsync(force: true);
+        }
+        catch (Exception exception)
+        {
+            if (owner == epoch) Error = UiError.From(exception).Message;
+        }
+        finally
+        {
+            if (owner == epoch)
+            {
+                loading = false;
+                Changed();
+            }
+        }
+    }
+
+    internal void ApplyCatalog(DecisionPresetCatalogView value)
+    {
+        catalog = value;
+        foreach (var stale in Items.Where(item => value.Presets.All(preset => preset.PresetId != item.PresetId)).ToArray())
+        {
+            Items.Remove(stale);
+        }
+
+        for (var index = 0; index < value.Presets.Count; index++)
+        {
+            var summary = value.Presets[index];
+            var row = Items.FirstOrDefault(item => item.PresetId == summary.PresetId);
+            if (row is null)
+            {
+                Items.Insert(Math.Min(index, Items.Count), new DecisionPresetItem(this, summary));
+            }
+            else
+            {
+                row.Update(summary);
+                var current = Items.IndexOf(row);
+                if (current != index && index < Items.Count) Items.Move(current, index);
+            }
+        }
+
+        Changed();
+    }
+
+    /// <summary>A saved preset: refresh its card from the returned detail, then re-read the catalog for ordering.</summary>
+    private void ApplySaved(DecisionPresetView value)
+    {
+        if (teamId != value.TeamId) return;
+        var summary = new DecisionPresetSummary
+        {
+            PresetId = value.PresetId,
+            Name = value.Name,
+            Version = value.Version,
+            RuleCount = value.Rules.Count,
+            InvalidRuleCount = value.Rules.Count(rule => !DecisionText.IsAvailable(rule.AgentState))
+        };
+        var row = Items.FirstOrDefault(item => item.PresetId == value.PresetId);
+        if (row is null)
+        {
+            row = new DecisionPresetItem(this, summary);
+            Items.Add(row);
+        }
+        else
+        {
+            row.Update(summary);
+        }
+
+        row.ApplyDetail(value);
+        Changed();
+        _ = RefreshAsync();
+    }
+
+    internal void OpenEditor(DecisionPresetItem? item, DecisionPresetView? detail)
+    {
+        if (teamId is not { } team || catalog is null) return;
+        var target = item?.PresetId;
+        var editor = editors.FirstOrDefault(candidate => editorTargets.GetValueOrDefault(candidate) == target);
+        if (editor is null)
+        {
+            var version = detail?.Version ?? 0;
+            editor = new DecisionRuleSetEditorViewModel(
+                item is null ? "新建预设" : $"编辑预设 · {item.Name}",
+                hasName: true,
+                detail?.Name ?? string.Empty,
+                detail?.Rules ?? [],
+                detail?.Candidates ?? catalog.Candidates,
+                "可选择团队里的常驻好友（不含已归档好友和分支临时好友）。导入到群聊时会复制规则，之后修改预设不会影响已导入的群聊。",
+                async (name, rules, key) =>
+                {
+                    var command = new SaveDecisionPresetCommand { PresetId = target, ExpectedVersion = version, Name = name!, Rules = rules };
+                    var result = await gateway.AdminAsync(admin => admin.SaveDecisionPresetAsync(team, command, new CommandOptions { IdempotencyKey = key }));
+                    ApplySaved(result.Data);
+                });
+            editors.Add(editor);
+            editorTargets[editor] = target;
+            var current = editor;
+            editor.WindowClosed += () =>
+            {
+                editors.Remove(current);
+                editorTargets.Remove(current);
+            };
+        }
+
+        EditorRequested?.Invoke(editor);
+    }
+
+    internal async Task DeleteAsync(DecisionPresetItem item)
+    {
+        if (teamId is not { } team || item.IsBusy) return;
+        if (!item.IsConfirmingDelete)
+        {
+            item.BeginConfirmation();
+            return;
+        }
+
+        item.SetBusy(true);
+        try
+        {
+            var command = new DeleteDecisionPresetCommand { ExpectedVersion = item.Version };
+            var result = await gateway.AdminAsync(admin => admin.DeleteDecisionPresetAsync(team, item.PresetId, command, new CommandOptions { IdempotencyKey = item.DeleteKey }));
+            ApplyCatalog(result.Data);
+        }
+        catch (Exception exception)
+        {
+            var failure = UiError.From(exception);
+            item.Error = failure.IsVersionConflict ? "这个预设刚刚被修改过，已刷新；确认内容后再删除。" : failure.Message;
+            if (failure.IsVersionConflict) _ = RefreshAsync();
+        }
+        finally
+        {
+            item.SetBusy(false);
+        }
+    }
+
+    private void Changed()
+    {
+        foreach (var name in new[] { nameof(IsSupported), nameof(IsUnsupported), nameof(ShowsNoTeam), nameof(IsLoading), nameof(IsEmpty) })
+        {
+            OnPropertyChanged(name);
+        }
+
+        CommandManager.InvalidateRequerySuggested();
+    }
+}
+
+/// <summary>One preset card: summary always shown; rules read lazily when expanded; 编辑 / 删除 on the card.</summary>
+public sealed class DecisionPresetItem : ObservableObject
+{
+    private readonly DecisionPresetsViewModel owner;
+    private DecisionPresetSummary summary;
+    private DecisionPresetView? detail;
+    private bool expanded, busy, loadingDetail, confirming;
+    private string? error;
+
+    public DecisionPresetItem(DecisionPresetsViewModel owner, DecisionPresetSummary summary)
+    {
+        this.owner = owner;
+        this.summary = summary;
+        EditCommand = new RelayCommand(() => _ = EditAsync(), () => !busy);
+        DeleteCommand = new RelayCommand(() => _ = owner.DeleteAsync(this), () => !busy);
+        CancelDeleteCommand = new RelayCommand(() => { confirming = false; OnPropertyChanged(nameof(IsConfirmingDelete)); }, () => !busy);
+    }
+
+    public Guid PresetId => summary.PresetId;
+    public string Name => summary.Name;
+    public int Version => summary.Version;
+    public string CountText => summary.InvalidRuleCount > 0
+        ? $"{summary.RuleCount} 条规则 · {summary.InvalidRuleCount} 条不可用"
+        : $"{summary.RuleCount} 条规则";
+    public bool HasInvalid => summary.InvalidRuleCount > 0;
+    public ObservableCollection<DecisionRuleRow> Rules { get; } = [];
+    public bool HasNoRules => detail is not null && Rules.Count == 0;
+    public bool IsLoadingDetail => loadingDetail;
+    public bool IsBusy => busy;
+    public bool IsConfirmingDelete => confirming;
+    public string DeleteKey { get; private set; } = NewDeleteKey();
+    public string HeaderAccessibleName => $"预设 {Name}，{CountText}，{(expanded ? "已展开" : "已收起")}";
+    public string EditAccessibleName => $"编辑预设 {Name}";
+    public string DeleteAccessibleName => $"删除预设 {Name}";
+    public ICommand EditCommand { get; }
+    public ICommand DeleteCommand { get; }
+    public ICommand CancelDeleteCommand { get; }
+
+    public string? Error
+    {
+        get => error;
+        set => SetProperty(ref error, value);
+    }
+
+    public bool IsExpanded
+    {
+        get => expanded;
+        set
+        {
+            if (!SetProperty(ref expanded, value)) return;
+            OnPropertyChanged(nameof(HeaderAccessibleName));
+            if (value) _ = LoadDetailAsync(force: detail is null || detail.Version != summary.Version);
+        }
+    }
+
+    internal async Task LoadDetailAsync(bool force)
+    {
+        if (owner.TeamId is not { } team || loadingDetail || (!force && detail is not null)) return;
+        loadingDetail = true;
+        OnPropertyChanged(nameof(IsLoadingDetail));
+        try
+        {
+            var value = await owner.Gateway.AdminAsync(admin => admin.GetDecisionPresetAsync(team, PresetId));
+            ApplyDetail(value);
+            Error = null;
+        }
+        catch (Exception exception)
+        {
+            Error = UiError.From(exception).Message;
+        }
+        finally
+        {
+            loadingDetail = false;
+            OnPropertyChanged(nameof(IsLoadingDetail));
+        }
+    }
+
+    internal void ApplyDetail(DecisionPresetView value)
+    {
+        if (detail is not null && value.Version < detail.Version) return;
+        detail = value;
+        Rules.Clear();
+        foreach (var rule in value.Rules) Rules.Add(new DecisionRuleRow(rule));
+        OnPropertyChanged(nameof(HasNoRules));
+    }
+
+    internal void Update(DecisionPresetSummary value)
+    {
+        if (value.Version < summary.Version) return;
+        if (value.Version != summary.Version)
+        {
+            confirming = false;
+            OnPropertyChanged(nameof(IsConfirmingDelete));
+        }
+
+        summary = value;
+        foreach (var name in new[] { nameof(Name), nameof(Version), nameof(CountText), nameof(HasInvalid), nameof(HeaderAccessibleName), nameof(EditAccessibleName), nameof(DeleteAccessibleName) })
+        {
+            OnPropertyChanged(name);
+        }
+    }
+
+    internal void BeginConfirmation()
+    {
+        confirming = true;
+        Error = null;
+        DeleteKey = NewDeleteKey();
+        OnPropertyChanged(nameof(IsConfirmingDelete));
+    }
+
+    internal void SetBusy(bool value)
+    {
+        busy = value;
+        OnPropertyChanged(nameof(IsBusy));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// <summary>The editor always starts from the latest detail (rules, candidates and version).</summary>
+    private async Task EditAsync()
+    {
+        await LoadDetailAsync(force: true);
+        if (detail is not null) owner.OpenEditor(this, detail);
+    }
+
+    private static string NewDeleteKey() => "decision-preset-delete-" + Guid.NewGuid().ToString("N");
+}

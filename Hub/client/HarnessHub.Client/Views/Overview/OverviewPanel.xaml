@@ -1,0 +1,260 @@
+<!-- 浮层磁贴（2026-11-24 Exia）：两张独立磁贴直接浮在聊天区域之上——
+     1. 合体「文件夹＋改动文件」磁贴：0 文件时收起文件区与占位只留文件夹行；有改动时恢复文件区并沿用上次记住的展开尺寸；
+     2. 完整好友列表磁贴：目标 35%、矮窗 ≤40%，列表内独立滚动。
+     空白区域无底色且不拦截命中与滚轮，确保聊天区正常点选和滚动；位置尺寸存独立文件 overview-tiles.json。 -->
+<UserControl x:Class="HarnessHub.Client.Views.Overview.OverviewPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+             xmlns:chat="clr-namespace:HarnessHub.Client.Views.Chat"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:local="clr-namespace:HarnessHub.Client.Views.Overview"
+             x:Name="Root"
+             Background="{x:Null}">
+    <UserControl.Resources>
+        <Style x:Key="BarButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="AutomationProperties.HelpText" Value="悬停查看色段介绍；按 Enter 或空格展开构成" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="Transparent" Padding="0,4"><ContentPresenter /></Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="FolderCardText" TargetType="TextBox" BasedOn="{StaticResource SelectableText}">
+            <Setter Property="IsTabStop" Value="True" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+        </Style>
+        <Style x:Key="TileResizeThumb" TargetType="Thumb">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border Background="Transparent" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="local:FloatingTile">
+            <Setter Property="Background" Value="{x:Null}" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="local:FloatingTile">
+                        <Grid Background="{x:Null}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                            <!-- 八向隐形缩放边与角（与活动浮层一致：四边 + 四角，鼠标移到边缘显示缩放光标） -->
+                            <Grid x:Name="PART_ResizeEdges" Panel.ZIndex="10" Background="{x:Null}">
+                                <Thumb x:Name="PART_ResizeLeft" Tag="Left" Style="{StaticResource TileResizeThumb}"
+                                       Width="8" Margin="-4,10,0,10" HorizontalAlignment="Left" Cursor="SizeWE" />
+                                <Thumb x:Name="PART_ResizeRight" Tag="Right" Style="{StaticResource TileResizeThumb}"
+                                       Width="8" Margin="0,10,-4,10" HorizontalAlignment="Right" Cursor="SizeWE" />
+                                <Thumb x:Name="PART_ResizeTop" Tag="Top" Style="{StaticResource TileResizeThumb}"
+                                       Height="8" Margin="10,-4,10,0" VerticalAlignment="Top" Cursor="SizeNS" />
+                                <Thumb x:Name="PART_ResizeBottom" Tag="Bottom" Style="{StaticResource TileResizeThumb}"
+                                       Height="8" Margin="10,0,10,-4" VerticalAlignment="Bottom" Cursor="SizeNS" />
+                                <Thumb x:Name="PART_ResizeTopLeft" Tag="TopLeft" Style="{StaticResource TileResizeThumb}"
+                                       Width="14" Height="14" Margin="-4,-4,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" Cursor="SizeNWSE" />
+                                <Thumb x:Name="PART_ResizeTopRight" Tag="TopRight" Style="{StaticResource TileResizeThumb}"
+                                       Width="14" Height="14" Margin="0,-4,-4,0" HorizontalAlignment="Right" VerticalAlignment="Top" Cursor="SizeNESW" />
+                                <Thumb x:Name="PART_ResizeBottomLeft" Tag="BottomLeft" Style="{StaticResource TileResizeThumb}"
+                                       Width="14" Height="14" Margin="-4,0,0,-4" HorizontalAlignment="Left" VerticalAlignment="Bottom" Cursor="SizeNESW" />
+                                <Thumb x:Name="PART_ResizeBottomRight" Tag="BottomRight" Style="{StaticResource TileResizeThumb}"
+                                       Width="14" Height="14" Margin="0,0,-4,-4" HorizontalAlignment="Right" VerticalAlignment="Bottom" Cursor="SizeNWSE" />
+                            </Grid>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Background="{x:Null}">
+        <!-- 只有弹出的独立全景浮窗保留底板；浮在主窗口 / 会话窗口聊天区上方时无整栏底板，空白穿透到聊天 -->
+        <controls:GlassCard CornerRadius="0" HasShadow="True" IsHitTestVisible="False"
+                            Visibility="{Binding IsFloating, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
+        <DockPanel x:Name="GroupHost" DataContext="{Binding SelectedGroup}" Margin="0" Background="{x:Null}">
+            <TextBlock DockPanel.Dock="Top" Text="选择一个会话查看全景" Style="{StaticResource Text.Caption}" Margin="16,16,0,0"
+                       IsHitTestVisible="False"
+                       Visibility="{Binding Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}" />
+
+            <local:OverviewTileLayout x:Name="Tiles" Background="{x:Null}"
+                                      Visibility="{Binding Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
+                                      HasFiles="{Binding Work.HasFiles, FallbackValue=False}">
+                <!-- ============ 磁贴 1：合体「文件夹＋改动文件」—— 0 文件时只留文件夹行，有改动时展开文件区并沿用记住的尺寸 ============ -->
+                <local:FloatingTile x:Name="WorkspaceFilesTile" local:OverviewTileLayout.Role="WorkspaceFiles"
+                                    CanResizeVertical="{Binding HasFiles, ElementName=Tiles}"
+                                    AutomationProperties.Name="文件夹与改动文件磁贴">
+                    <Grid>
+                        <Border CornerRadius="16" Background="{DynamicResource Brush.Card.Underlay}" Effect="{DynamicResource Effect.Card}" IsHitTestVisible="False" />
+                        <controls:LiquidBorder CornerRadius="16" Background="{DynamicResource Brush.Liquid.Panel}"
+                                               BorderBrush="{DynamicResource Brush.Liquid.Rim}" BorderThickness="1">
+                            <DockPanel>
+                                <!-- 上部：工作区文件夹单行（拖柄 · 图标 · 目录名 marquee · 更换文件夹按钮） -->
+                                <Grid x:Name="FolderSection" DockPanel.Dock="Top" DataContext="{Binding Resources}">
+                                    <Border CornerRadius="15,15,0,0" Background="{DynamicResource Brush.Aurora}" IsHitTestVisible="False" />
+                                    <Border CornerRadius="15,15,0,0" Background="{DynamicResource Brush.Card.Sheen}" IsHitTestVisible="False" />
+                                    <Border x:Name="FolderBindingCard" CornerRadius="15" Background="Transparent" Padding="6,7,6,7"
+                                            local:FloatingTile.IsDragHandle="True"
+                                            ToolTip="双击标头空白处将磁贴归位">
+                                        <StackPanel VerticalAlignment="Center">
+                                            <DockPanel x:Name="FolderRow" Background="Transparent" Cursor="SizeAll" local:FloatingTile.IsDragSurface="True">
+                                                <!-- 拖动抓手：单指拖动移动磁贴，双击恢复默认位置 -->
+                                                <Border x:Name="WorkspaceDragGrip" DockPanel.Dock="Left" Width="12" Margin="0,0,4,0"
+                                                        Background="Transparent" Cursor="SizeAll" VerticalAlignment="Stretch"
+                                                        local:FloatingTile.IsDragHandle="True"
+                                                        ToolTip="拖动移动磁贴，双击重置位置" AutomationProperties.Name="拖动文件夹与改动文件磁贴">
+                                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False" Opacity="0.45">
+                                                        <Ellipse Width="3" Height="3" Margin="0,1.5" Fill="{DynamicResource Brush.TextMuted}" />
+                                                        <Ellipse Width="3" Height="3" Margin="0,1.5" Fill="{DynamicResource Brush.TextMuted}" />
+                                                        <Ellipse Width="3" Height="3" Margin="0,1.5" Fill="{DynamicResource Brush.TextMuted}" />
+                                                    </StackPanel>
+                                                </Border>
+                                                <!-- 双击图标打开文件夹；拖动图标区域同样移动整张磁贴 -->
+                                                <Border x:Name="FolderIcon" DockPanel.Dock="Left" Width="28" Height="28" CornerRadius="8" VerticalAlignment="Center"
+                                                        local:FloatingTile.BlocksHeaderReset="True"
+                                                        Background="{DynamicResource Brush.Hero.Accent}" PreviewMouseLeftButtonDown="OnOpenFolder"
+                                                        ToolTip="{Binding FolderHint}" AutomationProperties.Name="打开会话文件夹" AutomationProperties.HelpText="{Binding FolderHint}">
+                                                    <controls:HubIcon Kind="Folder" Width="15" Height="15" Foreground="{DynamicResource Brush.OnHero}" />
+                                                </Border>
+                                                <!-- 更换文件夹：只留图标；可用时悬停说明更换的后果，锁定时说明原因（禁用也显示提示） -->
+                                                <Button x:Name="ChooseFolderButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30"
+                                                        Margin="6,0,0,0" VerticalAlignment="Center" Click="OnChooseFolder"
+                                                        DataContext="{Binding DataContext.SelectedGroup.WorkspaceSessions, ElementName=Root}"
+                                                        ToolTip="{Binding ChangeFolderHint, FallbackValue=更换文件夹}" ToolTipService.ShowOnDisabled="True"
+                                                        AutomationProperties.Name="更换文件夹…"
+                                                        AutomationProperties.HelpText="{Binding ChangeFolderHint}"
+                                                        IsEnabled="{Binding CanChangeFolder, FallbackValue=False}">
+                                                    <controls:HubIcon Kind="Edit" Width="14" Height="14" />
+                                                </Button>
+                                                <!-- 目录名：平时单行、右端淡出；确实溢出时鼠标悬停或键盘聚焦才横向滚动，离开复位；拖动可直接移动整张磁贴，双击或回车打开文件夹 -->
+                                                <controls:MarqueeText x:Name="FolderNameMarquee" Margin="10,0,0,0" VerticalAlignment="Center">
+                                                    <TextBox x:Name="FolderNameText" Text="{Binding DataContext.SelectedGroup.FolderDisplayName, ElementName=Root, Mode=OneWay}"
+                                                             Style="{StaticResource FolderCardText}" Cursor="SizeAll" FontSize="13.5" FontWeight="SemiBold" TextWrapping="NoWrap"
+                                                             Foreground="{DynamicResource Brush.Text}" PreviewMouseDoubleClick="OnOpenFolder" AutomationProperties.Name="文件夹名称"
+                                                             AutomationProperties.HelpText="{Binding DataContext.SelectedGroup.FolderDisplayPath, ElementName=Root}"
+                                                             Tag="{Binding DataContext.SelectedGroup, ElementName=Root}" ToolTipService.InitialShowDelay="400">
+                                                        <!-- 提示不在视觉树里：经 PlacementTarget.Tag 取当前会话，显示完整路径 -->
+                                                        <TextBox.ToolTip>
+                                                            <ToolTip x:Name="FolderTip" MaxWidth="420" DataContext="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource Self}}">
+                                                                <StackPanel>
+                                                                    <TextBlock x:Name="FolderPathText" Text="{Binding FolderDisplayPath, TargetNullValue=接入端默认工作区}"
+                                                                               FontFamily="{StaticResource Font.Code}" FontSize="11.5" TextWrapping="Wrap" />
+                                                                    <TextBlock Text="双击打开文件夹" FontSize="11" Margin="0,6,0,0" Opacity="0.75" />
+                                                                </StackPanel>
+                                                            </ToolTip>
+                                                        </TextBox.ToolTip>
+                                                        <TextBox.InputBindings>
+                                                            <KeyBinding Key="Enter" Command="{Binding OpenFolderCommand}" />
+                                                        </TextBox.InputBindings>
+                                                    </TextBox>
+                                                </controls:MarqueeText>
+                                            </DockPanel>
+                                            <!-- 只在需要处理时出现的行：远端浏览受限 / 提交中 / 错误 -->
+                                            <StackPanel DataContext="{Binding DataContext.SelectedGroup.WorkspaceSessions, ElementName=Root}"
+                                                        Visibility="{Binding DataContext.SelectedGroup.WorkspaceSessions, ElementName=Root, Converter={StaticResource VisibleWhen}}">
+                                                <TextBox Text="{Binding BrowseNotice, Mode=OneWay}" TextWrapping="Wrap" Margin="2,6,0,0" Style="{StaticResource FolderCardText}"
+                                                         Visibility="{Binding BrowseNotice, Converter={StaticResource VisibleWhen}}" />
+                                                <TextBox Text="正在提交…" Style="{StaticResource FolderCardText}" Margin="2,6,0,0"
+                                                         Visibility="{Binding IsBusy, Converter={StaticResource VisibleWhen}}" />
+                                                <TextBox Text="{Binding Error, Mode=OneWay}" Style="{StaticResource FolderCardText}" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="2,6,0,0"
+                                                         behaviors:LiveRegion.IsLive="True" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+                                            </StackPanel>
+                                            <!-- 文件夹读不出来的原因仍写在卡里，并给“重新读取” -->
+                                            <DockPanel x:Name="FolderReadError" Margin="2,6,0,0" Visibility="{Binding TreeError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="6,-4,0,-4"
+                                                        ToolTip="重新读取文件夹" AutomationProperties.Name="重新读取文件夹" Command="{Binding RefreshTreeCommand}">
+                                                    <controls:HubIcon Kind="Refresh" Width="14" Height="14" />
+                                                </Button>
+                                                <TextBlock Text="{Binding TreeError}" FontSize="12.5" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
+                                                           behaviors:LiveRegion.IsLive="True" />
+                                            </DockPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+
+                                <!-- 下部改动文件区（无细分隔线）：0 文件时连同占位一起 Collapsed，有改动时自动恢复 -->
+                                <ScrollViewer x:Name="OverviewScroll" Style="{StaticResource PageScrollViewer}"
+                                              Margin="0" Padding="0" VerticalScrollBarVisibility="Disabled"
+                                              Visibility="{Binding Work.HasFiles, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="*" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <local:SessionWorkView x:Name="WorkView" ShowsPlans="False" CompactFilesTile="True"
+                                                               CompactFilesCollapsed="{Binding FilesCollapsed, ElementName=Tiles}"
+                                                               DataContext="{Binding Work}" Group="{Binding DataContext, ElementName=GroupHost}" />
+                                        <StackPanel x:Name="ArtifactsSection" Grid.Row="1" DataContext="{Binding Resources}">
+                                        <StackPanel Visibility="{Binding DataContext.SelectedGroup.ShowsArtifacts, ElementName=Root, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock Text="好友交来的成果" Style="{StaticResource Text.Section}" Margin="4,18,0,8" />
+                                        <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Margin="4,0,0,6"
+                                                   Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" FontSize="12.5" Margin="4,0,0,6" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
+                                                   Visibility="{Binding Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                        <TextBlock Text="暂无成果" Style="{StaticResource Text.Caption}" Margin="4,0,0,6"
+                                                   Visibility="{Binding HasArtifacts, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}" />
+                                        <ItemsControl ItemsSource="{Binding Artifacts}" Focusable="False">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Style="{StaticResource SubCard}" Margin="0,0,0,8">
+                                                        <StackPanel>
+                                                            <DockPanel>
+                                                                <TextBlock DockPanel.Dock="Right" Text="{Binding TimeText}" Style="{StaticResource Text.Caption}"
+                                                                           Foreground="{DynamicResource Brush.TextSubtle}" />
+                                                                <TextBlock Text="{Binding TaskTitle}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                                           Foreground="{DynamicResource Brush.Text}" />
+                                                            </DockPanel>
+                                                            <TextBlock x:Name="LocationText" Text="{Binding Location}" FontFamily="{StaticResource Font.Code}" FontSize="12" Margin="0,4,0,0"
+                                                                       TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}"
+                                                                       Visibility="{Binding CanOpen, Converter={StaticResource CollapsedWhen}}" />
+                                                            <Button Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Margin="-8,0,0,-2" Padding="8,2"
+                                                                    Command="{Binding DataContext.OpenLocationCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                    CommandParameter="{Binding}"
+                                                                    AutomationProperties.Name="{Binding Location, StringFormat=打开文件：{0}}"
+                                                                    Visibility="{Binding CanOpen, Converter={StaticResource VisibleWhen}}">
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <TextBlock Text="&#xE8E5;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                                                    <TextBlock Text="{Binding Location}" FontFamily="{StaticResource Font.Code}" FontSize="12" TextWrapping="Wrap" TextDecorations="Underline" />
+                                                                </StackPanel>
+                                                            </Button>
+                                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                                            <Button Style="{StaticResource IconButton}" ToolTip="复制位置" HorizontalAlignment="Left" Margin="-8,4,0,-4"
+                                                                    Command="{Binding DataContext.CopyLocationCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                    CommandParameter="{Binding}" AutomationProperties.Name="{Binding Location, StringFormat=复制位置：{0}}" ><controls:HubIcon Kind="Copy" /></Button>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        </StackPanel>
+                                        </StackPanel>
+                                    </Grid>
+                                </ScrollViewer>
+                            </DockPanel>
+                        </controls:LiquidBorder>
+                    </Grid>
+                </local:FloatingTile>
+
+                <!-- ============ 磁贴 2：完整好友列表（复用全成员卡：资料 / 详情 / 停止继续 / 右键菜单 / 邀请），独立滚动与底板阴影 ============ -->
+                <local:FloatingTile x:Name="FriendsTile" local:OverviewTileLayout.Role="Friends"
+                                    AutomationProperties.Name="好友列表磁贴">
+                    <Grid>
+                        <Border CornerRadius="{StaticResource MemberPanelRadius}" Background="{DynamicResource Brush.Card.Underlay}"
+                                Effect="{DynamicResource Effect.Floating}" IsHitTestVisible="False" />
+                        <chat:ActivityOverflowView x:Name="FriendsList"
+                                                   Host="{Binding DataContext, ElementName=Root}" FillsHost="True" KeepOpenOnNavigation="True" ShowsClose="False" />
+                    </Grid>
+                </local:FloatingTile>
+            </local:OverviewTileLayout>
+        </DockPanel>
+    </Grid>
+</UserControl>

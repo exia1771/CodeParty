@@ -1,0 +1,12 @@
+# Review CLOUDFLARE.md before use. Replace all three placeholders.
+# This is a locally-managed named tunnel, not a Quick Tunnel.
+tunnel: <TUNNEL-UUID>
+credentials-file: /home/<linux-user>/.cloudflared/<TUNNEL-UUID>.json
+
+ingress:
+  - hostname: hub.example.com
+    path: ^/desktop/v1(/.*)?$
+    service: http://127.0.0.1:5617
+    originRequest:
+      httpHostHeader: localhost
+  - service: http_status:404

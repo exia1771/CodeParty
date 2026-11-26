@@ -1,0 +1,204 @@
+using System.Runtime.CompilerServices;
+using HarnessHub.Client.Data.Connection;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Receivers;
+using HarnessHub.Remote;
+
+namespace HarnessHub.Client.Data;
+
+/// <summary>
+/// Entry point to the HarnessHub services (remote proxies of the shared contracts). Every call is moved
+/// off the Dispatcher so the UI never waits on the network or on storage.
+/// <para>
+/// With a <see cref="ServerConnection"/> this is a switchable facade: each call captures the connection's
+/// current <see cref="ServiceSet"/> once, when it starts, so its arguments and its target always belong to
+/// the same connection generation. A call that started before a switch keeps its old (then disposed) set
+/// and fails instead of silently reaching the new server. Connection-level failures also update the
+/// visible connection state; the caller still receives the exception.
+/// </para>
+/// </summary>
+public sealed class ServiceGateway
+{
+    private readonly Func<ServiceSet?> current;
+    private readonly ServerConnection? connection;
+    private readonly MetaEntriesView? fixedEntries;
+    private readonly IReadOnlyList<string>? fixedUiCapabilities;
+
+    /// <summary>Fixed services (in-memory checks): one generation, never switched.</summary>
+    public ServiceGateway(
+        IQueryService queries,
+        ICommandService commands,
+        IAdminService admin,
+        IEventStreamService events,
+        IReceiverResourceService? resources = null,
+        MetaEntriesView? entries = null,
+        IReadOnlyList<string>? uiCapabilities = null)
+    {
+        var fixedSet = new ServiceSet(0, null, null, queries, commands, admin, events, resources);
+        current = () => fixedSet;
+        fixedEntries = entries;
+        fixedUiCapabilities = uiCapabilities;
+    }
+
+    internal ServiceGateway(Func<ServiceSet?> current, ServerConnection? connection)
+    {
+        this.current = current;
+        this.connection = connection;
+    }
+
+    /// <summary>The current connection generation; async results started under another one are stale.</summary>
+    public long Generation => current()?.Generation ?? 0;
+
+    /// <summary>Fixed in-memory services are probed by their contract; remote services advertise this entry in meta.</summary>
+    public bool SupportsBranchPermissionSettings => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { BranchPermissionSettings: true, BranchPermissionUnified: true };
+
+    /// <summary>Older services can change individual native sessions without supporting durable common defaults.</summary>
+    public bool SupportsLivePermissionModes => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { LivePermissionModes: true };
+
+    /// <summary>Branch-scoped temporary friend cloning and GetBranchMembersAsync support.</summary>
+    public bool SupportsFriendClones => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { FriendClones: true };
+
+    internal bool SupportsConversationReceiverRouting => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { ConversationReceiverRouting: true };
+
+    /// <summary>Subagent operation history (<c>GetBackgroundTaskHistoryAsync</c>) support advertised in Hub meta.</summary>
+    public bool SupportsBackgroundTaskHistory => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBackgroundTaskHistory: true };
+
+    public bool SupportsBrowserPreviews => (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBrowserPreviews: true };
+
+    /// <summary>Live webpage drafts are opt-in; older services are never polled for this feature.</summary>
+    public bool SupportsWebDrafts => (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverWebDrafts: true };
+
+    /// <summary>Absolute-path remote directory browsing (<c>ReceiverDirectoryQuery.AbsolutePath</c>) advertised in Hub meta.</summary>
+    public bool SupportsAbsoluteDirectoryBrowse => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverDirectoryAbsolute: true };
+
+    /// <summary>
+    /// Decision API settings, group rules and server proxy (meta.ui_capabilities contains <c>decision-api/1</c>).
+    /// Older services never get these admin calls; fixed in-memory services must opt in explicitly.
+    /// </summary>
+    public bool SupportsDecisionApi =>
+        (connection?.Meta?.UiCapabilities ?? fixedUiCapabilities)?.Contains(Contracts.Decisions.DecisionContract.Capability, StringComparer.Ordinal) == true;
+
+    public bool HasPermissionMetadata => connection is null || connection.Meta is not null;
+    /// <summary>
+    /// Effective attachment count from the connected service's <c>Meta.Limits.AttachmentsPerMessage</c>.
+    /// In-memory checks get this build's ceiling; a real connection that has not probed yet is optimistic
+    /// until the next <see cref="ServerConnection.Connected"/> applies the published value; a service that
+    /// predates the field (or publishes 0) keeps the legacy 4.
+    /// </summary>
+    public int AttachmentsPerMessageLimit
+    {
+        get
+        {
+            if (connection?.Meta is not { } meta) return ComposerAttachmentReader.MaxCount;
+            var published = meta.Limits.AttachmentsPerMessage;
+            return published <= 0
+                ? ComposerAttachmentReader.LegacyMaxCount
+                : Math.Min(published, ComposerAttachmentReader.MaxCount);
+        }
+    }
+
+
+    public IEventStreamService Events => events ??= new GenerationEvents(this);
+
+    private IEventStreamService? events;
+
+    /// <summary>The remote byte access for avatars and attachments; null for in-memory checks.</summary>
+    public IRemoteFiles? Files => connection;
+
+    public Task<T> QueryAsync<T>(Func<IQueryService, CancellationToken, Task<T>> call, CancellationToken cancellationToken)
+    {
+        var set = Capture();
+        return Observe(set, Task.Run(() => call(set.Queries, cancellationToken), cancellationToken));
+    }
+
+    /// <summary>Commands are not cancelled once sent; the result (or its replay) decides the outcome.</summary>
+    public Task<T> CommandAsync<T>(Func<ICommandService, Task<T>> call)
+    {
+        var set = Capture();
+        return Observe(set, Task.Run(() => call(set.Commands)));
+    }
+
+    /// <summary>All stages of a send use the same captured connection, including its attachment transport and limits.</summary>
+    internal Task<T> MessageSendAsync<T>(Func<ICommandService, RemoteServiceFactory?, MetaView?, Task<T>> call)
+    {
+        var set = Capture();
+        return Observe(set, call(set.Commands, set.Factory, set.Factory?.ProbedMeta));
+    }
+
+    public Task<T> AdminAsync<T>(Func<IAdminService, Task<T>> call)
+    {
+        var set = Capture();
+        return Observe(set, Task.Run(() => call(set.Admin)));
+    }
+
+    public Task<ReceiverResourceResult> ResourceAsync(Guid projectId, ReceiverResourceQuery query, CancellationToken cancellationToken)
+    {
+        var set = Capture();
+        return Observe(set, Task.Run(() => set.Resources is null
+            ? throw new InvalidOperationException("此版本尚未连接远端文件浏览服务。")
+            : set.Resources.BrowseAsync(projectId, query, cancellationToken), cancellationToken));
+    }
+
+    private ServiceSet Capture() => current() ?? throw new ServerNotConnectedException();
+
+    private async Task<T> Observe<T>(ServiceSet set, Task<T> call)
+    {
+        if (connection is null)
+        {
+            return await call;
+        }
+
+        try
+        {
+            return await call;
+        }
+        catch (Exception exception)
+        {
+            connection.Observe(exception, set);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Opens each stream on the set that is current when reading starts and reports failures to the connection.
+    /// After a switch the reader's retry opens a stream on the new set.
+    /// </summary>
+    private sealed class GenerationEvents(ServiceGateway owner) : IEventStreamService
+    {
+        public async IAsyncEnumerable<ProjectEventView> ReadAsync(
+            Guid projectId,
+            long after,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            var set = owner.Capture();
+            await using var enumerator = set.Events.ReadAsync(projectId, after, cancellationToken).GetAsyncEnumerator(cancellationToken);
+            while (true)
+            {
+                bool hasNext;
+                try
+                {
+                    hasNext = await enumerator.MoveNextAsync();
+                }
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    owner.connection?.Observe(exception, set, isEventStream: true);
+                    throw;
+                }
+
+                if (!hasNext)
+                {
+                    yield break;
+                }
+
+                yield return enumerator.Current;
+            }
+        }
+    }
+}

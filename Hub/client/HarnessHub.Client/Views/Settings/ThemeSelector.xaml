@@ -1,0 +1,13 @@
+<UserControl x:Class="HarnessHub.Client.Views.Settings.ThemeSelector"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Width="288" HorizontalAlignment="Left">
+    <Border Style="{StaticResource SettingsSegmentGroup}">
+        <!-- An unnamed group is scoped to this parent, so separate instances never uncheck each other. -->
+        <UniformGrid Columns="3">
+            <RadioButton Style="{StaticResource SettingsSegment}" Content="跟随系统" IsChecked="{Binding IsSystemTheme}" />
+            <RadioButton Style="{StaticResource SettingsSegment}" Content="浅色" IsChecked="{Binding IsLightTheme}" />
+            <RadioButton Style="{StaticResource SettingsSegment}" Content="深色" IsChecked="{Binding IsDarkTheme}" />
+        </UniformGrid>
+    </Border>
+</UserControl>

@@ -1,0 +1,41 @@
+<!-- App-wide implicit styles that must win over Fluent. AppearanceManager places this last in each cached theme
+     bundle, so it is the last word for these control types in every window. -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:controls="clr-namespace:HarnessHub.Client.Controls">
+    <!-- 悬浮提示（2026-11-02 用户：“悬浮提示全部都是在左下角，我的鼠标很大，完全看不全文字”）：
+         不再跟着鼠标出现在光标右下，而是贴在目标元素正上方，大号指针不会盖住文字；放不下时 WPF 自动翻到下方。
+         卡片底 + 细边 + 圆角，长文字换行。 -->
+    <Style TargetType="ToolTip">
+        <Setter Property="Placement" Value="Top" />
+        <Setter Property="VerticalOffset" Value="-6" />
+        <Setter Property="HasDropShadow" Value="False" />
+        <!-- Brush.Tip.Text 而不是 Brush.Text：提示框的资源查找经过目标元素，“我”的气泡里 Brush.Text 是白色，会在白底上变成空白框 -->
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Tip.Text}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Tip}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
+        <Setter Property="Padding" Value="10,6" />
+        <Setter Property="MaxWidth" Value="380" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToolTip">
+                    <Grid Margin="10">
+                        <Border CornerRadius="8" Background="{TemplateBinding Background}" Effect="{DynamicResource Effect.Raised}" />
+                        <controls:LiquidBorder CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter>
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="TextWrapping" Value="Wrap" />
+                                    </Style>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
+                        </controls:LiquidBorder>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>

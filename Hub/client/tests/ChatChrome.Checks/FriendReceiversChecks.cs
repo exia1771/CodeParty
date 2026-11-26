@@ -1,0 +1,1877 @@
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.Data.Connection;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Views;
+using HarnessHub.Client.Views.Members;
+using HarnessHub.Client.Views.Shell;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
+
+internal static class FriendReceiversChecks
+{
+    public static void Run(string? screenshots)
+    {
+        CheckListAndReceiverProfileMetadata();
+        CheckPairingWindowIssueCopyAndRefresh();
+        CheckCredentialScopeAcrossGeneration();
+        CheckCreateGroupWorkflowAndRemoteDirectoryPicker();
+        CheckRemoteDirectoryPickerAddressBarThemesAndAbsoluteMode();
+        CheckOutsideBrowseRootVerificationAndOneTimeConfirmation();
+        CheckLockedReceiverReadOnlyWindow();
+        CheckResizableWindowsAndRailPreservation();
+        CheckDialogHostModelessAndCloseReentrancy();
+        CheckEditFriendDialogIntegration();
+        Console.WriteLine("PASS: pairing token window, receiver profiles, resizable dialogs, rail preservation, create-group per-row directories, remote directory picker and locked receiver read-only view");
+    }
+
+    private static void CheckListAndReceiverProfileMetadata()
+    {
+        using var f = new Fixture();
+        var onlineId = f.AddExisting(f.Agent, "公司工作机", @"D:\Work\Repo", isOnline: true, harnessName: "Codex",
+            activeTokens: 2, lastSeen: DateTimeOffset.Now.AddSeconds(-20), pathKind: "windows", browseRoots: [@"D:\Work"]);
+        var offlineId = f.AddExisting(f.Agent, "家里 WSL", "/home/dev/repo", isOnline: false, harnessName: "DSH",
+            activeTokens: 1, lastSeen: DateTimeOffset.Now.AddMinutes(-12), pathKind: "posix", browseRoots: ["/home/dev"]);
+        var pendingId = f.AddExisting(f.Agent, displayName: null, workspaceRoot: null, isOnline: false, harnessName: null,
+            activeTokens: 1, lastSeen: null, receiverPending: true, canInvite: false);
+        f.AddExisting(f.Agent, "已撤销旧端", @"D:\Old", isOnline: false, revokedAt: DateTimeOffset.Now.AddHours(-1));
+        f.AddExisting(f.OtherAgent, "其他好友的端", @"D:\Other", isOnline: true);
+
+        Wait(f.Model.OpenAsync(f.Agent, f.Team, "合成好友"));
+        Assert(f.Model.Receivers.Count == 3 && f.Model.HasReceivers, "expected 3 non-revoked receivers for the edited friend");
+        Assert(f.Model.Receivers[0].ConnectorId == onlineId && f.Model.Receivers[0].IsOnline && f.Model.Receivers[0].OnlineStatusText == "在线",
+            "online receiver should be ordered first");
+        Assert(f.Model.Receivers[0].WorkspaceLine == @"默认目录：D:\Work\Repo" && f.Model.Receivers[0].PathKindLabel == "Windows",
+            "receiver default workspace or path kind was not shown");
+
+        var offline = f.Model.Receivers.Single(item => item.ConnectorId == offlineId);
+        Assert(offline.IsOffline && offline.OnlineStatusText == "离线" && offline.PathKindLabel == "Linux / WSL" && offline.HasBrowseRoots,
+            "offline POSIX receiver metadata was not projected");
+
+        var pending = f.Model.Receivers.Single(item => item.ConnectorId == pendingId);
+        Assert(pending.IsPending && !pending.IsOnline && pending.OnlineStatusText == "等待配对",
+            "pending pairing connector did not show pending status");
+
+        var panel = new FriendReceiversPanel { DataContext = f.Model };
+        var window = new Window
+        {
+            Content = panel,
+            Width = 480,
+            Height = 600,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Title = "HarnessHub synthetic friend receivers list check"
+        };
+        window.Show();
+        try
+        {
+            Drain();
+            var pairingButton = (Button)panel.FindName("OpenPairingButton");
+            var refreshButton = (Button)panel.FindName("RefreshReceiversButton");
+            Assert(new ButtonAutomationPeer(pairingButton).GetName() == "生成配对 Token", "pairing button lost accessible name");
+            Assert(new ButtonAutomationPeer(refreshButton).GetName() == "刷新接收端列表", "refresh button lost accessible name");
+            Assert(panel.FindName("AddReceiverCard") is null, "inline add receiver form should be replaced by standalone pairing window");
+
+            pairingButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            var pairingWindow = window.OwnedWindows.OfType<ReceiverPairingWindow>().Single();
+            Assert(pairingWindow.IsVisible && pairingWindow.ShowInTaskbar && !ComponentDispatcher.IsThreadModal,
+                "pairing should be an independently usable window");
+            pairingWindow.WindowState = WindowState.Minimized;
+            pairingButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Assert(window.OwnedWindows.OfType<ReceiverPairingWindow>().Single() == pairingWindow
+                && pairingWindow.WindowState == WindowState.Normal, "opening pairing again duplicated it or did not restore it");
+            var lateReceiver = f.AddExisting(f.Agent, "关闭时新连接", @"D:\Work", isOnline: true);
+            pairingWindow.Close();
+            Until(() => f.Model.Receivers.Any(item => item.ConnectorId == lateReceiver));
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static void CheckPairingWindowIssueCopyAndRefresh()
+    {
+        using var f = new Fixture();
+        Wait(f.Model.OpenAsync(f.Agent, f.Team, "测试好友"));
+
+        var pairing = f.Model.CreatePairingViewModel()
+            ?? throw new InvalidOperationException("CreatePairingViewModel returned null for an opened friend.");
+        var window = new ReceiverPairingWindow(null, pairing) { ShowActivated = false };
+        window.Show();
+        try
+        {
+            Drain();
+            Assert(window.ResizeMode == ResizeMode.CanResize && window.SizeToContent == SizeToContent.Manual,
+                "ReceiverPairingWindow must support free bidirectional resizing");
+
+            // Transient failure reuses the same idempotency key on retry.
+            f.FailNextPairing = true;
+            Wait(pairing.IssueAsync());
+            Assert(f.PairingCalls.Count == 1 && !pairing.HasIssuedToken && pairing.Error is { Length: > 0 },
+                "failed pairing did not surface error");
+            var firstKey = f.PairingCalls[0].Key;
+
+            // Replay redaction (Token == null) rotates key and recovers plaintext token.
+            f.ReturnNullTokenOnce = true;
+            Wait(pairing.IssueAsync());
+            Assert(f.PairingCalls.Count == 3 && f.PairingCalls[1].Key == firstKey && f.PairingCalls[2].Key != firstKey,
+                "pairing retry or replay-redaction recovery did not manage idempotency keys properly");
+            Assert(pairing.HasIssuedToken && pairing.IssuedToken == "SYNTHETIC_PAIRING_TOKEN_1",
+                "pairing window did not surface the issued token");
+
+            var tokenBox = (TextBox)window.FindName("IssuedTokenBox");
+            Assert(tokenBox.IsReadOnly && tokenBox.Text == "SYNTHETIC_PAIRING_TOKEN_1", "token box did not display read-only token");
+            pairing.CopyTokenCommand.Execute(null);
+            Drain();
+            Assert(f.LastCopiedText == "SYNTHETIC_PAIRING_TOKEN_1" && pairing.CopyStatus == "Token 已复制",
+                "copy token command did not copy pairing token");
+
+            // Receiver connects on remote machine -> clicking refresh updates the friend's receiver list.
+            var newConn = f.AddExisting(f.Agent, "新连上的办公机", @"C:\Projects", isOnline: true, pathKind: "windows", browseRoots: [@"C:\Projects"]);
+            Wait(pairing.RefreshReceiversAsync());
+            Assert(f.Model.Receivers.Any(item => item.ConnectorId == newConn && item.IsOnline),
+                "refreshing from pairing window did not update the friend's receiver list");
+            Assert(f.ConnectorsChangedCount >= 1, "refreshing receivers did not notify downstream model settings");
+        }
+        finally
+        {
+            window.Close();
+        }
+
+        Assert(!pairing.HasIssuedToken && pairing.IssuedToken is null, "closing ReceiverPairingWindow did not wipe plaintext token");
+    }
+
+    private static void CheckCredentialScopeAcrossGeneration()
+    {
+        using var f = new Fixture();
+        ServiceSet? current = null;
+        var replacementCalls = 0;
+        var replacement = ModelSettingsServiceProxy.Make<IAdminService>((method, _) =>
+        {
+            replacementCalls++;
+            throw new InvalidOperationException("stale credential operation reached another generation");
+        });
+        // The old server's replay response would normally trigger another issue call for a fresh token.
+        var oldAdmin = ModelSettingsServiceProxy.Make<IAdminService>((method, args) =>
+        {
+            var result = method.Invoke(f.Admin, args);
+            current = current! with { Generation = 2, Admin = replacement };
+            return result;
+        });
+        current = new ServiceSet(1, null, null,
+            ModelSettingsServiceProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            oldAdmin,
+            ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)), null);
+        var gateway = new ServiceGateway(() => current, null);
+        f.ReturnNullTokenOnce = true;
+        using var pairing = new ReceiverPairingViewModel(gateway, f.Agent, "旧连接好友");
+        Wait(pairing.IssueAsync());
+        Assert(f.PairingCalls.Count == 1 && replacementCalls == 0 && !pairing.HasIssuedToken && !pairing.CanIssue,
+            "a replay-redacted pairing response continued issuing credentials across a connection generation change");
+
+        // AccessSetup also consists of more than one RPC (create connector, then issue the token).
+        var connectorId = f.AddExisting(f.Agent, "为旧连接创建", null, isOnline: true);
+        var connector = f.Connectors.Single(item => item.ConnectorId == connectorId);
+        var createAdmin = ModelSettingsServiceProxy.Make<IAdminService>((method, _) =>
+        {
+            Assert(method.Name == nameof(IAdminService.CreateConnectorAsync), "unexpected access setup call: " + method.Name);
+            current = current! with { Generation = 4, Admin = replacement };
+            return Task.FromResult(Result(connector));
+        });
+        current = current with { Generation = 3, Admin = createAdmin };
+        var access = new AccessSetupViewModel(gateway, new TeamRoleCatalog(gateway, () => Task.FromResult<Guid?>(f.Team)));
+        var friend = new MemberViewModel("旧连接好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = f.Agent };
+        access.SetContext(friend, null, f.Team, "旧连接");
+        access.GenerateCommand.Execute(null);
+        Until(() => !access.IsBusy);
+        Assert(replacementCalls == 0 && !access.HasToken && !access.CanGenerate,
+            "access setup continued issuing a token to a replacement connection");
+    }
+
+    private static void CheckCreateGroupWorkflowAndRemoteDirectoryPicker()
+    {
+        using var f = new Fixture();
+        const string localFp = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const string otherFp = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        var friendOnline = new MemberViewModel("在线好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = f.Agent };
+        var friendOffline = new MemberViewModel("离线好友", "developer", Colors.Coral, Colors.IndianRed, Presence.Idle, "", []) { AgentId = f.OtherAgent };
+
+        var localId = f.AddExisting(f.Agent, "本机端", @"D:\LocalDefault", isOnline: true,
+            pathKind: "windows", browseRoots: [@"D:\LocalDefault"], deviceFingerprint: localFp, canInvite: true);
+        var remoteWindowsId = f.AddExisting(f.Agent, "另一台 Windows 端", @"E:\RemoteWork", isOnline: true,
+            pathKind: "windows", browseRoots: [@"E:\RemoteWork"], deviceFingerprint: otherFp, canInvite: true);
+        var remotePosixId = f.AddExisting(f.Agent, "远程 WSL 端", "/home/dev/work", isOnline: true,
+            pathKind: "posix", browseRoots: ["/home/dev"], deviceFingerprint: null, canInvite: true);
+        var legacyNoDeviceId = f.AddExisting(f.Agent, "旧版未上报设备端", @"C:\LegacyDefault", isOnline: true,
+            pathKind: null, browseRoots: [], deviceFingerprint: null, canInvite: true);
+        f.AddExisting(f.Agent, "待配对端", null, isOnline: false, receiverPending: true, canInvite: false);
+        f.AddExisting(f.OtherAgent, "离线旧端", @"D:\Offline", isOnline: false, canInvite: false);
+
+        var create = new CreateGroupViewModel();
+        create.Offer([friendOnline, friendOffline], f.Connectors, preselectedAgentId: friendOnline.AgentId, localDeviceFingerprint: localFp);
+
+        Assert(create.Choices.Count == 1 && create.HiddenUnavailableCount == 1 && create.HasHiddenUnavailable,
+            "friends without any invitable online receiver must be hidden from create-group list");
+        Assert(create.Name == "在线好友" && create.Choices[0].IsSelected && create.Choices[0].Connectors.Count == 4,
+            "single-friend preselection or invitable connector filtering failed");
+
+        var choice = create.Choices[0];
+        var localOption = choice.Connectors.Single(item => item.ConnectorId == localId);
+        var remoteWindowsOption = choice.Connectors.Single(item => item.ConnectorId == remoteWindowsId);
+        var remotePosixOption = choice.Connectors.Single(item => item.ConnectorId == remotePosixId);
+        var legacyOption = choice.Connectors.Single(item => item.ConnectorId == legacyNoDeviceId);
+
+        Assert(localOption.IsLocalWindows && !localOption.CanBrowseRemote,
+            "matching local Windows connector must use local picker");
+        Assert(!remoteWindowsOption.IsLocalWindows && remoteWindowsOption.CanBrowseRemote,
+            "Windows connector with a different device fingerprint must NOT use local picker");
+        Assert(!remotePosixOption.IsLocalWindows && remotePosixOption.CanBrowseRemote,
+            "POSIX connector must use remote picker");
+        Assert(!legacyOption.IsLocalWindows && !legacyOption.CanBrowseRemote,
+            "legacy connector without reported device/pathKind must NOT use local picker or inherit local default");
+
+        choice.SelectedConnector = localOption;
+        create.Folder = @"D:\UnifiedLocal";
+        Assert(choice.WorkspacePath == @"D:\UnifiedLocal" && choice.EffectiveWorkspacePath == @"D:\UnifiedLocal",
+            "bottom local default folder did not fill uncustomized local receiver row");
+
+        // Switching to a remote Windows connector with different fingerprint must NOT inherit bottom local default.
+        choice.SelectedConnector = remoteWindowsOption;
+        Assert(string.IsNullOrEmpty(choice.WorkspacePath) && choice.EffectiveWorkspacePath is null,
+            "remote Windows connector unexpectedly inherited bottom local default folder");
+
+        // Switching to a legacy connector without reported device keeps it selectable and leaves default workspace to receiver.
+        choice.SelectedConnector = legacyOption;
+        Assert(string.IsNullOrEmpty(choice.WorkspacePath) && choice.EffectiveWorkspacePath is null && !choice.CanBrowseWorkspace,
+            "legacy connector without device fingerprint unexpectedly inherited local default or enabled local browse");
+
+        // Switching back to local Windows re-applies bottom local default; switching to remote POSIX clears it again.
+        choice.SelectedConnector = localOption;
+        Assert(choice.WorkspacePath == @"D:\UnifiedLocal", "switching back to local Windows did not re-apply bottom default");
+        choice.SelectedConnector = remotePosixOption;
+        Assert(string.IsNullOrEmpty(choice.WorkspacePath) && choice.EffectiveWorkspacePath is null,
+            "switching from local Windows to remote POSIX kept an incompatible Windows path");
+
+        // Browse remote directories via BrowseReceiverDirectoriesAsync:
+        // verify confirmation is disabled while loading and on failure, with status + retry preserved.
+        var initialGate = new TaskCompletionSource<ReceiverDirectoryView>(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.PendingBrowseResult = initialGate;
+        var pickerVm = new RemoteDirectoryPickerViewModel(f.Gateway, remotePosixOption);
+        var pickerWindow = new RemoteDirectoryPickerWindow(null, pickerVm) { ShowActivated = false };
+        pickerWindow.Show();
+        try
+        {
+            Drain();
+            Until(() => pickerVm.IsLoading);
+            var confirmButton = (Button)pickerWindow.FindName("ConfirmButton");
+            var retryButton = (Button)pickerWindow.FindName("RetryButton");
+            Assert(!pickerVm.CanConfirm && !confirmButton.IsEnabled && !string.IsNullOrWhiteSpace(pickerVm.Status),
+                "remote directory picker must block confirmation while loading and keep status text");
+
+            // Complete with failure -> still cannot confirm, error & status & retry affordance preserved.
+            initialGate.SetResult(new ReceiverDirectoryView { State = "failed", ErrorCode = "browse_timeout" });
+            Until(() => !pickerVm.IsLoading);
+            Drain();
+            Assert(!pickerVm.CanConfirm && !confirmButton.IsEnabled,
+                "remote directory picker allowed confirmation after a failed directory read");
+            Assert(!string.IsNullOrWhiteSpace(pickerVm.Error) && !string.IsNullOrWhiteSpace(pickerVm.Status)
+                && retryButton.IsVisible && pickerVm.RefreshCommand.CanExecute(null),
+                "failed remote directory read did not preserve status, error, and retry entry");
+
+            // Retry succeeds -> confirmation becomes enabled.
+            pickerVm.RefreshCommand.Execute(null);
+            Until(() => !pickerVm.IsLoading && pickerVm.Entries.Count == 2);
+            Drain();
+            Assert(pickerWindow.ResizeMode == ResizeMode.CanResize && pickerWindow.SizeToContent == SizeToContent.Manual,
+                "RemoteDirectoryPickerWindow must support free bidirectional resizing");
+            Assert(pickerVm.CanConfirm && confirmButton.IsEnabled && pickerVm.Error is null,
+                "remote directory picker did not enable confirmation after successful read");
+            Assert(pickerVm.CurrentFullPath == "/home/dev/work", "remote picker should start at reported workspace in absolute mode");
+
+            // Failing while entering a subdirectory disables confirmation again until a subsequent read succeeds.
+            f.FailNextBrowse = true;
+            Wait(pickerVm.EnterEntryAsync(pickerVm.Entries[0]));
+            Drain();
+            Assert(!pickerVm.CanConfirm && !confirmButton.IsEnabled && pickerVm.Error is not null && pickerVm.CanGoUp,
+                "subdirectory read failure did not revoke confirmation readiness");
+
+            Wait(pickerVm.LoadAsync());
+            Drain();
+            Assert(pickerVm.CanConfirm && pickerVm.CurrentFullPath == "/home/dev/work/repo-a" && pickerVm.CanGoUp,
+                "retrying subdirectory read did not recover");
+            Wait(pickerVm.GoUpAsync());
+            Assert(pickerVm.CanConfirm && pickerVm.CurrentFullPath == "/home/dev/work" && pickerVm.CanGoUp,
+                "going up in remote directory picker failed");
+            pickerVm.SelectedEntry = pickerVm.Entries[0];
+            Assert(pickerVm.ChosenFullPath == "/home/dev/work/repo-a", "selecting remote entry did not compose full POSIX path");
+        }
+        finally
+        {
+            pickerWindow.Close();
+        }
+
+        choice.WorkspacePath = "/home/dev/repo-a";
+        var selection = create.Selections.Single();
+        Assert(selection.AgentId == f.Agent && selection.ConnectorId == remotePosixId && selection.WorkspacePath == "/home/dev/repo-a",
+            "CreateGroupViewModel.Selections did not carry per-member WorkspacePath");
+    }
+
+    /// <summary>
+    /// 2026-11-24: RemoteDirectoryPickerWindow editable address bar (paste absolute path + Enter, Esc revert),
+    /// themed ListBoxItem selection across Light / Dark / HighContrast, absolute-path browse mode
+    /// (AbsolutePath / CanonicalPath, quick-jump roots, out-of-root navigation, POSIX &amp; Windows parent navigation,
+    /// error display, late-response isolation), and legacy Hub / legacy receiver (browse_unsupported) fallback.
+    /// </summary>
+    private static void CheckRemoteDirectoryPickerAddressBarThemesAndAbsoluteMode()
+    {
+        using var f = new Fixture();
+        var recordedQueries = new List<ReceiverDirectoryQuery>();
+        var posixConnId = f.AddExisting(f.Agent, "远程绝对路径 Linux", "/opt/workspace/app", isOnline: true,
+            harnessName: "DSH", pathKind: "posix", browseRoots: ["/home/dev", "/srv/repos"]);
+        var posixOption = new ConnectorOption(f.Connectors.Single(c => c.ConnectorId == posixConnId), "LOCAL-DEV-FP");
+
+        // 1. Absolute-path mode (ReceiverDirectoryAbsolute = true): starts at DefaultWorkspace, adopts CanonicalPath,
+        // supports quick-jump roots, out-of-root pasted absolute path + Enter, Esc revert, parent navigation,
+        // error display, late-response isolation, and Light/Dark/HighContrast ListBoxItem selection states.
+        TaskCompletionSource<ReceiverDirectoryView>? slowGate = null;
+        var nextErrorCode = (string?)null;
+        var absAdmin = ModelSettingsServiceProxy.Make<IAdminService>((method, args) =>
+        {
+            if (method.Name != nameof(IAdminService.BrowseReceiverDirectoriesAsync))
+                throw new NotSupportedException(method.Name);
+            var q = (ReceiverDirectoryQuery)args![1]!;
+            lock (recordedQueries) recordedQueries.Add(q);
+
+            if (slowGate is { } pending && q.AbsolutePath == "/slow/a")
+            {
+                slowGate = null;
+                return pending.Task;
+            }
+            if (nextErrorCode is { } err)
+            {
+                nextErrorCode = null;
+                return Task.FromResult(new ReceiverDirectoryView { State = "failed", ErrorCode = err });
+            }
+
+            var canonical = q.AbsolutePath switch
+            {
+                "/opt/workspace/app" => "/real/workspace/app",
+                @"D:\projects\code-party" => "/mnt/d/projects/code-party",
+                "/var/data/ spaced " => "/var/data/ spaced ",
+                var path when !string.IsNullOrEmpty(path) => path,
+                _ => RemoteDirectoryPickerViewModel.JoinPath(q.Root, q.RelativePath, false)
+            };
+            var entries = canonical switch
+            {
+                "/real/workspace/app" => new[]
+                {
+                    new ReceiverDirectoryEntry { Name = "src", RelativePath = "src" },
+                    new ReceiverDirectoryEntry { Name = "tests", RelativePath = "tests" }
+                },
+                "/var/data/project" => new[]
+                {
+                    new ReceiverDirectoryEntry { Name = "sub-1", RelativePath = "sub-1" }
+                },
+                "/fast/b" => new[]
+                {
+                    new ReceiverDirectoryEntry { Name = "fast-child", RelativePath = "fast-child" }
+                },
+                _ => Array.Empty<ReceiverDirectoryEntry>()
+            };
+            return Task.FromResult(new ReceiverDirectoryView
+            {
+                State = "ready",
+                CanonicalPath = canonical,
+                Entries = entries
+            });
+        });
+
+        var neverQuery = ModelSettingsServiceProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name));
+        var neverCmd = ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
+        var neverEvents = ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name));
+        var absGateway = new ServiceGateway(neverQuery, neverCmd, absAdmin, neverEvents,
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ReceiverDirectoryAbsolute = true });
+        Assert(absGateway.SupportsAbsoluteDirectoryBrowse, "SupportsAbsoluteDirectoryBrowse should be true when ReceiverDirectoryAbsolute=true");
+
+        var pickerVm = new RemoteDirectoryPickerViewModel(absGateway, posixOption);
+        var window = new RemoteDirectoryPickerWindow(null, pickerVm) { ShowActivated = false };
+        window.Show();
+        try
+        {
+            Until(() => !pickerVm.IsLoading && pickerVm.IsDirectoryLoaded);
+            Drain();
+
+            // Started at DefaultWorkspace with AbsolutePath query (Root="", RelativePath=""), adopted CanonicalPath.
+            Assert(pickerVm.IsAbsoluteBrowseMode && pickerVm.ShowsRootPicker && pickerVm.RootsHeaderText == "快捷位置",
+                "absolute mode did not configure quick-location root picker");
+            Assert(recordedQueries[0] is { Root: "", RelativePath: "", AbsolutePath: "/opt/workspace/app" },
+                $"first absolute query mismatch: {recordedQueries[0]}");
+            Assert(pickerVm.CurrentFullPath == "/real/workspace/app"
+                && pickerVm.AddressInput == "/real/workspace/app"
+                && pickerVm.ChosenFullPath == "/real/workspace/app",
+                $"picker did not adopt CanonicalPath ({pickerVm.CurrentFullPath}, {pickerVm.AddressInput})");
+
+            // Quick-jump root picker moves to /srv/repos.
+            pickerVm.SelectedRoot = "/srv/repos";
+            Until(() => !pickerVm.IsLoading && pickerVm.CurrentFullPath == "/srv/repos");
+            Assert(recordedQueries[^1] is { Root: "", RelativePath: "", AbsolutePath: "/srv/repos" },
+                "quick-jump root selection did not issue AbsolutePath query");
+
+            // Editable AddressBox: paste quoted absolute path outside published roots + press Enter (must NOT close window via ConfirmButton.IsDefault).
+            var addressBox = (TextBox)window.FindName("AddressBox");
+            Assert(addressBox is { IsReadOnly: false, IsEnabled: true }, "AddressBox is missing or not editable");
+            addressBox.Focus();
+            addressBox.Text = "  \"/var/data/project\"  ";
+            Drain();
+            var enterArgs = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(addressBox)!, 0, Key.Enter)
+            {
+                RoutedEvent = UIElement.PreviewKeyDownEvent
+            };
+            addressBox.RaiseEvent(enterArgs);
+            Until(() => !pickerVm.IsLoading && pickerVm.CurrentFullPath == "/var/data/project");
+            Drain();
+            Assert(enterArgs.Handled && window.IsVisible && pickerVm.CanConfirm
+                && pickerVm.AddressInput == "/var/data/project"
+                && pickerVm.Entries.Single().Name == "sub-1",
+                "Enter in AddressBox did not navigate to pasted out-of-root absolute path cleanly");
+
+            // Esc in AddressBox while modified reverts to CurrentFullPath without closing window.
+            addressBox.Text = "/unsaved/edit";
+            Drain();
+            var escArgs = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(addressBox)!, 0, Key.Escape)
+            {
+                RoutedEvent = UIElement.PreviewKeyDownEvent
+            };
+            addressBox.RaiseEvent(escArgs);
+            Drain();
+            Assert(escArgs.Handled && window.IsVisible && pickerVm.AddressInput == "/var/data/project",
+                "Esc in AddressBox did not revert edited text");
+
+            // Selecting single-segment child composes ChosenFullPath and ListBoxItem selection uses Hub theme brushes across Light / Dark / HighContrast.
+            var list = (ListBox)window.FindName("DirectoryList");
+            pickerVm.SelectedEntry = pickerVm.Entries[0];
+            Drain();
+            Assert(pickerVm.ChosenFullPath == "/var/data/project/sub-1",
+                "selecting child in absolute mode did not compose CanonicalPath + child segment");
+
+            foreach (var paletteName in new[] { "Light", "Dark", "HighContrast" })
+            {
+                var dict = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{paletteName}.xaml") };
+                Application.Current.Resources.MergedDictionaries.Add(dict);
+                try
+                {
+                    Drain();
+                    var container = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
+                    container.ApplyTemplate();
+                    Drain();
+                    var rowSurface = (Border)container.Template.FindName("RowSurface", container);
+                    var selectionBar = (Border)container.Template.FindName("SelectionBar", container);
+                    Assert(Equals(rowSurface.Background, Application.Current.FindResource("Brush.AccentSoft"))
+                        && Equals(rowSurface.BorderBrush, Application.Current.FindResource("Brush.SelectedOutline"))
+                        && selectionBar.Visibility == Visibility.Visible
+                        && Equals(selectionBar.Background, Application.Current.FindResource("Brush.SelectionBar"))
+                        && Equals(container.Foreground, Application.Current.FindResource("Brush.Text")),
+                        $"{paletteName}: DirectoryList selected item did not use Hub theme resources");
+                }
+                finally
+                {
+                    Application.Current.Resources.MergedDictionaries.Remove(dict);
+                    Drain();
+                }
+            }
+
+            // Error display: invalid relative input, not_found, permission_denied, private_directory.
+            Wait(pickerVm.NavigateToAddressAsync("relative/path"));
+            Assert(!pickerVm.CanConfirm && pickerVm.Error is not null && pickerVm.Error.Contains("绝对路径", StringComparison.Ordinal),
+                "relative path input did not show validation error");
+
+            nextErrorCode = "not_found";
+            Wait(pickerVm.NavigateToAddressAsync("/var/data/missing"));
+            Assert(!pickerVm.CanConfirm && pickerVm.Error == "目录不存在，请检查路径后重试。",
+                "not_found error message mismatch: " + pickerVm.Error);
+
+            nextErrorCode = "permission_denied";
+            Wait(pickerVm.NavigateToAddressAsync("/root/secret"));
+            Assert(!pickerVm.CanConfirm && pickerVm.Error!.Contains("无权访问", StringComparison.Ordinal),
+                "permission_denied error message mismatch: " + pickerVm.Error);
+
+            nextErrorCode = "private_directory";
+            Wait(pickerVm.NavigateToAddressAsync("/home/dev/.harness"));
+            Assert(!pickerVm.CanConfirm && pickerVm.Error!.Contains(".harness", StringComparison.Ordinal),
+                "private_directory error message mismatch: " + pickerVm.Error);
+
+            // WSL / POSIX address bar accepts Windows drive path (D:\...) and adopts receiver's converted CanonicalPath (/mnt/d/...);
+            // also preserves valid leading/trailing spaces in CanonicalPath verbatim.
+            Wait(pickerVm.NavigateToAddressAsync(@"D:\projects\code-party"));
+            Assert(recordedQueries[^1] is { Root: "", RelativePath: "", AbsolutePath: @"D:\projects\code-party" }
+                && pickerVm.CurrentFullPath == "/mnt/d/projects/code-party"
+                && pickerVm.AddressInput == "/mnt/d/projects/code-party",
+                $"WSL address bar did not pass D:\\... through and adopt CanonicalPath ({pickerVm.CurrentFullPath})");
+
+            Wait(pickerVm.NavigateToAddressAsync("/var/data/ spaced "));
+            Assert(pickerVm.CurrentFullPath == "/var/data/ spaced " && pickerVm.AddressInput == "/var/data/ spaced ",
+                $"picker stripped valid leading/trailing space from CanonicalPath ('{pickerVm.CurrentFullPath}')");
+
+            // Parent navigation all the way to POSIX root "/".
+            Wait(pickerVm.NavigateToAddressAsync("/var/data/project"));
+            Wait(pickerVm.GoUpAsync());
+            Assert(pickerVm.CurrentFullPath == "/var/data" && pickerVm.CanGoUp, "POSIX GoUp #1 failed");
+            Wait(pickerVm.GoUpAsync());
+            Assert(pickerVm.CurrentFullPath == "/var" && pickerVm.CanGoUp, "POSIX GoUp #2 failed");
+            Wait(pickerVm.GoUpAsync());
+            Assert(pickerVm.CurrentFullPath == "/" && !pickerVm.CanGoUp, "POSIX root '/' should disable CanGoUp");
+
+            // Late-response isolation: slow /slow/a arrives AFTER /fast/b and must be dropped.
+            var slowTcs = new TaskCompletionSource<ReceiverDirectoryView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            slowGate = slowTcs;
+            var slowTask = pickerVm.NavigateToAddressAsync("/slow/a");
+            Until(() => slowGate is null);
+            Wait(pickerVm.NavigateToAddressAsync("/fast/b"));
+            Assert(pickerVm.CurrentFullPath == "/fast/b" && pickerVm.Entries.Single().Name == "fast-child",
+                "fast navigation did not load /fast/b");
+            slowTcs.SetResult(new ReceiverDirectoryView
+            {
+                State = "ready",
+                CanonicalPath = "/slow/a",
+                Entries = [new ReceiverDirectoryEntry { Name = "stale-child", RelativePath = "stale-child" }]
+            });
+            Wait(slowTask);
+            Drain();
+            Assert(pickerVm.CurrentFullPath == "/fast/b" && pickerVm.Entries.Single().Name == "fast-child",
+                "late browse response overwrote newer navigation");
+        }
+        finally
+        {
+            window.Close();
+        }
+
+        // 2. Windows parent navigation down to drive root D:\ (where CanGoUp becomes false).
+        var winConnId = f.AddExisting(f.Agent, "远程 Windows", @"D:\Work\Team\Repo", isOnline: true,
+            harnessName: "Codex", pathKind: "windows", browseRoots: [@"D:\Work"]);
+        var winOption = new ConnectorOption(f.Connectors.Single(c => c.ConnectorId == winConnId), "LOCAL-DEV-FP");
+        var winAdmin = ModelSettingsServiceProxy.Make<IAdminService>((method, args) =>
+        {
+            var q = (ReceiverDirectoryQuery)args![1]!;
+            return Task.FromResult(new ReceiverDirectoryView { State = "ready", CanonicalPath = q.AbsolutePath, Entries = [] });
+        });
+        var winGateway = new ServiceGateway(neverQuery, neverCmd, winAdmin, neverEvents,
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ReceiverDirectoryAbsolute = true });
+        using (var winVm = new RemoteDirectoryPickerViewModel(winGateway, winOption))
+        {
+            Wait(winVm.LoadAsync());
+            Assert(winVm.CurrentFullPath == @"D:\Work\Team\Repo" && winVm.CanGoUp, "Windows start path mismatch");
+            Wait(winVm.GoUpAsync());
+            Assert(winVm.CurrentFullPath == @"D:\Work\Team" && winVm.CanGoUp, "Windows GoUp #1 mismatch");
+            Wait(winVm.GoUpAsync());
+            Assert(winVm.CurrentFullPath == @"D:\Work" && winVm.CanGoUp, "Windows GoUp #2 mismatch");
+            Wait(winVm.GoUpAsync());
+            Assert(winVm.CurrentFullPath == @"D:\" && !winVm.CanGoUp, "Windows drive root D:\\ should disable CanGoUp");
+
+            // Windows ordinary UNC path: supported with share root \\server\share as GoUp boundary; device paths still rejected.
+            Wait(winVm.NavigateToAddressAsync(@"\\fileserver\projects\team\repo"));
+            Assert(winVm.CanConfirm && winVm.CurrentFullPath == @"\\fileserver\projects\team\repo" && winVm.CanGoUp,
+                "Windows UNC absolute navigation failed");
+            Wait(winVm.GoUpAsync());
+            Assert(winVm.CurrentFullPath == @"\\fileserver\projects\team" && winVm.CanGoUp, "Windows UNC GoUp #1 failed");
+            Wait(winVm.GoUpAsync());
+            Assert(winVm.CurrentFullPath == @"\\fileserver\projects" && !winVm.CanGoUp,
+                "Windows UNC share root \\\\server\\share should disable CanGoUp");
+
+            Wait(winVm.NavigateToAddressAsync(@"\\?\D:\Work"));
+            Assert(!winVm.CanConfirm && winVm.Error is not null, "Windows \\\\?\\ device path must stay rejected");
+            Wait(winVm.NavigateToAddressAsync(@"\\.\COM1"));
+            Assert(!winVm.CanConfirm && winVm.Error is not null, "Windows \\\\.\\ device path must stay rejected");
+            Wait(winVm.NavigateToAddressAsync(@"\\fileserver"));
+            Assert(!winVm.CanConfirm && winVm.Error is not null, "UNC server without share must stay rejected");
+        }
+
+        // 2b. Zero-root remote connector with reported PathKind + DefaultWorkspace: enabled in CreateGroup & Invite under new Hub,
+        // disabled under old Hub, and legacy connector without PathKind stays disabled in both.
+        var zeroRootConnId = f.AddExisting(f.Agent, "零根新端", "/opt/zero-root", isOnline: true,
+            harnessName: "DSH", pathKind: "posix", browseRoots: [], deviceFingerprint: null, canInvite: true);
+        var noPathKindConnId = f.AddExisting(f.Agent, "未报设备旧端", "/opt/legacy", isOnline: true,
+            harnessName: "DSH", pathKind: null, browseRoots: [], deviceFingerprint: null, canInvite: true);
+        var entryFriend = new MemberViewModel("入口好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = f.Agent };
+        var zeroRootConnectors = f.Connectors.Where(c => c.ConnectorId == zeroRootConnId || c.ConnectorId == noPathKindConnId).ToArray();
+
+        var createNewHub = new CreateGroupViewModel();
+        createNewHub.Offer([entryFriend], zeroRootConnectors, supportsAbsoluteDirectoryBrowse: true);
+        var createNewZero = createNewHub.Choices.Single().Connectors.Single(c => c.ConnectorId == zeroRootConnId);
+        var createNewLegacy = createNewHub.Choices.Single().Connectors.Single(c => c.ConnectorId == noPathKindConnId);
+        Assert(createNewZero.CanBrowseRemote && !createNewLegacy.CanBrowseRemote,
+            "CreateGroup under new Hub must enable zero-root remote connector with PathKind+DefaultWorkspace while keeping PathKind=null disabled");
+
+        var createOldHub = new CreateGroupViewModel();
+        createOldHub.Offer([entryFriend], zeroRootConnectors, supportsAbsoluteDirectoryBrowse: false);
+        var createOldZero = createOldHub.Choices.Single().Connectors.Single(c => c.ConnectorId == zeroRootConnId);
+        Assert(!createOldZero.CanBrowseRemote,
+            "CreateGroup under old Hub must keep zero-root remote connector disabled");
+
+        var inviteNewHub = new InviteFriendsViewModel();
+        inviteNewHub.Offer([entryFriend], zeroRootConnectors, supportsAbsoluteDirectoryBrowse: true);
+        Assert(inviteNewHub.Choices.Single().Connectors.Single(c => c.ConnectorId == zeroRootConnId).CanBrowseRemote
+            && !inviteNewHub.Choices.Single().Connectors.Single(c => c.ConnectorId == noPathKindConnId).CanBrowseRemote,
+            "InviteFriends under new Hub did not enable zero-root remote connector with PathKind+DefaultWorkspace");
+
+        var inviteOldHub = new InviteFriendsViewModel();
+        inviteOldHub.Offer([entryFriend], zeroRootConnectors, supportsAbsoluteDirectoryBrowse: false);
+        Assert(!inviteOldHub.Choices.Single().Connectors.Single(c => c.ConnectorId == zeroRootConnId).CanBrowseRemote,
+            "InviteFriends under old Hub must keep zero-root remote connector disabled");
+
+        // 3. Old Hub (ReceiverDirectoryAbsolute = false): uses legacy Root+RelativePath, rejects out-of-root input, accepts in-root address input.
+        var legacyQueries = new List<ReceiverDirectoryQuery>();
+        var legacyAdmin = ModelSettingsServiceProxy.Make<IAdminService>((method, args) =>
+        {
+            var q = (ReceiverDirectoryQuery)args![1]!;
+            legacyQueries.Add(q);
+            return Task.FromResult(new ReceiverDirectoryView
+            {
+                State = "ready",
+                Entries = [new ReceiverDirectoryEntry { Name = "repo-a", RelativePath = "repo-a" }]
+            });
+        });
+        var oldHubGateway = new ServiceGateway(neverQuery, neverCmd, legacyAdmin, neverEvents,
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ReceiverDirectoryAbsolute = false });
+        Assert(!oldHubGateway.SupportsAbsoluteDirectoryBrowse, "old Hub meta should report SupportsAbsoluteDirectoryBrowse=false");
+        using (var oldHubVm = new RemoteDirectoryPickerViewModel(oldHubGateway, posixOption))
+        {
+            Wait(oldHubVm.LoadAsync());
+            Assert(!oldHubVm.IsAbsoluteBrowseMode && legacyQueries.Single() is { Root: "/home/dev", RelativePath: "", AbsolutePath: null }
+                && !oldHubVm.CanGoUp, "old Hub picker did not use legacy published root mode");
+            Wait(oldHubVm.NavigateToAddressAsync("/outside/path"));
+            Assert(oldHubVm.Error == "当前路径不在已发布的可浏览根目录范围内。" && legacyQueries.Count == 1,
+                "old Hub picker should reject out-of-root address input locally");
+            Wait(oldHubVm.NavigateToAddressAsync("/srv/repos/app"));
+            Assert(oldHubVm.CurrentFullPath == "/srv/repos/app"
+                && legacyQueries[^1] is { Root: "/srv/repos", RelativePath: "app", AbsolutePath: null },
+                "old Hub picker did not navigate to in-root address bar path");
+        }
+
+        // 4. New Hub + Old Receiver (returns browse_unsupported on AbsolutePath): automatically falls back to published root.
+        var fallbackQueries = new List<ReceiverDirectoryQuery>();
+        var oldReceiverAdmin = ModelSettingsServiceProxy.Make<IAdminService>((method, args) =>
+        {
+            var q = (ReceiverDirectoryQuery)args![1]!;
+            fallbackQueries.Add(q);
+            if (!string.IsNullOrEmpty(q.AbsolutePath))
+                return Task.FromResult(new ReceiverDirectoryView { State = "failed", ErrorCode = "browse_unsupported" });
+            return Task.FromResult(new ReceiverDirectoryView
+            {
+                State = "ready",
+                Entries = [new ReceiverDirectoryEntry { Name = "legacy-dir", RelativePath = "legacy-dir" }]
+            });
+        });
+        var fallbackGateway = new ServiceGateway(neverQuery, neverCmd, oldReceiverAdmin, neverEvents,
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ReceiverDirectoryAbsolute = true });
+        using (var fallbackVm = new RemoteDirectoryPickerViewModel(fallbackGateway, posixOption))
+        {
+            Wait(fallbackVm.LoadAsync());
+            Assert(!fallbackVm.IsAbsoluteBrowseMode
+                && fallbackQueries.Count == 2
+                && fallbackQueries[0] is { AbsolutePath: "/opt/workspace/app", Root: "" }
+                && fallbackQueries[1] is { AbsolutePath: null, Root: "/home/dev", RelativePath: "" }
+                && fallbackVm.CanConfirm
+                && fallbackVm.CurrentFullPath == "/home/dev"
+                && fallbackVm.Entries.Single().Name == "legacy-dir",
+                "old receiver browse_unsupported did not fall back seamlessly to published root");
+        }
+
+        Console.WriteLine("PASS: remote directory picker (address bar paste+Enter/Esc, Light/Dark/HighContrast selection, AbsolutePath/CanonicalPath, quick roots, POSIX & Windows GoUp, errors, late-response drop, old Hub & old receiver fallback)");
+    }
+
+    private static void CheckOutsideBrowseRootVerificationAndOneTimeConfirmation()
+    {
+        // 1. Path containment boundary checks (Windows trailing slash, drive root, sibling prefix, POSIX case).
+        Assert(RemoteDirectoryPickerViewModel.IsInsideBrowseRoots([@"D:\Work"], @"D:\work\sub", "windows"),
+            "Windows root containment should be case-insensitive");
+        Assert(RemoteDirectoryPickerViewModel.IsInsideBrowseRoots([@"D:\Work\"], @"D:\Work", "windows"),
+            "Windows root containment should ignore trailing separators");
+        Assert(!RemoteDirectoryPickerViewModel.IsInsideBrowseRoots([@"D:\Work"], @"D:\Work2", "windows"),
+            "Windows root containment must respect segment boundaries");
+        Assert(RemoteDirectoryPickerViewModel.IsInsideBrowseRoots([@"D:\"], @"D:\Any", "windows"),
+            "Windows drive root should contain its children");
+        Assert(RemoteDirectoryPickerViewModel.IsInsideBrowseRoots(["/mnt/d/Work"], "/mnt/d/Work/sub", "posix"),
+            "POSIX root containment should match exact case");
+        Assert(!RemoteDirectoryPickerViewModel.IsInsideBrowseRoots(["/mnt/d/Work"], "/mnt/d/work/sub", "posix"),
+            "POSIX root containment must stay case-sensitive");
+        Assert(!RemoteDirectoryPickerViewModel.IsInsideBrowseRoots(["/tmp/a"], @"/tmp/a\b", "posix"),
+            "POSIX backslash directory name must not be treated as a path separator");
+        Assert(!RemoteDirectoryPickerViewModel.IsInsideBrowseRoots([@"/tmp/a\b"], "/tmp/a/b", "posix"),
+            "POSIX root with literal backslash must not match slash path");
+        Assert(RemoteDirectoryPickerViewModel.IsInsideBrowseRoots([@"/tmp/a\b"], @"/tmp/a\b/sub", "posix"),
+            "POSIX child under root with literal backslash should match");
+
+        // 2. End-to-end CreateGroup + Invite out-of-root verify, cancel, root_changed refresh, and one-time confirmation.
+        using var f = new Fixture();
+        var remoteId = f.AddExisting(f.Agent, "远程 WSL 端", "/home/dev", isOnline: true, harnessName: "DSH",
+            pathKind: "posix", browseRoots: ["/home/dev"]);
+        var friend = new MemberViewModel("远程好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = f.Agent,
+            Version = 1
+        };
+
+        var shell = new MainWindowViewModel(
+            new Info(),
+            ModelSettingsServiceProxy.Make<IQueryService>((method, _) =>
+            {
+                if (method.Name == nameof(IQueryService.GetProjectsAsync))
+                {
+                    return Task.FromResult(new ProjectsResult { Projects = [] });
+                }
+
+                throw new NotSupportedException(method.Name);
+            }),
+            ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            f.Admin,
+            ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            new AvatarStore(Path.GetTempPath()));
+        try
+        {
+            typeof(MainWindowViewModel).GetField("teamFriends", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(shell, new[] { friend });
+            shell.CreateGroup.Name = "根外路径验证群";
+            shell.CreateGroup.Offer([friend], f.Connectors);
+            var choice = shell.CreateGroup.Choices.Single();
+            choice.IsSelected = true;
+
+            // Missing directory reports distinct not_found error (never "无权限") and blocks creation.
+            choice.WorkspacePath = "/outside/missing";
+            Assert(choice.IsWorkspaceOutsideBrowseRoots && choice.WorkspaceHint.Contains("只读核对", StringComparison.Ordinal),
+                "Out-of-root workspace path did not surface read-only verification hint");
+            f.VerifyHandler = (_, _) => new ReceiverDirectoryVerifyView
+            {
+                State = "failed",
+                ErrorCode = "not_found",
+                BrowseRoots = ["/home/dev"]
+            };
+            shell.CreateGroup.SubmitCommand.Execute(null);
+            Until(() => !shell.CreateGroup.IsBusy && shell.CreateGroup.Error is not null);
+            Assert(shell.CreateGroup.Error!.Contains("目录不存在", StringComparison.Ordinal)
+                && !shell.CreateGroup.Error.Contains("无权", StringComparison.Ordinal),
+                "not_found error must not be reported as permission denied: " + shell.CreateGroup.Error);
+            Assert(f.CreatedProjects.Count == 0 && !shell.CreateGroup.HasPendingOutsideRootConfirmation,
+                "Failed verification must neither arm confirmation nor create project");
+
+            // Verified out-of-root directory arms one-time confirmation showing canonical path and non-writable disclaimer.
+            choice.WorkspacePath = "/outside/link-work";
+            f.VerifyHandler = (_, _) => new ReceiverDirectoryVerifyView
+            {
+                State = "ready",
+                CanonicalPath = "/mnt/d/real-outside",
+                PathKind = "posix",
+                InBrowseRoots = false,
+                BrowseRoots = ["/home/dev"]
+            };
+            shell.CreateGroup.SubmitCommand.Execute(null);
+            Until(() => !shell.CreateGroup.IsBusy && shell.CreateGroup.HasPendingOutsideRootConfirmation);
+            Assert(f.CreatedProjects.Count == 0, "First submit for out-of-root path must pause for one-time confirmation");
+            var armed = shell.CreateGroup.PendingOutsideRootConfirmation!;
+            Assert(armed.Items.Single().CanonicalPath == "/mnt/d/real-outside"
+                && armed.Items.Single().DisplayLine.Contains("远程 WSL 端", StringComparison.Ordinal)
+                && armed.Summary.Contains("未检查写入权限", StringComparison.Ordinal)
+                && armed.Summary.Contains("不会新增浏览根目录", StringComparison.Ordinal),
+                "Confirmation card must show canonical realpath, receiver label, non-writable note and no-new-root note");
+
+            // Cancelling confirmation or editing the path clears the confirmation without creating anything.
+            shell.CreateGroup.CancelOutsideRootConfirmationCommand.Execute(null);
+            Assert(!shell.CreateGroup.HasPendingOutsideRootConfirmation && f.CreatedProjects.Count == 0,
+                "Cancelling outside-root confirmation must clear pending state without creating");
+
+            // Re-arm, then simulate root_changed before confirmation -> refreshes and blocks submit.
+            shell.CreateGroup.SubmitCommand.Execute(null);
+            Until(() => !shell.CreateGroup.IsBusy && shell.CreateGroup.HasPendingOutsideRootConfirmation);
+            f.Connectors[0] = f.Connectors[0] with { ReceiverBrowseRoots = ["/home/dev", "/mnt/d/extra"] };
+            f.VerifyHandler = (_, _) => new ReceiverDirectoryVerifyView
+            {
+                State = "failed",
+                ErrorCode = "root_changed",
+                BrowseRoots = ["/home/dev", "/mnt/d/extra"]
+            };
+            shell.IsCreateGroupOpen = true;
+            shell.CreateGroup.SubmitCommand.Execute(null);
+            Until(() => !shell.CreateGroup.IsBusy && shell.CreateGroup.Error is not null);
+            Assert(!shell.CreateGroup.HasPendingOutsideRootConfirmation
+                && shell.CreateGroup.Error!.Contains("已变更", StringComparison.Ordinal)
+                && f.CreatedProjects.Count == 0,
+                "root_changed during confirmation must abort create and refresh");
+
+            // Re-verify against updated roots, verify instance_changed during confirm blocks create and forces re-verify.
+            var firstInstance = Guid.NewGuid();
+            var secondInstance = Guid.NewGuid();
+            f.VerifyHandler = (_, query) =>
+            {
+                if (query.ExpectedReceiverInstanceId == firstInstance)
+                {
+                    return new ReceiverDirectoryVerifyView
+                    {
+                        State = "failed",
+                        ErrorCode = "instance_changed",
+                        BrowseRoots = ["/home/dev", "/mnt/d/extra"],
+                        ReceiverInstanceId = secondInstance
+                    };
+                }
+
+                return new ReceiverDirectoryVerifyView
+                {
+                    State = "ready",
+                    CanonicalPath = "/mnt/d/real-outside",
+                    PathKind = "posix",
+                    InBrowseRoots = false,
+                    BrowseRoots = ["/home/dev", "/mnt/d/extra"],
+                    ReceiverInstanceId = firstInstance
+                };
+            };
+            shell.CreateGroup.SubmitCommand.Execute(null);
+            Until(() => !shell.CreateGroup.IsBusy && shell.CreateGroup.HasPendingOutsideRootConfirmation);
+            Assert(shell.CreateGroup.PendingOutsideRootConfirmation!.Items.Single().ReceiverInstanceId == firstInstance,
+                "Confirmation must capture the verified receiver_instance_id");
+            shell.CreateGroup.SubmitCommand.Execute(null);
+            Until(() => !shell.CreateGroup.IsBusy && shell.CreateGroup.Error is not null);
+            Assert(!shell.CreateGroup.HasPendingOutsideRootConfirmation
+                && shell.CreateGroup.Error!.Contains("实例已重启或更换", StringComparison.Ordinal)
+                && f.CreatedProjects.Count == 0,
+                "instance_changed during confirmation must abort create and require re-verification");
+
+            // Now confirm cleanly against stable instanceId and verify CreateProjectWithInvitesAsync receives canonical path.
+            f.VerifyHandler = (_, _) => new ReceiverDirectoryVerifyView
+            {
+                State = "ready",
+                CanonicalPath = "/mnt/d/real-outside",
+                PathKind = "posix",
+                InBrowseRoots = false,
+                BrowseRoots = ["/home/dev", "/mnt/d/extra"],
+                ReceiverInstanceId = secondInstance
+            };
+            shell.CreateGroup.SubmitCommand.Execute(null);
+            Until(() => !shell.CreateGroup.IsBusy && shell.CreateGroup.HasPendingOutsideRootConfirmation);
+            // The main chat may move to another team while the same create form is awaiting confirmation.
+            var unrelated = new GroupViewModel("另一个团队", "群", [Colors.CadetBlue, Colors.SteelBlue], [], new Channel())
+            {
+                ProjectId = Guid.NewGuid(), TeamId = Guid.NewGuid()
+            };
+            shell.SelectedGroup = unrelated;
+            shell.CreateGroup.SubmitCommand.Execute(null);
+            Until(() => !shell.CreateGroup.IsBusy && f.CreatedProjects.Count == 1);
+            var created = f.CreatedProjects.Single();
+            Assert(created.Members?.Single().WorkspacePath == "/mnt/d/real-outside"
+                && created.Members?.Single().ConnectorId == remoteId,
+                "Confirmed out-of-root create did not submit verified canonical path");
+            Assert(f.CreatedProjectTeams.Single() == f.Team, "changing the main chat's team retargeted a new conversation");
+            Assert(!shell.CreateGroup.HasPendingOutsideRootConfirmation,
+                "Confirmation must clear after create succeeds");
+            Assert(f.Connectors[0].ReceiverBrowseRoots.Count == 2 && !f.Connectors[0].ReceiverBrowseRoots.Contains("/mnt/d/real-outside"),
+                "One-time confirmation must never add the path to browse_roots");
+
+            // 3. InviteFriends out-of-root verification & one-time confirmation flow.
+            var existingGroup = new GroupViewModel("已有群", "群", [Colors.CadetBlue, Colors.SteelBlue], [], new Channel())
+            {
+                ProjectId = Guid.NewGuid(),
+                TeamId = f.Team
+            };
+            shell.Groups.Add(existingGroup);
+            shell.SelectedGroup = existingGroup;
+            shell.IsInviteOpen = true;
+            shell.InviteFriends.Offer([friend], f.Connectors);
+            var inviteChoice = shell.InviteFriends.Choices.Single();
+            inviteChoice.IsSelected = true;
+            inviteChoice.WorkspacePath = "/outside/invite-path";
+            f.VerifyHandler = (_, _) => new ReceiverDirectoryVerifyView
+            {
+                State = "ready",
+                CanonicalPath = "/mnt/d/real-invite-outside",
+                PathKind = "posix",
+                InBrowseRoots = false,
+                BrowseRoots = ["/home/dev", "/mnt/d/extra"]
+            };
+            shell.InviteFriends.SubmitCommand.Execute(null);
+            Until(() => !shell.InviteFriends.IsBusy && shell.InviteFriends.HasPendingOutsideRootConfirmation);
+            Assert(f.InvitedMembers.Count == 0
+                && shell.InviteFriends.PendingOutsideRootConfirmation!.Items.Single().CanonicalPath == "/mnt/d/real-invite-outside",
+                "Invite first submit must arm one-time confirmation with canonical path before calling InviteProjectMembersAsync");
+
+            shell.SelectedGroup = unrelated;
+            shell.InviteFriends.SubmitCommand.Execute(null);
+            Until(() => !shell.InviteFriends.IsBusy && f.InvitedMembers.Count == 1);
+            Assert(f.InvitedMembers.Single().Members.Single().WorkspacePath == "/mnt/d/real-invite-outside"
+                && !shell.InviteFriends.HasPendingOutsideRootConfirmation && f.InvitedProjectIds.Single() == existingGroup.ProjectId,
+                "Confirmed invite must submit verified canonical path and clear confirmation");
+            shell.SelectedGroup = existingGroup;
+
+            // 4. Manual path looking inside root (/home/dev/../other or symlink inside root) MUST still be verified by receiver,
+            //    while a path chosen directly from RemoteDirectoryPicker skips extra verification until edited.
+            var verifyCalls = 0;
+            shell.InviteFriends.Reset();
+            shell.InviteFriends.Offer([friend], f.Connectors);
+            var manualChoice = shell.InviteFriends.Choices.Single();
+            manualChoice.IsSelected = true;
+            manualChoice.WorkspacePath = "/home/dev/../other";
+            Assert(!manualChoice.IsPickedFromRemoteDirectoryPicker && manualChoice.RequiresRemoteDirectoryVerification,
+                "Manual path matching root prefix text must still require receiver canonical verification");
+            f.VerifyHandler = (_, query) =>
+            {
+                verifyCalls++;
+                return new ReceiverDirectoryVerifyView
+                {
+                    State = "ready",
+                    CanonicalPath = "/other",
+                    PathKind = "posix",
+                    InBrowseRoots = false,
+                    BrowseRoots = ["/home/dev", "/mnt/d/extra"],
+                    ReceiverInstanceId = secondInstance
+                };
+            };
+            shell.InviteFriends.SubmitCommand.Execute(null);
+            Until(() => !shell.InviteFriends.IsBusy && shell.InviteFriends.HasPendingOutsideRootConfirmation);
+            Assert(verifyCalls == 1
+                && f.InvitedMembers.Count == 1
+                && shell.InviteFriends.PendingOutsideRootConfirmation!.Items.Single().CanonicalPath == "/other",
+                "Traversal path /home/dev/../other must be verified by receiver and show canonical /other in confirmation");
+
+            // Symlink inside root resolving outside root must also arm confirmation with canonical target.
+            manualChoice.WorkspacePath = "/home/dev/symlink-out";
+            f.VerifyHandler = (_, _) =>
+            {
+                verifyCalls++;
+                return new ReceiverDirectoryVerifyView
+                {
+                    State = "ready",
+                    CanonicalPath = "/mnt/d/outside-symlink",
+                    PathKind = "posix",
+                    InBrowseRoots = false,
+                    BrowseRoots = ["/home/dev", "/mnt/d/extra"],
+                    ReceiverInstanceId = secondInstance
+                };
+            };
+            shell.InviteFriends.SubmitCommand.Execute(null);
+            Until(() => !shell.InviteFriends.IsBusy && shell.InviteFriends.HasPendingOutsideRootConfirmation);
+            Assert(verifyCalls == 2
+                && shell.InviteFriends.PendingOutsideRootConfirmation!.Items.Single().CanonicalPath == "/mnt/d/outside-symlink",
+                "Symlink inside root pointing outside must arm confirmation with canonical target");
+
+            // Path directly picked from RemoteDirectoryPickerWindow skips verification; editing it re-enables verification.
+            manualChoice.ApplyRemotePickedWorkspace(remoteId, "/home/dev/repo-a ");
+            Assert(manualChoice.IsPickedFromRemoteDirectoryPicker && !manualChoice.RequiresRemoteDirectoryVerification,
+                "Remote-picker path should skip redundant verification");
+            shell.InviteFriends.SubmitCommand.Execute(null);
+            Until(() => !shell.InviteFriends.IsBusy && f.InvitedMembers.Count == 2);
+            Assert(verifyCalls == 2 && f.InvitedMembers[1].Members.Single().WorkspacePath == "/home/dev/repo-a ",
+                "Picked path must retain its canonical directory name without an extra verify round-trip");
+
+            manualChoice.WorkspacePath = "/home/dev/repo-a/..";
+            Assert(!manualChoice.IsPickedFromRemoteDirectoryPicker && manualChoice.RequiresRemoteDirectoryVerification,
+                "Editing a previously picked path must immediately require verification again");
+
+            // 5. Legacy Hub returning UnsupportedCapability business error for unregistered desktop RPC falls back cleanly.
+            shell.InviteFriends.Reset();
+            shell.InviteFriends.Offer([friend], f.Connectors);
+            var legacyChoice = shell.InviteFriends.Choices.Single();
+            legacyChoice.IsSelected = true;
+            legacyChoice.WorkspacePath = "/legacy/manual-path";
+            f.VerifyHandler = (_, _) => throw new HarnessHubBusinessException(
+                BusinessErrorCodes.UnsupportedCapability,
+                "The desktop method is not supported.");
+            shell.InviteFriends.SubmitCommand.Execute(null);
+            Until(() => !shell.InviteFriends.IsBusy && shell.InviteFriends.HasPendingOutsideRootConfirmation);
+            Assert(shell.InviteFriends.Error is null
+                && !shell.InviteFriends.PendingOutsideRootConfirmation!.AllVerified
+                && shell.InviteFriends.PendingOutsideRootConfirmation.Summary.Contains("旧版服务端或接收端暂不支持该能力", StringComparison.Ordinal)
+                && f.InvitedMembers.Count == 2,
+                "Legacy Hub UnsupportedCapability on VerifyReceiverDirectoryAsync must arm legacy compatibility confirmation instead of failing");
+            shell.InviteFriends.SubmitCommand.Execute(null);
+            Until(() => !shell.InviteFriends.IsBusy && f.InvitedMembers.Count == 3);
+            Assert(f.InvitedMembers[2].Members.Single().WorkspacePath == "/legacy/manual-path",
+                "Confirming legacy Hub compatibility prompt must proceed with the entered path");
+
+            f.BrowseExceptionOnce = new HarnessHubBusinessException(
+                BusinessErrorCodes.UnsupportedCapability,
+                "The desktop method is not supported.");
+            using (var legacyPicker = new RemoteDirectoryPickerViewModel(f.Gateway, legacyChoice.SelectedConnector!))
+            {
+                legacyPicker.RefreshCommand.Execute(null);
+                Until(() => !legacyPicker.IsLoading && legacyPicker.Error is not null);
+                Assert(legacyPicker.Error == "当前服务器暂不支持远程目录浏览，请手动填写目录路径。",
+                    "Legacy Hub UnsupportedCapability on BrowseReceiverDirectoriesAsync must show the expected legacy compatibility message");
+            }
+        }
+        finally
+        {
+            shell.Shutdown();
+        }
+    }
+
+    private static void CheckLockedReceiverReadOnlyWindow()
+    {
+        using var f = new Fixture();
+        var connId = f.AddExisting(f.Agent, "锁定端", @"D:\Work", isOnline: true, pathKind: "windows");
+        var picker = new ConversationReceiverPickerViewModel(
+            f.Gateway,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            null,
+            "锁定群 · 好友",
+            () => true,
+            receiversLocked: true);
+        var window = new ConversationReceiverWindow(null, picker) { ShowActivated = false };
+        window.Show();
+        try
+        {
+            Drain();
+            Until(() => !picker.IsBusy && picker.Current is not null);
+            Assert(window.ResizeMode == ResizeMode.CanResize && window.SizeToContent == SizeToContent.Manual,
+                "ConversationReceiverWindow must be bidirectionally resizable");
+            Assert(picker.IsLocked && !picker.CanEdit && !picker.ApplyCommand.CanExecute(null),
+                "locked conversation receiver remained editable");
+            var banner = (Border)window.FindName("LockedNoticeBanner");
+            var applyButton = (Button)window.FindName("ApplyReceiverButton");
+            var combo = (ComboBox)window.FindName("ReceiverChoiceBox");
+            Assert(banner.IsVisible && !applyButton.IsVisible && !combo.IsVisible,
+                "locked receiver window did not render strictly read-only");
+            Assert(picker.Current!.Contains("锁定端", StringComparison.Ordinal), "locked receiver window did not display bound connector");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static void CheckResizableWindowsAndRailPreservation()
+    {
+        using var f = new Fixture();
+        const string title = "测试弹窗";
+        var heading = new TextBlock { Text = title };
+        var hostWindow = new DialogHostWindow(null, title, heading, new object(), 500, 420, 380, 300) { ShowActivated = false };
+        try
+        {
+            hostWindow.Show();
+            Drain();
+            Assert(hostWindow.ResizeMode == ResizeMode.CanResize && hostWindow.SizeToContent == SizeToContent.Manual,
+                "DialogHostWindow must be bidirectionally resizable");
+            Assert(hostWindow.Title == title && new WindowAutomationPeer(hostWindow).GetName() == title && heading.IsVisible,
+                "the logical window name or the content heading was lost");
+            var buttons = (StackPanel)hostWindow.Template.FindName("WindowCaptionButtons", hostWindow);
+            var caption = (Grid)VisualTreeHelper.GetParent(buttons);
+            Assert(!caption.Children.OfType<TextBlock>().Any(text => text.IsVisible && text.Text == title)
+                && System.Windows.Shell.WindowChrome.GetWindowChrome(hostWindow).CaptionHeight == 40,
+                "the caption repeats the content title or lost its drag height");
+            Assert(System.Windows.Shell.WindowChrome.GetIsHitTestVisibleInChrome(buttons)
+                && ((Button)hostWindow.Template.FindName("CloseButton", hostWindow)).Command == SystemCommands.CloseWindowCommand
+                && ((Button)hostWindow.Template.FindName("MinimizeButton", hostWindow)).Command == SystemCommands.MinimizeWindowCommand
+                && ((Button)hostWindow.Template.FindName("MaximizeButton", hostWindow)).Command == SystemCommands.MaximizeWindowCommand,
+                "the caption lost its window controls");
+        }
+        finally { hostWindow.ForceClose(); }
+
+        var originalPresent = ConfirmWindow.Present;
+        try
+        {
+            ConfirmWindow? inspectedConfirm = null;
+            ConfirmWindow.Present = window =>
+            {
+                inspectedConfirm = window;
+                return false;
+            };
+            _ = ConfirmWindow.AskAsync(null, new ConfirmRequest("标题", "消息", "确认", () => Task.FromResult<string?>(null)));
+            Assert(inspectedConfirm is not null
+                && inspectedConfirm.ResizeMode == ResizeMode.CanResize
+                && inspectedConfirm.SizeToContent == SizeToContent.Manual,
+                "ConfirmWindow must be bidirectionally resizable");
+        }
+        finally
+        {
+            ConfirmWindow.Present = originalPresent;
+        }
+
+        var shell = new MainWindowViewModel(
+            new Info(),
+            ModelSettingsServiceProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            f.Admin,
+            ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            new AvatarStore(Path.GetTempPath()));
+        try
+        {
+            var friendWithDirect = new MemberViewModel("有旧私聊", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+            {
+                AgentId = f.Agent,
+                Version = 1
+            };
+            var friendWithoutDirect = new MemberViewModel("无私聊好友", "developer", Colors.Coral, Colors.IndianRed, Presence.Idle, "", [])
+            {
+                AgentId = f.OtherAgent,
+                Version = 1
+            };
+            typeof(MainWindowViewModel).GetField("teamFriends", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(shell, new[] { friendWithDirect, friendWithoutDirect });
+            typeof(MainWindowViewModel).GetMethod("RefreshFriends", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(shell, null);
+
+            var existingDirect = new GroupViewModel(friendWithDirect.Name, "私聊", [Colors.CadetBlue, Colors.SteelBlue], [friendWithDirect], new Channel())
+            {
+                ProjectId = Guid.NewGuid(),
+                TeamId = f.Team,
+                IsDirect = true,
+                DirectAgentId = friendWithDirect.AgentId
+            };
+            var existingGroup = new GroupViewModel("普通群", "群聊", [Colors.SteelBlue, Colors.CadetBlue], [], new Channel())
+            {
+                ProjectId = Guid.NewGuid(),
+                TeamId = f.Team
+            };
+            shell.Groups.Add(existingGroup);
+            shell.Groups.Add(existingDirect);
+            Drain();
+
+            Assert(shell.RailEntries.Any(entry => ReferenceEquals(entry.Group, existingGroup)), "existing group missing from rail");
+            Assert(shell.RailEntries.Any(entry => entry.Friend?.AgentId == friendWithDirect.AgentId && ReferenceEquals(entry.DirectGroup, existingDirect)),
+                "existing direct conversation history was not preserved on rail");
+            Assert(!shell.RailEntries.Any(entry => entry.Friend?.AgentId == friendWithoutDirect.AgentId),
+                "friend without an existing direct conversation should not get a default private-chat slot on rail");
+
+            f.AddExisting(friendWithDirect.AgentId!.Value, "旧私聊好友在线端", @"D:\OldDirect", isOnline: true, canInvite: true);
+            f.AddExisting(friendWithoutDirect.AgentId!.Value, "无私聊好友在线端", @"D:\NoDirect", isOnline: true, canInvite: true);
+
+            // Friend profile "发消息" uniformly opens Create Group preselected for that friend, even if an old direct chat exists on the rail.
+            shell.OpenDirectChatCommand.Execute(friendWithDirect);
+            Until(() => shell.IsCreateGroupOpen);
+            Assert(f.OpenDirectCalls == 0 && shell.CreateGroup.Name == friendWithDirect.Name
+                && shell.CreateGroup.Selections.Single().AgentId == friendWithDirect.AgentId,
+                "friend profile '发消息' for a friend with existing direct history did not open preselected Create Group");
+            shell.CloseCreateGroupCommand.Execute(null);
+
+            shell.OpenDirectChatCommand.Execute(friendWithoutDirect);
+            Until(() => shell.IsCreateGroupOpen);
+            Assert(f.OpenDirectCalls == 0 && shell.CreateGroup.Name == friendWithoutDirect.Name
+                && shell.CreateGroup.Selections.Single().AgentId == friendWithoutDirect.AgentId,
+                "friend profile '发消息' for a friend without direct history did not open preselected Create Group");
+            shell.CloseCreateGroupCommand.Execute(null);
+        }
+        finally
+        {
+            shell.Shutdown();
+        }
+    }
+
+    private static void CheckDialogHostModelessAndCloseReentrancy()
+    {
+        // 1. Direct re-entrancy check via Close() (title-bar X path) and Esc key:
+        // onUserClose calls ForceClose() synchronously during Closing and must not throw or re-enter Close().
+        foreach (var useEscape in new[] { false, true })
+        {
+            var closingCount = 0;
+            var userCloseCount = 0;
+            var closed = false;
+            DialogHostWindow? host = null;
+            host = new DialogHostWindow(
+                null,
+                useEscape ? "Esc 重入测试" : "右上角关闭重入测试",
+                new Border(),
+                new object(),
+                420, 320, 320, 240,
+                canClose: () => true,
+                onUserClose: () =>
+                {
+                    userCloseCount++;
+                    host!.ForceClose();
+                })
+            {
+                ShowActivated = false
+            };
+            host.Closing += (_, _) => closingCount++;
+            host.Closed += (_, _) => closed = true;
+            host.Show();
+            Drain();
+            if (useEscape)
+            {
+                SendEscape(host);
+            }
+            else
+            {
+                host.Close();
+            }
+
+            Drain();
+            Assert(closingCount == 1 && userCloseCount == 1 && closed,
+                $"DialogHostWindow {(useEscape ? "Esc" : "Close()")} re-entrancy check failed (closing={closingCount}, userClose={userCloseCount}, closed={closed})");
+        }
+
+        // 2. Real MainWindow check: narrow Overview in resizable host, modal CreateGroup / DeleteConfirm with Esc and Close(),
+        // and Settings lightweight menu kept inside MainWindow.
+        using var f = new Fixture();
+        var queries = ModelSettingsServiceProxy.Make<IQueryService>((method, _) =>
+        {
+            if (method.Name == nameof(IQueryService.GetProjectsAsync))
+            {
+                return Task.FromResult(new ProjectsResult { Projects = [] });
+            }
+
+            if (method.Name == nameof(IQueryService.GetConversationBranchesAsync))
+            {
+                return Task.FromResult(new HarnessHub.Contracts.Branches.ConversationBranchesView
+                {
+                    ProjectId = Guid.Empty,
+                    ActiveBranchId = Guid.Empty,
+                    BranchRevision = 0,
+                    Branches = []
+                });
+            }
+
+            throw new NotSupportedException(method.Name);
+        });
+        var shell = new MainWindowViewModel(
+            new Info(),
+            queries,
+            ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            f.Admin,
+            ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            new AvatarStore(Path.GetTempPath()));
+        var group = new GroupViewModel("测试群", "群聊", [Colors.SteelBlue, Colors.CadetBlue], [], new Channel())
+        {
+            ProjectId = Guid.NewGuid(),
+            TeamId = f.Team
+        };
+        shell.Groups.Add(group);
+        shell.SelectedGroup = group;
+
+        var mainWindow = new MainWindow(shell)
+        {
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Width = ShellLayout.RightPanelCompactWidth - 32,
+            Height = 680
+        };
+        mainWindow.Show();
+        try
+        {
+            Drain();
+
+            // Narrow-window Overview opens in a resizable DialogHostWindow (modeless) and closes via Esc without re-entrancy.
+            shell.IsOverviewOpen = true;
+            Drain();
+            var overviewHost = mainWindow.OwnedWindows.OfType<DialogHostWindow>().FirstOrDefault(w => w.Title == "全景");
+            Assert(overviewHost is { IsVisible: true, ResizeMode: ResizeMode.CanResize, SizeToContent: SizeToContent.Manual }
+                && !ComponentDispatcher.IsThreadModal,
+                "narrow Overview did not open in a bidirectionally resizable modeless DialogHostWindow");
+            SendEscape(overviewHost!);
+            Drain();
+            Assert(!shell.IsOverviewOpen && !overviewHost!.IsVisible,
+                "pressing Esc on Overview DialogHostWindow did not close it cleanly");
+
+            // Settings lightweight menu remains hosted inside MainWindow.
+            shell.IsSettingsOpen = true;
+            Drain();
+            var settingsLayer = (FrameworkElement)mainWindow.FindName("SettingsLayer");
+            Assert(settingsLayer.IsVisible && !mainWindow.OwnedWindows.OfType<DialogHostWindow>().Any(w => w.IsVisible),
+                "Settings lightweight menu should remain inside MainWindow");
+            shell.IsSettingsOpen = false;
+            Drain();
+
+            // A normal form is non-modal: the main chat stays usable, minimization and re-opening preserve the same draft,
+            // and Esc still closes cleanly without re-entrant Close().
+            var friend = new MemberViewModel("目录验证", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = f.Agent, Version = 1 };
+            f.AddExisting(f.Agent, "远端", null, isOnline: true, canInvite: true);
+            var originalConnector = f.Connectors.Single();
+            shell.CreateGroup.Offer([friend], [originalConnector]);
+            shell.CreateGroup.Choices[0].WorkspacePath = "/work/manual";
+            Exception? createCheckError = null;
+            var createModelessVerified = false;
+            mainWindow.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+            {
+                try
+                {
+                    var host = mainWindow.OwnedWindows.OfType<DialogHostWindow>().FirstOrDefault(w => w.Title == "新建会话");
+                    Assert(host is { IsVisible: true, ResizeMode: ResizeMode.CanResize, SizeToContent: SizeToContent.Manual },
+                        "CreateGroup did not open in a resizable DialogHostWindow");
+                    Assert(!ComponentDispatcher.IsThreadModal, "CreateGroup must not block the main chat");
+                    var form = FindVisualChild<CreateGroupDialog>(host!)!;
+                    Assert(FindVisualChild<Button>(form, button => button.ToolTip as string == "关闭（Esc）") is null,
+                        "the create-group body duplicates window close");
+                    Assert(FindVisualChild<Button>(form, button => Equals(button.Content, "浏览远程目录")) is { Visibility: Visibility.Collapsed },
+                        "the form shows a browse control before the receiver has advertised roots");
+                    Assert(shell.CreateGroup.Choices[0].WorkspaceHint.Contains("尚未收到接收端的目录信息", StringComparison.Ordinal),
+                        "the form does not explain missing directory information");
+
+                    var updatedConnector = originalConnector with { ReceiverPathKind = "posix", ReceiverBrowseRoots = ["/work"] };
+                    shell.CreateGroup.Offer([friend], [updatedConnector], preserveSelection: true);
+                    host!.UpdateLayout();
+                    Assert(FindVisualChild<Button>(form, button => Equals(button.Content, "浏览远程目录")) is { IsVisible: true, IsEnabled: true },
+                        "the browse control does not appear when the same receiver advertises roots");
+                    Assert(shell.CreateGroup.Choices[0] is { IsSelected: true, WorkspacePath: "/work/manual" },
+                        "refresh discarded the selected member or manually entered directory");
+                    Assert(host.ShowInTaskbar, "the minimized dialog cannot be restored from the taskbar");
+                    var minimize = (Button)host.Template.FindName("MinimizeButton", host);
+                    var maximize = (Button)host.Template.FindName("MaximizeButton", host);
+                    var restore = (Button)host.Template.FindName("RestoreButton", host);
+                    Assert(minimize.IsVisible && maximize.IsVisible, "the dialog is missing the standard caption controls");
+                    SystemCommands.MaximizeWindowCommand.Execute(null, maximize);
+                    Assert(host.WindowState == WindowState.Maximized && restore.IsVisible, "the dialog cannot maximize and show Restore");
+                    SystemCommands.RestoreWindowCommand.Execute(null, restore);
+                    Assert(host.WindowState == WindowState.Normal, "the dialog cannot restore from maximized");
+                    SystemCommands.MinimizeWindowCommand.Execute(null, minimize);
+                    Assert(host.WindowState == WindowState.Minimized, "the dialog caption cannot minimize");
+                    var key = shell.CreateGroup.Key;
+                    shell.OpenCreateGroupCommand.Execute(null);
+                    Until(() => host.WindowState == WindowState.Normal);
+                    Assert(shell.IsCreateGroupOpen && !ComponentDispatcher.IsThreadModal && shell.CreateGroup.Key == key &&
+                        shell.CreateGroup.Choices[0].WorkspacePath == "/work/manual",
+                        "reopening the minimized modeless dialog lost the form or its draft");
+                    createModelessVerified = true;
+                    SendEscape(host!);
+                }
+                catch (Exception ex)
+                {
+                    createCheckError = ex;
+                    foreach (var open in mainWindow.OwnedWindows.OfType<DialogHostWindow>().ToList())
+                    {
+                        open.ForceClose();
+                    }
+                }
+            });
+            shell.IsCreateGroupOpen = true;
+            Drain();
+            if (createCheckError is not null)
+            {
+                throw new InvalidOperationException("CreateGroup modeless check failed: " + createCheckError.Message, createCheckError);
+            }
+
+            Assert(createModelessVerified && !shell.IsCreateGroupOpen && !ComponentDispatcher.IsThreadModal,
+                "CreateGroup modeless dialog did not verify or exit cleanly after Esc");
+
+            // Editing a group reached from the rail keeps that explicit target even after switching the main conversation.
+            var other = new GroupViewModel("另一个群", "群聊", [Colors.SteelBlue, Colors.CadetBlue], [], new Channel())
+            {
+                ProjectId = Guid.NewGuid(), TeamId = f.Team
+            };
+            shell.Groups.Add(other);
+            shell.OpenGroupSettingsCommand.Execute(group);
+            Drain();
+            var editHost = mainWindow.OwnedWindows.OfType<DialogHostWindow>().Single(w => w.Title == "编辑群信息");
+            Assert(editHost.IsVisible && editHost.ShowInTaskbar && !ComponentDispatcher.IsThreadModal,
+                "group editor is not a minimizable independent form");
+            var editKey = shell.GroupSettings.Key;
+            shell.GroupSettings.Name = "仍是原群草稿";
+            shell.SelectedGroup = other;
+            editHost.WindowState = WindowState.Minimized;
+            shell.OpenGroupSettingsCommand.Execute(other);
+            Drain();
+            Assert(ReferenceEquals(shell.GroupSettings.Group, group) && shell.GroupSettings.Name == "仍是原群草稿"
+                && shell.GroupSettings.Key == editKey && editHost.WindowState == WindowState.Normal,
+                "switching chats or reopening a minimized editor retargeted/reset its draft");
+            var editView = FindVisualChild<GroupSettingsDialog>(editHost)!;
+            var deleteButton = FindVisualChild<Button>(editView, button => Equals(button.Content, "删除群聊"));
+            Assert(deleteButton is not null && ReferenceEquals(deleteButton.CommandParameter, group),
+                "group editor Delete command must target its pinned group, not the selected chat");
+            SendEscape(editHost);
+            Drain();
+
+            // Friend discovery and a friend's editor also stay independent of the currently viewed conversation.
+            shell.OpenFriendsCommand.Execute(null);
+            Drain();
+            var friendsHost = mainWindow.OwnedWindows.OfType<DialogHostWindow>().Single(w => w.Title == "好友与发现");
+            Assert(friendsHost.ShowInTaskbar && !ComponentDispatcher.IsThreadModal, "friend discovery blocked the main chat");
+            shell.Discover.NewCredentialLabel = "恢复时保留的草稿";
+            friendsHost.WindowState = WindowState.Minimized;
+            shell.OpenFriendsCommand.Execute(null);
+            Drain();
+            Assert(friendsHost.WindowState == WindowState.Normal && shell.Discover.NewCredentialLabel == "恢复时保留的草稿",
+                "bringing the discovery window forward reset its draft");
+            SendEscape(friendsHost);
+            Drain();
+
+            var secondFriend = new MemberViewModel("另一个好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+            {
+                AgentId = f.OtherAgent, Version = 1
+            };
+            typeof(MainWindowViewModel).GetField("teamFriends", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(shell, new[] { friend, secondFriend });
+            shell.SelectedFriend = friend;
+            shell.OpenEditFriendCommand.Execute(null);
+            Drain();
+            var friendHost = mainWindow.OwnedWindows.OfType<DialogHostWindow>().Single(w => w.Title == "编辑好友资料");
+            Assert(friendHost.ShowInTaskbar && !ComponentDispatcher.IsThreadModal, "friend editor blocked the main chat");
+            var friendKey = shell.EditFriend.Key;
+            shell.EditFriend.Name = "原好友草稿";
+            shell.SelectedGroup = group;
+            shell.SelectedFriend = secondFriend;
+            friendHost.WindowState = WindowState.Minimized;
+            shell.OpenContextFriendEditorCommand.Execute(secondFriend);
+            Drain();
+            Assert(shell.IsEditFriendOpen && friendHost.WindowState == WindowState.Normal
+                && shell.EditFriend.AgentId == friend.AgentId && shell.EditFriend.Key == friendKey && shell.EditFriend.Name == "原好友草稿",
+                "changing the main chat or reopening the friend editor discarded/retargeted the draft");
+            SendEscape(friendHost);
+            Drain();
+
+            shell.SelectedFriend = friend;
+            shell.OpenAccessCommand.Execute(null);
+            Until(() => shell.IsAccessOpen);
+            Drain();
+            var accessHost = mainWindow.OwnedWindows.OfType<DialogHostWindow>().Single(w => w.Title == "接入凭据");
+            Assert(accessHost.ShowInTaskbar && !ComponentDispatcher.IsThreadModal, "access credentials blocked the main chat");
+            shell.SelectedGroup = other;
+            shell.SelectedFriend = secondFriend;
+            accessHost.WindowState = WindowState.Minimized;
+            shell.OpenAccessCommand.Execute(null);
+            Drain();
+            Assert(shell.Access.FriendName == friend.Name && accessHost.WindowState == WindowState.Normal,
+                "reopening an access window changed its credential target");
+            SendEscape(accessHost);
+            Drain();
+
+            // DeleteConfirm opens modally (ShowDialog) and closes cleanly via Close() (title-bar X path) without re-entrant Close().
+            Exception? deleteCheckError = null;
+            var deleteModalVerified = false;
+            mainWindow.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+            {
+                try
+                {
+                    var host = mainWindow.OwnedWindows.OfType<DialogHostWindow>().FirstOrDefault(w => w.Title == "确认删除");
+                    Assert(host is { IsVisible: true, ResizeMode: ResizeMode.CanResize, SizeToContent: SizeToContent.Manual },
+                        "DeleteConfirm did not open in a resizable DialogHostWindow");
+                    Assert(ComponentDispatcher.IsThreadModal, "DeleteConfirm dialog lost modal interaction");
+                    deleteModalVerified = true;
+                    host!.Close();
+                }
+                catch (Exception ex)
+                {
+                    deleteCheckError = ex;
+                    foreach (var open in mainWindow.OwnedWindows.OfType<DialogHostWindow>().ToList())
+                    {
+                        open.ForceClose();
+                    }
+                }
+            });
+            shell.DeleteGroupCommand.Execute(group);
+            Drain();
+            if (deleteCheckError is not null)
+            {
+                throw new InvalidOperationException("DeleteConfirm modal check failed: " + deleteCheckError.Message, deleteCheckError);
+            }
+
+            Assert(deleteModalVerified && !shell.IsDeleteConfirmOpen && !ComponentDispatcher.IsThreadModal,
+                "DeleteConfirm modal dialog did not verify or exit cleanly after Close()");
+        }
+        finally
+        {
+            mainWindow.Close();
+            shell.Shutdown();
+        }
+    }
+
+    private static void SendEscape(Window window)
+    {
+        var source = PresentationSource.FromVisual(window)
+            ?? throw new InvalidOperationException("Window has no active PresentationSource for Esc dispatch.");
+        var args = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Escape)
+        {
+            RoutedEvent = Keyboard.PreviewKeyDownEvent
+        };
+        window.RaiseEvent(args);
+    }
+
+    private static void CheckEditFriendDialogIntegration()
+    {
+        using var f = new Fixture();
+        f.AddExisting(f.Agent, "集成检查端", @"D:\Integration", isOnline: true, pathKind: "windows");
+        Wait(f.Model.OpenAsync(f.Agent, f.Team, "集成好友"));
+
+        var roles = new TeamRoleCatalog(f.Gateway, () => Task.FromResult<Guid?>(f.Team));
+        var editFriend = new EditFriendViewModel(roles);
+        var modelSettings = new FriendModelSettingsViewModel(f.Gateway);
+        var host = new EditFriendDialogHost(editFriend, f.Model, modelSettings);
+        var dialog = new EditFriendDialog { DataContext = host };
+        var window = new Window
+        {
+            Content = dialog,
+            Width = 520,
+            Height = 680,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Title = "HarnessHub synthetic EditFriendDialog receivers check"
+        };
+        window.Show();
+        try
+        {
+            Drain();
+            var receiversPanel = FindVisualChild<FriendReceiversPanel>(dialog);
+            Assert(receiversPanel is not null && receiversPanel.IsVisible, "FriendReceiversPanel was not mounted inside EditFriendDialog");
+            Assert(ReferenceEquals(receiversPanel!.DataContext, f.Model), "FriendReceiversPanel did not bind to FriendReceivers");
+        }
+        finally
+        {
+            modelSettings.Close();
+            window.Close();
+        }
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject root, Func<T, bool>? predicate = null) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match && (predicate is null || predicate(match)))
+            {
+                return match;
+            }
+
+            if (FindVisualChild(child, predicate) is { } nested)
+            {
+                return nested;
+            }
+        }
+
+        return null;
+    }
+
+    private static CommandResult<T> Result<T>(T data) => new()
+    {
+        RequestId = "synthetic",
+        CommandId = Guid.NewGuid(),
+        Data = data
+    };
+
+    private static void Wait(Task task)
+    {
+        Until(() => task.IsCompleted);
+        task.GetAwaiter().GetResult();
+    }
+
+    private static void Until(Func<bool> condition)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (clock.Elapsed > TimeSpan.FromSeconds(10))
+            {
+                throw new TimeoutException("Synthetic friend receivers check timed out.");
+            }
+
+            Drain();
+            Thread.Sleep(1);
+        }
+    }
+
+    private static void Drain()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => frame.Continue = false);
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition)
+        {
+            throw new InvalidOperationException(message);
+        }
+    }
+
+    private sealed class Info : IApplicationInfoQuery
+    {
+        public ApplicationInfo GetApplicationInfo() => new("Synthetic", "1.0");
+    }
+
+    private sealed class Channel : IMessageChannel
+    {
+        public Task<SendOutcome> SendAsync(MessageItemViewModel message) => Task.FromResult(new SendOutcome(SendState.Received));
+    }
+
+    private sealed class EditFriendDialogHost(
+        EditFriendViewModel editFriend,
+        FriendReceiversViewModel friendReceivers,
+        FriendModelSettingsViewModel friendModelSettings)
+    {
+        public EditFriendViewModel EditFriend { get; } = editFriend;
+        public FriendReceiversViewModel FriendReceivers { get; } = friendReceivers;
+        public FriendModelSettingsViewModel FriendModelSettings { get; } = friendModelSettings;
+        public ICommand CloseEditFriendCommand { get; } = new RelayCommand(() => { });
+    }
+
+    private sealed class Fixture : IDisposable
+    {
+        private int tokenSequence;
+
+        public Guid Team { get; } = Guid.NewGuid();
+        public Guid Agent { get; } = Guid.NewGuid();
+        public Guid OtherAgent { get; } = Guid.NewGuid();
+        public List<ConnectorView> Connectors { get; } = [];
+        public IAdminService Admin { get; }
+        public ServiceGateway Gateway { get; }
+        public FriendReceiversViewModel Model { get; }
+        public List<(Guid AgentId, string Key)> PairingCalls { get; } = [];
+        public bool FailNextPairing;
+        public bool ReturnNullTokenOnce;
+        public TaskCompletionSource<ReceiverDirectoryView>? PendingBrowseResult;
+        public bool FailNextBrowse;
+        public Exception? BrowseExceptionOnce;
+        public Func<Guid, ReceiverDirectoryVerifyQuery, ReceiverDirectoryVerifyView>? VerifyHandler;
+        public List<CreateProjectWithInvitesCommand> CreatedProjects { get; } = [];
+        public List<Guid> CreatedProjectTeams { get; } = [];
+        public List<InviteProjectMembersCommand> InvitedMembers { get; } = [];
+        public List<Guid> InvitedProjectIds { get; } = [];
+        public string? LastCopiedText;
+        public int ConnectorsChangedCount;
+        public int OpenDirectCalls;
+
+        public Fixture()
+        {
+            Admin = ModelSettingsServiceProxy.Make<IAdminService>((method, args) =>
+            {
+                if (method.Name == nameof(IAdminService.GetTeamsAsync))
+                {
+                    return Task.FromResult(new TeamsResult { Teams = [new TeamView { TeamId = Team, Name = "Synthetic Team", CreatedAt = DateTimeOffset.UtcNow }] });
+                }
+
+                if (method.Name == nameof(IAdminService.CreateTeamAsync))
+                {
+                    return Task.FromResult(Result(new TeamView { TeamId = Team, Name = "Synthetic Team", CreatedAt = DateTimeOffset.UtcNow }));
+                }
+
+                if (method.Name == nameof(IAdminService.GetArchivedProjectsAsync))
+                {
+                    return Task.FromResult(new ProjectsResult { Projects = [] });
+                }
+
+                if (method.Name == nameof(IAdminService.GetTeamAgentsAsync))
+                {
+                    return Task.FromResult(new AgentsResult { Agents = [] });
+                }
+
+                if (method.Name == nameof(IAdminService.GetTeamConnectorsAsync))
+                {
+                    return Task.FromResult(new ConnectorsResult { Connectors = Connectors.ToArray() });
+                }
+
+                if (method.Name == nameof(IAdminService.IssueReceiverPairingAsync))
+                {
+                    var agentId = (Guid)args![0]!;
+                    var key = ((CommandOptions)args[1]!).IdempotencyKey;
+                    PairingCalls.Add((agentId, key));
+                    if (FailNextPairing)
+                    {
+                        FailNextPairing = false;
+                        return Task.FromException<CommandResult<IssueAccessTokenResult>>(new IOException("SYNTHETIC_PAIRING_FAILURE"));
+                    }
+
+                    if (ReturnNullTokenOnce)
+                    {
+                        ReturnNullTokenOnce = false;
+                        return Task.FromResult(Result(new IssueAccessTokenResult
+                        {
+                            AccessTokenId = Guid.NewGuid(),
+                            Token = null
+                        }));
+                    }
+
+                    return Task.FromResult(Result(new IssueAccessTokenResult
+                    {
+                        AccessTokenId = Guid.NewGuid(),
+                        Token = $"SYNTHETIC_PAIRING_TOKEN_{++tokenSequence}"
+                    }));
+                }
+
+                if (method.Name == nameof(IAdminService.BrowseReceiverDirectoriesAsync))
+                {
+                    if (PendingBrowseResult is { } pending)
+                    {
+                        PendingBrowseResult = null;
+                        return pending.Task;
+                    }
+
+                    if (BrowseExceptionOnce is { } browseEx)
+                    {
+                        BrowseExceptionOnce = null;
+                        return Task.FromException<ReceiverDirectoryView>(browseEx);
+                    }
+
+                    if (FailNextBrowse)
+                    {
+                        FailNextBrowse = false;
+                        return Task.FromResult(new ReceiverDirectoryView { State = "failed", ErrorCode = "receiver_offline" });
+                    }
+
+                    var query = (ReceiverDirectoryQuery)args![1]!;
+                    var isRootLevel = !string.IsNullOrEmpty(query.AbsolutePath)
+                        ? string.Equals(query.AbsolutePath, "/home/dev/work", StringComparison.Ordinal)
+                            || string.Equals(query.AbsolutePath, "/home/dev", StringComparison.Ordinal)
+                        : string.IsNullOrEmpty(query.RelativePath);
+                    var entries = isRootLevel
+                        ? new[]
+                        {
+                            new ReceiverDirectoryEntry { Name = "repo-a", RelativePath = "repo-a" },
+                            new ReceiverDirectoryEntry { Name = "repo-b", RelativePath = "repo-b" }
+                        }
+                        : Array.Empty<ReceiverDirectoryEntry>();
+                    return Task.FromResult(new ReceiverDirectoryView
+                    {
+                        State = "ready",
+                        CanonicalPath = query.AbsolutePath,
+                        Entries = entries
+                    });
+                }
+
+                if (method.Name == nameof(IAdminService.VerifyReceiverDirectoryAsync))
+                {
+                    var connectorId = (Guid)args![0]!;
+                    var query = (ReceiverDirectoryVerifyQuery)args[1]!;
+                    if (VerifyHandler is not null)
+                    {
+                        return Task.FromResult(VerifyHandler(connectorId, query));
+                    }
+
+                    return Task.FromResult(new ReceiverDirectoryVerifyView
+                    {
+                        State = "ready",
+                        CanonicalPath = query.Path,
+                        PathKind = "posix",
+                        InBrowseRoots = false,
+                        BrowseRoots = query.ExpectedBrowseRoots ?? Array.Empty<string>()
+                    });
+                }
+
+                if (method.Name == nameof(IAdminService.CreateProjectWithInvitesAsync))
+                {
+                    var command = (CreateProjectWithInvitesCommand)args![1]!;
+                    CreatedProjects.Add(command);
+                    CreatedProjectTeams.Add((Guid)args[0]!);
+                    return Task.FromResult(Result(new ProjectView
+                    {
+                        ProjectId = Guid.NewGuid(),
+                        TeamId = Team,
+                        Name = command.Name,
+                        Repository = command.Repository,
+                        DispatchPaused = false,
+                        ReceiversLocked = command.LockReceivers,
+                        ExecutionApproval = "not_required",
+                        ReviewPolicy = "flexible",
+                        Version = 1,
+                        CreatedAt = DateTimeOffset.UtcNow
+                    }));
+                }
+
+                if (method.Name == nameof(IAdminService.InviteProjectMembersAsync))
+                {
+                    var projectId = (Guid)args![0]!;
+                    var command = (InviteProjectMembersCommand)args[1]!;
+                    InvitedMembers.Add(command);
+                    InvitedProjectIds.Add(projectId);
+                    return Task.FromResult(Result(new ProjectMembersResult { ProjectId = projectId, Members = [] }));
+                }
+
+                if (method.Name == nameof(IAdminService.GetConversationReceiverAsync))
+                {
+                    var membershipId = (Guid)args![1]!;
+                    var first = Connectors.FirstOrDefault(item => item.AgentId == Agent);
+                    return Task.FromResult(new ConversationReceiverView
+                    {
+                        MembershipId = membershipId,
+                        Revision = 1,
+                        Automatic = false,
+                        ConnectorId = first?.ConnectorId,
+                        Connectors = Connectors.Where(item => item.AgentId == Agent).ToArray(),
+                        Reason = "locked"
+                    });
+                }
+
+                if (method.Name == nameof(IAdminService.OpenDirectConversationAsync))
+                {
+                    OpenDirectCalls++;
+                    throw new InvalidOperationException("OpenDirectConversationAsync should not be invoked for new single-friend chats.");
+                }
+
+                throw new NotSupportedException(method.Name);
+            });
+
+            Gateway = new ServiceGateway(
+                ModelSettingsServiceProxy.Make<IQueryService>((method, _) =>
+                {
+                    if (method.Name == nameof(IQueryService.GetProjectsAsync))
+                    {
+                        return Task.FromResult(new ProjectsResult { Projects = [] });
+                    }
+
+                    throw new NotSupportedException(method.Name);
+                }),
+                ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+                Admin,
+                ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)));
+
+            Model = new FriendReceiversViewModel(
+                Gateway,
+                onConnectorsChanged: () =>
+                {
+                    ConnectorsChangedCount++;
+                    return Task.CompletedTask;
+                },
+                copyToClipboard: value =>
+                {
+                    LastCopiedText = value;
+                    return true;
+                });
+        }
+
+        public Guid AddExisting(
+            Guid agentId,
+            string? displayName,
+            string? workspaceRoot,
+            bool? isOnline,
+            string? harnessName = null,
+            int activeTokens = 1,
+            DateTimeOffset? lastSeen = null,
+            DateTimeOffset? revokedAt = null,
+            string? pathKind = null,
+            IReadOnlyList<string>? browseRoots = null,
+            string? deviceFingerprint = null,
+            bool receiverPending = false,
+            bool? canInvite = null)
+        {
+            var id = Guid.NewGuid();
+            Connectors.Add(new ConnectorView
+            {
+                ConnectorId = id,
+                AgentId = agentId,
+                EntryType = "receiver",
+                HarnessName = harnessName,
+                DisplayName = displayName,
+                LocalWorkspaceRoot = workspaceRoot,
+                ReceiverDefaultWorkspace = workspaceRoot,
+                ReceiverPathKind = pathKind,
+                ReceiverBrowseRoots = browseRoots ?? Array.Empty<string>(),
+                ReceiverDeviceFingerprint = deviceFingerprint,
+                IsReceiverOnline = isOnline,
+                ReceiverPending = receiverPending,
+                CanInvite = canInvite,
+                ProjectAllowlist = [],
+                Capabilities = ["http"],
+                ActiveTokenCount = activeTokens,
+                LastSeenAt = lastSeen,
+                RevokedAt = revokedAt
+            });
+            return id;
+        }
+
+        public void Dispose() => Model.Close();
+    }
+}

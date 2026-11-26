@@ -1,0 +1,181 @@
+using System.Reflection;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Threading;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Views.Shell;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Events;
+
+internal static class FriendConversationMenuChecks
+{
+    public static void Run()
+    {
+        var friendA = Friend("固定好友甲", 2);
+        var friendB = Friend("固定好友乙", 7);
+        var admin = ContextMenuServiceProxy.Make<IAdminService>((method, _) => method.Name switch
+        {
+            nameof(IAdminService.GetTeamConnectorsAsync) => Task.FromResult(new ConnectorsResult { Connectors = [] }),
+            nameof(IAdminService.GetTeamRolesAsync) => Task.FromResult(new TeamRolesResult { Roles = [] }),
+            nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult { Teams = [] }),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var shell = new MainWindowViewModel(new Info(),
+            ContextMenuServiceProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)), admin,
+            ContextMenuServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            new AvatarStore(System.IO.Path.GetTempPath()));
+        typeof(MainWindowViewModel).GetField("teamFriends", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(shell, new[] { friendA, friendB });
+
+        var selected = Conversation(friendA, true);
+        var rightClicked = Conversation(friendB, true);
+        var group = new GroupViewModel("固定群聊", "群聊", [Colors.CadetBlue, Colors.SteelBlue], [], new Channel())
+        {
+            ProjectId = Guid.NewGuid(), TeamId = Guid.NewGuid()
+        };
+        shell.Groups.Add(group);
+        shell.Groups.Add(selected);
+        shell.Groups.Add(rightClicked);
+        shell.SelectedFriend = friendA;
+        typeof(MainWindowViewModel).GetField("selectedGroup", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(shell, selected);
+
+        var rail = new GroupRail { DataContext = shell };
+        var friendEntry = shell.RailEntries.Single(entry => entry.Friend?.AgentId == friendB.AgentId);
+        var groupEntry = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, group));
+
+        try
+        {
+            WithMenu(rail, groupEntry, menu =>
+            {
+                Assert(VisibleItemOrNull(menu, "编辑群信息") is { IsEnabled: true }, "group entry lost 编辑群信息");
+                Assert(VisibleItemOrNull(menu, "删除群聊") is { IsEnabled: true }, "group entry lost 删除群聊");
+                Assert(VisibleItemOrNull(menu, "编辑好友资料") is null, "group entry offered friend editing");
+                Assert(VisibleItemOrNull(menu, "查看详情") is { IsEnabled: true }, "group entry lost 查看详情");
+            });
+
+            WithMenu(rail, friendEntry, menu =>
+            {
+                Assert(VisibleItemOrNull(menu, "编辑群信息") is null, "friend entry offered group editing");
+                var edit = VisibleItem(menu, "编辑好友资料");
+                Assert(VisibleItemOrNull(menu, "删除好友") is { IsEnabled: true }, "friend entry lost 删除好友");
+                Assert(VisibleItemOrNull(menu, "置顶会话") is { IsEnabled: true }, "friend entry lost 置顶会话");
+                Assert(VisibleItemOrNull(menu, "隐藏会话（保留历史）") is { IsEnabled: true }, "friend entry lost 隐藏会话");
+                Assert(ReferenceEquals(edit.CommandParameter, friendB), "friend entry passed the selected friend instead of the clicked friend");
+                var peer = new MenuItemAutomationPeer(edit);
+                Assert(peer.GetName().Contains("编辑好友资料", StringComparison.Ordinal),
+                    "friend edit entry lost its accessible name");
+                ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)!).Invoke();
+                Drain();
+                Assert(shell.IsEditFriendOpen && shell.EditFriend.AgentId == friendB.AgentId && shell.EditFriend.ExpectedVersion == 7,
+                    "right-clicking friend B edited selected friend A or used stale member data");
+                Assert(ReferenceEquals(shell.SelectedFriend, friendA) && ReferenceEquals(shell.SelectedGroup, selected),
+                    "editing a context row unexpectedly changed the active conversation or friend selection");
+            });
+            shell.CloseEditFriendCommand.Execute(null);
+
+            var staleFriendB = new MemberViewModel("固定旧资料乙", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+            {
+                AgentId = friendB.AgentId, Version = 1
+            };
+            Assert(shell.OpenContextFriendEditorCommand.CanExecute(staleFriendB), "a stale friend row lost the edit command");
+            shell.OpenContextFriendEditorCommand.Execute(staleFriendB);
+            Drain();
+            Assert(shell.EditFriend.AgentId == friendB.AgentId && shell.EditFriend.Name == friendB.Name && shell.EditFriend.ExpectedVersion == 7,
+                "friend menu trusted stale row data instead of the current team profile");
+            shell.CloseEditFriendCommand.Execute(null);
+
+            foreach (var invalid in new object?[] { null, new object(), group, new RailEntryViewModel("empty") })
+            {
+                Assert(!shell.OpenContextFriendEditorCommand.CanExecute(invalid), "invalid context inherited the selected friend's edit capability");
+                shell.OpenContextFriendEditorCommand.Execute(invalid);
+                Assert(!shell.IsEditFriendOpen, "executing an invalid context opened the selected friend's editor");
+            }
+        }
+        finally { shell.Shutdown(); }
+        Console.WriteLine("PASS: dual-rail friend context menu (RailEntryMenu target binding, group/friend visibility, stale-profile resolve, invalid contexts)");
+    }
+
+    private static MemberViewModel Friend(string name, int version) =>
+        new(name, "开发者", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        { AgentId = Guid.NewGuid(), Version = version, RoleKey = "developer" };
+
+    private static GroupViewModel Conversation(MemberViewModel friend, bool direct) =>
+        new(friend.Name, direct ? "私聊" : "群聊", [Colors.CadetBlue, Colors.SteelBlue], [friend], new Channel())
+        { ProjectId = Guid.NewGuid(), TeamId = Guid.NewGuid(), IsDirect = direct, DirectAgentId = direct ? friend.AgentId : null };
+
+    private static void WithMenu(GroupRail rail, RailEntryViewModel entry, Action<ContextMenu> check)
+    {
+        var window = new Window
+        {
+            Content = rail, Width = 280, Height = 480, ShowActivated = false, ShowInTaskbar = false,
+            Title = "HarnessHub synthetic dual-rail context menu check"
+        };
+        ContextMenu? menu = null;
+        try
+        {
+            window.Show();
+            var list = (ListBox)rail.FindName("RailList");
+            list.ScrollIntoView(entry);
+            Drain();
+            var target = list.ItemContainerGenerator.ContainerFromItem(entry) as ListBoxItem
+                ?? throw new InvalidOperationException("Rail entry did not create its list item.");
+            menu = ContextMenuService.GetContextMenu(target)
+                ?? throw new InvalidOperationException("Rail entry did not provide its context menu.");
+            menu.PlacementTarget = target;
+            menu.Placement = PlacementMode.Bottom;
+            menu.IsOpen = true;
+            Drain();
+            check(menu);
+        }
+        finally
+        {
+            if (menu is not null) menu.IsOpen = false;
+            window.Content = null;
+            window.Close();
+            Drain();
+        }
+    }
+
+    private static MenuItem VisibleItem(ContextMenu menu, string header) =>
+        menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, header) && item.Visibility == Visibility.Visible);
+
+    private static MenuItem? VisibleItemOrNull(ContextMenu menu, string header) =>
+        menu.Items.OfType<MenuItem>().FirstOrDefault(item => Equals(item.Header, header) && item.Visibility == Visibility.Visible);
+
+    private static void Drain()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => frame.Continue = false);
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void Assert(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
+
+    private sealed class Info : IApplicationInfoQuery { public ApplicationInfo GetApplicationInfo() => new("Synthetic", "1.0"); }
+
+    private sealed class Channel : IMessageChannel
+    {
+        public Task<SendOutcome> SendAsync(MessageItemViewModel message) => Task.FromResult(new SendOutcome(SendState.Received));
+    }
+}
+
+public class ContextMenuServiceProxy : DispatchProxy
+{
+    public Func<MethodInfo, object?[]?, object?> Handler { get; set; } = null!;
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => Handler(targetMethod!, args);
+    public static T Make<T>(Func<MethodInfo, object?[]?, object?> handler) where T : class
+    {
+        var proxy = Create<T, ContextMenuServiceProxy>();
+        ((ContextMenuServiceProxy)(object)proxy).Handler = handler;
+        return proxy;
+    }
+}

@@ -1,0 +1,2027 @@
+<!-- 控件样式：只引用调色板里的语义键（DynamicResource），切换主题 / 材质时自动刷新。 -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+                    xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+                    xmlns:members="clr-namespace:HarnessHub.Client.ViewModels.Members"
+                    xmlns:views="clr-namespace:HarnessHub.Client.Views">
+
+    <!-- 不要把 Segoe UI Emoji / Symbol 显式写进这些字体链（2026-11-08 试过后回退）：WPF 系统回退本来就把 emoji 落到 Segoe UI Emoji，
+         显式写入后，“1️⃣ *️⃣” 这类键帽序列会让 FlowDocument 排版断言失败（TextParaClient.CreateLineVisual → FailFast），
+         打开含这类消息的会话直接闪退。彩色 emoji 由 Controls/ColorEmoji.cs 叠画，见 WindowComposerChecks.CheckEmojiLayoutStress。 -->
+    <FontFamily x:Key="Font.Ui">Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI</FontFamily>
+    <FontFamily x:Key="Font.Display">Segoe UI Variable Display, Microsoft YaHei UI, Segoe UI</FontFamily>
+    <FontFamily x:Key="Font.Icon">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+    <!-- 提及：一个同时有拉丁与中文字形的字体，使“@中文名”整段同一行高，高亮底不出现高低差 -->
+    <FontFamily x:Key="Font.Mention">Microsoft YaHei UI, Segoe UI Variable Text, Segoe UI</FontFamily>
+    <FontFamily x:Key="Font.Code">Cascadia Code, Consolas, Microsoft YaHei UI</FontFamily>
+
+    <views:VisibleWhenConverter x:Key="VisibleWhen" />
+    <views:VisibleWhenConverter x:Key="CollapsedWhen" Invert="True" />
+    <views:MentionsSelfVisibleConverter x:Key="MentionsSelfVisible" />
+    <views:ScaleConverter x:Key="Scale" />
+    <views:ShareOfWidthConverter x:Key="ShareOfWidth" />
+    <views:AspectHeightConverter x:Key="AspectHeight" />
+    <views:NotConverter x:Key="Not" />
+    <views:TintConverter x:Key="Tint" />
+    <views:IdentityStrokeConverter x:Key="IdentityStroke" />
+    <views:CaptionSpacerConverter x:Key="CaptionSpacer" />
+
+    <Style TargetType="controls:LiquidBorder">
+        <Setter Property="Background" Value="{DynamicResource Brush.Liquid.Panel}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Liquid.Rim}" />
+    </Style>
+
+    <!-- 焦点环：键盘导航时清晰可见 -->
+    <Style x:Key="FocusRing">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Border Margin="4,0,4,2" Height="2" VerticalAlignment="Bottom" CornerRadius="1"
+                            Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}"
+                            Background="{DynamicResource Brush.FocusRing}" SnapsToDevicePixels="True" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Accent faces need an inset keyboard marker in their contrasting foreground colour. -->
+    <Style x:Key="FocusRing.OnAccent" BasedOn="{StaticResource FocusRing}">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Border Margin="4,0,4,2" Height="2" VerticalAlignment="Bottom" CornerRadius="1"
+                            Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}"
+                            Background="{DynamicResource Brush.OnAccent}" SnapsToDevicePixels="True" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 文字 -->
+    <Style x:Key="Text.Title" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource Font.Display}" />
+        <Setter Property="FontSize" Value="17" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style x:Key="Text.Section" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+        <Setter Property="Margin" Value="0,0,0,6" />
+    </Style>
+    <Style x:Key="Text.Body" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="LineHeight" Value="21" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style x:Key="SelectableMessage" TargetType="controls:SelectableMessage">
+        <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+    </Style>
+    <Style x:Key="Text.Caption" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style x:Key="Text.Icon" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource Font.Icon}" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <!-- 小标签 -->
+    <!-- 小标签：圆角矩形，不用胶囊形 -->
+    <Style x:Key="Chip" TargetType="Border">
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Padding" Value="8,2" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Hover}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="TextElement.FontSize" Value="12" />
+        <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.TextMuted}" />
+    </Style>
+
+    <!-- Docked panes (rail, overview) sit one step darker than the reading area so the conversation reads as the
+         brightest layer. Floating dialogs (HasShadow) are opaque cards with a stronger outline and a soft shadow; the
+         shadow is a sibling layer so text inside keeps ClearType. -->
+    <Style TargetType="controls:GlassCard">
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Glass.Fill}" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="controls:GlassCard">
+                    <Grid>
+                        <Border x:Name="Shadow" CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" Visibility="Collapsed"
+                                Effect="{DynamicResource Effect.Floating}" IsHitTestVisible="False" />
+                        <Border x:Name="Fill" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="0" CornerRadius="0">
+                            <ContentPresenter Margin="{TemplateBinding Padding}" />
+                        </Border>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="HasShadow" Value="True">
+                            <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+                            <Setter TargetName="Fill" Property="BorderThickness" Value="1" />
+                            <Setter TargetName="Fill" Property="CornerRadius" Value="12" />
+                            <Setter TargetName="Shadow" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <!-- 头像：有图片时按头像形状裁切、居中铺满（不拉伸），否则渐变 + 首字母。
+         右下角的点表示接入状态（连没连上），形状 + 悬停 / 读屏文字一起表达，不只靠颜色：
+         空心灰圈 = 未接入 / 没连上 / 失联 / 演示；实心绿 = 已连上；暖色带内点 = 忙；黄底小钟 = 等你决定；红底叹号 = 受阻 -->
+    <Style TargetType="controls:Avatar">
+        <Setter Property="IsTabStop" Value="False" />
+        <Setter Property="AutomationProperties.HelpText" Value="{Binding ConnectionText, RelativeSource={RelativeSource Self}}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="controls:Avatar">
+                    <Grid Width="{TemplateBinding Size}" Height="{TemplateBinding Size}">
+                        <Border x:Name="Disc" CornerRadius="999">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                    <GradientStop Offset="0" Color="{Binding StartColor, RelativeSource={RelativeSource TemplatedParent}}" />
+                                    <GradientStop Offset="1" Color="{Binding EndColor, RelativeSource={RelativeSource TemplatedParent}}" />
+                                </LinearGradientBrush>
+                            </Border.Background>
+                        </Border>
+                        <Border x:Name="Gloss" CornerRadius="999" IsHitTestVisible="False" Visibility="Collapsed">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,0.7">
+                                    <GradientStop Offset="0" Color="#80FFFFFF" />
+                                    <GradientStop Offset="1" Color="#00FFFFFF" />
+                                </LinearGradientBrush>
+                            </Border.Background>
+                        </Border>
+                        <!-- 高对比度：盖住成员渐变和高光，画系统色描边 -->
+                        <Border x:Name="Overlay" CornerRadius="999" IsHitTestVisible="False" Background="{DynamicResource Brush.MemberOverlay}"
+                                BorderThickness="1.5" BorderBrush="{DynamicResource Brush.MemberOutline}" />
+                        <TextBlock x:Name="InitialText" Visibility="Collapsed" Text="{TemplateBinding Initial}" Foreground="{DynamicResource Brush.AvatarText}" FontWeight="SemiBold"
+                                   FontSize="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.42}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <!-- 头像图片是内容，高对比度下照常显示，外加系统色描边 -->
+                        <Border x:Name="Photo" CornerRadius="999" IsHitTestVisible="False">
+                            <Border.Background>
+                                <ImageBrush ImageSource="{Binding ImageSource, RelativeSource={RelativeSource TemplatedParent}}" Stretch="UniformToFill" />
+                            </Border.Background>
+                        </Border>
+                        <Border x:Name="PhotoOutline" CornerRadius="999" IsHitTestVisible="False"
+                                BorderThickness="1.5" BorderBrush="{DynamicResource Brush.MemberOutline}" />
+                        <Grid x:Name="Dot" Visibility="Collapsed" Background="Transparent"
+                              Width="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.32}"
+                              Height="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.32}"
+                              HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-1,-1"
+                              ToolTip="{TemplateBinding ConnectionText}">
+                            <Ellipse x:Name="DotFill" StrokeThickness="2" Stroke="{DynamicResource Brush.Surface.Card}"
+                                     Fill="{DynamicResource Brush.Surface.Card}" />
+                            <!-- 空心圈：没连上的几种状态 -->
+                            <Ellipse x:Name="DotRing" Margin="2" Visibility="Collapsed" Stroke="{DynamicResource Brush.Connection.Offline}"
+                                     StrokeThickness="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.06}" />
+                            <!-- 忙：实心点中间再挖一个小点，高对比度下和“已连上”也能分开 -->
+                            <Ellipse x:Name="DotCore" Visibility="Collapsed" Fill="{DynamicResource Brush.Connection.Glyph}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     Width="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.11}"
+                                     Height="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.11}" />
+                            <Viewbox x:Name="DotGlyph" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     Width="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.19}"
+                                     Height="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.19}">
+                                <TextBlock x:Name="DotGlyphText" FontFamily="{StaticResource Font.Icon}" Text="&#xE121;"
+                                           Foreground="{DynamicResource Brush.Connection.WaitingGlyph}" />
+                            </Viewbox>
+                        </Grid>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsSquare" Value="True">
+                            <Setter TargetName="Disc" Property="CornerRadius" Value="14" />
+                            <Setter TargetName="Gloss" Property="CornerRadius" Value="14" />
+                            <Setter TargetName="Overlay" Property="CornerRadius" Value="14" />
+                            <Setter TargetName="Photo" Property="CornerRadius" Value="14" />
+                            <Setter TargetName="PhotoOutline" Property="CornerRadius" Value="14" />
+                        </Trigger>
+                        <!-- 没有图片（无头像、文件丢失或解码失败）：回到渐变 + 首字母 -->
+                        <Trigger Property="ImageSource" Value="{x:Null}">
+                            <Setter TargetName="Photo" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="PhotoOutline" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="InitialText" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="Gloss" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="Connection" Value="{x:Static members:ConnectionState.NotConnected}">
+                            <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="DotRing" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="Connection" Value="{x:Static members:ConnectionState.NotSeen}">
+                            <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="DotRing" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="Connection" Value="{x:Static members:ConnectionState.Lost}">
+                            <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="DotRing" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="Connection" Value="{x:Static members:ConnectionState.Demo}">
+                            <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="DotRing" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="Connection" Value="{x:Static members:ConnectionState.Ready}">
+                            <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="DotFill" Property="Fill" Value="{DynamicResource Brush.Connection.Ready}" />
+                        </Trigger>
+                        <Trigger Property="Connection" Value="{x:Static members:ConnectionState.Busy}">
+                            <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="DotFill" Property="Fill" Value="{DynamicResource Brush.Connection.Busy}" />
+                            <Setter TargetName="DotCore" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="Connection" Value="{x:Static members:ConnectionState.WaitingUser}">
+                            <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="DotFill" Property="Fill" Value="{DynamicResource Brush.Connection.Waiting}" />
+                            <Setter TargetName="DotGlyph" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="Connection" Value="{x:Static members:ConnectionState.Blocked}">
+                            <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="DotFill" Property="Fill" Value="{DynamicResource Brush.Connection.Blocked}" />
+                            <Setter TargetName="DotGlyph" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="DotGlyphText" Property="Text" Value="!" />
+                            <Setter TargetName="DotGlyphText" Property="FontFamily" Value="{StaticResource Font.Ui}" />
+                            <Setter TargetName="DotGlyphText" Property="FontWeight" Value="Black" />
+                            <Setter TargetName="DotGlyphText" Property="Foreground" Value="{DynamicResource Brush.Connection.Glyph}" />
+                        </Trigger>
+                        <Trigger Property="HasPendingModelSwitch" Value="True">
+                            <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="DotRing" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="DotFill" Property="Fill" Value="{DynamicResource Brush.Connection.PendingModelSwitch}" />
+                            <Setter TargetName="DotGlyphText" Property="Foreground" Value="{DynamicResource Brush.Connection.Glyph}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 群头像（2026-11-08）：自定义图优先；没有时把最多四位好友按名字拼成一个圆；再没有就群名首字。
+         每个格子没有图片时保留自己的渐变 + 首字，不会被第五位顶替。 -->
+    <DataTemplate x:Key="GroupAvatarCellTemplate">
+        <Grid ClipToBounds="True">
+            <Border>
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Offset="0" Color="{Binding StartColor}" />
+                        <GradientStop Offset="1" Color="{Binding EndColor}" />
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
+            <TextBlock Text="{Binding Initial}" Foreground="{DynamicResource Brush.AvatarText}" FontWeight="SemiBold"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                       FontSize="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=Grid}, Converter={StaticResource Scale}, ConverterParameter=0.42}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding HasImage}" Value="False">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+            <Image Source="{Binding Image}" Stretch="UniformToFill" />
+        </Grid>
+    </DataTemplate>
+
+    <Style TargetType="controls:GroupAvatar">
+        <Setter Property="IsTabStop" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="controls:GroupAvatar">
+                    <Grid Width="{TemplateBinding Size}" Height="{TemplateBinding Size}">
+                        <Border x:Name="Disc" CornerRadius="999">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                    <GradientStop Offset="0" Color="{Binding StartColor, RelativeSource={RelativeSource TemplatedParent}}" />
+                                    <GradientStop Offset="1" Color="{Binding EndColor, RelativeSource={RelativeSource TemplatedParent}}" />
+                                </LinearGradientBrush>
+                            </Border.Background>
+                        </Border>
+                        <ItemsControl x:Name="CellsHost" ItemsSource="{TemplateBinding Cells}"
+                                      ItemTemplate="{StaticResource GroupAvatarCellTemplate}"
+                                      Focusable="False" IsHitTestVisible="False">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <controls:AvatarMontagePanel />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                        <Border x:Name="Photo" CornerRadius="999" IsHitTestVisible="False">
+                            <Border.Background>
+                                <!-- TemplateBinding does not resolve inside a Freezable (ImageBrush); use the
+                                     same TemplatedParent binding the friend avatar uses. -->
+                                <ImageBrush ImageSource="{Binding ImageSource, RelativeSource={RelativeSource TemplatedParent}}" Stretch="UniformToFill" />
+                            </Border.Background>
+                        </Border>
+                        <TextBlock x:Name="InitialText" Text="{TemplateBinding Initial}" Foreground="{DynamicResource Brush.AvatarText}" FontWeight="SemiBold"
+                                   FontSize="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.42}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+                        <Border x:Name="Outline" CornerRadius="999" IsHitTestVisible="False"
+                                BorderThickness="1.5" BorderBrush="{DynamicResource Brush.MemberOutline}" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 按钮：悬停淡入底色 + Motion 弹性缩放 -->
+    <Style x:Key="IconButton" TargetType="ButtonBase">
+        <Setter Property="Width" Value="36" />
+        <Setter Property="Height" Value="36" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="FontFamily" Value="{StaticResource Font.Icon}" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ButtonBase">
+                    <Grid Background="Transparent">
+                        <Border CornerRadius="5" Background="{TemplateBinding Background}" />
+                        <Border x:Name="Fill" CornerRadius="5" Background="{DynamicResource Brush.Hover}" Opacity="0" />
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.4" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="IconToggleButton" TargetType="ToggleButton" BasedOn="{StaticResource IconButton}">
+        <Style.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                <Setter Property="Background" Value="{DynamicResource Brush.Selected}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="AccentButton" TargetType="Button">
+        <Setter Property="Width" Value="40" />
+        <Setter Property="Height" Value="40" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.OnAccent}" />
+        <Setter Property="FontFamily" Value="{StaticResource Font.Icon}" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing.OnAccent}" />
+        <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid>
+                        <Border x:Name="Lift" CornerRadius="8" Background="{DynamicResource Brush.AccentStrong}" Effect="{DynamicResource Effect.Raised}" IsHitTestVisible="False" />
+                        <Border x:Name="Face" CornerRadius="8" Background="{DynamicResource Brush.AccentStrong}" BorderThickness="1" BorderBrush="Transparent" />
+                        <Border x:Name="Glow" CornerRadius="8" Opacity="0">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+                                    <GradientStop Offset="0" Color="#66FFFFFF" />
+                                    <GradientStop Offset="1" Color="#10FFFFFF" />
+                                </LinearGradientBrush>
+                            </Border.Background>
+                        </Border>
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Glow" Property="Opacity" Value="0.35" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Glow" Property="Opacity" Value="0" />
+                            <Setter TargetName="Lift" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <!-- 不可用：退成下沉底 + 描边 + 浅色图标，不再是“看起来能点”的半透明强调色 -->
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Lift" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+                            <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="SoftButton" TargetType="ButtonBase">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="10,6" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ButtonBase">
+                    <Grid>
+                        <Border CornerRadius="5" Background="{TemplateBinding Background}" />
+                        <Border x:Name="Fill" CornerRadius="5" Background="{DynamicResource Brush.Hover}" Opacity="0" />
+                        <ContentPresenter Margin="{TemplateBinding Padding}"
+                                          HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 删除等不可轻点的操作：危险色，高对比度下由系统色加边框区分 -->
+    <Style x:Key="DangerButton" TargetType="ButtonBase" BasedOn="{StaticResource SoftButton}">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+    </Style>
+
+    <Style x:Key="DangerGhostButton" TargetType="ButtonBase" BasedOn="{StaticResource SoftButton}">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Padding" Value="8,4" />
+        <Setter Property="MinHeight" Value="28" />
+    </Style>
+
+    <Style x:Key="GhostButton" TargetType="ButtonBase" BasedOn="{StaticResource SoftButton}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Padding" Value="8,4" />
+        <Setter Property="MinHeight" Value="28" />
+        <Setter Property="FontSize" Value="12" />
+    </Style>
+
+    <!-- 卡片里的主决策：实心强调色 + 反白字，一眼能看出“这是要你点的”；悬停微亮、按下下沉。
+         不可用时退成下沉底 + 浅字，不再用半透明强调色冒充可点。 -->
+    <Style x:Key="CardPrimaryButton" TargetType="ButtonBase">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.OnAccent}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.AccentStrong}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="14,6" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ButtonBase">
+                    <Grid>
+                        <Border x:Name="Lift" CornerRadius="7" Background="{TemplateBinding Background}" Effect="{DynamicResource Effect.Raised}" IsHitTestVisible="False" />
+                        <Border x:Name="Face" CornerRadius="7" Background="{TemplateBinding Background}" />
+                        <Border x:Name="Sheen" CornerRadius="7" Opacity="0" IsHitTestVisible="False">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+                                    <GradientStop Offset="0" Color="#40FFFFFF" />
+                                    <GradientStop Offset="1" Color="#10FFFFFF" />
+                                </LinearGradientBrush>
+                            </Border.Background>
+                        </Border>
+                        <Border x:Name="Fill" CornerRadius="7" Background="{DynamicResource Brush.Pressed}" Opacity="0" />
+                        <Border x:Name="Edge" CornerRadius="7" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}" />
+                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Sheen" Property="Opacity" Value="1" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Sheen" Property="Opacity" Value="0" />
+                            <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                            <Setter TargetName="Lift" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Lift" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+                            <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 聊天卡片里的次按钮：卡片底 + 清楚的描边；悬停描边转强调色、底色加深 -->
+    <Style x:Key="CardSecondaryButton" TargetType="ButtonBase">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="14,6" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ButtonBase">
+                    <Grid>
+                        <Border x:Name="Face" CornerRadius="7" Background="{TemplateBinding Background}" />
+                        <Border x:Name="Fill" CornerRadius="7" Background="{DynamicResource Brush.Hover}" Opacity="0" />
+                        <Border x:Name="Edge" CornerRadius="7" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}" />
+                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+                            <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 卡片里的分区：下沉底色 + 四边细边 + 圆角，和卡片本身分得开 -->
+    <Style x:Key="SubCard" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="Padding" Value="12,9" />
+    </Style>
+
+    <!-- 聊天里的卡片外框（Harness 提问 / 审批 / 验收，以及历史提案、历史执行申请）：
+         卡片底 + 外框 + 柔和阴影。阴影放在同级的 Lift 层，卡片里的文字保持 ClearType。
+         Tag 放色调画刷，画在顶部标题条下面那条 3px 色带上；高对比度下阴影为空、外框是系统文字色。 -->
+    <Style x:Key="ChatCardFrame" TargetType="ContentControl">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="IsTabStop" Value="False" />
+        <Setter Property="MaxWidth" Value="600" />
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ContentControl">
+                    <Grid Margin="0,2,0,6">
+                        <Border CornerRadius="14" Background="{DynamicResource Brush.Surface.Card}" Effect="{DynamicResource Effect.Card}" IsHitTestVisible="False" />
+                        <Border CornerRadius="14" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
+                            <ContentPresenter />
+                        </Border>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 卡片顶部的标题条：整条可点，展开 / 收起卡片；键盘 Tab 可达，Enter / 空格切换。
+         Background 由各卡片按色调设置（强调 / 信息 / 警示 / 中性浅底），这是卡片分区底色，不是状态胶囊。 -->
+    <Style x:Key="CardHeaderToggle" TargetType="ButtonBase">
+        <Setter Property="behaviors:ChatScroll.PreserveViewportOnClick" Value="True" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+        <Setter Property="Padding" Value="14,9,10,9" />
+        <Setter Property="Tag">
+            <Setter.Value>
+                <CornerRadius>13,13,0,0</CornerRadius>
+            </Setter.Value>
+        </Setter>
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ButtonBase">
+                    <Grid>
+                        <!-- Tag = 圆角：展开时只圆上边，收起时四角都圆，免得色底从卡片圆角里露出来 -->
+                        <Border CornerRadius="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}, FallbackValue=13}" Background="{TemplateBinding Background}" />
+                        <Border x:Name="Fill" CornerRadius="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}, FallbackValue=13}" Background="{DynamicResource Brush.Hover}" Opacity="0" />
+                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 窗口按钮（最小化 / 最大化 / 关闭）：Windows 11 尺寸，悬停底色；关闭悬停为红底白字 -->
+    <Style x:Key="CaptionButton" TargetType="Button">
+        <Setter Property="Width" Value="46" />
+        <Setter Property="Height" Value="34" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="FontFamily" Value="{StaticResource Font.Icon}" />
+        <Setter Property="FontSize" Value="10" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid Background="Transparent">
+                        <Border x:Name="Fill" Background="{DynamicResource Brush.Hover}" Opacity="0" />
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="CaptionCloseButton" TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid Background="Transparent">
+                        <Border x:Name="Fill" Background="{DynamicResource Brush.Caption.CloseHover}" Opacity="0" />
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.Caption.CloseText}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Fill" Property="Opacity" Value="0.8" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 次级窗口统一顶栏（2026-11-27 Exia）：沿用用量统计的图标 + 文字设计，并适度放大。 -->
+    <Style x:Key="Secondary.CaptionBar" TargetType="Border">
+        <Setter Property="Height" Value="40" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface.ReadingSolid}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+    </Style>
+    <Style x:Key="Secondary.CaptionIcon" TargetType="controls:HubIcon">
+        <Setter Property="Width" Value="18" />
+        <Setter Property="Height" Value="18" />
+        <Setter Property="Margin" Value="0,0,8,0" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style x:Key="Secondary.CaptionText" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        <Setter Property="TextWrapping" Value="NoWrap" />
+    </Style>
+    <Style x:Key="Secondary.CaptionTitle" TargetType="ContentControl">
+        <Setter Property="Margin" Value="14,0,12,0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ContentControl">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <controls:HubIcon x:Name="CaptionTitleIcon" Style="{StaticResource Secondary.CaptionIcon}"
+                                          Kind="{Binding (behaviors:HubWindowChrome.TitleIcon), RelativeSource={RelativeSource TemplatedParent}}" />
+                        <TextBlock x:Name="CaptionTitleText" Grid.Column="1" Style="{StaticResource Secondary.CaptionText}"
+                                   Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"
+                                   FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}"
+                                   FontWeight="{TemplateBinding FontWeight}" Foreground="{TemplateBinding Foreground}" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 次级窗口（设置、分支、历史、确认框等）：不用 Windows 经典标题栏，改成与主窗口同款的窗口按钮
+         （2026-11-08 用户：“有的窗口还会显示类似 Windows 那种经典窗口，改成和主会话一样的吧”）。
+         顶部 40 DIP 可拖动区域同时显示图标、Window.Title 和窗口按钮，不在正文重复窗口标题。
+         不可缩放的窗口只留关闭，不进任务栏的窗口不放最小化。保留 SingleBorderWindow，系统过渡动画照常。 -->
+    <Style x:Key="HubWindow" TargetType="Window">
+        <Setter Property="WindowStyle" Value="SingleBorderWindow" />
+        <Setter Property="behaviors:HubWindowChrome.IsEnabled" Value="True" />
+        <Setter Property="WindowChrome.WindowChrome">
+            <Setter.Value>
+                <!-- GlassFrameThickness 底边 1 px：DWM 帧非空才画窗口阴影与 Windows 11 圆角（WindowCorners.Apply）；
+                     2026-11-08 Exia：“给窗口化的界面增加圆角和边框阴影” -->
+                <WindowChrome CaptionHeight="40" ResizeBorderThickness="6" GlassFrameThickness="0,0,0,1"
+                              UseAeroCaptionButtons="False" CornerRadius="0" />
+            </Setter.Value>
+        </Setter>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Window">
+                    <Border x:Name="WindowSurface" Background="{TemplateBinding Background}"
+                            Padding="{Binding (behaviors:HubWindowChrome.FrameMargin), RelativeSource={RelativeSource TemplatedParent}}">
+                        <DockPanel>
+                            <Border x:Name="TitleBar" DockPanel.Dock="Top" Style="{StaticResource Secondary.CaptionBar}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ContentControl x:Name="WindowTitleBadge" Grid.Column="0"
+                                                    Style="{StaticResource Secondary.CaptionTitle}" Content="{TemplateBinding Title}"
+                                                    behaviors:HubWindowChrome.TitleIcon="{Binding (behaviors:HubWindowChrome.TitleIcon), RelativeSource={RelativeSource TemplatedParent}}" />
+                                    <StackPanel x:Name="WindowCaptionButtons" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                            WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="窗口操作">
+                                    <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xE921;"
+                                            Command="{x:Static SystemCommands.MinimizeWindowCommand}" ToolTip="最小化" AutomationProperties.Name="最小化" />
+                                    <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Content="&#xE922;"
+                                            Command="{x:Static SystemCommands.MaximizeWindowCommand}" ToolTip="最大化" AutomationProperties.Name="最大化" />
+                                    <Button x:Name="RestoreButton" Style="{StaticResource CaptionButton}" Content="&#xE923;" Visibility="Collapsed"
+                                            Command="{x:Static SystemCommands.RestoreWindowCommand}" ToolTip="向下还原" AutomationProperties.Name="向下还原" />
+                                    <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Content="&#xE8BB;"
+                                            Command="{x:Static SystemCommands.CloseWindowCommand}" ToolTip="关闭" AutomationProperties.Name="关闭" />
+                                    </StackPanel>
+                                    <Border x:Name="NativeCaptionSpace" Grid.Column="1" Width="138" Visibility="Collapsed" IsHitTestVisible="False" />
+                                </Grid>
+                            </Border>
+                            <AdornerDecorator>
+                                <ContentPresenter />
+                            </AdornerDecorator>
+                        </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="behaviors:HubWindowChrome.IsSeeThrough" Value="True">
+                            <Setter TargetName="WindowSurface" Property="Background" Value="{DynamicResource Brush.Backdrop}" />
+                            <Setter TargetName="TitleBar" Property="Background" Value="Transparent" />
+                            <Setter TargetName="WindowCaptionButtons" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="NativeCaptionSpace" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="ShowInTaskbar" Value="False">
+                            <Setter TargetName="MinimizeButton" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="ResizeMode" Value="CanMinimize">
+                            <Setter TargetName="MaximizeButton" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="ResizeMode" Value="NoResize">
+                            <Setter TargetName="MinimizeButton" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="MaximizeButton" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="WindowState" Value="Maximized">
+                            <Setter TargetName="MaximizeButton" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="RestoreButton" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 状态行：只有图标 + 文字，不加底色或描边（胶囊背景用户不要） -->
+    <Style x:Key="StatusPill" TargetType="Border">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="HorizontalAlignment" Value="Left" />
+    </Style>
+
+    <CornerRadius x:Key="MemberPanelRadius">16</CornerRadius>
+    <Style x:Key="MemberPanelWindow" TargetType="Window">
+        <Setter Property="WindowStyle" Value="SingleBorderWindow" />
+        <Setter Property="ResizeMode" Value="CanResize" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Liquid.Floating}" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="FontFamily" Value="{StaticResource Font.Ui}" />
+        <Setter Property="UseLayoutRounding" Value="True" />
+        <Setter Property="behaviors:HubWindowChrome.IsEnabled" Value="True" />
+        <Setter Property="behaviors:HubWindowChrome.UseBackdrop" Value="False" />
+        <Setter Property="WindowChrome.WindowChrome">
+            <Setter.Value>
+                <!-- Keep the DWM frame so Windows draws the same corner, border and active shadow as other windows. -->
+                <WindowChrome CaptionHeight="0" ResizeBorderThickness="8" GlassFrameThickness="0,0,0,1"
+                              UseAeroCaptionButtons="False" CornerRadius="0" />
+            </Setter.Value>
+        </Setter>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Window">
+                    <Border Background="{TemplateBinding Background}"
+                            Padding="{Binding (behaviors:HubWindowChrome.FrameMargin), RelativeSource={RelativeSource TemplatedParent}}">
+                        <AdornerDecorator>
+                            <ContentPresenter />
+                        </AdornerDecorator>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="MemberPanelSurface" TargetType="controls:LiquidBorder">
+        <Setter Property="CornerRadius" Value="{StaticResource MemberPanelRadius}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Liquid.Floating}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Liquid.Rim}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding Style, RelativeSource={RelativeSource AncestorType=Window}}" Value="{StaticResource MemberPanelWindow}">
+                <Setter Property="CornerRadius" Value="0" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- 选项小卡片：单选 / 多选共用，选中时描边 + 底色 + 勾 -->
+    <Style x:Key="OptionTile" TargetType="ToggleButton">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+        <Setter Property="Padding" Value="12,8" />
+        <Setter Property="Margin" Value="0,0,0,6" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="Tile" CornerRadius="8" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1.3" Padding="{TemplateBinding Padding}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="Mark" Width="20" Height="20" CornerRadius="5" VerticalAlignment="Top" Margin="0,1,10,0"
+                                    BorderThickness="1.5" BorderBrush="{DynamicResource Brush.TextSubtle}" Background="Transparent">
+                                <TextBlock x:Name="Tick" Text="&#xE73E;" Style="{StaticResource Text.Icon}" FontSize="11"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Surface.Card}" Opacity="0" />
+                            </Border>
+                            <ContentPresenter Grid.Column="1" VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Tile" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                            <Setter TargetName="Mark" Property="Background" Value="{DynamicResource Brush.AccentStrong}" />
+                            <Setter TargetName="Mark" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
+                            <Setter TargetName="Tick" Property="Opacity" Value="1" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Cursor" Value="Arrow" />
+                            <Setter TargetName="Tile" Property="Opacity" Value="0.75" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 有序多选小卡片：显示 1、2、3… 选中顺序号 -->
+    <Style x:Key="OrderedOptionTile" TargetType="ToggleButton">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+        <Setter Property="Padding" Value="12,8" />
+        <Setter Property="Margin" Value="0,0,0,6" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="Tile" CornerRadius="8" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1.3" Padding="{TemplateBinding Padding}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="OrderBadge" MinWidth="22" Height="22" CornerRadius="6" VerticalAlignment="Top" Margin="0,1,10,0"
+                                    Padding="5,0" BorderThickness="1.5" BorderBrush="{DynamicResource Brush.TextSubtle}" Background="Transparent">
+                                <TextBlock x:Name="OrderNumber" Text="{Binding RelativeSource={RelativeSource TemplatedParent}, Path=Tag}"
+                                           FontSize="11.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Brush.Surface.Card}" Opacity="0" />
+                            </Border>
+                            <ContentPresenter Grid.Column="1" VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Tile" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                            <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
+                            <Setter TargetName="OrderBadge" Property="Background" Value="{DynamicResource Brush.AccentStrong}" />
+                            <Setter TargetName="OrderBadge" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
+                            <Setter TargetName="OrderNumber" Property="Opacity" Value="1" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Cursor" Value="Arrow" />
+                            <Setter TargetName="Tile" Property="Opacity" Value="0.75" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 多步骤卡片导航胶囊 -->
+    <Style x:Key="StepPillButton" TargetType="Button">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Padding" Value="9,4" />
+        <Setter Property="Margin" Value="0,0,6,6" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Pill" CornerRadius="8" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Tag" Value="current">
+                            <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                            <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                            <Setter Property="FontWeight" Value="SemiBold" />
+                        </Trigger>
+                        <Trigger Property="Tag" Value="done">
+                            <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 可点击的卡片（成员卡等），整块是一个按钮，读屏与键盘可达 -->
+    <Style x:Key="CardButton" TargetType="ButtonBase">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="Padding" Value="12" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ButtonBase">
+                    <Grid>
+                        <Border x:Name="Fill" CornerRadius="5" Background="{DynamicResource Brush.Hover}" Opacity="0" />
+                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Stretch" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 开关 -->
+    <Style x:Key="ToggleSwitch" TargetType="CheckBox">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Padding" Value="0,6" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <Grid Background="Transparent" Margin="{TemplateBinding Padding}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ContentPresenter VerticalAlignment="Center" Margin="0,0,12,0" />
+                        <Grid Grid.Column="1" Width="40" Height="22" VerticalAlignment="Center">
+                            <Border x:Name="Track" CornerRadius="7" Background="{DynamicResource Brush.Meter.Track}"
+                                    BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" />
+                            <Border x:Name="TrackOn" CornerRadius="7" Background="{DynamicResource Brush.AccentStrong}" Opacity="0" />
+                            <Border x:Name="Thumb" Width="16" Height="16" CornerRadius="5" HorizontalAlignment="Left" Margin="3,0,0,0" Background="{DynamicResource Brush.SwitchThumb}" />
+                        </Grid>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Thumb" Property="behaviors:Motion.ShiftX" Value="18" />
+                            <Setter TargetName="TrackOn" Property="Opacity" Value="1" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 分段选择 -->
+    <Style x:Key="Segment" TargetType="RadioButton">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="12,6" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Grid>
+                        <Border x:Name="Fill" CornerRadius="5" Background="{DynamicResource Brush.Surface.Card}" Opacity="0"
+                                BorderThickness="0" />
+                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                            <Setter Property="FontWeight" Value="SemiBold" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Settings use the same high-contrast segmented choices in the flyout and full window. -->
+    <Style x:Key="SettingsSegmentGroup" TargetType="Border">
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Hover}" />
+        <Setter Property="Padding" Value="3" />
+    </Style>
+    <Style x:Key="SettingsSegment" TargetType="RadioButton" BasedOn="{StaticResource Segment}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Grid Background="Transparent">
+                        <Border x:Name="Hover" CornerRadius="4" Background="{DynamicResource Brush.Hover}" Opacity="0" />
+                        <Border x:Name="Selected" CornerRadius="4" Background="{DynamicResource Brush.AccentStrong}" Opacity="0"
+                                BorderThickness="0" />
+                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Hover" Property="Opacity" Value="1" />
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Selected" Property="Opacity" Value="1" />
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.OnAccent}" />
+                            <Setter Property="FontWeight" Value="SemiBold" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.4" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 竖排选项：一行一个选择，左对齐，选中有描边（高对比度下同样可见） -->
+    <Style x:Key="ChoiceRow" TargetType="RadioButton">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="12,8" />
+        <Setter Property="Margin" Value="0,0,0,4" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Grid>
+                        <Border x:Name="Fill" CornerRadius="5" Background="{DynamicResource Brush.Surface.Card}" Opacity="0"
+                                BorderThickness="0" />
+                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 用量条：比例未知时不显示 -->
+    <Style x:Key="Meter" TargetType="ProgressBar">
+        <Setter Property="Height" Value="6" />
+        <Setter Property="Minimum" Value="0" />
+        <Setter Property="Maximum" Value="1" />
+        <Setter Property="IsTabStop" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ProgressBar">
+                    <Grid>
+                        <Border x:Name="PART_Track" CornerRadius="3" Background="{DynamicResource Brush.Meter.Track}" />
+                        <Border x:Name="PART_Indicator" CornerRadius="3" HorizontalAlignment="Left"
+                                Background="{DynamicResource Brush.Meter.Fill}" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 聊天列表：容器虚拟化 + 回收 + 像素滚动，不显示选中底色 -->
+    <Style x:Key="ChatList" TargetType="ListBox">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="ScrollViewer.CanContentScroll" Value="True" />
+        <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
+        <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
+        <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel" />
+        <Setter Property="KeyboardNavigation.TabNavigation" Value="Once" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListBox">
+                    <ScrollViewer Focusable="False" Padding="{TemplateBinding Padding}">
+                        <ItemsPresenter />
+                    </ScrollViewer>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Setter Property="ItemContainerStyle">
+            <Setter.Value>
+                <Style TargetType="ListBoxItem">
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ListBoxItem">
+                                <ContentPresenter />
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 输入框：放在玻璃输入区里，自身无边框 -->
+    <Style x:Key="ComposerTextBox" TargetType="TextBox">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource Brush.AccentStrong}" />
+        <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="10,6,10,6" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="AcceptsReturn" Value="True" />
+        <Setter Property="AcceptsTab" Value="False" />
+        <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+        <Setter Property="MinHeight" Value="24" />
+        <Setter Property="MaxHeight" Value="160" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <!-- 单行时文字居中；拖高了输入框（ChatView.ComposerResize）时改成 Stretch，文字从顶部开始、整块都能点 -->
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <!-- TextBox applies Padding inside its text view. Reserve only the scrollbar's
+                         outer right inset here; repeating left/top padding shifts the caret twice. -->
+                    <Border Background="{TemplateBinding Background}" Padding="0,0,10,0">
+                        <ScrollViewer x:Name="PART_ContentHost" Style="{DynamicResource DialogScrollViewer}" Focusable="False"
+                                      Padding="0" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 表单输入框：圆角矩形，聚焦时边框变强调色 -->
+    <!-- 可选中复制的只读正文：看起来是文字，鼠标可以选中，读屏能读到 -->
+    <Style x:Key="SelectableText" TargetType="TextBox">
+        <Setter Property="IsReadOnly" Value="True" />
+        <Setter Property="IsTabStop" Value="False" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="FontSize" Value="13.5" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalScrollBarVisibility="Disabled"
+                                  HorizontalScrollBarVisibility="Disabled" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="FormTextBox" TargetType="TextBox">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource Brush.AccentStrong}" />
+        <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="Padding" Value="12,8" />
+        <Setter Property="MinHeight" Value="40" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Border x:Name="Frame" CornerRadius="5" Background="{DynamicResource Brush.Surface.Card}"
+                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="{TemplateBinding Padding}">
+                        <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <!-- 多行输入（提示词、描述）：文字从顶部开始，不在框里上下居中 -->
+                        <Trigger Property="AcceptsReturn" Value="True">
+                            <Setter TargetName="PART_ContentHost" Property="VerticalAlignment" Value="Stretch" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                            <Setter TargetName="Frame" Property="BorderThickness" Value="1.5" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 密钥输入：和 FormTextBox 同一套外观；PasswordBox 只写不读，不回显 -->
+    <Style x:Key="FormPasswordBox" TargetType="PasswordBox">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource Brush.AccentStrong}" />
+        <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="Padding" Value="12,8" />
+        <Setter Property="MinHeight" Value="40" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="PasswordBox">
+                    <Border x:Name="Frame" CornerRadius="5" Background="{DynamicResource Brush.Surface.Card}"
+                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="{TemplateBinding Padding}">
+                        <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                            <Setter TargetName="Frame" Property="BorderThickness" Value="1.5" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 好友多选：头像 + 名字的圆角卡片，选中后描边并打勾 -->
+    <Style x:Key="FriendChoiceToggle" TargetType="CheckBox">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Margin" Value="0,0,8,8" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <Border x:Name="Card" CornerRadius="5" Padding="8,6,12,6" Background="{DynamicResource Brush.Surface.Card}"
+                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1.5">
+                        <StackPanel Orientation="Horizontal">
+                            <ContentPresenter VerticalAlignment="Center" />
+                            <TextBlock x:Name="Tick" Text="&#xE73E;" FontFamily="{StaticResource Font.Icon}" FontSize="11" Margin="8,0,0,0"
+                                       VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" Visibility="Collapsed" />
+                        </StackPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Card" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                            <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                            <Setter TargetName="Tick" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 好友选择：头像 + 名字，下面一行是接入状态；角色名只在资料页等处出现，这里不显示 -->
+    <DataTemplate x:Key="FriendChoiceTemplate">
+        <CheckBox Style="{StaticResource FriendChoiceToggle}" IsChecked="{Binding IsSelected}"
+                  AutomationProperties.Name="{Binding Friend.Name}" AutomationProperties.HelpText="{Binding Friend.ConnectionText}">
+            <StackPanel Orientation="Horizontal">
+                <controls:Avatar Size="42" Initial="{Binding Friend.Initial}" StartColor="{Binding Friend.StartColor}" EndColor="{Binding Friend.EndColor}"
+                                 ImageSource="{Binding Friend.AvatarImage}" />
+                <StackPanel Margin="8,0,0,0" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Friend.Name}" FontSize="13"
+                               Foreground="{DynamicResource Brush.Text}" MaxWidth="140" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding Friend.ConnectionText}" FontSize="11" Foreground="{DynamicResource Brush.TextMuted}"
+                               MaxWidth="140" TextTrimming="CharacterEllipsis"
+                               Visibility="{Binding Friend.ConnectionText, Converter={StaticResource VisibleWhen}}" />
+                </StackPanel>
+            </StackPanel>
+        </CheckBox>
+    </DataTemplate>
+
+    <!-- 角色选择（RolePicker）：不超过 4 个角色用分段按钮，更多时用下拉框；角色来自“全部设置 → 角色管理” -->
+    <DataTemplate x:Key="RolePickerTemplate">
+        <Grid>
+            <Border CornerRadius="5" Background="{DynamicResource Brush.Hover}" Padding="3"
+                    Visibility="{Binding UsesSegments, Converter={StaticResource VisibleWhen}}">
+                <ItemsControl ItemsSource="{Binding Choices}" Focusable="False" AutomationProperties.Name="角色">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Rows="1" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <RadioButton Style="{StaticResource Segment}" GroupName="{Binding GroupName}" IsChecked="{Binding IsSelected}" AutomationProperties.Name="{Binding AccessibleName}">
+                                <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                            </RadioButton>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Border>
+            <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected}" DisplayMemberPath="DisplayName" MinHeight="34"
+                      AutomationProperties.Name="角色" Visibility="{Binding UsesComboBox, Converter={StaticResource VisibleWhen}}" />
+        </Grid>
+    </DataTemplate>
+
+    <!-- @ 提及候选：浮在输入框光标上方的小卡片 -->
+    <Style x:Key="MentionPopupCard" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="0" />
+        <Setter Property="Padding" Value="4" />
+        <Setter Property="Margin" Value="6" />
+        <Setter Property="MinWidth" Value="220" />
+        <Setter Property="MaxWidth" Value="320" />
+        <Setter Property="Effect">
+            <Setter.Value>
+                <DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.18" />
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="MentionList" TargetType="ListBox">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="MaxHeight" Value="240" />
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="ScrollViewer.CanContentScroll" Value="True" />
+        <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
+        <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
+        <Setter Property="ItemContainerStyle">
+            <Setter.Value>
+                <Style TargetType="ListBoxItem">
+                    <Setter Property="Focusable" Value="False" />
+                    <Setter Property="Cursor" Value="Hand" />
+                    <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ListBoxItem">
+                                <Border x:Name="Row" CornerRadius="8" Padding="8,6" Background="Transparent"
+                                        BorderThickness="1.5" BorderBrush="Transparent">
+                                    <ContentPresenter />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                    </Trigger>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                        <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 提及候选行：好友显示头像与接入状态；文件显示类型图标、文件名与所在目录 -->
+    <DataTemplate x:Key="MentionItemTemplate">
+        <StackPanel>
+        <!-- “会话分支”分组标题：只在第一条分支上出现（2026-11-04 @分支） -->
+        <TextBlock x:Name="BranchGroupLabel" Text="会话分支 · 选中后作为引用附在消息上" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
+        <StackPanel Orientation="Horizontal">
+            <Border x:Name="BranchIcon" Width="40" Height="40" CornerRadius="12" Background="{DynamicResource Brush.AccentSoft}" Visibility="Collapsed">
+                <controls:HubIcon Kind="Branch" Width="22" Height="22" Foreground="{DynamicResource Brush.AccentStrong}" />
+            </Border>
+            <controls:Avatar x:Name="FriendAvatar" Size="40" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}"
+                             EndColor="{Binding Member.EndColor}" ImageSource="{Binding Member.AvatarImage}" />
+            <Border x:Name="FileIcon" Width="26" Height="26" CornerRadius="8" Background="{DynamicResource Brush.AccentSoft}" Visibility="Collapsed">
+                <TextBlock Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Foreground="{DynamicResource Brush.AccentStrong}" />
+            </Border>
+            <StackPanel Margin="8,0,0,0" VerticalAlignment="Center">
+                <TextBlock x:Name="Title" Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                           TextTrimming="CharacterEllipsis" MaxWidth="240" />
+                <!-- 角色名不在这里显示，只给接入状态；文件给所在目录 -->
+                <TextBlock x:Name="Subtitle" Text="{Binding Subtitle}" FontSize="11" Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" MaxWidth="240"
+                           Visibility="{Binding Subtitle, Converter={StaticResource VisibleWhen}}" />
+            </StackPanel>
+        </StackPanel>
+        </StackPanel>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding IsBranch}" Value="True">
+                <Setter TargetName="FriendAvatar" Property="Visibility" Value="Collapsed" />
+                <Setter TargetName="BranchIcon" Property="Visibility" Value="Visible" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StartsBranchGroup}" Value="True">
+                <Setter TargetName="BranchGroupLabel" Property="Visibility" Value="Visible" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsFile}" Value="True">
+                <Setter TargetName="FriendAvatar" Property="Visibility" Value="Collapsed" />
+                <Setter TargetName="FileIcon" Property="Visibility" Value="Visible" />
+                <Setter TargetName="Title" Property="FontFamily" Value="{StaticResource Font.Code}" />
+                <Setter TargetName="Title" Property="FontSize" Value="12.5" />
+                <Setter TargetName="Subtitle" Property="FontFamily" Value="{StaticResource Font.Code}" />
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <!-- 群资源的文件树：选择色与 @ 候选相同；目录展开时才读取子项 -->
+    <Style x:Key="FileTreeItem" TargetType="TreeViewItem">
+        <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+        <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
+        <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
+        <Setter Property="Padding" Value="2,1" />
+        <Setter Property="Margin" Value="0" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TreeViewItem">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="18" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ToggleButton x:Name="Expander" Grid.Column="0" Width="18" Height="24" Focusable="False" ClickMode="Press"
+                                      IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                      Foreground="{DynamicResource Brush.TextMuted}">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border Background="Transparent">
+                                        <TextBlock x:Name="Arrow" Text="&#xE76C;" Style="{StaticResource Text.Icon}" FontSize="9"
+                                                   Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Arrow" Property="Text" Value="&#xE70D;" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <controls:LiquidBorder x:Name="HeaderBorder" Grid.Column="1" CornerRadius="8" Background="Transparent" IsRow="True"
+                                BorderBrush="Transparent" BorderThickness="1.5">
+                            <ContentPresenter x:Name="PART_Header" ContentSource="Header" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
+                        </controls:LiquidBorder>
+                        <ItemsPresenter x:Name="ItemsHost" Grid.Row="1" Grid.Column="1" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="HasItems" Value="False">
+                            <Setter TargetName="Expander" Property="Visibility" Value="Hidden" />
+                        </Trigger>
+                        <Trigger Property="IsExpanded" Value="False">
+                            <Setter TargetName="ItemsHost" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger SourceName="HeaderBorder" Property="IsMouseOver" Value="True">
+                            <Setter TargetName="HeaderBorder" Property="Background" Value="{DynamicResource Brush.Liquid.Panel}" />
+                            <Setter TargetName="HeaderBorder" Property="BorderBrush" Value="{DynamicResource Brush.Liquid.Rim}" />
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="HeaderBorder" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                            <Setter TargetName="HeaderBorder" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsPlaceholder}" Value="True">
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="IsHitTestVisible" Value="False" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <HierarchicalDataTemplate x:Key="FileNodeTemplate" ItemsSource="{Binding Children}">
+        <Border x:Name="Row" Background="Transparent" Padding="4,3" CornerRadius="6"
+                behaviors:ResourceMentionDrag.SourcePath="{Binding DragPath}"
+                behaviors:DoubleClick.Command="{Binding OpenCommand}">
+            <Border.ContextMenu>
+                <ContextMenu>
+                    <MenuItem Header="{Binding OpenLabel}" Command="{Binding OpenCommand}" />
+                    <MenuItem Header="在资源管理器中显示" Command="{Binding RevealCommand}" />
+                    <MenuItem Header="复制路径" Command="{Binding CopyPathCommand}" />
+                </ContextMenu>
+            </Border.ContextMenu>
+            <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="Glyph" Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" FontSize="13" VerticalAlignment="Center"
+                           Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,7,0" />
+                <TextBlock x:Name="Name" Text="{Binding Name}" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text}"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding Error}" FontSize="11.5" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="{DynamicResource Brush.Warning}"
+                           Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+            </StackPanel>
+        </Border>
+        <HierarchicalDataTemplate.Triggers>
+            <DataTrigger Binding="{Binding IsDirectory}" Value="False">
+                <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                <Setter TargetName="Row" Property="Cursor" Value="Hand" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsPlaceholder}" Value="True">
+                <Setter TargetName="Name" Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+                <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+                <Setter TargetName="Row" Property="ContextMenu" Value="{x:Null}" />
+            </DataTrigger>
+        </HierarchicalDataTemplate.Triggers>
+    </HierarchicalDataTemplate>
+
+    <Style x:Key="FileTree" TargetType="TreeView">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="ItemContainerStyle" Value="{StaticResource FileTreeItem}" />
+        <Setter Property="ItemTemplate" Value="{StaticResource FileNodeTemplate}" />
+        <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
+        <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="KeyboardNavigation.TabNavigation" Value="Once" />
+    </Style>
+
+    <!-- 消息附件（acp-participation §16）：图片显示缩略图，文件显示小卡；点击都用默认程序打开，右键同文件树 -->
+    <DataTemplate x:Key="MessageAttachmentTemplate">
+        <Button x:Name="Card" Style="{StaticResource CardButton}" Padding="0" Margin="0,6,6,0" HorizontalAlignment="Left"
+                Command="{Binding OpenCommand}" AutomationProperties.Name="{Binding AccessibleName}">
+            <Button.ContextMenu>
+                <ContextMenu>
+                    <MenuItem Header="打开" Command="{Binding OpenCommand}" />
+                    <MenuItem Header="在资源管理器中显示" Command="{Binding RevealCommand}" />
+                    <MenuItem Header="复制路径" Command="{Binding CopyPathCommand}" />
+                </ContextMenu>
+            </Button.ContextMenu>
+            <Grid>
+                <!-- 图片：读到之前先占位，避免列表抖动 -->
+                <Border x:Name="ImageBox" CornerRadius="5" ClipToBounds="True" Background="{DynamicResource Brush.Surface.Sunken}"
+                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                        Width="{Binding PlaceholderWidth}" MaxHeight="{Binding MaxDisplayHeight}"
+                        MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=ItemsControl}, Converter={StaticResource ShareOfWidth}}"
+                        Visibility="Collapsed">
+                    <Border.Height>
+                        <MultiBinding Converter="{StaticResource AspectHeight}">
+                            <Binding Path="ActualWidth" RelativeSource="{RelativeSource Self}" />
+                            <Binding Path="DisplayWidth" />
+                            <Binding Path="DisplayHeight" />
+                        </MultiBinding>
+                    </Border.Height>
+                    <Grid>
+                        <TextBlock Text="&#xEB9F;" Style="{StaticResource Text.Icon}" FontSize="22" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.TextSubtle}" />
+                        <Image Source="{Binding Thumbnail}" Stretch="Uniform" StretchDirection="DownOnly" RenderOptions.BitmapScalingMode="HighQuality"
+                               Visibility="{Binding HasThumbnail, Converter={StaticResource VisibleWhen}}" />
+                    </Grid>
+                </Border>
+                <!-- 文件，或读不出来的图片：名字 + 大小 -->
+                <Border x:Name="FileBox" CornerRadius="5" Padding="10,8" Background="{DynamicResource Brush.Surface.Sunken}"
+                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" MinWidth="160" MaxWidth="320">
+                    <StackPanel Orientation="Horizontal">
+                        <Border Width="34" Height="34" CornerRadius="5" Background="{DynamicResource Brush.AccentSoft}" VerticalAlignment="Center">
+                            <TextBlock x:Name="FileGlyph" Text="&#xE7C3;" Style="{StaticResource Text.Icon}" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Brush.AccentStrong}" />
+                        </Border>
+                        <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" MaxWidth="240" />
+                            <TextBlock x:Name="FileDetail" Text="{Binding Detail}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" MaxWidth="240" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Button>
+        <DataTemplate.Triggers>
+            <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding IsImage}" Value="True" />
+                    <Condition Binding="{Binding ThumbnailFailed}" Value="False" />
+                </MultiDataTrigger.Conditions>
+                <Setter TargetName="ImageBox" Property="Visibility" Value="Visible" />
+                <Setter TargetName="FileBox" Property="Visibility" Value="Collapsed" />
+            </MultiDataTrigger>
+            <DataTrigger Binding="{Binding IsImage}" Value="True">
+                <Setter TargetName="FileGlyph" Property="Text" Value="&#xEB9F;" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding ThumbnailFailed}" Value="True">
+                <Setter TargetName="FileDetail" Property="Text" Value="图片文件在这台电脑上找不到或读不出来" />
+            </DataTrigger>
+            <!-- Width/height stay the aspect-correct display size; the ItemsControl share and the
+                 bubble constrain a narrow window without cropping or stretching. -->
+        </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <!-- 输入框里的待发送附件（2026-11-04）：图片是圆角缩略图，其他文件是链接样式的小卡；
+         整张可聚焦（Enter 打开、Delete/Backspace 移除），右上角 × 悬停或聚焦时出现（读屏始终可见）；
+         读取中 / 不能发送都有文字，不只靠颜色。 -->
+    <Style x:Key="ComposerChipButton" TargetType="Button">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid>
+                        <ContentPresenter />
+                        <Border x:Name="Fill" CornerRadius="8" Background="{DynamicResource Brush.Hover}" Opacity="0" IsHitTestVisible="False" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Fill" Property="Opacity" Value="0.6" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <DataTemplate x:Key="ComposerAttachmentTemplate">
+        <Grid x:Name="Chip" Margin="0,6,10,4" Background="Transparent">
+            <Button x:Name="Card" Style="{StaticResource ComposerChipButton}" Command="{Binding OpenCommand}" AutomationProperties.Name="{Binding AccessibleName}"
+                    behaviors:ComposerAttachmentInput.RemoveKeys="True">
+                <Button.ContextMenu>
+                    <ContextMenu FontFamily="{DynamicResource Font.Ui}" FontSize="13">
+                        <MenuItem Header="打开" Command="{Binding OpenCommand}" />
+                        <MenuItem Header="在资源管理器中显示" Command="{Binding RevealCommand}" />
+                        <MenuItem Header="移除" Command="{Binding RemoveCommand}" InputGestureText="Delete" />
+                    </ContextMenu>
+                </Button.ContextMenu>
+                <Grid>
+                    <!-- 图片：64×64 圆角缩略图 -->
+                    <Border x:Name="ImageBox" Width="64" Height="64" CornerRadius="8" Background="{DynamicResource Brush.Surface.Sunken}"
+                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Visibility="Collapsed">
+                        <Grid>
+                            <controls:HubIcon x:Name="ImageGlyph" Kind="Attach" Width="20" Height="20" Foreground="{DynamicResource Brush.TextSubtle}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Image Source="{Binding Thumbnail}" Width="62" Height="62" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"
+                                   Visibility="{Binding HasThumbnail, Converter={StaticResource VisibleWhen}}">
+                                <Image.Clip>
+                                    <RectangleGeometry Rect="0,0,62,62" RadiusX="7" RadiusY="7" />
+                                </Image.Clip>
+                            </Image>
+                            <!-- 读取中：静态文字，不用转圈（减少动态效果下同样清楚） -->
+                            <Border CornerRadius="7" Background="{DynamicResource Brush.Scrim}" Visibility="{Binding IsReading, Converter={StaticResource VisibleWhen}}">
+                                <TextBlock Text="读取中" FontSize="11" Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </Grid>
+                    </Border>
+                    <!-- 其他文件：链接样式（图标 + 下划线名字 + 大小） -->
+                    <Border x:Name="FileBox" MinHeight="44" MaxWidth="240" CornerRadius="8" Padding="8,5,12,5" Background="{DynamicResource Brush.Surface.Sunken}"
+                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+                        <DockPanel>
+                            <controls:HubIcon x:Name="FileGlyph" Kind="File" Width="18" Height="18" Margin="0,0,8,0" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource Brush.AccentStrong}" />
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="FileName" Text="{Binding Name}" FontSize="12.5" TextDecorations="Underline" TextTrimming="CharacterEllipsis"
+                                           Foreground="{DynamicResource Brush.AccentStrong}" />
+                                <TextBlock x:Name="FileDetail" Text="{Binding DetailText}" Style="{StaticResource Text.Caption}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                    <!-- 不能发送：描边转危险色，并在角上放一个“!” -->
+                    <Border x:Name="FailMark" Width="18" Height="18" CornerRadius="9" Background="{DynamicResource Brush.Danger}" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                            Margin="4,0,0,4" Visibility="Collapsed" IsHitTestVisible="False">
+                        <TextBlock Text="!" FontWeight="Bold" FontSize="12" Foreground="{DynamicResource Brush.OnDanger}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </Grid>
+            </Button>
+            <Button x:Name="RemoveButton" Command="{Binding RemoveCommand}" Focusable="False" Width="20" Height="20" Margin="0,-7,-7,0" ToolTip="移除"
+                    HorizontalAlignment="Right" VerticalAlignment="Top" Opacity="0" Cursor="Hand" AutomationProperties.Name="{Binding Name, StringFormat=移除 {0}}">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Dot" CornerRadius="10" Background="{DynamicResource Brush.Text}" BorderBrush="{DynamicResource Brush.Surface.Card}" BorderThickness="1.5">
+                            <controls:HubIcon Kind="Close" Width="10" Height="10" Foreground="{DynamicResource Brush.Surface.Card}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Dot" Property="Background" Value="{DynamicResource Brush.Danger}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+        </Grid>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding IsImage}" Value="True">
+                <Setter TargetName="ImageBox" Property="Visibility" Value="Visible" />
+                <Setter TargetName="FileBox" Property="Visibility" Value="Collapsed" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsFailed}" Value="True">
+                <Setter TargetName="ImageBox" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
+                <Setter TargetName="ImageBox" Property="BorderThickness" Value="2" />
+                <Setter TargetName="FileBox" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
+                <Setter TargetName="FileBox" Property="BorderThickness" Value="2" />
+                <Setter TargetName="FileName" Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                <Setter TargetName="FileName" Property="TextDecorations" Value="{x:Null}" />
+                <Setter TargetName="FileDetail" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                <Setter TargetName="FailMark" Property="Visibility" Value="Visible" />
+                <Setter TargetName="RemoveButton" Property="Opacity" Value="1" />
+            </DataTrigger>
+            <Trigger SourceName="Chip" Property="IsMouseOver" Value="True">
+                <Setter TargetName="RemoveButton" Property="Opacity" Value="1" />
+            </Trigger>
+            <Trigger SourceName="Chip" Property="IsKeyboardFocusWithin" Value="True">
+                <Setter TargetName="RemoveButton" Property="Opacity" Value="1" />
+            </Trigger>
+            <DataTrigger Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True">
+                <Setter TargetName="RemoveButton" Property="Opacity" Value="1" />
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <ItemsPanelTemplate x:Key="WrapItems">
+        <WrapPanel />
+    </ItemsPanelTemplate>
+
+    <!-- 细滚动条：不占布局，只在鼠标进入所在滚动区域时淡入，离开后淡出 -->
+    <Style x:Key="ScrollPageButton" TargetType="RepeatButton">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="IsTabStop" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RepeatButton">
+                    <Border Background="Transparent" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="SlimThumb" TargetType="Thumb">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Thumb">
+                    <Border x:Name="Bar" CornerRadius="3" Background="{DynamicResource Brush.TextSubtle}" Opacity="0.55" />
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bar" Property="Opacity" Value="0.8" />
+                        </Trigger>
+                        <Trigger Property="IsDragging" Value="True">
+                            <Setter TargetName="Bar" Property="Opacity" Value="1" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="SlimScrollBar" TargetType="ScrollBar">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Width" Value="10" />
+        <Setter Property="MinWidth" Value="10" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollBar">
+                    <Track x:Name="PART_Track" IsDirectionReversed="True" Margin="2,6">
+                        <Track.DecreaseRepeatButton>
+                            <RepeatButton Style="{StaticResource ScrollPageButton}" Command="ScrollBar.PageUpCommand" />
+                        </Track.DecreaseRepeatButton>
+                        <Track.IncreaseRepeatButton>
+                            <RepeatButton Style="{StaticResource ScrollPageButton}" Command="ScrollBar.PageDownCommand" />
+                        </Track.IncreaseRepeatButton>
+                        <Track.Thumb>
+                            <Thumb Style="{StaticResource SlimThumb}" MinHeight="28" />
+                        </Track.Thumb>
+                    </Track>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="Orientation" Value="Horizontal">
+                <Setter Property="Width" Value="Auto" />
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="Height" Value="10" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ScrollBar">
+                            <Track x:Name="PART_Track" Margin="6,2">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource ScrollPageButton}" Command="ScrollBar.PageLeftCommand" />
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource ScrollPageButton}" Command="ScrollBar.PageRightCommand" />
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource SlimThumb}" MinWidth="28" />
+                                </Track.Thumb>
+                            </Track>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- 整页滚动区（全景 / 资源页）：滚动条浮在右侧留白里，不占一列。出现或消失时内容宽度不变，卡片不会因此重新换行、闪一下
+         （2026-11-07 用户：“全景这里还是会有时不时的闪屏”）。平时淡淡可见，悬停变清楚。 -->
+    <Style x:Key="PageScrollViewer" TargetType="ScrollViewer">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollViewer">
+                    <Grid Background="{TemplateBinding Background}">
+                        <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Margin="{TemplateBinding Padding}"
+                                                CanContentScroll="{TemplateBinding CanContentScroll}" />
+                        <ScrollBar x:Name="PART_VerticalScrollBar" Style="{StaticResource SlimScrollBar}" Orientation="Vertical"
+                                   HorizontalAlignment="Right" Margin="0,0,2,0" Opacity="0.45" Cursor="Arrow"
+                                   Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}"
+                                   Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                   Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="PART_VerticalScrollBar" Property="Opacity" Value="1" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="AutoHideScrollViewer" TargetType="ScrollViewer">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollViewer">
+                    <Grid Background="{TemplateBinding Background}">
+                        <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Margin="{TemplateBinding Padding}"
+                                                CanContentScroll="{TemplateBinding CanContentScroll}" />
+                        <ScrollBar x:Name="PART_VerticalScrollBar" Style="{StaticResource SlimScrollBar}" Orientation="Vertical"
+                                   HorizontalAlignment="Right" Opacity="0" Cursor="Arrow"
+                                   Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}"
+                                   Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                   Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}" />
+                        <ScrollBar x:Name="PART_HorizontalScrollBar" Style="{StaticResource SlimScrollBar}" Orientation="Horizontal"
+                                   VerticalAlignment="Bottom" Opacity="0" Cursor="Arrow"
+                                   Maximum="{TemplateBinding ScrollableWidth}" ViewportSize="{TemplateBinding ViewportWidth}"
+                                   Value="{Binding HorizontalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                   Visibility="{TemplateBinding ComputedHorizontalScrollBarVisibility}" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="PART_VerticalScrollBar" Property="Opacity" Value="1" /><Setter TargetName="PART_HorizontalScrollBar" Property="Opacity" Value="1" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 弹窗 / 表单里的滚动区：滚动条单独占一列（左边留 8 的空隙），内容不再贴着或压在滚动条下面；
+         没有可滚动内容时这一列收起。常亮一点点，让人看得出还能往下滚；悬停时变清楚。
+         聊天等虚拟化列表继续用 AutoHideScrollViewer，不改它们的布局。 -->
+    <Style x:Key="DialogScrollViewer" TargetType="ScrollViewer">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollViewer">
+                    <Grid Background="{TemplateBinding Background}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Margin="{TemplateBinding Padding}"
+                                                CanContentScroll="{TemplateBinding CanContentScroll}" />
+                        <ScrollBar x:Name="PART_VerticalScrollBar" Grid.Column="1" Style="{StaticResource SlimScrollBar}" Orientation="Vertical"
+                                   Margin="8,0,0,0" Opacity="0.4" Cursor="Arrow"
+                                   Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}"
+                                   Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                   Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}" />
+                        <ScrollBar x:Name="PART_HorizontalScrollBar" Style="{StaticResource SlimScrollBar}" Orientation="Horizontal"
+                                   VerticalAlignment="Bottom" Opacity="0" Cursor="Arrow"
+                                   Maximum="{TemplateBinding ScrollableWidth}" ViewportSize="{TemplateBinding ViewportWidth}"
+                                   Value="{Binding HorizontalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                   Visibility="{TemplateBinding ComputedHorizontalScrollBarVisibility}" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="PART_VerticalScrollBar" Property="Opacity" Value="1" /><Setter TargetName="PART_HorizontalScrollBar" Property="Opacity" Value="1" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 活动状态点（2026-11-07 用户：“现在的波纹扩散特效太卡了，就是只使用状态点表示就可以，包括空闲显示等全部的状态文字全部改成状态点”）：
+         静态、不做动画。DataContext 提供 Status：thinking 实心绿 / retrying 实心橙 / waiting（等你决定、停止请求中）实心橙 / paused 空心橙 / stopped 实心灰 / idle 空心灰 / last 空心灰虚线。
+         外圈用卡片色描边，压在头像右下角也分得清；文字说明在提示与读屏名称里。 -->
+    <Style x:Key="ActivityStatusDot" TargetType="Ellipse">
+        <Setter Property="Width" Value="10" />
+        <Setter Property="Height" Value="10" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Setter Property="StrokeThickness" Value="2" />
+        <Setter Property="Stroke" Value="{DynamicResource Brush.Surface.Card}" />
+        <Setter Property="Fill" Value="{DynamicResource Brush.Presence.Idle}" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding Status}" Value="thinking">
+                <Setter Property="Fill" Value="{DynamicResource Brush.Presence.Working}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding Status}" Value="retrying">
+                <Setter Property="Fill" Value="{DynamicResource Brush.Presence.Waiting}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding Status}" Value="waiting">
+                <Setter Property="Fill" Value="{DynamicResource Brush.Presence.Waiting}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding Status}" Value="paused">
+                <Setter Property="Fill" Value="{DynamicResource Brush.Surface.Card}" />
+                <Setter Property="Stroke" Value="{DynamicResource Brush.Presence.Waiting}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding Status}" Value="idle">
+                <Setter Property="Fill" Value="{DynamicResource Brush.Surface.Card}" />
+                <Setter Property="Stroke" Value="{DynamicResource Brush.Presence.Idle}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding Status}" Value="last">
+                <Setter Property="Fill" Value="{DynamicResource Brush.Surface.Card}" />
+                <Setter Property="Stroke" Value="{DynamicResource Brush.Presence.Idle}" />
+                <Setter Property="StrokeDashArray" Value="1.2,1" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+</ResourceDictionary>

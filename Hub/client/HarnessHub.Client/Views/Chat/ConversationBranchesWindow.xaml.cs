@@ -1,0 +1,94 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using HarnessHub.Client.ViewModels.Branches;
+
+namespace HarnessHub.Client.Views.Chat;
+
+/// <summary>
+/// One branch window per conversation (shared by the main window and its pop-out, like the status window). While it
+/// is open the list stays fresh; closing it drops a pending, unconfirmed switch.
+/// </summary>
+public partial class ConversationBranchesWindow : Window
+{
+    private static readonly Dictionary<ConversationBranchesViewModel, ConversationBranchesWindow> windows = [];
+
+    public ConversationBranchesViewModel Model { get; }
+
+    private ConversationBranchesWindow(ConversationBranchesViewModel model, string conversationName, Window? owner)
+    {
+        InitializeComponent();
+        Model = model;
+        DataContext = model;
+        ConversationName.Text = conversationName;
+        Title = conversationName + " · 会话分支";
+        if (owner is not null) { Owner = owner; ShowActivated = owner.ShowActivated; }
+        // Deleting (one row or the selected ones) asks in a popup window over this one (2026-11-06 user rule).
+        model.Confirm = request => Shell.ConfirmWindow.AskAsync(this, request);
+        Closed += (_, _) =>
+        {
+            windows.Remove(model);
+            model.IsWindowOpen = false;
+            model.Confirm = null;
+        };
+        PreviewKeyDown += OnWindowKeyDown;
+    }
+
+    protected override void OnClosing(CancelEventArgs args)
+    {
+        base.OnClosing(args);
+        // Hand off before user32 destroys the active window, after subscribers have had a chance to cancel.
+        // A handoff from Closed can expose another application for a frame before the owner returns.
+        if (args.Cancel || !IsActive || Owner is not { IsVisible: true } owner) return;
+        if (owner.WindowState == WindowState.Minimized) owner.WindowState = WindowState.Normal;
+        owner.Activate();
+    }
+
+    public static ConversationBranchesWindow Open(ConversationBranchesViewModel model, string conversationName, Window? owner)
+    {
+        if (windows.TryGetValue(model, out var existing))
+        {
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return existing;
+        }
+
+        var window = new ConversationBranchesWindow(model, conversationName, owner);
+        windows.Add(model, window);
+        model.IsWindowOpen = true;
+        window.Show();
+        return window;
+    }
+
+    /// <summary>Closes the window of this conversation, if any (e.g. the chat view switched to another conversation).</summary>
+    public static void CloseFor(ConversationBranchesViewModel? model, Window? owner)
+    {
+        if (model is not null && windows.TryGetValue(model, out var window) && (owner is null || ReferenceEquals(window.Owner, owner))) window.Close();
+    }
+
+    /// <summary>Esc cancels a rename, or closes the window; an already-sent switch continues.</summary>
+    private void OnWindowKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Escape) return;
+        args.Handled = true;
+        if (Model.Branches.FirstOrDefault(item => item.IsEditing) is { } editing) { Model.CancelRenameCommand.Execute(editing); return; }
+        if (Model.IsSelecting) { if (!Model.IsBusy) Model.IsSelecting = false; return; }
+        Close();
+    }
+
+    /// <summary>Enter saves the title — never while an IME composition owns the key (ImeProcessed).</summary>
+    private void OnTitleKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Enter || args.ImeProcessedKey != Key.None || sender is not FrameworkElement { DataContext: ConversationBranchItemViewModel item }) return;
+        args.Handled = true;
+        if (Model.SaveRenameCommand.CanExecute(item)) Model.SaveRenameCommand.Execute(item);
+    }
+
+    private void OnEditorVisibleChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (args.NewValue is true && sender is TextBox box)
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { box.Focus(); box.SelectAll(); });
+    }
+}

@@ -1,0 +1,239 @@
+<!-- 药丸的就地浮层（2026-11-07 用户：“点击 Step 后在所在的位置弹开任务清单，点击后面的活动弹开活动界面，增加一个弹开按钮弹出现在的窗口”）：
+     任务清单（当前任务、进度轨道、各步骤，点一步看这一步的活动）或活动（进行中一步 / 选中一步 / 无计划活动的时间线，新的在下）。
+     头部右侧“在新窗口打开”打开执行详情窗口。DataContext = ActivityFlyoutViewModel；由 ChatView 的 ActivityFlyout 弹层承载。 -->
+<UserControl x:Class="HarnessHub.Client.Views.Chat.ActivityFlyoutView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:work="clr-namespace:HarnessHub.Client.ViewModels.Overview.Work"
+             Focusable="False">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/HarnessHub.Client;component/Views/Overview/WorkTimelineTemplates.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- 任务清单的一步：节点（序号 / 勾 / 进行中圆点）、路径线、文字、活动数；点击看这一步的活动 -->
+            <DataTemplate x:Key="FlyoutStepTemplate" DataType="{x:Type work:WorkPlanEntryViewModel}">
+                <Button x:Name="StepRow" Click="OnStepClick" Cursor="Hand" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" FocusVisualStyle="{x:Null}"
+                        AutomationProperties.Name="{Binding AccessibleName}" AutomationProperties.HelpText="查看这一步的活动">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Grid>
+                                <controls:LiquidBorder x:Name="Fill" Margin="28,1.5,0,1.5" CornerRadius="10" Background="Transparent" IsRow="True" Slab="{DynamicResource Brush.Liquid.RowSlab}" Edge="{DynamicResource Brush.Liquid.RowEdge}" />
+                                <Border x:Name="Focus" Margin="32,0,4,2" Height="2" VerticalAlignment="Bottom" CornerRadius="1" Background="Transparent" />
+                                <ContentPresenter />
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="Focus" Property="Background" Value="{DynamicResource Brush.Accent}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <Grid MinHeight="34">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="28" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid Width="2" HorizontalAlignment="Center" IsHitTestVisible="False">
+                            <Grid.RowDefinitions><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+                            <Rectangle x:Name="RailUp" Fill="{DynamicResource Brush.Border}" />
+                            <Rectangle x:Name="RailDown" Grid.Row="1" Fill="{DynamicResource Brush.Border}" />
+                        </Grid>
+                        <Grid Width="20" Height="20" IsHitTestVisible="False">
+                            <Ellipse x:Name="Node" Fill="{DynamicResource Brush.Surface.Card}" Stroke="{DynamicResource Brush.TextSubtle}" StrokeThickness="1.5" />
+                            <TextBlock x:Name="NodeIndex" Text="{Binding IndexText}" FontSize="10" FontWeight="SemiBold" FontFamily="{StaticResource Font.Code}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
+                            <controls:HubIcon x:Name="NodeCheck" Kind="Check" Width="11" Height="11" Foreground="{DynamicResource Brush.OnAccent}" Visibility="Collapsed" />
+                            <Ellipse x:Name="NodeCore" Width="8" Height="8" Fill="{DynamicResource Brush.AccentStrong}" Visibility="Collapsed" />
+                        </Grid>
+                        <TextBlock x:Name="StepText" Grid.Column="1" Text="{Binding Text}" Margin="10,7,6,7" FontSize="12.5" TextWrapping="Wrap" MaxHeight="36"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
+                        <Border Grid.Column="2" CornerRadius="7" Padding="5,1,6,1" Margin="0,0,8,0" Background="{DynamicResource Brush.Hover}" VerticalAlignment="Center"
+                                Visibility="{Binding HasActivity, Converter={StaticResource VisibleWhen}}">
+                            <StackPanel Orientation="Horizontal">
+                                <controls:HubIcon Kind="Activity" Width="11" Height="11" Foreground="{DynamicResource Brush.TextMuted}" />
+                                <TextBlock Text="{Binding ActivityText}" FontSize="10.5" FontFamily="{StaticResource Font.Code}" Margin="3,0,0,0"
+                                           Foreground="{DynamicResource Brush.TextMuted}" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Button>
+                <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding IsFirst}" Value="True">
+                        <Setter TargetName="RailUp" Property="Visibility" Value="Hidden" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsLast}" Value="True">
+                        <Setter TargetName="RailDown" Property="Visibility" Value="Hidden" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsCompleted}" Value="True">
+                        <Setter TargetName="Node" Property="Fill" Value="{DynamicResource Brush.Work.Done}" />
+                        <Setter TargetName="Node" Property="Stroke" Value="{DynamicResource Brush.Work.Done}" />
+                        <Setter TargetName="NodeIndex" Property="Visibility" Value="Collapsed" />
+                        <Setter TargetName="NodeCheck" Property="Visibility" Value="Visible" />
+                        <Setter TargetName="RailUp" Property="Fill" Value="{DynamicResource Brush.Work.Done}" />
+                        <Setter TargetName="RailDown" Property="Fill" Value="{DynamicResource Brush.Work.Done}" />
+                        <Setter TargetName="StepText" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsInProgress}" Value="True">
+                        <Setter TargetName="Node" Property="Stroke" Value="{DynamicResource Brush.AccentStrong}" />
+                        <Setter TargetName="Node" Property="StrokeThickness" Value="2" />
+                        <Setter TargetName="NodeIndex" Property="Visibility" Value="Collapsed" />
+                        <Setter TargetName="NodeCore" Property="Visibility" Value="Visible" />
+                        <Setter TargetName="RailUp" Property="Fill" Value="{DynamicResource Brush.Work.Done}" />
+                        <Setter TargetName="StepText" Property="FontWeight" Value="SemiBold" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsLastActive}" Value="True">
+                        <Setter TargetName="Node" Property="Stroke" Value="{DynamicResource Brush.Warning}" />
+                        <Setter TargetName="NodeCore" Property="Fill" Value="{DynamicResource Brush.Warning}" />
+                    </DataTrigger>
+                </DataTemplate.Triggers>
+            </DataTemplate>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Grid x:Name="FlyoutRoot" Width="400" MinWidth="320" MinHeight="220" Margin="14,14,14,8" PreviewKeyDown="OnKeyDown" AutomationProperties.Name="{Binding AccessibleName}"
+          KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained">
+        <Border CornerRadius="16" Background="{DynamicResource Brush.Card.Underlay}" Effect="{DynamicResource Effect.Floating}" IsHitTestVisible="False" />
+        <controls:LiquidBorder CornerRadius="16" Background="{DynamicResource Brush.Liquid.Floating}" BorderBrush="{DynamicResource Brush.Liquid.Rim}" BorderThickness="1">
+            <DockPanel>
+                <!-- 头部：返回（活动 → 任务清单）、头像 + 状态点、谁 · 看的是什么、在新窗口打开、关闭 -->
+                <DockPanel x:Name="FlyoutHeader" DockPanel.Dock="Top" Margin="10,9,8,8">
+                    <Button x:Name="FlyoutClose" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28" VerticalAlignment="Top"
+                            Click="OnCloseClick" ToolTip="关闭（Esc）" AutomationProperties.Name="关闭">
+                        <controls:HubIcon Kind="Close" Width="12" Height="12" />
+                    </Button>
+                    <Button x:Name="FlyoutPopOut" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28" VerticalAlignment="Top"
+                            Click="OnPopOutClick" ToolTip="在新窗口打开执行详情" AutomationProperties.Name="在新窗口打开执行详情">
+                        <controls:HubIcon Kind="PopOut" Width="13" Height="13" />
+                    </Button>
+                    <Button x:Name="FlyoutBack" DockPanel.Dock="Left" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,4,0" VerticalAlignment="Center"
+                            Click="OnBackClick" ToolTip="返回任务清单" AutomationProperties.Name="返回任务清单"
+                            Visibility="{Binding CanShowPlan, Converter={StaticResource VisibleWhen}}">
+                        <controls:HubIcon Kind="ChevronLeft" Width="12" Height="12" />
+                    </Button>
+                    <Grid DockPanel.Dock="Left" Width="44" Height="44" VerticalAlignment="Center">
+                        <controls:Avatar Size="42" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
+                                         ImageSource="{Binding Member.AvatarImage}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Ellipse Style="{StaticResource ActivityStatusDot}" Width="13" Height="13" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-1,-1" />
+                    </Grid>
+                    <StackPanel Margin="9,0,6,0" VerticalAlignment="Center">
+                        <TextBlock TextTrimming="CharacterEllipsis">
+                            <Run Text="{Binding Name, Mode=OneWay}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" /><Run
+                                 Text="  " /><Run x:Name="HeadingRun" Text="{Binding Heading, Mode=OneWay}" FontSize="12" FontFamily="{StaticResource Font.Code}"
+                                 Foreground="{DynamicResource Brush.AccentStrong}" />
+                        </TextBlock>
+                        <TextBlock x:Name="FlyoutSubHeading" Text="{Binding SubHeading}" FontSize="11.5" Margin="0,2,0,0" TextWrapping="Wrap" MaxHeight="32"
+                                   TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.TextMuted}"
+                                   Visibility="{Binding SubHeading, Converter={StaticResource VisibleWhen}}" />
+                        <TextBlock x:Name="FlyoutState" Text="{Binding StateText}" FontSize="11" Margin="0,1,0,0" FontFamily="{StaticResource Font.Code}"
+                                   Foreground="{DynamicResource Brush.TextSubtle}" />
+                    </StackPanel>
+                </DockPanel>
+                <Rectangle DockPanel.Dock="Top" Height="1" Fill="{DynamicResource Brush.Border}" />
+
+                <TextBlock x:Name="FlyoutEmpty" DockPanel.Dock="Top" Text="{Binding EmptyText}" FontSize="12" Margin="16,14,16,16" TextWrapping="Wrap"
+                           Foreground="{DynamicResource Brush.TextMuted}" Visibility="{Binding ShowsEmpty, Converter={StaticResource VisibleWhen}}" />
+
+                <!-- 任务清单 -->
+                <StackPanel x:Name="PlanSection" DockPanel.Dock="Top" Margin="10,8,8,8" Visibility="{Binding IsPlanMode, Converter={StaticResource VisibleWhen}}">
+                    <Border CornerRadius="10" Padding="9,6" Margin="2,0,2,8" Background="{DynamicResource Brush.AccentSoft}"
+                            BorderBrush="{DynamicResource Brush.SelectedOutline}" BorderThickness="1"
+                            Visibility="{Binding HasCurrentTask, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel>
+                            <TextBlock Text="当前任务" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.AccentStrong}" />
+                            <TextBlock Text="{Binding Plan.CurrentTask.Title}" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,0" TextWrapping="Wrap" MaxHeight="36"
+                                       TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" />
+                        </StackPanel>
+                    </Border>
+                    <ItemsControl behaviors:StableItems.Source="{Binding Plan.Entries}" Margin="2,0,2,8" Height="5" Focusable="False" IsHitTestVisible="False"
+                                  Visibility="{Binding HasPlan, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="任务进度轨道">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type work:WorkPlanEntryViewModel}">
+                                <Grid Margin="1.5,0">
+                                    <Border x:Name="Segment" CornerRadius="2.5" Background="{DynamicResource Brush.Liquid.Track}" />
+                                    <Border x:Name="SegmentGloss" CornerRadius="2.5" Background="{DynamicResource Brush.Liquid.Gloss}" Visibility="Collapsed" />
+                                </Grid>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsCompleted}" Value="True">
+                                        <Setter TargetName="Segment" Property="Background" Value="{DynamicResource Brush.Work.Done}" />
+                                        <Setter TargetName="SegmentGloss" Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsInProgress}" Value="True">
+                                        <Setter TargetName="Segment" Property="Background" Value="{DynamicResource Brush.Hero.Accent}" />
+                                        <Setter TargetName="SegmentGloss" Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsLastActive}" Value="True">
+                                        <Setter TargetName="Segment" Property="Background" Value="{DynamicResource Brush.Warning}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <ScrollViewer x:Name="PlanScroll" Style="{StaticResource DialogScrollViewer}" MaxHeight="340"
+                                  Visibility="{Binding HasPlan, Converter={StaticResource VisibleWhen}}">
+                        <ItemsControl x:Name="PlanSteps" behaviors:StableItems.Source="{Binding Plan.Entries}" ItemTemplate="{StaticResource FlyoutStepTemplate}"
+                                      Focusable="False" AutomationProperties.Name="任务清单" KeyboardNavigation.DirectionalNavigation="Contained" />
+                    </ScrollViewer>
+                </StackPanel>
+
+                <!-- 活动：时间线旧到新，正在运行的一项每秒走时 -->
+                <DockPanel x:Name="ActivitySection" Margin="6,6,4,8" Visibility="{Binding IsActivityMode, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock DockPanel.Dock="Top" Text="更早的活动已省略，只保留最近的部分" FontSize="11" Margin="10,4,10,0" TextWrapping="Wrap"
+                               Foreground="{DynamicResource Brush.TextSubtle}" Visibility="{Binding Entry.ItemsTruncated, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                    <Grid>
+                        <ScrollViewer x:Name="ActivityScroll" Style="{StaticResource DialogScrollViewer}" MaxHeight="380" ScrollChanged="OnActivityScrollChanged"
+                                      Visibility="{Binding HasItems, Converter={StaticResource VisibleWhen}}">
+                            <ItemsControl x:Name="ActivityItems" behaviors:StableItems.Source="{Binding Entry.Items}" ItemTemplate="{StaticResource TimelineItemTemplate}"
+                                          Margin="2,0,6,0" Focusable="False" AutomationProperties.Name="{Binding Entry.TimelineName}" />
+                        </ScrollViewer>
+                        <!-- Overlay, not a DockPanel row: showing the hint must not shrink the viewport or move the reader. -->
+                        <Button x:Name="NewActivityButton" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="8,0,8,10" Padding="10,4"
+                                Panel.ZIndex="10" Style="{StaticResource SoftButton}" Visibility="Collapsed" Click="OnNewActivityClick"
+                                Effect="{DynamicResource Effect.Floating}"
+                                AutomationProperties.Name="有新的活动，回到最新" Content="有新的活动 · 回到最新" />
+                    </Grid>
+                </DockPanel>
+            </DockPanel>
+        </controls:LiquidBorder>
+        <!-- 像普通窗口一样从四边和四角拉伸（2026-11-08 用户：“不要使用右下角的按钮进行拉伸，太难用了，就改成普通窗口那样鼠标移动到边上进行拉伸”）。
+             隐形的边缘条一半压在边框内、一半伸到阴影边距里，指针移上去显示对应的缩放光标；标题空白处仍可拖动。Tag = 拉伸的边。 -->
+        <Grid x:Name="ResizeEdges" Panel.ZIndex="5">
+            <Grid.Resources>
+                <Style TargetType="Thumb">
+                    <Setter Property="Focusable" Value="False" />
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="Thumb">
+                                <Border Background="Transparent" />
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                    <EventSetter Event="DragStarted" Handler="OnResizeStarted" />
+                    <EventSetter Event="DragDelta" Handler="OnResizeDrag" />
+                    <EventSetter Event="DragCompleted" Handler="OnResizeCompleted" />
+                </Style>
+            </Grid.Resources>
+            <Thumb Tag="Left" Width="8" Margin="-4,12,0,12" HorizontalAlignment="Left" Cursor="SizeWE" />
+            <Thumb Tag="Right" Width="8" Margin="0,12,-4,12" HorizontalAlignment="Right" Cursor="SizeWE" />
+            <Thumb Tag="Top" Height="8" Margin="12,-4,12,0" VerticalAlignment="Top" Cursor="SizeNS" />
+            <Thumb Tag="Bottom" Height="8" Margin="12,0,12,-4" VerticalAlignment="Bottom" Cursor="SizeNS" />
+            <Thumb Tag="TopLeft" Width="16" Height="16" Margin="-4,-4,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" Cursor="SizeNWSE" />
+            <Thumb Tag="TopRight" Width="16" Height="16" Margin="0,-4,-4,0" HorizontalAlignment="Right" VerticalAlignment="Top" Cursor="SizeNESW" />
+            <Thumb Tag="BottomLeft" Width="16" Height="16" Margin="-4,0,0,-4" HorizontalAlignment="Left" VerticalAlignment="Bottom" Cursor="SizeNESW" />
+            <Thumb Tag="BottomRight" Width="16" Height="16" Margin="0,0,-4,-4" HorizontalAlignment="Right" VerticalAlignment="Bottom" Cursor="SizeNWSE" />
+        </Grid>
+    </Grid>
+</UserControl>

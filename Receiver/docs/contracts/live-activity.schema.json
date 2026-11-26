@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harness receiver internal live.work.v1",
+  "type": "object",
+  "required": ["version", "execution_id", "sequence", "type"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1 },
+    "execution_id": { "$ref": "#/$defs/id" },
+    "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "type": { "enum": ["start", "update", "complete", "pulse", "end"] },
+    "activity_id": { "$ref": "#/$defs/id" },
+    "kind": { "enum": ["waiting", "thought", "reply", "plan", "tool_preparation", "command", "edit", "read", "search", "fetch", "tool"] },
+    "work_item_id": { "$ref": "#/$defs/id" },
+    "title": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$" },
+    "text": { "type": "string", "maxLength": 32768 },
+    "status": { "enum": ["completed", "failed", "cancelled", "unknown"] }
+  },
+  "allOf": [
+    { "if": { "required": ["work_item_id"] }, "then": { "properties": { "type": { "const": "start" }, "kind": { "enum": ["command", "edit", "read", "search", "fetch", "tool"] } } } },
+    { "if": { "properties": { "type": { "const": "end" } } }, "then": { "required": ["status"], "not": { "anyOf": [{ "required": ["activity_id"] }, { "required": ["kind"] }, { "required": ["title"] }, { "required": ["text"] }] } }, "else": { "required": ["activity_id"] } },
+    { "if": { "properties": { "type": { "const": "start" } } }, "then": { "required": ["kind"], "not": { "anyOf": [{ "required": ["text"] }, { "required": ["status"] }] } }, "else": { "not": { "required": ["kind"] } } },
+    { "if": { "properties": { "type": { "const": "complete" } } }, "then": { "required": ["status"], "not": { "required": ["title"] } } },
+    { "if": { "properties": { "type": { "const": "update" } } }, "then": { "not": { "required": ["status"] } } },
+    { "if": { "properties": { "type": { "const": "pulse" } } }, "then": { "not": { "anyOf": [{ "required": ["title"] }, { "required": ["text"] }, { "required": ["status"] }] } } }
+  ],
+  "$defs": { "id": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$" } },
+  "$comment": "The consumer additionally checks well-formed Unicode, UTF-16 limits, execution/sequence ownership, item lifecycle and thought-only text against its active item registry."
+}

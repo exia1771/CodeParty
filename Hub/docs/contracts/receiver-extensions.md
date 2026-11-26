@@ -1,0 +1,74 @@
+# 会话 MCP / Skill 扩展
+
+2026-11-02 DSH增量：已核验Linux/WSL `0.2.1-rc.2`使用每route受控profile/独立ACP进程，关闭默认Skill根，将选中Skill固定为私有不可变快照，传入Hub与所选MCP。通过专用fd3观察真实原生Skill/MCP注册表，不注册额外模型工具；创建/恢复和每次输入前验证完整清单及源/阶段摘要，失败冻结。Hub协议和共享目录归属不变；原生设置/凭据仅在Receiver私有状态同步，不进入Hub或项目`.harness`。未知版本/平台不自动开放。
+
+日期：2026-11-01。业务 1.0 可选能力。**共享 MCP 定义由 Hub 按团队统一管理**；Receiver 负责原生加载、Skill 文件、实际凭据与本机路径绑定。Hub 不启动模型、shell 或 MCP 子进程。
+
+## Hub 团队共享 MCP
+
+本机桌面通过 `IAdminService.GetSharedMcpsAsync(teamId)`、`CreateSharedMcpAsync(teamId,command,options)`、`UpdateSharedMcpAsync(mcpId,command,options)`、`DeleteSharedMcpAsync(mcpId,command,options)` 管理。写操作复用管理员认证、幂等与事务；更新/删除比较 expected_version。每团队最多128个未删除项，其他团队不可用；不向模型公开管理员 HTTP/MCP 工具。删除保留身份和版本用于判断旧引用，无新的执行请求。
+
+`SharedMcpView`：`mcp_id,team_id,version,extension_id,display_name,description,mcp`。用户不手填内部 ID；extension_id 固定为 `shared-mcp-{mcp_id的32位小写N格式}-v{十进制version}`。同一个共享版本在各接收端 ID 相同；修改任何定义字段递增版本，旧引用不会静默变成新命令/地址。名字相同不当作同一个对象。
+
+`mcp` 为 `{transport,url?,command?,args:[],bearer_token_env?,headers_env:{},env:{}}`。transport 为 `http` / `stdio`；HTTP 的 URL 不含用户信息/query/fragment，凭据只保存环境变量引用；headers_env 为请求头名→接收端来源变量名，env 为程序目标变量名→接收端来源变量名。stdio 的默认 command 可空，或为绝对路径，由接收端提供本机绑定；args 是独立参数数组，不拼 shell。无关 transport 字段必须为空/空集合，不接受字面凭据对象或未知键。
+
+原生 env/header 名及 definition_versions 的不透明 ID 字典使用字段级 ExactStringMapConverter 保留大小写与原始键，拒绝重复键、非字符串和超限对象；全局 JSON 策略及旧请求哈希不改。Hub/系统控制变量不能借作共享 MCP 凭据或程序环境目标，本机自定义 Hub 凭据名另由各端过滤，冲突项只在该端不可用，不阻塞同团队其他正常定义。
+
+Hub 设置是新增/编辑/删除共享定义的入口。一项 HTTP MCP 创建后，各端自动获取，无需逐端重新登记同一配置；各端只为所需变量录入自己的秘密。stdio 的本地 `shared_mcp_bindings` 按稳定 mcp_id 映射绝对命令路径，用户修改本机绑定不影响团队定义或其他机器。Skill 文件仍按接收端原生能力管理；先前本地 MCP 目录作为兼容来源保留，不自动上传私人配置。
+
+## 添加 Skill 的保存 / 回执通道（2026-11-08）
+
+全部设置 → 扩展与“添加 MCP”同级提供“添加 Skill”。Skill 文件位于目标接收端本机，Hub 不读取、不复制、不执行该文件，也不假定 Windows 文件选择器选出的路径在 WSL / 远程端可读。
+
+- 桌面通过 `IAdminService.AddReceiverSkillAsync(connectorId, { path, display_name?, description? }, options)` 排队一条请求；`path` 必须是绝对路径且以 `SKILL.md` 结尾，名字 ≤200、说明 ≤1000。写操作复用管理员认证、幂等键与事务。
+- 请求存 `receiver_skill_requests`：`id`、`connector_id`、`path`、`display_name`、`description`、`status`、`error`、`created_at`、`updated_at`。`status` 只允许 `pending` / `saved` / `failed` / `unsupported`；新请求固定为 `pending`。
+- `GetReceiverSkillRequestsAsync(connectorId)` 按创建时间倒序返回该接收端的请求。Hub 只能在收到接收端明确回执后把状态改为 `saved` / `failed` / `unsupported`；`saved` 也只表示接收端保存了文件，不等于已经出现在目录或会话可选择。
+- 接收端离线、未实现该通道或未回执时，界面显示“已发送，待同步”，不得显示“已保存 / 已导入”。保存失败保留输入和路径，重试沿用同一幂等键。
+- 能力协商：`ReceiverExtensionsSync` 可选 `skill_requests_supported:true`；Hub 存入 `receiver_extension_catalogs.skill_requests_supported` 并在 `ReceiverExtensionsView` 返回。只有显式声明支持的接收端才能作为“添加 Skill”目标；在线本身不代表支持。当前只有 DSH 接线，Codex / Claude Code 目标在 UI 中禁用并说明。
+- 认证 Receiver 控制通道（Connector Token + 当前 live lease，不映射 MCP / 远程管理工具）：
+  - `GET /api/v1/receiver-skill-requests?receiver_instance_id=<uuid>` 只返回当前 Connector 的 pending 请求。
+  - `POST /api/v1/receiver-skill-requests/report` 请求体 `{receiver_instance_id, request_id, status, error?}`；只接受 `saved` / `failed` / `unsupported`，请求必须属于当前 Connector，实例必须是当前租约持有者。
+- Receiver 侧在既有扩展同步周期内拉取 pending，校验本机 `SKILL.md` 后写入自己的 `config.extensions`，再上报 `saved`；随后既有目录同步才会让会话可选。写入失败/路径不存在/不支持分别上报 `failed` / `unsupported`，不得把“已排队”当“已保存”。
+- 目录同步仍走既有 `POST /api/v1/receiver-extensions/sync`。只有接收端重新上报包含该 Skill 的目录后，会话选择才能看到它；`saved` 与“目录已上报”“会话已导入”是三个不同状态。
+
+## 协商、目录与可见性
+
+`meta.entries.receiver_extensions=true` 后 Receiver 才发送新字段。`POST /api/v1/receiver-extensions/sync` 使用 Connector Token 和活租约认证，不是 MCP 工具，不向模型开放管理员接口。请求 `{receiver_instance_id,catalog}`；响应 `{connector_id,receiver_instance_id,catalog,online}`。身份、Token、好友、Connector、安装实例与租约均重新验证，不延长租约、不消耗 report seq。
+
+新增共享协商 `meta.entries.receiver_shared_mcp=true`。Receiver 才可在 sync 加 `include_shared_mcp:true`，响应附 `shared_mcp:[SharedMcpView...]`，仅为该 Connector 所属团队的未删除定义；无 opt-in 时该响应字段省略。Receiver 拉取并验证团队/Hub/Connector身份后合并本地条目，再同步组合目录，确认前不宣称共享目录已就绪。缓存仅含无秘密定义，按 Hub URL/instance/Connector 身份隔离，不能在连接切换时复用别的团队目录。该控制数据不进入模型参与上下文、聊天或 MCP 工具结果。
+
+目录 `{version,exclusive_selection,entries:[{extension_id,kind,definition_version,display_name,description}]}` 仅含无秘密元数据；kind 为 `mcp` 或 `skill`。definition_version 为本地定义/Skill 快照的 SHA256 小写hex摘要，不包含密钥值；底层配置或文件改变必须改变摘要，不能在同一目录版本下把用户选择替换为不同命令/内容。名称相同的不同 Connector 条目不能合并。`exclusive_selection` 只有 Receiver 可同时控制并验证 MCP / Skill 的排他加载时为 true；底层协议有字段、目录枚举或提示词要求均不构成支持。系统 Hub 通信固定保留，不作为普通可移除项。原生内建 shell/文件工具不属于用户导入扩展。
+
+最多 128 项；extension_id 1–128 字符，全字符串匹配 `[a-zA-Z0-9][a-zA-Z0-9._-]*`，`harnesshub` 与 `hub` 大小写不敏感保留；display_name 1–200，description 可 null、最长 1000；禁止控制字符及非法 Unicode，不 trim 不透明值。ID 必须唯一。
+
+目录 version 为内容规范化后的 UTF8 SHA256 小写 hex：以 `receiver-extensions-v1\n` 开头，再接 `1:`（exclusive true）或 `0:`，再接十进制项数及 `:`；按 extension_id 的 ordinal UTF16 码元顺序排序，每项依次附 id、kind、definition_version、display_name、description??空串。每个字符串以 `UTF8字节数:原字符串` 表达。顺序与 JSON 转义不影响版本，能力改变会改变版本。
+
+本机管理员通过 `IAdminService.GetReceiverExtensionsAsync(connectorId)` 查询该端实际合并目录。未发布目录和不支持隔离的端如实显示；共享定义已创建不代表每端已加载或有凭据。Hub 管理共享 MCP 定义，Receiver 管理页只需绑定本机程序与凭据（另保留本地 Skill/历史 MCP）。不下载/分发可执行包，不创建 UI 插件运行时。
+
+## 每会话选择与新会话
+
+本机桌面 `RequestReceiverExtensionsAsync(projectId,command,options)` 请求包含 membership_id、expected_generation、expected_connector_id、expected_receiver_instance_id、expected_catalog_version、extension_ids。完整集合最多128个不同 ID，按 ordinal 规范化且全部属于当前目录；不支持 exclusive_selection 的端拒绝请求。权限检查、CAS、幂等、忙碌检查与新 generation 的创建在同一事务完成，目录不变，仅重建目标成员原生上下文，Hub 聊天全部保留。
+
+绑定为 project + membership + 当前选定 Connector。普通群、私聊、独立委托会话同样适用；委托目录保持固定，目录不可用/归档/旧执行未确认时不能绕过业务门禁。忙碌、等待用户、正常排队或活跃 Run 不隐式取消，不静默延迟为某次不可知的新会话。
+
+`participation/context.workspace.extensions`（仅本机桌面及当前选定 Connector 可见）为 `{catalog_version,extension_ids,definition_versions?}`。新请求保存已选 ID→definition_version 的快照；空选择为 `{}`，旧 map=null 沿用旧整体目录版检查。null 选择表示旧会话兼容状态；显式空集合表示用户选择不额外导入，仍固定有 Hub 通信。新原生会话默认不额外导入，不后台强制重建升级前已有上下文。普通新开会话保留已确认选择；改端/归属换代时重验。
+
+未选共享项新增、编辑或删除不改变当前选中定义快照，不要求无关会话重开；有 definition_versions 时整体目录换版不自动使已应用回执失效。当前所选定义被修改/删除、变更本机绑定或资源时，下一个输入前须检测并冻结，用户重新选择并新开；已在执行中的回合不隐式中断。共享 ID 必须属于当前 Connector 的团队及当前共享版本，不能由 Receiver 伪造跨团队/旧版本 ready。
+
+修改/删除期间，仅此前已接受的相同 live Connector/安装/实例/generation/request、同 ExecutionId/ActionId/StartedAt、相同旧 ready 目录与扩展快照且前一报告确实在执行的轮次，可继续上报该旧快照，保持思考与停止状态；新执行、新代次、idle准备、已停止或failed均不能用此例外复活。输入前校验拒绝若确认没有提交原生请求，事件记失败而非 unknown；保留的未提交队列可经显式新代次 cutoff 跳过，用户原文仍在聊天历史。
+
+`receiver-model-settings` 是实例全部会话的配置，扩展选择不复用该 desired 或 revision；目录版本、原生 generation 与 request_id 共同绑定此次导入。
+
+## 实际应用与失败
+
+Receiver 创建/恢复前解析当前本地定义，关闭自动加载的未选 MCP / Skill，固定加入 Hub；不得用“只使用这些扩展”的提示词冒充原生限制。不支持动态安全更改时必须新开，保留原生历史不是导入前提。原生加载失败、额外工具/Skill、无法确认全集、缺少 Hub 或版本变化时不准发起新输入，不回退旧工具集。
+
+`receivers.report.workspace.extensions` 为 `{catalog_version,extension_ids,state,error_code}`，外层 generation/request_id 绑定该回执。ready 要求 state=`applied`，目录版本及实际启用 ID 集合等于请求且 error_code=null；不能把请求原样复制就当实际证据。state=`failed` 只允许固定错误码 `unsupported/native_rejected/unconfirmed/catalog_changed/unavailable`；外层工作区同步报告 failed，使用已有安全工作区错误语义，不返回原生错误正文、路径或凭据。
+
+旧代次、旧实例或不匹配所选定义快照的回执不能覆盖新意图；选项失效不自动切到全部。目录变更不偷偷改已应用会话，继续执行前 Receiver 必须核实当前选择，不能让原生自动发现的新文件绕过受管集合。失败回执仍能携带已失效的原选择报告终态，不能被当前删除规则卡在 pending。此功能限制加载的扩展，不是 OS 沙箱。
+
+新增 workspace.extensions 在 null 时不序列化，保证旧请求/幂等 hash 兼容。旧 Hub 不接收新报告字段，旧 Receiver 不被显示为支持。未来兼容不以返回固定成功或空清单代替原生验证。
+
+## 验证边界
+
+隔离 SQLite/认证 HTTP 测试覆盖认证、活租约、CAS、完整集合、重复键、旧回执、换端、撤销、任务目录、忙碌与失败冻结。Receiver 对两个会话不同选择、默认空集合、自动全局来源、重启恢复及每次输入前核查进行验证。WPF 检查统一目录、会话选择与真实回执前状态。原生无模型合成探针与真实模型/桌面联合验收分开记录。

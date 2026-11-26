@@ -1,0 +1,163 @@
+using System.Collections.ObjectModel;
+using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Contracts.Branches;
+
+namespace HarnessHub.Client.ViewModels;
+
+/// <summary>
+/// Branch rows under the selected conversation in the second-level rail (2026-11-10 一期：“左侧会话列表展开之后，会话头像下会一次性展开分支列表”).
+/// An open conversation shows its live <see cref="ConversationBranchesViewModel.Branches"/> (session state, unread, viewed);
+/// any other conversation shows a list read once by <see cref="MainWindowViewModel"/> when the rail expands
+/// (<see cref="ApplyRailBranches"/>), so the rows are available without opening the conversation.
+/// 2026-11-17 Exia：平铺展示，不再手动收起；列表装得下就全部显示，超出视口才用“显示更多”每次加一批并允许滚动。
+/// </summary>
+public sealed partial class GroupViewModel
+{
+    private readonly ObservableCollection<ConversationBranchItemViewModel> railRead = [];
+    private DateTimeOffset? railReadAt;
+
+    /// <summary>The rows the rail shows: live when this conversation is open and its list is read, else the last standalone read.</summary>
+    public IEnumerable<ConversationBranchItemViewModel> RailBranches =>
+        branches is { IsSupported: true, IsListLoaded: true } live ? live.Branches : railRead;
+
+    public bool HasRailBranches => RailBranches.Any();
+
+    /// <summary>Rows the current details viewport fits; measured by <c>GroupRailDetails</c> from its scroll viewport.</summary>
+    private int railVisibleCapacity;
+
+    /// <summary>Rows the reader asked for beyond the viewport with “显示更多”. Reset whenever the list is reopened.</summary>
+    private int railExtraRows;
+
+    /// <summary>“显示更多” reveals one batch, never the whole list at once.</summary>
+    public const int RailBranchBatch = 5;
+
+    /// <summary>The rows drawn: what the viewport fits, plus what the reader revealed with 显示更多.</summary>
+    public ObservableCollection<ConversationBranchItemViewModel> RailBranchesShown { get; } = [];
+
+    /// <summary>Keeps <see cref="RailBranchesShown"/> in step in place (insert / move / remove), so row containers and their animations survive refreshes.</summary>
+    private void SyncRailShown()
+    {
+        var all = RailBranches.ToList();
+        List<ConversationBranchItemViewModel> wanted;
+        if (railVisibleCapacity <= 0)
+        {
+            // Not measured yet (for example a list built before its window exists): keep the old five-row seed.
+            var limit = Math.Min(all.Count, RailBranchBatch + railExtraRows);
+            wanted = all.Take(limit).ToList();
+            if (limit < all.Count && all.FirstOrDefault(item => item.IsViewed) is { } viewed && !wanted.Contains(viewed))
+                wanted[^1] = viewed;
+        }
+        else if (all.Count <= railVisibleCapacity)
+        {
+            wanted = all;
+        }
+        else
+        {
+            // Leave one row for the 显示更多 button while any rows remain hidden.
+            var rowsBeforeButton = Math.Max(1, railVisibleCapacity - 1);
+            var limit = Math.Min(all.Count, rowsBeforeButton + railExtraRows);
+            wanted = all.Take(limit).ToList();
+            if (limit < all.Count && all.FirstOrDefault(item => item.IsViewed) is { } viewed && !wanted.Contains(viewed))
+                wanted[^1] = viewed;
+        }
+
+        for (var index = RailBranchesShown.Count - 1; index >= 0; index--)
+            if (!wanted.Contains(RailBranchesShown[index])) RailBranchesShown.RemoveAt(index);
+        for (var index = 0; index < wanted.Count; index++)
+        {
+            var at = RailBranchesShown.IndexOf(wanted[index]);
+            if (at < 0) RailBranchesShown.Insert(index, wanted[index]);
+            else if (at != index) RailBranchesShown.Move(at, index);
+        }
+
+        RaiseRailMore();
+    }
+
+    private void OnLiveRailBranchesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs args) => RaiseRailBranches();
+
+    private ObservableCollection<ConversationBranchItemViewModel>? observedLiveBranches;
+
+    /// <summary>Follows the open conversation's live branch collection (adds / removes / reorders).</summary>
+    private void ObserveLiveRailBranches(ConversationBranchesViewModel? value)
+    {
+        if (observedLiveBranches is not null) observedLiveBranches.CollectionChanged -= OnLiveRailBranchesChanged;
+        observedLiveBranches = value?.Branches;
+        if (observedLiveBranches is not null) observedLiveBranches.CollectionChanged += OnLiveRailBranchesChanged;
+    }
+
+    public int RailHiddenCount => Math.Max(0, RailBranches.Count() - RailBranchesShown.Count);
+
+    public bool ShowsRailMore => RailBranchesShown.Count < RailBranches.Count();
+
+    public string RailMoreText => "显示更多";
+
+    public string RailMoreHint => ShowsRailMore ? $"还有 {RailHiddenCount} 个会话" : string.Empty;
+
+    /// <summary>Called by the details view after it measures its scroll viewport; 0 means “not measured yet”.</summary>
+    internal void SetRailVisibleCapacity(int rows)
+    {
+        rows = Math.Max(1, rows);
+        if (railVisibleCapacity == rows) return;
+        railVisibleCapacity = rows;
+        SyncRailShown();
+    }
+
+    /// <summary>Reveal one more batch of rows; the rest stays reachable by scrolling.</summary>
+    public void ShowMoreRailBranches(int count = RailBranchBatch)
+    {
+        if (!ShowsRailMore) return;
+        railExtraRows += Math.Max(1, count);
+        SyncRailShown();
+    }
+
+    /// <summary>Starts the next opening of the details list from the viewport capacity again.</summary>
+    internal void ResetRailExpansion()
+    {
+        if (railExtraRows == 0) return;
+        railExtraRows = 0;
+        SyncRailShown();
+    }
+
+    /// <summary>The standalone read is older than this when the rail expands again.</summary>
+    internal bool RailBranchesStale(DateTimeOffset now) => railReadAt is not { } at || now - at > TimeSpan.FromSeconds(30);
+
+    /// <summary>Stores a standalone read of the branch list (for a conversation that is not open here).</summary>
+    internal void ApplyRailBranches(ConversationBranchesView view, DateTimeOffset now)
+    {
+        railReadAt = now;
+        var ordered = view.Branches.OrderByDescending(item => item.LastActiveAt).ToArray();
+        // Keep rows in place where possible so the list does not flash on refresh.
+        for (var index = railRead.Count - 1; index >= 0; index--)
+        {
+            if (ordered.All(item => item.BranchId != railRead[index].BranchId)) railRead.RemoveAt(index);
+        }
+        for (var index = 0; index < ordered.Length; index++)
+        {
+            var existing = railRead.FirstOrDefault(item => item.BranchId == ordered[index].BranchId);
+            if (existing is null) railRead.Insert(Math.Min(index, railRead.Count), new ConversationBranchItemViewModel(ordered[index]));
+            else
+            {
+                existing.Apply(ordered[index]);
+                var at = railRead.IndexOf(existing);
+                if (at != index && index < railRead.Count) railRead.Move(at, index);
+            }
+        }
+        RegisterUnreadBranches(ordered.Select(item => item.BranchId));
+        RaiseRailBranches();
+    }
+
+    internal void RaiseRailBranches()
+    {
+        OnPropertyChanged(nameof(RailBranches));
+        OnPropertyChanged(nameof(HasRailBranches));
+        SyncRailShown();
+    }
+
+    private void RaiseRailMore()
+    {
+        OnPropertyChanged(nameof(RailHiddenCount));
+        OnPropertyChanged(nameof(ShowsRailMore));
+        OnPropertyChanged(nameof(RailMoreText));
+        OnPropertyChanged(nameof(RailMoreHint));
+    }
+}

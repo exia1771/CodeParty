@@ -1,0 +1,132 @@
+<!--
+  好友剩余额度的统一显示槽位（docs/contracts/receiver-quotas.md §5）。余额 / 5 小时 / 周额度 / 积分都画成同一种“额度项”：
+  名称 + 状态小标 + 剩余文字，下面一条细进度条，再下面一行重置时间。紧张程度同时用颜色和文字（紧张 / 告急 / 已用尽）表达；
+  估算、过期、离线前也写成文字。只引用调色板语义键（DynamicResource），切换主题 / 高对比度时自动跟随。
+-->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+                    xmlns:members="clr-namespace:HarnessHub.Client.ViewModels.Members"
+                    xmlns:views="clr-namespace:HarnessHub.Client.Views">
+
+    <views:VisibleWhenConverter x:Key="Quota.VisibleWhen" />
+    <views:VisibleWhenConverter x:Key="Quota.CollapsedWhen" Invert="True" />
+
+    <Style x:Key="Quota.Chip" TargetType="Border">
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Padding" Value="5,0" />
+        <Setter Property="Margin" Value="6,0,0,0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+        <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.TextMuted}" />
+        <Setter Property="TextElement.FontSize" Value="10.5" />
+    </Style>
+
+    <Style x:Key="Quota.Caption" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+    </Style>
+
+    <!-- 一个额度项 -->
+    <DataTemplate x:Key="QuotaMeterRowTemplate" DataType="{x:Type members:QuotaMeterViewModel}">
+        <StackPanel Margin="0,0,0,8" AutomationProperties.Name="{Binding AccessibleText}">
+            <DockPanel>
+                <TextBlock x:Name="Value" DockPanel.Dock="Right" Text="{Binding ValueText}" Margin="8,0,0,0" FontSize="12.5" FontWeight="SemiBold"
+                           FontFamily="{DynamicResource Font.Display}" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Label}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" MaxWidth="140"
+                               VerticalAlignment="Center" />
+                    <Border x:Name="LevelChip" Style="{StaticResource Quota.Chip}" Visibility="{Binding HasLevelText, Converter={StaticResource Quota.VisibleWhen}}">
+                        <TextBlock Text="{Binding LevelText}" />
+                    </Border>
+                    <Border Style="{StaticResource Quota.Chip}" Visibility="{Binding HasQualityText, Converter={StaticResource Quota.VisibleWhen}}">
+                        <TextBlock Text="{Binding QualityText}" />
+                    </Border>
+                    <Border Style="{StaticResource Quota.Chip}" Visibility="{Binding HasStateText, Converter={StaticResource Quota.VisibleWhen}}">
+                        <TextBlock Text="{Binding StateText}" />
+                    </Border>
+                </StackPanel>
+            </DockPanel>
+            <!-- 只有知道总数（有比例）时才画进度条；只有当前数量的余额 / 积分只显示数值（2026-11-07 用户） -->
+            <controls:QuotaBar x:Name="Bar" Height="5" Margin="0,4,0,0" Ratio="{Binding Ratio}" IsHitTestVisible="False"
+                               Visibility="{Binding HasRatio, Converter={StaticResource Quota.VisibleWhen}}"
+                               TrackBrush="{DynamicResource Brush.Meter.Track}" FillBrush="{DynamicResource Brush.Meter.Fill}"
+                               AutomationProperties.Name="{Binding AccessibleText}" />
+            <TextBlock Text="{Binding ResetText}" Style="{StaticResource Quota.Caption}" Margin="0,3,0,0"
+                       Visibility="{Binding HasResetText, Converter={StaticResource Quota.VisibleWhen}}" />
+        </StackPanel>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding Level}" Value="{x:Static members:QuotaLevel.Low}">
+                <Setter TargetName="Bar" Property="FillBrush" Value="{DynamicResource Brush.Warning}" />
+                <Setter TargetName="LevelChip" Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
+                <Setter TargetName="LevelChip" Property="TextElement.Foreground" Value="{DynamicResource Brush.Warning}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding Level}" Value="{x:Static members:QuotaLevel.Critical}">
+                <Setter TargetName="Bar" Property="FillBrush" Value="{DynamicResource Brush.Danger}" />
+                <Setter TargetName="LevelChip" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                <Setter TargetName="LevelChip" Property="TextElement.Foreground" Value="{DynamicResource Brush.Danger}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding Level}" Value="{x:Static members:QuotaLevel.Exhausted}">
+                <Setter TargetName="Bar" Property="FillBrush" Value="{DynamicResource Brush.Danger}" />
+                <Setter TargetName="LevelChip" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                <Setter TargetName="LevelChip" Property="TextElement.Foreground" Value="{DynamicResource Brush.Danger}" />
+                <Setter TargetName="Value" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsStale}" Value="True">
+                <Setter TargetName="Bar" Property="Opacity" Value="0.45" />
+                <Setter TargetName="Value" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <!-- 悬浮提示里的“额度”小节：第一个来源的前几项（顺序由 Harness 决定），多出的引导点头像看详情 -->
+    <DataTemplate x:Key="QuotaPreviewTemplate" DataType="{x:Type members:FriendQuotaViewModel}">
+        <StackPanel AutomationProperties.Name="{Binding AccessibleText}">
+            <TextBlock Text="额度" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource Brush.Text}" />
+            <ItemsControl ItemsSource="{Binding PreviewMeters}" ItemTemplate="{StaticResource QuotaMeterRowTemplate}" Focusable="False" />
+            <TextBlock Text="{Binding PreviewEmptyText}" Style="{StaticResource Quota.Caption}"
+                       Visibility="{Binding PreviewEmptyText, Converter={StaticResource Quota.VisibleWhen}}" />
+            <TextBlock Text="{Binding PreviewNote}" Style="{StaticResource Quota.Caption}" Foreground="{DynamicResource Brush.Warning}"
+                       Visibility="{Binding PreviewNote, Converter={StaticResource Quota.VisibleWhen}}" />
+            <TextBlock Text="{Binding MoreText}" Style="{StaticResource Quota.Caption}" Margin="0,2,0,0"
+                       Visibility="{Binding HasMore, Converter={StaticResource Quota.VisibleWhen}}" />
+        </StackPanel>
+    </DataTemplate>
+
+    <!-- 详情卡里的一个来源（Connector / 账号）：标题、全部额度项、更新时间、离线 / 刷新失败说明 -->
+    <DataTemplate x:Key="QuotaSourceTemplate" DataType="{x:Type members:QuotaSourceViewModel}">
+        <StackPanel Margin="0,4,0,10" AutomationProperties.Name="{Binding AccessibleText}">
+            <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource Brush.Text}"
+                       TextTrimming="CharacterEllipsis" />
+            <ItemsControl ItemsSource="{Binding Meters}" ItemTemplate="{StaticResource QuotaMeterRowTemplate}" Focusable="False" />
+            <TextBlock Text="{Binding EmptyText}" Style="{StaticResource Quota.Caption}" Margin="0,0,0,4"
+                       Visibility="{Binding HasMeters, Converter={StaticResource Quota.CollapsedWhen}}" />
+            <TextBlock Text="{Binding UpdatedText}" Style="{StaticResource Quota.Caption}" />
+            <TextBlock Text="{Binding StateNote}" Style="{StaticResource Quota.Caption}" Margin="0,2,0,0" Foreground="{DynamicResource Brush.Warning}"
+                       Visibility="{Binding StateNote, Converter={StaticResource Quota.VisibleWhen}}" />
+        </StackPanel>
+    </DataTemplate>
+
+    <!-- 好友列表名字后的小徽标：只在最紧张的未过期项为紧张 / 告急 / 已用尽时出现 -->
+    <Style x:Key="Quota.TightBadge" TargetType="Border">
+        <Setter Property="CornerRadius" Value="7" />
+        <Setter Property="Padding" Value="6,1" />
+        <Setter Property="Margin" Value="6,0,0,0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="MaxWidth" Value="120" />
+        <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
+        <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.Warning}" />
+        <Setter Property="TextElement.FontSize" Value="11" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding Quota.TightLevel}" Value="{x:Static members:QuotaLevel.Critical}">
+                <Setter Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.Danger}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding Quota.TightLevel}" Value="{x:Static members:QuotaLevel.Exhausted}">
+                <Setter Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.Danger}" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+</ResourceDictionary>

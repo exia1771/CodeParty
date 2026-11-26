@@ -1,0 +1,882 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Windows.Input;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.Presentation;
+using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Contracts.Receivers;
+
+namespace HarnessHub.Client.ViewModels.Chat;
+
+/// <summary>
+/// View model for the unified bottom-left composer model &amp; reasoning-effort popup.
+/// Left pane lists conversation friends (auto-selecting the direct friend); right pane displays search,
+/// provider-grouped model choices, reasoning effort and speed, with session-scoped Apply and receiver receipts.
+/// </summary>
+public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
+{
+    private readonly GroupViewModel group;
+    private readonly List<ModelPickerMemberItem> trackedItems = [];
+    private ConversationBranchesViewModel? observedBranches;
+    private ModelPickerMemberItem? selectedMember;
+    private RouteModelPickerViewModel? observedPicker;
+    private string searchQuery = string.Empty;
+    private string? lastCatalogSignature;
+    private bool applying;
+    private bool disposed;
+    private int batchTotal;
+    private int batchFinished;
+
+    public ModelPickerPopupViewModel(GroupViewModel group)
+    {
+        this.group = group;
+        ClearSearchCommand = new RelayCommand(() => SearchQuery = string.Empty, () => HasSearchQuery);
+        ApplyCommand = new RelayCommand(() => _ = ApplyAsync(), () => CanApply);
+        ResetDraftCommand = new RelayCommand(ResetDraft, () => !applying && ActivePicker?.HasDraft == true);
+        CycleSpeedCommand = new RelayCommand(() => { if (!disposed && !applying) ActivePicker?.CycleDraftServiceTier(); },
+            () => !disposed && !applying && ActivePicker?.CanPickServiceTier == true);
+
+        group.PropertyChanged += OnGroupPropertyChanged;
+        group.RouteModelPickersInvalidated += OnPickersInvalidated;
+        AttachBranches(group.Branches);
+        SyncMembers();
+    }
+
+    public ObservableCollection<ModelPickerMemberItem> Members { get; } = [];
+    public ObservableCollection<ModelProviderGroup> ProviderGroups { get; } = [];
+    public ObservableCollection<ModelEffortStepItem> EffortSteps { get; } = [];
+
+    public ICommand ClearSearchCommand { get; }
+    public ICommand ApplyCommand { get; }
+    public ICommand ResetDraftCommand { get; }
+    public ICommand CycleSpeedCommand { get; }
+    internal event Action? ApplyCompleted;
+    internal Func<ConfirmRequest, Task<bool>>? Confirm { get; set; }
+
+    public string HeaderTitle => "模型与思考级别";
+    public string BranchScopeTag => "仅当前分支";
+    public string BranchTitleText => group.HeaderTitle;
+
+    public ModelPickerMemberItem? SelectedMember
+    {
+        get => selectedMember;
+        set
+        {
+            if (ReferenceEquals(selectedMember, value)) return;
+            if (selectedMember is not null) selectedMember.IsSelected = false;
+            if (observedPicker is not null)
+            {
+                observedPicker.PropertyChanged -= OnActivePickerChanged;
+            }
+            selectedMember = value;
+            if (selectedMember is not null) selectedMember.IsSelected = true;
+            observedPicker = selectedMember?.Picker;
+            if (observedPicker is not null)
+            {
+                observedPicker.PropertyChanged += OnActivePickerChanged;
+            }
+            WatchEditedPickers();
+            lastCatalogSignature = null;
+            OnPropertyChanged();
+            RaiseActiveState(forceRebuild: true);
+        }
+    }
+
+    public string SearchQuery
+    {
+        get => searchQuery;
+        set
+        {
+            var next = value ?? string.Empty;
+            if (string.Equals(searchQuery, next, StringComparison.Ordinal)) return;
+            searchQuery = next;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasSearchQuery));
+            RebuildProviderGroups(force: true);
+            OnPropertyChanged(nameof(HasVisibleGroups));
+            OnPropertyChanged(nameof(EmptyCatalogText));
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    public bool HasSearchQuery => !string.IsNullOrWhiteSpace(SearchQuery);
+
+    public RouteModelPickerViewModel? ActivePicker => selectedMember?.Picker;
+
+    public string ActiveScopeDescription => ActivePicker?.ScopeDescription ?? "只影响当前分支的模型与思考级别";
+    public string ActiveStateText => SelectedMember?.SaveFailure is { } failure ? $"保存失败：{failure}" : ActivePicker?.StateText ?? string.Empty;
+    public string ActiveTone => SelectedMember?.SaveFailure is not null ? "fail" : ActivePicker?.Tone ?? "idle";
+    public string ActiveSourceText => ActivePicker?.SourceText ?? string.Empty;
+    public string? ActiveDisabledReason => ActivePicker?.DisabledReason;
+    public bool HasDisabledReason => !string.IsNullOrEmpty(ActiveDisabledReason);
+    public bool IsActiveLoading => ActivePicker is { IsLoading: true, Settings: null };
+    public bool IsSubmitting => ActivePicker?.IsSubmitting == true;
+    public string? ActiveError => SelectedMember?.SaveFailure ?? ActivePicker?.Error;
+    public bool HasError => !string.IsNullOrEmpty(ActiveError);
+    public bool HasCatalogModels => ActivePicker is { Choices.Count: > 0 };
+    public bool HasVisibleGroups => ProviderGroups.Count > 0;
+    public string EffortText => ActivePicker is { } picker ? RouteModelPickerViewModel.EffortName(picker.DraftEffort) : "No level";
+    public bool HasEfforts => EffortSteps.Count > 0;
+    public bool CanPickEffort => !applying && ActivePicker?.CanPickDraftEffort == true;
+    public bool HasServiceTiers => ActivePicker?.HasServiceTiers == true;
+    private RouteServiceTierChoice? SelectedSpeed => ActivePicker?.ServiceTierChoices.FirstOrDefault(choice => choice.IsSelected);
+    public string SpeedTitle => SelectedSpeed?.DisplayName ?? "速度档位";
+    public string SpeedIcon => ModelSpeedPresentation.Icon(SelectedSpeed?.Value);
+    public string SpeedToolTip => SelectedSpeed?.Description ?? "所选速度已不可用。";
+    public string SpeedButtonName => $"切换模型速度，当前 {SpeedTitle}";
+    public bool IsApplyingAll => applying;
+    public bool CanClose => !applying;
+    public int DraftCount => Members.Count(item => item.Picker.HasDraft);
+    public int ReadyDraftCount => Members.Count(item => item.Picker.CanApply);
+    public bool CanApply => !disposed && !applying && ReadyDraftCount > 0;
+    public bool HasDraft => DraftCount > 0;
+    public bool HasActiveDraft => ActivePicker?.HasDraft == true;
+    public string ApplyButtonText => Members.Count <= 1 ? "应用" : DraftCount > 0 ? $"应用全部（{DraftCount}）" : "应用全部";
+
+    public string PendingSummary
+    {
+        get
+        {
+            if (applying) return $"正在保存 {batchFinished}/{batchTotal} 位好友的设置…";
+            var parts = new List<string>();
+            if (HasDraft)
+            {
+                if (Members.Count > 1) parts.Add($"{DraftCount} 位好友未应用");
+                if (ActivePicker is { HasDraft: true } picker) parts.Add(picker.PendingSummary);
+                if (ReadyDraftCount < DraftCount) parts.Add($"{DraftCount - ReadyDraftCount} 位暂不可提交");
+            }
+            var saved = Members.Count(item => item.HasSavedResult);
+            var failed = Members.Count(item => item.SaveFailure is not null);
+            if (saved > 0) parts.Add($"{saved} 位已保存（生效状态见左侧）");
+            if (failed > 0) parts.Add($"{failed} 位保存失败，草稿保留");
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public string ApplyButtonToolTip => applying ? "正在保存已选好友的设置。"
+        : Members.Count <= 1 ? ActivePicker?.ApplyButtonToolTip ?? string.Empty
+        : !HasDraft ? "先调整好友设置，再一次应用全部草稿。"
+        : ReadyDraftCount == 0 ? "草稿暂不可提交；请查看左侧好友的状态和提示。"
+        : $"提交当前分支 {ReadyDraftCount} 位好友的草稿；未修改的好友不受影响。"
+          + (ReadyDraftCount < DraftCount ? $" 另有 {DraftCount - ReadyDraftCount} 位当前不可提交，保留草稿。" : string.Empty);
+    public int SelectedEffortIndex => ActivePicker?.SelectedEffortIndex ?? -1;
+
+    public string EmptyCatalogText
+    {
+        get
+        {
+            if (SelectedMember is null || ActivePicker is not { } picker) return "当前会话没有可设置模型的好友。";
+            if (picker.IsLoading && picker.Settings is null) return "正在读取可用模型…";
+            if (picker.Choices.Count > 0 && ProviderGroups.Count == 0) return $"没有匹配“{SearchQuery.Trim()}”的模型。";
+            return picker.DisabledReason ?? "接入端还没有提供可选模型。";
+        }
+    }
+
+    public string EffortSummaryHint => ActivePicker switch
+    {
+        null => string.Empty,
+        { CanPickDraftEffort: true } => string.Empty,
+        { EffortChoices.Count: > 0, DisabledReason: { } reason } => reason,
+        { Settings.Effective.ModelId: null } => "选择具体模型后可调整思考级别",
+        _ => "该模型没有可调思考级别"
+    };
+
+    public void StepEffort(int delta)
+    {
+        if (disposed || applying || ActivePicker is not { CanPickDraftEffort: true } picker || EffortSteps.Count <= 1) return;
+        var current = -1;
+        for (var i = 0; i < EffortSteps.Count; i++)
+        {
+            if (EffortSteps[i].IsCurrent)
+            {
+                current = i;
+                break;
+            }
+        }
+        var target = current < 0
+            ? (delta >= 0 ? 0 : EffortSteps.Count - 1)
+            : Math.Clamp(current + delta, 0, EffortSteps.Count - 1);
+        if (target == current || target < 0 || target >= EffortSteps.Count) return;
+        SelectEffort(EffortSteps[target].Value);
+    }
+
+    private void OnGroupPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (disposed) return;
+        if (args.PropertyName == nameof(GroupViewModel.Branches))
+        {
+            AttachBranches(group.Branches);
+            SyncMembers();
+            return;
+        }
+        if (args.PropertyName is nameof(GroupViewModel.HeaderTitle) or nameof(GroupViewModel.Name))
+        {
+            OnPropertyChanged(nameof(BranchTitleText));
+        }
+        if (args.PropertyName is nameof(GroupViewModel.Members)
+            or nameof(GroupViewModel.DirectFriend)
+            or nameof(GroupViewModel.DirectPeer)
+            or nameof(GroupViewModel.ModelPicker)
+            or nameof(GroupViewModel.HasModelPicker)
+            or null or "")
+        {
+            SyncMembers();
+        }
+    }
+
+    private void OnPickersInvalidated()
+    {
+        if (!disposed) SyncMembers();
+    }
+
+    private void AttachBranches(ConversationBranchesViewModel? branches)
+    {
+        if (ReferenceEquals(observedBranches, branches)) return;
+        if (observedBranches is not null) observedBranches.PropertyChanged -= OnBranchesPropertyChanged;
+        observedBranches = branches;
+        if (observedBranches is not null) observedBranches.PropertyChanged += OnBranchesPropertyChanged;
+    }
+
+    private void OnBranchesPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (disposed) return;
+        if (args.PropertyName is nameof(ConversationBranchesViewModel.ViewedBranchId)
+            or nameof(ConversationBranchesViewModel.ActiveTitle)
+            or nameof(ConversationBranchesViewModel.ViewedBranch)
+            or nameof(ConversationBranchesViewModel.IsSupported))
+        {
+            OnPropertyChanged(nameof(BranchTitleText));
+            lastCatalogSignature = null;
+            RaiseActiveState(forceRebuild: true);
+        }
+    }
+
+    private void OnActivePickerChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (disposed || !ReferenceEquals(sender, ActivePicker)) return;
+        if (args.PropertyName is null or "" or nameof(RouteModelPickerViewModel.Settings) or nameof(RouteModelPickerViewModel.DraftEffortChoices))
+            RaiseActiveState(forceRebuild: false);
+    }
+
+    private void OnMemberEditStateChanged()
+    {
+        if (disposed) return;
+        WatchEditedPickers();
+        RaiseBatchState();
+        OnPropertyChanged(nameof(ActiveStateText));
+        OnPropertyChanged(nameof(ActiveTone));
+        OnPropertyChanged(nameof(ActiveError));
+        OnPropertyChanged(nameof(HasError));
+    }
+
+    private void WatchEditedPickers()
+    {
+        // Keep the staged and submitted rows fresh even when their friend is no longer selected. The
+        // picker itself coalesces reads and stops its timer when the window closes.
+        foreach (var item in Members.ToArray())
+            item.Picker.IsMenuOpen = ReferenceEquals(item, SelectedMember) || item.HasDraft || item.HasSavedResult;
+    }
+
+    private void SyncMembers()
+    {
+        if (disposed) return;
+        var previousMembership = selectedMember?.Picker.MembershipId;
+        var previousAgent = selectedMember?.Member.AgentId;
+        var routes = group.GetRouteModelPickers();
+
+        // The picker owns the route draft. A refreshed MemberViewModel/avatar is not a new route and
+        // must not trigger ResetDraft on the same picker.
+        var remaining = trackedItems.ToList();
+
+        var nextItems = new List<ModelPickerMemberItem>(routes.Count);
+        foreach (var (member, picker) in routes)
+        {
+            if (remaining.FirstOrDefault(item => ReferenceEquals(item.Picker, picker)) is { } reused)
+            {
+                remaining.Remove(reused);
+                reused.UpdateMember(member);
+                nextItems.Add(reused);
+            }
+            else
+            {
+                var created = new ModelPickerMemberItem(member, picker);
+                // A receiver replacement is not permission to silently retarget a draft. Keep its old
+                // text visible as a reminder, but require a new explicit selection against the new catalog.
+                if (remaining.FirstOrDefault(item => item.UnappliedTargetSummary is not null && item.Picker.MembershipId == picker.MembershipId
+                    && item.Picker.BranchId == picker.BranchId)?.UnappliedTargetSummary is { } previousSummary)
+                    created.RecordInvalidatedDraft(previousSummary);
+                created.EditStateChanged += OnMemberEditStateChanged;
+                trackedItems.Add(created);
+                nextItems.Add(created);
+            }
+        }
+
+        foreach (var stale in remaining)
+        {
+            stale.EditStateChanged -= OnMemberEditStateChanged;
+            stale.Picker.ResetDraft();
+            stale.Picker.IsMenuOpen = false;
+            stale.Dispose();
+            trackedItems.Remove(stale);
+        }
+
+        var changed = Members.Count != nextItems.Count || !Members.SequenceEqual(nextItems);
+        if (changed)
+        {
+            Members.Clear();
+            foreach (var item in nextItems) Members.Add(item);
+        }
+
+        var match = nextItems.FirstOrDefault(item => ReferenceEquals(item, selectedMember))
+            ?? (previousMembership is { } mId ? nextItems.FirstOrDefault(item => item.Picker.MembershipId == mId) : null)
+            ?? (previousAgent is { } aId ? nextItems.FirstOrDefault(item => item.Member.AgentId == aId) : null)
+            ?? nextItems.FirstOrDefault();
+
+        if (!ReferenceEquals(match, selectedMember))
+        {
+            SelectedMember = match;
+        }
+        else if (changed)
+        {
+            RaiseActiveState(forceRebuild: true);
+        }
+        RaiseBatchState();
+    }
+
+    private void RaiseActiveState(bool forceRebuild)
+    {
+        RebuildProviderGroups(forceRebuild);
+        RefreshEffortSteps();
+        foreach (var name in new[]
+        {
+            nameof(ActivePicker), nameof(ActiveScopeDescription), nameof(ActiveStateText), nameof(ActiveTone),
+            nameof(ActiveSourceText), nameof(ActiveDisabledReason), nameof(HasDisabledReason),
+            nameof(IsActiveLoading), nameof(IsSubmitting), nameof(ActiveError), nameof(HasError),
+            nameof(HasCatalogModels), nameof(HasVisibleGroups), nameof(EmptyCatalogText),
+            nameof(EffortText), nameof(HasEfforts), nameof(CanPickEffort), nameof(EffortSummaryHint),
+            nameof(SelectedEffortIndex),
+            nameof(HasServiceTiers), nameof(SpeedTitle), nameof(SpeedIcon), nameof(SpeedToolTip), nameof(SpeedButtonName)
+        })
+        {
+            OnPropertyChanged(name);
+        }
+        RaiseBatchState();
+    }
+
+    private void RaiseBatchState()
+    {
+        foreach (var name in new[] { nameof(IsApplyingAll), nameof(CanClose), nameof(DraftCount), nameof(ReadyDraftCount),
+            nameof(HasDraft), nameof(HasActiveDraft), nameof(CanApply), nameof(ApplyButtonText), nameof(PendingSummary), nameof(ApplyButtonToolTip) })
+            OnPropertyChanged(name);
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private void RebuildProviderGroups(bool force)
+    {
+        if (ActivePicker is not { } picker)
+        {
+            if (ProviderGroups.Count > 0) ProviderGroups.Clear();
+            lastCatalogSignature = null;
+            return;
+        }
+
+        var query = SearchQuery.Trim();
+        var signature = $"{applying}|{BuildCatalogSignature(picker, query)}";
+        if (!force && string.Equals(signature, lastCatalogSignature, StringComparison.Ordinal)) return;
+        lastCatalogSignature = signature;
+
+        var filtered = string.IsNullOrEmpty(query)
+            ? picker.Choices
+            : picker.Choices.Where(choice => MatchesQuery(choice, query)).ToArray();
+
+        ProviderGroups.Clear();
+        var hasNamedProvider = filtered.Any(choice => !string.IsNullOrWhiteSpace(choice.Provider));
+        foreach (var grouping in filtered.GroupBy(choice => choice.Provider?.Trim() ?? string.Empty))
+        {
+            var header = string.IsNullOrEmpty(grouping.Key)
+                ? (hasNamedProvider ? "其他模型" : "可用模型")
+                : grouping.Key;
+            var options = grouping.Select(choice => new ModelOptionItem(
+                choice,
+                !applying && picker.CanPick,
+                !choice.IsCurrentModel && IsDraftModel(picker, choice.Provider, choice.ModelId),
+                IsAppliedModel(picker, choice),
+                IsHighlightedModel(picker, choice),
+                new RelayCommand(() => SelectModel(choice), () => !applying && ActivePicker is { CanPick: true }))).ToArray();
+            ProviderGroups.Add(new ModelProviderGroup(header, hasHeader: true, options));
+        }
+    }
+
+    private static bool IsAppliedModel(RouteModelPickerViewModel picker, RouteModelChoice choice) =>
+        picker.Settings?.Receipt?.State == "applied"
+            ? choice.IsCurrentModel
+            : picker.Settings?.AppliedReceipt is { State: "applied" } applied
+              && applied.Provider == choice.Provider && applied.ModelId == choice.ModelId;
+
+    private static bool IsDraftModel(RouteModelPickerViewModel picker, string? provider, string modelId) =>
+        picker.HasDraft && picker.DraftModelId == modelId && picker.DraftProvider == provider;
+
+    private static bool IsHighlightedModel(RouteModelPickerViewModel picker, RouteModelChoice choice) =>
+        picker.DraftModelId == choice.ModelId && picker.DraftProvider == choice.Provider;
+
+    private static string BuildCatalogSignature(RouteModelPickerViewModel picker, string query)
+    {
+        var eff = picker.Settings?.Effective;
+        var applied = picker.Settings?.AppliedReceipt;
+        var choices = string.Join('|', picker.Choices.Select(c => $"{c.Provider}\t{c.ModelId}\t{c.IsCurrentModel}\t{string.Join(',', c.Efforts.Select(e => e.Value))}"));
+        return $"{picker.MembershipId:N}|{picker.BranchId:N}|{picker.Settings?.ConnectorId:N}|{picker.CanPick}|{query}|{eff?.Provider}|{eff?.ModelId}|{picker.DraftProvider}|{picker.DraftModelId}|{picker.Settings?.Receipt?.State}|{applied?.Provider}|{applied?.ModelId}|{choices}";
+    }
+
+    private static bool MatchesQuery(RouteModelChoice choice, string query) =>
+        choice.ModelId.Contains(query, StringComparison.OrdinalIgnoreCase)
+        || (choice.Provider?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
+        || choice.Label.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+    private void RefreshEffortSteps()
+    {
+        if (ActivePicker is not { } picker)
+        {
+            if (EffortSteps.Count > 0) EffortSteps.Clear();
+            return;
+        }
+
+        var steps = picker.DraftEffortChoices;
+        var enabled = !applying && picker.CanPick && steps.Count > 0;
+        if (EffortSteps.Count == steps.Count && EffortSteps.Zip(steps)
+            .All(pair => pair.First.Value == pair.Second.Value && pair.First.DisplayName == pair.Second.DisplayName))
+        {
+            for (var index = 0; index < steps.Count; index++)
+                EffortSteps[index].SetSelection(steps[index].IsCurrent, enabled);
+            return;
+        }
+
+        EffortSteps.Clear();
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var step = steps[i];
+            EffortSteps.Add(new ModelEffortStepItem(
+                i,
+                steps.Count,
+                step.Value,
+                step.DisplayName,
+                step.IsCurrent,
+                enabled,
+                new RelayCommand(() => SelectEffort(step.Value), () => CanPickEffort)));
+        }
+    }
+
+    private void SelectModel(RouteModelChoice choice)
+    {
+        if (disposed || applying || ActivePicker is not { CanPick: true } picker) return;
+        var membership = picker.MembershipId;
+        var branch = picker.BranchId;
+        var connector = picker.Settings?.ConnectorId;
+        if (!IsCurrentTarget(picker, membership, branch, connector)) return;
+
+        string? effort = null;
+        if (choice.Efforts.Count > 0)
+        {
+            var appliedEffort = picker.AppliedSelection is { } applied && applied.Provider == choice.Provider
+                && applied.ModelId == choice.ModelId ? applied.ReasoningEffort : null;
+            var currentEffort = picker.DraftEffort ?? picker.Settings?.Effective.ReasoningEffort;
+            effort = (appliedEffort is not null && choice.Efforts.Any(e => e.Value == appliedEffort) ? appliedEffort : null)
+                ?? (currentEffort is not null && choice.Efforts.Any(e => e.Value == currentEffort) ? currentEffort : null)
+                ?? choice.Efforts.FirstOrDefault(e => e.Value == string.Empty)?.Value
+                ?? choice.Efforts.FirstOrDefault(e => string.Equals(e.Value, "medium", StringComparison.OrdinalIgnoreCase))?.Value
+                ?? choice.Efforts[0].Value;
+        }
+        picker.SetDraftModel(choice.Provider, choice.ModelId, effort);
+    }
+
+    private void SelectEffort(string value)
+    {
+        if (disposed || applying || ActivePicker is not { CanPickDraftEffort: true } picker) return;
+        var membership = picker.MembershipId;
+        var branch = picker.BranchId;
+        var connector = picker.Settings?.ConnectorId;
+        if (!IsCurrentTarget(picker, membership, branch, connector)) return;
+        picker.SetDraftEffort(value);
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (!CanApply) return;
+        var entries = Members.Where(item => item.Picker.HasDraft)
+            .Select(item => new BatchEntry(item, item.Picker.MembershipId, item.Picker.BranchId,
+                item.Picker.DraftGeneration, item.Picker.CaptureDraft())).ToArray();
+        if (entries.Length == 0) return;
+        var branches = group.Branches;
+        var viewedBranch = branches?.ViewedBranchId;
+        var closeAfterSave = false;
+        applying = true;
+        batchTotal = entries.Length;
+        batchFinished = 0;
+        RaiseActiveState(forceRebuild: true);
+        try
+        {
+            // Refresh all staged rows once, not just the currently selected friend. The captured intent is
+            // still the compare-and-set target: a catalog/revision/receiver change must not silently rebase it.
+            await RefreshEntriesAsync();
+            if (!BatchTargetCurrent()) return;
+
+            var busy = entries.Where(entry => Ready(entry) && WaitForIdle(entry)).ToArray();
+            if (busy.Length > 0)
+            {
+                var names = string.Join("、", busy.Select(entry => entry.Item.Name));
+                if (Confirm is null || !await Confirm(new ConfirmRequest(
+                    entries.Length == 1 ? "确认切换模型" : "确认批量切换模型",
+                    $"{names} 仍有工作在进行。切换模型后，当前会话的部分上下文可能无法继续使用。忙碌好友将在完全空闲后生效；本次其他可提交的好友也会一起保存。",
+                    entries.Length == 1 ? "确认切换" : "应用全部", () => Task.FromResult<string?>(null), "正在确认…"))) return;
+                if (!BatchTargetCurrent()) return;
+                // The confirmation only approves these original selections, never a changed target/version.
+                await RefreshEntriesAsync();
+                if (!BatchTargetCurrent()) return;
+            }
+
+            // Save independently: one failed route does not roll back or prevent an unrelated friend's save.
+            // The batch is a desktop convenience, not a promise of atomic execution in remote Harness sessions.
+            var results = await Task.WhenAll(entries.Select(SaveEntryAsync));
+            closeAfterSave = BatchTargetCurrent() && group.IsDirect && entries.Length == 1
+                && results[0].Saved && !results[0].WaitForIdle && !HasDraft;
+        }
+        catch (Exception exception)
+        {
+            if (BatchTargetCurrent())
+            {
+                var message = UiError.From(exception).Message;
+                foreach (var entry in entries.Where(SameRoute))
+                    entry.Item.RecordSaveFailure(entry.DraftGeneration, message);
+            }
+        }
+        finally
+        {
+            applying = false;
+            if (!disposed) RaiseActiveState(forceRebuild: true);
+        }
+        // Preserve the direct-chat convenience only after the request is confirmed saved. Group windows
+        // stay open to show every friend's actual receipt, including partial failures and deferred switches.
+        if (closeAfterSave && !disposed) ApplyCompleted?.Invoke();
+
+        bool BatchTargetCurrent() => !disposed && ReferenceEquals(branches, group.Branches)
+            && viewedBranch == group.Branches?.ViewedBranchId;
+        bool SameRoute(BatchEntry entry) => BatchTargetCurrent() && trackedItems.Contains(entry.Item)
+            && entry.Item.Picker.MembershipId == entry.MembershipId && entry.Item.Picker.BranchId == entry.BranchId;
+        bool Ready(BatchEntry entry) => SameRoute(entry) && entry.Snapshot is { } snapshot
+            && entry.Item.Picker.IsDraftCurrent(snapshot);
+        bool WaitForIdle(BatchEntry entry) => !entry.Item.Picker.IsCancellingPendingSwitch
+            && !entry.Item.Picker.SessionInactive && (entry.Item.Picker.Settings?.ReceiverBusy ?? entry.Item.Member.IsBusy);
+        Task RefreshEntriesAsync() => Task.WhenAll(entries.Where(SameRoute).Select(entry => entry.Item.Picker.RefreshAsync()));
+
+        async Task<(bool Saved, bool WaitForIdle)> SaveEntryAsync(BatchEntry entry)
+        {
+            var item = entry.Item;
+            var picker = item.Picker;
+            try
+            {
+                if (!SameRoute(entry)) return (false, false);
+                if (entry.Snapshot is not { } snapshot || !picker.IsDraftCurrent(snapshot))
+                {
+                    item.RecordSaveFailure(entry.DraftGeneration, picker.CanApply
+                        ? "模型目录或会话设置已更新，请检查后重新应用。" : picker.ApplyButtonToolTip);
+                    return (false, false);
+                }
+                var waitForIdle = WaitForIdle(entry);
+                item.BeginSaving(snapshot);
+                group.ObserveModelChange(picker, item.Name);
+                var saved = await picker.ApplyDraftAsync(snapshot, waitForIdle);
+                if (SameRoute(entry))
+                {
+                    if (saved.Saved) item.RecordSaved(snapshot, saved.SavedRevision!.Value);
+                    else item.RecordSaveFailure(entry.DraftGeneration, saved.Failure ?? "未确认保存，请重试。");
+                }
+                return (saved.Saved && SameRoute(entry), waitForIdle);
+            }
+            catch (Exception exception)
+            {
+                if (SameRoute(entry)) item.RecordSaveFailure(entry.DraftGeneration, UiError.From(exception).Message);
+                return (false, false);
+            }
+            finally
+            {
+                item.EndSaving(entry.Snapshot);
+                batchFinished++;
+                if (!disposed) RaiseBatchState();
+            }
+        }
+    }
+
+    private void ResetDraft()
+    {
+        if (disposed || applying || ActivePicker is not { HasDraft: true } picker) return;
+        picker.ResetDraft();
+    }
+
+    private bool IsCurrentTarget(RouteModelPickerViewModel picker, Guid? membership, Guid? branch, Guid? connector) =>
+        !disposed && ReferenceEquals(ActivePicker, picker)
+        && picker.MembershipId == membership
+        && picker.BranchId == branch
+        && picker.Settings?.ConnectorId == connector;
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        group.PropertyChanged -= OnGroupPropertyChanged;
+        group.RouteModelPickersInvalidated -= OnPickersInvalidated;
+        AttachBranches(null);
+        if (observedPicker is not null) observedPicker.PropertyChanged -= OnActivePickerChanged;
+        foreach (var item in trackedItems)
+        {
+            item.EditStateChanged -= OnMemberEditStateChanged;
+            item.Picker.ResetDraft();
+            item.Picker.IsMenuOpen = false;
+            item.Dispose();
+        }
+        trackedItems.Clear();
+        Members.Clear();
+        ProviderGroups.Clear();
+        EffortSteps.Clear();
+    }
+
+    private sealed record BatchEntry(ModelPickerMemberItem Item, Guid? MembershipId, Guid? BranchId,
+        long DraftGeneration, RouteModelDraftSnapshot? Snapshot);
+}
+
+/// <summary>One friend row in the left pane of <see cref="ModelPickerPopupViewModel"/>.</summary>
+public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
+{
+    private bool isSelected;
+    private RouteModelDraftSnapshot? savingDraft;
+    private RouteModelDraftSnapshot? savedDraft;
+    private long? savedRevision;
+    private (long Generation, string Message)? saveFailure;
+    private (Guid? Membership, Guid? Branch, long Generation, string Summary)? invalidatedDraft;
+
+    public ModelPickerMemberItem(MemberViewModel member, RouteModelPickerViewModel picker)
+    {
+        Member = member;
+        Picker = picker;
+        Picker.PropertyChanged += OnPickerChanged;
+        Member.PropertyChanged += OnMemberChanged;
+    }
+
+    public MemberViewModel Member { get; private set; }
+    public RouteModelPickerViewModel Picker { get; }
+    public string Name => Member.Name;
+    internal event Action? EditStateChanged;
+
+    public bool IsSelected
+    {
+        get => isSelected;
+        set => SetProperty(ref isSelected, value);
+    }
+
+    public string Subtitle => Picker switch
+    {
+        { Settings: null, IsLoading: true } => "正在读取…",
+        { Settings: null, Error: not null } => "读取失败",
+        { Settings: null } => "未读取",
+        { Settings.ConnectorId: null } => "未选接入端",
+        { Settings.Supported: false } => "不支持单独切换",
+        { Settings.Effective.ModelId: { } modelId } when Picker.Settings is { } settings =>
+            (settings.Online ? string.Empty : "离线 · ") + ModelLabel.Of(settings.Effective.Provider, modelId),
+        { Settings.Online: false } => "接入端离线",
+        _ => "接收端默认"
+    };
+
+    public string StatusTone => Picker.Tone;
+    public bool IsOffline => Picker.Settings is { Online: false };
+    public bool HasPendingModelSwitch => Picker.IsWaitingForIdle;
+    public string? AvatarConnectionText => ActivityRowViewModel.CombineConnectionText(Member.ConnectionText, Picker.PendingModelSwitchTip);
+    public bool HasConfirmedAcceleration => Picker.ConfirmedServiceTier is ModelServiceTiers.Fast or ModelServiceTiers.Ultrafast;
+    public string ConfirmedSpeedIcon => ModelSpeedPresentation.Icon(Picker.ConfirmedServiceTier);
+
+    public bool HasDraft => Picker.HasDraft;
+    public string? SaveFailure => HasDraft && saveFailure is { } failure && failure.Generation == Picker.DraftGeneration
+        ? failure.Message : null;
+    public bool HasSavedResult => savedDraft is { } saved && MatchesRoute(saved)
+        && savedRevision == Picker.Settings?.RouteRevision;
+    private bool HasInvalidatedDraft => invalidatedDraft is { } stale && stale.Membership == Picker.MembershipId
+        && stale.Branch == Picker.BranchId && stale.Generation == Picker.DraftGeneration;
+    internal string? UnappliedTargetSummary => HasDraft ? Picker.DraftTargetSummary
+        : HasInvalidatedDraft ? invalidatedDraft!.Value.Summary : null;
+    private bool IsSaving => savingDraft is { } saving && MatchesRoute(saving);
+    public bool HasEditBadge => IsSaving || HasDraft || HasSavedResult || HasInvalidatedDraft;
+
+    public string EditBadgeText => IsSaving ? "保存中" : HasDraft ? "未应用" : HasInvalidatedDraft ? "需重选" : !HasSavedResult ? string.Empty
+        : Picker.Tone == "fail" ? "应用失败"
+        : Picker.Tone == "ok" ? "已生效"
+        : Picker.IsWaitingForIdle ? "待空闲"
+        : Picker.SessionInactive ? "已保存"
+        : "待生效";
+
+    public string EditBadgeTone => IsSaving ? "pending" : HasDraft ? SaveFailure is not null ? "fail" : "pending" : HasInvalidatedDraft ? "fail"
+        : HasSavedResult ? Picker.Tone : "idle";
+
+    public string EditDetail => IsSaving ? Picker.DraftTargetSummary
+        : HasDraft ? (SaveFailure is not null ? "保存失败 · " : string.Empty) + Picker.DraftTargetSummary
+        : HasInvalidatedDraft ? $"旧草稿 · {invalidatedDraft!.Value.Summary}"
+        : HasSavedResult ? Picker.StateText : string.Empty;
+
+    public string EditHint
+    {
+        get
+        {
+            if (IsSaving) return $"正在保存：{Picker.DraftTargetSummary}";
+            if (HasDraft) return Picker.PendingSummary
+                + (SaveFailure is { } failure ? $"\n保存失败：{failure}" : string.Empty)
+                + (!Picker.CanApply ? $"\n{Picker.ApplyButtonToolTip}" : string.Empty);
+            if (HasInvalidatedDraft) return $"接入端已变化，旧草稿不会自动转移到新接入端；请核对新目录并重新选择。\n旧草稿：{invalidatedDraft!.Value.Summary}";
+            if (!HasSavedResult || savedDraft is not { } saved) return string.Empty;
+            var tier = saved.ServiceTier is { } mode ? $" · {ModelSpeedPresentation.Name(mode)}" : string.Empty;
+            return $"已保存：{ModelLabel.Of(saved.Provider, saved.ModelId)} · {RouteModelPickerViewModel.EffortName(saved.ReasoningEffort)}{tier}\n{Picker.StateText}";
+        }
+    }
+
+    public string AccessibleName => $"{Name}，{Subtitle}，{Picker.StateText}"
+        + (HasConfirmedAcceleration ? $"，{ModelSpeedPresentation.Name(Picker.ConfirmedServiceTier)}" : string.Empty)
+        + (HasEditBadge ? $"，{EditBadgeText}，{EditHint}" : string.Empty);
+
+    internal void BeginSaving(RouteModelDraftSnapshot snapshot)
+    {
+        savingDraft = snapshot;
+        saveFailure = null;
+        RaiseEditState();
+    }
+
+    internal void UpdateMember(MemberViewModel member)
+    {
+        if (ReferenceEquals(Member, member)) return;
+        Member.PropertyChanged -= OnMemberChanged;
+        Member = member;
+        Member.PropertyChanged += OnMemberChanged;
+        OnPropertyChanged(nameof(Member));
+        OnMemberChanged(this, new PropertyChangedEventArgs(null));
+    }
+
+    internal void RecordInvalidatedDraft(string summary)
+    {
+        invalidatedDraft = (Picker.MembershipId, Picker.BranchId, Picker.DraftGeneration, summary);
+        RaiseEditState();
+    }
+
+    internal void RecordSaved(RouteModelDraftSnapshot snapshot, long revision)
+    {
+        savedDraft = snapshot;
+        savedRevision = revision;
+        saveFailure = null;
+        RaiseEditState();
+    }
+
+    internal void RecordSaveFailure(long generation, string message)
+    {
+        if (!HasDraft || Picker.DraftGeneration != generation) return;
+        saveFailure = (generation, message);
+        RaiseEditState();
+    }
+
+    internal void EndSaving(RouteModelDraftSnapshot? snapshot)
+    {
+        if (savingDraft is null || savingDraft != snapshot) return;
+        savingDraft = null;
+        RaiseEditState();
+    }
+
+    private bool MatchesRoute(RouteModelDraftSnapshot snapshot) => Picker.MatchesTarget(snapshot);
+
+    private void RaiseEditState()
+    {
+        foreach (var name in new[] { nameof(HasDraft), nameof(SaveFailure), nameof(HasSavedResult), nameof(HasEditBadge),
+            nameof(EditBadgeText), nameof(EditBadgeTone), nameof(EditDetail), nameof(EditHint), nameof(AccessibleName) })
+            OnPropertyChanged(name);
+        EditStateChanged?.Invoke();
+    }
+
+    private void OnPickerChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is null or "" or nameof(RouteModelPickerViewModel.Settings)
+            or nameof(RouteModelPickerViewModel.IsWaitingForIdle)
+            or nameof(RouteModelPickerViewModel.PendingModelSwitchTip)
+            or nameof(RouteModelPickerViewModel.StateText))
+        {
+            OnPropertyChanged(nameof(Subtitle));
+            OnPropertyChanged(nameof(StatusTone));
+            OnPropertyChanged(nameof(IsOffline));
+            OnPropertyChanged(nameof(HasPendingModelSwitch));
+            OnPropertyChanged(nameof(AvatarConnectionText));
+            OnPropertyChanged(nameof(HasConfirmedAcceleration));
+            OnPropertyChanged(nameof(ConfirmedSpeedIcon));
+            OnPropertyChanged(nameof(AccessibleName));
+        }
+        if (args.PropertyName is null or "" or nameof(RouteModelPickerViewModel.Settings)
+            or nameof(RouteModelPickerViewModel.StateText) or nameof(RouteModelPickerViewModel.PendingSummary)
+            or nameof(RouteModelPickerViewModel.DraftGeneration))
+            RaiseEditState();
+    }
+
+    private void OnMemberChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(MemberViewModel.Name) or nameof(MemberViewModel.ConnectionText) or null or "")
+        {
+            OnPropertyChanged(nameof(Name));
+            OnPropertyChanged(nameof(AvatarConnectionText));
+            OnPropertyChanged(nameof(AccessibleName));
+        }
+    }
+
+    public void Dispose()
+    {
+        Picker.PropertyChanged -= OnPickerChanged;
+        Member.PropertyChanged -= OnMemberChanged;
+    }
+}
+
+/// <summary>One provider section inside the right pane's model catalog.</summary>
+public sealed class ModelProviderGroup(string header, bool hasHeader, IReadOnlyList<ModelOptionItem> models)
+{
+    public string Header { get; } = header;
+    public bool HasHeader { get; } = hasHeader;
+    public IReadOnlyList<ModelOptionItem> Models { get; } = models;
+}
+
+/// <summary>One selectable model row inside a provider section.</summary>
+public sealed class ModelOptionItem(RouteModelChoice choice, bool isEnabled, bool isSelected, bool isApplied, bool isHighlighted, ICommand selectCommand)
+{
+    public RouteModelChoice Choice { get; } = choice;
+    public string ModelId => Choice.ModelId;
+    public string Label => Choice.Label;
+    /// <summary>Draft pre-selection (in-window, not yet submitted).</summary>
+    public bool IsSelected { get; } = isSelected;
+    /// <summary>The model currently in effect (applied).</summary>
+    public bool IsApplied { get; } = isApplied;
+    /// <summary>The single active row highlighted in the list: current model on open, moving to the draft choice once pre-selected.</summary>
+    public bool IsHighlighted { get; } = isHighlighted;
+    public bool IsEnabled { get; } = isEnabled;
+    public ICommand SelectCommand { get; } = selectCommand;
+    public string AccessibleName => $"模型 {Choice.Label}" + (IsApplied ? "，当前使用" : IsSelected ? "，已预选" : string.Empty);
+}
+
+/// <summary>One discrete stop along the catalog-driven reasoning effort bar (ordered low → ultra).</summary>
+public sealed class ModelEffortStepItem(int index, int count, string value, string displayName, bool isCurrent, bool isEnabled, ICommand selectCommand)
+    : ObservableObject
+{
+    private bool current = isCurrent;
+    private bool enabled = isEnabled;
+
+    public int Index { get; } = index;
+    public int Count { get; } = count;
+    public string Value { get; } = value;
+    public string DisplayName { get; } = displayName;
+    public bool IsCurrent => current;
+    public bool IsEnabled => enabled;
+    public ICommand SelectCommand { get; } = selectCommand;
+
+    internal void SetSelection(bool selected, bool canSelect)
+    {
+        if (SetProperty(ref current, selected, nameof(IsCurrent))) OnPropertyChanged(nameof(AccessibleName));
+        SetProperty(ref enabled, canSelect, nameof(IsEnabled));
+    }
+    public string AccessibleName => $"思考级别：{DisplayName}" + (IsCurrent ? "，当前" : string.Empty);
+}

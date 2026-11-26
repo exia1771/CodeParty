@@ -1,0 +1,610 @@
+using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Contracts.Branches;
+using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
+
+namespace HarnessHub.Client.Data;
+
+/// <summary>
+/// Conversation branches for the open conversation (branch-sessions.md §11): the timeline, thread, work panel,
+/// background tasks, task history and composer follow the branch this connection shows. The main window's connection
+/// can show any branch (viewing is local and never moves a harness); a branch window's connection is pinned to one.
+/// A change of the shown branch rebuilds the first screen from it, starting at its newest message; reads that raced
+/// the change are dropped by branch id. The direct chat's model pill lives here too because it follows the same live state.
+/// </summary>
+public sealed partial class ProjectConnection
+{
+    private ConversationBranchesViewModel branches = null!;
+    private RouteModelPickerViewModel? modelPicker;
+    private readonly Dictionary<Guid, (Guid? Connector, RouteModelPickerViewModel Picker)> memberModelPickers = [];
+    private bool branchReloadRunning;
+    private bool branchReloadAgain;
+    private DateTimeOffset lastPickerRefresh;
+    private Dictionary<Guid, string> steeringReceipts = [];
+    private (Guid BranchId, IReadOnlyList<MemberView> Members, long ReadOrder)? branchMembersCache;
+    private long memberReadOrder;
+    private long lastSnapshotReadOrder;
+    private bool branchMembersEndpointSupported = true;
+    private Guid? branchMembersRefreshingFor;
+    private bool branchMembersRefreshAgain;
+    private bool clonePollRunning;
+
+    /// <summary>The branch the timeline shows; null for a Hub without branches.</summary>
+    private Guid? ShownBranchId => branches.IsSupported ? branches.ViewedBranchId : null;
+
+    /// <summary>The branch this connection shows (null until known); the host reports it as foreground while a window shows it.</summary>
+    public Guid? ShownBranch => ShownBranchId;
+
+    /// <summary>The shown branch became known or changed (branch-sessions.md §6.1 foreground report).</summary>
+    public event Action? ShownBranchChanged;
+
+    /// <summary>"在新窗口打开" for a branch of this conversation (branch-sessions.md §11).</summary>
+    public event Action<Guid>? BranchWindowRequested;
+
+    /// <summary>A branch was deleted (a window pinned to it closes).</summary>
+    public event Action<Guid>? BranchRemoved;
+
+    private bool InShownBranch(MessageView message) => branches.IsActive(message.BranchId);
+
+    private void InitializeBranches()
+    {
+        branches = new ConversationBranchesViewModel(gateway, projectId, group, group.PinnedBranchId);
+        branches.ViewedBranchChanged += OnViewedBranchChanged;
+        branches.SessionStateChanged += RefreshShownSessionActivity;
+        branches.OpenWindowRequested += OnBranchWindowRequested;
+        branches.PropertyChanged += OnBranchesChanged;
+        branches.BranchDeleted += OnBranchDeleted;
+        branches.HistoryCleared += OnBranchHistoryCleared;
+        group.SetBranches(branches);
+        group.MemberModelPickerProvider = GetMemberModelPicker;
+        group.CloneFriendProvider = gateway.SupportsFriendClones ? CreateCloneFriendViewModel : null;
+        workPoller.ShownBranch = () => ShownBranchId;
+        backgroundPoller.ShownBranch = () => ShownBranchId;
+        backgroundPoller.BranchTitle = () => branches.IsSupported ? branches.ActiveTitle : "当前会话";
+        group.Background.OpenChanged += OnBackgroundOpenChanged;
+        if (group.IsDirect)
+        {
+            modelPicker = new RouteModelPickerViewModel(gateway, projectId, dispatcher);
+            group.SetModelPicker(modelPicker);
+        }
+        group.NotifyRouteModelPickersChanged();
+    }
+
+    /// <summary>The flyout subtitle names the viewed branch; read the branch list the first time it opens so it never says a generic "当前会话".</summary>
+    private async void OnBackgroundOpenChanged()
+    {
+        if (!group.Background.IsOpen || !branches.IsSupported || branches.IsListLoaded) return;
+        try { await branches.EnsureListAsync(); }
+        catch (Exception) { return; } // the title just stays generic; the list read reports its own failures
+        backgroundPoller.RefreshTitle();
+    }
+
+    private void DisposeBranches()
+    {
+        group.Background.OpenChanged -= OnBackgroundOpenChanged;
+        branches.ViewedBranchChanged -= OnViewedBranchChanged;
+        branches.SessionStateChanged -= RefreshShownSessionActivity;
+        branches.OpenWindowRequested -= OnBranchWindowRequested;
+        branches.PropertyChanged -= OnBranchesChanged;
+        branches.BranchDeleted -= OnBranchDeleted;
+        branches.HistoryCleared -= OnBranchHistoryCleared;
+        if (ReferenceEquals(group.Branches, branches)) group.SetBranches(null);
+        if (modelPicker is not null && ReferenceEquals(group.ModelPicker, modelPicker)) group.SetModelPicker(null);
+        modelPicker = null;
+        group.MemberModelPickerProvider = null;
+        group.CloneFriendProvider = null;
+        branchMembersCache = null;
+        foreach (var entry in memberModelPickers.Values) entry.Picker.Dispose();
+        memberModelPickers.Clear();
+        group.NotifyRouteModelPickersChanged();
+        ShownBranchChanged = null;
+        BranchWindowRequested = null;
+        BranchRemoved = null;
+    }
+
+    private void OnViewedBranchChanged()
+    {
+        modelPicker?.SetBranch(ShownBranchId);
+        foreach (var entry in memberModelPickers.Values) entry.Picker.SetBranch(ShownBranchId);
+        if (branchMembersCache is { } cached && cached.BranchId != ShownBranchId)
+            branchMembersCache = null;
+        if (ShownBranchId is { } shownBranch)
+        {
+            var kept = group.Members.Where(member => member.ScopeBranchId is null || member.ScopeBranchId == shownBranch).ToList();
+            if (kept.Count != group.Members.Count) group.Members = kept;
+        }
+        group.RefreshMentionScope();
+        group.NotifyRouteModelPickersChanged();
+        group.Thinking.Reset();
+        RefreshShownSessionActivity();
+        ShownBranchChanged?.Invoke();
+        ScheduleBranchReload();
+    }
+
+    private void RefreshShownSessionActivity()
+    {
+        if (Lifetime.IsCancellationRequested) return;
+        var scoped = branches.ActivityMembers;
+        foreach (var member in scoped)
+        {
+            if (!members.TryGetValue(member.AgentId, out var model)) continue;
+            model.UpdateReceiver(ContractMapping.ToReceiver(member));
+            model.UpdateHistoricalRuntime(member.HistoricalRuntime);
+        }
+        UpdateModelSessionStates();
+        ApplyShownSessionActivity(scoped);
+    }
+
+    private void UpdateModelSessionStates()
+    {
+        if (modelPicker is not null) UpdateModelSessionState(modelPicker);
+        foreach (var entry in memberModelPickers.Values) UpdateModelSessionState(entry.Picker);
+    }
+
+    private void UpdateModelSessionState(RouteModelPickerViewModel picker) =>
+        picker.SetBranchSessionActive(branches.ModelSessionActive(picker.BranchId, picker.MembershipId));
+
+    private async Task RefreshTurnControlsAsync()
+    {
+        await RefreshGatedAsync(messages: false, runtime: true);
+        await branches.RefreshSessionsAsync();
+    }
+
+    private void ApplyShownSessionActivity(IReadOnlyList<MemberView> scoped)
+    {
+        steeringReceipts = scoped.Where(member => member.Receiver is { Status: ReceiverStatuses.Live, SteeredInput: not null })
+            .GroupBy(member => member.Receiver!.SteeredInput!.MessageId)
+            .ToDictionary(receipt => receipt.Key, receipt => "已送入运行中的回合 · " + string.Join("、", receipt.Select(member => member.Name)));
+        if (steeringReceipts.Count > 0)
+            foreach (var message in group.Items.OfType<MessageItemViewModel>().Concat(
+                group.InlineThreads.SelectMany(thread => thread.Replies.OfType<MessageItemViewModel>())))
+                ApplySteeringReceipt(message);
+        group.Thinking.Update(group.Members);
+        var shown = ShownBranchId;
+        var targets = shown is null ? lastSnapshot?.ActiveReceiverTurns ?? []
+            : scoped.Where(member => member.Receiver is { ActiveTurn: not null, ReceiverInstanceId: not null }
+                    && member.ParticipationConnectorId is not null)
+                .Select(member =>
+                {
+                    var receiver = member.Receiver!;
+                    return new ReceiverTurnTargetView
+                    {
+                        ProjectId = projectId, ProjectName = group.Name, AgentId = member.AgentId, AgentName = member.Name,
+                        MembershipId = member.MembershipId, ConnectorId = member.ParticipationConnectorId!.Value,
+                        ReceiverInstanceId = receiver.ReceiverInstanceId!.Value, Generation = member.Workspace?.Generation ?? 0,
+                        ActiveTurn = receiver.ActiveTurn!, TurnStop = receiver.TurnStop,
+                        CanStop = receiver.Capabilities?.GetValueOrDefault(ReceiverCapabilityKeys.TurnControls)?.State
+                            == ReceiverCapabilityStates.Supported
+                    };
+                }).ToArray();
+        turnControls.ApplySnapshot(targets, scoped, shown, branches.NonBaseMemberships);
+        group.RefreshMemberSummary();
+        ShowOverview();
+    }
+
+    private void ApplySteeringReceipt(MessageItemViewModel message)
+    {
+        if (message.MessageId is { } id && steeringReceipts.TryGetValue(id, out var status))
+            message.SteeringStatus = status;
+    }
+
+    private void OnBranchWindowRequested(Guid branchId) => BranchWindowRequested?.Invoke(branchId);
+
+    /// <summary>C5: the shown branch's history was cleared — read its timeline again from the clear point.</summary>
+    private void OnBranchHistoryCleared(Guid branchId)
+    {
+        if (branchId != ShownBranchId) return;
+        group.ClearReplyCues();
+        group.InvalidateMessageMarkers();
+        ScheduleBranchReload();
+    }
+
+    private RouteModelPickerViewModel? GetMemberModelPicker(MemberViewModel member)
+    {
+        if (group.IsDirect || !group.Members.Contains(member) || member.MembershipId is not { } membership) return null;
+        if (memberModelPickers.TryGetValue(membership, out var entry) && entry.Connector != member.ParticipationConnectorId)
+        {
+            entry.Picker.Dispose();
+            memberModelPickers.Remove(membership);
+        }
+        if (!memberModelPickers.TryGetValue(membership, out entry))
+        {
+            var picker = new RouteModelPickerViewModel(gateway, projectId, dispatcher, member.Name);
+            picker.SetPaused(inBackground || suspended);
+            picker.SetBranch(ShownBranchId);
+            picker.SetRoute(membership);
+            UpdateModelSessionState(picker);
+            memberModelPickers[membership] = entry = (member.ParticipationConnectorId, picker);
+        }
+        return entry.Picker;
+    }
+
+    private Task<PageResult<MessageView>> ReadShownMessagesAsync(string? before, Guid? thread, CancellationToken cancellationToken)
+        => ReadMessagesAsync(ShownBranchId, before, thread, cancellationToken);
+
+    /// <summary>
+    /// Reads one page for an explicit branch. The first screen starts this before the snapshot returns,
+    /// so it passes the branch known then; the post-read guard discards it if another branch is shown now.
+    /// </summary>
+    private async Task<PageResult<MessageView>> ReadMessagesAsync(Guid? branch, string? before, Guid? thread, CancellationToken cancellationToken)
+    {
+        var version = activationVersion;
+        var page = await gateway.QueryAsync((queries, token) => branch is { } shown
+            ? queries.GetBranchMessagesAsync(projectId, shown, before, thread, token)
+            : queries.GetMessagesAsync(projectId, before, thread, token), cancellationToken);
+        if (branch != ShownBranchId || version != activationVersion) throw new OperationCanceledException(cancellationToken);
+        return page;
+    }
+
+    /// <summary>The branch the current timeline was built from; a mismatch (e.g. a switch while suspended) rebuilds it.</summary>
+    private Guid? timelineBranchId;
+
+    /// <summary>Branch titles arrived or changed: bubbles naming @branch references follow (unknown ones stay generic).</summary>
+    private void OnBranchesChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(ConversationBranchesViewModel.ActiveTitle)) backgroundPoller.RefreshTitle();
+        // A branch window's pinned branch never "changes", so the first report of a primary branch is when ShownBranch
+        // stops being null: the host must hear it to report the window's branch as foreground (§6.1).
+        if (args.PropertyName == nameof(ConversationBranchesViewModel.IsSupported)) ShownBranchChanged?.Invoke();
+        if (args.PropertyName != nameof(ConversationBranchesViewModel.IsListLoaded)) return;
+        RefreshBranchReferenceText();
+        backgroundPoller.RefreshTitle();
+    }
+
+    private void OnBranchDeleted(Guid branchId)
+    {
+        RefreshBranchReferenceText();
+        BranchRemoved?.Invoke(branchId);
+    }
+
+    private void RefreshBranchReferenceText()
+    {
+        foreach (var message in group.Items.OfType<MessageItemViewModel>().Concat(
+            group.InlineThreads.SelectMany(thread => thread.Replies.OfType<MessageItemViewModel>())))
+        {
+            if (message.MessageId is not null && message.ContextBranchIds.Count > 0)
+                message.ContextBranchText = branches.DescribeReferences(message.ContextBranchIds);
+        }
+    }
+
+    private void ApplyBranchRuntime(ProjectSnapshotView snapshot, long snapshotReadOrder)
+    {
+        group.SetIdleCloseMinutes(snapshot.Project.IdleCloseMinutes);
+        branches.ApplyProject(snapshot.Project.ActiveBranchId, snapshot.Project.BranchRevision);
+        var effectiveMembers = EffectiveBranchMembers(snapshot.Members, snapshotReadOrder);
+        branches.ApplyMembers(effectiveMembers);
+        foreach (var stale in memberModelPickers.Where(entry => !effectiveMembers.Any(member => !member.Archived && member.MembershipId == entry.Key && member.ParticipationConnectorId == entry.Value.Connector)).Select(entry => entry.Key).ToArray())
+        {
+            memberModelPickers[stale].Picker.Dispose();
+            memberModelPickers.Remove(stale);
+        }
+        foreach (var entry in memberModelPickers.Values) entry.Picker.SetBranch(ShownBranchId);
+        if (loaded && !branchReloadRunning && timelineBranchId is not null && ShownBranchId is { } shown && shown != timelineBranchId)
+            ScheduleBranchReload();
+        if (modelPicker is not null)
+        {
+            var friend = effectiveMembers.FirstOrDefault(member => !member.Archived && member.AgentId == group.DirectAgentId);
+            modelPicker.SetBranch(ShownBranchId);
+            modelPicker.SetRoute(friend is { MembershipId: var membership } && membership != Guid.Empty ? membership : null);
+        }
+        UpdateModelSessionStates();
+        group.NotifyRouteModelPickersChanged();
+        if (gateway.SupportsFriendClones && ShownBranchId is { } currentBranch)
+        {
+            if (branchMembersCache?.BranchId != currentBranch)
+                _ = RefreshBranchMembersAsync(currentBranch, forceRefreshRuntime: true);
+            if (effectiveMembers.Any(member => !member.Archived && member.ScopeBranchId == currentBranch
+                && member.CloneStartState is FriendCloneStartStates.Pending or FriendCloneStartStates.Starting))
+                EnsureCloneStartupPolling(currentBranch);
+        }
+    }
+
+    private ViewModels.CloneFriendViewModel? CreateCloneFriendViewModel(MemberViewModel member)
+    {
+        if (!gateway.SupportsFriendClones || ShownBranchId is not { } branchId) return null;
+        var branchTitle = branches.ViewedBranch?.Title is { Length: > 0 } title ? title : branches.ActiveTitle;
+        return new ViewModels.CloneFriendViewModel(
+            gateway,
+            projectId,
+            group.TeamId,
+            member,
+            branchId,
+            branches.BranchRevision,
+            branchTitle,
+            OnFriendClonedAsync);
+    }
+
+    private async Task OnFriendClonedAsync(HarnessHub.Contracts.Branches.FriendCloneResult result)
+    {
+        branchMembersCache = null;
+        await RefreshBranchMembersAsync(result.ScopeBranchId, forceRefreshRuntime: true);
+        _ = branches.RefreshSessionsAsync();
+        if (result.StartState is FriendCloneStartStates.Pending or FriendCloneStartStates.Starting)
+            EnsureCloneStartupPolling(result.ScopeBranchId);
+    }
+
+    private IReadOnlyList<MemberView> EffectiveBranchMembers(IReadOnlyList<MemberView> snapshotMembers, long snapshotReadOrder)
+    {
+        if (!branches.IsSupported || ShownBranchId is not { } branchId)
+            return snapshotMembers.Where(member => member.ScopeBranchId is null).ToArray();
+
+        var scopedSnapshot = snapshotMembers
+            .Where(member => member.ScopeBranchId is null || member.ScopeBranchId == branchId)
+            .ToArray();
+        if (branchMembersCache is not { } cached || cached.BranchId != branchId)
+            return scopedSnapshot;
+
+        var byAgent = new Dictionary<Guid, MemberView>();
+        foreach (var item in scopedSnapshot) byAgent[item.AgentId] = item;
+
+        var merged = new List<MemberView>(cached.Members.Count + scopedSnapshot.Length);
+        var seen = new HashSet<Guid>();
+        foreach (var cachedMember in cached.Members)
+        {
+            if (cachedMember.ScopeBranchId is { } scope && scope != branchId) continue;
+            if (byAgent.TryGetValue(cachedMember.AgentId, out var snapMember))
+            {
+                merged.Add(IsFresherMember(snapMember, cachedMember, snapshotReadOrder > cached.ReadOrder)
+                    ? MergeMemberFields(snapMember, cachedMember)
+                    : MergeMemberFields(cachedMember, snapMember));
+            }
+            else
+            {
+                merged.Add(cachedMember);
+            }
+            seen.Add(cachedMember.AgentId);
+        }
+
+        foreach (var snapMember in scopedSnapshot)
+        {
+            if (!seen.Contains(snapMember.AgentId) && snapMember.ScopeBranchId == branchId)
+                merged.Add(snapMember);
+        }
+        return merged;
+    }
+
+    private static bool IsFresherMember(MemberView candidate, MemberView baseline, bool candidateReadLater)
+    {
+        if (candidate.Version != baseline.Version) return candidate.Version > baseline.Version;
+        var candidateReceiver = candidate.Receiver?.ReportedAt ?? DateTimeOffset.MinValue;
+        var baselineReceiver = baseline.Receiver?.ReportedAt ?? DateTimeOffset.MinValue;
+        if (candidateReceiver != baselineReceiver) return candidateReceiver > baselineReceiver;
+        var candidateParticipation = candidate.ParticipationUpdatedAt ?? DateTimeOffset.MinValue;
+        var baselineParticipation = baseline.ParticipationUpdatedAt ?? DateTimeOffset.MinValue;
+        if (candidateParticipation != baselineParticipation) return candidateParticipation > baselineParticipation;
+
+        // The same report can have a renewed, shortened or released lease. Preserve the observation
+        // from the later read even when an already loaded snapshot is reapplied after a branch refresh.
+        return candidateReadLater &&
+            candidate.MembershipId == baseline.MembershipId &&
+            candidate.ParticipationConnectorId == baseline.ParticipationConnectorId &&
+            candidate.Receiver is { ReceiverInstanceId: { } instance } &&
+            baseline.Receiver?.ReceiverInstanceId == instance;
+    }
+
+    private static MemberView MergeMemberFields(MemberView primary, MemberView secondary) => primary with
+    {
+        LifetimeCost = primary.LifetimeCost ?? secondary.LifetimeCost,
+        Quota = primary.Quota ?? secondary.Quota,
+        ScopeBranchId = primary.ScopeBranchId ?? secondary.ScopeBranchId,
+        SourceAgentId = primary.SourceAgentId ?? secondary.SourceAgentId,
+        CloneStartState = primary.CloneStartState ?? secondary.CloneStartState,
+        CloneStartDetail = primary.CloneStartDetail ?? secondary.CloneStartDetail
+    };
+
+    private void CacheBranchMembers(Guid branchId, IReadOnlyList<MemberView> members, long readOrder)
+    {
+        if (branchMembersCache is { } cached && cached.BranchId == branchId && cached.ReadOrder > readOrder)
+            return;
+        branchMembersCache = (branchId, members, readOrder);
+    }
+
+    private async Task<IReadOnlyList<MemberView>?> ReadBranchMembersOrNullAsync(Guid branchId, CancellationToken cancellationToken)
+    {
+        if (!gateway.SupportsFriendClones || !branchMembersEndpointSupported) return null;
+        try
+        {
+            var result = await gateway.QueryAsync((queries, token) => queries.GetBranchMembersAsync(projectId, branchId, token), cancellationToken);
+            return result.Members;
+        }
+        catch (NotSupportedException)
+        {
+            branchMembersEndpointSupported = false;
+            return null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private async Task RefreshBranchMembersAsync(Guid branchId, bool forceRefreshRuntime)
+    {
+        if (!gateway.SupportsFriendClones || !branchMembersEndpointSupported || Lifetime.IsCancellationRequested || ShownBranchId != branchId) return;
+        if (branchMembersRefreshingFor == branchId)
+        {
+            branchMembersRefreshAgain = true;
+            return;
+        }
+
+        branchMembersRefreshingFor = branchId;
+        try
+        {
+            do
+            {
+                branchMembersRefreshAgain = false;
+                var readOrder = ++memberReadOrder;
+                var loadedMembers = await ReadBranchMembersOrNullAsync(branchId, Lifetime);
+                if (Lifetime.IsCancellationRequested || ShownBranchId != branchId || loadedMembers is null) return;
+                CacheBranchMembers(branchId, loadedMembers, readOrder);
+                if (forceRefreshRuntime && lastSnapshot is { } snapshot && !branchReloadRunning && !suspended)
+                {
+                    ApplyRuntime(snapshot, lastSnapshotReadOrder);
+                    _ = branches.RefreshSessionsAsync();
+                }
+            }
+            while (branchMembersRefreshAgain && ShownBranchId == branchId && !Lifetime.IsCancellationRequested);
+        }
+        finally
+        {
+            if (branchMembersRefreshingFor == branchId) branchMembersRefreshingFor = null;
+        }
+    }
+
+    private void EnsureCloneStartupPolling(Guid branchId)
+    {
+        if (clonePollRunning || Lifetime.IsCancellationRequested) return;
+        clonePollRunning = true;
+        _ = PollCloneStartupAsync(branchId);
+    }
+
+    private async Task PollCloneStartupAsync(Guid branchId)
+    {
+        try
+        {
+            for (var attempt = 0; attempt < 20; attempt++)
+            {
+                await Task.Delay(1200, Lifetime);
+                if (Lifetime.IsCancellationRequested || ShownBranchId != branchId) return;
+                if (inBackground || suspended) continue;
+                branchMembersCache = null;
+                await RefreshBranchMembersAsync(branchId, forceRefreshRuntime: true);
+                var stillStarting = branches.ActivityMembers.Any(member => !member.Archived
+                    && member.ScopeBranchId == branchId
+                    && member.CloneStartState is FriendCloneStartStates.Pending or FriendCloneStartStates.Starting);
+                if (!stillStarting) return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            clonePollRunning = false;
+        }
+    }
+
+    /// <summary>Receiver events (catalog, receipts, online state) re-read the model pill, at most every two seconds.</summary>
+    private void RefreshModelPickerSoon()
+    {
+        if (inBackground || suspended) return;
+        var now = DateTimeOffset.UtcNow;
+        if (now - lastPickerRefresh < TimeSpan.FromSeconds(2)) return;
+        lastPickerRefresh = now;
+        if (modelPicker is not null) _ = modelPicker.RefreshAsync();
+        foreach (var entry in memberModelPickers.Values) _ = entry.Picker.RefreshAsync();
+    }
+
+    /// <summary>Called on the UI thread whenever the shown branch moved; coalesces bursts into one rebuild at a time.</summary>
+    private void ScheduleBranchReload()
+    {
+        if (Lifetime.IsCancellationRequested) return;
+        activationVersion++;
+        branchReloadAgain = true;
+        ReleaseTimelineBuildSends();
+        // Invalidate and mask synchronously, before waiting on a history read or the initial build.
+        // Failed sends are recovered before clearing; pending sends retain their own completion callback.
+        foreach (var failed in group.Items.OfType<MessageItemViewModel>()
+            .Where(message => message.IsMine && message.MessageId is null && message.IsFailed).ToArray())
+            group.RestoreDetachedSend(failed);
+        group.Thread = null;
+        group.ReplyTarget = null;
+        group.BeginHistoryLoad(historyLoadOwner);
+        group.ResetTimeline(ShownBranchId);
+        group.ClearReplyCues();
+        group.InvalidateMessageMarkers();
+        group.ReconcileBranchReferences();
+        workPoller.Restart();
+        backgroundPoller.Restart();
+        failurePoller.Restart();
+        if (!loaded || suspended || branchReloadRunning) return;
+        _ = ReloadForBranchAsync();
+    }
+
+    /// <summary>Serializes branch rebuilds with history and runtime reads; a failed read stays blank and retries.</summary>
+    private async Task ReloadForBranchAsync()
+    {
+        if (branchReloadRunning) return;
+        branchReloadRunning = true;
+        branchReloadIdle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            do
+            {
+                branchReloadAgain = false;
+                if (suspended || Lifetime.IsCancellationRequested) { branchReloadAgain = true; return; }
+                await historyGate.WaitAsync(Lifetime);
+                try
+                {
+                    await refreshGate.WaitAsync(Lifetime);
+                    try
+                    {
+                        var version = activationVersion;
+                        var targetBranchId = ShownBranchId;
+                        var branchReadOrder = ++memberReadOrder;
+                        var branchMembersTask = gateway.SupportsFriendClones && targetBranchId is { } bid
+                            ? ReadBranchMembersOrNullAsync(bid, Lifetime)
+                            : Task.FromResult<IReadOnlyList<MemberView>?>(null);
+                        var (snapshot, snapshotReadOrder) = await ReadRuntimeSnapshotAsync();
+                        var page = await ReadShownMessagesAsync(null, null, Lifetime);
+                        var fetchedBranchMembers = await branchMembersTask;
+                        if (suspended || Lifetime.IsCancellationRequested) { branchReloadAgain = true; return; }
+                        if (fetchedBranchMembers is not null && targetBranchId is { } resolvedBranch && resolvedBranch == ShownBranchId)
+                            CacheBranchMembers(resolvedBranch, fetchedBranchMembers, branchReadOrder);
+                        ApplyRuntime(snapshot, snapshotReadOrder);
+                        if (!await BuildTimelineAsync(snapshot.Tasks, page, keepUnsent: false, expectedVersion: version))
+                        {
+                            branchReloadAgain = true;
+                            continue;
+                        }
+                        foreach (var seq in unappliedMessages.Keys.Where(seq => seq <= snapshot.EventCursor).ToList()) unappliedMessages.Remove(seq);
+                        replyTallies.Clear();
+                        reportStatus(null);
+                    }
+                    catch (OperationCanceledException) when (!Lifetime.IsCancellationRequested)
+                    {
+                        branchReloadAgain = true;
+                    }
+                    catch (Exception exception) when (!Lifetime.IsCancellationRequested)
+                    {
+                        // Never reveal the previous branch after a failed reload.
+                        reportStatus(UiError.From(exception));
+                        branchReloadAgain = true;
+                        await Task.Delay(RetryDelay, Lifetime);
+                    }
+                    finally { refreshGate.Release(); }
+                }
+                finally { historyGate.Release(); }
+            }
+            while (branchReloadAgain && !Lifetime.IsCancellationRequested);
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            branchReloadRunning = false;
+            if (!branchReloadAgain || Lifetime.IsCancellationRequested) group.EndHistoryLoad(historyLoadOwner);
+            branchReloadIdle.TrySetResult();
+        }
+    }
+
+    /// <summary>Completed whenever no branch rebuild is running (navigation waits for it after a browse).</summary>
+    private TaskCompletionSource branchReloadIdle = CompletedIdle();
+
+    private static TaskCompletionSource CompletedIdle()
+    {
+        var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        idle.TrySetResult();
+        return idle;
+    }
+
+    /// <summary>
+    /// A search hit in another branch browses there first (groups, local browsing) and then navigates: wait until the
+    /// timeline has been rebuilt from the newly viewed branch, so the target is looked up in the right history.
+    /// </summary>
+    private async Task WaitForBranchReloadAsync(CancellationToken cancellationToken)
+    {
+        while (branchReloadRunning) await branchReloadIdle.Task.WaitAsync(cancellationToken);
+    }
+}

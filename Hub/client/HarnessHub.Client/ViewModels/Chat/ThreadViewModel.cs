@@ -1,0 +1,376 @@
+using System.Collections.ObjectModel;
+using System.Windows.Input;
+using HarnessHub.Client.Mvvm;
+
+namespace HarnessHub.Client.ViewModels.Chat;
+
+/// <summary>
+/// One open thread ("话题"): the root message, its replies (oldest first, older pages on demand) and a
+/// composer whose messages go in as replies. The thread stays one level deep on screen, but a reply can
+/// answer another reply: it is sent with that reply as its target and shows a "回复 名字：…" quote.
+/// Content comes from the live connection, which also keeps it current.
+/// </summary>
+public sealed class ThreadViewModel : ObservableObject
+{
+    private readonly IMessageChannel channel;
+    private readonly Func<string, IReadOnlyList<Guid>> resolveMentions;
+    private readonly Func<bool> canSend;
+    private Func<bool>? deliveryOwnerAttached;
+    private Action<MessageItemViewModel>? restoreDetachedSend;
+    private Action<MessageItemViewModel, MessageItemViewModel?>? restoreCanceledUpload;
+    private string draft = string.Empty;
+    private bool isLoading = true;
+    private string? error;
+    private MessageItemViewModel? replyTarget;
+    private ChatItemViewModel timelineRoot;
+    private readonly HashSet<MessageItemViewModel> observedReplies = [];
+    private readonly HashSet<MessageItemViewModel> failedReplies = [];
+
+    public ThreadViewModel(MessageItemViewModel root, string groupName, IMessageChannel channel, Func<string, IReadOnlyList<Guid>> resolveMentions, Func<bool>? canSend = null)
+    {
+        Root = root;
+        timelineRoot = root;
+        GroupName = groupName;
+        this.channel = channel;
+        this.resolveMentions = resolveMentions;
+        this.canSend = canSend ?? (() => true);
+        SendCommand = new RelayCommand(Send, () => this.canSend() && !string.IsNullOrWhiteSpace(Draft));
+
+        // Only stored replies can be answered; the root is answered by replying without a target.
+        ReplyToCommand = new RelayCommand(
+            parameter => ReplyTarget = parameter as MessageItemViewModel,
+            parameter => parameter is MessageItemViewModel { IsStored: true } reply && reply.MessageId != RootId);
+        CancelReplyCommand = new RelayCommand(() => ReplyTarget = null);
+        Replies.CollectionChanged += (_, args) =>
+        {
+            if (args.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+            {
+                foreach (var message in observedReplies) message.PropertyChanged -= OnReplyChanged;
+                observedReplies.Clear();
+                failedReplies.Clear();
+            }
+            if (args.OldItems is not null)
+                foreach (var message in args.OldItems.OfType<MessageItemViewModel>())
+                {
+                    if (observedReplies.Remove(message)) message.PropertyChanged -= OnReplyChanged;
+                    failedReplies.Remove(message);
+                }
+            if (args.NewItems is not null)
+                foreach (var message in args.NewItems.OfType<MessageItemViewModel>())
+                {
+                    if (observedReplies.Add(message)) message.PropertyChanged += OnReplyChanged;
+                    if (message.IsFailed) failedReplies.Add(message);
+                }
+            RaiseReplies();
+        };
+        Root.PropertyChanged += OnRootChanged;
+    }
+
+    public MessageItemViewModel Root { get; private set; }
+
+    /// <summary>The outer timeline row, which may be a card owning this thread.</summary>
+    public ChatItemViewModel TimelineRoot
+    {
+        get => timelineRoot;
+        set
+        {
+            if (ReferenceEquals(timelineRoot, value)) return;
+            var attached = ReferenceEquals(Root.InlineThread, this);
+            if (attached && timelineRoot is not MessageItemViewModel) timelineRoot.RemoveCardThread(Root);
+            SetProperty(ref timelineRoot, value);
+            if (attached && timelineRoot is not MessageItemViewModel) timelineRoot.AddCardThread(Root);
+        }
+    }
+
+    internal string? OlderCursor { get; set; }
+
+    internal void Attach()
+    {
+        Root.InlineThread = this;
+        if (TimelineRoot is not MessageItemViewModel) TimelineRoot.AddCardThread(Root);
+    }
+
+    internal void Detach()
+    {
+        if (TimelineRoot is not MessageItemViewModel) TimelineRoot.RemoveCardThread(Root);
+        Root.InlineThread = null;
+    }
+
+    internal void RebindRoot(MessageItemViewModel root)
+    {
+        if (ReferenceEquals(Root, root)) return;
+        var folded = Root.IsThreadFolded;
+        Root.PropertyChanged -= OnRootChanged;
+        Detach();
+        Root = root;
+        Root.PropertyChanged += OnRootChanged;
+        Attach();
+        root.IsThreadFolded = folded;
+        OnPropertyChanged(nameof(Root));
+        OnPropertyChanged(nameof(CountText));
+    }
+
+    private void OnRootChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(MessageItemViewModel.ThreadSummary)) OnPropertyChanged(nameof(CountText));
+    }
+
+    public bool HasReplies => observedReplies.Count > 0;
+
+    public bool HasFailedReplies => failedReplies.Count > 0;
+
+    private void OnReplyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(MessageItemViewModel.IsFailed) && sender is MessageItemViewModel message)
+        {
+            if (message.IsFailed) failedReplies.Add(message);
+            else failedReplies.Remove(message);
+            RaiseReplies();
+        }
+    }
+
+    private void RaiseReplies()
+    {
+        OnPropertyChanged(nameof(HasReplies));
+        OnPropertyChanged(nameof(HasFailedReplies));
+        OnPropertyChanged(nameof(IsEmpty));
+    }
+
+    internal event Action<MessageItemViewModel>? ReplyConfirmed;
+
+
+    public Guid RootId => Root.MessageId!.Value;
+
+    public string GroupName { get; }
+
+    /// <summary>Replies, oldest first; the first item is the "加载更早的回复" edge once loaded.</summary>
+    public ObservableCollection<ChatItemViewModel> Replies { get; } = [];
+
+    /// <summary>
+    /// Text set without key presses (UI Automation, i.e. speech and assistive tools) raises no input
+    /// event, so the send button is re-checked here rather than waiting for the next keystroke.
+    /// </summary>
+    public string Draft
+    {
+        get => draft;
+        set
+        {
+            if (SetProperty(ref draft, value))
+            {
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    public bool IsLoading
+    {
+        get => isLoading;
+        set
+        {
+            if (SetProperty(ref isLoading, value))
+            {
+                OnPropertyChanged(nameof(IsEmpty));
+            }
+        }
+    }
+
+    public string? Error
+    {
+        get => error;
+        set => SetProperty(ref error, value);
+    }
+
+    public bool IsEmpty => !IsLoading && !HasReplies;
+
+    /// <summary>"3 条回复" when the full count is known, otherwise just "回复".</summary>
+    public string CountText => Root.ReplyCount is { } total ? $"{total} 条回复" : "回复";
+
+    public ICommand SendCommand { get; }
+
+    public ICommand ReplyToCommand { get; }
+
+    public ICommand CancelReplyCommand { get; }
+
+    /// <summary>The reply being answered; null answers the thread itself.</summary>
+    public MessageItemViewModel? ReplyTarget
+    {
+        get => replyTarget;
+        set
+        {
+            if (SetProperty(ref replyTarget, value))
+            {
+                OnPropertyChanged(nameof(ReplyPreview));
+                OnPropertyChanged(nameof(ComposerHint));
+            }
+        }
+    }
+
+    public string? ReplyPreview => ReplyTarget is { } target ? QuoteOf(target) : null;
+
+    public string ComposerHint => ReplyTarget is { } target ? $"回复 {target.AuthorName}…" : "回复这条话题…";
+
+    public string AccessibleName => $"话题：{Root.AuthorName}：{Root.Body}";
+
+    /// <summary>Replaces the page, retaining local sends that the read could have missed.</summary>
+    public void Reset(HistoryEdgeViewModel edge, IEnumerable<MessageItemViewModel> replies, IReadOnlySet<Guid>? beforeRead = null)
+    {
+        var stored = replies.ToList();
+        var storedIds = stored.Select(message => message.MessageId).OfType<Guid>().ToHashSet();
+        var local = Replies.OfType<MessageItemViewModel>().Where(message => message.IsMine &&
+            (message.MessageId is not { } id || beforeRead is not null && !beforeRead.Contains(id) && !storedIds.Contains(id))).ToList();
+        Replies.Clear();
+        Replies.Add(edge);
+        foreach (var reply in stored.Concat(local))
+        {
+            Append(reply);
+        }
+
+        // A target that is no longer listed (e.g. a fresh page) is dropped rather than answered blindly.
+        if (ReplyTarget is { MessageId: { } targetId } && !IsShown(targetId))
+        {
+            ReplyTarget = null;
+        }
+
+        OnPropertyChanged(nameof(IsEmpty));
+    }
+
+    public void Append(MessageItemViewModel reply)
+    {
+        Quote(reply);
+        reply.IsGroupStart = GroupViewModel.StartsGroup(Replies.LastOrDefault(), reply);
+        Replies.Add(reply);
+        OnPropertyChanged(nameof(IsEmpty));
+    }
+
+    /// <summary>Inserts older replies (oldest first) right after the edge.</summary>
+    public void Prepend(IReadOnlyList<MessageItemViewModel> older)
+    {
+        var insertAt = Replies.Count > 0 && Replies[0] is HistoryEdgeViewModel ? 1 : 0;
+        ChatItemViewModel? previous = null;
+        foreach (var reply in older)
+        {
+            reply.IsGroupStart = GroupViewModel.StartsGroup(previous, reply);
+            Replies.Insert(insertAt++, reply);
+            previous = reply;
+        }
+
+        if (insertAt < Replies.Count && Replies[insertAt] is MessageItemViewModel first)
+        {
+            first.IsGroupStart = GroupViewModel.StartsGroup(previous, first);
+        }
+
+        // Older pages may hold the replies that newer ones answered.
+        foreach (var reply in Replies.OfType<MessageItemViewModel>())
+        {
+            Quote(reply);
+        }
+
+        OnPropertyChanged(nameof(IsEmpty));
+    }
+
+    public bool IsShown(Guid messageId) =>
+        Replies.OfType<MessageItemViewModel>().Any(message => message.MessageId == messageId);
+
+    private void Send()
+    {
+        if (!canSend() || string.IsNullOrWhiteSpace(Draft)) return;
+        Send(Draft.Trim(), [], []);
+    }
+
+    /// <summary>The thread can take a reply right now (the main composer answers into it).</summary>
+    internal bool CanSendNow => canSend();
+
+    internal void ConfigureDeliveryRecovery(Func<bool> isAttached, Action<MessageItemViewModel> restore,
+        Action<MessageItemViewModel, MessageItemViewModel?> restoreCanceled)
+    {
+        deliveryOwnerAttached = isAttached;
+        restoreDetachedSend = restore;
+        restoreCanceledUpload = restoreCanceled;
+    }
+
+    internal void RecoverFailedSends()
+    {
+        if (restoreDetachedSend is null) return;
+        foreach (var message in Replies.OfType<MessageItemViewModel>().Where(item => item.MessageId is null && item.IsFailed).ToArray())
+            RestoreSend(message);
+    }
+
+    private void RestoreSend(MessageItemViewModel message)
+    {
+        Replies.Remove(message);
+        restoreDetachedSend?.Invoke(message);
+    }
+
+    private void RestoreCanceledUpload(MessageItemViewModel message)
+    {
+        Replies.Remove(message);
+        var target = (deliveryOwnerAttached?.Invoke() ?? false)
+            ? Replies.OfType<MessageItemViewModel>().FirstOrDefault(reply => reply.MessageId == message.ReplyToMessageId && reply.IsStored) ?? Root
+            : null;
+        restoreCanceledUpload?.Invoke(message, target);
+    }
+
+    private async Task DeliverAsync(MessageItemViewModel message, bool openOnConfirmation)
+    {
+        await GroupViewModel.DeliverAsync(channel, message, Replies,
+            onBranchConflict: restoreDetachedSend is null ? null : RestoreSend,
+            isAttached: () => Replies.Contains(message) && (deliveryOwnerAttached?.Invoke() ?? true),
+            onDetachedFailure: restoreDetachedSend is null ? null : RestoreSend,
+            onRestoreDraft: restoreCanceledUpload is null ? null : RestoreCanceledUpload);
+        if (openOnConfirmation && message.MessageId is not null && !message.IsFailed && Replies.Contains(message)
+            && (deliveryOwnerAttached?.Invoke() ?? true))
+        {
+            Root.IsThreadFolded = false;
+            ReplyConfirmed?.Invoke(message);
+        }
+    }
+
+    /// <summary>Sends a reply with the main composer's text and its pictures / files.</summary>
+    internal void Send(string text, IReadOnlyList<OutgoingAttachment> outgoing, IReadOnlyList<MessageAttachmentViewModel> shown,
+        IReadOnlyList<Branches.BranchReferenceViewModel>? references = null, ComposerMessageSent? onSent = null)
+    {
+        if (!canSend() || (string.IsNullOrWhiteSpace(text) && outgoing.Count == 0)) return;
+        var reply = new MessageItemViewModel(null, text, DateTimeOffset.Now, SendState.Pending)
+        {
+            IsNew = true,
+            SupportsReply = false,
+            ParentMessageId = RootId,
+            ReplyToMessageId = ReplyTarget?.MessageId,
+            MentionIds = resolveMentions(text),
+            Attachments = shown,
+            Outgoing = outgoing,
+            ContextBranchReferences = references ?? []
+        };
+        reply.RetryCommand = new RelayCommand(parameter =>
+        {
+            if (canSend()) StartDelivery(reply, parameter as ComposerMessageSent);
+        }, _ => canSend() && reply.IsFailed);
+        Draft = string.Empty;
+        ReplyTarget = null;
+        Append(reply);
+        StartDelivery(reply, onSent);
+    }
+
+    private void StartDelivery(MessageItemViewModel reply, ComposerMessageSent? onSent)
+    {
+        var wasFolded = Root.IsThreadFolded;
+        if (!wasFolded) onSent?.Invoke(this, reply, null);
+        var delivery = DeliverAsync(reply, openOnConfirmation: wasFolded && onSent is null);
+        if (wasFolded) onSent?.Invoke(this, reply, delivery);
+    }
+
+    /// <summary>Fills a reply's quote from the reply it answers; an answered reply not loaded yet says so.</summary>
+    private void Quote(MessageItemViewModel reply)
+    {
+        if (reply.ReplyToMessageId is not { } targetId)
+        {
+            return;
+        }
+
+        var target = Replies.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == targetId);
+        reply.ReplyToText = target is not null ? QuoteOf(target) : "回复一条更早的回复";
+    }
+
+    private static string QuoteOf(MessageItemViewModel target) =>
+        $"回复 {target.AuthorName}：{(target.Body.Length > 40 ? target.Body[..40] + "…" : target.Body)}";
+}

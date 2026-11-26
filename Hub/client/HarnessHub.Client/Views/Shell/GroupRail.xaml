@@ -1,0 +1,404 @@
+<!-- 左侧常驻头像轨道（方案 A，2026-11-16）。这里只放身份：群与好友各一个头像，私聊挂在好友下面，不再
+     出现“会话 / 群聊 / 好友”三个 Tab。第二级列表由 GroupRailDetails 承载，显隐仍由 MainWindowViewModel.IsRailExpanded
+     控制；本控件不处理宽度、裁切或浮层动画，这些由主窗口的裁切宿主统一负责。 -->
+<UserControl x:Class="HarnessHub.Client.Views.Shell.GroupRail"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+             x:Name="Root">
+    <UserControl.Resources>
+        <DataTemplate x:Key="RailTipFriendHeader">
+            <StackPanel Margin="0,0,0,8">
+                <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding RailSubtitle}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap" Margin="0,1,0,0"
+                           Visibility="{Binding RailSubtitle, Converter={StaticResource VisibleWhen}}" />
+            </StackPanel>
+        </DataTemplate>
+        <!-- 群的好友一行：小头像（带连接点）+ 名字 + 在做什么 / 连接状态 -->
+        <DataTemplate x:Key="RailTipMemberRow">
+            <Grid Margin="0,3" AutomationProperties.Name="{Binding AccessibleName}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <controls:Avatar Size="28" VerticalAlignment="Center" Initial="{Binding Initial}" StartColor="{Binding StartColor}" EndColor="{Binding EndColor}"
+                                 ImageSource="{Binding AvatarImage}" Connection="{Binding ConnectionDot}" ConnectionText="{Binding ConnectionText}" />
+                <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding RailSubtitle}" Style="{StaticResource Text.Caption}" FontSize="12" TextTrimming="CharacterEllipsis"
+                               Visibility="{Binding RailSubtitle, Converter={StaticResource VisibleWhen}}" />
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
+        <!-- 会话 / 群聊条目的头像：DataContext = 会话（GroupViewModel）。私聊 = 好友运行信息；群 = 群名、人数和好友列表 -->
+        <ToolTip x:Key="ConversationRailTip" x:Shared="False" DataContext="{Binding PlacementTarget.DataContext.Group, RelativeSource={RelativeSource Self}}" Placement="Right" HorizontalOffset="-2" VerticalOffset="-12"
+                 HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0" Template="{StaticResource HoverCardTemplate}">
+            <StackPanel MinWidth="220" TextElement.Foreground="{DynamicResource Brush.Text}">
+                <StackPanel Visibility="{Binding IsDirect, Converter={StaticResource VisibleWhen}}">
+                    <ContentPresenter Content="{Binding RailTipPeer}" ContentTemplate="{StaticResource RailTipFriendHeader}" />
+                    <StackPanel Margin="0,0,0,2" Visibility="{Binding RailTipPeer, Converter={StaticResource CollapsedWhen}}">
+                        <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="正在读取好友…" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" Margin="0,1,0,0" />
+                    </StackPanel>
+                    <ContentPresenter Content="{Binding RailTipPeer}" ContentTemplate="{StaticResource MemberRuntimeTipTemplate}" />
+                </StackPanel>
+                <StackPanel Visibility="{Binding IsDirect, Converter={StaticResource CollapsedWhen}}">
+                    <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="RailTipSummary" Text="{Binding RailTipSummary}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" Margin="0,1,0,0" />
+                    <ItemsControl ItemsSource="{Binding RailTipMembers}" ItemTemplate="{StaticResource RailTipMemberRow}" Focusable="False" Margin="0,6,0,0"
+                                  AutomationProperties.Name="群里的好友" />
+                    <TextBlock Text="{Binding RailTipMoreText}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"
+                               Visibility="{Binding RailTipMoreText, Converter={StaticResource VisibleWhen}}" />
+                </StackPanel>
+            </StackPanel>
+        </ToolTip>
+        <!-- 好友条目的头像：DataContext = 好友（MemberViewModel） -->
+        <ToolTip x:Key="FriendRailTip" x:Shared="False" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
+                 Placement="Right" HorizontalOffset="-2" VerticalOffset="-12"
+                 HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0" Template="{StaticResource HoverCardTemplate}">
+            <!-- Header follows the latest Friend; runtime follows the direct conversation's stable peer so selecting
+                 another group that contains the same friend does not change the private-chat hover card. -->
+            <StackPanel MinWidth="220" TextElement.Foreground="{DynamicResource Brush.Text}">
+                <!-- Name/profile stays on the latest Friend; the short status follows the direct peer so selecting a
+                     group that contains the friend cannot change the private-chat card. -->
+                <StackPanel Margin="0,0,0,8">
+                    <TextBlock Text="{Binding Friend.Name}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <TextBlock FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap" Margin="0,1,0,0">
+                        <TextBlock.Text>
+                            <PriorityBinding>
+                                <Binding Path="DirectGroup.RailTipPeer.RailSubtitle" />
+                                <Binding Path="Friend.RailSubtitle" />
+                            </PriorityBinding>
+                        </TextBlock.Text>
+                    </TextBlock>
+                </StackPanel>
+                <ContentPresenter ContentTemplate="{StaticResource MemberRuntimeTipTemplate}">
+                    <ContentPresenter.Style>
+                        <Style TargetType="ContentPresenter">
+                            <Setter Property="Content" Value="{Binding DataContext.DirectGroup.RailTipPeer, RelativeSource={RelativeSource AncestorType=ToolTip}}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding DataContext.DirectGroup.RailTipPeer, RelativeSource={RelativeSource AncestorType=ToolTip}}" Value="{x:Null}">
+                                    <Setter Property="Content" Value="{Binding DataContext.Friend, RelativeSource={RelativeSource AncestorType=ToolTip}}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ContentPresenter.Style>
+                </ContentPresenter>
+            </StackPanel>
+        </ToolTip>
+        <Style x:Key="RailList" TargetType="ListBox">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Hidden" />
+            <Setter Property="KeyboardNavigation.TabNavigation" Value="Once" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBox">
+                        <ScrollViewer Focusable="False" CanContentScroll="False" behaviors:SmoothWheel.IsEnabled="True">
+                            <ItemsPresenter />
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="RailAction" TargetType="ButtonBase" BasedOn="{StaticResource IconButton}">
+            <Setter Property="Width" Value="44" />
+            <Setter Property="Height" Value="38" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="2" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ButtonBase">
+                        <Border x:Name="ActionSurface" Background="{TemplateBinding Background}" CornerRadius="8"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ActionSurface" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="ActionSurface" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="RailToggleAction" TargetType="ToggleButton" BasedOn="{StaticResource RailAction}">
+            <Style.Triggers>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                    <Setter Property="Background" Value="{DynamicResource Brush.Selected}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="RailAvatarItem" TargetType="ListBoxItem">
+            <EventSetter Event="PreviewMouseRightButtonDown" Handler="OnRailItemRightButtonDown" />
+            <EventSetter Event="PreviewMouseLeftButtonDown" Handler="OnRailItemClick" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Margin" Value="0,3" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
+            <Setter Property="Tag" Value="{Binding DataContext, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+            <Setter Property="ContextMenu" Value="{DynamicResource RailEntryMenu}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Grid x:Name="Shell" Width="68" MinHeight="82" Background="Transparent">
+                            <Border x:Name="Halo" CornerRadius="8" Background="{DynamicResource Brush.Hover}" Opacity="0" />
+                            <Border x:Name="Indicator" Width="3" Height="24" CornerRadius="1.5" Margin="1,0,0,0" HorizontalAlignment="Left"
+                                    Background="{Binding StartColor, Converter={StaticResource IdentityStroke}, FallbackValue={StaticResource Brush.SelectionBar}}"
+                                    Opacity="0" behaviors:Motion.GrowY="0.3" />
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Halo" Property="Opacity" Value="1" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Halo" Property="Opacity" Value="1" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Halo" Property="Opacity" Value="1" />
+                                <Setter TargetName="Indicator" Property="Opacity" Value="1" />
+                                <Setter TargetName="Indicator" Property="behaviors:Motion.GrowY" Value="1" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <ContextMenu x:Key="RailEntryMenu" x:Shared="False">
+            <MenuItem Header="编辑群信息"
+                      Command="{Binding PlacementTarget.Tag.OpenGroupSettingsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      CommandParameter="{Binding PlacementTarget.DataContext.Group, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
+                <MenuItem.Style>
+                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding PlacementTarget.DataContext.IsGroup, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </MenuItem.Style>
+            </MenuItem>
+            <MenuItem Header="删除群聊" Foreground="{DynamicResource Brush.Danger}"
+                      Command="{Binding PlacementTarget.Tag.DeleteGroupCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      CommandParameter="{Binding PlacementTarget.DataContext.Group, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
+                <MenuItem.Style>
+                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding PlacementTarget.DataContext.IsGroup, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </MenuItem.Style>
+            </MenuItem>
+            <MenuItem Header="编辑好友资料"
+                      Command="{Binding PlacementTarget.Tag.OpenContextFriendEditorCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      CommandParameter="{Binding PlacementTarget.DataContext.Friend, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
+                <MenuItem.Style>
+                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding PlacementTarget.DataContext.IsFriend, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </MenuItem.Style>
+            </MenuItem>
+            <MenuItem Header="删除好友" Foreground="{DynamicResource Brush.Danger}"
+                      Command="{Binding PlacementTarget.Tag.DeleteFriendCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      CommandParameter="{Binding PlacementTarget.DataContext.Friend, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
+                <MenuItem.Style>
+                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding PlacementTarget.DataContext.IsFriend, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </MenuItem.Style>
+            </MenuItem>
+            <Separator />
+            <MenuItem Header="置顶会话"
+                      Command="{Binding PlacementTarget.Tag.TogglePinCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      CommandParameter="{Binding PlacementTarget.DataContext.Conversation, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
+                <MenuItem.Style>
+                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                        <Setter Property="Visibility" Value="Visible" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding PlacementTarget.DataContext.IsPinned, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True">
+                                <Setter Property="Header" Value="取消置顶" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding PlacementTarget.DataContext.Conversation, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </MenuItem.Style>
+            </MenuItem>
+            <MenuItem Header="隐藏会话（保留历史）"
+                      Command="{Binding PlacementTarget.Tag.HideConversationCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      CommandParameter="{Binding PlacementTarget.DataContext.Conversation, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
+                <MenuItem.Style>
+                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding PlacementTarget.DataContext.IsFriend, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True" />
+                                    <Condition Binding="{Binding PlacementTarget.DataContext.HasDirectConversation, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="Visibility" Value="Visible" />
+                            </MultiDataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </MenuItem.Style>
+            </MenuItem>
+            <Separator />
+            <MenuItem Header="查看详情"
+                      Command="{Binding PlacementTarget.Tag.OpenGroupDetailCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      CommandParameter="{Binding PlacementTarget.DataContext.Group, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
+                <MenuItem.Style>
+                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding PlacementTarget.DataContext.IsGroup, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </MenuItem.Style>
+            </MenuItem>
+            <MenuItem Header="查看详情"
+                      Command="{Binding PlacementTarget.Tag.OpenContextDetailCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      CommandParameter="{Binding PlacementTarget.DataContext.Friend, RelativeSource={RelativeSource AncestorType=ContextMenu}}">
+                <MenuItem.Style>
+                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding PlacementTarget.DataContext.IsFriend, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </MenuItem.Style>
+            </MenuItem>
+        </ContextMenu>
+    </UserControl.Resources>
+
+    <Border Width="72" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0,6,0,4" KeyboardNavigation.TabNavigation="Local">
+                <ToggleButton x:Name="ExpandAction" Style="{StaticResource IconButton}" Width="44" Height="40" Content="&#xE700;" FontSize="16"
+                              IsChecked="{Binding IsRailExpanded}" ToolTip="展开 / 收起第二级列表"
+                              AutomationProperties.Name="展开或收起第二级列表" Margin="0,1">
+                </ToggleButton>
+                <Button x:Name="RailSearchButton" Style="{StaticResource IconButton}" Width="44" Height="40" HorizontalAlignment="Center" Command="{Binding OpenSearchCommand}"
+                        ToolTip="搜索聊天记录（Ctrl+F）" AutomationProperties.Name="搜索聊天记录" Margin="0,2,0,1">
+                    <controls:HubIcon Kind="Search" />
+                </Button>
+            </StackPanel>
+
+            <ListBox x:Name="RailList" Grid.Row="1" Style="{StaticResource RailList}" Margin="0,6,0,0"
+                     ItemsSource="{Binding RailEntries}" SelectedItem="{Binding SelectedRailEntry, Mode=TwoWay}"
+                     ItemContainerStyle="{StaticResource RailAvatarItem}"
+                     IsSynchronizedWithCurrentItem="False"
+                     AutomationProperties.Name="头像轨道">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Grid x:Name="EntryRoot" Width="64" Height="82" AutomationProperties.Name="{Binding AccessibleName}">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="48" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="0" Width="48" Height="48" HorizontalAlignment="Center">
+                                <controls:GroupAvatar Size="44" Width="44" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center" Initial="{Binding Initial}" StartColor="{Binding StartColor}" EndColor="{Binding EndColor}"
+                                                      Cells="{Binding AvatarCells}" ImageSource="{Binding AvatarImage}"
+                                                      ToolTip="{StaticResource ConversationRailTip}" ToolTipOpening="OnConversationTipOpening"
+                                                      ToolTipService.InitialShowDelay="250" ToolTipService.ShowDuration="30000"
+                                                      Visibility="{Binding IsGroup, Converter={StaticResource VisibleWhen}}" />
+                                <controls:Avatar Size="44" Width="44" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center" Initial="{Binding Initial}" StartColor="{Binding StartColor}" EndColor="{Binding EndColor}"
+                                                 ImageSource="{Binding AvatarImage}"
+                                                 ToolTip="{StaticResource FriendRailTip}" ToolTipService.InitialShowDelay="250" ToolTipService.ShowDuration="30000"
+                                                 Visibility="{Binding IsFriend, Converter={StaticResource VisibleWhen}}" />
+                                <Border CornerRadius="8" MinWidth="16" Height="16" Padding="4,0" Margin="0,-5,-7,0"
+                                        HorizontalAlignment="Right" VerticalAlignment="Top"
+                                        Background="{DynamicResource Brush.AccentStrong}"
+                                        Visibility="{Binding HasUnread, Converter={StaticResource VisibleWhen}}"
+                                        AutomationProperties.Name="{Binding UnreadText, StringFormat={}{0} 条未读}">
+                                    <TextBlock Text="{Binding UnreadText}" FontSize="9.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                            </Grid>
+                            <TextBlock Grid.Row="1" Text="{Binding Name}" FontSize="12.5" LineHeight="15" Margin="1,2,1,0" TextAlignment="Center"
+                                       TextWrapping="Wrap" LineStackingStrategy="BlockLineHeight" MaxHeight="30"
+                                       TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.TextMuted}" />
+                        </Grid>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsHidden}" Value="True">
+                                <Setter TargetName="EntryRoot" Property="Opacity" Value="0.55" />
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+
+            <StackPanel Grid.Row="2" Margin="0,2,0,8" KeyboardNavigation.TabNavigation="Local">
+                <Rectangle Width="28" Height="1" Margin="0,4,0,5" HorizontalAlignment="Center" Fill="{DynamicResource Brush.Border}" />
+                <Button x:Name="DiscoverAction" Style="{StaticResource RailAction}" Command="{Binding OpenFriendsCommand}"
+                        ToolTip="发现好友" AutomationProperties.Name="发现好友">
+                    <controls:HubIcon Kind="Person" Width="17" Height="17" />
+                </Button>
+                <Button x:Name="AddAction" Style="{StaticResource RailAction}" Command="{Binding OpenCreateGroupCommand}"
+                        ToolTip="新建群" AutomationProperties.Name="新建群">
+                    <controls:HubIcon Kind="Add" Width="18" Height="18" />
+                </Button>
+                <Button x:Name="UsageDashboardAction" Style="{StaticResource RailAction}" Command="{Binding OpenUsageDashboardCommand}"
+                        ToolTip="用量 Dashboard" AutomationProperties.Name="用量 Dashboard">
+                    <controls:HubIcon Kind="BarChart" Width="17" Height="17" />
+                </Button>
+                <ToggleButton x:Name="SettingsAction" Style="{StaticResource RailToggleAction}" IsChecked="{Binding IsSettingsOpen}"
+                              ToolTip="设置" AutomationProperties.Name="设置">
+                    <Grid Width="20" Height="20">
+                        <controls:HubIcon Kind="Settings" Width="17" Height="17" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                 Fill="{DynamicResource Brush.AccentStrong}"
+                                 Stroke="{DynamicResource Brush.Surface.Card}" StrokeThickness="1.2"
+                                 IsHitTestVisible="False"
+                                 Visibility="{Binding Update.HasAvailableUpdate, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                    </Grid>
+                </ToggleButton>
+                <ToggleButton x:Name="OverviewAction" Style="{StaticResource RailToggleAction}" Width="44" Height="38"
+                              IsChecked="{Binding IsRightPanelPreferred}" ToolTip="显示 / 隐藏浮层磁贴" AutomationProperties.Name="浮层磁贴"
+                              Visibility="{Binding ShowsOverviewButton, Converter={StaticResource VisibleWhen}}">
+                    <controls:HubIcon Kind="Tiles" Width="17" Height="17" />
+                </ToggleButton>
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

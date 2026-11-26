@@ -1,0 +1,91 @@
+<!-- 群聊 Decision 调度规则（2026-11-26，从「全部成员」打开）：只读列表；编辑规则、从预设导入都在独立弹窗里完成。
+     可用状态按当前查看的分支计算，以图标 + 文字表示，不只靠颜色。 -->
+<Window x:Class="HarnessHub.Client.Views.Decisions.DecisionProjectRulesWindow" Style="{StaticResource HubWindow}"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        Title="{Binding Title}" Width="620" Height="600" MinWidth="460" MinHeight="380"
+        behaviors:HubWindowChrome.TitleIcon="Decision"
+        WindowStartupLocation="CenterOwner" behaviors:HubWindowChrome.UseBackdrop="False"
+        FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
+        Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Ideal" AutomationProperties.Name="{Binding Title}">
+    <Border Style="{StaticResource Secondary.CanvasSurface}">
+        <DockPanel>
+            <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.HeaderBar}">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="刷新" Style="{StaticResource GhostButton}" VerticalAlignment="Center" Command="{Binding RefreshCommand}"
+                            AutomationProperties.Name="刷新调度规则" />
+                    <TextBlock Text="{Binding BranchNote}" Style="{StaticResource Secondary.Hint}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                </DockPanel>
+            </Border>
+
+            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
+                <DockPanel>
+                    <Button x:Name="ImportPresetButton" DockPanel.Dock="Left" Style="{StaticResource CardSecondaryButton}" Command="{Binding ImportCommand}"
+                            AutomationProperties.Name="从预设导入调度规则">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE8B5;" FontSize="12" Margin="0,1,6,0" />
+                            <TextBlock Text="从预设导入…" />
+                        </StackPanel>
+                    </Button>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="关闭" Click="OnClose" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="关闭调度规则窗口" />
+                        <Button x:Name="EditRulesButton" Style="{StaticResource CardPrimaryButton}" Command="{Binding EditCommand}" AutomationProperties.Name="编辑调度规则">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE70F;" FontSize="12" Margin="0,1,6,0" />
+                                <TextBlock Text="编辑规则" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <ScrollViewer Style="{StaticResource DialogScrollViewer}" HorizontalScrollBarVisibility="Disabled" Margin="22,14,22,16">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
+                               Text="主策划拆出子任务后调用 decision_route，Hub 按这里的规则推荐合适的好友；最终由主策划决定，并用普通 @消息 安排工作。没有启用 Provider 时也可以先编辑规则。" />
+                    <TextBlock x:Name="RulesSummary" Text="{Binding SummaryText}" Style="{StaticResource Text.Body}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True" />
+                    <TextBlock x:Name="RulesNotice" Text="{Binding Notice}" Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Brush.Work.Done}" TextWrapping="Wrap" Margin="0,0,0,8"
+                               Visibility="{Binding Notice, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
+                    <TextBlock x:Name="ProjectRulesError" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" TextWrapping="Wrap" Margin="0,0,0,8"
+                               Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
+                    <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                    <TextBlock Text="这个群聊还没有调度规则。点「编辑规则」添加，或「从预设导入…」复制一套预设。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
+                               Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}" />
+                    <ItemsControl x:Name="ProjectRuleList" ItemsSource="{Binding Rules}" Focusable="False" AutomationProperties.Name="调度规则">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="0,8" AutomationProperties.Name="{Binding AccessibleName}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding TaskText}" Style="{StaticResource Text.Body}" TextWrapping="Wrap" Margin="0,0,12,0" />
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                                            <TextBlock Text="{Binding AgentName}" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding StateGlyph}" FontSize="12" Margin="8,2,4,0">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
+                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsAvailable}" Value="True">
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Work.Done}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                            <TextBlock Text="{Binding StateText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</Window>

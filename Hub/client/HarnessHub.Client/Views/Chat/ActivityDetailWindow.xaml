@@ -1,0 +1,99 @@
+<!-- 好友执行详情（2026-11-07 用户：“点击弹个窗口显示详情好了，内容就复用之前的活动历史任务清单啥的，允许弹出多个不同的”）：
+     从输入框上方活动条的一行打开，每位好友一个窗口，可同时开多个。顶部：头像、状态、用时、正在运行的完整命令；
+     下面复用全景的会话工作面板（任务清单、执行历史、任务历史、改动文件），只看这位好友。DataContext = ActivityDetailViewModel。 -->
+<Window x:Class="HarnessHub.Client.Views.Chat.ActivityDetailWindow" Style="{StaticResource MemberPanelWindow}"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+        xmlns:overview="clr-namespace:HarnessHub.Client.Views.Overview"
+        Title="{Binding Title}" Width="440" Height="660" MinWidth="340" MinHeight="320" WindowStartupLocation="CenterOwner">
+    <controls:LiquidBorder x:Name="DetailSurface" Style="{StaticResource MemberPanelSurface}">
+        <DockPanel Margin="16,14,16,10">
+            <!-- 头部：谁、在做什么、多久；右侧停止 / 继续切换（与药丸上的同一个，2026-11-07 用户：“查看思考状态没啥用，直接替换为停止执行按钮”
+                 “改成在药丸上加一个停止/继续这个切换按钮”）。都只是请求，接入端确认前显示“停止请求中…”/“继续已发送…”。 -->
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10" Background="Transparent" behaviors:WindowDrag.IsEnabled="True">
+                <Button x:Name="DetailClose" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28"
+                        Margin="6,0,0,0" VerticalAlignment="Center" Click="OnCloseClick" ToolTip="关闭" AutomationProperties.Name="关闭">
+                    <controls:HubIcon Kind="Close" Width="12" Height="12" />
+                </Button>
+                <Button x:Name="DetailMinimize" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28"
+                        VerticalAlignment="Center" Command="{x:Static SystemCommands.MinimizeWindowCommand}"
+                        AutomationProperties.Name="最小化" ToolTip="最小化" Content="&#xE921;"
+                        FontFamily="{DynamicResource Font.Icon}" FontSize="12" />
+                <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                    <Button x:Name="StopButton" Style="{StaticResource CardSecondaryButton}" Padding="10,5" MinHeight="30" HorizontalAlignment="Right"
+                            Command="{Binding TurnCommand}" ToolTip="{Binding TurnTip}" ToolTipService.ShowOnDisabled="True"
+                            AutomationProperties.Name="{Binding TurnText}" AutomationProperties.HelpText="{Binding TurnTip}">
+                        <StackPanel Orientation="Horizontal">
+                            <controls:HubIcon x:Name="TurnIcon" Kind="{Binding TurnIcon}" Width="11" Height="11" VerticalAlignment="Center">
+                                <controls:HubIcon.Style>
+                                    <Style TargetType="controls:HubIcon">
+                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsResume}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </controls:HubIcon.Style>
+                            </controls:HubIcon>
+                            <TextBlock Text="{Binding TurnText}" FontSize="12.5" Margin="6,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="TurnError" Text="{Binding TurnError}" FontSize="11" MaxWidth="180" Margin="0,3,0,0" TextWrapping="Wrap" TextAlignment="Right"
+                               Foreground="{DynamicResource Brush.Danger}" Visibility="{Binding HasTurnError, Converter={StaticResource VisibleWhen}}"
+                               behaviors:LiveRegion.IsLive="True" />
+                </StackPanel>
+                <Grid Width="56" Height="56" VerticalAlignment="Center">
+                    <controls:Avatar Size="52" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
+                                     ImageSource="{Binding Member.AvatarImage}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <!-- 状态点（不做波纹动画，2026-11-07 用户：“现在的波纹扩散特效太卡了，就是只使用状态点表示就可以”） -->
+                    <Ellipse x:Name="StatusDot" Style="{StaticResource ActivityStatusDot}" Width="16" Height="16" HorizontalAlignment="Right" VerticalAlignment="Bottom" />
+                </Grid>
+                <StackPanel Margin="10,0,8,0" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Name}" FontSize="17" FontWeight="SemiBold" FontFamily="{StaticResource Font.Display}" TextTrimming="CharacterEllipsis" />
+                    <StackPanel Orientation="Horizontal" Margin="0,1,0,0">
+                        <TextBlock x:Name="StateText" Text="{Binding StateText}" FontSize="12.5" behaviors:LiveRegion.IsLive="True">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsThinking}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Info}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsRetrying}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="{Binding ElapsedText, StringFormat=' · 已 {0}'}" FontFamily="{StaticResource Font.Code}" FontSize="11.5" Margin="0,1,0,0"
+                                   VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}"
+                                   Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
+                    </StackPanel>
+                </StackPanel>
+            </DockPanel>
+            <!-- 正在运行的操作：完整命令（等宽、实底、可选中复制），只在窗口里显示，不推动会话 -->
+            <controls:LiquidBorder x:Name="RunningBlock" DockPanel.Dock="Top" Margin="0,0,0,10" Padding="10,8" CornerRadius="8"
+                    Background="{DynamicResource Brush.AccentSoft}" BorderBrush="{DynamicResource Brush.SelectedOutline}" BorderThickness="1"
+                    Visibility="{Binding HasActivity, Converter={StaticResource VisibleWhen}}">
+                <StackPanel>
+                    <DockPanel>
+                        <controls:HubIcon DockPanel.Dock="Left" Kind="{Binding ActivityIcon}" Width="14" Height="14" Margin="0,0,6,0" Foreground="{DynamicResource Brush.AccentStrong}" />
+                        <TextBlock x:Name="RunningLabel" Text="{Binding ActivityLabel}" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource Brush.AccentStrong}" />
+                    </DockPanel>
+                    <Border Margin="0,6,0,0" CornerRadius="7" Padding="7,5" Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+                        <TextBox x:Name="RunningCommand" Text="{Binding ActivityText, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource Font.Code}"
+                                 FontSize="11.5" MaxHeight="140" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" IsTabStop="True" AutomationProperties.Name="正在运行的操作" />
+                    </Border>
+                </StackPanel>
+            </controls:LiquidBorder>
+            <!-- 复用全景的会话工作面板，只看这位好友 -->
+            <ScrollViewer x:Name="WorkScroll" Style="{StaticResource PageScrollViewer}" Margin="-6,0,-12,0" Padding="6,0,12,0">
+                <overview:SessionWorkView x:Name="WorkView" DataContext="{Binding Work}" />
+            </ScrollViewer>
+        </DockPanel>
+    </controls:LiquidBorder>
+</Window>

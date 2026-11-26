@@ -1,0 +1,35 @@
+<!-- 聊天区右侧的垂直导航条（2026-11-10 一期 R6）：
+     “聊天区域即中间区域，增加右侧垂直导航条，锚点是用户回复，点击锚点快速移动到回复位置。……增加一个好友回复提示的小气泡，气泡显示其头像，
+      气泡有一定的动画，变大变小左右摇动来增加动感，类似部分游戏中的导航，会随着界面滚动改变气泡位置。”
+     - 2026-11-10 第二轮：不画轨道和底色条（免得和滚动条混淆），锚点是挨在一起的短横线，当前所在的锚点加长高亮、其余淡色；
+     - 每条“我”发的消息一个锚点短横，悬停变长并显示开头一句，点击跳到那里；
+     - 好友回复气泡：头像小圆泡，回复所在的消息在视口里时贴在它的位置旁，滚出上方 / 下方时钉在导航条顶端 / 底端（带箭头尖角），
+       呼吸缩放 + 左右轻摇；点击跳到那条消息并收起提示。减少动态效果时静止。 -->
+<UserControl x:Class="HarnessHub.Client.Views.Chat.ChatNavigator"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             x:Name="Root" Focusable="False" AutomationProperties.Name="聊天导航">
+    <UserControl.Resources>
+        <Style x:Key="MessageMarkerButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+    <!-- 无背景：只有锚点和气泡可点，空白处不挡住消息列表与它的滚动条 -->
+    <Grid x:Name="Host" ClipToBounds="False">
+        <!-- 锚点画在右侧固定宽度的列里：聊天区宽度变化（右栏收缩动画、拖动分隔条）时由布局直接带着走，不等下一次刷新（2026-11-10 Exia：“跟不上侧边的收缩动画”） -->
+        <Canvas x:Name="Markers" Width="52" HorizontalAlignment="Right" ClipToBounds="False" />
+        <Canvas x:Name="Cues" ClipToBounds="False" />
+    </Grid>
+</UserControl>

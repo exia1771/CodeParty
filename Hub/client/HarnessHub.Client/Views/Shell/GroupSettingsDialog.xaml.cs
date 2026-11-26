@@ -1,0 +1,62 @@
+using System.Windows;
+using System.Windows.Controls;
+using HarnessHub.Client.ViewModels;
+using Microsoft.Win32;
+
+namespace HarnessHub.Client.Views.Shell;
+
+public partial class GroupSettingsDialog : UserControl
+{
+    public GroupSettingsDialog()
+    {
+        InitializeComponent();
+    }
+
+    public void FocusFirst()
+    {
+        NameBox.Focus();
+        NameBox.SelectAll();
+    }
+
+    private async void OnPickAvatar(object sender, RoutedEventArgs eventArgs)
+    {
+        if (DataContext is not MainWindowViewModel { GroupSettings: { CanPickAvatar: true, IsImporting: false } form })
+        {
+            return;
+        }
+
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择群头像图片",
+            Filter = "图片（PNG、JPEG）|*.png;*.jpg;*.jpeg|所有文件|*.*",
+            Multiselect = false,
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(Window.GetWindow(this)) != true)
+        {
+            return;
+        }
+
+        await form.PickAvatarAsync(dialog.FileName);
+        PickAvatarButton.Focus();
+    }
+
+    private void OnBrowseFolder(object sender, RoutedEventArgs eventArgs)
+    {
+        if (DataContext is not MainWindowViewModel { GroupSettings: { CanEditFolder: true } form })
+        {
+            return;
+        }
+
+        var dialog = new OpenFolderDialog { Title = "选择群文件夹", Multiselect = false };
+        if (!string.IsNullOrWhiteSpace(form.Folder) && System.IO.Directory.Exists(form.Folder))
+        {
+            dialog.InitialDirectory = form.Folder;
+        }
+
+        if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+        {
+            form.Folder = dialog.FolderName;
+        }
+    }
+}

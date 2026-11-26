@@ -1,0 +1,1158 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.Data.Connection;
+using HarnessHub.Client.Data.Updates;
+using HarnessHub.Contracts.Updates;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.Views.Chat;
+using HarnessHub.Client.Views.Settings;
+using HarnessHub.Client.Views.Shell;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Desktop;
+using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Serialization;
+using HarnessHub.Remote;
+
+internal static class ClientUpdateChecks
+{
+    public static void Run(string? screenshots)
+    {
+        CheckSemVer();
+        CheckVersionResolution();
+        CheckManifestValidation();
+        RunAsync(CheckLoopbackHttpAndProtocolAsync);
+        RunAsync(CheckPortableChannelAsync);
+        RunAsync(CheckStartupRecoveryAndPowerShellHelperAsync);
+        var portableTestDirectory = CreateTempDirectory("portable-install");
+        try
+        {
+            RunAsync(() => PortableUpdateChecks.RunAsync(portableTestDirectory));
+        }
+        finally
+        {
+            TryDeleteDirectory(portableTestDirectory);
+        }
+        CheckWpfUiAndThemes(screenshots);
+        Console.WriteLine("PASS: client update channels, manifest security, Range download, PowerShell helper and WPF bindings");
+    }
+
+    private static void CheckSemVer()
+    {
+        Assert(SemVer.TryParse("1.0.0", out var v100), "failed to parse 1.0.0");
+        Assert(SemVer.TryParse("1.0.1", out var v101), "failed to parse 1.0.1");
+        Assert(SemVer.TryParse("1.1.0-alpha.1", out var alpha1), "failed to parse prerelease");
+        Assert(SemVer.TryParse("1.1.0-beta", out var beta), "failed to parse beta");
+        Assert(SemVer.TryParse("1.1.0+20261121.abc", out var v110a), "failed to parse build metadata");
+        Assert(SemVer.TryParse("1.1.0+99999999.def", out var v110b), "failed to parse second build metadata");
+
+        Assert(v100 < v101 && v101 < alpha1 && alpha1 < beta && beta < v110a, "SemVer precedence mismatch");
+        Assert(v110a.CompareTo(v110b) == 0 && v110a == v110b, "build metadata should not affect precedence");
+        Assert(SemVer.TryParse("1.1.0-alpha.1", out var alpha1Copy) && alpha1 == alpha1Copy,
+            "identical pre-release versions must be equal");
+        Assert(SemVer.TryParse("v1.0.1", out var vPrefixed) && vPrefixed == v101,
+            "optional leading v prefix should normalize to SemVer");
+
+        foreach (var bad in new[] { "", " ", "v", "01.0.0", "1.0", "1.0.0.1", "abc1234", "1.0.0-", "1.0.0+" })
+        {
+            Assert(!SemVer.TryParse(bad, out _), $"unexpectedly parsed invalid SemVer '{bad}'");
+        }
+    }
+
+    private static void CheckVersionResolution()
+    {
+        var root = CreateTempDirectory("version-res");
+        try
+        {
+            var portableDir = Path.Combine(root, "portable");
+            var installedDir = Path.Combine(root, "installed");
+            Directory.CreateDirectory(portableDir);
+            Directory.CreateDirectory(installedDir);
+            var installedExe = Path.Combine(installedDir, "HarnessHub.Host.exe");
+            File.WriteAllText(installedExe, "stub");
+
+            // 1.0.0 in build-info must stay 1.0.0 (never downgraded to 0.2.0), and portable detects non-installed dir.
+            File.WriteAllText(Path.Combine(portableDir, "build-info.json"), """
+                {
+                  "product": "Code Party",
+                  "version": "1.0.0",
+                  "self_contained": false
+                }
+                """);
+            var portableSnap = ClientVersionInfo.ResolveForTest(portableDir, typeof(ClientVersionInfo).Assembly, installedExe);
+            Assert(portableSnap.Version.CoreAndPreRelease == "1.0.0", $"expected 1.0.0, got {portableSnap.Version}");
+            Assert(!portableSnap.IsInstalledBuild && portableSnap.IsPackagedBuild, "portable build-info mismatch");
+
+            // The first Code Party client must still recognize a pre-rebrand portable installation.
+            File.WriteAllText(Path.Combine(portableDir, "build-info.json"), JsonSerializer.Serialize(new
+            {
+                product = ContractInfo.LegacyProductName,
+                version = "1.0.0",
+                self_contained = true
+            }));
+            var legacySnap = ClientVersionInfo.ResolveForTest(portableDir, typeof(ClientVersionInfo).Assembly, installedExe);
+            Assert(legacySnap.Version.CoreAndPreRelease == "1.0.0" && legacySnap.IsPackagedBuild,
+                "pre-rebrand build-info lost package and version detection");
+
+            // Same build-info inside installed directory -> IsInstalledBuild = true.
+            File.WriteAllText(Path.Combine(installedDir, "build-info.json"), """
+                {
+                  "product": "Code Party",
+                  "version": "1.0.1",
+                  "self_contained": true
+                }
+                """);
+            var installedSnap = ClientVersionInfo.ResolveForTest(installedDir, typeof(ClientVersionInfo).Assembly, installedExe);
+            Assert(installedSnap.Version.CoreAndPreRelease == "1.0.1" && installedSnap.IsInstalledBuild && installedSnap.IsPackagedBuild,
+                "installed build-info mismatch");
+
+            // Commit-only portable ZIP (no SemVer version) resolves below 1.0.0/1.0.1 and flags HasUnversionedCommit.
+            var commitZipDir = Path.Combine(root, "commit-zip");
+            Directory.CreateDirectory(commitZipDir);
+            File.WriteAllText(Path.Combine(commitZipDir, "HarnessHub.Host.exe"), "stub");
+            File.WriteAllText(Path.Combine(commitZipDir, "build-info.json"), """
+                {
+                  "product": "Code Party",
+                  "commit": "a1b2c3d4e5f67890"
+                }
+                """);
+            var commitSnap = ClientVersionInfo.ResolveForTest(commitZipDir, typeof(ClientVersionInfo).Assembly, installedExe);
+            Assert(commitSnap.HasUnversionedCommit && commitSnap.CommitSha == "a1b2c3d4e5f67890" && !commitSnap.IsInstalledBuild,
+                "commit-only portable build should be unversioned below 1.0.x");
+            Assert(SemVer.TryParse("1.0.1", out var v101) && commitSnap.Version < v101, "commit-only build must be < 1.0.1");
+        }
+        finally
+        {
+            TryDeleteDirectory(root);
+        }
+    }
+
+    private static void CheckManifestValidation()
+    {
+        var serverBase = "https://hub.example.test";
+        var validSha = new string('a', 64);
+
+        var valid = CreateManifest("1.0.1", "HarnessHub-Setup-1.0.1.exe", "/updates/packages/HarnessHub-Setup-1.0.1.exe", validSha, 1024);
+        Assert(UpdateManifestValidator.TryValidate(valid, serverBase, out var parsed, out var err) && parsed is not null,
+            $"valid manifest rejected: {err}");
+        Assert(parsed!.SilentArguments.SequenceEqual(UpdateManifestValidator.DefaultSilentArguments),
+            "default silent arguments mismatch");
+        Assert(parsed.Product == ContractInfo.ProductName, "current product name expected");
+        Assert(UpdateManifestValidator.TryValidate(valid with { Product = ContractInfo.LegacyProductName },
+                serverBase, out var legacy, out _) && legacy?.Product == ContractInfo.ProductName,
+            "pre-rebrand manifest should remain readable and display the current product name");
+
+        // Reject tampered schema, product, filenames, paths, hashes, and value/extra installer flags.
+        Assert(!UpdateManifestValidator.TryValidate(valid with { SchemaVersion = 2 }, serverBase, out _, out _), "rejected schema 2");
+        Assert(!UpdateManifestValidator.TryValidate(valid with { Product = "Other" }, serverBase, out _, out _), "rejected wrong product");
+        Assert(!UpdateManifestValidator.TryValidate(valid with { Version = "bad" }, serverBase, out _, out _), "rejected bad version");
+        Assert(!UpdateManifestValidator.TryValidate(valid with { Package = valid.Package! with { FileName = "..\\evil.exe" } }, serverBase, out _, out _), "rejected traversal filename");
+        Assert(!UpdateManifestValidator.TryValidate(valid with { Package = valid.Package! with { FileName = "evil.msi" } }, serverBase, out _, out _), "rejected non-exe");
+        Assert(!UpdateManifestValidator.TryValidate(valid with { Package = valid.Package! with { DownloadPath = "https://other.test/updates/packages/x.exe" } }, serverBase, out _, out _), "rejected absolute URL");
+        Assert(!UpdateManifestValidator.TryValidate(valid with { Package = valid.Package! with { DownloadPath = "/updates/packages/../secret" } }, serverBase, out _, out _), "rejected path traversal");
+        Assert(!UpdateManifestValidator.TryValidate(valid with { Package = valid.Package! with { DownloadPath = "/updates/packages/a.exe?foo=1" } }, serverBase, out _, out _), "rejected query");
+        Assert(!UpdateManifestValidator.TryValidate(valid with { Package = valid.Package! with { Sha256 = "1234" } }, serverBase, out _, out _), "rejected short sha256");
+        Assert(!UpdateManifestValidator.TryValidate(valid with { Package = valid.Package! with { SizeBytes = 0 } }, serverBase, out _, out _), "rejected 0 bytes");
+
+        foreach (var badArgs in new[]
+        {
+            "/VERYSILENT /DIR=C:\\Temp",
+            "/LOADINF=\\\\evil\\cfg.inf",
+            "/SAVEINF=C:\\out.inf",
+            "/VERYSILENT & calc.exe",
+            "/SILENT",
+            "/VERYSILENT /VERYSILENT"
+        })
+        {
+            var tampered = valid with
+            {
+                Package = valid.Package! with
+                {
+                    Install = valid.Package.Install! with { SilentArguments = badArgs }
+                }
+            };
+            Assert(!UpdateManifestValidator.TryValidate(tampered, serverBase, out _, out _),
+                $"unexpectedly accepted silent_arguments '{badArgs}'");
+        }
+    }
+
+    private static async Task CheckLoopbackHttpAndProtocolAsync()
+    {
+        var root = CreateTempDirectory("loopback");
+        try
+        {
+            var payload = new byte[192 * 1024];
+            new Random(42).NextBytes(payload);
+            var payloadSha = Convert.ToHexStringLower(SHA256.HashData(payload));
+
+            var manifestMode = "404";
+            var sendCorruptByte = false;
+            var sawUpdateHeaderOnConnection = false;
+            var sawUpdateHeaderOnRpc = false;
+            var returnUpdatesPropertyInMeta = true;
+            var latestHits = 0;
+            var packageHits = 0;
+            var sawAuthOnPublic = false;
+            var cancelAfterFirstChunk = false;
+            var firstChunkDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var tenantId = Guid.NewGuid();
+            await using var server = await LoopbackServer.StartAsync(async ctx =>
+            {
+                if (ctx.Path == "/desktop/v1/connection")
+                {
+                    sawUpdateHeaderOnConnection = ctx.Headers.TryGetValue(DesktopProtocol.UpdatesHeader, out var hv) && hv == DesktopProtocol.UpdatesVersion;
+                    var probe = BuildProbeResult(ContractInfo.Version, returnUpdatesPropertyInMeta, tenantId);
+                    await ctx.WriteJsonAsync(200, probe);
+                    return;
+                }
+
+                if (ctx.Path.StartsWith("/desktop/v1/rpc/", StringComparison.Ordinal))
+                {
+                    sawUpdateHeaderOnRpc = ctx.Headers.TryGetValue(DesktopProtocol.UpdatesHeader, out var hv) && hv == DesktopProtocol.UpdatesVersion;
+                    await ctx.WriteJsonAsync(200, new ProjectsResult { Projects = [] });
+                    return;
+                }
+
+                if (ctx.Path.StartsWith("/updates/", StringComparison.Ordinal))
+                {
+                    if (ctx.Headers.ContainsKey("authorization") || ctx.Headers.ContainsKey("x-harnesshub-desktop-session"))
+                    {
+                        sawAuthOnPublic = true;
+                    }
+                }
+
+                if (ctx.Path == "/updates/latest.json")
+                {
+                    latestHits++;
+                    switch (manifestMode)
+                    {
+                        case "404":
+                            await ctx.WriteBytesAsync(404, "text/plain", Encoding.UTF8.GetBytes("not configured"));
+                            return;
+                        case "302":
+                            await ctx.WriteRedirectAsync(302, "/elsewhere");
+                            return;
+                        case "oversized-chunked":
+                            await ctx.WriteChunkedOverflowAsync(512 * 1024);
+                            return;
+                        case "invalid-json":
+                            await ctx.WriteBytesAsync(200, "application/json", Encoding.UTF8.GetBytes("{bad json"));
+                            return;
+                        case "v1.0.2-min-1.0.1":
+                            await ctx.WriteJsonAsync(200, CreateManifest("1.0.2", "HarnessHub-Setup-1.0.2.exe", "/updates/packages/HarnessHub-Setup-1.0.2.exe", payloadSha, payload.Length, minSupported: "1.0.1"));
+                            return;
+                        case "v1.0.1":
+                        default:
+                            await ctx.WriteJsonAsync(200, CreateManifest("1.0.1", "HarnessHub-Setup-1.0.1.exe", "/updates/packages/HarnessHub-Setup-1.0.1.exe", payloadSha, payload.Length, minSupported: "1.0.0"));
+                            return;
+                    }
+                }
+
+                if (ctx.Path == "/updates/packages/HarnessHub-Setup-1.0.1.exe")
+                {
+                    packageHits++;
+                    var start = 0;
+                    if (ctx.Headers.TryGetValue("range", out var rangeHeader) &&
+                        rangeHeader.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var dash = rangeHeader.IndexOf('-', 6);
+                        if (dash > 6 && int.TryParse(rangeHeader[6..dash], out var parsedStart) && parsedStart >= 0 && parsedStart < payload.Length)
+                        {
+                            start = parsedStart;
+                        }
+                    }
+
+                    var dataToSend = (byte[])payload.Clone();
+                    if (sendCorruptByte)
+                    {
+                        dataToSend[^1] ^= 0xFF;
+                    }
+
+                    if (start > 0)
+                    {
+                        await ctx.WriteRangeAsync(dataToSend, start);
+                        return;
+                    }
+
+                    if (cancelAfterFirstChunk)
+                    {
+                        await ctx.WritePartialThenHoldAsync(dataToSend, 32 * 1024, firstChunkDelivered);
+                        return;
+                    }
+
+                    await ctx.WriteBytesAsync(200, "application/vnd.microsoft.portable-executable", dataToSend);
+                    return;
+                }
+
+                await ctx.WriteBytesAsync(404, "text/plain", []);
+            });
+
+            // 1. Desktop connection + RPC sends X-HarnessHub-Updates: 1 and strictly parses updates bool with and without field.
+            var desktopOpts = new DesktopConnectionOptions
+            {
+                ServerUrl = server.BaseUrl,
+                AccessToken = "hht." + tenantId.ToString("N") + ".abcdefghijklmnopqrstuvwxyz01234567",
+                ClientId = Guid.NewGuid()
+            };
+            await using (var remote = new RemoteServiceFactory(desktopOpts))
+            {
+                var probeWithFlag = await remote.ProbeAsync();
+                Assert(sawUpdateHeaderOnConnection, "ProbeAsync did not send X-HarnessHub-Updates: 1");
+                Assert(probeWithFlag.Meta.Entries.Updates, "Meta.Entries.Updates did not deserialize true");
+
+                var metaRpc = remote.Create<IMetaQuery>().GetMeta();
+                Assert(metaRpc.Entries.Updates, "Cached Meta.Entries.Updates did not match");
+
+                _ = await remote.Create<IQueryService>().GetProjectsAsync();
+                Assert(sawUpdateHeaderOnRpc, "RPC did not send X-HarnessHub-Updates: 1");
+
+                returnUpdatesPropertyInMeta = false;
+                var probeWithoutFlag = await remote.ProbeAsync();
+                Assert(!probeWithoutFlag.Meta.Entries.Updates, "missing updates field must deserialize false");
+            }
+
+            // 2. Public HTTP client enforces ResponseHeadersRead stream byte cap & rejects redirects.
+            using (var http = new DesktopPublicHttpClient(server.BaseUrl))
+            {
+                manifestMode = "oversized-chunked";
+                var overflowThrew = false;
+                try { await http.GetTextAsync("/updates/latest.json", maxBytes: 4096); }
+                catch (InvalidDataException) { overflowThrew = true; }
+                Assert(overflowThrew, "ResponseHeadersRead failed to reject oversized chunked stream");
+
+                manifestMode = "302";
+                var redirectThrew = false;
+                try { await http.GetTextAsync("/updates/latest.json", maxBytes: 4096); }
+                catch (InvalidOperationException) { redirectThrew = true; }
+                Assert(redirectThrew, "client followed or accepted 302 redirect");
+            }
+
+            // 3. ClientUpdateService check/download/resume/hash-fail/reuse flows.
+            var endpoint = new ServerEndpoint(server.BaseUrl, "token");
+            var clientDir100 = Path.Combine(root, "client-100");
+            var snap100 = new ClientVersionSnapshot(new SemVer(1, 0, 0), true, "安装版", null, IsInstalledBuild: true);
+            var service = new ClientUpdateService(clientDir100, snap100);
+
+            Assert((await service.CheckAsync(null)).Kind == UpdateCheckKind.NotConfigured, "null endpoint not NotConfigured");
+
+            manifestMode = "404";
+            Assert((await service.CheckAsync(endpoint)).Kind == UpdateCheckKind.UnsupportedByServer, "404 not UnsupportedByServer");
+
+            manifestMode = "v1.0.2-min-1.0.1";
+            var belowMinCheck = await service.CheckAsync(endpoint);
+            Assert(belowMinCheck.Kind == UpdateCheckKind.Available && belowMinCheck.IsBelowMinimumSupported,
+                "1.0.0 should see IsBelowMinimumSupported against min 1.0.1");
+
+            manifestMode = "v1.0.1";
+            var available = await service.CheckAsync(endpoint);
+            Assert(available.Kind == UpdateCheckKind.Available && available.Manifest is not null && !available.IsBelowMinimumSupported,
+                "expected Available 1.0.1");
+            Assert(!sawAuthOnPublic, "public update request unexpectedly carried desktop credentials");
+
+            // Interrupted download leaves .part; resumed download finishes via Range 206 and verifies SHA-256.
+            var partPath = UpdateStorage.PartPackagePath(clientDir100, available.Manifest!);
+            cancelAfterFirstChunk = true;
+            var clientChunkWritten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (var cts = new CancellationTokenSource())
+            {
+                var progress = new InlineProgress<DesktopDownloadProgress>(p =>
+                {
+                    if (p.BytesReceived >= 32 * 1024)
+                    {
+                        clientChunkWritten.TrySetResult();
+                    }
+                });
+                var dlTask = service.DownloadAsync(endpoint, available.Manifest!, progress, forceRedownload: false, cts.Token);
+                await clientChunkWritten.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                cts.Cancel();
+                var canceled = false;
+                try { await dlTask; }
+                catch (OperationCanceledException) { canceled = true; }
+                Assert(canceled, "partial download cancellation did not throw OperationCanceledException");
+            }
+            cancelAfterFirstChunk = false;
+            Assert(File.Exists(partPath) && new FileInfo(partPath).Length == 32 * 1024,
+                $"partial download .part missing or unexpected length (exists={File.Exists(partPath)}, len={(File.Exists(partPath) ? new FileInfo(partPath).Length : -1)})");
+
+            // Corrupted tail during resume deletes .part and fails hash verification.
+            sendCorruptByte = true;
+            var hashFailed = false;
+            try { await service.DownloadAsync(endpoint, available.Manifest!, null, forceRedownload: false, CancellationToken.None); }
+            catch (InvalidDataException) { hashFailed = true; }
+            Assert(hashFailed && !File.Exists(partPath), "SHA-256 mismatch did not remove corrupted .part");
+            sendCorruptByte = false;
+
+            // Fresh full download succeeds and reuses verified file on subsequent calls without HTTP hit.
+            var hitsBeforeDownload = packageHits;
+            var finalPath = await service.DownloadAsync(endpoint, available.Manifest!, null, forceRedownload: false, CancellationToken.None);
+            Assert(File.Exists(finalPath) && new FileInfo(finalPath).Length == payload.Length, "final installer missing");
+            Assert(packageHits == hitsBeforeDownload + 1, "expected exactly 1 package download");
+
+            var reusedPath = await service.DownloadAsync(endpoint, available.Manifest!, null, forceRedownload: false, CancellationToken.None);
+            Assert(reusedPath == finalPath && packageHits == hitsBeforeDownload + 1, "verified package was re-downloaded unnecessarily");
+
+            var checkAfterReady = await service.CheckAsync(endpoint);
+            Assert(checkAfterReady.IsAlreadyDownloaded && checkAfterReady.VerifiedPackagePath == finalPath,
+                "CheckAsync did not recognize verified local package");
+
+            // When current version == 1.0.1 -> UpToDate.
+            var service101 = new ClientUpdateService(Path.Combine(root, "client-101"),
+                new ClientVersionSnapshot(new SemVer(1, 0, 1, null, null), true, "已安装版本", null, IsInstalledBuild: true));
+            Assert((await service101.CheckAsync(endpoint)).Kind == UpdateCheckKind.UpToDate, "1.0.1 should be UpToDate");
+            Assert(latestHits > 0, "no manifest requests observed");
+        }
+        finally
+        {
+            TryDeleteDirectory(root);
+        }
+    }
+
+    private static async Task CheckStartupRecoveryAndPowerShellHelperAsync()
+    {
+        var root = CreateTempDirectory("recovery-ps");
+        try
+        {
+            var clientDir = Path.Combine(root, "client");
+            var v100Snap = new ClientVersionSnapshot(new SemVer(1, 0, 0, null, null), true, "便携版", null, IsInstalledBuild: false);
+            var v101Snap = new ClientVersionSnapshot(new SemVer(1, 0, 1, null, null), true, "已安装版本", null, IsInstalledBuild: true);
+
+            var oldDir = Path.Combine(UpdateStorage.UpdatesDirectory(clientDir), "1.0.1");
+            Directory.CreateDirectory(oldDir);
+            var pkg = Path.Combine(oldDir, "HarnessHub-Setup-1.0.1.exe");
+            var pkgBytes = Encoding.UTF8.GetBytes("synthetic-inno-installer");
+            File.WriteAllBytes(pkg, pkgBytes);
+            var pkgSha = Convert.ToHexStringLower(SHA256.HashData(pkgBytes));
+
+            // 1. Recovery succeeded at 1.0.1 cleans up pending-install and cached installer.
+            UpdateStorage.SavePendingInstall(clientDir, new PendingUpdateInstall
+            {
+                TargetVersion = "1.0.1",
+                PreviousVersion = "1.0.0",
+                PackagePath = pkg,
+                ExpectedSha256 = pkgSha,
+                ExpectedSizeBytes = pkgBytes.Length,
+                Status = "succeeded",
+                ExitCode = 0,
+                StartedAtUtc = DateTimeOffset.UtcNow
+            });
+            var recoveredOk = new ClientUpdateService(clientDir, v101Snap).ConsumeStartupRecovery();
+            Assert(recoveredOk is { Succeeded: true, ShouldOpenUpdateSettings: false }, "expected success recovery");
+            Assert(!File.Exists(UpdateStorage.PendingInstallPath(clientDir)) && !Directory.Exists(oldDir), "expected pending & old cache cleanup");
+
+            // 2. Recovery succeeded while still launched from old 1.0.0 portable copy warns to open installed copy.
+            UpdateStorage.SavePendingInstall(clientDir, new PendingUpdateInstall
+            {
+                TargetVersion = "1.0.1",
+                PreviousVersion = "1.0.0",
+                PackagePath = pkg,
+                ExpectedSha256 = pkgSha,
+                ExpectedSizeBytes = pkgBytes.Length,
+                Status = "succeeded",
+                ExitCode = 0,
+                StartedAtUtc = DateTimeOffset.UtcNow
+            });
+            var staleLaunchRecovery = new ClientUpdateService(clientDir, v100Snap).ConsumeStartupRecovery();
+            Assert(staleLaunchRecovery is { Succeeded: false, ShouldOpenUpdateSettings: true }, "stale 1.0.0 launch should prompt");
+
+            // 3. Real Windows PowerShell 5.1 (.NET Framework) verification:
+            //    - Ready handshake file created cleanly
+            //    - UTF-8 BOM preserves Chinese error text
+            //    - Parent PID wait timeout aborts without launching installer & writes pending state via File.Move AND File.Replace
+            var updatesDir = UpdateStorage.UpdatesDirectory(clientDir);
+            Directory.CreateDirectory(updatesDir);
+            Directory.CreateDirectory(oldDir);
+            File.WriteAllBytes(pkg, pkgBytes);
+            var scriptPath = Path.Combine(updatesDir, "run-update.ps1");
+            File.WriteAllText(scriptPath, WindowsUpdateInstallerLauncher.BuildUpdaterScript(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            var rawScriptBytes = File.ReadAllBytes(scriptPath);
+            Assert(rawScriptBytes.Length >= 3 && rawScriptBytes[0] == 0xEF && rawScriptBytes[1] == 0xBB && rawScriptBytes[2] == 0xBF,
+                "run-update.ps1 must have UTF-8 BOM");
+
+            var pendingPath = UpdateStorage.PendingInstallPath(clientDir);
+            var readyPath = Path.Combine(updatesDir, "ready-test.flag");
+            var argsPath = Path.Combine(updatesDir, "run-update-args.json");
+
+            // First write: target pending-install.json does not exist -> exercises File.Move, using current PID so wait times out in 1s.
+            if (File.Exists(pendingPath)) File.Delete(pendingPath);
+            var payloadObj = new WindowsUpdateInstallerLauncher.UpdateLaunchPayload(
+                Environment.ProcessId,
+                pkg,
+                UpdateManifestValidator.DefaultSilentArguments,
+                RequiresElevation: false,
+                RestartApplication: false,
+                FallbackExePath: Path.Combine(root, "nonexistent-fallback.exe"),
+                PendingFilePath: pendingPath,
+                ReadyFilePath: readyPath,
+                ParentWaitSeconds: 1,
+                TargetVersion: "1.0.1",
+                PreviousVersion: "1.0.0",
+                ExpectedSha256: pkgSha,
+                ExpectedSizeBytes: pkgBytes.Length,
+                StartedAtUtc: DateTimeOffset.UtcNow);
+            File.WriteAllText(argsPath, JsonSerializer.Serialize(payloadObj), new UTF8Encoding(false));
+
+            var psPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+            var psi1 = CreatePowerShellStartInfo(psPath, scriptPath, argsPath, updatesDir);
+            await WindowsUpdateInstallerLauncher.LaunchAndAwaitReadyAsync(psi1, readyPath, TimeSpan.FromSeconds(8), CancellationToken.None);
+            Assert(File.Exists(readyPath), "ready receipt file was not written before LaunchAndAwaitReadyAsync returned");
+            File.Delete(readyPath);
+
+            // Wait for PowerShell 1s parent timeout & File.Move completion.
+            await WaitForFileConditionAsync(() =>
+            {
+                var p = UpdateStorage.LoadPendingInstall(clientDir);
+                return p is not null && p.Status == "failed" && p.PackagePath == pkg;
+            }, TimeSpan.FromSeconds(8), "PS 5.1 timeout write failed (File.Move)");
+
+            // Second write over existing pending-install.json -> exercises .NET Framework File.Replace AND pre-launch SHA-256 tamper abort!
+            var deadPid = 999999; // non-existent PID exits wait loop immediately.
+            var tamperedBytes = (byte[])pkgBytes.Clone();
+            tamperedBytes[0] ^= 0x55;
+            File.WriteAllBytes(pkg, tamperedBytes);
+            var payloadTampered = payloadObj with { ParentPid = deadPid };
+            File.WriteAllText(argsPath, JsonSerializer.Serialize(payloadTampered), new UTF8Encoding(false));
+
+            var psi2 = CreatePowerShellStartInfo(psPath, scriptPath, argsPath, updatesDir);
+            await WindowsUpdateInstallerLauncher.LaunchAndAwaitReadyAsync(psi2, readyPath, TimeSpan.FromSeconds(8), CancellationToken.None);
+            await WaitForFileConditionAsync(() =>
+            {
+                var p = UpdateStorage.LoadPendingInstall(clientDir);
+                return p is not null &&
+                       p.Status == "failed" &&
+                       p.PackagePath == pkg &&
+                       p.ErrorMessage is not null &&
+                       p.ErrorMessage.Contains("SHA-256", StringComparison.Ordinal);
+            }, TimeSpan.FromSeconds(8), "PS 5.1 File.Replace + SHA-256 tamper check failed");
+
+            // Verify ready handshake aborts cleanly and keeps host alive when helper script fails before writing ready file.
+            var badScriptPath = Path.Combine(updatesDir, "bad-helper.ps1");
+            File.WriteAllText(badScriptPath, "exit 42", new UTF8Encoding(true));
+            if (File.Exists(readyPath)) File.Delete(readyPath);
+            var failedReady = false;
+            try
+            {
+                var badPsi = CreatePowerShellStartInfo(psPath, badScriptPath, argsPath, updatesDir);
+                await WindowsUpdateInstallerLauncher.LaunchAndAwaitReadyAsync(badPsi, readyPath, TimeSpan.FromSeconds(5), CancellationToken.None);
+            }
+            catch (InvalidOperationException)
+            {
+                failedReady = true;
+            }
+            Assert(failedReady, "failed helper did not reject LaunchAndAwaitReadyAsync before app exit");
+        }
+        finally
+        {
+            TryDeleteDirectory(root);
+        }
+    }
+
+    private static async Task CheckPortableChannelAsync()
+    {
+        var root = CreateTempDirectory("portable-channel");
+        try
+        {
+            const string version = "1.0.2";
+            const string zipName = "HarnessHub-Portable-1.0.2-win-x64.zip";
+            var bytes = Encoding.UTF8.GetBytes("fixed portable update transport fixture");
+            var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            var installer = CreateManifest(version, "HarnessHub-Setup-1.0.2.exe",
+                UpdatePackage.RoutePrefix + "HarnessHub-Setup-1.0.2.exe", sha, bytes.Length);
+            var portable = installer with
+            {
+                Package = installer.Package! with
+                {
+                    FileName = zipName,
+                    DownloadPath = UpdatePackage.RoutePrefix + zipName,
+                    ContentType = "application/zip",
+                    Install = new UpdateInstall { Kind = UpdateInstall.PortableKind, RestartApplication = true }
+                }
+            };
+            UpdateManifest? portableResponse = null;
+            var installerChecks = 0;
+            await using var server = await LoopbackServer.StartAsync(async context =>
+            {
+                switch (context.Path)
+                {
+                    case UpdateManifest.PortablePath when portableResponse is not null:
+                        await context.WriteJsonAsync(200, portableResponse);
+                        break;
+                    case UpdateManifest.InstallerPath:
+                        Interlocked.Increment(ref installerChecks);
+                        await context.WriteJsonAsync(200, installer);
+                        break;
+                    case UpdatePackage.RoutePrefix + zipName:
+                        await context.WriteBytesAsync(200, "application/zip", bytes);
+                        break;
+                    default:
+                        await context.WriteBytesAsync(404, "text/plain", []);
+                        break;
+                }
+            });
+            var snapshot = new ClientVersionSnapshot(new SemVer(1, 0, 1), true, "绿色版", null);
+            var launcher = new FakeLauncher();
+            var endpoint = new ServerEndpoint(server.BaseUrl, "fixed");
+            var green = new ClientUpdateService(root, snapshot, installerLauncher: launcher);
+            Assert((await green.CheckAsync(endpoint)).Kind == UpdateCheckKind.UnsupportedByServer,
+                "missing portable feed must not fall back to an elevated installer");
+            portableResponse = installer;
+            try
+            {
+                await green.CheckAsync(endpoint);
+                throw new InvalidOperationException("portable feed accepted an elevated installer");
+            }
+            catch (InvalidDataException) { }
+            Assert(installerChecks == 0, "a portable client queried the installer feed");
+            portableResponse = portable;
+            var update = await green.CheckAsync(endpoint);
+            Assert(update.Kind == UpdateCheckKind.Available && update.Manifest is { IsPortable: true, RequiresElevation: false },
+                "portable feed did not offer its ZIP");
+            var package = await green.DownloadAsync(endpoint, update.Manifest!, null, false, CancellationToken.None);
+            await green.InstallAsync(update.Manifest!, package, () => launcher.ExitRequested = true, CancellationToken.None);
+            Assert(launcher.Called && launcher.ExitRequested, "the portable ZIP did not reach the update helper");
+
+            var installed = new ClientUpdateService(root, snapshot with { IsInstalledBuild = true });
+            Assert((await installed.CheckAsync(endpoint)).Manifest is { IsPortable: false, RequiresElevation: true }
+                && installerChecks == 1, "installed desktop did not retain the installer feed");
+        }
+        finally
+        {
+            TryDeleteDirectory(root);
+        }
+    }
+
+    private static void CheckWpfUiAndThemes(string? screenshots)
+    {
+        var root = CreateTempDirectory("wpf-ui");
+        try
+        {
+            var payload = Encoding.UTF8.GetBytes("wpf-check-installer-binary");
+            var payloadSha = Convert.ToHexStringLower(SHA256.HashData(payload));
+            var uiTenantId = Guid.NewGuid();
+            var server = LoopbackServer.StartAsync(async ctx =>
+            {
+                if (ctx.Path == "/desktop/v1/connection")
+                {
+                    // Return incompatible contract_version to verify ChatView & 连接服务 "检查更新" buttons.
+                    await ctx.WriteJsonAsync(200, BuildProbeResult("0.0-incompatible", includeUpdates: true, uiTenantId));
+                    return;
+                }
+
+                if (ctx.Path == "/updates/latest.json")
+                {
+                    await ctx.WriteJsonAsync(200, CreateManifest("1.0.1", "HarnessHub-Setup-1.0.1.exe", "/updates/packages/HarnessHub-Setup-1.0.1.exe", payloadSha, payload.Length, minSupported: "1.0.0"));
+                    return;
+                }
+
+                if (ctx.Path == "/updates/packages/HarnessHub-Setup-1.0.1.exe")
+                {
+                    await ctx.WriteBytesAsync(200, "application/vnd.microsoft.portable-executable", payload);
+                    return;
+                }
+
+                await ctx.WriteBytesAsync(404, "text/plain", []);
+            }).GetAwaiter().GetResult();
+
+            try
+            {
+                var clientDir = Path.Combine(root, "client");
+                var store = new ServerConnectionStore(clientDir);
+                RunAsync(() => store.SaveAsync(new ServerEndpoint(server.BaseUrl, "hht." + uiTenantId.ToString("N") + ".abcdefghijklmnopqrstuvwxyz01234567", uiTenantId, "LocalTest")));
+
+                var launcher = new FakeLauncher();
+                var connection = new ServerConnection(store, Dispatcher.CurrentDispatcher);
+                var model = new MainWindowViewModel(connection, new AvatarStore(clientDir), updateLauncher: launcher);
+                model.Settings.IsReducedMotion = true;
+                model.Settings.Theme = ThemeChoice.Light;
+                model.Update.SetExitHandler(() => launcher.ExitRequested = true);
+
+                var mainWindow = Show(new ChatView { DataContext = model }, 920, 620);
+                try
+                {
+                    WaitTask(connection.ReconnectAsync());
+                    Drain();
+                    Assert(connection.IsIncompatible, "expected incompatible connection state for button visibility test");
+
+                    var updateButtonsOnChat = Descendants<Button>(mainWindow)
+                        .Where(b => Equals(b.Content, "检查更新") && b.IsVisible)
+                        .ToArray();
+                    Assert(updateButtonsOnChat.Length >= 1, "ChatView incompatible state did not reveal '检查更新' button");
+                }
+                finally
+                {
+                    mainWindow.Close();
+                }
+
+                // Render GroupRail + SettingsView + AllSettingsWindow under Light and Dark themes.
+                var rail = new GroupRail { DataContext = model };
+                var quickSettings = new SettingsView { DataContext = model };
+                model.IsSettingsOpen = true;
+                var shellHost = new StackPanel { Orientation = Orientation.Horizontal };
+                shellHost.Children.Add(rail);
+                shellHost.Children.Add(quickSettings);
+                var shellWindow = Show(shellHost, 420, 560);
+
+                var allSettings = new AllSettingsWindow(model, _ => { });
+                var appearance = new AppearanceManager(allSettings);
+                appearance.Apply(ThemeChoice.Light, false, false);
+                model.OpenUpdateSettings();
+                allSettings.ShowActivated = false;
+                allSettings.ShowInTaskbar = false;
+                allSettings.Show();
+                Drain();
+
+                try
+                {
+                    Assert(model.AllSettings.IsUpdateCategory, "OpenUpdateSettings did not select Update category");
+                    var checkBtn = (Button)allSettings.FindName("CheckUpdatesButton");
+                    Assert(checkBtn is not null && checkBtn.IsVisible, "CheckUpdatesButton not visible");
+
+                    // Trigger check on WPF dispatcher -> discovers 1.0.1 -> Available state & badges appear across AllSettings/GroupRail/SettingsView.
+                    WaitTask(model.Update.CheckAsync());
+                    Drain();
+                    Assert(model.Update.HasAvailableUpdate && model.Update.ShowUpdateCard, "available update card did not render");
+                    Assert(model.Update.IsPortableBuild, "test process should resolve as non-installed portable/dev build");
+                    var portableBanner = (TextBlock)allSettings.FindName("PortableMigrationBanner");
+                    Assert(portableBanner.IsVisible && portableBanner.Text.Contains("安装版", StringComparison.Ordinal),
+                        "portable migration banner missing");
+                    var quickUpdateButton = Descendants<Button>(quickSettings)
+                        .FirstOrDefault(b => string.Equals(b.GetValue(System.Windows.Automation.AutomationProperties.NameProperty) as string, "发现新版本，打开应用更新", StringComparison.Ordinal));
+                    Assert(quickUpdateButton is not null && quickUpdateButton.IsVisible, "SettingsView update shortcut button not visible");
+                    var railBadge = Descendants<System.Windows.Shapes.Ellipse>((DependencyObject)rail.FindName("SettingsAction"))
+                        .FirstOrDefault(e => e.IsVisible);
+                    Assert(railBadge is not null, "GroupRail SettingsAction update badge dot not visible");
+                    Save(allSettings, screenshots, "client-update-available-light.png");
+
+                    // Trigger download on WPF dispatcher -> verified ReadyToInstall -> UI shows Install button & Dark theme screenshot.
+                    WaitTask(model.Update.DownloadAsync());
+                    Drain();
+                    Assert(model.Update.IsReadyToInstall && model.Update.CanInstall, "downloaded package did not enter ReadyToInstall");
+                    var installBtn = (Button)allSettings.FindName("InstallUpdateButton");
+                    Assert(installBtn.IsVisible && Equals(installBtn.Content, "安装并转为安装版"), "portable install button caption mismatch");
+
+                    model.Settings.Theme = ThemeChoice.Dark;
+                    appearance.Apply(ThemeChoice.Dark, false, false);
+                    Drain();
+                    Save(allSettings, screenshots, "client-update-ready-dark.png");
+
+                    // Tamper package on disk before pressing Install -> launcher stays open & shows error!
+                    File.WriteAllBytes(model.Update.VerifiedPackagePath!, Encoding.UTF8.GetBytes("corrupt"));
+                    WaitTask(model.Update.InstallAsync());
+                    Drain();
+                    Assert(!launcher.ExitRequested && model.Update.HasError, "TOCTOU check did not abort install before exit");
+
+                    // Re-download & test clean launch exit request.
+                    WaitTask(model.Update.DownloadAsync(forceRedownload: true));
+                    Drain();
+                    WaitTask(model.Update.InstallAsync());
+                    Drain();
+                    Assert(launcher.Called && launcher.ExitRequested, "valid install did not invoke launcher and exit handler");
+                }
+                finally
+                {
+                    appearance.Apply(ThemeChoice.Light, false, false);
+                    allSettings.Close();
+                    shellWindow.Close();
+                    RunAsync(() => connection.DisposeAsync().AsTask());
+                }
+            }
+            finally
+            {
+                RunAsync(() => server.DisposeAsync().AsTask());
+            }
+        }
+        finally
+        {
+            TryDeleteDirectory(root);
+        }
+    }
+
+    private static ProcessStartInfo CreatePowerShellStartInfo(string psPath, string scriptPath, string argsPath, string workingDir)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = psPath,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = workingDir
+        };
+        psi.ArgumentList.Add("-NoProfile");
+        psi.ArgumentList.Add("-NonInteractive");
+        psi.ArgumentList.Add("-InputFormat");
+        psi.ArgumentList.Add("None");
+        psi.ArgumentList.Add("-ExecutionPolicy");
+        psi.ArgumentList.Add("Bypass");
+        psi.ArgumentList.Add("-File");
+        psi.ArgumentList.Add(scriptPath);
+        psi.ArgumentList.Add(argsPath);
+        return psi;
+    }
+
+    private static async Task WaitForFileConditionAsync(Func<bool> predicate, TimeSpan timeout, string errorMessage)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (predicate()) return;
+            await Task.Delay(50);
+        }
+
+        Assert(predicate(), errorMessage);
+    }
+
+    private static UpdateManifest CreateManifest(
+        string version,
+        string fileName,
+        string downloadPath,
+        string sha256,
+        long sizeBytes,
+        string? minSupported = null) => new()
+        {
+            SchemaVersion = 1,
+            Product = ContractInfo.ProductName,
+            Channel = "stable",
+            Version = version,
+            ReleasedAt = DateTimeOffset.Parse("2026-11-21T16:00:00Z"),
+            ReleaseNotes = "1. 新增应用内更新检查与安装恢复\n2. 桌面版统一采用 1.0.x 序列",
+            MinimumSupportedVersion = minSupported,
+            Package = new UpdatePackage
+            {
+                FileName = fileName,
+                DownloadPath = downloadPath,
+                Sha256 = sha256,
+                SizeBytes = sizeBytes,
+                ContentType = "application/vnd.microsoft.portable-executable",
+                Install = new UpdateInstall
+                {
+                    Kind = "inno-setup",
+                    SilentArguments = UpdateInstall.DefaultSilentArguments,
+                    RequiresElevation = true,
+                    RestartApplication = true
+                }
+            }
+        };
+
+    private static DesktopProbeResult BuildProbeResult(string contractVersion, bool includeUpdates, Guid? tenantId = null) => new(
+        new MetaView
+        {
+            ProductName = ContractInfo.ProductName,
+            ApplicationVersion = "1.0.1",
+            ContractVersion = contractVersion,
+            HubInstanceId = Guid.NewGuid(),
+            ServerTime = DateTimeOffset.UtcNow,
+            Entries = new MetaEntriesView
+            {
+                Http = true,
+                Mcp = true,
+                A2a = false,
+                EventStream = true,
+                Updates = includeUpdates
+            },
+            Limits = new MetaLimits
+            {
+                PageDefault = 50,
+                PageMax = 200,
+                TeamMembers = 32,
+                ActiveRunsPerProject = 8,
+                RootTaskDescendants = 64,
+                SpanDepth = 16,
+                SpansPerRun = 200,
+                CommandBodyBytes = 65536
+            },
+            UiCapabilities = [],
+            ProtocolSupport = []
+        },
+        new ApplicationInfo(ContractInfo.ProductName, contractVersion))
+    {
+        TenantId = tenantId
+    };
+
+    private static T RunAsync<T>(Func<Task<T>> action) => Task.Run(action).GetAwaiter().GetResult();
+    private static void RunAsync(Func<Task> action) => Task.Run(action).GetAwaiter().GetResult();
+
+    private static void WaitTask(Task task)
+    {
+        if (!task.IsCompleted)
+        {
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            var frame = new DispatcherFrame();
+            _ = task.ContinueWith(_ => dispatcher.BeginInvoke(() => frame.Continue = false), TaskScheduler.Default);
+            Dispatcher.PushFrame(frame);
+        }
+
+        task.GetAwaiter().GetResult();
+    }
+
+    private static Window Show(FrameworkElement content, double width, double height)
+    {
+        var window = new Window { Content = content, Width = width, Height = height, ShowInTaskbar = false, ShowActivated = false, Title = "HarnessHub client update check" };
+        window.Show();
+        Drain();
+        window.UpdateLayout();
+        Drain();
+        return window;
+    }
+
+    private static void Drain()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => frame.Continue = false);
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void Save(Window window, string? folder, string name)
+    {
+        if (folder is null) return;
+        window.UpdateLayout();
+        var content = (FrameworkElement)window.Content;
+        var bitmap = new RenderTargetBitmap((int)Math.Max(1, Math.Ceiling(content.ActualWidth)), (int)Math.Max(1, Math.Ceiling(content.ActualHeight)), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(content);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = File.Create(Path.Combine(folder, name));
+        encoder.Save(stream);
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+
+    private static string CreateTempDirectory(string label)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"HarnessHub-update-{label}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); }
+        catch { }
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private sealed class InlineProgress<T>(Action<T> callback) : IProgress<T>
+    {
+        public void Report(T value) => callback(value);
+    }
+
+    private sealed class FakeLauncher : IUpdateInstallerLauncher
+    {
+        public bool Called { get; private set; }
+        public bool ExitRequested { get; set; }
+
+        public async Task LaunchAndExitAsync(
+            ValidatedUpdateManifest manifest,
+            string verifiedPackagePath,
+            string clientDirectory,
+            SemVer currentVersion,
+            Action requestAppExit,
+            CancellationToken cancellationToken)
+        {
+            if (!await UpdateStorage.IsPackageVerifiedAsync(verifiedPackagePath, manifest.SizeBytes, manifest.Sha256Hex, cancellationToken))
+            {
+                throw new InvalidOperationException("安装包校验未通过，已保持当前客户端运行。");
+            }
+
+            Called = true;
+            requestAppExit();
+        }
+    }
+
+    private sealed class LoopbackServer : IAsyncDisposable
+    {
+        private readonly TcpListener listener;
+        private readonly Func<HttpCtx, Task> handler;
+        private readonly CancellationTokenSource cts = new();
+        private readonly Task acceptLoop;
+
+        private LoopbackServer(TcpListener listener, Func<HttpCtx, Task> handler)
+        {
+            this.listener = listener;
+            this.handler = handler;
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            BaseUrl = $"http://127.0.0.1:{port}";
+            acceptLoop = Task.Run(AcceptLoopAsync);
+        }
+
+        public string BaseUrl { get; }
+
+        public static Task<LoopbackServer> StartAsync(Func<HttpCtx, Task> handler)
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            return Task.FromResult(new LoopbackServer(listener, handler));
+        }
+
+        private async Task AcceptLoopAsync()
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                TcpClient client;
+                try { client = await listener.AcceptTcpClientAsync(cts.Token); }
+                catch { break; }
+
+                _ = Task.Run(() => HandleClientAsync(client));
+            }
+        }
+
+        private async Task HandleClientAsync(TcpClient client)
+        {
+            using (client)
+            await using (var stream = client.GetStream())
+            {
+                try
+                {
+                    var headersBuilder = new StringBuilder();
+                    var buffer = new byte[4096];
+                    var total = 0;
+                    var headerEnd = -1;
+                    while (headerEnd < 0 && total < 32768)
+                    {
+                        var read = await stream.ReadAsync(buffer.AsMemory(total, Math.Min(buffer.Length - total, 1024)), cts.Token);
+                        if (read == 0) return;
+                        total += read;
+                        var text = Encoding.ASCII.GetString(buffer, 0, total);
+                        headerEnd = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                        if (headerEnd >= 0) headersBuilder.Append(text[..headerEnd]);
+                    }
+
+                    if (headerEnd < 0) return;
+                    var lines = headersBuilder.ToString().Split("\r\n");
+                    var requestParts = lines[0].Split(' ', 3);
+                    var rawTarget = requestParts.Length > 1 ? requestParts[1] : "/";
+                    var qIndex = rawTarget.IndexOf('?');
+                    var path = qIndex >= 0 ? rawTarget[..qIndex] : rawTarget;
+
+                    var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var line in lines.Skip(1))
+                    {
+                        var colon = line.IndexOf(':');
+                        if (colon > 0) headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+                    }
+
+                    if (headers.TryGetValue("content-length", out var lenRaw) && int.TryParse(lenRaw, out var contentLen) && contentLen > 0)
+                    {
+                        var already = total - (headerEnd + 4);
+                        var remaining = contentLen - already;
+                        var sink = new byte[Math.Min(remaining, 4096)];
+                        while (remaining > 0)
+                        {
+                            var r = await stream.ReadAsync(sink.AsMemory(0, Math.Min(remaining, sink.Length)), cts.Token);
+                            if (r == 0) break;
+                            remaining -= r;
+                        }
+                    }
+
+                    await handler(new HttpCtx(stream, path, headers));
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            cts.Cancel();
+            try { listener.Stop(); } catch { }
+            try { await acceptLoop; } catch { }
+            cts.Dispose();
+        }
+    }
+
+    private sealed class HttpCtx(NetworkStream stream, string path, IReadOnlyDictionary<string, string> headers)
+    {
+        public string Path { get; } = path;
+        public IReadOnlyDictionary<string, string> Headers { get; } = headers;
+
+        public Task WriteJsonAsync<T>(int statusCode, T value)
+        {
+            var json = JsonSerializer.SerializeToUtf8Bytes(value, HarnessJson.Options);
+            return WriteBytesAsync(statusCode, "application/json; charset=utf-8", json);
+        }
+
+        public async Task WriteBytesAsync(int statusCode, string contentType, byte[] body)
+        {
+            var reason = statusCode == 200 ? "OK" : statusCode == 404 ? "Not Found" : "Error";
+            var head = $"HTTP/1.1 {statusCode} {reason}\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
+            var headBytes = Encoding.ASCII.GetBytes(head);
+            await stream.WriteAsync(headBytes);
+            if (body.Length > 0) await stream.WriteAsync(body);
+            await stream.FlushAsync();
+        }
+
+        public async Task WriteRedirectAsync(int statusCode, string location)
+        {
+            var head = $"HTTP/1.1 {statusCode} Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(head));
+            await stream.FlushAsync();
+        }
+
+        public async Task WriteRangeAsync(byte[] fullData, int start)
+        {
+            var len = fullData.Length - start;
+            var head = $"HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {start}-{fullData.Length - 1}/{fullData.Length}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(head));
+            await stream.WriteAsync(fullData.AsMemory(start, len));
+            await stream.FlushAsync();
+        }
+
+        public async Task WritePartialThenHoldAsync(byte[] fullData, int initialBytes, TaskCompletionSource chunkSignaled)
+        {
+            var head = $"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {fullData.Length}\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(head));
+            await stream.WriteAsync(fullData.AsMemory(0, initialBytes));
+            await stream.FlushAsync();
+            chunkSignaled.TrySetResult();
+            await Task.Delay(TimeSpan.FromSeconds(10));
+        }
+
+        public async Task WriteChunkedOverflowAsync(int bytesToSend)
+        {
+            var head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(head));
+            var chunk = new byte[4096];
+            Array.Fill(chunk, (byte)'x');
+            var sent = 0;
+            while (sent < bytesToSend)
+            {
+                var sizeHex = Encoding.ASCII.GetBytes($"{chunk.Length:x}\r\n");
+                await stream.WriteAsync(sizeHex);
+                await stream.WriteAsync(chunk);
+                await stream.WriteAsync("\r\n"u8.ToArray());
+                await stream.FlushAsync();
+                sent += chunk.Length;
+            }
+            await stream.WriteAsync("0\r\n\r\n"u8.ToArray());
+        }
+    }
+}

@@ -1,0 +1,340 @@
+// Per-project inbox_wake SSE wakeup: wakes only the target project's existing
+// poll flow, coalesces bursts while pulling without parallel reads, never
+// advances cursors from wake events, and falls back to polling on legacy Hubs.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createConnector } from '../connector.mjs';
+import { CODEX_HARNESS } from '../../codex-app-server/src/connector.mjs';
+
+const P1 = '11111111-1111-4111-8111-111111111111';
+const P2 = '22222222-2222-4222-8222-222222222222';
+const M1 = '33333333-3333-4333-8333-333333333333';
+const M2 = '44444444-4444-4444-8444-444444444444';
+const AGENT = '55555555-5555-4555-8555-555555555555';
+const CONN = '66666666-6666-4666-8666-666666666666';
+const HUB_ID = '77777777-7777-4777-8777-777777777777';
+const EVT1 = '88888888-8888-4888-8888-888888888881';
+const MSG1 = '99999999-9999-4999-8999-999999999991';
+const EVT2 = '88888888-8888-4888-8888-888888888882';
+const MSG2 = '99999999-9999-4999-8999-999999999992';
+const EVT3 = '88888888-8888-4888-8888-888888888883';
+const MSG3 = '99999999-9999-4999-8999-999999999993';
+const BR_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const BR_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const REQ_B = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+async function until(check, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('Synthetic fixture timeout');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+class Runtime extends EventEmitter {
+  constructor() {
+    super();
+    this.nextId = 0;
+    this.prompts = [];
+  }
+  async start() { return { name: 'codex-synthetic', version: '0.169.0' }; }
+  async open() { return `thread-${++this.nextId}`; }
+  async prompt(threadId, _text, { beforeInput }) {
+    await beforeInput();
+    this.prompts.push(threadId);
+    return { status: 'completed', finalAnswer: false };
+  }
+  getMetadata() { return {}; }
+  getPermissionMode() { return null; }
+  extensionsSupported() { return false; }
+  async close() {}
+  async stop() {}
+}
+
+async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSessions = false } = {}) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-inbox-wake-'));
+  const workspaceDir = path.join(dir, 'workspace');
+  await mkdir(workspaceDir);
+  const workspaceA = { generation: 0, request_id: null, requested_path: workspaceDir, history_after_event_seq: 0, state: 'pending',
+    ...(branchSessions ? { branch_id: BR_A, mode: 'fresh' } : {}) };
+  const workspaceB = { generation: 1, request_id: REQ_B, requested_path: workspaceDir, history_after_event_seq: 0, state: 'pending',
+    branch_id: BR_B, mode: 'fresh' };
+  const workspaceP2 = { generation: 0, request_id: null, requested_path: workspaceDir, history_after_event_seq: 0, state: 'pending',
+    ...(branchSessions ? { branch_id: BR_A, mode: 'fresh' } : {}) };
+  const runtime = new Runtime();
+  const projects = [
+    { project_id: P1, name: 'P1', conversation_kind: 'direct', membership_id: M1 },
+    { project_id: P2, name: 'P2', conversation_kind: 'direct', membership_id: M2 },
+  ];
+  const inboxes = new Map([[P1, []], [P2, []]]);
+  const pullCounts = new Map([[P1, 0], [P2, 0]]);
+  const inFlight = new Map([[P1, 0], [P2, 0]]);
+  const maxConcurrent = new Map([[P1, 0], [P2, 0]]);
+  const eventQueries = [];
+  const heldPulls = new Set();
+  let holdNextPull = null;
+
+  // Controllable SSE stream queue.
+  const frames = [];
+  let waitFrame = null;
+  const emitFrame = frame => {
+    frames.push(frame);
+    const resolve = waitFrame;
+    waitFrame = null;
+    resolve?.();
+  };
+
+  const hub = {
+    async loadContractVersion() {},
+    async meta() {
+      return {
+        hub_instance_id: HUB_ID,
+        entries: {
+          receiver_reports: true,
+          receiver_workspaces: true,
+          ...(workspaceEvents ? { receiver_workspace_events: true } : {}),
+          ...(branchSessions ? { conversation_branches: true, branch_sessions: true, receiver_workspace_intents: true } : {}),
+          action_outputs: true,
+          message_lookup: true,
+        },
+      };
+    },
+    async *events(url, query, { signal }) {
+      eventQueries.push({ url, query });
+      while (!signal.aborted) {
+        while (frames.length) yield frames.shift();
+        await new Promise(resolve => {
+          const wake = () => {
+            signal.removeEventListener('abort', wake);
+            resolve();
+          };
+          waitFrame = wake;
+          signal.addEventListener('abort', wake, { once: true });
+        });
+      }
+    },
+    async get(url, query = {}) {
+      if (url === '/api/v1/projects') return { projects: projects.map(({ membership_id: _, ...p }) => p) };
+      if (url === '/api/v1/receiver-workspaces') {
+        return {
+          connector_id: CONN,
+          receiver_instance_id: query.receiver_instance_id,
+          workspaces: [
+            { project_id: P1, membership_id: M1, branch_id: BR_A, workspace: workspaceA },
+            { project_id: P1, membership_id: M1, branch_id: BR_B, workspace: workspaceB },
+            { project_id: P2, membership_id: M2, branch_id: BR_A, workspace: workspaceP2 },
+          ],
+        };
+      }
+      for (const project of projects) {
+        if (url === `/api/v1/projects/${project.project_id}/members`) {
+          return { members: [{ membership_id: project.membership_id,
+            ...(branchSessions ? { workspace: project.project_id === P1 ? workspaceA : workspaceP2 } : {}) }] };
+        }
+        if (url === `/api/v1/projects/${project.project_id}/participation/context`) {
+          const workspace = project.project_id === P1
+            ? (query.branch_id === BR_B ? workspaceB : workspaceA)
+            : workspaceP2;
+          return {
+            project: { project_id: project.project_id, name: project.name, conversation_kind: project.conversation_kind },
+            membership_id: project.membership_id, agent_id: AGENT, connector_id: CONN,
+            context_version: '1', permissions: ['messages.send'], workspace,
+          };
+        }
+        if (url === `/api/v1/projects/${project.project_id}/snapshot`) return { event_cursor: 0 };
+        if (url === `/api/v1/projects/${project.project_id}/inbox`) {
+          pullCounts.set(project.project_id, pullCounts.get(project.project_id) + 1);
+          const active = inFlight.get(project.project_id) + 1;
+          inFlight.set(project.project_id, active);
+          maxConcurrent.set(project.project_id, Math.max(maxConcurrent.get(project.project_id), active));
+          try {
+            if (holdNextPull && holdNextPull.projectId === project.project_id) {
+              const gate = holdNextPull;
+              holdNextPull = null;
+              gate.entered = true;
+              await gate.release.promise;
+              heldPulls.delete(gate);
+            }
+            const items = inboxes.get(project.project_id).filter(item => item.event_seq > (query.after ?? 0));
+            return { items };
+          } finally {
+            inFlight.set(project.project_id, inFlight.get(project.project_id) - 1);
+          }
+        }
+        if (url.startsWith(`/api/v1/projects/${project.project_id}/messages/`)) {
+          return { message_id: url.split('/').at(-1), body: 'Synthetic wake input', kind: 'text', author_agent_id: null };
+        }
+        if (url.startsWith(`/api/v1/projects/${project.project_id}/actions/`)) {
+          return { items: [] };
+        }
+      }
+      throw new Error(`Unexpected synthetic GET: ${url}`);
+    },
+    async command() { return { data: {} }; },
+  };
+
+  const connector = await createConnector({
+    config: {
+      harness: CODEX_HARNESS,
+      hub: { baseUrl: 'http://synthetic.invalid', token: 'synthetic' },
+      stateDir: path.join(dir, 'state'),
+      codex: { executable: 'codex', home: path.join(dir, 'home'), workspace: workspaceDir },
+      poll: { inboxMs, discoveryMs: 60000, backoffMs: [1], promptTimeoutMs: 500, permissionTimeoutMs: 500 },
+    },
+    hub,
+    runtime,
+    log: { info() {}, warn() {}, error() {} },
+  });
+  t.after(async () => {
+    for (const gate of heldPulls) gate.release.resolve();
+    await connector.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const settled = route => Boolean(route && !route.busy && (inboxMs <= 100 || route.pollDelay === inboxMs));
+  await until(() => pullCounts.get(P1) >= 1 && pullCounts.get(P2) >= 1
+    && settled(connector.routes.get(P1)) && settled(connector.routes.get(P2))
+    && (!branchSessions || (connector.routes.get(`${P1}:${BR_B}`)?.workspace?.receipt?.state === 'ready'
+      && settled(connector.routes.get(`${P1}:${BR_B}`)))));
+  if (workspaceEvents) await until(() => eventQueries.length >= 1);
+
+  return {
+    connector, runtime, inboxes, pullCounts, maxConcurrent, eventQueries, emitFrame,
+    holdPull(projectId) {
+      const gate = { projectId, entered: false, release: Promise.withResolvers() };
+      heldPulls.add(gate);
+      holdNextPull = gate;
+      return gate;
+    },
+  };
+}
+
+test('inbox_wake subscribes with inbox_wake=true, wakes only the target project immediately, and never advances cursors directly', async t => {
+  const f = await setup(t, { inboxMs: 60000, workspaceEvents: true });
+  assert.equal(f.eventQueries[0].url, '/api/v1/receiver-workspaces/events');
+  assert.equal(f.eventQueries[0].query.inbox_wake, 'true');
+
+  const p1Before = f.pullCounts.get(P1);
+  const p2Before = f.pullCounts.get(P2);
+
+  // An inbox_wake with no inbox items triggers a pull for P1 only and leaves cursor at 0.
+  f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
+  await until(() => f.pullCounts.get(P1) === p1Before + 1 && !f.connector.routes.get(P1).busy);
+  assert.equal(f.pullCounts.get(P2), p2Before, 'unrelated project P2 must not be woken');
+  assert.equal(f.connector.store.cursor(P1), 0, 'inbox_wake alone must never advance cursor');
+
+  // Now enqueue a real inbox event on P1 and wake P1: delivered immediately despite 60s inboxMs.
+  f.inboxes.get(P1).push({
+    event_id: EVT1, event_seq: 1, event_type: 'message.created', entity_id: MSG1,
+    payload: JSON.stringify({ message_id: MSG1 }),
+  });
+  f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
+  await until(() => f.connector.store.event(EVT1)?.state === 'completed' && !f.connector.routes.get(P1).busy);
+  assert.equal(f.connector.store.cursor(P1), 1);
+  assert.equal(f.pullCounts.get(P2), p2Before, 'P2 still stays untouched');
+  assert.equal(f.maxConcurrent.get(P1), 1);
+});
+
+test('burst inbox_wake events while pulling coalesce into one follow-up pull without parallel inbox reads', async t => {
+  const f = await setup(t, { inboxMs: 60000, workspaceEvents: true });
+  const p1Before = f.pullCounts.get(P1);
+
+  const gate = f.holdPull(P1);
+  f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
+  await until(() => gate.entered);
+
+  // Deliver a new message and fire 4 wake events while the first pull is still in flight.
+  f.inboxes.get(P1).push({
+    event_id: EVT2, event_seq: 2, event_type: 'message.created', entity_id: MSG2,
+    payload: JSON.stringify({ message_id: MSG2 }),
+  });
+  for (let i = 0; i < 4; i++) {
+    f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
+  }
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(f.pullCounts.get(P1), p1Before + 1, 'no parallel inbox pull may start while one is in flight');
+  assert.equal(f.maxConcurrent.get(P1), 1);
+
+  gate.release.resolve();
+  await until(() => f.connector.store.event(EVT2)?.state === 'completed');
+  await until(() => !f.connector.routes.get(P1).busy);
+  await new Promise(resolve => setTimeout(resolve, 40));
+
+  assert.equal(f.pullCounts.get(P1), p1Before + 2, 'burst wakes during an in-flight pull coalesce into exactly one follow-up pull');
+  assert.equal(f.maxConcurrent.get(P1), 1);
+});
+
+test('legacy Hub without inbox_wake events continues polling on inboxMs and delivers normally', async t => {
+  const f = await setup(t, { inboxMs: 30, workspaceEvents: false });
+  assert.equal(f.eventQueries.length, 0);
+  f.inboxes.get(P1).push({
+    event_id: EVT1, event_seq: 1, event_type: 'message.created', entity_id: MSG1,
+    payload: JSON.stringify({ message_id: MSG1 }),
+  });
+  await until(() => f.connector.store.event(EVT1)?.state === 'completed' && !f.connector.routes.get(P1).busy);
+  assert.equal(f.connector.store.cursor(P1), 1);
+});
+
+test('multi-branch project shares one inbox GET per wake, coalesces burst wakes into one trailing pull, and keeps legacy polling fallback', async t => {
+  const f = await setup(t, { inboxMs: 60000, workspaceEvents: true, branchSessions: true });
+  const routeA = f.connector.routes.get(P1);
+  const routeB = f.connector.routes.get(`${P1}:${BR_B}`);
+  assert.ok(routeA?.threadId && routeB?.threadId && routeA.threadId !== routeB.threadId, 'two active branches must be open');
+
+  const p1Before = f.pullCounts.get(P1);
+  const p2Before = f.pullCounts.get(P2);
+
+  // One wake delivers persisted items to BOTH active branches with a single inbox GET.
+  f.inboxes.get(P1).push(
+    { event_id: EVT1, event_seq: 1, event_type: 'message.created', entity_id: MSG1, branch_id: BR_A, payload: JSON.stringify({ message_id: MSG1 }) },
+    { event_id: EVT2, event_seq: 2, event_type: 'message.created', entity_id: MSG2, branch_id: BR_B, payload: JSON.stringify({ message_id: MSG2 }) },
+  );
+  f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
+  await until(() => f.connector.store.event(EVT1)?.state === 'completed'
+    && f.connector.store.event(EVT2)?.state === 'completed'
+    && !routeA.busy && !routeB.busy && !f.connector.projectWakes.has(P1));
+  await new Promise(resolve => setTimeout(resolve, 40));
+
+  assert.equal(f.pullCounts.get(P1), p1Before + 1, 'two active branches must share exactly one inbox GET for a project wake');
+  assert.equal(f.pullCounts.get(P2), p2Before, 'unrelated project P2 must remain untouched');
+  assert.equal(f.connector.store.cursor(P1), 2);
+  assert.deepEqual(new Set(f.runtime.prompts), new Set([routeA.threadId, routeB.threadId]));
+  assert.equal(f.maxConcurrent.get(P1), 1);
+
+  // Burst wakes during an in-flight project wake pull coalesce into exactly one trailing GET across both branches.
+  const gate = f.holdPull(P1);
+  f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
+  await until(() => gate.entered);
+
+  f.inboxes.get(P1).push(
+    { event_id: EVT3, event_seq: 3, event_type: 'message.created', entity_id: MSG3, branch_id: BR_B, payload: JSON.stringify({ message_id: MSG3 }) },
+  );
+  for (let i = 0; i < 4; i++) {
+    f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
+  }
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(f.pullCounts.get(P1), p1Before + 2, 'no parallel GET while the shared wake pull is in flight');
+
+  gate.release.resolve();
+  await until(() => f.connector.store.event(EVT3)?.state === 'completed'
+    && !routeA.busy && !routeB.busy && !f.connector.projectWakes.has(P1));
+  await new Promise(resolve => setTimeout(resolve, 40));
+
+  assert.equal(f.pullCounts.get(P1), p1Before + 3, 'in-flight pull + coalesced trailing pull must total exactly 2 GETs across both branches');
+  assert.equal(f.connector.store.cursor(P1), 3);
+  assert.equal(f.maxConcurrent.get(P1), 1);
+
+  // Legacy Hub fallback with two active branches (no SSE events) still polls on inboxMs and delivers both branches.
+  const legacy = await setup(t, { inboxMs: 30, workspaceEvents: false, branchSessions: true });
+  legacy.inboxes.get(P1).push(
+    { event_id: EVT1, event_seq: 1, event_type: 'message.created', entity_id: MSG1, branch_id: BR_A, payload: JSON.stringify({ message_id: MSG1 }) },
+    { event_id: EVT2, event_seq: 2, event_type: 'message.created', entity_id: MSG2, branch_id: BR_B, payload: JSON.stringify({ message_id: MSG2 }) },
+  );
+  await until(() => legacy.connector.store.event(EVT1)?.state === 'completed'
+    && legacy.connector.store.event(EVT2)?.state === 'completed'
+    && legacy.connector.store.cursor(P1) === 2);
+  assert.equal(legacy.connector.store.cursor(P1), 2);
+});

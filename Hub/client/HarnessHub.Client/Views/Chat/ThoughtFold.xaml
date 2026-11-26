@@ -1,0 +1,51 @@
+<!-- 回复下方折叠的“思考过程”（acp-participation §15.2）：默认收起，只显示字数；点开后读一次全文。浅一档的稳定底色、小一号字、保留换行、可选中复制，过长时区域内滚动。展开不做动画。 -->
+<UserControl x:Class="HarnessHub.Client.Views.Chat.ThoughtFold"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Focusable="False">
+    <UserControl.Resources>
+        <!-- 只读、可选中；和 SelectableText 一样无边框，但允许区域内纵向滚动 -->
+        <Style x:Key="ThoughtText" TargetType="TextBox" BasedOn="{StaticResource SelectableText}">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="AcceptsReturn" Value="True" />
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+            <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <StackPanel>
+        <!-- 列表项里的按钮不占 Tab；键盘用消息菜单（菜单键）里的“展开思考过程” -->
+        <Button Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Padding="8,3" MinHeight="26" FontSize="12" Focusable="False"
+                Command="{Binding ToggleCommand}" AutomationProperties.Name="{Binding AccessibleName}">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="&#xE82F;" Style="{StaticResource Text.Icon}" FontSize="11" Margin="0,1,6,0" VerticalAlignment="Center"
+                           Foreground="{DynamicResource Brush.TextMuted}" />
+                <TextBlock Text="{Binding ToggleText}" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding Chevron}" Style="{StaticResource Text.Icon}" FontSize="9" Margin="6,1,0,0" VerticalAlignment="Center"
+                           Foreground="{DynamicResource Brush.TextMuted}" />
+            </StackPanel>
+        </Button>
+
+        <Border Margin="4,2,0,2" Padding="12,8,6,8" CornerRadius="12" HorizontalAlignment="Left" MaxWidth="640"
+                Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                PreviewMouseWheel="OnBodyPreviewMouseWheel"
+                Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
+            <Grid>
+                <TextBlock Text="{Binding PlaceholderText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,6,0"
+                           Visibility="{Binding HasText, Converter={StaticResource CollapsedWhen}}" />
+                <TextBox x:Name="Body" Style="{StaticResource ThoughtText}" Text="{Binding Text, Mode=OneWay}" MaxHeight="260" Padding="0,0,6,0"
+                         AutomationProperties.Name="思考过程全文"
+                         Visibility="{Binding HasText, Converter={StaticResource VisibleWhen}}" />
+            </Grid>
+        </Border>
+    </StackPanel>
+</UserControl>

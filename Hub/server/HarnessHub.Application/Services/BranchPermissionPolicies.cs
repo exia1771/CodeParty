@@ -1,0 +1,129 @@
+using HarnessHub.Application.Abstractions;
+using HarnessHub.Application.Commands;
+using HarnessHub.Application.Errors;
+using HarnessHub.Contracts.Receivers;
+using HarnessHub.Domain;
+
+namespace HarnessHub.Application.Services;
+
+internal static class BranchPermissionPolicies
+{
+    public static string? SelectedMode(IDataSession session, Guid branchId, Guid membershipId)
+    {
+        var memberOverride = session.Query<BranchPermissionOverride>().SingleOrDefault(item => item.BranchId == branchId && item.MembershipId == membershipId);
+        return memberOverride?.PermissionMode ?? session.Query<ConversationBranch>().SingleOrDefault(item => item.BranchId == branchId)?.DefaultPermissionMode;
+    }
+
+    private static BranchPermissionOverride? Override(IDataSession session, Guid branchId, Guid membershipId) =>
+        session.Query<BranchPermissionOverride>().SingleOrDefault(item => item.BranchId == branchId && item.MembershipId == membershipId);
+
+    internal static ReceiverReport? Report(IDataSession session, ProjectMember member) =>
+        member.ParticipationConnectorId is not { } connector ? null : session.Query<ReceiverReport>()
+            .SingleOrDefault(item => item.ProjectId == member.ProjectId && item.MembershipId == member.MembershipId && item.ConnectorId == connector);
+
+    internal static bool Supports(ReceiverReportCommand? report, string capability) =>
+        report?.Capabilities.TryGetValue(capability, out var value) == true && value.State == ReceiverCapabilityStates.Supported;
+
+    /// <summary>A common preference is durable even when this receiver cannot select it on session creation.</summary>
+    public static string? SessionMode(IDataSession session, Guid branchId, ProjectMember member)
+    {
+        // Retain the existing explicitly selected per-member API behaviour. Common
+        // selections clear those overrides and use capability-filtered inheritance.
+        if (Override(session, branchId, member.MembershipId) is { } memberOverride) return memberOverride.PermissionMode;
+        return Supports(ReceiverTurnControls.Read(Report(session, member)), ReceiverCapabilityKeys.SessionPermissionModes)
+            ? SelectedMode(session, branchId, member.MembershipId) : null;
+    }
+
+    public static bool PreserveSessionMode(IDataSession session, Guid branchId, ProjectMember member) =>
+        Override(session, branchId, member.MembershipId) is not null ||
+        Supports(ReceiverTurnControls.Read(Report(session, member)), ReceiverCapabilityKeys.SessionPermissionModes);
+
+    private static bool CanApplyCommonMode(IDataSession session, IRouteSession route, ReceiverReport? currentReport)
+    {
+        var member = route as ProjectMember ?? session.Query<ProjectMember>().Single(item => item.MembershipId == route.MembershipId);
+        var report = currentReport ?? Report(session, member);
+        var state = ReceiverTurnControls.Read(report);
+        var supportsSession = Supports(state, ReceiverCapabilityKeys.SessionPermissionModes);
+        if (!BranchSessions.IsOpen(route)) return supportsSession;
+        if (!Supports(state, ReceiverCapabilityKeys.LivePermissionModes)) return false;
+        if (supportsSession) return true;
+        // A live-only controller may update a ready existing native session, but
+        // must not receive a creation-time mode while it is still starting.
+        var receipt = WorkspaceBindings.Receipt(route);
+        if (receipt is not { State: "ready" } || receipt.Generation != route.SessionGeneration || receipt.RequestId != route.SessionRequestId) return false;
+        return route is BranchSession branch
+            ? branch.ReportInstanceId == report?.ReceiverInstanceId && ReceiverTurnControls.ReadBranch(branch)?.Session == ReceiverSessionStates.Ready
+            : state?.Session == ReceiverSessionStates.Ready;
+    }
+
+    public static bool Reconcile(IDataSession session, IRouteSession route, Guid branchId, bool retryFailed = false, ReceiverReport? currentReport = null)
+    {
+        if (Override(session, branchId, route.MembershipId) is null && !CanApplyCommonMode(session, route, currentReport)) return false;
+        var selected = SelectedMode(session, branchId, route.MembershipId);
+        var effective = selected ?? ReceiverPermissionModes.WorkspaceWrite;
+        // Preserve the untouched implicit baseline. Clearing a full-access override,
+        // however, must explicitly request the inherited workspace_write mode.
+        var retry = retryFailed && WorkspaceBindings.Receipt(route)?.PermissionChange is { State: "failed" } failed && failed.Revision == route.PermissionRevision;
+        if (!retry && (route.PermissionMode == effective || selected is null && route.PermissionMode is null)) return false;
+        route.RequestPermissionMode(effective);
+        return true;
+    }
+
+    public static void ReconcileBase(IDataSession session, ProjectMember member)
+    {
+        var project = session.Query<Project>().SingleOrDefault(item => item.Id == member.ProjectId);
+        if (project is not null) Reconcile(session, member, BranchSessions.BaseBranch(member, project));
+    }
+
+    public static void ReconcileMemberAfterReport(CommandContext context, ProjectMember member, ReceiverReport report)
+    {
+        var project = context.Session.Query<Project>().Single(item => item.Id == member.ProjectId);
+        ReconcileAndNotify(context, member, member, BranchSessions.BaseBranch(member, project), currentReport: report);
+        var branches = context.Session.Query<ConversationBranch>().Where(item => item.ProjectId == member.ProjectId && item.DeletedAt == null)
+            .Select(item => item.BranchId).ToHashSet();
+        foreach (var route in context.Session.Query<BranchSession>().Where(item => item.ProjectId == member.ProjectId &&
+            item.MembershipId == member.MembershipId && item.ConnectorId == member.ParticipationConnectorId).ToList())
+            if (branches.Contains(route.BranchId)) ReconcileAndNotify(context, member, route, route.BranchId, currentReport: report);
+    }
+
+    private static void ReconcileAndNotify(CommandContext context, ProjectMember member, IRouteSession route, Guid branchId, bool retryFailed = false, ReceiverReport? currentReport = null)
+    {
+        if (Reconcile(context.Session, route, branchId, retryFailed, currentReport))
+            context.Emit("receiver.permission_mode_requested", member.AgentId, null, new
+            { membership_id = member.MembershipId, branch_id = branchId, generation = route.SessionGeneration, permission_revision = route.PermissionRevision });
+    }
+
+    public static void SetOverride(CommandContext context, ConversationBranch branch, Guid membershipId, string? mode)
+    {
+        var row = context.Session.Query<BranchPermissionOverride>().SingleOrDefault(item => item.BranchId == branch.BranchId && item.MembershipId == membershipId);
+        if (mode is null)
+        {
+            if (row is not null) context.Session.Remove(row);
+        }
+        else if (row is null) context.Session.Add(BranchPermissionOverride.Create(branch.ProjectId, branch.BranchId, membershipId, mode));
+        else row.SetMode(mode);
+        branch.TouchPermissionSettings();
+    }
+
+    public static void ValidateMode(string? mode, bool allowFollow = false)
+    {
+        if (allowFollow && mode is null) return;
+        if (mode is not (ReceiverPermissionModes.WorkspaceWrite or ReceiverPermissionModes.FullAccess))
+            throw Fail.Validation("Choose workspace_write, full_access, or follow the session where allowed.", "permission_mode");
+    }
+
+    public static void Changed(CommandContext context, ConversationBranch branch) =>
+        context.Emit("conversation.permission_settings_changed", branch.BranchId, null,
+            new { branch_id = branch.BranchId, version = branch.PermissionSettingsVersion });
+
+    public static void ReconcileBranch(CommandContext context, Project project, ConversationBranch branch, Guid? membershipId = null, bool followersOnly = false, bool retryFailed = false)
+    {
+        foreach (var member in context.Session.Query<ProjectMember>().Where(item => item.ProjectId == project.Id).ToList())
+        {
+            if (membershipId is not null && member.MembershipId != membershipId) continue;
+            if (followersOnly && context.Session.Query<BranchPermissionOverride>().Any(item => item.BranchId == branch.BranchId && item.MembershipId == member.MembershipId)) continue;
+            var route = BranchSessions.Find(context.Session, member, project, branch.BranchId);
+            if (route is not null) ReconcileAndNotify(context, member, route, branch.BranchId, retryFailed);
+        }
+    }
+}

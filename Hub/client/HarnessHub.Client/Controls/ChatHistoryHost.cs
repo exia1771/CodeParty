@@ -1,0 +1,485 @@
+using System.Collections;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels;
+
+namespace HarnessHub.Client.Controls;
+
+/// <summary>
+/// Keeps a small number of native history trees alive without rebinding their documents to
+/// another conversation. Only the active history is attached to the window's visual tree.
+/// </summary>
+public sealed class ChatHistoryHost : Decorator
+{
+    public const int CacheCapacity = 3;
+
+    public static readonly DependencyProperty SelectedGroupProperty = DependencyProperty.Register(
+        nameof(SelectedGroup), typeof(GroupViewModel), typeof(ChatHistoryHost), new PropertyMetadata(null, OnHistoryChanged));
+
+    public static readonly DependencyProperty HistoryTemplateProperty = DependencyProperty.Register(
+        nameof(HistoryTemplate), typeof(DataTemplate), typeof(ChatHistoryHost), new PropertyMetadata(null, OnTemplateChanged));
+
+    public static readonly DependencyProperty PopOutCommandProperty = DependencyProperty.Register(
+        nameof(PopOutCommand), typeof(ICommand), typeof(ChatHistoryHost), new PropertyMetadata(null, OnCommandsChanged));
+
+    public static readonly DependencyProperty AvailableGroupsProperty = DependencyProperty.Register(
+        nameof(AvailableGroups), typeof(IEnumerable), typeof(ChatHistoryHost), new PropertyMetadata(null, OnAvailableGroupsChanged));
+
+    private static readonly DependencyPropertyKey ActiveListPropertyKey = DependencyProperty.RegisterReadOnly(
+        nameof(ActiveList), typeof(ListBox), typeof(ChatHistoryHost), new PropertyMetadata(null));
+
+    public static readonly DependencyProperty ActiveListProperty = ActiveListPropertyKey.DependencyProperty;
+
+    public static readonly DependencyProperty ActiveUnseenCountProperty = DependencyProperty.Register(
+        nameof(ActiveUnseenCount), typeof(int), typeof(ChatHistoryHost), new PropertyMetadata(0));
+
+    private static readonly DependencyPropertyKey IsPreparingPropertyKey = DependencyProperty.RegisterReadOnly(
+        nameof(IsPreparing), typeof(bool), typeof(ChatHistoryHost), new PropertyMetadata(false));
+
+    public static readonly DependencyProperty IsPreparingProperty = IsPreparingPropertyKey.DependencyProperty;
+
+    private readonly Dictionary<GroupViewModel, Entry> cache = [];
+    private readonly LinkedList<GroupViewModel> recency = [];
+    private INotifyCollectionChanged? observedGroups;
+    private DispatcherOperation? ownerRefresh;
+    private DispatcherOperation? reveal;
+    private DispatcherOperation? revealNudge;
+    private EventHandler? preparedFrame;
+    private GroupViewModel? requestedGroup;
+    private GroupViewModel? observedGroup;
+    private int transitionVersion;
+    private int revealNudges;
+
+    public ChatHistoryHost()
+    {
+        DataContextChanged += (_, _) =>
+        {
+            ownerRefresh?.Abort();
+            ClearCache();
+            PrepareFor(SelectedGroup);
+            if (IsLoaded)
+            {
+                // Re-evaluate after the new owner's Group and command bindings have propagated,
+                // including the case where both owners happen to select the same Group instance.
+                ownerRefresh = Dispatcher.BeginInvoke(DispatcherPriority.DataBind, () =>
+                {
+                    ownerRefresh = null;
+                    ShowHistory();
+                });
+            }
+        };
+        Loaded += (_, _) =>
+        {
+            ObserveGroups();
+            ShowHistory();
+        };
+        LayoutUpdated += (_, _) => QueueReveal();
+        AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => QueueReveal()));
+        Unloaded += (_, _) =>
+        {
+            ownerRefresh?.Abort();
+            ownerRefresh = null;
+            StopObservingGroups();
+            ClearCache();
+            PrepareFor(null);
+        };
+    }
+
+    public GroupViewModel? SelectedGroup
+    {
+        get => (GroupViewModel?)GetValue(SelectedGroupProperty);
+        set => SetValue(SelectedGroupProperty, value);
+    }
+
+    public DataTemplate? HistoryTemplate
+    {
+        get => (DataTemplate?)GetValue(HistoryTemplateProperty);
+        set => SetValue(HistoryTemplateProperty, value);
+    }
+
+    public ICommand? PopOutCommand
+    {
+        get => (ICommand?)GetValue(PopOutCommandProperty);
+        set => SetValue(PopOutCommandProperty, value);
+    }
+
+    /// <summary>Optional owner inventory; removal evicts even an inactive conversation immediately.</summary>
+    public IEnumerable? AvailableGroups
+    {
+        get => (IEnumerable?)GetValue(AvailableGroupsProperty);
+        set => SetValue(AvailableGroupsProperty, value);
+    }
+
+    public ListBox? ActiveList => (ListBox?)GetValue(ActiveListProperty);
+
+    public int ActiveUnseenCount => (int)GetValue(ActiveUnseenCountProperty);
+
+    public int CachedListCount => cache.Count;
+
+    public bool IsPreparing => (bool)GetValue(IsPreparingProperty);
+
+    /// <summary>Synchronously cover the previous history, before the owner's selection notification.</summary>
+    public void PrepareFor(GroupViewModel? group)
+    {
+        transitionVersion++;
+        revealNudges = 0;
+        CancelReveal();
+        requestedGroup = group;
+        if (!ReferenceEquals(observedGroup, group))
+        {
+            if (observedGroup is not null)
+                PropertyChangedEventManager.RemoveHandler(observedGroup, OnHistoryLoadingChanged, nameof(GroupViewModel.IsHistoryLoading));
+            observedGroup = group;
+            if (group is not null)
+                PropertyChangedEventManager.AddHandler(group, OnHistoryLoadingChanged, nameof(GroupViewModel.IsHistoryLoading));
+        }
+        SetValue(IsPreparingPropertyKey, group is not null);
+        InvalidateVisual();
+        if (group is not null && IsLoaded)
+        {
+            var version = transitionVersion;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                if (version == transitionVersion && IsPreparing) QueueReveal();
+            });
+        }
+    }
+
+    internal void NotifyContentPrepared()
+    {
+        if (IsPreparing) QueueReveal();
+    }
+
+    private void OnHistoryLoadingChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (observedGroup?.IsHistoryLoading == true) PrepareFor(observedGroup);
+        InvalidateArrange();
+        QueueReveal();
+    }
+
+    private bool IsBindingAndLayoutReady() => IsLoaded && requestedGroup is { IsHistoryLoading: false } group &&
+        ReferenceEquals(group, SelectedGroup) && cache.TryGetValue(group, out var entry) &&
+        ReferenceEquals(entry.List, ActiveList) && ReferenceEquals(Child, entry.List) &&
+        ReferenceEquals(entry.List.ItemsSource, group.TimelineItems) && entry.List.IsLoaded &&
+        entry.List.IsMeasureValid && entry.List.IsArrangeValid &&
+        !HasPreparingVisibleMessages(entry.List);
+
+    private bool IsTargetReady()
+    {
+        if (!IsBindingAndLayoutReady()) return false;
+        if (revealNudges >= 8) return true;
+        var list = cache[requestedGroup!].List;
+        return list.Items.Count == 0 || !ChatScroll.FollowsEnd(list) ||
+            list.ItemContainerGenerator.ContainerFromIndex(list.Items.Count - 1) is FrameworkElement &&
+            FindViewer(list) is { } viewer && viewer.ScrollableHeight - viewer.VerticalOffset <= 1;
+    }
+
+    private static bool HasPreparingVisibleMessages(ListBox list)
+    {
+        if (FindViewer(list) is not { } viewer || FindItemsHost(list) is not { } panel) return false;
+        foreach (var row in panel.Children.OfType<FrameworkElement>())
+        {
+            if (!row.IsVisible || list.ItemContainerGenerator.ItemFromContainer(row) == DependencyProperty.UnsetValue) continue;
+            var top = row.TranslatePoint(default, viewer).Y;
+            // The message body can still have zero height before its first semantic chunk. Its
+            // realized row, including avatar/header/margins, determines whether the reader needs it.
+            if (top > viewer.ViewportHeight || top + Math.Max(1, row.ActualHeight) <= 0) continue;
+            if (HasPreparingBody(row)) return true;
+        }
+        return false;
+    }
+
+    private static bool HasPreparingBody(DependencyObject parent)
+    {
+        if (parent is SelectableMessage { IsVisible: true } body && RichText.GetIsPreparing(body)) return true;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+            if (HasPreparingBody(VisualTreeHelper.GetChild(parent, index))) return true;
+        return false;
+    }
+
+    private static VirtualizingPanel? FindItemsHost(DependencyObject parent)
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is VirtualizingPanel panel) return panel;
+            if (FindItemsHost(child) is { } nested) return nested;
+        }
+        return null;
+    }
+
+    private void QueueReveal()
+    {
+        if (!IsPreparing || preparedFrame is not null || reveal is not null) return;
+        if (!IsTargetReady())
+        {
+            NudgeEndScrollIfReady();
+            return;
+        }
+        var version = transitionVersion;
+        TimeSpan? previousFrame = null;
+        preparedFrame = (_, args) =>
+        {
+            // Complete one target composition pass behind the solid cover, then unmask on the
+            // subsequent dispatcher turn. A second covered frame added latency without changing
+            // the identity, loading, layout and final-offset checks below.
+            // WPF may raise Rendering repeatedly for the same composition timestamp.
+            if (args is RenderingEventArgs frame)
+            {
+                if (previousFrame == frame.RenderingTime) return;
+                previousFrame = frame.RenderingTime;
+            }
+            CompositionTarget.Rendering -= preparedFrame;
+            preparedFrame = null;
+            reveal = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                reveal = null;
+                if (version == transitionVersion && IsTargetReady()) SetValue(IsPreparingPropertyKey, false);
+                else QueueReveal();
+            });
+        };
+        CompositionTarget.Rendering += preparedFrame;
+        InvalidateVisual();
+    }
+
+    private void NudgeEndScrollIfReady()
+    {
+        if (revealNudge is not null || revealNudges >= 8 || !IsLoaded || requestedGroup is { IsHistoryLoading: false } == false
+            || requestedGroup is not { IsHistoryLoading: false } group || !ReferenceEquals(group, SelectedGroup)
+            || !cache.TryGetValue(group, out var entry) || !ReferenceEquals(entry.List, ActiveList)
+            || !ReferenceEquals(Child, entry.List) || !ReferenceEquals(entry.List.ItemsSource, group.TimelineItems)
+            || !entry.List.IsLoaded || !entry.List.IsMeasureValid || !entry.List.IsArrangeValid
+            || entry.List.Items.Count == 0 || !ChatScroll.FollowsEnd(entry.List) || ChatScroll.IsFollowPending(entry.List))
+            return;
+
+        var lastIndex = entry.List.Items.Count - 1;
+        var hasLastContainer = entry.List.ItemContainerGenerator.ContainerFromIndex(lastIndex) is FrameworkElement;
+        var viewer = FindViewer(entry.List);
+        if (hasLastContainer && viewer is not null && viewer.ScrollableHeight - viewer.VerticalOffset <= 1) return;
+
+        revealNudges++;
+        var version = transitionVersion;
+        revealNudge = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            revealNudge = null;
+            if (version != transitionVersion || !IsPreparing || !ReferenceEquals(ActiveList, entry.List)) return;
+            if (!hasLastContainer && lastIndex < entry.List.Items.Count) entry.List.ScrollIntoView(entry.List.Items[lastIndex]);
+            ChatScroll.ScrollToEnd(entry.List);
+            QueueReveal();
+        });
+    }
+
+    private void CancelReveal()
+    {
+        revealNudge?.Abort();
+        revealNudge = null;
+        reveal?.Abort();
+        reveal = null;
+        if (preparedFrame is not null) CompositionTarget.Rendering -= preparedFrame;
+        preparedFrame = null;
+    }
+
+    private static void OnHistoryChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
+    {
+        var host = (ChatHistoryHost)owner;
+        host.PrepareFor((GroupViewModel?)args.NewValue);
+        host.ShowHistory();
+    }
+
+    private static void OnTemplateChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
+    {
+        var host = (ChatHistoryHost)owner;
+        host.ClearCache();
+        host.PrepareFor(host.SelectedGroup);
+        host.ShowHistory();
+    }
+
+    private static void OnCommandsChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
+    {
+        var host = (ChatHistoryHost)owner;
+        foreach (var entry in host.cache.Values)
+        {
+            entry.Context.PopOutCommand = host.PopOutCommand;
+        }
+    }
+
+    private static void OnAvailableGroupsChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
+    {
+        var host = (ChatHistoryHost)owner;
+        host.StopObservingGroups();
+        if (host.IsLoaded)
+        {
+            host.ObserveGroups();
+        }
+        host.PruneRemovedGroups();
+    }
+
+    private void ObserveGroups()
+    {
+        if (observedGroups is not null || AvailableGroups is not INotifyCollectionChanged collection)
+        {
+            return;
+        }
+        observedGroups = collection;
+        CollectionChangedEventManager.AddHandler(collection, OnGroupsChanged);
+    }
+
+    private void StopObservingGroups()
+    {
+        if (observedGroups is not null)
+        {
+            CollectionChangedEventManager.RemoveHandler(observedGroups, OnGroupsChanged);
+            observedGroups = null;
+        }
+    }
+
+    private void OnGroupsChanged(object? sender, NotifyCollectionChangedEventArgs args) => PruneRemovedGroups();
+
+    private void PruneRemovedGroups()
+    {
+        if (AvailableGroups is null)
+        {
+            return;
+        }
+        var available = AvailableGroups.OfType<GroupViewModel>().ToHashSet();
+        foreach (var group in cache.Keys.Where(group => !available.Contains(group)).ToArray())
+        {
+            Remove(group);
+        }
+    }
+
+    private void ShowHistory()
+    {
+        if (!IsLoaded)
+        {
+            return;
+        }
+        PruneRemovedGroups();
+        if (SelectedGroup is not { } group || HistoryTemplate is null
+            || AvailableGroups is { } groups && !groups.Cast<object>().Contains(group))
+        {
+            SetActive(null);
+            PrepareFor(null);
+            return;
+        }
+
+        if (!cache.TryGetValue(group, out var entry))
+        {
+            while (cache.Count >= CacheCapacity && recency.First is { } oldest)
+            {
+                Remove(oldest.Value);
+            }
+            if (HistoryTemplate.LoadContent() is not ListBox list)
+            {
+                throw new InvalidOperationException("The chat history template must contain a ListBox.");
+            }
+            var context = new HistoryContext(group, PopOutCommand);
+            list.DataContext = context;
+            NotifyCollectionChangedEventHandler reset = (_, change) =>
+            {
+                if (change.Action == NotifyCollectionChangedAction.Reset && ReferenceEquals(ActiveList, list))
+                    PrepareFor(group);
+            };
+            ((INotifyCollectionChanged)list.Items).CollectionChanged += reset;
+            entry = new Entry(list, context, recency.AddLast(group), reset);
+            cache.Add(group, entry);
+        }
+        else
+        {
+            recency.Remove(entry.Recency);
+            recency.AddLast(entry.Recency);
+        }
+
+        SetActive(entry.List);
+        ChatScroll.ScrollToEnd(entry.List);
+    }
+
+    private void SetActive(ListBox? list)
+    {
+        if (ReferenceEquals(ActiveList, list))
+        {
+            return;
+        }
+        Child = null;
+        BindingOperations.ClearBinding(this, ActiveUnseenCountProperty);
+        SetValue(ActiveUnseenCountProperty, 0);
+        SetValue(ActiveListPropertyKey, list);
+        if (list is not null)
+        {
+            Child = list;
+            BindingOperations.SetBinding(this, ActiveUnseenCountProperty, new Binding
+            {
+                Source = list,
+                Path = new PropertyPath("(0)", ChatScroll.UnseenCountProperty),
+                Mode = BindingMode.OneWay,
+            });
+        }
+    }
+
+    private void Remove(GroupViewModel group)
+    {
+        var entry = cache[group];
+        if (ReferenceEquals(ActiveList, entry.List))
+        {
+            SetActive(null);
+            if (ReferenceEquals(requestedGroup, group)) PrepareFor(null);
+        }
+        recency.Remove(entry.Recency);
+        cache.Remove(group);
+        ((INotifyCollectionChanged)entry.List.Items).CollectionChanged -= entry.Reset;
+        BindingOperations.ClearAllBindings(entry.List);
+        entry.List.ItemsSource = null;
+        entry.List.DataContext = null;
+    }
+
+    private void ClearCache()
+    {
+        CancelReveal();
+        SetActive(null);
+        foreach (var group in cache.Keys.ToArray())
+        {
+            Remove(group);
+        }
+    }
+
+    private static ScrollViewer? FindViewer(DependencyObject parent)
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is ScrollViewer viewer) return viewer;
+            if (FindViewer(child) is { } nested) return nested;
+        }
+        return null;
+    }
+
+    private sealed record Entry(ListBox List, HistoryContext Context, LinkedListNode<GroupViewModel> Recency,
+        NotifyCollectionChangedEventHandler Reset);
+
+    private sealed class HistoryContext : ObservableObject
+    {
+        private ICommand? popOutCommand;
+        public HistoryContext(GroupViewModel group, ICommand? popOutCommand)
+        {
+            SelectedGroup = group;
+            this.popOutCommand = popOutCommand;
+        }
+
+        public GroupViewModel SelectedGroup { get; }
+
+        public ICommand? PopOutCommand
+        {
+            get => popOutCommand;
+            set => SetProperty(ref popOutCommand, value);
+        }
+
+    }
+}

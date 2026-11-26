@@ -1,0 +1,248 @@
+<!-- 好友资料页：好友分区时占据中间。资料（角色名只在这里显示）、接入、现在在做什么；“编辑资料”改头像、名字、角色和扩充提示词。 -->
+<UserControl x:Class="HarnessHub.Client.Views.Members.FriendProfileView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+             x:Name="Root">
+    <UserControl.Resources>
+        <Style x:Key="ProfileCard" TargetType="Border">
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Padding" Value="0,14" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+        </Style>
+    </UserControl.Resources>
+
+    <controls:GlassCard CornerRadius="0">
+        <Grid>
+            <!-- 没有好友 -->
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="360"
+                        Visibility="{Binding SelectedFriend, Converter={StaticResource CollapsedWhen}}">
+                <TextBlock Text="还没有好友" FontFamily="{StaticResource Font.Display}" FontSize="24" FontWeight="Bold"
+                           HorizontalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
+                <TextBlock Text="把来报到的接收端加为好友，或手动添加一位，之后就能和 ta 们聊天、一起把事情做完。" Style="{StaticResource Text.Caption}" FontSize="13"
+                           HorizontalAlignment="Center" TextAlignment="Center" Margin="0,6,0,16" />
+                <Button Style="{StaticResource SoftButton}" HorizontalAlignment="Center" Content="发现好友" Command="{Binding OpenFriendsCommand}"
+                        AutomationProperties.Name="发现好友" />
+            </StackPanel>
+
+            <DockPanel DataContext="{Binding SelectedFriend}"
+                       Visibility="{Binding Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                <!-- 头图 -->
+                <Grid DockPanel.Dock="Top" Height="132">
+                    <Border Height="66" VerticalAlignment="Top" CornerRadius="0">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                <GradientStop Offset="0" Color="{Binding StartColor}" />
+                                <GradientStop Offset="1" Color="{Binding EndColor}" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                    </Border>
+                    <Border Height="66" VerticalAlignment="Top" CornerRadius="0" IsHitTestVisible="False">
+                        <Border.Background>
+                            <RadialGradientBrush Center="0.85,0.1" GradientOrigin="0.85,0.1" RadiusX="0.6" RadiusY="1.2">
+                                <GradientStop Offset="0" Color="#80FFFFFF" />
+                                <GradientStop Offset="1" Color="#00FFFFFF" />
+                            </RadialGradientBrush>
+                        </Border.Background>
+                    </Border>
+                    <!-- 高对比度：盖住成员渐变 -->
+                    <Border Height="66" VerticalAlignment="Top" CornerRadius="0" IsHitTestVisible="False"
+                            Background="{DynamicResource Brush.MemberOverlay}" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Brush.MemberOutline}" />
+                    <Grid VerticalAlignment="Bottom" Margin="28,0,28,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Width="94" Height="94" CornerRadius="47" Background="{DynamicResource Brush.Glass.FillSolid}" Padding="5">
+                            <controls:Avatar Size="84" Initial="{Binding Initial}" StartColor="{Binding StartColor}" EndColor="{Binding EndColor}"
+                                             ImageSource="{Binding AvatarImage}" Connection="{Binding ConnectionDot}" ConnectionText="{Binding ConnectionText}" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="16,0,0,6" VerticalAlignment="Bottom">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{Binding Name}" FontFamily="{StaticResource Font.Display}" FontSize="23" FontWeight="Bold"
+                                           Foreground="{DynamicResource Brush.Text}" />
+                                <Border CornerRadius="6" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                                        Background="{DynamicResource Brush.AccentSoft}"
+                                        Visibility="{Binding IsClone, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock Text="{Binding CloneBadgeText}" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.AccentStrong}" />
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text="{Binding CloneStartDetail}" Foreground="{DynamicResource Brush.Danger}" FontSize="12" TextWrapping="Wrap"
+                                       Visibility="{Binding CloneStartDetail, Converter={StaticResource VisibleWhen}}" />
+                            <!-- 接入状态的文字版：头像角上的点不只靠颜色 -->
+                            <TextBlock Text="{Binding ConnectionText}" Style="{StaticResource Text.Caption}" FontSize="13"
+                                       ToolTip="{Binding ConnectionAccessibleText}" AutomationProperties.HelpText="{Binding ConnectionAccessibleText}"
+                                       Visibility="{Binding ConnectionText, Converter={StaticResource VisibleWhen}}" />
+                            <TextBlock Text="{Binding VisibleStatusText}" Style="{StaticResource Text.Caption}" FontSize="13"
+                                       Visibility="{Binding VisibleStatusText, Converter={StaticResource VisibleWhen}}" />
+                            <!-- 像普通通信软件一样：从好友直接发消息，不必先建群 -->
+                            <Button Style="{StaticResource CardPrimaryButton}" HorizontalAlignment="Left" Margin="0,10,0,0"
+                                    Command="{Binding DataContext.OpenDirectChatCommand, ElementName=Root}" CommandParameter="{Binding}"
+                                    AutomationProperties.Name="{Binding Name, StringFormat=给 {0} 发消息}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE8BD;" Style="{StaticResource Text.Icon}" FontSize="13" Margin="0,1,7,0" />
+                                    <TextBlock Text="发消息" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="28,18,28,18">
+                    <StackPanel MaxWidth="760" HorizontalAlignment="Left">
+                        <!-- 资料：角色（只在这里显示）与参与方式；当次分工在对话里定 -->
+                        <Border Style="{StaticResource ProfileCard}">
+                            <StackPanel>
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="编辑资料" FontSize="12"
+                                            Margin="0,-4,-8,0" Command="{Binding DataContext.OpenEditFriendCommand, ElementName=Root}"
+                                            AutomationProperties.Name="编辑好友资料" />
+                                    <TextBlock Text="资料" Style="{StaticResource Text.Section}" VerticalAlignment="Center" />
+                                </DockPanel>
+                                <!-- 角色名只在这里显示（2026-10-22 用户要求），纯文字，不做标签 -->
+                                <TextBlock Style="{StaticResource Text.Body}">
+                                    <Run Text="角色：" Foreground="{DynamicResource Brush.TextMuted}" /><Run Text="{Binding Role, Mode=OneWay}" />
+                                </TextBlock>
+                                <TextBlock Style="{StaticResource Text.Body}" Margin="0,4,0,0">
+                                    <Run Text="参与：" Foreground="{DynamicResource Brush.TextMuted}" /><Run Text="{Binding ParticipationText, Mode=OneWay}" />
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource ProfileCard}" AutomationProperties.Name="{Binding LifetimeCostAccessibleText}">
+                            <StackPanel>
+                                <TextBlock Text="累计费用" Style="{StaticResource Text.Section}" />
+                                <TextBlock x:Name="FriendLifetimeCostValue" Text="{Binding LifetimeCostText}" FontFamily="{StaticResource Font.Display}"
+                                           FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap"
+                                           AutomationProperties.Name="{Binding LifetimeCostAccessibleText}" />
+                                <TextBlock Text="{Binding LifetimeCostNote}" Style="{StaticResource Text.Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding LifetimeCostUpdatedText}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding LifetimeCostFrozenNote}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource Brush.Warning}"
+                                           Visibility="{Binding LifetimeCostFrozenNote, Converter={StaticResource VisibleWhen}}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 剩余额度（receiver-quotas.md §5）：账号级，独立于运行与当前会话；没有上报时写明原因，不显示为 0 -->
+                        <Border Style="{StaticResource ProfileCard}" AutomationProperties.Name="{Binding QuotaAccessibleText}">
+                            <StackPanel>
+                                <TextBlock Text="剩余额度" Style="{StaticResource Text.Section}" />
+                                <ItemsControl x:Name="FriendQuotaSources" ItemsSource="{Binding Quota.Sources}" ItemTemplate="{StaticResource QuotaSourceTemplate}"
+                                              Focusable="False" Visibility="{Binding HasQuota, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock x:Name="FriendQuotaAbsent" Text="{Binding QuotaAbsentText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
+                                           Visibility="{Binding HasQuota, Converter={StaticResource CollapsedWhen}}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 接入 -->
+                        <Border Style="{StaticResource ProfileCard}">
+                            <StackPanel>
+                                <TextBlock Text="接入" Style="{StaticResource Text.Section}" />
+                                <TextBlock Text="{Binding HarnessText}" Style="{StaticResource Text.Body}" />
+                                <Button Style="{StaticResource SoftButton}" Content="设置接入凭据" HorizontalAlignment="Left" Margin="-8,8,0,0"
+                                        Command="{Binding DataContext.OpenAccessCommand, ElementName=Root}"
+                                        AutomationProperties.Name="设置接入凭据" />
+                                <TextBlock Text="生成当前群的一次性 Token，并查看 HTTP 接口的用法；只有当前群的好友可以设置。"
+                                           Style="{StaticResource Text.Caption}" Margin="0,6,0,0"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 现在在做 -->
+                        <Border Style="{StaticResource ProfileCard}">
+                            <StackPanel>
+                                <TextBlock Text="现在在做" Style="{StaticResource Text.Section}" />
+                                <TextBlock Text="现在没有在进行的执行。" Style="{StaticResource Text.Body}"
+                                           Visibility="{Binding HasRuns, Converter={StaticResource CollapsedWhen}}" />
+                                <Grid DataContext="{Binding PrimaryRun}" Visibility="{Binding Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding TaskTitle}" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding ActivityLine}" Style="{StaticResource Text.Caption}" />
+                                        <TextBlock Text="{Binding ModelSummary}" Style="{StaticResource Text.Body}" Margin="0,8,0,0" />
+                                        <TextBlock Style="{StaticResource Text.Caption}">
+                                            <Run Text="{Binding UsageLine, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding CostText, Mode=OneWay}" />
+                                        </TextBlock>
+                                        <TextBlock Text="{Binding UpdatedText}" Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                    </StackPanel>
+                                    <Grid Grid.Column="1" Width="64" Height="64" Margin="12,0,0,0">
+                                        <controls:RingGauge Thickness="7" Value="{Binding ContextRatioValue}"
+                                                            TrackBrush="{DynamicResource Brush.Ring.Track}" FillBrush="{DynamicResource Brush.AccentGradient}"
+                                                            Visibility="{Binding HasContextRatio, Converter={StaticResource VisibleWhen}}" />
+                                        <controls:RingGauge Thickness="7" Value="NaN" TrackBrush="{DynamicResource Brush.Ring.Track}"
+                                                            Visibility="{Binding HasContextRatio, Converter={StaticResource CollapsedWhen}}" />
+                                        <TextBlock Text="{Binding ContextBadgeText}" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
+                                    </Grid>
+                                </Grid>
+                                <TextBlock Text="{Binding OtherRunsText}" FontSize="12" Margin="0,6,0,0" Foreground="{DynamicResource Brush.AccentStrong}"
+                                           Visibility="{Binding OtherRunsText, Converter={StaticResource VisibleWhen}}" />
+                                <Button Style="{StaticResource GhostButton}" Content="查看运行详情" HorizontalAlignment="Left" Margin="-8,8,0,-4"
+                                        Command="{Binding DataContext.OpenFriendDetailCommand, ElementName=Root}"
+                                        Visibility="{Binding HasRuns, Converter={StaticResource VisibleWhen}}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 思考过程（acp-participation §15.3）：单个开关 + 清除，就地操作，不另开窗口 -->
+                        <Border Style="{StaticResource ProfileCard}" DataContext="{Binding DataContext.FriendThoughts, ElementName=Root}"
+                                Visibility="{Binding IsAvailable, Converter={StaticResource VisibleWhen}}">
+                            <StackPanel>
+                                <TextBlock Text="活动中的思考" Style="{StaticResource Text.Section}" />
+                                <CheckBox Style="{StaticResource ToggleSwitch}" Content="在活动中显示思考" IsChecked="{Binding ShowThoughts}"
+                                          IsEnabled="{Binding CanEdit}" AutomationProperties.Name="在活动中显示思考"
+                                          AutomationProperties.HelpText="开启时，接收端上报的思考文字显示在活动中，只在这台电脑上显示" />
+                                <TextBlock Text="思考文字统一显示在活动中，不再显示在消息下方。只在这台电脑上显示，不会给其他好友看；关闭后不再接收。"
+                                           Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
+
+                                <!-- 清除：两步确认 -->
+                                <StackPanel Orientation="Horizontal" Margin="-8,10,0,0"
+                                            Visibility="{Binding IsConfirmingClear, Converter={StaticResource CollapsedWhen}}">
+                                    <Button Style="{StaticResource GhostButton}" Content="清除已存的思考过程" Command="{Binding StartClearCommand}"
+                                            AutomationProperties.Name="清除已存的思考过程" />
+                                </StackPanel>
+                                <Border Style="{StaticResource SubCard}" Margin="0,10,0,0" Background="{DynamicResource Brush.DangerSoft}"
+                                        Visibility="{Binding IsConfirmingClear, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel>
+                                        <TextBlock Text="清除后，这位好友在所有群和私聊里存下的思考过程都会删除，不能恢复；回复本身不受影响。"
+                                                   Style="{StaticResource Text.Body}" FontSize="13" TextWrapping="Wrap" />
+                                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                            <Button Style="{StaticResource DangerButton}" Content="确认清除" Command="{Binding ConfirmClearCommand}"
+                                                    AutomationProperties.Name="确认清除思考过程" />
+                                            <Button Style="{StaticResource GhostButton}" Content="取消" Margin="8,0,0,0" Command="{Binding CancelClearCommand}"
+                                                    AutomationProperties.Name="取消清除" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                                <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Status}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
+                                           Margin="0,6,0,0" Foreground="{DynamicResource Brush.AccentStrong}"
+                                           Visibility="{Binding Status, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock behaviors:LiveRegion.IsLive="True" behaviors:LiveRegion.IsAssertive="True" Text="{Binding Error}" FontSize="12.5"
+                                           TextWrapping="Wrap" Margin="0,6,0,0" Foreground="{DynamicResource Brush.Danger}"
+                                           Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 危险操作：和右键“删除好友”相同，确认后归档 -->
+                        <Border Style="{StaticResource ProfileCard}">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Style="{StaticResource DangerGhostButton}" Content="删除好友" VerticalAlignment="Center"
+                                        Command="{Binding DataContext.DeleteFriendCommand, ElementName=Root}"
+                                        AutomationProperties.Name="{Binding Name, StringFormat=删除好友 {0}}" />
+                                <TextBlock Text="删除后 ta 从好友和各群里消失，接入凭据立即失效；以前的消息仍保留 ta 的名字。"
+                                           Style="{StaticResource Text.Caption}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0" />
+                            </DockPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </Grid>
+    </controls:GlassCard>
+</UserControl>

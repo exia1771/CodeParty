@@ -1,0 +1,1058 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Behaviors;
+using HarnessHub.Client.Controls;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.Views.Chat;
+using HarnessHub.Client.Views.Settings;
+
+namespace HarnessHub.Client.Views;
+
+public partial class MainWindow : Window
+{
+    private UIElement? watchedFocus;
+
+    private double expandedRailWidth = 340; // 2026-11-10 一期：分支树需要放下时间、Token 与行内按钮
+    private double overviewWidth = 340;
+    private bool applyingLayout;
+    private HwndSource? frameSource;
+    private bool frameUpdatePending;
+    private ShellLayoutPlan layout;
+
+    private readonly MainWindowViewModel viewModel;
+    private readonly AppearanceManager appearance;
+    private readonly Stack<IInputElement?> focusBeforeOverlays = new();
+    private AllSettingsWindow? allSettingsWindow;
+    private Shell.UsageDashboardWindow? usageDashboardWindow;
+    private bool isClosed;
+    private bool askingToClose;
+    private readonly Dictionary<GroupViewModel, ChatWindow> chatWindows = [];
+    private readonly Dictionary<GroupViewModel, Shell.GroupDetailWindow> groupDetailWindows = [];
+    private readonly Dictionary<GroupViewModel, Decisions.DecisionProjectRulesWindow> decisionRulesWindows = [];
+    private readonly Dictionary<string, Shell.DialogHostWindow> dialogWindows = [];
+    private readonly HashSet<string> pendingDialogs = [];
+
+    public MainWindow(MainWindowViewModel viewModel)
+    {
+        InitializeComponent();
+        // 2026-11-24: focus inside hidden floating tiles goes back to the chat composer.
+        OverviewPane.FocusStranded += (_, _) => ChatView.FocusComposer();
+        OverviewPane.TileLayoutStore = viewModel.TileLayoutStore;
+        OverviewPane.HostWindow = this;
+        OverviewPane.EnsureHostVisible = () =>
+        {
+            if (viewModel.ShowsTilesToggle && !viewModel.IsTilesVisible) viewModel.ToggleTiles();
+        };
+        OverviewPane.NavigateToMessage = (group, messageId, token) => ChatView.JumpToMessageAsync(group, messageId, token);
+        this.viewModel = viewModel;
+        DataContext = viewModel;
+        appearance = new AppearanceManager(this);
+        Motion.SetUserReduced(viewModel.Settings.IsReducedMotion);
+        appearance.Applying += (_, _) => ChatView.HoldReadingPosition();
+        appearance.Applied += (_, _) => OnAppearanceApplied();
+
+        SourceInitialized += (_, _) =>
+        {
+            frameSource = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+            frameSource?.AddHook(OnWindowFrameMessage);
+            FitWindowFrame();
+            Behaviors.WindowCorners.Apply(this);
+            appearance.Attach();
+            ApplyAppearance();
+        };
+        Closed += (_, _) =>
+        {
+            isClosed = true;
+            OverviewPane.TileLayoutStore = null;
+            StopRailTransition();
+            if (frameSource is { IsDisposed: false } source) source.RemoveHook(OnWindowFrameMessage);
+            viewModel.DecisionRulesRequested -= ShowDecisionProjectRules;
+            viewModel.ActivateRequested -= BringToFront;
+            appearance.Detach();
+        };
+        MinWidth = ShellLayout.WindowMinWidth;
+        MinHeight = ShellLayout.WindowMinHeight;
+        Root.SizeChanged += (_, _) => OnWidthChanged();
+        Loaded += (_, _) => ApplyLayout();
+        RailScrim.MouseLeftButtonDown += (_, _) => viewModel.IsRailExpanded = false;
+        // Remember what the user dragged a splitter to (mouse or arrow keys), not what a narrow window forced.
+        RailSplitter.DragCompleted += (_, _) => RememberRailWidth();
+        Root.LayoutUpdated += (_, _) => UpdateChatInset();
+        RailSplitter.KeyUp += (_, _) => RememberRailWidth();
+        OverviewSplitter.DragCompleted += (_, _) => RememberOverviewWidth();
+        OverviewSplitter.KeyUp += (_, _) => RememberOverviewWidth();
+        StateChanged += (_, _) =>
+        {
+            // Fit synchronously, before the first frame in the new state is laid out: deferring it let a restored
+            // or maximized window render once with the wrong margin and then jump (2026-11-07 user report).
+            FitWindowFrame();
+            ScheduleWindowFrame();
+            UpdateAmbient();
+            UpdateBackground();
+        };
+        // Hidden to the tray counts as background too.
+        IsVisibleChanged += (_, _) => UpdateBackground();
+        Activated += (_, _) => UpdateAmbient();
+        Deactivated += (_, _) => UpdateAmbient();
+        PreviewKeyDown += OnPreviewKeyDown;
+        GotKeyboardFocus += OnGotKeyboardFocus;
+        viewModel.PropertyChanged += OnViewModelChanged;
+        viewModel.PopOutRequested += ShowChatWindow;
+        viewModel.GroupDetailRequested += ShowGroupDetail;
+        viewModel.DecisionRulesRequested += ShowDecisionProjectRules;
+        viewModel.ConversationRemoved += group =>
+        {
+            if (chatWindows.TryGetValue(group, out var window))
+            {
+                window.Close();
+            }
+
+            if (groupDetailWindows.TryGetValue(group, out var detail))
+            {
+                detail.Close();
+            }
+
+            if (decisionRulesWindows.TryGetValue(group, out var rules))
+            {
+                rules.Close();
+            }
+        };
+        viewModel.ActivateRequested += BringToFront;
+        viewModel.SearchRequested += OpenSearchPalette;
+        viewModel.Settings.PropertyChanged += OnSettingsChanged;
+        ChatView.PreviewMouseDown += (_, _) => viewModel.NoteMainChatOpened();
+        ChatView.PreviewKeyDown += (_, _) => viewModel.NoteMainChatOpened();
+        Loaded += async (_, _) =>
+        {
+            ChatView.FocusComposer();
+            await viewModel.InitializeAsync();
+        };
+        Closing += (_, _) =>
+        {
+            viewModel.SaveLastChatWindow();
+            viewModel.TileLayoutStore.Flush();
+        };
+        Closed += (_, _) => viewModel.Shutdown();
+        Closed += (_, _) =>
+        {
+            pendingDialogs.Clear();
+            foreach (var window in dialogWindows.Values.ToList())
+            {
+                window.ForceClose();
+            }
+
+            dialogWindows.Clear();
+            foreach (var window in chatWindows.Values.ToList())
+            {
+                window.Close();
+            }
+        };
+        Rail.SizeChanged += (_, _) => Settings.Margin = new Thickness(Rail.ActualWidth + 24, 18, 0, 18);
+    }
+
+    private void ApplyAppearance() =>
+        appearance.Apply(viewModel.Settings.Theme, viewModel.Settings.IsMaterialEnabled, viewModel.Settings.IsSeeThroughGlass);
+
+    /// <summary>Window-level follow-ups; also runs when Windows itself changes theme or contrast.</summary>
+    private void OnAppearanceApplied()
+    {
+        var settings = viewModel.Settings;
+        GlassCard.MaterialEffectsEnabled = appearance.MaterialActive;
+        Backdrop.Visibility = appearance.MaterialActive ? Visibility.Visible : Visibility.Collapsed;
+        // See-through: the window tint turns translucent over the acrylic, and the glow blobs get a little
+        // stronger so the glass picks up the group's colors like light through tinted crystal.
+        Root.SetResourceReference(Panel.BackgroundProperty, appearance.SeeThroughActive ? "Brush.Backdrop" : "Brush.BackdropSolid");
+        // With the frame extended DWM draws (and hit-tests) the system minimize / maximize / close on the glass;
+        // ours would sit on top of them, so they step aside until see-through is turned off again.
+        CaptionButtons.Visibility = appearance.SeeThroughActive ? Visibility.Collapsed : Visibility.Visible;
+        ApplyCaptionInset(chatReachesCorner);
+        Backdrop.Intensity = appearance.SeeThroughActive
+            ? appearance.IsDark ? (byte)0x26 : (byte)0x34
+            : appearance.IsDark ? (byte)0x12 : (byte)0x18;
+        Backdrop.Refresh();
+        settings.MaterialStatus = DescribeMaterial();
+        settings.SeeThroughStatus = DescribeSeeThrough();
+        UpdateAmbient();
+        if (allSettingsWindow is not null)
+        {
+            appearance.ApplyTitleBar(allSettingsWindow);
+
+            // Its role edit windows follow too.
+            foreach (Window owned in allSettingsWindow.OwnedWindows)
+            {
+                appearance.ApplyTitleBar(owned);
+            }
+        }
+        if (usageDashboardWindow is not null)
+        {
+            appearance.ApplyTitleBar(usageDashboardWindow);
+        }
+
+        foreach (var window in dialogWindows.Values)
+        {
+            appearance.ApplyTitleBar(window);
+        }
+
+        foreach (var window in decisionRulesWindows.Values)
+        {
+            ApplyOwnedTitleBars(window);
+        }
+
+        foreach (var window in chatWindows.Values)
+        {
+            appearance.ApplyTitleBar(window);
+            window.ApplyMaterial(appearance.MaterialActive, appearance.IsDark, appearance.SeeThroughActive);
+            foreach (Window owned in window.OwnedWindows)
+            {
+                ApplyOwnedTitleBars(owned);
+            }
+        }
+    }
+
+    private void ApplyOwnedTitleBars(Window window)
+    {
+        appearance.ApplyTitleBar(window);
+        foreach (Window owned in window.OwnedWindows)
+        {
+            ApplyOwnedTitleBars(owned);
+        }
+    }
+
+    private void ShowDecisionProjectRules(GroupViewModel group, ViewModels.Decisions.DecisionProjectRulesViewModel model)
+    {
+        if (decisionRulesWindows.TryGetValue(group, out var existing))
+        {
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return;
+        }
+
+        var window = new Decisions.DecisionProjectRulesWindow(model, appearance.ApplyTitleBar) { Owner = this };
+        window.SourceInitialized += (_, _) => appearance.ApplyTitleBar(window);
+        window.Closed += (_, _) =>
+        {
+            decisionRulesWindows.Remove(group);
+        };
+        decisionRulesWindows[group] = window;
+        window.Show();
+    }
+
+    /// <summary>One window per conversation; asking again brings it forward. New windows cascade from the main one.</summary>
+    /// <summary>One detail window per group (rail context menu "查看详情"); asking again brings it to the front.</summary>
+    private void ShowGroupDetail(GroupViewModel group)
+    {
+        if (groupDetailWindows.TryGetValue(group, out var open))
+        {
+            if (open.WindowState == WindowState.Minimized) open.WindowState = WindowState.Normal;
+            open.Activate();
+            return;
+        }
+
+        var window = new Shell.GroupDetailWindow(group, viewModel, this);
+        window.Closed += (_, _) => groupDetailWindows.Remove(group);
+        groupDetailWindows[group] = window;
+        window.Show();
+    }
+
+    private void ShowChatWindow(GroupViewModel group)
+    {
+        viewModel.NotePopOutOpened(group);
+        if (chatWindows.TryGetValue(group, out var existing))
+        {
+            if (existing.WindowState == WindowState.Minimized)
+            {
+                existing.WindowState = WindowState.Normal;
+            }
+
+            existing.Activate();
+            return;
+        }
+
+        var context = viewModel.AttachPopOut(group);
+        var step = 32 * (chatWindows.Count % 6);
+        var window = new ChatWindow(context, appearance.ApplyTitleBar)
+        {
+            Left = (WindowState == WindowState.Maximized ? 0 : Left) + 120 + step,
+            Top = (WindowState == WindowState.Maximized ? 0 : Top) + 60 + step
+        };
+        window.SourceInitialized += (_, _) =>
+        {
+            appearance.ApplyTitleBar(window);
+            window.ApplyMaterial(appearance.MaterialActive, appearance.IsDark, appearance.SeeThroughActive);
+        };
+        window.Activated += (_, _) => viewModel.NotePopOutOpened(group);
+        window.Closing += (_, _) => viewModel.SaveLastChatWindow();
+        window.Closed += (_, _) =>
+        {
+            chatWindows.Remove(group);
+            viewModel.DetachPopOut(context);
+        };
+        chatWindows[group] = window;
+        window.Show();
+    }
+
+    public Task RestoreLastChatWindowAsync() => viewModel.ReopenLastPopOutAsync();
+
+    private void BringToFront()
+    {
+        if (isClosed) return;
+        if (!IsVisible)
+        {
+            Show();
+        }
+
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        Activate();
+    }
+
+    /// <summary>One "全部设置" window at a time; asking again brings it back to the front.</summary>
+    private void ShowAllSettings() =>
+        ShowSingletonWindow(
+            ref allSettingsWindow,
+            () => new AllSettingsWindow(viewModel, appearance.ApplyTitleBar),
+            () => viewModel.IsAllSettingsOpen = false);
+
+    /// <summary>One global usage dashboard window at a time; asking again brings it back to the front.</summary>
+    private void ShowUsageDashboard() =>
+        ShowSingletonWindow(
+            ref usageDashboardWindow,
+            () => new Shell.UsageDashboardWindow(viewModel.UsageDashboard, appearance.ApplyTitleBar),
+            () => viewModel.IsUsageDashboardOpen = false);
+
+    private void ShowSingletonWindow<TWindow>(ref TWindow? slot, Func<TWindow> create, Action onClosed)
+        where TWindow : Window
+    {
+        if (slot is not null)
+        {
+            if (slot.WindowState == WindowState.Minimized)
+            {
+                slot.WindowState = WindowState.Normal;
+            }
+
+            slot.Activate();
+            return;
+        }
+
+        var window = create();
+        window.Owner = this;
+        window.SourceInitialized += (_, _) => appearance.ApplyTitleBar(window);
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(allSettingsWindow, window)) allSettingsWindow = null;
+            if (ReferenceEquals(usageDashboardWindow, window)) usageDashboardWindow = null;
+            onClosed();
+        };
+        slot = window;
+        window.Show();
+    }
+
+    private string DescribeMaterial()
+    {
+        if (SystemParameters.HighContrast)
+        {
+            return "高对比度已开启，使用系统颜色";
+        }
+
+        if (!appearance.MaterialRequested)
+        {
+            return "已关闭，使用实色背景";
+        }
+
+        if (!appearance.MaterialActive)
+        {
+            return "Windows 已关闭透明效果，使用实色背景";
+        }
+
+        return AppearanceManager.IsMicaSupported ? "已启用 Mica 与局部玻璃" : "系统不支持 Mica，只用局部玻璃";
+    }
+
+    private string DescribeSeeThrough()
+    {
+        if (!appearance.SeeThroughRequested)
+        {
+            return "已关闭";
+        }
+
+        if (appearance.SeeThroughActive)
+        {
+            return "已开启";
+        }
+
+        if (SystemParameters.HighContrast)
+        {
+            return "高对比度下不透视";
+        }
+
+        if (!appearance.MaterialRequested)
+        {
+            return "需要先打开“玻璃材质”";
+        }
+
+        return appearance.MaterialActive
+            ? "需要 Windows 11 22H2 或更新版本"
+            : "Windows 已关闭透明效果，暂时不透视";
+    }
+
+    private void OnSettingsChanged(object? sender, PropertyChangedEventArgs eventArgs)
+    {
+        switch (eventArgs.PropertyName)
+        {
+            case nameof(SettingsViewModel.Theme):
+            case nameof(SettingsViewModel.IsMaterialEnabled):
+            case nameof(SettingsViewModel.IsSeeThroughGlass):
+                ApplyAppearance();
+                break;
+            case nameof(SettingsViewModel.IsReducedMotion):
+                Motion.SetUserReduced(viewModel.Settings.IsReducedMotion);
+                ApplyLayout();
+                UpdateAmbient();
+                break;
+            case nameof(SettingsViewModel.IsAmbientMotion):
+                UpdateAmbient();
+                break;
+        }
+    }
+
+    private void OnViewModelChanged(object? sender, PropertyChangedEventArgs eventArgs)
+    {
+        switch (eventArgs.PropertyName)
+        {
+            case nameof(MainWindowViewModel.IsMemberDetailOpen):
+                SyncDialogWindow("member-detail", () => viewModel.IsMemberDetailOpen, "好友详情",
+                    () =>
+                    {
+                        var view = new Members.MemberDetailView();
+                        return (view, (Action)view.FocusFirst);
+                    },
+                    640, 680, 460, 420,
+                    modal: false,
+                    canClose: null,
+                    onUserClose: () => viewModel.DetailMember = null);
+                break;
+            case nameof(MainWindowViewModel.IsSettingsOpen):
+                TrackOverlayFocus(viewModel.IsSettingsOpen, () => Settings.FocusClose());
+                break;
+            case nameof(MainWindowViewModel.IsAllSettingsOpen):
+                if (viewModel.IsAllSettingsOpen)
+                {
+                    ShowAllSettings();
+                }
+
+                break;
+            case nameof(MainWindowViewModel.IsUsageDashboardOpen):
+                if (viewModel.IsUsageDashboardOpen)
+                {
+                    ShowUsageDashboard();
+                }
+
+                break;
+            case nameof(MainWindowViewModel.IsRightPanelPreferred):
+                ApplyLayout();
+                break;
+            case nameof(MainWindowViewModel.IsFriendsSection):
+            case nameof(MainWindowViewModel.IsDirectChat):
+                ApplyLayout();
+                break;
+            case nameof(MainWindowViewModel.IsRailExpanded):
+                animateRailNext = !applyingLayout;
+                ApplyLayout();
+                break;
+            case nameof(MainWindowViewModel.SelectedGroup):
+                // Picking a conversation from the floating list puts the reader into it.
+                if (layout.RailOverlay) viewModel.IsRailExpanded = false;
+                break;
+            case nameof(MainWindowViewModel.IsCreateGroupOpen):
+                SyncDialogWindow("create-group", () => viewModel.IsCreateGroupOpen, "新建会话",
+                    () =>
+                    {
+                        var view = new Shell.CreateGroupDialog();
+                        return (view, (Action)view.FocusFirst);
+                    },
+                    560, 640, 440, 420,
+                    modal: false,
+                    canClose: () => viewModel.CloseCreateGroupCommand.CanExecute(null),
+                    onUserClose: () => Execute(viewModel.CloseCreateGroupCommand));
+                break;
+            case nameof(MainWindowViewModel.IsInviteOpen):
+                SyncDialogWindow("invite", () => viewModel.IsInviteOpen, "邀请好友进群",
+                    () =>
+                    {
+                        var view = new Shell.InviteDialog();
+                        return (view, (Action)view.FocusFirst);
+                    },
+                    560, 560, 440, 380,
+                    modal: false,
+                    canClose: () => viewModel.CloseInviteCommand.CanExecute(null),
+                    onUserClose: () => Execute(viewModel.CloseInviteCommand));
+                break;
+            case nameof(MainWindowViewModel.IsGroupSettingsOpen):
+                SyncDialogWindow("group-settings", () => viewModel.IsGroupSettingsOpen, "编辑群信息",
+                    () =>
+                    {
+                        var view = new Shell.GroupSettingsDialog();
+                        return (view, (Action)view.FocusFirst);
+                    },
+                    480, 600, 400, 420,
+                    modal: false,
+                    canClose: () => viewModel.CloseGroupSettingsCommand.CanExecute(null),
+                    onUserClose: () => Execute(viewModel.CloseGroupSettingsCommand));
+                break;
+            case nameof(MainWindowViewModel.IsAccessOpen):
+                SyncDialogWindow("access", () => viewModel.IsAccessOpen, "接入凭据",
+                    () =>
+                    {
+                        var view = new Shell.AccessDialog();
+                        return (view, (Action)view.FocusFirst);
+                    },
+                    560, 620, 440, 420,
+                    modal: false,
+                    canClose: () => viewModel.CloseAccessCommand.CanExecute(null),
+                    onUserClose: () => Execute(viewModel.CloseAccessCommand));
+                break;
+            case nameof(MainWindowViewModel.IsDeleteConfirmOpen):
+                SyncDialogWindow("delete-confirm", () => viewModel.IsDeleteConfirmOpen, "确认删除",
+                    () =>
+                    {
+                        var view = new Shell.DeleteConfirmDialog();
+                        return (view, (Action)view.FocusFirst);
+                    },
+                    440, 260, 360, 210,
+                    modal: true,
+                    canClose: () => viewModel.CloseDeleteConfirmCommand.CanExecute(null),
+                    onUserClose: () => Execute(viewModel.CloseDeleteConfirmCommand));
+                break;
+            case nameof(MainWindowViewModel.IsEditFriendOpen):
+                SyncDialogWindow("edit-friend", () => viewModel.IsEditFriendOpen, "编辑好友资料",
+                    () =>
+                    {
+                        var view = new Shell.EditFriendDialog();
+                        return (view, (Action)view.FocusFirst);
+                    },
+                    520, 680, 420, 440,
+                    modal: false,
+                    canClose: () => viewModel.CloseEditFriendCommand.CanExecute(null),
+                    onUserClose: () => Execute(viewModel.CloseEditFriendCommand));
+                break;
+            case nameof(MainWindowViewModel.IsFriendsOpen):
+                SyncDialogWindow("friends", () => viewModel.IsFriendsOpen, "好友与发现",
+                    () =>
+                    {
+                        var view = new Shell.FriendsDialog();
+                        return (view, (Action)view.FocusFirst);
+                    },
+                    600, 660, 440, 420,
+                    modal: false,
+                    canClose: () => viewModel.CloseFriendsCommand.CanExecute(null),
+                    onUserClose: () => Execute(viewModel.CloseFriendsCommand));
+                break;
+            case nameof(MainWindowViewModel.IsOverviewOpen):
+                SyncDialogWindow("overview", () => viewModel.IsOverviewOpen, "全景",
+                    () =>
+                    {
+                        var view = new Overview.OverviewPanel { IsFloating = true };
+                        return (view, (Action)view.FocusFirst);
+                    },
+                    440, 680, 340, 380,
+                    modal: false,
+                    canClose: null,
+                    onUserClose: () => viewModel.IsOverviewOpen = false);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Watches the focused element: when it collapses (an action section hides after it ran, a button
+    /// is replaced by its result) WPF leaves focus on an invisible element, so move it back into the
+    /// topmost open overlay instead of leaving the keyboard stranded behind the scrim.
+    /// </summary>
+    private void OnGotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs eventArgs)
+    {
+        if (watchedFocus is not null)
+        {
+            watchedFocus.IsVisibleChanged -= OnFocusedVisibilityChanged;
+        }
+
+        watchedFocus = eventArgs.NewFocus as UIElement;
+        if (watchedFocus is not null)
+        {
+            watchedFocus.IsVisibleChanged += OnFocusedVisibilityChanged;
+        }
+    }
+
+    private void OnFocusedVisibilityChanged(object sender, DependencyPropertyChangedEventArgs eventArgs)
+    {
+        if (eventArgs.NewValue is not false || TopOverlayFocus() is not { } focusOverlay)
+        {
+            return;
+        }
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (Keyboard.FocusedElement is not UIElement { IsVisible: true })
+            {
+                focusOverlay();
+            }
+        });
+    }
+
+    private void SyncDialogWindow(
+        string key,
+        Func<bool> getIsOpen,
+        string title,
+        Func<(UIElement View, Action Focus)> create,
+        double width,
+        double height,
+        double minWidth,
+        double minHeight,
+        bool modal,
+        Func<bool>? canClose,
+        Action onUserClose)
+    {
+        if (!getIsOpen())
+        {
+            pendingDialogs.Remove(key);
+            if (dialogWindows.Remove(key, out var closing))
+            {
+                closing.ForceClose();
+            }
+
+            return;
+        }
+
+        if (dialogWindows.TryGetValue(key, out var existing))
+        {
+            if (existing.WindowState == WindowState.Minimized)
+            {
+                existing.WindowState = WindowState.Normal;
+            }
+
+            existing.Activate();
+            return;
+        }
+
+        if (!pendingDialogs.Add(key)) return;
+        // Present after the caller's property-change and any window hand-off have completed
+        // (in particular, closing a group detail before opening its editor).
+        Dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
+        {
+            pendingDialogs.Remove(key);
+            if (isClosed || !getIsOpen() || dialogWindows.ContainsKey(key)) return;
+            var owner = modal ? ActiveModalOwner() : this;
+            var (view, focus) = create();
+            var window = CreateDialogHost(key, owner, title, view, width, height, minWidth, minHeight, canClose, onUserClose, focus);
+            window.ShowInTaskbar = !modal;
+            dialogWindows[key] = window;
+            if (modal) window.ShowDialog();
+            else window.Show();
+        });
+    }
+
+    private Window ActiveModalOwner() =>
+        (Window?)dialogWindows.Values.FirstOrDefault(window => window.IsVisible && window.IsActive && window.WindowState != WindowState.Minimized)
+            ?? this;
+
+    private Shell.DialogHostWindow CreateDialogHost(
+        string key,
+        Window owner,
+        string title,
+        UIElement view,
+        double width,
+        double height,
+        double minWidth,
+        double minHeight,
+        Func<bool>? canClose,
+        Action onUserClose,
+        Action focus)
+    {
+        var window = new Shell.DialogHostWindow(owner, title, view, viewModel, width, height, minWidth, minHeight, canClose, onUserClose, focus);
+        window.SourceInitialized += (_, _) => appearance.ApplyTitleBar(window);
+        window.Closed += (_, _) =>
+        {
+            if (dialogWindows.TryGetValue(key, out var current) && ReferenceEquals(current, window))
+            {
+                dialogWindows.Remove(key);
+            }
+
+        };
+        return window;
+    }
+
+    /// <summary>Where focus belongs in the topmost open overlay (same order as Esc closes them); null when none is open.</summary>
+    private Action? TopOverlayFocus() =>
+        viewModel.IsSettingsOpen ? Settings.FocusClose : null;
+
+    /// <summary>Move focus into an opened overlay and give it back to the invoker on close.</summary>
+    private void TrackOverlayFocus(bool opened, Action focusOverlay)
+    {
+        // Overlays can stack (drawer → member detail), so each close returns to its own invoker.
+        if (opened)
+        {
+            focusBeforeOverlays.Push(Keyboard.FocusedElement);
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, focusOverlay);
+            return;
+        }
+
+        var target = focusBeforeOverlays.Count > 0 ? focusBeforeOverlays.Pop() : null;
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (target is UIElement { IsVisible: true } element)
+            {
+                element.Focus();
+            }
+            else
+            {
+                ChatView.FocusComposer();
+            }
+        });
+    }
+
+    private IntPtr OnWindowFrameMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int windowPosChanged = 0x0047, settingChange = 0x001a, displayChange = 0x007e, dpiChanged = 0x02e0;
+        const int sysCommand = 0x0112, scClose = 0xF060;
+        // Alt+F4 and the taskbar's 关闭窗口 arrive as SC_CLOSE: ask first when other windows would close with this one.
+        if (message == sysCommand && (wParam.ToInt64() & 0xFFF0) == scClose && !askingToClose && RelatedWindows().Count > 0)
+        {
+            handled = true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Normal, RequestClose);
+            return IntPtr.Zero;
+        }
+
+        if (WindowState == WindowState.Maximized && message is (windowPosChanged or settingChange or displayChange or dpiChanged))
+            ScheduleWindowFrame();
+        return IntPtr.Zero;
+    }
+
+    private void ScheduleWindowFrame()
+    {
+        if (frameUpdatePending) return;
+        frameUpdatePending = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (!isClosed) FitWindowFrame();
+            frameUpdatePending = false;
+        });
+    }
+
+    private void FitWindowFrame()
+    {
+        // A minimized window keeps the margin of the state it will restore to. Resetting it here re-flowed the
+        // whole window during the taskbar minimize animation and again on restore, which read as content jitter.
+        if (WindowState == WindowState.Minimized) return;
+        MaximizedWindowFrame.UpdateLegacyGlassFrame(this);
+        var margin = WindowState == WindowState.Maximized && frameSource is { } source
+            ? MaximizedWindowFrame.Fit(source)
+            : new Thickness(0);
+        if (Root.Margin != margin) Root.Margin = margin;
+    }
+
+    private void RememberRailWidth()
+    {
+        if (layout.RailDocked && RailDetailColumn.ActualWidth >= ShellLayout.RailExpandedMinWidth) expandedRailWidth = RailDetailColumn.ActualWidth;
+    }
+
+    private void RememberOverviewWidth()
+    {
+        if (layout.RightDocked && OverviewColumn.ActualWidth >= ShellLayout.RightMinWidth) overviewWidth = OverviewColumn.ActualWidth;
+    }
+
+    /// <summary>
+    /// Recompute the docked/overlay presentation without changing the user's expanded state.
+    /// Only the detail list floats when the permanent track and side panels need the space.
+    /// </summary>
+    private void OnWidthChanged()
+    {
+        ApplyLayout();
+    }
+
+    /// <summary>
+    /// Splits the width by <see cref="ShellLayout.Plan"/>: the chat column always keeps its minimum; the expanded
+    /// list docks (or floats over the chat when the user opens it in a narrow window); the right panel docks,
+    /// is hidden by the user, or opens as a dialog in narrow windows. Widths the user dragged are remembered.
+    /// </summary>
+    private void ApplyLayout()
+    {
+        if (isClosed || (!IsLoaded && Root.ActualWidth <= 0)) return;
+        var width = Root.ActualWidth > 0 ? Root.ActualWidth : Width;
+
+        layout = ShellLayout.Plan(width, viewModel.IsRailExpanded, expandedRailWidth, viewModel.IsRightPanelPreferred, overviewWidth,
+            rightAvailable: !viewModel.IsFriendsSection);
+        applyingLayout = true;
+        try
+        {
+            viewModel.IsCompact = layout.IsCompact;
+        }
+        finally
+        {
+            applyingLayout = false;
+        }
+
+        ApplyRailLayout(layout, width, animateRailNext);
+        animateRailNext = false;
+
+        // 2026-11-24: Floating overview tiles sit directly over the chat area without occupying a column,
+        // so toggling their visibility never changes the chat width or rewraps messages.
+        OverviewColumn.MinWidth = 0;
+        OverviewColumn.MaxWidth = 0;
+        OverviewColumn.Width = new GridLength(0);
+        OverviewGap.Width = new GridLength(0);
+        OverviewSplitter.Visibility = Visibility.Collapsed;
+        OverviewFrame.Visibility = Visibility.Collapsed;
+        OverviewPane.Visibility = viewModel.IsRightPanelPreferred && viewModel.IsChatSection
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        // The header spans the whole row, so the chat header always reaches the caption buttons.
+        ApplyCaptionInset(chatReachesCorner: true);
+        UpdateChatInset();
+    }
+
+    /// <summary>
+    /// The floating tiles overlay sits directly over the chat body below the header; chat width stays constant
+    /// (<c>BodyInsetRight = 0</c>) regardless of whether the tiles are visible.
+    /// </summary>
+    private void UpdateChatInset()
+    {
+        ChatView.BodyInsetRight = 0;
+        var top = ChatView.IsVisible ? ChatView.Header.ActualHeight + ChatView.Header.Margin.Top + ChatView.Header.Margin.Bottom : 0;
+        if (Math.Abs(OverviewPane.Margin.Top - top) > 0.25)
+        {
+            OverviewPane.Margin = new Thickness(0, top, 0, 0);
+        }
+    }
+
+    /// <summary>The pane reaching the top-right corner keeps a slot free in its header for the caption buttons.</summary>
+    private void ApplyCaptionInset(bool chatReachesCorner)
+    {
+        this.chatReachesCorner = chatReachesCorner;
+        // See-through shows the system caption buttons, which are a little wider than ours (DWM reports their bounds).
+        var width = appearance.SystemCaptionButtonsWidth() is { } system ? Math.Max(system, CaptionArea.ButtonsWidth) : CaptionArea.ButtonsWidth;
+        CaptionArea.SetInset(ChatView, chatReachesCorner ? width : 0);
+        CaptionArea.SetInset(OverviewPane, chatReachesCorner ? 0 : width);
+    }
+
+    private bool chatReachesCorner;
+
+    private void OnMinimizeClick(object sender, RoutedEventArgs args) => WindowState = WindowState.Minimized;
+
+    private void OnMaximizeClick(object sender, RoutedEventArgs args) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    private void OnCloseClick(object sender, RoutedEventArgs args) => RequestClose();
+
+    /// <summary>
+    /// The user asked to close the main window (close button, Alt+F4, taskbar). Pop-out conversations and the other
+    /// windows belong to it, so say they close too and let the user back out (2026-11-08 user: “主会话关闭时会提示会把所有关联窗口一起关闭”).
+    /// Exiting from the tray menu closes without asking.
+    /// </summary>
+    private void RequestClose()
+    {
+        if (isClosed || askingToClose) return;
+        var related = RelatedWindows();
+        if (related.Count == 0)
+        {
+            Close();
+            return;
+        }
+
+        askingToClose = true;
+        bool confirmed;
+        try
+        {
+            var conversations = related.OfType<ChatWindow>().Count();
+            var others = related.Count - conversations;
+            var what = (conversations, others) switch
+            {
+                ( > 0, > 0) => $"{conversations} 个弹出的会话窗口和另外 {others} 个窗口",
+                ( > 0, _) => $"{conversations} 个弹出的会话窗口",
+                _ => $"{others} 个相关窗口"
+            };
+            confirmed = Shell.ConfirmWindow.AskAsync(this, new ConfirmRequest(
+                "关闭主窗口？",
+                $"主窗口关闭时，{what}会一起关闭。聊天记录、草稿和后台任务都会保留，之后可以重新打开。",
+                "全部关闭",
+                () => Task.FromResult<string?>(null),
+                "正在关闭…")).Result;
+        }
+        finally
+        {
+            askingToClose = false;
+        }
+
+        if (!confirmed || isClosed) return;
+        foreach (var window in RelatedWindows())
+        {
+            window.Close();
+        }
+
+        Close();
+    }
+
+    /// <summary>Every other open window of the app (pop-outs, settings, details, previews), not counting confirmations.</summary>
+    private List<Window> RelatedWindows() =>
+        Application.Current is { } app
+            ? app.Windows.OfType<Window>().Where(window => window != this && window.IsVisible && window is not Shell.ConfirmWindow).ToList()
+            : chatWindows.Values.Cast<Window>().ToList();
+
+    private void UpdateBackground() => viewModel.SetBackground(!IsVisible || WindowState == WindowState.Minimized);
+
+    /// <summary>The background only drifts when it can be seen and nobody asked for less motion.</summary>
+    private void UpdateAmbient() => Backdrop.SetAmbient(
+        viewModel.Settings.IsAmbientMotion && IsActive && WindowState != WindowState.Minimized
+        && appearance.MaterialActive && !Motion.IsReduced);
+
+    /// <summary>
+    /// 搜索聊天记录 (2026-11-10): Ctrl+F anywhere in the window — rail, chat or right panel — opens the chat's search palette.
+    /// Dialog forms keep the keystroke; transient panels that would cover the chat close first.
+    /// </summary>
+    private void OpenSearchPalette()
+    {
+        if (viewModel.IsDeleteConfirmOpen || viewModel.IsEditFriendOpen || viewModel.IsAccessOpen || viewModel.IsCreateGroupOpen
+            || viewModel.IsInviteOpen || viewModel.IsGroupSettingsOpen || viewModel.IsFriendsOpen)
+        {
+            return;
+        }
+
+        viewModel.DetailMember = null;
+        viewModel.IsSettingsOpen = false;
+        viewModel.IsOverviewOpen = false;
+        if (layout.RailOverlay)
+        {
+            viewModel.IsRailExpanded = false;
+        }
+
+        if (viewModel.IsFriendsSection)
+        {
+            // The chat is collapsed behind the friend profile: show it, then open once it is laid out.
+            viewModel.IsFriendsSection = false;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => ChatView.OpenSearchPalette());
+            return;
+        }
+
+        ChatView.OpenSearchPalette();
+    }
+
+    private void OnPreviewKeyDown(object sender, KeyEventArgs eventArgs)
+    {
+        if (eventArgs.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            if (viewModel.OpenSearchCommand.CanExecute(null))
+            {
+                viewModel.OpenSearchCommand.Execute(null);
+                eventArgs.Handled = true;
+            }
+
+            return;
+        }
+
+        if (eventArgs.Key != Key.Escape)
+        {
+            return;
+        }
+
+        // The open search palette handles its own Esc (back from a topic page, else close and restore focus).
+        if (ChatView.SearchPalette.IsOpen && ChatView.SearchPalette.IsKeyboardFocusWithin)
+        {
+            return;
+        }
+
+        // An open drop-down or @ list closes itself first; only the next Esc closes the dialog around it.
+        if (Keyboard.FocusedElement is TextBox composer && MentionPicker.GetIsOpen(composer))
+        {
+            return;
+        }
+
+        if (Keyboard.FocusedElement is ComboBox { IsDropDownOpen: true }
+            || (Keyboard.FocusedElement is ComboBoxItem item && ItemsControl.ItemsControlFromItemContainer(item) is ComboBox { IsDropDownOpen: true }))
+        {
+            return;
+        }
+
+        // The inline editor owns Escape: closing the overlay here would save its draft on focus loss.
+        var inlineEditor = eventArgs.OriginalSource as TextBox ?? Keyboard.FocusedElement as TextBox;
+        if (inlineEditor is { DataContext: ViewModels.Branches.ConversationBranchItemViewModel { IsEditing: true } }
+            && RailDetailsHost.IsAncestorOf(inlineEditor))
+        {
+            return;
+        }
+
+        // Close the top-most layer only.
+        if (viewModel.IsDeleteConfirmOpen)
+        {
+            Execute(viewModel.CloseDeleteConfirmCommand);
+        }
+        else if (viewModel.IsEditFriendOpen)
+        {
+            Execute(viewModel.CloseEditFriendCommand);
+        }
+        else if (viewModel.IsAccessOpen)
+        {
+            Execute(viewModel.CloseAccessCommand);
+        }
+        else if (viewModel.IsCreateGroupOpen)
+        {
+            Execute(viewModel.CloseCreateGroupCommand);
+        }
+        else if (viewModel.IsInviteOpen)
+        {
+            Execute(viewModel.CloseInviteCommand);
+        }
+        else if (viewModel.IsGroupSettingsOpen)
+        {
+            Execute(viewModel.CloseGroupSettingsCommand);
+        }
+        else if (viewModel.IsFriendsOpen)
+        {
+            Execute(viewModel.CloseFriendsCommand);
+        }
+        else if (viewModel.IsMemberDetailOpen)
+        {
+            viewModel.DetailMember = null;
+        }
+        else if (viewModel.IsSettingsOpen)
+        {
+            viewModel.IsSettingsOpen = false;
+        }
+        else if (viewModel.IsOverviewOpen)
+        {
+            viewModel.IsOverviewOpen = false;
+        }
+        else if (layout.RailOverlay)
+        {
+            viewModel.IsRailExpanded = false;
+        }
+        else if (ChatView.SearchPalette.IsOpen)
+        {
+            ChatView.SearchPalette.Close();
+        }
+        else if (viewModel.SelectedGroup is { ReplyTarget: not null } answering)
+        {
+            // Esc drops a pending 回复; the inline thread itself stays unfolded until the reader folds it.
+            Execute(answering.CancelReplyCommand);
+        }
+        else
+        {
+            return;
+        }
+
+        eventArgs.Handled = true;
+    }
+
+    private void OnSettingsScrimClick(object sender, MouseButtonEventArgs eventArgs) => viewModel.IsSettingsOpen = false;
+
+    private static void Execute(ICommand command)
+    {
+        if (command.CanExecute(null))
+        {
+            command.Execute(null);
+        }
+    }
+}

@@ -1,0 +1,12 @@
+<!-- 主题入口：默认浅色。AppearanceManager 运行时在应用资源顶层追加 Fluent / 调色板 / 实色覆盖，后加的优先。 -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="pack://application:,,,/PresentationFramework.Fluent;component/Themes/Fluent.Light.xaml" />
+        <ResourceDictionary Source="pack://application:,,,/HarnessHub.Client;component/Themes/Palette.Light.xaml" />
+        <ResourceDictionary Source="pack://application:,,,/HarnessHub.Client;component/Themes/Controls.xaml" />
+        <ResourceDictionary Source="pack://application:,,,/HarnessHub.Client;component/Themes/SecondaryWindows.xaml" />
+        <ResourceDictionary Source="pack://application:,,,/HarnessHub.Client;component/Themes/Quota.xaml" />
+        <ResourceDictionary Source="pack://application:,,,/HarnessHub.Client;component/Themes/HoverCards.xaml" />
+    </ResourceDictionary.MergedDictionaries>
+</ResourceDictionary>

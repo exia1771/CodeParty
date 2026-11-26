@@ -1,0 +1,126 @@
+<UserControl x:Class="HarnessHub.Client.Views.Members.FriendReceiversPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors">
+    <Border Style="{StaticResource Secondary.SectionFlushPanel}">
+        <StackPanel>
+            <Border Style="{StaticResource Secondary.SectionHeaderRow}">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="RefreshReceiversButton" Style="{StaticResource IconButton}" Width="28" Height="28"
+                                Command="{Binding RefreshCommand}"
+                                ToolTip="刷新接收端列表" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                AutomationProperties.Name="刷新接收端列表" Margin="0,0,6,0">
+                            <controls:HubIcon Kind="Refresh" />
+                        </Button>
+                        <Button x:Name="OpenPairingButton" Style="{StaticResource CardSecondaryButton}" Content="生成配对 Token"
+                                FontSize="12" Padding="10,4" MinHeight="28"
+                                Click="OnOpenPairingClick" IsEnabled="{Binding CanOpenPairing}"
+                                ToolTip="生成配对 Token 并在接收端填入连接；接收端会自动上报名称与默认工作目录，连上后点刷新即可看到"
+                                ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                AutomationProperties.Name="生成配对 Token"
+                                AutomationProperties.HelpText="生成配对 Token 并在接收端填入连接；连上后点刷新即可看到" />
+                    </StackPanel>
+                    <TextBlock Text="接收端" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
+                </DockPanel>
+            </Border>
+
+            <ItemsControl x:Name="ReceiversList" ItemsSource="{Binding Receivers}" Focusable="False"
+                          Visibility="{Binding HasReceivers, Converter={StaticResource VisibleWhen}}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border Style="{StaticResource Secondary.FlatRow}" Padding="16,10" AutomationProperties.Name="{Binding AccessibleText}">
+                            <StackPanel>
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                        <Border Style="{StaticResource Secondary.Badge}" Margin="0,0,6,0"
+                                                Visibility="{Binding HasPathKind, Converter={StaticResource VisibleWhen}}">
+                                            <TextBlock Text="{Binding PathKindLabel}" FontSize="11" Foreground="{DynamicResource Brush.TextMuted}" />
+                                        </Border>
+                                        <Border x:Name="StatusBadge" Style="{StaticResource Secondary.Badge}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Ellipse x:Name="StatusDot" Width="7" Height="7" Margin="0,0,5,0" VerticalAlignment="Center"
+                                                         Fill="{DynamicResource Brush.Connection.Offline}" />
+                                                <TextBlock x:Name="StatusLabel" Text="{Binding OnlineStatusText}" FontSize="11.5" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Brush.TextMuted}" />
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding Title}" Style="{StaticResource Text.Body}" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Title}" />
+                                </DockPanel>
+                                <TextBlock Text="{Binding WorkspaceLine}" Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
+                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding DefaultWorkspace}"
+                                           Visibility="{Binding HasDefaultWorkspace, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock Text="{Binding BrowseRootsLine}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0"
+                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding BrowseRootsToolTip}"
+                                           Visibility="{Binding HasBrowseRoots, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock Text="{Binding MetaLine}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0"
+                                           TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextSubtle}" />
+                            </StackPanel>
+                        </Border>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsOnline}" Value="True">
+                                <Setter TargetName="StatusBadge" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="StatusDot" Property="Fill" Value="{DynamicResource Brush.Connection.Ready}" />
+                                <Setter TargetName="StatusLabel" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsPending}" Value="True">
+                                <Setter TargetName="StatusBadge" Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
+                                <Setter TargetName="StatusDot" Property="Fill" Value="{DynamicResource Brush.Warning}" />
+                                <Setter TargetName="StatusLabel" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <Border Padding="16,12" ToolTip="点击右上角「生成配对 Token」连接新端后刷新">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding HasReceivers}" Value="False" />
+                                    <Condition Binding="{Binding IsLoading}" Value="False" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="Visibility" Value="Visible" />
+                            </MultiDataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <TextBlock x:Name="EmptyReceiversText" Text="暂无接收端" Style="{StaticResource Secondary.Hint}" />
+            </Border>
+
+            <StackPanel Margin="16,0,16,12">
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Setter Property="Visibility" Value="Visible" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Status}" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Status}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding HasReceivers}" Value="False" />
+                                    <Condition Binding="{Binding IsLoading}" Value="False" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </MultiDataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+                <TextBlock x:Name="ReceiversStatus" Text="{Binding Status}" Style="{StaticResource Secondary.Hint}"
+                           behaviors:LiveRegion.IsLive="True" Margin="0,6,0,0" />
+            </StackPanel>
+            <TextBlock x:Name="ReceiversError" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
+                       behaviors:LiveRegion.IsLive="True" behaviors:LiveRegion.IsAssertive="True"
+                       Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" Margin="16,0,16,12" />
+        </StackPanel>
+    </Border>
+</UserControl>

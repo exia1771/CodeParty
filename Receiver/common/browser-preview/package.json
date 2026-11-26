@@ -1,0 +1,14 @@
+{
+  "name": "harnesshub-receiver-browser-preview",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Optional isolated preview engine for selected local web artifacts",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

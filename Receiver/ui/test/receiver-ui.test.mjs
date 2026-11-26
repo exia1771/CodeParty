@@ -1,0 +1,99 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+
+const app = fileURLToPath(new URL('../app/src/', import.meta.url));
+const read = file => readFile(app + file, 'utf8');
+
+test('Receiver console presents Code Party as the shared product brand', async () => {
+  const index = await readFile(new URL('../app/index.html', import.meta.url), 'utf8');
+  const sidebar = await read('components/Sidebar.tsx');
+  assert.match(index, /<title>Code Party · 接收端驿站<\/title>/);
+  assert.match(sidebar, /<strong>接收端驿站<\/strong>\s*<span>Code Party<\/span>/);
+  const deployedIndex = await readFile(new URL('../dist/index.html', import.meta.url), 'utf8');
+  assert.match(deployedIndex, /<title>Code Party · 接收端驿站<\/title>/);
+  const scriptPath = deployedIndex.match(/<script[^>]+src="(\/assets\/[^"/]+\.js)"/i)?.[1];
+  assert.ok(scriptPath, 'deployed HTML must load its built JavaScript asset');
+  const deployedScript = await readFile(new URL(`../dist${scriptPath}`, import.meta.url), 'utf8');
+  assert.match(deployedScript, /接收端驿站/);
+  assert.match(deployedScript, /Code Party/);
+});
+
+test('adding a receiver starts on the pairing Token path, not discovery', async () => {
+  const source = await read('dialogs/AddReceiver.tsx');
+  assert.match(source, /useState<'discovery' \| 'token'>\('token'\)/);
+  assert.doesNotMatch(source, /credentialSaved \? 'discovery'/);
+  assert.match(source, /好友编辑 → 接收端/);
+  assert.match(source, /label: '发现好友'/);
+});
+
+test('the key card wraps by its own width and keeps the save action on a new row', async () => {
+  const css = await read('styles.css');
+  assert.match(css, /container-type:\s*inline-size/);
+  assert.match(css, /@container \(max-width: 440px\)/);
+  assert.match(css, /\.secret-row > \.btn\s*\{[^}]*width:\s*100%/s);
+  assert.match(css, /\.secret-row\s*\{[^}]*flex-wrap:\s*wrap/s);
+});
+
+
+test('program updates is a global sidebar entry, not a per-instance tab', async () => {
+  const store = await read('store.ts');
+  assert.doesNotMatch(store, /label: '程序维护'/);
+  assert.match(store, /globalPage/);
+  assert.match(store, /openUpdates/);
+  const sidebar = await read('components/Sidebar.tsx');
+  assert.match(sidebar, /程序更新/);
+  assert.match(sidebar, /openUpdates/);
+  const app = await read('App.tsx');
+  assert.match(app, /globalPage\.value === 'updates'/);
+  assert.match(app, /GlobalUpdates/);
+  assert.doesNotMatch(app, /active === 'updates'/);
+  const page = await read('tabs/GlobalUpdates.tsx');
+  const mark = page.indexOf('/api/harness-update-maintenance');
+  const stop = page.indexOf("lifecycle(item, 'stop')");
+  assert.ok(mark >= 0 && stop > mark, 'maintenance must be marked before stopping the service');
+  assert.match(page, /confirmed_idle/);
+  assert.match(page, /harness-update-request/);
+  assert.match(page, /execute: true/);
+  assert.match(page, /serviceStopped\(fresh\.active, fresh\.mainPid\)/);
+  assert.match(page, /全部更新/);
+  assert.match(page, /确认更新/);
+  assert.match(page, /installStatus/);
+  assert.match(page, /checking\.value \|\| Boolean\(operation\.value\) \|\| Boolean\(siteBusy\.value\)/);
+  assert.doesNotMatch(page, /当前不可维护/);
+  assert.match(page, /harness-program-download/);
+  assert.match(page, /window\.open/);
+  assert.match(page, /class="program-list"/);
+  assert.match(page, /programRows\(/);
+  assert.match(page, /class="program-row"/);
+  assert.match(page, /title=\{row\.path\}/);
+  assert.match(page, /function DownloadDialog/);
+  assert.match(page, /function LogDialog/);
+  assert.match(page, /role="log"/);
+  assert.match(page, /sourceId: source\.id/);
+  assert.match(page, /restoreTargets: originallyRunning\.map/);
+  assert.match(page, /didNotSubmitUpdate\(requested\)/);
+  assert.match(page, /serverManagedJob\(accepted/);
+  assert.match(page, /waitForFresh\(refresh, check/);
+  assert.match(page, /if \(!jobStarted\) \{\s+const clearError/);
+  assert.match(page, /operation\.value = null;\s+releaseSiteBusy\(\);[\s\S]*?void refresh\(\);/);
+  assert.match(page, /disabled=\{checkLocked\(\)\}>检查更新/);
+  assert.match(page, /activeProgramWrites\(\)/);
+  assert.match(page, /checkFailureMessage\(result\.results\)/);
+  assert.match(page, /jobsForProgram\(row, allJobs\(\)\)/);
+  assert.match(page, /harness-program-proxy/);
+  assert.match(page, /type="text" class="input mono" value=\{url\}/);
+  assert.match(page, /harness-program-download-progress\?requestId=/);
+  assert.match(page, /<progress aria-label=\{view\.text\} max=\{view\.total \?\? 1\} value=\{view\.value\}/);
+  assert.doesNotMatch(page, /← 返回|closeGlobalPage|class="update-card"|操作结果/);
+  assert.doesNotMatch(page, /allow_execute/);
+  assert.doesNotMatch(page, /维护账本|心跳表/);
+});
+
+test('the local page exposes check, maintenance and actual-execution endpoints', async () => {
+  const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8');
+  for (const route of ['harness-update-check', 'harness-update-maintenance', 'harness-update-request', 'harness-update-allow', 'harness-update-cancel']) {
+    assert.match(server, new RegExp(`'${route}'`));
+  }
+});

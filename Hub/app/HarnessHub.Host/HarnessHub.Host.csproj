@@ -1,0 +1,20 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Desktop client only (2026-11-08 split): WPF + the remote desktop protocol client. The service, storage
+       and HTTP / MCP entries live in app/HarnessHub.Service; nothing from server/ is referenced here. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <PlatformTarget>x64</PlatformTarget>
+    <ApplicationIcon>Assets/HarnessHub.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="$(ApplicationIcon)" />
+    <ProjectReference Include="../../client/HarnessHub.Client/HarnessHub.Client.csproj" />
+    <ProjectReference Include="../../shared/HarnessHub.Remote/HarnessHub.Remote.csproj" />
+  </ItemGroup>
+
+</Project>

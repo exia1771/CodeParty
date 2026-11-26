@@ -1,0 +1,110 @@
+using System.Reflection;
+using System.Text.Json;
+
+namespace HarnessHub.Contracts.Desktop;
+
+/// <summary>Versioned desktop administration channel, separate from Connector HTTP and MCP.</summary>
+public static class DesktopProtocol
+{
+    public const string Path = "/desktop/v1";
+    public const string Version = "1";
+    public const string VersionHeader = "X-HarnessHub-Desktop-Version";
+    public const string SessionHeader = "X-HarnessHub-Desktop-Session";
+    public const string ClientIdHeader = "X-HarnessHub-Client-Id";
+    public const string ModelServiceTiersHeader = "X-HarnessHub-Model-Service-Tiers";
+    public const string BackgroundTaskHistoryHeader = "X-HarnessHub-Background-Task-History";
+    public const string BackgroundTaskHistoryVersion = "1";
+    public const string BackgroundTaskDetailsHeader = "X-HarnessHub-Background-Task-Details";
+    public const string BackgroundTaskTargetsHeader = "X-HarnessHub-Background-Task-Targets";
+    public const string RouteModelSessionHeader = "X-HarnessHub-Route-Model-Session";
+    public const string RouteModelAppliedHeader = "X-HarnessHub-Route-Model-Applied";
+    public const string ConversationFeaturesHeader = "X-HarnessHub-Conversation-Features";
+    public const string BranchWorkspaceHeader = "X-HarnessHub-Branch-Workspace";
+    public const string ReceiverGroupWorkflowsHeader = "X-HarnessHub-Receiver-Group-Workflows";
+    public const string ReceiverDirectoryV2Header = "X-HarnessHub-Receiver-Directory-V2";
+    public const string BrowserPreviewsHeader = "X-HarnessHub-Browser-Previews";
+    public const string UpdatesHeader = "X-HarnessHub-Updates";
+    public const string UpdatesVersion = "1";
+    public const string ModelServiceTiersVersion = "1";
+
+    // Only these contracts can cross this boundary. Neither implementation type names nor
+    // arbitrary CLR methods are accepted from the wire.
+    public static IReadOnlyDictionary<string, Type> Services { get; } = new Dictionary<string, Type>(StringComparer.Ordinal)
+    {
+        ["admin"] = typeof(IAdminService),
+        ["queries"] = typeof(IQueryService),
+        ["commands"] = typeof(ICommandService),
+        ["meta"] = typeof(IMetaQuery),
+        ["application"] = typeof(IApplicationInfoQuery),
+        ["resources"] = typeof(IReceiverResourceService)
+    };
+
+    public static string MethodKey(MethodInfo method) => method.Name + "(" + string.Join(",",
+        method.GetParameters().Where(p => p.ParameterType != typeof(CancellationToken))
+            .Select(p => p.ParameterType.ToString())) + ")";
+
+    public static bool IsDesktopMethod(MethodInfo method)
+    {
+        if (method.DeclaringType == typeof(IAdminService))
+            return method.Name is not (nameof(IAdminService.SweepBranchSessionsAsync) or
+                nameof(IAdminService.CloseBranchSessionsForRestartAsync) or
+                // Retired delegation mutations have no current desktop caller. Historical reads and internal
+                // legacy-data maintenance remain available; this RPC boundary must not restart that workflow.
+                nameof(IAdminService.OpenTaskConversationAsync) or nameof(IAdminService.ArchiveTaskConversationAsync) or
+                nameof(IAdminService.RestoreTaskConversationAsync) or nameof(IAdminService.MarkTaskDirectoryUnavailableAsync));
+        if (method.DeclaringType == typeof(IReceiverResourceService))
+            return method.Name == nameof(IReceiverResourceService.BrowseAsync);
+        if (method.DeclaringType == typeof(ICommandService))
+            return method.Name is nameof(ICommandService.SendMessageAsync)
+                or nameof(ICommandService.RespondInteractionAsync)
+                or nameof(ICommandService.RevokeInteractionApprovalAsync);
+        return method.DeclaringType is { } type && Services.Values.Contains(type);
+    }
+}
+
+public sealed record DesktopCall
+{
+    public required string Method { get; init; }
+    public required IReadOnlyList<JsonElement> Arguments { get; init; }
+}
+
+public sealed record DesktopProbeResult(MetaView Meta, ApplicationInfo ApplicationInfo)
+{
+    public Guid? TenantId { get; init; }
+}
+
+public sealed record DesktopAvatarResult(string AvatarRef);
+
+public sealed record DesktopTenantContext(Guid TenantId);
+
+public sealed record TenantEnrollmentRequest
+{
+    public required Guid ClientId { get; init; }
+    public required string ClientName { get; init; }
+    public required string EnrollmentKey { get; init; }
+}
+
+public sealed record TenantEnrollmentResult
+{
+    public required Guid TenantId { get; init; }
+    public required Guid ClientId { get; init; }
+    public required string AccessToken { get; init; }
+    public required string Name { get; init; }
+}
+
+public static class TenantProtocol
+{
+    public const string DesktopPrefix = "hht";
+    public const string ConnectorPrefix = "hhc";
+    public const string EnrollmentPath = DesktopProtocol.Path + "/tenants/enroll";
+
+    public static bool TryReadTenantId(string? token, string prefix, out Guid tenantId)
+    {
+        tenantId = Guid.Empty;
+        if (token is null || token.Length > 512) return false;
+        var parts = token.Split('.');
+        return parts.Length == 3 && parts[0] == prefix &&
+            Guid.TryParseExact(parts[1], "N", out tenantId) && tenantId != Guid.Empty &&
+            parts[2].Length >= 32 && parts[2].All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-');
+    }
+}

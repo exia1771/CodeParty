@@ -1,0 +1,324 @@
+<!-- 活动条“+N”点开后展示的全部成员与实时进度列表；支持独立与 Overview 同宿主或弹窗宿主运行。
+     点击成员右侧进入执行详情、就地停止/继续；点头像 (OverflowWho) 查看/编辑资料，右键打开模型/重开原生会话，群聊可在此邀请好友。 -->
+<UserControl x:Class="HarnessHub.Client.Views.Chat.ActivityOverflowView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:chat="clr-namespace:HarnessHub.Client.ViewModels.Chat"
+             xmlns:local="clr-namespace:HarnessHub.Client.Views.Chat"
+             xmlns:overview="clr-namespace:HarnessHub.Client.Views.Overview"
+             x:Name="Root"
+             Focusable="False">
+    <UserControl.Resources>
+        <Style x:Key="OverflowRowButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="Fill" CornerRadius="10" Background="{TemplateBinding Background}" />
+                            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="OverflowAvatarButton" TargetType="Button">
+            <Setter Property="Width" Value="46" />
+            <Setter Property="Height" Value="46" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="Fill" CornerRadius="8" Background="{TemplateBinding Background}" />
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <ContextMenu x:Key="OverflowMemberMenu" x:Shared="False" Opened="OnRowMenuOpened" />
+
+        <DataTemplate x:Key="OverflowFriendTemplate" DataType="{x:Type chat:ActivityRowViewModel}">
+            <Grid Margin="2,4">
+                <Border CornerRadius="14" Background="{DynamicResource Brush.Composer.Fill}" />
+                <Border CornerRadius="14" Background="{Binding Member.StartColor, Converter={StaticResource Tint}}" Opacity="0.7" IsHitTestVisible="False" />
+                <Border CornerRadius="14" BorderThickness="1" BorderBrush="{Binding Member.StartColor, Converter={StaticResource IdentityStroke}}" IsHitTestVisible="False" />
+                <DockPanel Margin="6,5">
+                    <Button x:Name="OverflowWho" DockPanel.Dock="Left" Style="{StaticResource OverflowAvatarButton}" Margin="2,0,6,0" VerticalAlignment="Center"
+                            CommandParameter="{Binding Member}"
+                            behaviors:DoubleClick.Command="{Binding PopOutMemberCommand, ElementName=Root}"
+                            behaviors:DoubleClick.Parameter="{Binding Member}"
+                            ContextMenu="{StaticResource OverflowMemberMenu}"
+                            AutomationProperties.Name="{Binding AccessibleName}"
+                            AutomationProperties.HelpText="Enter 查看好友资料与权限；双击弹出私聊；右键或 Shift+F10 切换模型与重开原生会话"
+                            ToolTipOpening="OnMemberTipOpening" ToolTipService.InitialShowDelay="250" ToolTipService.ShowDuration="60000" ToolTipService.Placement="Right">
+                        <Button.Command>
+                            <Binding Path="ProfileClickCommand" ElementName="Root" />
+                        </Button.Command>
+                        <Button.ToolTip>
+                            <ToolTip Template="{StaticResource RuntimeCardTemplate}" controls:HoverCard.Hint="点击查看资料 · 右键可重开原生会话" />
+                        </Button.ToolTip>
+                        <Grid Width="44" Height="44" behaviors:AvatarHover.IsEnabled="True">
+                            <controls:ContextRing Thickness="3" Width="44" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                  Value="{Binding Member.ChatRuntime.ContextRingValue, FallbackValue=NaN}"
+                                                  TrackBrush="{DynamicResource Brush.Ring.Track}"
+                                                  IsSwitchingModel="{Binding IsSwitchingModel}" SwitchBrush="{DynamicResource Brush.AccentStrong}"
+                                                  AutomationProperties.ItemStatus="{Binding ModelSwitchStatus}"
+                                                  Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
+                            <controls:Avatar Size="36" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
+                                             ImageSource="{Binding Member.AvatarImage}"
+                                             Connection="{Binding Member.ConnectionDot}" ConnectionText="{Binding AvatarConnectionText}"
+                                             HasPendingModelSwitch="{Binding HasPendingModelSwitch}"
+                                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                                             Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
+                        </Grid>
+                    </Button>
+                    <Button x:Name="OverflowRemoveMember" DockPanel.Dock="Right" Width="28" Height="28" Margin="2,0,2,0"
+                            VerticalAlignment="Center" Click="OnRemoveMemberClick" ToolTip="移出群聊"
+                            AutomationProperties.Name="{Binding Member.Name, StringFormat='将 {0} 移出群聊'}">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding EffectiveGroup.CanRemoveMembers, ElementName=Root}" Value="True" />
+                                            <Condition Binding="{Binding Member.AgentId, Converter={StaticResource VisibleWhen}}" Value="Visible" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                        <controls:HubIcon Kind="Trash" Width="14" Height="14" />
+                    </Button>
+                    <Button x:Name="OverflowRowTurn" DockPanel.Dock="Right" Style="{StaticResource OverflowRowButton}" Width="34" Height="34" Padding="0" Margin="6,0,3,0"
+                            VerticalAlignment="Center" HorizontalContentAlignment="Center" Click="OnRowTurnClick"
+                            IsEnabled="{Binding TurnEnabled}" ToolTip="{Binding TurnTip}" ToolTipService.ShowOnDisabled="True"
+                            AutomationProperties.Name="{Binding TurnTip}"
+                            Visibility="{Binding HasTurn, Converter={StaticResource VisibleWhen}}">
+                        <Grid Width="24" Height="24">
+                            <Ellipse x:Name="TurnDisc" Fill="{DynamicResource Brush.Surface.Card}" Stroke="{DynamicResource Brush.Border}" StrokeThickness="1" />
+                            <controls:HubIcon x:Name="TurnIcon" Kind="Stop" Width="10" Height="10" Foreground="{DynamicResource Brush.Danger}" />
+                        </Grid>
+                    </Button>
+                    <Button x:Name="OverflowRowDetail" Style="{StaticResource OverflowRowButton}" Padding="8,7,10,7"
+                            Click="OnRowDetailClick"
+                            ContextMenu="{StaticResource OverflowMemberMenu}"
+                            AutomationProperties.Name="{Binding AccessibleName}"
+                            AutomationProperties.HelpText="点击进入该好友的执行详情；右键查看更多会话操作"
+                            ToolTip="{Binding TipText}">
+                        <DockPanel>
+                            <controls:HubIcon x:Name="DetailIcon" DockPanel.Dock="Right" Kind="PopOut" Width="12" Height="12" Margin="10,0,2,0" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource Brush.TextSubtle}"
+                                              Visibility="{Binding Member.AgentId, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                            <Grid VerticalAlignment="Center" Margin="2,1,0,1">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <!-- 首行：名称 + 命令 / 当前活动。与药丸一致，状态不再单独占文字和分隔点。 -->
+                                <Grid Grid.Row="0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock x:Name="OverflowName" Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="150" VerticalAlignment="Center" />
+                                        <controls:HubIcon x:Name="OverflowModelSpeed" Kind="{Binding ModelSpeedIcon}" Width="12" Height="12" Margin="4,0,0,0"
+                                                          VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}"
+                                                          ToolTip="{Binding ModelSpeedName}" AutomationProperties.Name="{Binding ModelSpeedName}"
+                                                          Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
+                                    </StackPanel>
+                                    <DockPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center"
+                                               Visibility="{Binding HasInline, Converter={StaticResource VisibleWhen}}">
+                                        <controls:HubIcon DockPanel.Dock="Left" Kind="{Binding InlineIcon}" Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center"
+                                                          Foreground="{DynamicResource Brush.AccentStrong}" />
+                                        <TextBlock x:Name="OverflowActivityText" Text="{Binding InlineText}" FontSize="13" Foreground="{DynamicResource Brush.TextMuted}"
+                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                </Grid>
+                                <!-- 先为速率和耗时留足宽度，再在剩余空间显示 Step。两组靠左。 -->
+                                <DockPanel x:Name="OverflowSummary" Grid.Row="1" Margin="0,4,0,0" HorizontalAlignment="Left">
+                                    <StackPanel x:Name="OverflowMetricsRow" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock x:Name="OverflowThroughput" FontSize="12" FontFamily="{StaticResource Font.Code}" Foreground="{DynamicResource Brush.TextMuted}"
+                                                   Text="{Binding Member.ChatRuntime.ThroughputValueText}"
+                                                   Visibility="{Binding Member.ChatRuntime.HasThroughputValue, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
+                                                   AutomationProperties.Name="{Binding Member.ChatRuntime.ThroughputAccessibleText}" />
+                                        <TextBlock x:Name="OverflowElapsed" Text="{Binding ElapsedText}" FontSize="12" FontFamily="{StaticResource Font.Code}"
+                                                   Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center"
+                                                   Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
+                                    </StackPanel>
+                                    <DockPanel x:Name="OverflowStep" Margin="0,0,10,0" Visibility="{Binding HasStep, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock DockPanel.Dock="Left" Text="{Binding StepBadge}" FontSize="12.5" FontWeight="SemiBold" FontFamily="{StaticResource Font.Code}"
+                                                   Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="OverflowStepTitle" Text="{Binding StepText}" FontSize="12.5" Foreground="{DynamicResource Brush.Text}"
+                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" Margin="6,0,0,0"
+                                                   Visibility="{Binding StepText, Converter={StaticResource VisibleWhen}}" />
+                                    </DockPanel>
+                                </DockPanel>
+                            </Grid>
+                        </DockPanel>
+                    </Button>
+                </DockPanel>
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding HasInline}" Value="True">
+                    <Setter TargetName="OverflowName" Property="MaxWidth" Value="96" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding HasActivity}" Value="False">
+                    <Setter TargetName="OverflowStepTitle" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Member.ChatRuntime.HasThroughputValue}" Value="True">
+                    <Setter TargetName="OverflowElapsed" Property="Margin" Value="6,0,0,0" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding InlineIsCode}" Value="True">
+                    <Setter TargetName="OverflowActivityText" Property="FontFamily" Value="{StaticResource Font.Code}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding TurnAction}" Value="resume">
+                    <Setter TargetName="TurnIcon" Property="Kind" Value="Play" />
+                    <Setter TargetName="TurnIcon" Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
+                    <Setter TargetName="TurnIcon" Property="Kind" Value="Play" />
+                    <Setter TargetName="TurnIcon" Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding TurnEnabled}" Value="False">
+                    <Setter TargetName="TurnIcon" Property="Opacity" Value="0.45" />
+                    <Setter TargetName="TurnDisc" Property="Opacity" Value="0.6" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <Grid x:Name="OverflowRoot" Width="364" MinWidth="280" Margin="14,14,14,8" PreviewKeyDown="OnKeyDown"
+          KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained"
+          AutomationProperties.Name="{Binding HeadingText, ElementName=Root, FallbackValue=全部成员}">
+        <Border CornerRadius="{StaticResource MemberPanelRadius}" Background="{DynamicResource Brush.Card.Underlay}"
+                Effect="{DynamicResource Effect.Floating}" IsHitTestVisible="False"
+                Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource CollapsedWhen}}" />
+        <controls:LiquidBorder x:Name="OverflowSurface" Style="{StaticResource MemberPanelSurface}">
+            <Grid x:Name="PageViewport" ClipToBounds="True">
+                <DockPanel x:Name="GroupHost">
+                    <DockPanel x:Name="OverflowHeader" DockPanel.Dock="Top" Margin="16,12,10,10" Background="Transparent"
+                               overview:FloatingTile.IsDragHandle="True">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <!-- 2026-11-24 Exia：同卡内滑入切换「全部成员 ↔ 后台任务」，保留运行中数字角标 -->
+                            <Grid x:Name="BackgroundTasksEntry" Margin="0,0,4,0" VerticalAlignment="Center"
+                                  DataContext="{Binding EffectiveGroup.Background, ElementName=Root}"
+                                  Visibility="{Binding IsAvailable, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                <Button x:Name="BackgroundTasksOpenButton" Style="{StaticResource IconButton}" Width="28" Height="28"
+                                        Click="OnOpenBackgroundTasksClick"
+                                        ToolTip="{Binding ButtonTip}" AutomationProperties.Name="{Binding ButtonTip}"
+                                        AutomationProperties.HelpText="切换到这个会话的后台任务列表">
+                                    <controls:HubIcon Kind="Tasks" Width="14" Height="14" />
+                                </Button>
+                                <Border x:Name="BackgroundTasksBadge" HorizontalAlignment="Right" VerticalAlignment="Top" MinWidth="16" Height="16" CornerRadius="8" Padding="3,0"
+                                        Margin="0,-2,-2,0" Background="{DynamicResource Brush.AccentStrong}" BorderBrush="{DynamicResource Brush.Surface.Card}"
+                                        BorderThickness="1.5" IsHitTestVisible="False"
+                                        Visibility="{Binding HasRunning, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                    <TextBlock Text="{Binding RunningBadgeText}" FontSize="9.5" FontWeight="Bold" FontFamily="{StaticResource Font.Ui}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Brush.OnAccent}" Margin="0,-1,0,0" />
+                                </Border>
+                            </Grid>
+                            <!-- 2026-11-26 Decision API：仅群聊且服务支持 decision-api/1 时显示，单聊与旧服务隐藏 -->
+                            <Button x:Name="DecisionRulesButton" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,4,0" VerticalAlignment="Center"
+                                    Command="{Binding EffectiveHost.OpenDecisionRulesCommand, ElementName=Root}"
+                                    Click="OnDecisionRulesClick" ToolTip="Decision 调度规则" AutomationProperties.Name="Decision 调度规则"
+                                    AutomationProperties.HelpText="查看或编辑这个群聊的 Decision 调度规则，或从预设导入"
+                                    Visibility="{Binding EffectiveShowsDecisionTool, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                <controls:HubIcon Kind="Decision" Width="14" Height="14" />
+                            </Button>
+                            <Button x:Name="InviteButton" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,4,0" VerticalAlignment="Center"
+                                    Command="{Binding EffectiveHost.OpenInviteCommand, ElementName=Root}"
+                                    Click="OnInviteClick" ToolTip="邀请好友" AutomationProperties.Name="邀请好友"
+                                    Visibility="{Binding EffectiveShowsGroupTools, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                <controls:HubIcon Kind="Add" />
+                            </Button>
+                            <Button x:Name="OverflowMinimize" Style="{StaticResource IconButton}" Width="28" Height="28" VerticalAlignment="Center"
+                                    Command="{x:Static SystemCommands.MinimizeWindowCommand}" Content="&#xE921;" FontFamily="{DynamicResource Font.Icon}" FontSize="12"
+                                    ToolTip="最小化" AutomationProperties.Name="最小化"
+                                    Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
+                            <Button x:Name="OverflowClose" Style="{StaticResource IconButton}" Width="28" Height="28" VerticalAlignment="Center"
+                                    Click="OnCloseClick" ToolTip="关闭" AutomationProperties.Name="关闭"
+                                    Visibility="{Binding ShowsClose, ElementName=Root, Converter={StaticResource VisibleWhen}}">
+                                <controls:HubIcon Kind="Close" Width="12" Height="12" />
+                            </Button>
+                        </StackPanel>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="OverflowHeading" FontSize="13.5" FontWeight="SemiBold" FontFamily="{StaticResource Font.Display}"
+                                       Foreground="{DynamicResource Brush.Text}" Text="{Binding HeadingText, ElementName=Root, FallbackValue=全部成员}" />
+                            <TextBlock Text="点头像看资料 · 点成员看详情 · 右键更多操作" Style="{StaticResource Text.Caption}" FontSize="11.5" Margin="0,1,0,0" />
+                        </StackPanel>
+                    </DockPanel>
+                    <Rectangle DockPanel.Dock="Top" Height="1" Fill="{DynamicResource Brush.Border}" />
+                    <StackPanel x:Name="OverflowSessionBanner" DockPanel.Dock="Top" Margin="14,6,14,2" DataContext="{Binding EffectiveGroup, ElementName=Root}">
+                        <StackPanel.Style>
+                            <Style TargetType="StackPanel">
+                                <Setter Property="Visibility" Value="Visible" />
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Collapsed" />
+                                            <Condition Binding="{Binding Visibility, ElementName=SessionFeedback}" Value="Collapsed" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </StackPanel.Style>
+                        <DockPanel Margin="0,0,0,4" Visibility="{Binding WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                            <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" Style="{StaticResource Text.Icon}" VerticalAlignment="Center" Margin="0,0,6,0"
+                                       Foreground="{DynamicResource Brush.Warning}" />
+                            <TextBlock Text="{Binding WorkspaceSessions.Error}" FontSize="11.5" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
+                                       AutomationProperties.Name="{Binding WorkspaceSessions.Error}" behaviors:LiveRegion.IsLive="True" />
+                        </DockPanel>
+                        <TextBlock x:Name="SessionFeedback" Text="{Binding WorkspaceSessions.FeedbackText}" TextWrapping="Wrap" FontSize="11.5" Margin="0,0,0,4"
+                                   ToolTip="{Binding WorkspaceSessions.FeedbackText}" AutomationProperties.Name="{Binding WorkspaceSessions.FeedbackText}"
+                                   Foreground="{DynamicResource Brush.TextMuted}" Visibility="Collapsed" behaviors:LiveRegion.IsLive="True" />
+                    </StackPanel>
+                    <ScrollViewer x:Name="OverflowScroll" Style="{StaticResource DialogScrollViewer}" MaxHeight="360" Margin="6,4,4,8">
+                        <ItemsControl x:Name="OverflowItems" ItemsSource="{Binding MemberRows, ElementName=Root}" ItemTemplate="{StaticResource OverflowFriendTemplate}"
+                                      Focusable="False" AutomationProperties.Name="{Binding HeadingText, ElementName=Root, FallbackValue=全部成员}" />
+                    </ScrollViewer>
+                </DockPanel>
+
+                <!-- 同一卡片内的后台任务视图：沿用外层 MemberPanelSurface 主题，从右侧滑入、返回时向右滑回 -->
+                <local:BackgroundTasksPanelView x:Name="BackgroundTasksView"
+                                                Visibility="Collapsed"
+                                                DataContext="{Binding EffectiveGroup.Background, ElementName=Root}"
+                                                ShowsBack="True"
+                                                ShowsMinimize="{Binding FillsHost, ElementName=Root}"
+                                                ShowsClose="{Binding ShowsClose, ElementName=Root}" />
+            </Grid>
+        </controls:LiquidBorder>
+    </Grid>
+</UserControl>

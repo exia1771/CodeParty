@@ -1,0 +1,27 @@
+[Unit]
+Description=HarnessHub independent collaboration server
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+User=harnesshub
+Group=harnesshub
+StateDirectory=harnesshub
+StateDirectoryMode=0700
+WorkingDirectory=/opt/harnesshub-server
+Environment=HARNESSHUB_DATA_DIR=/var/lib/harnesshub
+Environment=HARNESSHUB_SERVER_URL=http://127.0.0.1:5617
+ExecStart=/opt/harnesshub-server/HarnessHub.Service
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
