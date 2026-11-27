@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { normalizeHubUrl } from './hub-auth-scope.mjs';
 import { HubClient } from './hub/http.mjs';
 import { loadActionOutputs, settleActionOutputs, loadBranchContext, loadMessage, loadProposal, loadInteraction, loadExecutionApproval, loadMessageImages, MESSAGE_IMAGE_REASONS } from './hub/messages.mjs';
 import { branchesEnabled, branchReceipt, branchSessionsOf, codexResumeError, confirmedWorkspaceReceipt, lostSessionReceipt,
@@ -593,7 +594,13 @@ export class Connector {
         await this.runtime.close(threadId);
       }
     }
-    if (this.nativeReady) { await this.syncExtensions(); await this.syncModelSettings(); await this.syncCosts(); await this.syncQuotas(); }
+    if (this.nativeReady) {
+      await this.syncSavedModelCatalog();
+      await this.syncExtensions();
+      await this.syncModelSettings();
+      await this.syncCosts();
+      await this.syncQuotas();
+    }
     await this.syncUsage();
     const seen = new Set();
     for (const project of projects) {
@@ -2019,8 +2026,10 @@ export class Connector {
   configureWorkspaceSubscription() {
     const enabled = !this.stopped && this.nativeReady && this.workspaceReports && this.interactionEntries.receiver_workspace_events === true;
     this.workspaceSubscription ??= new WorkspaceIntentSubscription({ hub: this.hub, instanceId: this.instanceId,
-      onSnapshot: snapshot => this.receiveWorkspaceSnapshot(snapshot), onModelSettingsChange: () => {
+      onSnapshot: snapshot => this.receiveWorkspaceSnapshot(snapshot), onModelSettingsChange: refreshId => {
         this.modelSettings.noticeIntentChanged();
+        if (refreshId) return this.track(this.syncSavedModelCatalog(refreshId)
+          .catch(error => this.handleFailure(error)).finally(() => this.requestModelSettingsSync()));
         this.requestModelSettingsSync();
       },
       onInboxWake: projectId => this.wakeProjectInbox(projectId),
@@ -2328,9 +2337,15 @@ export class Connector {
   async applyModelSettings(route, selected) {
     if (!this.current(route) || route.executing || route.waiting.size || route.workspaceApplying
       || this.livePermissions.running.has(route)) throw fault('MODEL_SETTINGS_UNAVAILABLE');
+    const epoch = this.modelSettings.epoch;
+    const modelScope = this.modelSettings.scope;
+    const modelIdentity = this.modelIdentity(route);
+    const modelTarget = this.modelSettings.signature(modelIdentity);
+    // A catalog-only update can finish while the native reconfiguration is in flight.
+    const modelIsObsolete = () => epoch !== this.modelSettings.epoch && (modelScope !== this.modelSettings.scope
+      || modelTarget !== this.modelSettings.signature(modelIdentity) || !this.modelSettings.available(selected));
     if (await this.programMaintenanceActive()) throw fault('MODEL_SETTINGS_DEFERRED');
     const id = route.binding.project.project_id;
-    const epoch = this.modelSettings.epoch;
     const workspace = this.workspaceReports ? this.desiredWorkspace(route) : null;
     const saved = this.store.binding(this.routeKey(route));
     const previous = route.threadId ?? (saved && !saved.sessionApproval && this.sameBinding(saved, route.binding)
@@ -2339,7 +2354,7 @@ export class Connector {
     if (previous && [...(this.routes?.values() ?? [])].some(other => other !== route && this.current(other) && other.threadId === previous))
       throw fault('MODEL_SETTINGS_DEFERRED');
     await this.observeProgramInstance();
-    if (await this.programMaintenanceActive()) throw fault('MODEL_SETTINGS_DEFERRED');
+    if (await this.programMaintenanceActive() || modelIsObsolete()) throw fault('MODEL_SETTINGS_DEFERRED');
     let threadId;
     try {
       // A cleared route override with no friend-level selection returns to the native default:
@@ -2382,7 +2397,7 @@ export class Connector {
       }
       throw error;
     }
-    if (!this.current(route) || epoch !== this.modelSettings.epoch
+    if (!this.current(route) || modelIsObsolete()
       || workspace && !sameWorkspace(workspaceFields(workspace), this.desiredWorkspace(route))) {
       await this.runtime.close(threadId); throw fault('MODEL_SETTINGS_UNAVAILABLE');
     }
@@ -2609,6 +2624,25 @@ export class Connector {
     // connector while it has a session that could apply a model without opening one.
     if ([...this.routes.values()].some(route => this.current(route) && route.threadId && this.workspaceReady(route)))
       this.requestModelSettingsSync();
+  }
+
+  async reloadSavedModelCatalog() {
+    if (!this.config.configFile) return false;
+    try {
+      const saved = JSON.parse(await readFile(this.config.configFile, 'utf8'));
+      if (!saved[this.harness.configKey] || normalizeHubUrl(saved.hub.base_url) !== normalizeHubUrl(this.config.hub.baseUrl)) return false;
+      this.modelSettings.updateCatalog(saved.models ?? []);
+      return true;
+    } catch (error) {
+      this.log.warn('model-catalog-reload-failed', { code: safeCode(error) });
+      return false;
+    }
+  }
+
+  async syncSavedModelCatalog(refreshId = null) {
+    if (this.stopped || (!this.config.configFile && !refreshId)) return;
+    await this.modelSettings.syncCatalog({ hub: this.hub, instanceId: this.instanceId,
+      renew: () => this.leaseValid() || this.renew(), reloadCatalog: () => this.reloadSavedModelCatalog(), refreshId });
   }
 
   async syncModelSettings() {

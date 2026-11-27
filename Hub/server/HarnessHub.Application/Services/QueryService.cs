@@ -118,7 +118,7 @@ public sealed partial class QueryService : IQueryService
         // branch-sessions.md §5: an explicit branch reads that branch session; it must be open.
         IRouteSession route = member;
         var contextBranch = member.ScopeBranchId ?? project.ActiveBranchId;
-        if (branchId is null && !BranchSessions.HasCurrentBinding(member))
+        if (!project.HasActiveBranch || (branchId is null && !BranchSessions.HasCurrentBinding(member)))
             throw new BusinessException(BusinessErrorCodes.ParticipationStale, "There is no open session in this branch.");
         if (branchId is { } requested)
         {
@@ -246,6 +246,7 @@ public sealed partial class QueryService : IQueryService
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         var project = LoadProject(session, projectId);
 
+        if (!project.HasActiveBranch) return new PageResult<MessageView> { Items = [] };
         return ReadBranchMessages(session, project, project.ActiveBranchId, before, threadId);
     }
 

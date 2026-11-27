@@ -1,15 +1,14 @@
 // Import the models the Harness itself offers (common/native-harness.mjs "models") into the catalog
 // draft. Nothing is saved here: the rows land in the draft and the save bar takes it from there.
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { api } from '../api.ts';
+import type { modelCatalogReader } from '../lib/native-model-catalog.ts';
 import { Icon } from '../components/icons.tsx';
 import { Button, Modal, Notice, Switch } from '../components/ui.tsx';
 import { effortLabel, MAX_MODELS, mergeImported, missingFromNative, modelImportKey, speedLabel, type NativeModel, type SettingsForm } from '../lib/settings.ts';
 import { notify } from '../store.ts';
-import type { Target } from '../types.ts';
 
-export function ImportModels({ target, harness, form, onImport, onClose }: {
-  target: Target; harness: string; form: SettingsForm; onImport: (form: SettingsForm) => void; onClose: () => void;
+export function ImportModels({ readCatalog, harness, form, onImport, onClose }: {
+  readCatalog: ReturnType<typeof modelCatalogReader>; harness: string; form: SettingsForm; onImport: (form: SettingsForm) => void; onClose: () => void;
 }) {
   const [models, setModels] = useState<NativeModel[] | null>(null);
   const [serviceTier, setServiceTier] = useState<string | null | undefined>(undefined);
@@ -18,12 +17,16 @@ export function ImportModels({ target, harness, form, onImport, onClose }: {
   const [overwrite, setOverwrite] = useState(false);
   const [removeMissing, setRemoveMissing] = useState(false);
   const [filter, setFilter] = useState('');
+  const [refresh, setRefresh] = useState(0);
   const identity = (model: { model_id: string; provider?: string | null }) => modelImportKey(model, form.dsh);
   const inCatalog = useMemo(() => new Set(form.models.map(identity)), [form]);
 
   useEffect(() => {
     let live = true;
-    api<{ ok: boolean; output?: string; models?: NativeModel[]; service_tier?: string | null }>(`/api/native-models?target=${encodeURIComponent(target.target)}`)
+    setModels(null);
+    setError(null);
+    setRemoveMissing(false);
+    readCatalog(refresh > 0)
       .then(result => {
         if (!live) return;
         if (!result.ok || !result.models) { setError(result.output ?? '读取失败。'); return; }
@@ -34,7 +37,7 @@ export function ImportModels({ target, harness, form, onImport, onClose }: {
       })
       .catch(failure => { if (live) setError(String(failure?.message ?? failure)); });
     return () => { live = false; };
-  }, [target.target]);
+  }, [readCatalog, refresh]);
 
   const missing = models ? missingFromNative(form, models) : [];
   // Hidden models still count as offered (never "missing"), they are just not offered for import.
@@ -65,6 +68,7 @@ export function ImportModels({ target, harness, form, onImport, onClose }: {
         }}>导入到草稿</Button>
       </>}>
       <p class="muted">读取 {harness} 提供的模型和思考级别。有速度档位时会一起显示。读取过程不调用模型。</p>
+      {form.dsh && (models || error) && <Button size="sm" variant="ghost" onClick={() => setRefresh(count => count + 1)}>重新读取 DSH 目录</Button>}
       {serviceTier !== undefined && <p class="field-hint">Codex 当前默认速度 <strong>{speedLabel(serviceTier)}</strong>。导入后单独确认。</p>}
       {error && <Notice tone="error" title="没能读取模型">{error}</Notice>}
       {!models && !error && <div class="import-loading"><span class="spinner" />正在询问 {harness}…（要临时启动一次，通常几秒到十几秒）</div>}

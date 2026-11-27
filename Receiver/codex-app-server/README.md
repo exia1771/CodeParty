@@ -11,8 +11,8 @@
 
 - **运行环境**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)，已安装 [Codex CLI](https://github.com/openai/codex)（如 `npm.cmd install -g @openai/codex` 或 `npm install -g @openai/codex`）；本接收端目录自身无需额外执行 `npm install`。
 - **支持平台**：
-  - **原生 Windows**：在 `Receiver/` 下通过 `node .\bin\windows-service.mjs ui` 管理，驱动本机 Windows 版 `codex`。
-  - **Linux / WSL2**：在 `Receiver/` 下通过 `bin/service.sh` 安装为 systemd 用户服务。支持驱动 **WSL 内安装的 `codex`**，也支持跨边界直接驱动 **Windows 桌面端的 `codex.exe`**（自动解析 `%LOCALAPPDATA%\OpenAI\Codex\bin\<最新版本>\codex.exe`，并将其专用目录置于 Windows 盘 `%LOCALAPPDATA%\HarnessHub\...` 下）。
+  - **原生 Windows**：在 `Receiver/` 下通过 `node .\scripts\windows-service.mjs ui` 管理，驱动本机 Windows 版 `codex`。
+  - **Linux / WSL2**：在 `Receiver/` 下通过 `scripts/service.sh` 安装为 systemd 系统服务。支持驱动 **WSL 内安装的 `codex`**，也支持跨边界直接驱动 **Windows 桌面端的 `codex.exe`**（自动解析 `%LOCALAPPDATA%\OpenAI\Codex\bin\<最新版本>\codex.exe`，并将其专用目录置于 Windows 盘 `%LOCALAPPDATA%\HarnessHub\...` 下）。
 
 ## 安装与登录
 
@@ -35,16 +35,15 @@
 在 `Receiver/` 目录下执行：
 
 ```bash
-chmod +x bin/service.sh
 export HUB_URL=http://127.0.0.1:5617                           # 按实际可达 Hub 地址调整
-bin/service.sh credential                                      # 首次保存 hhr_ 接收端凭证
-bin/service.sh codex-app-server candidates                     # 查看可选的 WSL / Windows Codex 程序
-bin/service.sh codex-app-server install --accept-experimental  # 可用 CODEX_BIN=/绝对路径 指定程序
-printf 'http://127.0.0.1:7890\n' | bin/service.sh codex-app-server proxy set   # 可选：配置实例代理
-bin/service.sh codex-app-server login device                   # 可选：device | browser | api_key
-bin/service.sh codex-app-server login-status
-bin/service.sh codex-app-server status
-bin/service.sh codex-app-server logs -f
+bash scripts/service.sh credential                                      # 首次保存 hhr_ 接收端凭证
+bash scripts/service.sh codex-app-server candidates                     # 查看可选的 WSL / Windows Codex 程序
+bash scripts/service.sh codex-app-server install --accept-experimental  # 可用 CODEX_BIN=/绝对路径 指定程序
+printf 'http://127.0.0.1:7890\n' | bash scripts/service.sh codex-app-server proxy set   # 可选：配置实例代理
+bash scripts/service.sh codex-app-server login device                   # 可选：device | browser | api_key
+bash scripts/service.sh codex-app-server login-status
+bash scripts/service.sh codex-app-server status
+bash scripts/service.sh codex-app-server logs -f
 ```
 
 登录信息由 Codex 保存在该实例专用目录（强制 `cli_auth_credentials_store = "file"`，不依赖系统密钥环，也不触碰用户默认的 `~/.codex`）。未登录时接收端以退出码 `3`（日志码 `CODEX_AUTH_REQUIRED`）停止并在管理页提示登录。

@@ -12,7 +12,7 @@ namespace HarnessHub.Application.Services;
 
 /// <summary>Instance control synchronization independent of project membership and inboxes.</summary>
 public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, IPrincipalAccessor accessor, IClock clock,
-    IEventNotifier notifier) : IReceiverModelSettingsService
+    IEventNotifier notifier, ReceiverModelCatalogRefresh modelCatalogRefresh) : IReceiverModelSettingsService
 {
     public async Task<ReceiverModelSettingsView> SyncAsync(ReceiverModelSettingsSync command, CancellationToken cancellationToken = default)
     {
@@ -112,6 +112,8 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
         var result = ReceiverModelSettingsRules.View(session, connectorId, row, now);
         if (supportsBranches) result = result with { RouteOverrides = RouteModelSettingsRules.Overrides(session, connectorId, supportsServiceTiers) };
         await session.CommitAsync(cancellationToken);
+        if (command.CatalogRefresh is { } refresh)
+            modelCatalogRefresh.Complete(connectorId, command.ReceiverInstanceId, refresh);
         foreach (var projectId in changes.Events.Select(change => change.ProjectId).Distinct())
             notifier.Notify(projectId, cursor);
         return result;

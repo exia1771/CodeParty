@@ -130,13 +130,15 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     // ---- State -----------------------------------------------------------------------------------------
 
-    /// <summary>True once the service reported a primary branch; an older Hub omits it and the button stays hidden.</summary>
+    /// <summary>An older Hub omits the branch id. A zero id means all branches were deleted.</summary>
     public bool IsSupported => activeBranchId is not null;
+
+    public bool HasNoBranches => activeBranchId == Guid.Empty;
 
     public BranchPermissionSettingsViewModel PermissionSettings { get; }
 
     internal bool CanConfigureReceiver(MemberViewModel member) =>
-        gateway.SupportsConversationReceiverRouting && !lifetime.IsCancellationRequested
+        gateway.SupportsConversationReceiverRouting && !lifetime.IsCancellationRequested && !HasNoBranches
         && group.CanManageConversation && !group.IsTaskConversation && group.Members.Contains(member)
         && member is { AgentId: not null, MembershipId: not null, ScopeBranchId: null };
 
@@ -151,10 +153,10 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     }
 
     /// <summary>The primary branch (BS-3): where friends whose receiver cannot run several branches work.</summary>
-    public Guid? ActiveBranchId => activeBranchId;
+    public Guid? ActiveBranchId => HasNoBranches ? null : activeBranchId;
 
     /// <summary>The branch this window shows and sends to.</summary>
-    public Guid? ViewedBranchId => pinnedBranchId ?? viewedBranchId ?? activeBranchId;
+    public Guid? ViewedBranchId => pinnedBranchId ?? viewedBranchId;
 
     /// <summary>A branch window: always shows <see cref="PinnedBranchId"/>; "查看" opens other branches in their own windows.</summary>
     public bool IsPinned => pinnedBranchId is not null;
@@ -319,7 +321,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     public int SelectedCount => Branches.Count(item => item.IsSelected);
 
-    public string SelectionText => SelectedCount == 0 ? "选择要删除的会话（正在看的会话不能删除）" : $"已选 {SelectedCount} 个会话";
+    public string SelectionText => SelectedCount == 0 ? "选择要删除的会话" : $"已选 {SelectedCount} 个会话";
 
     public string DeleteSelectedText => SelectedCount > 0 ? $"删除所选（{SelectedCount}）" : "删除所选";
 
@@ -343,8 +345,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     private bool CanDelete(ConversationBranchItemViewModel item) => CanCreate && IsDeletable(item);
 
-    /// <summary>Not the one this window shows (the rail switches away first); since 2026-11-10 the primary branch may be deleted too (C2: the service moves the active branch). The service checks again.</summary>
-    private bool IsDeletable(ConversationBranchItemViewModel item) => !item.IsViewed && !item.IsSaving && Branches.Contains(item);
+    // The sole branch can be deleted while it is on screen.
+    private bool IsDeletable(ConversationBranchItemViewModel item) =>
+        (!item.IsViewed || Branches.Count == 1) && !item.IsSaving && Branches.Contains(item);
 
     private bool CanView(ConversationBranchItemViewModel item) => IsSupported && !item.IsViewed && Branches.Contains(item);
 
@@ -851,14 +854,17 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         Notice = null;
     }
 
-    private void SetViewed(Guid id)
+    private void SetViewed(Guid? id)
     {
-        if (IsPinned) id = pinnedBranchId!.Value;
+        if (IsPinned) id = pinnedBranchId;
         var previous = ViewedBranchId;
         viewedBranchId = id;
         foreach (var item in Branches) item.SetViewed(item.BranchId == id);
-        group.MarkKnownBranchRead(id);
-        Branches.FirstOrDefault(item => item.BranchId == id)?.ClearUnread();
+        if (id is { } branchId)
+        {
+            group.MarkKnownBranchRead(branchId);
+            Branches.FirstOrDefault(item => item.BranchId == branchId)?.ClearUnread();
+        }
         if (previous != id) NotifyError = null;
         RefreshSelectable();
         RebuildMembers();
@@ -888,7 +894,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             () => gateway.AdminAsync(admin => admin.CreateConversationBranchAsync(projectId,
                 new CreateConversationBranchCommand { ExpectedBranchRevision = revision, ExpectedActiveBranchId = active, CreateOnly = true },
                 new CommandOptions { IdempotencyKey = key })),
-            view => $"已新建「{view.Branches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal)?.Title ?? "新会话"}」。点击“查看”或“新窗口”进入，发出第一条消息时启动；其他会话不受影响。");
+            view => $"已新建「{view.Branches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal)?.Title ?? "新会话"}」。"
+                + (active == Guid.Empty ? "发出第一条消息时启动。" : "点击“查看”或“新窗口”进入，发出第一条消息时启动。"));
     }
 
     /// <summary>
@@ -956,7 +963,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         var request = new ConfirmRequest(
             targets.Count == 1 ? "删除会话" : $"删除 {targets.Count} 个会话",
             (targets.Count == 1 ? $"{names}及其 {messages} 条聊天记录会被删除。" : $"{names}，共 {messages} 条聊天记录会被删除。")
-                + "删除后不再出现在会话列表和搜索中，引用它们的旧消息会显示“已删除的会话”。其他会话不受影响。",
+                + "删除后不再出现在会话列表和搜索中，引用它们的旧消息会显示“已删除的会话”。"
+                + (Branches.Count == 1 ? "删除后会话列表将为空，可手动新建会话。" : ""),
             targets.Count == 1 ? "删除" : $"删除 {targets.Count} 个",
             () => DeleteConfirmedAsync(targets));
         Error = null;
@@ -1211,8 +1219,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         // The remembered branch was deleted: forget it so the next start uses the usual rule.
         if (!IsPinned && group.PreferredBranchId is { } remembered && Branches.All(item => item.BranchId != remembered) && listLoaded)
             group.PreferredBranchId = null;
-        // A deleted shown branch: the main window falls back to the primary branch; a branch window is closed by its host.
-        if (!IsPinned && ViewedBranchId is { } shown && Branches.All(item => item.BranchId != shown)) SetViewed(view.ActiveBranchId);
+        // A deleted shown branch falls back to the primary branch, if one remains.
+        if (!IsPinned && ViewedBranchId is { } shown && Branches.All(item => item.BranchId != shown)) SetViewed(ActiveBranchId);
         foreach (var item in Branches) item.SetViewed(item.BranchId == ViewedBranchId);
         ApplySessions();
         RefreshSelectable();
@@ -1229,18 +1237,20 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         branchRevision = Math.Max(branchRevision, revision);
         foreach (var item in Branches) item.SetActive(item.BranchId == active);
         // The view starts on the pinned branch (branch window) or the primary branch (main window), then stays put.
-        if (viewedBranchId is null) SetViewed(pinnedBranchId ?? active);
+        if (HasNoBranches && !IsPinned) SetViewed(null);
+        else if (viewedBranchId is null) SetViewed(pinnedBranchId ?? active);
         RefreshSelectable();
         if (!changed) { RefreshViewProperties(); return; }
         OnPropertyChanged(nameof(ActiveBranchId));
         OnPropertyChanged(nameof(BranchRevision));
         OnPropertyChanged(nameof(IsSupported));
+        OnPropertyChanged(nameof(HasNoBranches));
         OnPropertyChanged(nameof(ActiveBranch));
         RebuildMembers();
         Changed();
         if (previous is not null)
         {
-            if (!listLoaded || Branches.All(item => item.BranchId != active)) _ = RefreshAsync();
+            if (!listLoaded || (HasNoBranches ? Branches.Count > 0 : Branches.All(item => item.BranchId != active))) _ = RefreshAsync();
             ActiveBranchChanged?.Invoke();
         }
     }
@@ -1382,7 +1392,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     }
 
     /// <summary>Same branch as the timeline (or no branch information at all, i.e. an older Hub).</summary>
-    public bool IsActive(Guid? branchId) => branchId is null || ViewedBranchId is null || branchId == ViewedBranchId;
+    public bool IsActive(Guid? branchId) => !HasNoBranches && (branchId is null || ViewedBranchId is null || branchId == ViewedBranchId);
 
     internal static string Join(IReadOnlyList<string> names) => names.Count switch
     {

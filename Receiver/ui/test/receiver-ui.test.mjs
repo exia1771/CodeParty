@@ -63,12 +63,12 @@ test('program updates is a global sidebar entry, not a per-instance tab', async 
   assert.match(page, /checking\.value \|\| Boolean\(operation\.value\) \|\| Boolean\(siteBusy\.value\)/);
   assert.doesNotMatch(page, /当前不可维护/);
   assert.match(page, /harness-program-download/);
-  assert.match(page, /window\.open/);
+  assert.match(page, /autoInstall: true/);
   assert.match(page, /class="program-list"/);
   assert.match(page, /programRows\(/);
   assert.match(page, /class="program-row"/);
   assert.match(page, /title=\{row\.path\}/);
-  assert.match(page, /function DownloadDialog/);
+  assert.match(page, /windows && \(row.action === 'download' \|\| row.action === 'install-newer'\)/);
   assert.match(page, /function LogDialog/);
   assert.match(page, /role="log"/);
   assert.match(page, /sourceId: source\.id/);

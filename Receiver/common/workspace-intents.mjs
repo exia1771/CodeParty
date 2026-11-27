@@ -77,6 +77,7 @@ export class WorkspaceIntentSubscription {
       try {
         let previousWorkspace;
         let previousModelVersion;
+        let previousCatalogRefresh;
         const query = { receiver_instance_id: this.instanceId, ...(this.onInboxWake ? { inbox_wake: 'true' } : {}) };
         for await (const frame of this.hub.events('/api/v1/receiver-workspaces/events', query, { signal })) {
           if (signal.aborted) return;
@@ -99,10 +100,12 @@ export class WorkspaceIntentSubscription {
           }
           const version = snapshot.model_settings_version;
           this.hasModelVersion = typeof version === 'string' && /^[a-f0-9]{64}$/i.test(version);
-          if (this.hasModelVersion && version !== previousModelVersion) {
-            previousModelVersion = version;
-            this.onModelSettingsChange?.();
-          }
+          const refresh = uuid(snapshot.model_catalog_refresh_id) ? snapshot.model_catalog_refresh_id : null;
+          const requested = refresh && refresh !== previousCatalogRefresh ? refresh : null;
+          if (requested || (this.hasModelVersion && version !== previousModelVersion))
+            this.onModelSettingsChange?.(requested);
+          previousModelVersion = version;
+          previousCatalogRefresh = refresh;
           attempt = 0;
         }
       } catch (error) {

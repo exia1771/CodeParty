@@ -156,6 +156,8 @@ internal static class ModelPickerWindowChecks
         var writeKeys = new ConcurrentQueue<(Guid Membership, string? Key)>();
         Guid? failMembership = null;
         TaskCompletionSource? finishApply = null;
+        TaskCompletionSource<RouteModelSettingsView>? finishRefresh = null;
+        Guid? refreshedMembership = null;
         var gateway = new ServiceGateway(
             SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
             SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
@@ -165,6 +167,11 @@ internal static class ModelPickerWindowChecks
                 {
                     var mId = (Guid)args![1]!;
                     return Task.FromResult(states[mId]);
+                }
+                if (method.Name == nameof(IAdminService.RefreshRouteModelCatalogAsync))
+                {
+                    refreshedMembership = (Guid)args![1]!;
+                    return finishRefresh!.Task;
                 }
                 if (method.Name != nameof(IAdminService.RequestRouteModelOverrideAsync)) throw new NotSupportedException(method.Name);
                 var command = (RequestRouteModelOverrideCommand)args![1]!;
@@ -238,6 +245,32 @@ internal static class ModelPickerWindowChecks
             var popup = directChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("direct model window failed to open");
             Drain();
             var view = directChat.ModelPickerView!;
+            var saved = states[membership1];
+            states[membership1] = saved with { Catalog = null };
+            PumpTask(directPicker.RefreshAsync());
+            Assert(!popup.HasCatalogModels, "Expected an empty model catalog before manual refresh");
+            var refreshButton = (Button)view.FindName("RefreshCatalogButton");
+            var refreshIcon = (HubIcon)refreshButton.Content;
+            finishRefresh = new TaskCompletionSource<RouteModelSettingsView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Assert(refreshButton.Command.CanExecute(null) && refreshIcon.Kind == "Refresh", "Refresh must be an icon and work with an empty catalog");
+            refreshButton.Command.Execute(null);
+            WaitForCondition(() => refreshedMembership == membership1 && WorkMotion.GetSpin(refreshIcon), "receiver refresh animation");
+            Assert(!popup.HasCatalogModels && !refreshButton.Command.CanExecute(null), "refresh completed before the receiver responded");
+            states[membership1] = saved;
+            finishRefresh.SetResult(saved);
+            WaitForCondition(() => popup.HasCatalogModels && !WorkMotion.GetSpin(refreshIcon), "receiver catalog arrived");
+            finishRefresh = new TaskCompletionSource<RouteModelSettingsView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            refreshButton.Command.Execute(null);
+            WaitForCondition(() => WorkMotion.GetSpin(refreshIcon), "retry animation");
+            finishRefresh.SetException(new HarnessHubBusinessException(BusinessErrorCodes.ResourceBusy, "Synthetic offline",
+                new Dictionary<string, object?> { ["catalog_refresh"] = "offline" }));
+            WaitForCondition(() => !WorkMotion.GetSpin(refreshIcon) && popup.ActiveDisabledReason?.Contains("离线") == true,
+                "offline refresh feedback");
+            Assert(popup.HasCatalogModels, "refresh failure discarded the last reported catalog");
+            states[membership1] = saved with { Catalog = catalog with { Version = "cat-auto-reported" } };
+            PumpTask(directPicker.RefreshAsync());
+            Assert(popup.HasCatalogModels && popup.ActiveDisabledReason is null,
+                "an automatically reported catalog did not clear the old refresh error");
             Assert(popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == astra) is { IsHighlighted: true, IsApplied: true, IsSelected: false },
                 "Opening picker did not highlight current applied model");
 
@@ -1496,6 +1529,9 @@ internal static class ModelPickerWindowChecks
         public ObservableCollection<SyntheticEffortStep> EffortSteps { get; } = [];
 
         public ICommand ClearSearchCommand { get; }
+        public ICommand RefreshCatalogCommand { get; } = new RelayCommand(() => { });
+        public string RefreshCatalogToolTip => "刷新模型目录";
+        public bool IsRefreshingCatalog => false;
         public ICommand ApplyCommand { get; }
         public ICommand? CycleSpeedCommand => null;
 

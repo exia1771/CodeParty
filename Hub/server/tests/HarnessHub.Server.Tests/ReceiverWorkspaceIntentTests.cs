@@ -33,7 +33,8 @@ public sealed class ReceiverWorkspaceIntentTests(ServerTestFixture fixture) : IC
         {
             var notifier = fixture.GetService<IEventNotifier>();
             var service = new ReceiverWorkspaceService(guarded, fixture.GetService<IPrincipalAccessor>(),
-                fixture.GetService<IConnectorAuthenticator>(), fixture.Clock, notifier, fixture.GetService<ReceiverInboxNotifier>());
+                fixture.GetService<IConnectorAuthenticator>(), fixture.Clock, notifier, fixture.GetService<ReceiverInboxNotifier>(),
+                fixture.GetService<ReceiverModelCatalogRefresh>());
             await using var iterator = service.ReadAsync(route.InstanceId, false, cancellation.Token).GetAsyncEnumerator(cancellation.Token);
             var first = iterator.MoveNextAsync().AsTask();
             await captured.Task.WaitAsync(cancellation.Token);
@@ -111,7 +112,7 @@ public sealed class ReceiverWorkspaceIntentTests(ServerTestFixture fixture) : IC
         var accessor = fixture.GetService<IPrincipalAccessor>();
         var inboxNotifier = fixture.GetService<ReceiverInboxNotifier>();
         var service = new ReceiverWorkspaceService(guarded, accessor, authenticator, fixture.Clock,
-            fixture.GetService<IEventNotifier>(), inboxNotifier);
+            fixture.GetService<IEventNotifier>(), inboxNotifier, fixture.GetService<ReceiverModelCatalogRefresh>());
         var principal = await authenticator.AuthenticateAsync(route.World.Developer.Token, CancellationToken.None);
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         using (accessor.Push(principal))
@@ -263,7 +264,7 @@ public sealed class ReceiverWorkspaceIntentTests(ServerTestFixture fixture) : IC
         {
             var service = new ReceiverWorkspaceService(guard, fixture.GetService<IPrincipalAccessor>(),
                 fixture.GetService<IConnectorAuthenticator>(), fixture.Clock, fixture.GetService<IEventNotifier>(),
-                fixture.GetService<ReceiverInboxNotifier>());
+                fixture.GetService<ReceiverInboxNotifier>(), fixture.GetService<ReceiverModelCatalogRefresh>());
             var latest = await service.GetAsync(route.InstanceId);
             var workspace = Assert.Single(latest.Workspaces).Workspace;
             Assert.Equal(2, workspace.Generation);

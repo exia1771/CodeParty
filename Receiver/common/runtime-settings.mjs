@@ -211,7 +211,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         if (Buffer.byteLength(body) > 256 * 1024) invalid();
       }
       await saveSettings(file, section, JSON.parse(body), expectedVersion);
-      process.stdout.write('模型与费用设置已保存；尚未应用。价格会在空闲重启后生效，历史估算保留当时的价格版本，不换汇。空闲时重启接收端以刷新允许目录，之后可在 Hub 好友设置选择模型。Hub 选择失败可重新选择重试；本机初始配置若造成工作区失败，修正并重启后再在 Hub 新开会话（保留聊天历史）。\n');
+      process.stdout.write('模型与费用设置已保存。在线接收端将在下次同步时向 Hub 上报模型目录。默认设置和价格在空闲重启后生效，历史估算保留当时的价格版本。\n');
     } else invalid();
   } catch (error) {
     process.stderr.write(error.status === 409 ? `${error.message}\n` : '无法读取或保存模型设置，请检查模型设置格式与配置文件权限。\n');

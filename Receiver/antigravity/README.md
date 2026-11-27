@@ -11,8 +11,8 @@
 
 - **运行环境**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)，已安装 [Antigravity CLI (`agy`)](https://antigravity.google/docs/getting-started?tab=cli)（常见路径为 `~/.local/bin/agy` 或通过 `ANTIGRAVITY_BIN` 指定；额度查询要求稳定版 `agy >= 1.1.11`）。
 - **支持平台**：
-  - **原生 Windows**：在 `Receiver/` 下通过 `node .\bin\windows-service.mjs ui` 管理。
-  - **Linux / WSL2**：在 `Receiver/` 下通过 `bin/service.sh` 安装为 systemd 用户服务。
+  - **原生 Windows**：在 `Receiver/` 下通过 `node .\scripts\windows-service.mjs ui` 管理。
+  - **Linux / WSL2**：在 `Receiver/` 下通过 `scripts/service.sh` 安装为 systemd 系统服务。
 
 ## 安装与登录
 
@@ -33,15 +33,14 @@
 在 `Receiver/` 目录下执行：
 
 ```bash
-chmod +x bin/service.sh
 export HUB_URL=http://127.0.0.1:5617                           # 按实际可达 Hub 地址调整
-bin/service.sh credential                                      # 首次保存 hhr_ 接收端凭证
-bin/service.sh antigravity install --accept-experimental       # 可用 ANTIGRAVITY_BIN=/绝对路径 指定 agy
-printf 'http://127.0.0.1:7890\n' | bin/service.sh antigravity proxy set   # 可选：配置实例代理
-bin/service.sh antigravity login google                        # 或：bin/service.sh antigravity login api_key
-bin/service.sh antigravity login-status
-bin/service.sh antigravity status
-bin/service.sh antigravity logs -f
+bash scripts/service.sh credential                                      # 首次保存 hhr_ 接收端凭证
+bash scripts/service.sh antigravity install --accept-experimental       # 可用 ANTIGRAVITY_BIN=/绝对路径 指定 agy
+printf 'http://127.0.0.1:7890\n' | bash scripts/service.sh antigravity proxy set   # 可选：配置实例代理
+bash scripts/service.sh antigravity login google                        # 或：scripts/service.sh antigravity login api_key
+bash scripts/service.sh antigravity login-status
+bash scripts/service.sh antigravity status
+bash scripts/service.sh antigravity logs -f
 ```
 
 认证凭据保存在实例专用主目录（`~/.local/share/harnesshub-antigravity[-实例名]/antigravity-home`，权限 `0700`），不读取或修改用户个人的 `~/.gemini`。未登录时接收端以退出码 `3` 停止并在管理页提示登录。

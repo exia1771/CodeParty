@@ -39,7 +39,7 @@ export const CODEX_HARNESS = Object.freeze({
       state_dir: path.join(config.stateDir, 'clone-supervisor'),
       launch: {
         command: process.execPath,
-        args: [fileURLToPath(new URL('../bin/connector.mjs', import.meta.url)), '--config', '{config}'],
+        args: [fileURLToPath(new URL('../src/connector-cli.mjs', import.meta.url)), '--config', '{config}'],
         config_template: config.configFile,
         copy_home_from: config.codex.home,
         copy_home_files: copyHomeFiles,

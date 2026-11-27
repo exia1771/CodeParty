@@ -24,7 +24,7 @@
 | `label` | 1–64 字符，去首尾空白；用户起的名字，例如“这台电脑的 WSL” |
 | `created_at` / `last_used_at` / `revoked_at` | `last_used_at` 为最近一次认证成功的报到时间 |
 
-- 明文格式：`hhr_` + 43 位 base64url（32 字节随机数），前缀只为让人一眼区分，不参与语义。
+- 多租户 Hub 签发 `hhr_hhc.<tenantId>.<secret>`。租户 ID 是 32 位小写十六进制，随机密钥是 64 位小写十六进制。Receiver 也接受旧格式 `hhr_` 加 43 位 base64url。报到时提交完整凭证，Hub 用完整凭证的摘要认证。
 - 每个团队最多 16 个未撤销凭证；第 17 个返回 422 `VALIDATION_ERROR`（`field=label`）。
 - 撤销立即生效：之后用它报到返回 401 `TOKEN_REVOKED`。由它产生的 `pending` / `dismissed` 发现记录一并删除；已接受的记录和已建立的好友不受影响（它们用各自的接入 Token）。
 

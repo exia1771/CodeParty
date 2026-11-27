@@ -52,6 +52,7 @@ internal static partial class ConversationBranchChecks
         CheckViewRaces(screenshots);
         CheckBranchNotificationRaces();
         CheckEmptyBranchFolder();
+        CheckDeleteOnlyBranch();
         CheckLiveBranchActivity();
         CheckPinned(screenshots);
         CheckMemberRestartTargetsViewedBranch();
@@ -63,6 +64,46 @@ internal static partial class ConversationBranchChecks
         CheckHeaderTitleFallback();
         CheckModelPicker(screenshots);
         Console.WriteLine("PASS: conversation branches (local viewing without switch, branch_id sends, branch title header + fallback, SessionStateText below title, 新窗口 in the right button group, per-branch 运行中/后台剩余/未开启, send hint, send-to-activate progress, member rows idle/pending/failed + base retry, unsupported friends + 设为主分支 gates, unread marks, pinned branch windows + ShownBranchChanged + deleted branch, per-branch history, late reads dropped, BRANCH_CONFLICT keeps draft, @branch chips + payload + limit, create/rename/delete, work filter) and the model picker");
+    }
+
+    private static void CheckDeleteOnlyBranch()
+    {
+        using var hub = new BranchHub();
+        hub.Branches.RemoveAll(row => row.BranchId != hub.Active);
+        var group = new GroupViewModel("唯一会话", "", [], [], new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+        { ProjectId = hub.ProjectId };
+        using var branches = new ConversationBranchesViewModel(hub.Gateway, hub.ProjectId, group);
+        group.SetBranches(branches);
+        branches.ApplyProject(hub.Active, hub.Revision);
+        WaitFor(() => branches.IsListLoaded, "single branch loaded");
+        var only = branches.Branches.Single();
+        Assert(only.IsViewed && branches.RequestDeleteCommand.CanExecute(only), "cannot delete the only viewed branch");
+        var approved = false;
+        branches.Confirm = async request =>
+        {
+            Assert(request.Message.Contains("列表将为空"), "last-branch confirmation must explain the empty list");
+            return approved && await request.Submit() is null;
+        };
+        branches.RequestDeleteCommand.Execute(only);
+        Assert(hub.DeleteCalls.Count == 0 && only.IsViewed, "cancelling removed the last branch");
+        approved = true;
+        branches.RequestDeleteCommand.Execute(only);
+        WaitFor(() => !branches.IsBusy && branches.HasNoBranches, "conversation emptied");
+        Assert(branches.Branches.Count == 0 && branches.ViewedBranchId is null && !group.CanSend
+            && hub.DeleteCalls.Count == 1 && hub.CreateCalls.Count == 0, "last-branch deletion left a row or a writable timeline");
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window { Content = chat, Width = 800, Height = 650, ShowInTaskbar = false, ShowActivated = false };
+        window.Show();
+        try
+        {
+            var empty = (FrameworkElement)chat.FindName("NoBranchesHint");
+            WaitFor(() => empty.IsVisible, "empty conversation affordance");
+            Invoke(Descendants<Button>(empty).Single());
+            WaitFor(() => !branches.IsBusy && branches.ViewedBranchId == hub.Created && group.CanSend, "user created a new branch");
+            Assert(branches.Branches.Single().IsActive && hub.CreateCalls.Single().ExpectedActiveBranchId == Guid.Empty,
+                "explicit creation did not activate the first branch");
+        }
+        finally { window.Close(); }
     }
 
     private static void CheckHeaderTitleFallback()
@@ -2168,18 +2209,20 @@ internal static partial class ConversationBranchChecks
             });
             Messages[Created] = [Message(Created, "固定新分支里的第一句", DateTimeOffset.UtcNow.AddMinutes(1))];
             Messages[Created].Clear();
-            if (!command.CreateOnly) Activate(Created, BranchSessionModes.Fresh);
+            if (!command.CreateOnly || Active == Guid.Empty) Activate(Created, BranchSessionModes.Fresh);
             return new() { RequestId = "fixed", CommandId = Guid.NewGuid(), Data = View() };
         }
 
         private CommandResult<ConversationBranchesView> Delete(Guid id, DeleteConversationBranchCommand command)
         {
             if (DeleteFailure is { } failure && (FailDeleteOf is null || FailDeleteOf == id)) throw failure;
-            if (command.ExpectedBranchRevision != Revision || command.ExpectedActiveBranchId != Active || id == Active) throw Conflict();
+            if (command.ExpectedBranchRevision != Revision || command.ExpectedActiveBranchId != Active) throw Conflict();
             var branch = Branches.Single(item => item.BranchId == id);
             if (command.ExpectedVersion != branch.Version) throw Conflict();
             DeleteCalls.Add(command);
             Branches.Remove(branch);
+            if (id == Active) Active = Branches.OrderByDescending(row => row.LastActiveAt).ThenByDescending(row => row.Ordinal)
+                .FirstOrDefault()?.BranchId ?? Guid.Empty;
             Revision++;
             return new() { RequestId = "fixed", CommandId = Guid.NewGuid(), Data = View() };
         }

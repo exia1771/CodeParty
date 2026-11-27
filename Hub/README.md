@@ -7,7 +7,7 @@
 ## 环境要求
 
 - **操作系统**：Windows 11 x64（运行 WPF 桌面客户端及本地服务端）；Linux `x64` / WSL2 仅支持运行独立服务端 `HarnessHub.Service`（不运行 WPF 客户端）。
-- **.NET SDK**：[.NET SDK 10.0.302](https://dotnet.microsoft.com/download/dotnet/10.0)（由 `global.json` 固定版本，允许同特性带较新 patch）。
+- **.NET SDK** 从已安装的稳定版中选择最高的 SDK，最低为 10.0.103。运行框架依赖构建需要 .NET 10 的 ASP.NET Core 运行时，Windows 客户端还需要 .NET 10 桌面运行时。[下载 .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0)
 - **WebView2 Runtime**：Windows 系统需安装 Microsoft Edge WebView2 Runtime（用于客户端内的网页作品与 HTML 预览）。
 
 ## 启动与连接
@@ -41,6 +41,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Start-Client.ps1
 
 ### 3. 连接已有远程服务或 Linux / WSL 服务端
 
+在 Linux x64 / WSL2 的 `Hub/` 目录中，可直接用 Bash 启动服务端
+
+```bash
+bash scripts/update-server.sh
+```
+
 当服务端运行在另一台机器、Windows 服务或 Linux / WSL 中时：
 
 1. 在本地 `Hub/` 目录仅启动客户端：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Start-Client.ps1`
@@ -54,6 +60,29 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Start-Client.ps1
 - **客户端缓存目录**：由 `HARNESSHUB_CLIENT_DIR` 指定（默认 `%LOCALAPPDATA%\HarnessHub\Client`）。
 - **Windows 服务安装与应用更新包**：见 [`packaging/README.md`](packaging/README.md)。
 - **Linux / WSL2 独立服务端发布与 systemd 部署**：见 [`packaging/linux/README.md`](packaging/linux/README.md)。
+
+## 更新并重启服务端
+
+```powershell
+# Windows 开发服务，用原登录账号运行。自定义配置可传 -DataDirectory、-ServerUrl、-TokenFile。
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Update-Server.ps1
+```
+
+```powershell
+# Windows 系统服务 HarnessHub，用管理员 PowerShell 运行。
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Update-Server.ps1 -SystemService
+```
+
+```bash
+# Linux / WSL2 前台服务，在新终端运行。默认数据目录为 ~/.local/state/harnesshub。
+# 自定义数据目录时设置 HARNESSHUB_DATA_DIR 为原值。
+bash scripts/update-server.sh
+```
+
+```bash
+# Linux / WSL2 系统服务 harnesshub-server.service，按提示授权。
+bash scripts/update-server.sh --system-service
+```
 
 ## 构建与验证
 
@@ -88,6 +117,6 @@ shared/
   tests/                      契约与协议测试
 docs/                         产品架构与接口契约文档
 packaging/                    Windows 服务、安装器与 Linux/WSL 服务端部署说明
-scripts/                      启动、发布、架构检查与冒烟测试脚本
+scripts/                      启动、更新重启、发布、架构检查与冒烟测试脚本
 HarnessHub.slnx               整体解决方案
 ```

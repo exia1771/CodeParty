@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { programRows, jobsForProgram, downloadGroups, defaultDownloadSource } from '../app/src/lib/program-list.ts';
+import { programRows, jobsForProgram, installSource } from '../app/src/lib/program-list.ts';
 
 const codex = {
   integration: 'codex-app-server', harness: 'codex', display_name: 'Codex', downloads: [
@@ -32,10 +32,22 @@ test('one compact row per physical install; no second download-only card for an 
     { name: 'unimplemented', targets: [target('unimplemented', install('hi_unlisted', '/not-visible'))] },
   ]);
   assert.deepEqual(rows.map(row => [row.name, row.path, row.action]), [
-    ['Codex', '/opt/codex', 'update'], ['Codex', '/home/demo/bin/codex', 'download'], ['Claude Code', null, 'download'],
+    ['Codex', '/opt/codex', 'update'], ['Codex', '/home/demo/bin/codex', null], ['Claude Code', null, 'download'],
   ]);
   assert.equal(rows[0].card.targets.length, 2);
   assert.equal(rows[1].version, '1.0.0');
+});
+
+test('managed files supply installed rows without an instance or a recent download receipt', () => {
+  const copy = { path: '/private/codex/bin/codex.js', version: '1.0.0' };
+  const provider = { ...codex, managed_installs: [copy] };
+  const [row] = programRows([provider], []);
+  assert.deepEqual([row.path, row.version, row.action], [copy.path, copy.version, null]);
+  const rows = programRows([provider], [{ name: codex.integration, targets: [target('codex', install('id', copy.path))] }]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].managed.path, copy.path);
+  assert.equal(rows[0].action, 'update');
+  assert.equal(programRows([{ ...provider, managed_installs: [{ ...copy, candidate_version: '1.1.0' }] }], [])[0].action, 'install-newer');
 });
 
 test('unknown or unconfigured installation never gains update authority', () => {
@@ -79,19 +91,8 @@ test('failed historical job stays in a missing-entry row without authorizing its
   assert.deepEqual(jobsForProgram(row, [failingJob, unrelated, wrongHarness]).map(item => item.job_id), ['known']);
 });
 
-test('alternatives share one download item, while pinned dependencies are separate optional items', () => {
-  const groups = downloadGroups(claude);
-  assert.deepEqual(groups.map(group => [group.id, group.label, group.optional, group.sources.map(source => source.id)]), [
-    ['program', 'Claude Code', false, ['npm', 'official']], ['agent-sdk', 'Claude Agent SDK', true, ['agent-sdk']],
-  ]);
-  assert.equal(groups[1].sources[0].version, '0.3.319');
-  assert.equal(downloadGroups(codex).length, 1);
-  assert.deepEqual(downloadGroups(codex)[0].sources.map(source => source.id), ['npm', 'official']);
-});
-
-test('the download dialog defaults to npm for npm installs and official links for standalone sources', () => {
-  const npm = programRows([codex], [{ name: codex.integration, targets: [target('codex', install('hi_one', '/opt/codex'))] }])[0];
-  const standalone = programRows([codex], [{ name: codex.integration, targets: [target('codex', install('hi_two', '/opt/codex', { source: 'standalone', package_name: null, update: { supported: false } }))] }])[0];
-  assert.equal(defaultDownloadSource(downloadGroups(codex)[0], npm).id, 'npm');
-  assert.equal(defaultDownloadSource(downloadGroups(codex)[0], standalone).id, 'official');
+test('one click chooses the CLI package or native installer for each provider', () => {
+  assert.equal(installSource(codex).id, 'npm');
+  assert.equal(installSource(claude).id, 'npm');
+  assert.equal(installSource({ integration: 'antigravity', downloads: [{ id: 'cli' }] }).id, 'cli');
 });

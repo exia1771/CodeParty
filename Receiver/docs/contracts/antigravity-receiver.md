@@ -10,7 +10,7 @@
 
 ## 1. 架构角色与边界
 
-1. **非托管启动**：Hub 不启动、不停止、不直接引用 Antigravity 进程。Antigravity 由接收端服务化机制（WSL systemd 用户服务 `harnesshub-antigravity[-<实例>]`）独立管理。
+1. **非托管启动**：Hub 不启动、不停止、不直接引用 Antigravity 进程。Antigravity 由接收端服务化机制（WSL systemd 系统服务 `harnesshub-antigravity[-<实例>]`）独立管理。
 2. **公开通信标准**：接收端与 Hub 之间仅通过 HTTP REST API、Hub HTTP MCP（`/mcp`，位于专用 home 的 `<home>/.gemini/config/mcp_config.json`，`0600`）以及每路由本地附件 stdio MCP（`harnesshub_local`，通过 `--config <0600-binding.json>` 传入 `mcpServers`，命令行零密钥）交互。模型回答、卡片发布与本机文件收发均通过 MCP 工具调用完成，不将私有模型输出流直接拼装进公开聊天。
 3. **原生会话隔离**：每个接收端实例使用独立专用目录（`~/.local/share/harnesshub-antigravity[-<实例>]/antigravity-home`），绝不侵入或共用用户的个人配置（`~/.gemini` 或 `ANTIGRAVITY_APP_DATA_DIR`）。
 4. **子会话路由与恢复**：每条会话路由（及分支）绑定独立的 ACP 会话 ID（`sessionId`）。重开或恢复时按 `agentCapabilities` 优先调用 `session/resume`（其次 `session/load`），恢复失败时平滑降级 `session/new` 并通过 `wasResumed` / `resumeErrorFor` 如实向 Hub 回报（`not_found` / `unsupported` / `native_rejected`）。

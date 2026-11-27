@@ -39,6 +39,10 @@ public sealed record ReceiverWorkspaceIntentsView
     [JsonPropertyName("model_settings_version")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ModelSettingsVersion { get; init; }
+
+    [JsonPropertyName("model_catalog_refresh_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ModelCatalogRefreshId { get; init; }
 }
 
 public sealed record ReceiverWorkspaceIntentView

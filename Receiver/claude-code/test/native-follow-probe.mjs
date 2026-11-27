@@ -85,7 +85,7 @@ try {
     await writeFile(settingsFile, settings);
     if (!expected.bearer) {
       stage = 'detect';
-      const adapter = fileURLToPath(new URL('../bin/native.mjs', import.meta.url));
+      const adapter = fileURLToPath(new URL('../src/native-cli.mjs', import.meta.url));
       const output = execFileSync(process.execPath, [adapter, 'detect', configFile], { encoding: 'utf8',
         env: { ...process.env, CLAUDE_CONFIG_DIR: profile } });
       assert.deepEqual(JSON.parse(output), { sources: [{ home: profile, profile: null, label: profile, providers: [], credentials: 'unknown' }] });

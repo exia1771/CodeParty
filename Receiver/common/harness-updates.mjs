@@ -2,7 +2,7 @@
 // per-install update jobs.
 //
 // This module never edits the running Connector. The local UI imports it directly; the
-// Connector can use bin/harness-updates-cli.mjs (JSON in/out) or the exported class.
+// Connector can use scripts/harness-updates-cli.mjs (JSON in/out) or the exported class.
 //
 // Safety rules that are intentionally encoded here:
 // - Only a verified per-user npm global install is auto-updatable. Desktop-app bundles,
@@ -21,6 +21,8 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, 
 import os from 'node:os';
 import path from 'node:path';
 import { nativeCommand } from './native-command.mjs';
+import { installProgram, installedPrograms } from './program-install.mjs';
+import { antigravityRelease } from '../antigravity/managed-install.mjs';
 import { isProgramDownloadVersion, officialNpmUpdatePackage, programProviderForHarness, programProviderForIntegration } from './program-providers.mjs';
 import { programTransferEnv, trackTransferProgress } from './program-transfer.mjs';
 
@@ -379,6 +381,7 @@ export class HarnessUpdateManager {
   #options;
   #stateDir;
   #probeCache = new Map();
+  #managedCandidates = new Map();
   #npmPrefixCache;
   #locks = new Map();
   #waiters = new Map();
@@ -391,6 +394,47 @@ export class HarnessUpdateManager {
 
   get stateDir() {
     return this.#stateDir;
+  }
+
+  async installProgram(request) {
+    const env = this.#options.env ?? process.env;
+    const npmEntry = request.integration === 'antigravity' ? null : await this.#localNpmEntry();
+    return installProgram({ ...request, stateDir: this.#stateDir, env, npmEntry });
+  }
+
+  async managedPrograms(integration, { check = false } = {}) {
+    const installed = await installedPrograms(this.#stateDir, integration);
+    if (check && installed.length) {
+      this.#managedCandidates.delete(integration);
+      const provider = programProviderForIntegration(integration);
+      const source = provider.downloads.find(item => item.component_id === 'program' && item.kind === 'npm-package');
+      const latest = source
+        ? source.version ?? await this.#npmView(source.package_name, { npmPrefix: await this.#globalNpmPrefix(), npmEntry: await this.#localNpmEntry() })
+        : (await antigravityRelease({ env: await programTransferEnv(this.#stateDir, this.#options.env), windowsHide: true })).version;
+      if (!isProgramDownloadVersion(latest)) throw fault('CANDIDATE_UNAVAILABLE', '无法核实官方程序的最新版本。');
+      this.#managedCandidates.set(integration, latest);
+    }
+    const latest = this.#managedCandidates.get(integration);
+    const available = latest && !installed.some(program => program.version === latest);
+    return installed.map(program => ({ ...program,
+      candidate_version: available && compareVersions(latest, program.version) > 0 ? latest : null }));
+  }
+
+  async #localNpmEntry() {
+    const env = this.#options.env ?? process.env;
+    let npmEntry = await npmEntryFor(await this.#globalNpmPrefix());
+    if (npmEntry || this.#options.npmPrefix || env.HARNESSHUB_NPM_PREFIX) return npmEntry;
+    // The npm shipped with Node can live outside the user's global package prefix.
+    const directories = [path.dirname(process.execPath), ...(env.PATH ?? env.Path ?? '').split(path.delimiter)];
+    for (const dir of directories.filter(value => path.isAbsolute(value))) {
+      if (npmEntry) break;
+      if (process.platform === 'win32') npmEntry = await npmEntryFor(dir);
+      else {
+        const file = await realpath(path.join(dir, 'npm')).catch(() => null);
+        if (file?.endsWith('/npm/bin/npm-cli.js')) npmEntry = file;
+      }
+    }
+    return npmEntry;
   }
 
   #now() {
@@ -650,12 +694,12 @@ export class HarnessUpdateManager {
     // The provider's validated download list is authoritative here. A pinned
     // dependency may be download-only without granting npm update permission.
     const prefix = await this.#globalNpmPrefix();
-    const npmEntry = await npmEntryFor(prefix);
+    const npmEntry = await this.#localNpmEntry();
     if (!npmEntry) throw fault('NPM_ENTRY_UNAVAILABLE', '找不到与本机 npm 安装 prefix 对应的真实 npm 入口，请使用官方安装页。', { official_url: officialUrl });
     const version = source.version ?? await this.#npmView(packageName, { npmPrefix: prefix, npmEntry });
     if (!isProgramDownloadVersion(version))
       throw fault('CANDIDATE_UNAVAILABLE', '无法核实官方 NPM 的精确最新版本，请稍后重试或使用官方安装页。', { official_url: officialUrl });
-    if (!samePath(await npmEntryFor(prefix) ?? '', npmEntry))
+    if (!samePath(await this.#localNpmEntry() ?? '', npmEntry))
       throw fault('NPM_ENTRY_UNAVAILABLE', 'npm 入口在检查版本后发生变化，请重试。', { official_url: officialUrl });
 
     let directory, transferStage, created = false;

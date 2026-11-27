@@ -1,5 +1,5 @@
 // Windows-side verification for the connection settings and program resolution. This file is
-// Windows-only because bin/windows-service.mjs refuses to run elsewhere; invoke it with the
+// Windows-only because scripts/windows-service.mjs refuses to run elsewhere; invoke it with the
 // Windows Node binary from the verification worktree.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,8 +7,8 @@ import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { integrationsOf, manager, targetInstance } from './windows-service-config.mjs';
-import { connectionSettings } from '../common/connection-settings.mjs';
+import { integrationsOf, manager, targetInstance } from '../windows-service-config.mjs';
+import { connectionSettings } from '../../common/connection-settings.mjs';
 
 const TOKEN = 'hhc.11111111-1111-4111-8111-111111111111.synthetic';
 const NEXT_TOKEN = 'hhc.22222222-2222-4222-8222-222222222222.synthetic';

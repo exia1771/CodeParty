@@ -4,6 +4,7 @@ import { readdir, realpath, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { nativeCommand } from '../common/native-command.mjs';
+import { receiverCredentialPattern } from '../common/receiver-credential.mjs';
 import { extensionConfigVersion, normalizeExtensions, saveExtensions } from '../common/extensions.mjs';
 import { configuredSettings, saveSettings, settingsVersion } from '../common/runtime-settings.mjs';
 import { saveSharedBindings } from '../common/shared-mcp.mjs';
@@ -16,9 +17,9 @@ import {
   candidates, changeConfig, credentialFile, credentialName, defaultHubUrl, environmentValue, exists, failure, hubUrl,
   initializeConfig, instanceEnvironment, integrationsOf, prepareCodexHome, readEnvironment, readJson,
   receiverEnvironment, receiverRoot, repo, resolveExecutable, scopedValue, secretNames, targetInstance, tokenName,
-  stateDirectory, writeEnvironment, writeJson,
+  stateDirectory, writeEnvironment,
 } from './windows-service-config.mjs';
-import { recentLogs, setAutostart, start, status, stop, supervise } from './windows-service-process.mjs';
+import { recentLogs, registerService, removeService, restart, serviceName, setAutostart, start, status, stop, supervise } from './windows-service-process.mjs';
 
 const run = promisify(execFile);
 const write = message => process.stdout.write(String(message) + '\n');
@@ -50,33 +51,52 @@ async function requireInstalled(instance) {
   return config;
 }
 
+async function installedInstances(root, integrations) {
+  const directories = await readdir(root, { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const instances = [];
+  for (const entry of directories) {
+    if (!entry.isDirectory()) continue;
+    let instance;
+    try { instance = targetInstance(root, integrations, entry.name); } catch { continue; }
+    if (await exists(instance.unitFile)) instances.push(instance);
+  }
+  return instances;
+}
+
 async function describe(root, integrations, url) {
   write(['hub', url].join('\t'));
   write(['credential', credentialFile(root)].join('\t'));
   write('systemd\tno');
   write('manager\twindows');
-  const directories = await readdir(root, { withFileTypes: true }).catch(error => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  });
+  const instances = await installedInstances(root, integrations);
   for (const integration of integrations) {
     write(['integration', integration.name, integration.description, integration.secrets.join(' '),
       integration.login.join(' '), integration.binVar, integration.experimental, integration.native.join(' ')].join('\t'));
-    for (const entry of directories) {
-      if (!entry.isDirectory() || !(entry.name === integration.name || entry.name.startsWith(integration.name + '@'))) continue;
-      let instance;
-      try { instance = targetInstance(root, [integration], entry.name); } catch { continue; }
-      if (await exists(instance.unitFile)) {
-        const service = integration.service + (instance.target.includes('@') ? '-' + instance.target.split('@')[1] : '');
-        write(['target', instance.target, service, instance.configDir, instance.dataDir, ''].join('\t'));
-      }
+    for (const instance of instances.filter(item => item.integration === integration)) {
+      write(['target', instance.target, serviceName(instance), instance.configDir, instance.dataDir, ''].join('\t'));
     }
   }
 }
 
-async function restart(instance) {
-  await stop(instance);
-  await start(instance);
+async function manageAll(root, integrations, action) {
+  if (action !== 'restart' && action !== 'status') throw failure('CONFIG_INVALID', '用法：node scripts/windows-service.mjs all restart|status');
+  const instances = await installedInstances(root, integrations);
+  if (!instances.length) throw failure('CONFIG_INVALID', '还没有安装任何接收端实例。');
+  for (const instance of instances) {
+    try {
+      if (action === 'restart') {
+        await requireInstalled(instance);
+        await restart(instance);
+      }
+      printJson({ target: instance.target, service: serviceName(instance), ...await status(instance) });
+    } catch (error) {
+      process.exitCode = 1;
+      process.stderr.write(`${instance.target} ${error.status === 400 ? error.message : '无法完成接收端操作。'}\n`);
+    }
+  }
 }
 
 async function refreshRunning(instance) {
@@ -94,7 +114,6 @@ async function saveToken(instance, token) {
 }
 
 async function install(instance, flags, defaultUrl) {
-  let created = false;
   await changeConfig(instance, async config => {
     if (config) {
       await receiverEnvironment(instance, config);
@@ -110,10 +129,9 @@ async function install(instance, flags, defaultUrl) {
       await writeEnvironment(instance.tokenFile, scopedValue(tokenName, token[tokenName], defaultUrl));
     }
     await receiverEnvironment(instance, next);
-    created = true;
     return next;
   });
-  if (created || !await exists(instance.unitFile)) await writeJson(instance.unitFile, { version: 1 });
+  await registerService(instance);
   if (flags.includes('--autostart')) await setAutostart(instance, true);
   await start(instance);
   write('接收端已安装。可在管理页查看连接状态。');
@@ -308,7 +326,7 @@ async function targetCommand(instance, action, args, defaultUrl) {
     await refreshRunning(instance);
     return write('密钥已保存。');
   }
-  if (action === 'run') {
+  if (action === 'run-service') {
     if (await exists(instance.unitFile)) await supervise(instance);
     return;
   }
@@ -320,14 +338,13 @@ async function targetCommand(instance, action, args, defaultUrl) {
     case 'stop': await stop(instance); return write('已停止接收端。');
     case 'restart': await restart(instance); return write('已重启接收端。');
     case 'autostart': {
-      if (!['enable', 'disable'].includes(args[0])) throw failure('CONFIG_INVALID', '请选择开启或关闭登录自启动。');
+      if (!['enable', 'disable'].includes(args[0])) throw failure('CONFIG_INVALID', '请选择开启或关闭开机自启动。');
       await setAutostart(instance, args[0] === 'enable');
-      return write(args[0] === 'enable' ? '已开启登录自启动。' : '已关闭登录自启动。');
+      return write(args[0] === 'enable' ? '已开启开机自启动。' : '已关闭开机自启动。');
     }
     case 'uninstall':
-      await setAutostart(instance, false);
+      await removeService(instance);
       await removeFile(instance.unitFile);
-      await stop(instance);
       if (args[0] === '--purge') await Promise.all([instance.configFile, instance.tokenFile, instance.secretsFile, instance.proxyFile].map(removeFile));
       return write('已卸载接收端。');
     case 'discover': {
@@ -416,12 +433,13 @@ async function main(args) {
   const url = hubUrl(environmentValue(environment, 'HUB_URL') || defaultHubUrl);
   if (command === 'credential') {
     const credential = await secretInput();
-    if (!/^hhr_[A-Za-z0-9_-]{43}$/.test(credential)) throw failure('CONFIG_INVALID', '接收端凭证格式无效。');
+    if (!receiverCredentialPattern.test(credential)) throw failure('CONFIG_INVALID', '请从 Hub 的「发现好友 → 接收端凭证」重新复制完整凭证。');
     await writeEnvironment(credentialFile(root), scopedValue(credentialName, credential, url));
     return write('已保存此 Hub 的接收端凭证。');
   }
   const integrations = await integrationsOf();
   if (command === 'describe') return describe(root, integrations, url);
+  if (command === 'all') return manageAll(root, integrations, action);
   return targetCommand(targetInstance(root, integrations, command), action, rest, url);
 }
 

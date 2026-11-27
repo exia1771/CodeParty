@@ -3,6 +3,7 @@ import type { Result } from './types.ts';
 const TOKEN = typeof document === 'undefined' ? '' : document.querySelector<HTMLMetaElement>('meta[name="ui-token"]')?.content ?? '';
 
 export class Offline extends Error {}
+const client = typeof window === 'undefined' ? '' : crypto.randomUUID();
 export class RequestTimeout extends Offline {}
 
 /** GET when body is undefined, POST JSON otherwise. Non-2xx answers become { ok: false, output }. */
@@ -20,13 +21,13 @@ export async function api<T = unknown>(path: string, body?: unknown, timeoutMs =
     try {
       response = await fetch(path, {
         method: body === undefined ? 'GET' : 'POST',
-        headers: body === undefined ? { 'X-UI-Token': TOKEN } : { 'X-UI-Token': TOKEN, 'Content-Type': 'application/json' },
+        headers: { 'X-UI-Token': TOKEN, 'X-UI-Client': client, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal,
       });
     } catch {
       if (controller.signal.aborted) throw timeout;
-      throw new Offline('页面连不上管理服务：终端里的 bin/service.sh ui 还开着吗？');
+      throw new Offline('页面连不上管理服务：终端里的 scripts/service.sh ui 还开着吗？');
     }
     const isJson = (response.headers.get('content-type') ?? '').includes('json');
     const data = isJson ? await response.json() : await response.text();

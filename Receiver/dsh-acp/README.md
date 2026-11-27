@@ -11,10 +11,27 @@
 
 - **运行环境**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)，本机已安装 [`@deepseek-ai/dsh`](https://github.com/deepseek-ai/deepseek-harness)（`dsh` 可执行文件需在配置中使用绝对路径，避免与 PATH 中的旧版本混淆）。
 - **支持平台**：
-  - **原生 Windows**：在 `Receiver/` 下通过 `node .\bin\windows-service.mjs ui` 管理。
-  - **Linux / WSL2**：在 `Receiver/` 下通过 `bin/service.sh` 安装为 systemd 用户服务。
+  - **原生 Windows**：在 `Receiver/` 下通过 `node .\scripts\windows-service.mjs ui` 管理。
+  - **Linux / WSL2**：在 `Receiver/` 下通过 `scripts/service.sh` 安装为 systemd 系统服务。
 
 ## 安装与配置凭据
+
+在 Linux / WSL 管理页点击「程序更新 → DeepSeek Harness → 下载」。看到「已安装」后即可在「添加接收端 → dsh-acp」选择 DSH。原生 Windows 请先安装 Windows 版 DSH，再选择其程序路径。请核对该包要求的 Node.js 版本，例如 DSH `0.2.2-rc.5` 要求 Node.js `>=24.9.0`。
+
+如需在终端中也能直接运行 `dsh`，可改用 npm 全局安装。
+
+```bash
+# Linux / WSL2，把引号中的路径换成已下载的 .tgz
+npm install -g "/path/to/deepseek-ai-dsh-版本.tgz"
+command -v dsh
+bash scripts/service.sh dsh-acp candidates
+```
+
+```powershell
+# Windows PowerShell
+npm.cmd install -g "C:\下载目录\deepseek-ai-dsh-版本.tgz"
+Get-Command dsh.cmd
+```
 
 DSH 的 ACP 接口不提供交互式账号登录（`authMethods` 为空），需通过环境变量提供 `DEEPSEEK_API_KEY`，或启用「跟随本机配置」复用本机已有的 `~/.dsh` 凭据。
 
@@ -33,17 +50,16 @@ DSH 的 ACP 接口不提供交互式账号登录（`authMethods` 为空），需
 在 `Receiver/` 目录下执行：
 
 ```bash
-chmod +x bin/service.sh
 export HUB_URL=http://127.0.0.1:5617                           # 按实际可达 Hub 地址调整
-bin/service.sh credential                                      # 首次保存 hhr_ 接收端凭证
-bin/service.sh dsh-acp install --accept-experimental           # 生成配置并提示输入 DEEPSEEK_API_KEY（不回显）
-bin/service.sh dsh-acp secret DEEPSEEK_API_KEY                 # 后续更换 DeepSeek API Key（自动重启）
-printf 'http://127.0.0.1:7890\n' | bin/service.sh dsh-acp proxy set   # 可选：配置实例代理
-bin/service.sh dsh-acp status
-bin/service.sh dsh-acp logs -f
+bash scripts/service.sh credential                                      # 首次保存 hhr_ 接收端凭证
+bash scripts/service.sh dsh-acp install --accept-experimental           # 生成配置并提示输入 DEEPSEEK_API_KEY（不回显）
+bash scripts/service.sh dsh-acp secret DEEPSEEK_API_KEY                 # 后续更换 DeepSeek API Key（自动重启）
+printf 'http://127.0.0.1:7890\n' | bash scripts/service.sh dsh-acp proxy set   # 可选：配置实例代理
+bash scripts/service.sh dsh-acp status
+bash scripts/service.sh dsh-acp logs -f
 ```
 
-如需在同一台机器运行多个 DSH 好友，可使用命名实例：`bin/service.sh dsh-acp@<实例名> install --accept-experimental`。
+如需在同一台机器运行多个 DSH 好友，可使用命名实例：`scripts/service.sh dsh-acp@<实例名> install --accept-experimental`。
 
 ## 权限模式与主要能力
 

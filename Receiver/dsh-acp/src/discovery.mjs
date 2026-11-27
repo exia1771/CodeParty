@@ -112,7 +112,7 @@ export function announceBody({ installationId, token, self, suggestedName }) {
 /** Maps an announce failure to a startup error, or null when retrying can fix it. */
 export function announceFailure(error) {
   if (error.status === 401) {
-    return coded('AUTH_REQUIRED', `The Hub rejected the receiver credential (${error.code}); issue a new one and run bin/service.sh credential.`);
+    return coded('AUTH_REQUIRED', `The Hub rejected the receiver credential (${error.code}); issue a new one and run scripts/service.sh credential.`);
   }
   if (error.status === 409 && error.code === 'DISCOVERY_CONFLICT') {
     return coded('AUTH_REQUIRED', 'This installation is already a friend under a different access token: '

@@ -143,7 +143,7 @@ public sealed partial class CommandService
                 {
                     BranchSessions.CloseRows(context, member, RouteSessionCloseReasons.CapabilityLost);
                     var project = context.Session.Query<Project>().Single(item => item.Id == projectId);
-                    if (member.ScopeBranchId is null && BranchSessions.BaseBranch(member, project) != project.ActiveBranchId)
+                    if (project.HasActiveBranch && member.ScopeBranchId is null && BranchSessions.BaseBranch(member, project) != project.ActiveBranchId)
                     {
                         // After downgrade the receiver again follows primary. Ask for
                         // a new fenced generation rather than relabel its old native

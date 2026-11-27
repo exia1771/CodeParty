@@ -28,7 +28,7 @@ export function transferProgressView(progress: ProgramTransferProgress | null | 
   const rate = speed === null ? '速度待测' : (cache ? '估计 ' : '') + formatBytes(speed) + '/s';
   return {
     total, value: total === null || received === null ? undefined : Math.min(total, received),
-    text: [phase, amount, rate].filter(Boolean).join(' · '),
+    rate, text: [phase, amount, rate].filter(Boolean).join(' · '),
   };
 }
 

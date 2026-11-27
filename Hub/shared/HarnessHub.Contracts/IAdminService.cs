@@ -104,6 +104,8 @@ public interface IAdminService
     /// <summary>receiver-route-model-settings.md §4: the composer picker's state for one conversation route.</summary>
     Task<RouteModelSettingsView> GetRouteModelSettingsAsync(Guid projectId, Guid membershipId, Guid? branchId = null, CancellationToken cancellationToken = default);
 
+    Task<RouteModelSettingsView> RefreshRouteModelCatalogAsync(Guid projectId, Guid membershipId, Guid? branchId = null, CancellationToken cancellationToken = default);
+
     /// <summary>Sets (or with null model_id clears) the conversation-only model/effort override of one route.</summary>
     Task<CommandResult<RouteModelSettingsView>> RequestRouteModelOverrideAsync(Guid projectId, RequestRouteModelOverrideCommand command, CommandOptions options, CancellationToken cancellationToken = default);
 

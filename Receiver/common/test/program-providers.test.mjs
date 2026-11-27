@@ -275,7 +275,7 @@ test('pack receipt mismatch, traversal, missing/directory output, size mismatch 
 });
 
 test('CLI lists platform providers and refuses arbitrary download options; official page is returned, never opened', async () => {
-  const cli = fileURLToPath(new URL('../../bin/harness-updates-cli.mjs', import.meta.url));
+  const cli = fileURLToPath(new URL('../../scripts/harness-updates-cli.mjs', import.meta.url));
   const run = async (...args) => {
     const output = await exec(process.execPath, [cli, ...args], { windowsHide: true, timeout: 10_000 });
     return JSON.parse(output.stdout);

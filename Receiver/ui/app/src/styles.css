@@ -939,7 +939,7 @@ body:has(.savebar) .toasts { bottom: 104px; }
 .program-toolbar h1 { font-size: 20px; font-weight: 650; letter-spacing: -.015em; }
 .program-toolbar-actions, .program-row-actions { display: flex; align-items: center; gap: 8px; }
 .program-toolbar-actions { flex-wrap: wrap; }
-.program-list, .program-download-plan { list-style: none; padding: 0; margin: 0; }
+.program-list { list-style: none; padding: 0; margin: 0; }
 .program-row {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
   gap: 12px; min-height: 66px; padding: 12px 18px;
@@ -964,25 +964,11 @@ body:has(.savebar) .toasts { bottom: 104px; }
   color: var(--muted); font-size: 11.5px; margin-top: 4px;
 }
 .program-progress progress { width: min(104px, 30%); height: 6px; accent-color: var(--accent); }
-.program-progress span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.program-progress span { min-width: 0; overflow-wrap: anywhere; }
 .program-row-actions { flex: none; justify-content: flex-end; }
 .program-action { min-width: 78px; }
 .program-empty { padding: 20px 18px; }
 
-.program-download-plan { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-.program-package {
-  display: grid; grid-template-columns: 18px minmax(0, 1fr) minmax(0, 156px);
-  align-items: center; gap: 12px; padding: 12px;
-}
-.program-package + .program-package { border-top: 1px solid var(--line); }
-.program-package input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-.program-package-required { color: var(--accent-ink); }
-.program-package-info { min-width: 0; }
-.program-package-info strong { display: flex; flex-wrap: wrap; gap: 3px 8px; align-items: baseline; font-weight: 600; }
-.program-package-info small { font-size: 11px; color: var(--muted); font-weight: 400; }
-.program-package-info > span { display: block; color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; margin-top: 4px; }
-.program-package-source { min-width: 0; width: 100%; font-size: 12px; }
-.program-package-channel { text-align: right; font-size: 12px; }
 .program-log-running { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
 .program-log {
   min-height: 100px; max-height: min(52vh, 440px); overflow: auto; padding: 10px 12px;
@@ -1001,6 +987,4 @@ body:has(.savebar) .toasts { bottom: 104px; }
   .program-row { gap: 8px; min-height: 62px; }
   .program-row-actions { gap: 3px; }
   .program-action { min-width: 64px; }
-  .program-package { grid-template-columns: 18px minmax(0, 1fr); gap: 8px; }
-  .program-package-source, .program-package-channel { grid-column: 2; text-align: left; }
 }

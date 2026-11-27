@@ -1,5 +1,5 @@
 // Independent verification for the Hub connection settings: the page API, the WSL manager wiring
-// and the shared save helper. The implementation lives in bin/service.sh, ui/server.mjs and
+// and the shared save helper. The implementation lives in scripts/service.sh, ui/server.mjs and
 // common/connection-settings*.mjs; this file only adds tests and fixtures.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +14,7 @@ import { accessToken, connectionSettings, validateConnectionUpdate } from '../..
 
 const repo = fileURLToPath(new URL('../..', import.meta.url));
 const cliPath = path.join(repo, 'common', 'connection-settings-cli.mjs');
-const servicePath = path.join(repo, 'bin', 'service.sh');
+const servicePath = path.join(repo, 'scripts', 'service.sh');
 const TOKEN = 'hhc.11111111-1111-4111-8111-111111111111.synthetic';
 const NEXT_TOKEN = 'hhc.22222222-2222-4222-8222-222222222222.synthetic';
 
@@ -147,7 +147,7 @@ test('the WSL connection command preserves credentials for the same Hub and repl
 
   const same = await runService(['codex-app-server@verify', 'connection', 'set', expected],
     JSON.stringify({ hubUrl: 'https://first.invalid', executable: fixture.programDirectory }),
-    { env: fixture.env, script: servicePath, timeoutMs: 30000 });
+    { env: fixture.env, script: fixture.script, timeoutMs: 30000 });
   assert.equal(same.ok, true, same.output);
   let config = JSON.parse(await readFile(fixture.configFile, 'utf8'));
   let token = await readFile(fixture.tokenFile, 'utf8');
@@ -160,7 +160,7 @@ test('the WSL connection command preserves credentials for the same Hub and repl
   const changedVersion = connectionSettings(config, 'codex').version;
   const changed = await runService(['codex-app-server@verify', 'connection', 'set', changedVersion],
     JSON.stringify({ hubUrl: 'https://second.invalid', executable: fixture.programDirectory, token: NEXT_TOKEN }),
-    { env: fixture.env, script: servicePath, timeoutMs: 30000 });
+    { env: fixture.env, script: fixture.script, timeoutMs: 30000 });
   assert.equal(changed.ok, true, changed.output);
   config = JSON.parse(await readFile(fixture.configFile, 'utf8'));
   token = await readFile(fixture.tokenFile, 'utf8');
@@ -176,7 +176,7 @@ test('the WSL connection command preserves credentials for the same Hub and repl
   const rejectedVersion = connectionSettings(config, 'codex').version;
   const rejected = await runService(['codex-app-server@verify', 'connection', 'set', rejectedVersion],
     JSON.stringify({ hubUrl: 'https://third.invalid', executable: fixture.programDirectory }),
-    { env: fixture.env, script: servicePath, timeoutMs: 30000 });
+    { env: fixture.env, script: fixture.script, timeoutMs: 30000 });
   assert.equal(rejected.ok, false);
   assert.match(rejected.output, /Token/);
   assert.equal(await readFile(fixture.configFile, 'utf8'), before);
@@ -190,7 +190,7 @@ test('saving the same Hub attaches the managed address to a legacy token file', 
 
   const result = await runService(['codex-app-server@verify', 'connection', 'set', version],
     JSON.stringify({ hubUrl: 'https://first.invalid', executable: fixture.program }),
-    { env: fixture.env, script: servicePath, timeoutMs: 30000 });
+    { env: fixture.env, script: fixture.script, timeoutMs: 30000 });
   assert.equal(result.ok, true, result.output);
   const token = await readFile(fixture.tokenFile, 'utf8');
   assert.match(token, /HARNESSHUB_MANAGED_HUB_URL=https:\/\/first\.invalid(?:\n|$)/,
@@ -208,7 +208,7 @@ test('same Hub address with a trailing slash keeps the credential scope valid', 
 
   const result = await runService(['codex-app-server@verify', 'connection', 'set', version],
     JSON.stringify({ hubUrl: 'https://first.invalid', executable: fixture.program }),
-    { env: fixture.env, script: servicePath, timeoutMs: 30000 });
+    { env: fixture.env, script: fixture.script, timeoutMs: 30000 });
   assert.equal(result.ok, true, result.output);
   const token = await readFile(fixture.tokenFile, 'utf8');
   assert.match(token, /HARNESSHUB_MANAGED_HUB_URL=https:\/\/first\.invalid(?:\n|$)/,
@@ -233,9 +233,11 @@ async function connectionFixture(directory) {
   };
   await writeFile(configFile, JSON.stringify(config, null, 2) + '\n');
   await writeFile(tokenFile, 'HARNESSHUB_TOKEN=old-synthetic-token\nHARNESSHUB_MANAGED_HUB_URL=https://first.invalid\n', { mode: 0o600 });
-  const unitFile = path.join(directory, 'home', '.config', 'systemd', 'user', 'harnesshub-codex-app-server-verify.service');
+  const unitFile = path.join(directory, 'units', 'harnesshub-codex-app-server-verify.service');
   await mkdir(path.dirname(unitFile), { recursive: true });
-  await writeFile(unitFile, '');
+  await writeFile(unitFile, '# Code Party Receiver uid=' + process.getuid() + ' target=codex-app-server@verify\n');
+  const script = path.join(directory, 'unit-fixture.sh');
+  await writeFile(script, '#!/usr/bin/env bash\nsource "$TEST_MANAGER" help >/dev/null\nUNIT_DIR="$TEST_UNITS"\nrun_target "$@"\n');
   const env = {
     HOME: path.join(directory, 'home'),
     CONFIG_DIR: path.dirname(configFile),
@@ -244,7 +246,7 @@ async function connectionFixture(directory) {
     RUNTIME_BIN: process.execPath,
     CODEX_BIN: program,
     HUB_URL: 'https://first.invalid',
-    SKIP_LINGER: '1',
+    TEST_MANAGER: servicePath, TEST_UNITS: path.dirname(unitFile),
   };
-  return { directory, programDirectory, program, config, configFile, tokenFile, env };
+  return { directory, programDirectory, program, config, configFile, tokenFile, env, script };
 }

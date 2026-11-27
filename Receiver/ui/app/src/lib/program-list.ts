@@ -1,5 +1,5 @@
 import { canRequestMaintenance, groupInstalls, installWriteBlocked, jobInProgress, type InstallCard } from './maintenance.ts';
-import type { HarnessActiveJob, HarnessUpdateJob, Integration, ProgramDownload, ProgramProvider } from '../types.ts';
+import type { HarnessActiveJob, HarnessUpdateJob, Integration, ManagedProgram, ProgramDownload, ProgramProvider } from '../types.ts';
 
 export interface ProgramRow {
   key: string;
@@ -8,7 +8,8 @@ export interface ProgramRow {
   name: string;
   path: string | null;
   version: string | null;
-  action: 'download' | 'update' | null;
+  action: 'download' | 'update' | 'install-newer' | null;
+  managed?: ManagedProgram;
   activeJob: HarnessActiveJob | null;
   latestJob: HarnessUpdateJob | null;
 }
@@ -49,12 +50,17 @@ export function programRows(providers: ProgramProvider[], integrations: Integrat
   for (const provider of providers) {
     const targets = integrations.find(item => item.name === provider.integration)?.targets ?? [];
     const cards = groupInstalls(targets);
+    const managed = provider.managed_installs ?? [];
+    const attached = new Set<string>();
     // Unknown metadata for the same configured executable is one visible item too. Only a
     // confirmed install_id can be updated; matching a display path never authorizes an update.
     const seenUnknown = new Set<string>();
     for (const card of cards) {
       const install = card.install;
       const path = install.launch_entry ?? install.entry_point ?? install.identity_root ?? card.targets.find(target => target.executable)?.executable ?? null;
+      const copy = managed.find(program => [path, install.entry_point, ...card.targets.map(target => target.executable)]
+        .some(entry => entry && sameEntry(entry, program.path)));
+      if (copy) attached.add(copy.path);
       if (!install.install_id) {
         const unknown = path ?? 'unconfigured';
         if (seenUnknown.has(unknown)) continue;
@@ -62,13 +68,21 @@ export function programRows(providers: ProgramProvider[], integrations: Integrat
       }
       rows.push(observeJobs({
         key: `${provider.integration}:${card.key}`, provider, card, name: provider.display_name,
-        path, version: install.installed_version ?? null,
+        path, version: install.installed_version ?? copy?.version ?? null, managed: copy,
         action: canRequestMaintenance(install) && install.candidate_version ? 'update'
-          : provider.downloads.length ? 'download' : null,
+          : copy?.candidate_version ? 'install-newer' : !copy && !install.installed_version && provider.downloads.length ? 'download' : null,
         activeJob: null, latestJob: null,
       }, jobs));
     }
-    if (!cards.length) rows.push(observeJobs({
+    for (const copy of managed) {
+      if (attached.has(copy.path)) continue;
+      rows.push(observeJobs({
+        key: provider.integration + ':' + copy.path, provider, card: null, managed: copy, name: provider.display_name,
+        path: copy.path, version: copy.version, action: copy.candidate_version ? 'install-newer' : null,
+        activeJob: null, latestJob: null,
+      }, jobs));
+    }
+    if (!cards.length && !managed.length) rows.push(observeJobs({
       key: `${provider.integration}:catalog`, provider, card: null, name: provider.display_name,
       path: targets.find(target => target.executable)?.executable ?? null, version: null,
       action: provider.downloads.length ? 'download' : null,
@@ -78,33 +92,7 @@ export function programRows(providers: ProgramProvider[], integrations: Integrat
   return rows;
 }
 
-export interface DownloadGroup {
-  id: string;
-  label: string;
-  optional: boolean;
-  sources: ProgramDownload[];
-}
-
-/** Each component is a distinct acquisition item; its sources are alternatives, not a batch. */
-export function downloadGroups(provider: ProgramProvider): DownloadGroup[] {
-  const groups = new Map<string, DownloadGroup>();
-  for (const source of provider.downloads) {
-    const id = source.component_id ?? 'program';
-    const group = groups.get(id) ?? {
-      id, label: source.component_label ?? provider.display_name, optional: source.component_optional === true, sources: [],
-    };
-    group.sources.push(source);
-    groups.set(id, group);
-  }
-  return [...groups.values()];
-}
-
-/** Prefer the installed channel, or the first verified npm acquisition for a new program. */
-export function defaultDownloadSource(group: DownloadGroup, row: ProgramRow): ProgramDownload {
-  const install = row.card?.install;
-  return group.sources.find(source => source.package_name && source.package_name === install?.package_name)
-    ?? (install && install.source !== 'npm-global' && group.id === 'program'
-      ? group.sources.find(source => source.kind === 'official-page') : undefined)
-    ?? group.sources.find(source => source.kind === 'npm-package')
-    ?? group.sources[0];
+export function installSource(provider: ProgramProvider): ProgramDownload | undefined {
+  if (provider.integration === 'antigravity') return provider.downloads.find(item => item.id === 'cli');
+  return provider.downloads.find(item => item.kind === 'npm-package' && (item.component_id ?? 'program') === 'program');
 }

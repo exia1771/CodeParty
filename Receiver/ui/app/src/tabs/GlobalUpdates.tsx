@@ -3,17 +3,16 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, Offline } from '../api.ts';
 import { isRunning } from '../actions.tsx';
 import { Button, IconButton, Modal } from '../components/ui.tsx';
-import { Icon } from '../components/icons.tsx';
 import { ask, busy as siteBusy, notify, offline, onState, refresh, state } from '../store.ts';
 import {
   canRequestMaintenance, canRestoreInstall, checkFailureMessage, didNotSubmitUpdate, installStatus, installWriteBlocked,
   instancesGone, jobInProgress, matchesUpdateJob, serverManagedJob, serviceStopped,
   type InstallCard, type UpdateCheckFailure, type UpdateRequestReceipt,
 } from '../lib/maintenance.ts';
-import { defaultDownloadSource, downloadGroups, jobsForProgram, programRows, type ProgramRow } from '../lib/program-list.ts';
+import { installSource, jobsForProgram, programRows, type ProgramRow } from '../lib/program-list.ts';
 import { waitForFresh } from '../lib/refresh.ts';
 import { mergeDownloads, proxyRequest, transferProgressView } from '../lib/program-transfer.ts';
-import type { HarnessUpdateJob, ProgramDownload, ProgramDownloadReceipt, ProgramProxyMode, ProgramProxySettings,
+import type { HarnessUpdateJob, ProgramDownloadReceipt, ProgramProxyMode, ProgramProxySettings,
   ProgramTransferProgress, Target } from '../types.ts';
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -363,7 +362,7 @@ async function checkAll() {
   try {
     const count = state.value?.integrations.reduce((sum, item) => sum + item.targets.length, 0) ?? 1;
     const result = await api<{ ok: boolean; output?: string; results?: UpdateCheckFailure[] }>('/api/harness-update-check-all', {},
-      Math.min(10 * 60 * 1000, 45_000 + count * 45_000));
+      Math.min(10 * 60 * 1000, 105_000 + count * 45_000));
     if (!result.ok) notify(false, '检查更新', checkFailureMessage(result.results) || result.output || '部分程序未能完成检查。');
     await refresh();
   } catch (error) {
@@ -432,6 +431,7 @@ async function updateOne(row: ProgramRow) {
 }
 
 async function updateAll(rows: ProgramRow[]) {
+  const windows = state.value?.manager === 'windows';
   const updateable = rows.filter(row => row.action === 'update');
   if (locked() || !updateable.length) return;
   const answer = await ask({
@@ -453,150 +453,55 @@ async function updateAll(rows: ProgramRow[]) {
   });
 }
 
-function sourceDescription(source: ProgramDownload): string {
-  if (source.kind === 'npm-package') return (source.package_name ?? source.label) + (source.version ? '@' + source.version : ' · 最新版');
-  return source.url ? '官方页面' : source.label;
-}
-
-async function downloadProgram(row: ProgramRow, sources: ProgramDownload[]) {
-  if (!sources.length) return;
+async function downloadProgram(row: ProgramRow) {
+  const source = installSource(row.provider);
+  if (!source) return notify(false, row.name, '没有可安装的下载源。');
   await withOperation(row, 'download', false, async control => {
     const log = reporter(row.key);
-    log('开始获取 ' + sources.length + ' 项程序包。');
-    let completed = 0;
-    let unconfirmed = false;
-    // The server owns the download; status/navigation remain usable while waiting.
     control.releaseSiteBusy();
-    for (const source of sources) {
-      const label = (source.component_label ?? row.name) + ' · ' + source.label;
-      log('获取 ' + label + '（' + sourceDescription(source) + '）');
-      const requestId = crypto.randomUUID();
-      let observing = true;
-      const observe = async (): Promise<ProgramDownloadReceipt | null> => {
-        try {
-          const result = await api<{ ok: boolean; download?: ProgramDownloadReceipt }>(
-            '/api/harness-program-download-progress?requestId=' + encodeURIComponent(requestId), undefined, 8_000);
-          const record = result.download;
-          if (!result.ok || !record || record.request_id !== requestId
-            || record.integration !== row.provider.integration || record.source_id !== source.id) return null;
-          rememberDownload(record);
-          return record;
-        } catch {
-          return null; // Missing observation is not proof of a stopped download.
-        }
-      };
-      const poll = async () => {
-        while (observing) {
-          const record = await observe();
-          if (!observing || (record && record.state !== 'downloading')) return;
-          await sleep(1500);
-        }
-      };
-      // Start the POST before observing its durable progress record.
-      const pending = api<{
-        ok: boolean; output?: string; kind?: string; url?: string; file_path?: string; version?: string;
-        download?: ProgramDownloadReceipt;
-      }>('/api/harness-program-download', {
-        integration: row.provider.integration,
-        sourceId: source.id,
-        requestId,
-        execute: true,
-      }, 360_000);
-      void poll();
+    const requestId = crypto.randomUUID();
+    let observing = true;
+    const observe = async (): Promise<ProgramDownloadReceipt | null> => {
       try {
-        let result: { ok: boolean; output?: string; kind?: string; url?: string; file_path?: string; version?: string };
-        try {
-          const response = await pending;
-          if (response.download?.request_id === requestId && response.download.integration === row.provider.integration
-              && response.download.source_id === source.id) {
-            rememberDownload(response.download);
-            if (response.download.state === 'downloading') {
-              unconfirmed = true;
-              log(label + '：后台仍在获取，未收到终态回执。', 'error');
-              break;
-            }
-            result = { ...response.download, ...response };
-          } else result = response;
-        } catch (error) {
-          const record = await observe();
-          if (record && record.state !== 'downloading') {
-            result = { ...record, ok: record.state === 'succeeded', output: record.error?.message || record.error?.code };
-            log('已按请求编号找回下载回执。');
-          } else {
-            unconfirmed = true;
-            log(label + '：下载回执未确认，后台可能仍在获取；' + (error instanceof Error ? error.message : String(error)), 'error');
-            break;
-          }
-        }
-        if (!result.ok) throw new Error(result.output || '下载没有完成。');
-        if (result.kind === 'official-page' && result.url && result.url === source.url) {
-          window.open(result.url, '_blank', 'noopener,noreferrer');
-          log(label + '：官方下载入口已就绪。', 'ok', result.url);
-        } else if (result.kind === 'npm-package' && result.file_path) {
-          log(label + '：已保存到 ' + result.file_path + (result.version ? '（' + result.version + '）' : ''), 'ok');
-        } else throw new Error('下载回执缺少已确认的文件位置或官方入口。');
-        completed++;
-      } catch (error) {
-        log(label + '：' + (error instanceof Error ? error.message : String(error)), 'error');
-      } finally {
-        observing = false;
-        // Read the persisted result independently, without keeping the page locked.
-        void observe();
+        const result = await api<{ ok: boolean; download?: ProgramDownloadReceipt }>(
+          '/api/harness-program-download-progress?requestId=' + encodeURIComponent(requestId), undefined, 8_000);
+        const record = result.download;
+        if (!result.ok || !record || record.request_id !== requestId
+          || record.integration !== row.provider.integration || record.source_id !== source.id) return null;
+        rememberDownload(record);
+        return record;
+      } catch {
+        return null; // Missing observation is not proof of a stopped download.
       }
+    };
+    const poll = async () => {
+      while (observing) {
+        const record = await observe();
+        if (!observing || (record && record.state !== 'downloading')) return;
+        await sleep(1500);
+      }
+    };
+    const pending = api<{ ok: boolean; download?: ProgramDownloadReceipt; kind?: string; output?: string }>(
+      '/api/harness-program-download', { integration: row.provider.integration, sourceId: source.id,
+        requestId, execute: true, autoInstall: true }, 3_600_000);
+    void poll();
+    try {
+      const response = await pending;
+      if (response.download) rememberDownload(response.download);
+      if (!response.ok || response.kind !== 'installed') throw new Error(response.output || '尚未确认安装完成。');
+      log(response.output || '已安装', 'ok');
+      notify(true, row.name, '已安装，可在「添加接收端」中选择。');
+    } catch (error) {
+      const receipt = await observe();
+      const installed = receipt?.state === 'succeeded' && receipt.kind === 'installed';
+      const message = installed ? '已安装，可在「添加接收端」中选择。' : receipt?.error?.message
+        || (receipt?.state === 'downloading' ? '后台仍在处理，请查看日志。' : error instanceof Error ? error.message : String(error));
+      log(message, installed ? 'ok' : 'error');
+      notify(installed, row.name, message);
+    } finally {
+      observing = false;
     }
-    log('已处理 ' + completed + '/' + sources.length + ' 项。', completed === sources.length ? 'ok' : 'error');
-    notify(completed === sources.length, row.name + (unconfirmed ? ' 下载回执待确认' : ' 下载'),
-      completed + '/' + sources.length + ' 项完成。' + (unconfirmed ? '请等待后台任务或查看日志，不要重复提交。' : '文件位置或官方入口见日志。'));
   });
-}
-
-function DownloadDialog({ row, onClose }: { row: ProgramRow; onClose: () => void }) {
-  const groups = downloadGroups(row.provider);
-  const [selected, setSelected] = useState<Record<string, string>>(() => Object.fromEntries(
-    groups.filter(group => !group.optional).map(group => [group.id, defaultDownloadSource(group, row).id]),
-  ));
-  const sources = groups.flatMap(group => group.sources.filter(source => source.id === selected[group.id]));
-  return (
-    <Modal title={'下载 ' + row.name} icon="download" size="md" onClose={onClose}
-      footer={<>
-        <Button variant="ghost" onClick={onClose}>取消</Button>
-        <Button variant="primary" disabled={!sources.length || locked()} onClick={() => {
-          onClose();
-          void downloadProgram(row, sources);
-        }}>开始下载</Button>
-      </>}>
-      <p class="muted">选择需要获取的程序包和依赖。下载不会自动安装或替换现有程序。</p>
-      <ul class="program-download-plan" aria-label="下载清单">
-        {groups.map(group => {
-          const included = Boolean(selected[group.id]);
-          const current = group.sources.find(source => source.id === selected[group.id]) ?? defaultDownloadSource(group, row);
-          return (
-            <li class="program-package" key={group.id}>
-              {group.optional ? (
-                <input type="checkbox" checked={included} aria-label={'获取 ' + group.label} onChange={event => {
-                  const checked = event.currentTarget.checked;
-                  setSelected(previous => ({ ...previous, [group.id]: checked ? current.id : '' }));
-                }} />
-              ) : <Icon name="check" size={17} class="program-package-required" />}
-              <div class="program-package-info">
-                <strong>{group.label}{group.optional && <small>可选依赖</small>}</strong>
-                <span class="mono" title={sourceDescription(current)}>{sourceDescription(current)}</span>
-              </div>
-              {group.sources.length > 1 ? (
-                <select class="input program-package-source" aria-label={group.label + ' 来源'} value={current.id}
-                  disabled={!included} onChange={event => {
-                    const id = event.currentTarget.value;
-                    setSelected(previous => ({ ...previous, [group.id]: id }));
-                  }}>
-                  {group.sources.map(source => <option value={source.id} key={source.id}>{source.label}</option>)}
-                </select>
-              ) : <span class="muted program-package-channel">{current.label}</span>}
-            </li>
-          );
-        })}
-      </ul>
-    </Modal>
-  );
 }
 
 function ProgramProxyDialog({ onClose }: { onClose: () => void }) {
@@ -643,7 +548,7 @@ function ProgramProxyDialog({ onClose }: { onClose: () => void }) {
         <Button variant="ghost" disabled={saving} onClick={onClose}>取消</Button>
         <Button variant="primary" busy={saving} disabled={!settings || !request} onClick={() => void save()}>保存</Button>
       </>}>
-      <p class="muted">仅用于程序下载、检查和更新；不改变 Harness 的模型代理，也不改变正在进行的网络操作。</p>
+      <p class="muted">此代理用于程序下载、检查和更新。要为登录或模型请求设置代理，请打开对应接收端的「凭据与代理」。</p>
       {!settings && !error && <p class="muted">正在读取…</p>}
       {settings && <>
         <label class="field">
@@ -702,6 +607,7 @@ function downloadEntries(row: ProgramRow): ProgramLogEntry[] {
       + (record.state === 'succeeded' ? '已完成' : record.state === 'failed' ? '失败' : '进行中')
       + (record.file_path ? '，' + record.file_path : '')
       + (record.version ? '（' + record.version + '）' : '')
+      + (record.state !== 'downloading' && record.last_transfer ? '，最近传输速度 ' + transferProgressView(record.last_transfer).rate : '')
       + (record.error ? '，' + [record.error.code, record.error.message].filter(Boolean).join('：') : '');
     return { at: Date.parse(record.updated_at ?? ''), message,
       tone: record.state === 'succeeded' ? 'ok' : record.state === 'failed' ? 'error' : 'info',
@@ -745,7 +651,7 @@ function LogDialog({ row, onClose }: { row: ProgramRow; onClose: () => void }) {
 }
 
 function rowStatus(row: ProgramRow, download = activeDownloadForRow(row)): string | null {
-  if (download) return '下载中';
+  if (download) return download.phase === 'installing' ? '安装中' : '下载中';
   if (row.activeJob) {
     const job = row.activeJob;
     const restoration = job.restoration?.state;
@@ -760,6 +666,9 @@ function rowStatus(row: ProgramRow, download = activeDownloadForRow(row)): strin
   const previousDownload = downloadsForRow(row)[0];
   const failure = failed ? '上次更新未完成' + (row.latestJob?.error?.code ? '：' + row.latestJob.error.code : '')
     : previousDownload?.state === 'failed' ? '上次下载失败' + (previousDownload.error?.code ? '：' + previousDownload.error.code : '') : '';
+  if (row.managed && row.action !== 'update') {
+    return [row.managed.candidate_version ? '可安装 ' + row.managed.candidate_version : '已安装', failure].filter(Boolean).join(' · ');
+  }
   if (!install) return [row.path ? '版本未知' : '未配置', failure].filter(Boolean).join(' · ');
   const status = installStatus(install);
   if (['restoring', 'updating', 'maintenance'].includes(status.kind)) return status.text;
@@ -773,10 +682,10 @@ function rowStatus(row: ProgramRow, download = activeDownloadForRow(row)): strin
 }
 
 export function GlobalUpdates() {
-  const [downloadRow, setDownloadRow] = useState<ProgramRow | null>(null);
   const [logRow, setLogRow] = useState<ProgramRow | null>(null);
   const [showProxy, setShowProxy] = useState(false);
   const rows = programRows(state.value?.updates?.programs ?? [], state.value?.integrations ?? [], allJobs());
+  const windows = state.value?.manager === 'windows';
   const updateable = rows.filter(row => row.action === 'update');
   const disabled = locked();
 
@@ -793,6 +702,7 @@ export function GlobalUpdates() {
           </Button>
         </div>
       </header>
+      {windows && <p class="muted" id="download-platform">一键下载安装仅支持 Linux / WSL。在 Windows 上请先安装官方 CLI，再到「添加接收端」选择程序。</p>}
       {!rows.length && <p class="program-empty muted">当前环境没有已接入的程序。</p>}
       <ul class="program-list" aria-label="程序列表">
         {rows.map(row => {
@@ -802,7 +712,8 @@ export function GlobalUpdates() {
           const running = operation.value?.key === row.key || Boolean(row.activeJob) || Boolean(download);
           const progress = progressForRow(row, download);
           const downloading = Boolean(download) || (operation.value?.key === row.key && operation.value.kind === 'download');
-          const source = install?.source ? SOURCE_LABEL[install.source] : null;
+          const source = row.managed ? '管理页安装' : install?.source ? SOURCE_LABEL[install.source] : null;
+          const blockedDownload = windows && (row.action === 'download' || row.action === 'install-newer');
           return (
             <li class="program-row" key={row.key} data-program={row.provider.integration}>
               <div class="program-identity">
@@ -819,11 +730,12 @@ export function GlobalUpdates() {
               <div class="program-row-actions">
                 {(row.action || running) && <Button size="sm" variant="soft" class="program-action"
                   icon={row.action === 'download' || downloading ? 'download' : 'restart'}
-                  busy={running} disabled={disabled || running}
+                  busy={running} disabled={disabled || running || blockedDownload}
+                  aria-describedby={blockedDownload ? 'download-platform' : undefined}
                   aria-label={(row.action === 'download' || downloading ? '下载 ' : '更新 ') + row.name}
-                  onClick={() => row.action === 'update' ? void updateOne(row) : setDownloadRow(row)}>
-                  {running ? downloading ? '下载中' : row.activeJob?.restoration?.state === 'restoring' ? '恢复中' : '更新中'
-                    : row.action === 'update' ? '更新' : '下载'}
+                  onClick={() => row.action === 'update' ? void updateOne(row) : void downloadProgram(row)}>
+                  {running ? downloading ? (download?.phase === 'installing' ? '安装中' : '下载中') : row.activeJob?.restoration?.state === 'restoring' ? '恢复中' : '更新中'
+                    : row.action === 'update' ? '更新' : row.action === 'install-newer' ? '安装新版' : '下载'}
                 </Button>}
                 <IconButton icon="scroll" size="sm" label={row.name + ' 日志'} onClick={() => setLogRow(row)} />
               </div>
@@ -831,7 +743,6 @@ export function GlobalUpdates() {
           );
         })}
       </ul>
-      {downloadRow && <DownloadDialog key={downloadRow.key} row={downloadRow} onClose={() => setDownloadRow(null)} />}
       {logRow && <LogDialog key={logRow.key} row={rows.find(row => row.key === logRow.key) ?? logRow} onClose={() => setLogRow(null)} />}
       {showProxy && <ProgramProxyDialog onClose={() => setShowProxy(false)} />}
     </section>

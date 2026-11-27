@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Connector } from '../connector.mjs';
 import { LivePermissionControl } from '../live-permissions.mjs';
+import { ModelSettingsControl } from '../model-settings-control.mjs';
 
 test('a permission revision waits for model reconfiguration and cannot close or reset the current native session', async () => {
   const connector = Object.create(Connector.prototype);
@@ -13,15 +14,19 @@ test('a permission revision waits for model reconfiguration and cannot close or 
     workspaceResolved: { nativePath: '/synthetic/workspace' }, insights: { setMetadata() {} } };
   let actual = 'full_access', release;
   const gate = new Promise(resolve => { release = resolve; });
+  const started = Promise.withResolvers();
   const nativeCalls = [];
   const saved = { sessionId: 'same-thread', membershipId: 'member', agentId: 'agent', connectorId: 'connector' };
   Object.assign(connector, {
     workspaceReports: true, interactionEntries: { session_permission_modes: true, live_permission_modes: true },
-    livePermissions: new LivePermissionControl(), modelSettings: { applying: new Map(), epoch: 0 },
+    livePermissions: new LivePermissionControl(), modelSettings: new ModelSettingsControl(),
     nativeReady: true, harness: {}, native: {}, turnControls: { active: new Map() },
     runtime: {
       async reconfigure(id, settings, cwd, permission) {
-        nativeCalls.push(['model', permission]); await gate; return id;
+        nativeCalls.push(['model', permission]);
+        started.resolve();
+        await gate;
+        return id;
       },
       async setPermissionMode(id, mode) { nativeCalls.push(['policy', mode]); actual = mode; return { state: 'applied', permissionMode: mode }; },
       getPermissionMode: () => actual, hasThreadHistory: () => true, getMetadata: () => ({}),
@@ -33,6 +38,7 @@ test('a permission revision waits for model reconfiguration and cannot close or 
   });
   const model = connector.applyModelSettings(route, { model_id: 'fixed-model', reasoning_effort: null });
   connector.modelSettings.applying.set(route, model);
+  await started.promise;
   route.binding.workspace = { ...route.binding.workspace, permission_mode: 'workspace_write', permission_revision: 2 };
   assert.equal(await connector.ensureLivePermissions(route), false);
   assert.deepEqual(nativeCalls, [['model', 'full_access']]);

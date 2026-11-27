@@ -306,7 +306,15 @@ export class AcpProcess extends EventEmitter {
     if (this.#child === null) return this.#exitCode ?? 0;
     if (this.#exitCode !== null) return this.#exitCode;
     this.#child.stdin.end();
-    const wait = ms => Promise.race([this.#exited, new Promise(resolve => setTimeout(() => resolve('timeout'), ms))]);
+    const wait = async ms => {
+      let timer;
+      try {
+        const timeout = new Promise(resolve => { timer = setTimeout(() => resolve('timeout'), ms); });
+        return await Promise.race([this.#exited, timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     let code = await wait(graceMs);
     if (code === 'timeout') {
       this.#child.kill('SIGTERM');

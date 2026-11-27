@@ -6,7 +6,7 @@
 
 列表的「下载」按钮弹出该程序的下载清单，按本环境实际已实现的 Receiver 声明分组选择来源、勾选可选依赖。例如 Claude Code 与固定版本 Agent SDK 是两个获取项。npm 下载保存官方包文件，不自动覆盖或安装程序；其它来源可提供已核实的官方下载页面。实际保存位置和链接在行级日志中查看。后续接入须实现/注册各自 Provider，见 [程序版本、更新与下载契约](contracts/program-management.md)。所有这些操作仅在接收端本地，Hub 不接收程序安装清单或更新/下载请求。
 
-命令行入口 `node bin/harness-updates-cli.mjs help` 提供 `list`、`inspect`、`check`、`request`、`maintain`、`status`、`cancel`、`wait`、`maintenance`、`allow-execute`、`reconcile`、`downloads`、`download` 等操作。`downloads --all` 只列本平台已实现的接入；单次下载例如 `download --integration codex-app-server --source npm --execute`，保存官方 npm tarball 而不安装（不是含依赖的完整离线安装器）。维护账本/实例心跳在同 OS 用户共享目录（`HARNESSHUB_UPDATE_STATE_DIR` 可指定；默认 Windows `%LOCALAPPDATA%/HarnessHub/Receiver/updates`，Linux/WSL `${XDG_STATE_HOME:-~/.local/state}/harnesshub-receiver/updates`），非每个 Connector 私有目录。维护时暂停新 Session/新轮次，已进行工作正常结束，已持久化队列保留，复检后报告真实运行版和结果。
+命令行入口 `node scripts/harness-updates-cli.mjs help` 提供 `list`、`inspect`、`check`、`request`、`maintain`、`status`、`cancel`、`wait`、`maintenance`、`allow-execute`、`reconcile`、`downloads`、`download` 等操作。`downloads --all` 只列本平台已实现的接入；单次下载例如 `download --integration codex-app-server --source npm --execute`，保存官方 npm tarball 而不安装（不是含依赖的完整离线安装器）。维护账本/实例心跳在同 OS 用户共享目录（`HARNESSHUB_UPDATE_STATE_DIR` 可指定；默认 Windows `%LOCALAPPDATA%/HarnessHub/Receiver/updates`，Linux/WSL `${XDG_STATE_HOME:-~/.local/state}/harnesshub-receiver/updates`），非每个 Connector 私有目录。维护时暂停新 Session/新轮次，已进行工作正常结束，已持久化队列保留，复检后报告真实运行版和结果。
 
 ## 网页作品与 Browser Use
 

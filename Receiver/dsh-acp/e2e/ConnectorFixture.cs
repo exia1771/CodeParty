@@ -348,7 +348,7 @@ try
         second.ArgumentList.Add("--");
         second.ArgumentList.Add("/bin/bash");
         second.ArgumentList.Add("-lc");
-        second.ArgumentList.Add($"set -a; . '{envWsl}'; set +a; exec '{nodePath}' '{connectorDirectory}/bin/connector.mjs' --config '{configWsl}'");
+        second.ArgumentList.Add($"set -a; . '{envWsl}'; set +a; exec '{nodePath}' '{connectorDirectory}/src/connector-cli.mjs' --config '{configWsl}'");
         using var secondProcess = Process.Start(second)!;
         await secondProcess.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(30)).Token);
         report.SecondInstanceExit = secondProcess.ExitCode;
@@ -650,7 +650,7 @@ async Task StartConnectorAsync(string readyEvent = "connector-started")
     start.ArgumentList.Add("--");
     start.ArgumentList.Add("/bin/bash");
     start.ArgumentList.Add("-lc");
-    start.ArgumentList.Add($"set -a; . '{envWsl}'; set +a; exec '{nodePath}' '{connectorDirectory}/bin/connector.mjs' --config '{configWsl}'");
+    start.ArgumentList.Add($"set -a; . '{envWsl}'; set +a; exec '{nodePath}' '{connectorDirectory}/src/connector-cli.mjs' --config '{configWsl}'");
     connector = Process.Start(start)!;
     var child = connector;
     _ = Task.Run(async () =>

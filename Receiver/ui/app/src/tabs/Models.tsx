@@ -10,6 +10,7 @@ import { Button, Field, IconButton, JsonEditor, Notice, SaveBar, Section, Segmen
 import { notify, run } from '../store.ts';
 import type { Integration, Target } from '../types.ts';
 import { ImportModels } from '../dialogs/ImportModels.tsx';
+import { modelCatalogReader } from '../lib/native-model-catalog.ts';
 
 const CURRENCIES = ['USD', 'CNY', 'EUR', 'JPY', 'GBP', 'HKD'];
 
@@ -207,6 +208,8 @@ export function Models({ integration, target }: { integration: Integration; targ
   const canImport = integration.native?.includes('models') ?? false;
   const harness = dsh ? 'DSH' : integration.name === 'codex-app-server' ? 'Codex' : integration.name === 'claude-code' ? 'Claude Code' : integration.name === 'antigravity' ? 'Antigravity' : integration.name;
   const [importing, setImporting] = useState(false);
+  const readCatalog = useMemo(() => modelCatalogReader(target.target, dsh),
+    [target.target, dsh, target.executable, target.mainPid, target.nativeFollow?.version]);
 
   // Keep the JSON text in step with table edits and external reloads, but not with its own edits.
   useEffect(() => {
@@ -227,12 +230,12 @@ export function Models({ integration, target }: { integration: Integration; targ
   const reload = () => { draftSignal.value = reloadDraft(settingsKind, draftSignal.value); markDirty(); };
 
   if (target.settings?.invalid) {
-    return <div class="tab-body"><Notice tone="error" title="已保存的模型设置无法读取">配置文件里的 models / prices 不合规。用 <code>bin/service.sh {target.target} settings show</code> 查看并修正后刷新。</Notice></div>;
+    return <div class="tab-body"><Notice tone="error" title="已保存的模型设置无法读取">配置文件里的 models / prices 不合规。用 <code>scripts/service.sh {target.target} settings show</code> 查看并修正后刷新。</Notice></div>;
   }
   return (
     <div class="tab-body has-savebar">
       <div class="tab-toolbar">
-        <p class="muted">保存不会重启接收端；空闲时手动重启后，Hub 好友设置会收到新目录，后续回合按新价格估算。</p>
+        <p class="muted">导入后请保存设置，接收端会自动把模型目录同步到 Hub。</p>
         <Segmented label="编辑方式" value={mode} onChange={next => {
           if (next === 'json') { setJsonText(settingsToJson(form)); setJsonError(null); lastFromJson.current = null; }
           setMode(next);
@@ -240,7 +243,7 @@ export function Models({ integration, target }: { integration: Integration; targ
       </div>
 
       {mode === 'json' ? (
-        <Section title="模型设置 JSON" icon="braces" description={<>与 <code>bin/service.sh {target.target} settings set</code> 读取的格式相同。可整段粘贴或批量修改。</>}>
+        <Section title="模型设置 JSON" icon="braces" description={<>与 <code>scripts/service.sh {target.target} settings set</code> 读取的格式相同。可整段粘贴或批量修改。</>}>
           <JsonEditor label="模型设置 JSON" value={jsonText} error={jsonError} onChange={text => {
             setJsonText(text);
             const parsed = jsonToSettingsForm(text, target.settings?.section ?? 'codex');
@@ -310,7 +313,7 @@ export function Models({ integration, target }: { integration: Integration; targ
         </>
       )}
 
-      {importing && <ImportModels target={target} harness={harness} form={form} onImport={update} onClose={() => setImporting(false)} />}
+      {importing && <ImportModels readCatalog={readCatalog} harness={harness} form={form} onImport={update} onClose={() => setImporting(false)} />}
       {importedSpeed && <Section title="确认导入的默认速度" icon="check">
         <label class="field-hint">
           <input type="checkbox" checked={importedSpeed.confirmed} disabled={draft.saving || draft.conflict}
@@ -320,7 +323,7 @@ export function Models({ integration, target }: { integration: Integration; targ
         <p class="field-hint">勾选后才会保存本次导入的默认速度。加速档可能增加额度消耗或费用。</p>
       </Section>}
       <SaveBar dirty={draft.dirty} conflict={draft.conflict} saving={draft.saving} problems={problems}
-        onSave={save} onDiscard={reload} onReload={reload} note="保存后空闲时重启生效" saveLabel="保存设置" />
+        onSave={save} onDiscard={reload} onReload={reload} note="默认设置和价格在接收端重启后生效" saveLabel="保存设置" />
     </div>
   );
 }

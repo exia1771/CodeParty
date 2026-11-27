@@ -1,6 +1,7 @@
 // The registry contains only implemented Receiver integrations. A new Receiver
 // supplies its own versioned program-management.mjs and registers that module;
 // the generic manager needs no new list of Harness names or official packages.
+import { realpath } from 'node:fs/promises';
 import codex from '../codex-app-server/program-management.mjs';
 import dsh from '../dsh-acp/program-management.mjs';
 import claude from '../claude-code/program-management.mjs';
@@ -94,6 +95,24 @@ for (const declared of [codex, dsh, claude, antigravity]) {
 }
 
 export function programProviderForHarness(harness) { return byHarness.get(harness) ?? null; }
+
+// npm entry points can be named simply bin.js, and a PATH launcher may be a symlink.
+// Leave unrecognized local wrappers available for explicit configuration.
+export async function programPathMismatch(harness, file) {
+  const expected = byHarness.get(harness);
+  if (!expected) return null;
+  const resolved = await realpath(file).catch(() => file);
+  for (const entry of new Set([resolved, file])) {
+    const normalized = entry.replaceAll('\\', '/').toLowerCase();
+    const command = normalized.split('/').at(-1).replace(/\.(?:exe|cmd|m?js|cjs|ps1)$/, '');
+    const owner = providers.find(provider => provider.harness !== harness && (
+      command === (provider.harness === 'antigravity' ? 'agy' : provider.harness) ||
+      provider.downloads.some(source => source.package_name && normalized.includes('/node_modules/' + source.package_name + '/'))
+    ));
+    if (owner) return `所选路径属于 ${owner.display_name}，请为 ${expected.integration} 选择 ${expected.display_name} 的程序路径。`;
+  }
+  return null;
+}
 export function programProviderForIntegration(integration, { platform = process.platform } = {}) {
   const provider = byIntegration.get(integration);
   return provider?.platforms.includes(platform) ? provider : null;

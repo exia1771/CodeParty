@@ -362,6 +362,13 @@
                     <!-- 状态 / 来源 / 回执与阻塞说明 -->
                     <StackPanel Grid.Row="1" Margin="14,0,14,6">
                         <DockPanel>
+                            <Button x:Name="RefreshCatalogButton" DockPanel.Dock="Right" Margin="6,0,0,0" Width="28" Height="28"
+                                    Style="{StaticResource IconButton}" VerticalAlignment="Center"
+                                    Command="{Binding RefreshCatalogCommand}" AutomationProperties.Name="刷新模型目录"
+                                    ToolTip="{Binding RefreshCatalogToolTip}" ToolTipService.ShowOnDisabled="True">
+                                <controls:HubIcon x:Name="RefreshCatalogIcon" Kind="Refresh" Width="14" Height="14"
+                                                  behaviors:WorkMotion.Spin="{Binding IsRefreshingCatalog}" />
+                            </Button>
                             <Border DockPanel.Dock="Right" CornerRadius="6" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center"
                                     Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
                                     Visibility="{Binding ActiveSourceText, Converter={StaticResource VisibleWhen}}">
@@ -416,7 +423,7 @@
                             </DockPanel>
                         </DockPanel>
                         <TextBlock x:Name="DisabledReasonText" Text="{Binding ActiveDisabledReason}" FontSize="11.5" Margin="0,3,0,0"
-                                   TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}"
+                                   TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True"
                                    Visibility="{Binding HasDisabledReason, Converter={StaticResource VisibleWhen}}" />
                     </StackPanel>
 

@@ -17,10 +17,10 @@
 
 | 接收端 | 启动入口 | 原生适配器 | 描述符 |
 | --- | --- | --- | --- |
-| Codex app-server | `codex-app-server/bin/connector.mjs` | `codex-app-server/src/native/runtime.mjs` | `codex-app-server/src/connector.mjs`（`CODEX_HARNESS`） |
-| Claude Code | `claude-code/bin/connector.mjs` | `claude-code/src/native/runtime.mjs` | `claude-code/src/harness.mjs`（`CLAUDE_HARNESS`） |
-| Antigravity | `antigravity/bin/connector.mjs` | `antigravity/src/native/runtime.mjs` | `antigravity/src/harness.mjs`（`ANTIGRAVITY_HARNESS`） |
-| DeepSeek Harness | `dsh-acp/bin/connector.mjs` | `dsh-acp/src/native/runtime.mjs` | `dsh-acp/src/harness.mjs`（`DSH_HARNESS`） |
+| Codex app-server | `codex-app-server/src/connector-cli.mjs` | `codex-app-server/src/native/runtime.mjs` | `codex-app-server/src/connector.mjs`（`CODEX_HARNESS`） |
+| Claude Code | `claude-code/src/connector-cli.mjs` | `claude-code/src/native/runtime.mjs` | `claude-code/src/harness.mjs`（`CLAUDE_HARNESS`） |
+| Antigravity | `antigravity/src/connector-cli.mjs` | `antigravity/src/native/runtime.mjs` | `antigravity/src/harness.mjs`（`ANTIGRAVITY_HARNESS`） |
+| DeepSeek Harness | `dsh-acp/src/connector-cli.mjs` | `dsh-acp/src/native/runtime.mjs` | `dsh-acp/src/harness.mjs`（`DSH_HARNESS`） |
 
 ## 核心模块一览
 
@@ -42,7 +42,7 @@
 
 ## 回合延迟诊断日志
 
-在接收端管理页日志或 `bin/service.sh <目标> logs -f` 中，可按 `eventId` 追踪同一条消息的处理阶段（仅记录事件标识、固定分类、状态和毫秒耗时，不记录消息正文或模型原文）：
+在接收端管理页日志或 `scripts/service.sh <目标> logs -f` 中，可按 `eventId` 追踪同一条消息的处理阶段（仅记录事件标识、固定分类、状态和毫秒耗时，不记录消息正文或模型原文）：
 
 | 日志事件 | 含义 |
 | --- | --- |

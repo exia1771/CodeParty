@@ -80,7 +80,7 @@ export function ConnectionSettings({ integration, target }: { integration: Integ
         if (hubAddress(hubUrl) !== destination) setCredential(null);
         update({ ...draftSignal.value.form, hubUrl });
       }} />
-      <HarnessProgramField integration={integration} value={draft.form.executable}
+      <HarnessProgramField key={target.target} integration={integration} value={draft.form.executable}
         optional={!draft.latest.executable} disabled={disabled}
         onChange={executable => update({ ...draftSignal.value.form, executable })} />
       {changedHub && <Field label="目标 Hub 的接入 Token" hint="更换 Hub 时需要目标 Hub 为此接收端签发的 Token。">

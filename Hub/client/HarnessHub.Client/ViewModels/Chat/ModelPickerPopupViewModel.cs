@@ -25,6 +25,10 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     private string searchQuery = string.Empty;
     private string? lastCatalogSignature;
     private bool applying;
+    private bool refreshing;
+    private bool catalogRefreshed;
+    private string? catalogRefreshError;
+    private string? catalogVersionAtRefresh;
     private bool disposed;
     private int batchTotal;
     private int batchFinished;
@@ -33,6 +37,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     {
         this.group = group;
         ClearSearchCommand = new RelayCommand(() => SearchQuery = string.Empty, () => HasSearchQuery);
+        RefreshCatalogCommand = new RelayCommand(() => _ = RefreshCatalogAsync(),
+            () => !disposed && !applying && !refreshing && ActivePicker is { HasRoute: true });
         ApplyCommand = new RelayCommand(() => _ = ApplyAsync(), () => CanApply);
         ResetDraftCommand = new RelayCommand(ResetDraft, () => !applying && ActivePicker?.HasDraft == true);
         CycleSpeedCommand = new RelayCommand(() => { if (!disposed && !applying) ActivePicker?.CycleDraftServiceTier(); },
@@ -49,6 +55,47 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public ObservableCollection<ModelEffortStepItem> EffortSteps { get; } = [];
 
     public ICommand ClearSearchCommand { get; }
+    public ICommand RefreshCatalogCommand { get; }
+    public bool IsRefreshingCatalog => refreshing;
+    public string RefreshCatalogToolTip => refreshing ? "正在等待接收端上报模型目录…"
+        : catalogRefreshed ? $"已同步到 Hub，共 {ActivePicker?.Choices.Count ?? 0} 个模型。"
+        : "从当前好友的接收端刷新模型目录";
+
+    private async Task RefreshCatalogAsync()
+    {
+        if (ActivePicker is not { } picker || refreshing) return;
+        var branch = picker.BranchId;
+        var membership = picker.MembershipId;
+        refreshing = true;
+        catalogRefreshed = false;
+        catalogRefreshError = null;
+        catalogVersionAtRefresh = picker.Settings?.Catalog?.Version;
+        RaiseCatalogRefreshState();
+        try
+        {
+            var error = await picker.RefreshCatalogAsync();
+            if (!disposed && ReferenceEquals(picker, ActivePicker) && picker.BranchId == branch && picker.MembershipId == membership)
+            {
+                catalogRefreshError = error;
+                catalogRefreshed = error is null;
+            }
+        }
+        finally
+        {
+            refreshing = false;
+            if (!disposed) RaiseCatalogRefreshState();
+        }
+    }
+
+    private void RaiseCatalogRefreshState()
+    {
+        OnPropertyChanged(nameof(IsRefreshingCatalog));
+        OnPropertyChanged(nameof(RefreshCatalogToolTip));
+        OnPropertyChanged(nameof(ActiveDisabledReason));
+        OnPropertyChanged(nameof(HasDisabledReason));
+        OnPropertyChanged(nameof(EmptyCatalogText));
+        CommandManager.InvalidateRequerySuggested();
+    }
     public ICommand ApplyCommand { get; }
     public ICommand ResetDraftCommand { get; }
     public ICommand CycleSpeedCommand { get; }
@@ -65,6 +112,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         set
         {
             if (ReferenceEquals(selectedMember, value)) return;
+            catalogRefreshed = false;
+            catalogRefreshError = null;
             if (selectedMember is not null) selectedMember.IsSelected = false;
             if (observedPicker is not null)
             {
@@ -81,6 +130,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             lastCatalogSignature = null;
             OnPropertyChanged();
             RaiseActiveState(forceRebuild: true);
+            OnPropertyChanged(nameof(RefreshCatalogToolTip));
         }
     }
 
@@ -109,8 +159,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public string ActiveStateText => SelectedMember?.SaveFailure is { } failure ? $"保存失败：{failure}" : ActivePicker?.StateText ?? string.Empty;
     public string ActiveTone => SelectedMember?.SaveFailure is not null ? "fail" : ActivePicker?.Tone ?? "idle";
     public string ActiveSourceText => ActivePicker?.SourceText ?? string.Empty;
-    public string? ActiveDisabledReason => ActivePicker?.DisabledReason;
-    public bool HasDisabledReason => !string.IsNullOrEmpty(ActiveDisabledReason);
+    public string? ActiveDisabledReason => catalogRefreshError ?? ActivePicker?.DisabledReason;
+    public bool HasDisabledReason => catalogRefreshError is not null || (HasCatalogModels && !string.IsNullOrEmpty(ActiveDisabledReason));
     public bool IsActiveLoading => ActivePicker is { IsLoading: true, Settings: null };
     public bool IsSubmitting => ActivePicker?.IsSubmitting == true;
     public string? ActiveError => SelectedMember?.SaveFailure ?? ActivePicker?.Error;
@@ -168,8 +218,10 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         get
         {
             if (SelectedMember is null || ActivePicker is not { } picker) return "当前会话没有可设置模型的好友。";
+            if (IsRefreshingCatalog && !HasCatalogModels) return "正在等待接收端上报模型目录…";
             if (picker.IsLoading && picker.Settings is null) return "正在读取可用模型…";
             if (picker.Choices.Count > 0 && ProviderGroups.Count == 0) return $"没有匹配“{SearchQuery.Trim()}”的模型。";
+            if (catalogRefreshed && picker.Choices.Count == 0) return "接收端没有上报可用模型。请在接收端导入模型后点击「保存设置」。";
             return picker.DisabledReason ?? "接入端还没有提供可选模型。";
         }
     }
@@ -257,7 +309,12 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     {
         if (disposed || !ReferenceEquals(sender, ActivePicker)) return;
         if (args.PropertyName is null or "" or nameof(RouteModelPickerViewModel.Settings) or nameof(RouteModelPickerViewModel.DraftEffortChoices))
+        {
+            if (catalogRefreshError is not null && ActivePicker?.Settings?.Catalog is { Models.Count: > 0 } catalog
+                && catalog.Version != catalogVersionAtRefresh)
+                catalogRefreshError = null;
             RaiseActiveState(forceRebuild: false);
+        }
     }
 
     private void OnMemberEditStateChanged()

@@ -132,7 +132,7 @@ public sealed record ProjectView
     [JsonPropertyName("archived_at")]
     public DateTimeOffset? ArchivedAt { get; init; }
 
-    /// <summary>conversation-branches.md §2: the single active branch every member follows.</summary>
+    /// <summary>The primary branch. Zero when all branches were deleted, omitted by a Hub without branches.</summary>
     [JsonPropertyName("active_branch_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? ActiveBranchId { get; init; }

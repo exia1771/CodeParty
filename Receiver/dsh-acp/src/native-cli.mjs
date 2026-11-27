@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Native adapter for bin/service.sh (INTEGRATION_NATIVE_ENTRY): `native.mjs detect|models <config.json>`.
+// Native adapter for scripts/service.sh (INTEGRATION_NATIVE_ENTRY): `native.mjs detect|models <config.json>`.
 // Prints one JSON object in the shapes of common/native-harness.mjs; errors go to stderr as a code
 // and a plain sentence. Never prints keys, prompts or native output.
 import { readFile } from 'node:fs/promises';
-import { dshSection } from '../src/config.mjs';
-import { detectSources } from '../src/native-follow.mjs';
-import { listNativeModels } from '../src/native-models.mjs';
+import { dshSection } from './config.mjs';
+import { detectSources } from './native-follow.mjs';
+import { listNativeModels } from './native-models.mjs';
 
 const MESSAGES = {
   CONFIG_INVALID: '接收端配置无法读取或不完整。',
@@ -30,7 +30,7 @@ try {
   } else if (action === 'models') {
     process.stdout.write(JSON.stringify(await listNativeModels(dsh)) + '\n');
   } else {
-    process.stderr.write('用法：native.mjs detect|models <config.json>\n');
+    process.stderr.write('用法：native-cli.mjs detect|models <config.json>\n');
     process.exitCode = 2;
   }
 } catch (error) {

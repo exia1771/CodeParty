@@ -110,11 +110,8 @@ public sealed partial class ProjectConnection
         foreach (var entry in memberModelPickers.Values) entry.Picker.SetBranch(ShownBranchId);
         if (branchMembersCache is { } cached && cached.BranchId != ShownBranchId)
             branchMembersCache = null;
-        if (ShownBranchId is { } shownBranch)
-        {
-            var kept = group.Members.Where(member => member.ScopeBranchId is null || member.ScopeBranchId == shownBranch).ToList();
-            if (kept.Count != group.Members.Count) group.Members = kept;
-        }
+        var kept = group.Members.Where(member => member.ScopeBranchId is null || member.ScopeBranchId == ShownBranchId).ToList();
+        if (kept.Count != group.Members.Count) group.Members = kept;
         group.RefreshMentionScope();
         group.NotifyRouteModelPickersChanged();
         group.Thinking.Reset();
@@ -203,7 +200,7 @@ public sealed partial class ProjectConnection
 
     private RouteModelPickerViewModel? GetMemberModelPicker(MemberViewModel member)
     {
-        if (group.IsDirect || !group.Members.Contains(member) || member.MembershipId is not { } membership) return null;
+        if (group.IsDirect || branches.HasNoBranches || !group.Members.Contains(member) || member.MembershipId is not { } membership) return null;
         if (memberModelPickers.TryGetValue(membership, out var entry) && entry.Connector != member.ParticipationConnectorId)
         {
             entry.Picker.Dispose();

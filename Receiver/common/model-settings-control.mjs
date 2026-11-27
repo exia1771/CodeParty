@@ -84,8 +84,11 @@ export class ModelSettingsControl {
   noticeIntentChanged() { this.intentNotice++; }
 
   updateCatalog(models) {
-    this.configuredCatalog = catalogOf(models);
-    this.providerCatalog = catalogOf(this.expandModel ? models.map(this.expandModel) : models);
+    const configured = catalogOf(models);
+    if (configured.version === this.configuredCatalog.version) return;
+    const expanded = this.expandModel ? catalogOf(models.map(this.expandModel)) : configured;
+    this.configuredCatalog = configured;
+    this.providerCatalog = expanded;
     this.#refreshCatalog();
   }
 
@@ -387,18 +390,37 @@ export class ModelSettingsControl {
     await this.#exchange(hub, instanceId, routes, this.epoch);
   }
 
-  #exchange(hub, instanceId, routes, epoch) {
-    const operation = this.exchangeChain.then(() => this.#exchangeNow(hub, instanceId, routes, epoch));
+  #queueExchange(exchange) {
+    const operation = this.exchangeChain.then(exchange);
     this.exchangeChain = operation.catch(() => {});
     return operation;
   }
 
-  async #exchangeNow(hub, instanceId, routes, epoch) {
+  #exchange(hub, instanceId, routes, epoch) {
+    return this.#queueExchange(() => this.#exchangeNow(hub, instanceId, routes, epoch));
+  }
+
+  async syncCatalog({ hub, instanceId, renew, reloadCatalog, refreshId }) {
+    if (!this.enabled) return;
+    const scope = this.scope;
+    if (!await renew()) throw fault();
+    // Serialize file reads and publications with regular exchanges. Native
+    // session work can still be running while the saved catalog is acknowledged.
+    await this.#queueExchange(async () => {
+      const read = await reloadCatalog();
+      if (!this.enabled || scope !== this.scope || (!refreshId && this.synced)) return;
+      await this.#exchangeNow(hub, instanceId, null, this.epoch,
+        refreshId ? { request_id: refreshId, success: read } : null);
+    });
+  }
+
+  async #exchangeNow(hub, instanceId, routes, epoch, catalogRefresh) {
     if (epoch !== this.epoch || !this.enabled) throw fault();
     const notice = this.intentNotice;
-    const receipt = this.receipt(routes);
-    const changed = this.changedRouteReceipts(routes);
+    const receipt = routes ? this.receipt(routes) : null;
+    const changed = routes ? this.changedRouteReceipts(routes) : [];
     const body = { receiver_instance_id: instanceId, catalog: this.catalog, ...(receipt ? { receipt } : {}),
+      ...(catalogRefresh ? { catalog_refresh: catalogRefresh } : {}),
       ...(this.routeOverrides ? { supports_route_overrides: true } : {}),
       ...(this.branchOverrides ? { supports_branch_overrides: true } : {}),
       ...(this.serviceTiers ? { supports_service_tiers: true } : {}),
@@ -422,14 +444,16 @@ export class ModelSettingsControl {
   async sync({ hub, instanceId, renew, routes, apply }) {
     if (!this.enabled) return;
     if (this.syncing) return this.syncing;
-    const epoch = this.epoch;
     const operation = (async () => {
+      const epoch = this.epoch;
       if (!await renew()) throw fault();
       const post = () => this.#exchange(hub, instanceId, routes(), epoch);
       const sentReceipt = await post();
       for (const route of routes()) {
+        if (epoch !== this.epoch) return;
         await this.ensure(route.key, route.sessionId, route.busy, selected => apply(route, selected), this.#identity(route));
       }
+      if (epoch !== this.epoch) return;
       // Publish only native-confirmed route counts. A newer intent returned here is
       // left pending, and every prompt rechecks it before delivery.
       const currentRoutes = routes();

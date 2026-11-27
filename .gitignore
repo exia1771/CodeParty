@@ -36,9 +36,10 @@
 *.sqlite-shm
 *.sqlite-wal
 
-# Build output and local tooling (Receiver/**/bin contains source entrypoints)
+# Build output and local tooling
 /Hub/**/bin/
 /Hub/**/obj/
+/Receiver/**/bin/
 /Receiver/ui/dist/
 **/node_modules/
 **/artifacts/

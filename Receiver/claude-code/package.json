@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "bin": {
-    "claude-code-connector": "./bin/connector.mjs"
+    "claude-code-connector": "./src/connector-cli.mjs"
   },
   "scripts": {
     "test": "node --test \"test/*.test.mjs\""

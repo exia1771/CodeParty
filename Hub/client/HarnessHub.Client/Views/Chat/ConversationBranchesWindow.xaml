@@ -161,7 +161,7 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <!-- 多选时的勾选框；主分支和正在看的会话不能勾选（禁用并在悬停说明里写原因） -->
+                                <!-- 多选删除与单行删除共用可选条件。 -->
                                 <CheckBox x:Name="SelectBox" VerticalAlignment="Top" Margin="0,3,10,0" IsChecked="{Binding IsSelected, Mode=TwoWay}"
                                           IsEnabled="{Binding IsSelectable}" ToolTipService.ShowOnDisabled="True"
                                           AutomationProperties.Name="{Binding Title, StringFormat=选择 {0}}"
@@ -171,7 +171,7 @@
                                             <Setter Property="ToolTip" Value="选中后可一起删除" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsSelectable}" Value="False">
-                                                    <Setter Property="ToolTip" Value="主分支和正在看的会话不能删除" />
+                                                    <Setter Property="ToolTip" Value="此会话当前无法选择" />
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
@@ -290,6 +290,9 @@
                                 <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
                                 <Setter TargetName="Row" Property="BorderThickness" Value="1.5" />
                                 <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding DataContext.Branches.Count, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="1">
+                                <Setter TargetName="DeleteButton" Property="Visibility" Value="Visible" />
                             </DataTrigger>
                             <DataTrigger Binding="{Binding IsEditing}" Value="True">
                                 <Setter TargetName="RenameButton" Property="Visibility" Value="Collapsed" />

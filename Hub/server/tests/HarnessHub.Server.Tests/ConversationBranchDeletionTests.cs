@@ -92,11 +92,16 @@ public sealed class ConversationBranchDeletionTests(ServerTestFixture fixture) :
             await Error(BusinessErrorCodes.Forbidden, () => Admin.DeleteConversationBranchAsync(projectId, target.BranchId, Delete(current, target), fixture.Options()));
     }
 
-    [Fact]
-    public async Task Deleting_active_selects_another_branch_and_deleting_last_creates_an_empty_branch()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Deleting_last_leaves_zero_branches_until_explicit_creation(bool direct)
     {
         var world = await fixture.CreateWorldAsync(includeReviewer: false);
-        var projectId = world.Project.ProjectId;
+        var friend = world.Developer.Agent.AgentId;
+        var projectId = direct
+            ? (await Admin.OpenDirectConversationAsync(friend, new OpenDirectConversationCommand(), fixture.Options())).Data.ProjectId
+            : world.Project.ProjectId;
         var initial = await Queries.GetConversationBranchesAsync(projectId);
         var withOther = (await Admin.CreateConversationBranchAsync(projectId, Create(initial) with { CreateOnly = true }, fixture.Options())).Data;
         var target = withOther.Branches.Single(row => row.IsActive);
@@ -107,16 +112,42 @@ public sealed class ConversationBranchDeletionTests(ServerTestFixture fixture) :
         var other = Assert.Single(deleted.Data.Branches);
         Assert.True(other.IsActive);
         Assert.NotEqual(target.BranchId, other.BranchId);
+        await Commands.SendMessageAsync(projectId, new SendMessageCommand
+        { Body = "last branch history", ClientMessageId = Guid.NewGuid().ToString("N") }, fixture.Options());
+        var beforeLastDelete = await Queries.GetConversationBranchesAsync(projectId);
         var cursor = (await Queries.GetSnapshotAsync(projectId)).EventCursor;
-        var empty = (await Admin.DeleteConversationBranchAsync(projectId, other.BranchId, Delete(deleted.Data, other), fixture.Options())).Data;
-        var replacement = Assert.Single(empty.Branches);
-        Assert.True(replacement.IsActive);
-        Assert.Equal(0, replacement.MessageCount);
-        Assert.NotEqual(other.BranchId, replacement.BranchId);
-        Assert.Equal(3, replacement.Ordinal);
-        await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
-        var changed = read.QueryNoTracking<EventRecord>().Where(row => row.ProjectId == projectId && row.Seq > cursor && row.Type == "project.updated").Single();
-        Assert.Contains(replacement.BranchId.ToString(), changed.PayloadJson);
+        var empty = (await Admin.DeleteConversationBranchAsync(projectId, other.BranchId,
+            Delete(beforeLastDelete, Assert.Single(beforeLastDelete.Branches)), fixture.Options())).Data;
+        Assert.Empty(empty.Branches);
+        Assert.Equal(Guid.Empty, empty.ActiveBranchId);
+        Assert.Equal(beforeLastDelete.BranchRevision + 1, empty.BranchRevision);
+        Assert.Empty((await Queries.GetConversationBranchesAsync(projectId)).Branches);
+        Assert.Empty((await Queries.GetMessagesAsync(projectId, null, null)).Items);
+        Assert.Empty((await Queries.SearchMessagesAsync(projectId, "last branch history", null)).Items);
+        if (direct)
+        {
+            var reopened = (await Admin.OpenDirectConversationAsync(friend, new OpenDirectConversationCommand(), fixture.Options())).Data;
+            Assert.Equal(projectId, reopened.ProjectId);
+            Assert.Equal<Guid?>(Guid.Empty, reopened.ActiveBranchId);
+        }
+        await Error(BusinessErrorCodes.InvalidTransition, () => Commands.SendMessageAsync(projectId, new SendMessageCommand
+        { Body = "No implicit branch", ClientMessageId = Guid.NewGuid().ToString("N") }, fixture.Options()));
+        await using (var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None))
+        {
+            var changed = read.QueryNoTracking<EventRecord>().Where(row => row.ProjectId == projectId && row.Seq > cursor && row.Type == "project.updated").Single();
+            Assert.Contains(Guid.Empty.ToString(), changed.PayloadJson);
+        }
+        var created = (await Admin.CreateConversationBranchAsync(projectId, Create(empty) with { CreateOnly = true }, fixture.Options())).Data;
+        var first = Assert.Single(created.Branches);
+        Assert.True(first.IsActive);
+        Assert.Equal(3, first.Ordinal);
+        Assert.Equal(0, first.MessageCount);
+        Assert.NotEqual(other.BranchId, first.BranchId);
+        await Error(BusinessErrorCodes.BranchConflict,
+            () => Admin.CreateConversationBranchAsync(projectId, Create(empty) with { CreateOnly = true }, fixture.Options()));
+        var sent = (await Commands.SendMessageAsync(projectId, new SendMessageCommand
+        { Body = "first message in new branch", ClientMessageId = Guid.NewGuid().ToString("N") }, fixture.Options())).Data;
+        Assert.Equal(sent.MessageId, Assert.Single((await Queries.GetMessagesAsync(projectId, null, null)).Items).MessageId);
     }
 
     [Fact]

@@ -91,7 +91,7 @@ test('download action requires explicit authorization and only accepts the decla
   }], ['codex-app-server']);
   const run = async args => args[0] === 'describe' ? { ok: true, output: describe() } : { ok: true, output: '' };
   const calls = [];
-  const actions = createActions({ env: await testEnvironment(t), run, providers: async () => providers,
+  const actions = createActions({ platform: 'linux', env: await testEnvironment(t), run, providers: async () => providers,
     programDownloader: async (_manager, request) => {
       calls.push(request);
       return request.sourceId === 'official-page'
@@ -122,7 +122,7 @@ test('download action requires explicit authorization and only accepts the decla
 test('API selects a component source by ID only, requiring authorization for each download', async t => {
   const calls = [];
   const run = async args => args[0] === 'describe' ? { ok: true, output: describe('claude-code') } : { ok: true, output: '' };
-  const actions = createActions({ env: await testEnvironment(t), run,
+  const actions = createActions({ platform: 'linux', env: await testEnvironment(t), run,
     providers: async names => {
       assert.deepEqual(names, ['claude-code']);
       return normalizeProgramProviders(listProgramProviders(names, { platform: 'linux' }), names);
@@ -140,7 +140,7 @@ test('API selects a component source by ID only, requiring authorization for eac
 
 test('production action uses a registered Receiver and its real official source, not a caller-supplied URL', async t => {
   const run = async args => args[0] === 'describe' ? { ok: true, output: describe() } : { ok: true, output: '' };
-  const actions = createActions({ run, env: await testEnvironment(t) });
+  const actions = createActions({ platform: 'linux', run, env: await testEnvironment(t) });
   const page = await actions.harnessProgramDownload({ integration: 'codex-app-server', sourceId: 'official', execute: true,
     url: 'https://example.invalid/not-a-provider', package_name: 'fake-package' });
   assert.equal(page.ok, true);
@@ -169,7 +169,7 @@ async function loopback(t, actions) {
 
 test('program proxy HTTP settings are isolated and do not return proxy credentials', async t => {
   const env = await testEnvironment(t);
-  const actions = createActions({ env });
+  const actions = createActions({ platform: 'linux', env });
   const api = await loopback(t, actions);
   assert.equal((await api('/api/harness-program-proxy')).result.mode, 'inherit');
   const marked = await api('/api/harness-program-proxy', { mode: 'proxy',
@@ -195,7 +195,7 @@ test('download progress is readable while the original POST is still running and
   const calls = [];
   const progress = { phase: 'downloading', bytes_received: 4096, bytes_per_second: 1024,
     total_bytes: null, metric: 'npm_cache_bytes', observed_at: new Date().toISOString() };
-  const actions = createActions({ env, run, programDownloader: async (_manager, request) => {
+  const actions = createActions({ platform: 'linux', env, run, programDownloader: async (_manager, request) => {
     calls.push(request);
     await request.onProgress(progress);
     entered();

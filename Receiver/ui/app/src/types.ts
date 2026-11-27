@@ -114,9 +114,14 @@ export interface ProgramDownload {
   version?: string | null;
 }
 
+export interface ManagedProgram {
+  path: string; version: string; candidate_version?: string | null;
+}
+
 export interface ProgramProvider {
   integration: string; harness: string; display_name: string;
   downloads: ProgramDownload[]; update_sources?: unknown;
+  managed_installs?: ManagedProgram[];
 }
 
 export interface ProgramTransferProgress {
@@ -126,7 +131,7 @@ export interface ProgramTransferProgress {
 
 export interface ProgramDownloadReceipt {
   request_id: string; integration: string; source_id: string; state: 'downloading' | 'succeeded' | 'failed';
-  updated_at?: string; progress?: ProgramTransferProgress | null;
+  phase?: string; updated_at?: string; progress?: ProgramTransferProgress | null; last_transfer?: ProgramTransferProgress;
   kind?: string; url?: string; file_path?: string; version?: string; size_bytes?: number;
   error?: { code?: string; message?: string | null } | null;
 }

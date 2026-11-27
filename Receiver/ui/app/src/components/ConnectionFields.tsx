@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { api } from '../api.ts';
 import { Field } from './ui.tsx';
 import type { Integration } from '../types.ts';
@@ -30,7 +30,7 @@ export function HubAddressField({ value, onChange, optional = false, disabled = 
 export function HarnessProgramField({ integration, value, onChange, optional, disabled = false }: {
   integration: Integration; value: string; onChange: (value: string) => void; optional: boolean; disabled?: boolean;
 }) {
-  const suggestions = useId();
+  const [editingPath, setEditingPath] = useState(false);
   const [candidates, setCandidates] = useState<{ path: string; label: string }[]>([]);
   useEffect(() => {
     let active = true;
@@ -44,15 +44,22 @@ export function HarnessProgramField({ integration, value, onChange, optional, di
     return () => { active = false; };
   }, [integration.name, integration.binVar]);
 
-  return (
-    <Field label="Harness 程序位置"
-      hint={optional ? '程序文件或所在目录的绝对路径。留空自动查找。' : '输入程序文件或所在目录的绝对路径。'}
-      error={!optional && !value.trim() ? '请填写 Harness 程序位置。' : null}>
-      <input class="input mono" value={value} list={candidates.length ? suggestions : undefined}
-        spellcheck={false} disabled={disabled} onInput={event => onChange(event.currentTarget.value)} />
-      <datalist id={suggestions}>
-        {candidates.map(item => <option key={item.path} value={item.path} label={item.label} />)}
-      </datalist>
+  const custom = editingPath || Boolean(value && !candidates.some(item => item.path === value));
+  return (<>
+    <Field label={`${integration.name} 程序位置`}>
+      <select class="input" value={custom ? 'custom' : value} disabled={disabled} onChange={event => {
+        const choice = event.currentTarget.value;
+        setEditingPath(choice === 'custom');
+        if (choice !== 'custom') onChange(choice);
+      }}>
+        {optional && <option value="">自动查找</option>}
+        {candidates.map(item => <option key={item.path} value={item.path}>{item.label} — {item.path}</option>)}
+        <option value="custom">手动填写路径</option>
+      </select>
     </Field>
-  );
+    {custom && <Field label="程序文件或所在目录的绝对路径" hint={optional ? '留空自动查找。' : undefined}>
+      <input class="input mono" value={value} autoComplete="off" spellcheck={false} disabled={disabled}
+        onInput={event => onChange(event.currentTarget.value)} />
+    </Field>}
+  </>);
 }

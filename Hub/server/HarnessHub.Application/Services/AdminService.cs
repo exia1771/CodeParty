@@ -38,6 +38,7 @@ public sealed partial class AdminService : IAdminService
     private readonly IReceiverEndpointService receiverEndpoints;
     private readonly IBrowserPreviewService browserPreviews;
     private readonly DecisionService decisions;
+    private readonly ReceiverModelCatalogRefresh modelCatalogRefresh;
 
     public AdminService(
         CommandExecutor executor,
@@ -48,7 +49,8 @@ public sealed partial class AdminService : IAdminService
         IClock clock,
         IReceiverEndpointService receiverEndpoints,
         IBrowserPreviewService browserPreviews,
-        DecisionService decisions)
+        DecisionService decisions,
+        ReceiverModelCatalogRefresh modelCatalogRefresh)
     {
         this.executor = executor;
         this.tokenGenerator = tokenGenerator;
@@ -59,6 +61,7 @@ public sealed partial class AdminService : IAdminService
         this.receiverEndpoints = receiverEndpoints;
         this.browserPreviews = browserPreviews;
         this.decisions = decisions;
+        this.modelCatalogRefresh = modelCatalogRefresh;
     }
 
     public Task<CommandResult<TeamView>> CreateTeamAsync(
@@ -1035,12 +1038,12 @@ public sealed partial class AdminService : IAdminService
                                 var boundBranch = BranchSessions.BaseBranch(route, project);
                                 BranchSessions.Close(context, route, route, boundBranch, RouteSessionCloseReasons.ConnectorChanged);
                             }
-                            else WorkspaceBindings.Request(context, route, desiredRepository);
+                            else if (project.HasActiveBranch) WorkspaceBindings.Request(context, route, desiredRepository);
                         }
                     }
                 }
 
-                if (command.NotifyUnmentionedMembers is { } notify)
+                if (project.HasActiveBranch && command.NotifyUnmentionedMembers is { } notify)
                 {
                     var primary = ConversationBranches.ActiveBranch(context.Session, project);
                     if (primary.SetNotifyUnmentionedMembers(notify)) EmitBranchUpdated(context, primary);

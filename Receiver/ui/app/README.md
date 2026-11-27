@@ -2,7 +2,7 @@
 
 返回接收端总览：[../../README.md](../../README.md) ｜ 返回总入口：[../../../README.md](../../../README.md)
 
-本目录是 `bin/service.sh ui` 与 `node .\bin\windows-service.mjs ui` 所提供本地管理页面的前端源码（基于 Vite + Preact + `@preact/signals` + TypeScript）。以下所有命令均在 **`Receiver/` 组件目录**下执行（从源码根目录先 `cd Receiver`）。
+本目录是 `bash scripts/service.sh ui` 与 `node .\scripts\windows-service.mjs ui` 所提供本地管理页面的前端源码（基于 Vite + Preact + `@preact/signals` + TypeScript）。以下所有命令均在 **`Receiver/` 组件目录**下执行（从源码根目录先 `cd Receiver`）。
 
 ## 构建与测试
 

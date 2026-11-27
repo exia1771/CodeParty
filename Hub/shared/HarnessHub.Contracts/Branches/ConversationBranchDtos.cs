@@ -146,6 +146,7 @@ public sealed record ConversationBranchesView
     [JsonPropertyName("project_id")]
     public required Guid ProjectId { get; init; }
 
+    /// <summary>Guid.Empty when no live branch exists.</summary>
     [JsonPropertyName("active_branch_id")]
     public required Guid ActiveBranchId { get; init; }
 

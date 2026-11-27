@@ -25,12 +25,12 @@ public sealed partial class AdminService
                 throw Fail.Validation($"A conversation may hold at most {ConversationBranchLimits.BranchesPerConversation} branches.", "branches");
             var branch = ConversationBranch.Create(Guid.NewGuid(), projectId, (ordinals.Count == 0 ? 0 : ordinals.Max()) + 1,
                 title, context.Principal.PrincipalId, context.Now);
-            if (!command.CreateOnly) RequireRoutesCanFollow(context, project);
+            if (!command.CreateOnly && project.HasActiveBranch) RequireRoutesCanFollow(context, project);
             context.Session.Add(branch);
-            if (command.CreateOnly)
+            if (command.CreateOnly) EmitBranchUpdated(context, branch);
+            if (command.CreateOnly && project.HasActiveBranch)
             {
                 // Preparing a branch never changes the active conversation or asks a receiver to follow.
-                EmitBranchUpdated(context, branch);
                 await context.Session.SaveChangesAsync(cancellationToken);
                 return ConversationBranches.ListView(context.Session, project, context.Now);
             }
@@ -248,22 +248,11 @@ public sealed partial class AdminService
                         ["branch_revision"] = project.BranchRevision, ["latest_version"] = branch.Version });
             var deletingActive = branch.BranchId == project.ActiveBranchId;
             if (deletingActive) RequireRoutesCanFollow(context, project);
-            var remaining = context.Session.Query<ConversationBranch>()
-                .Where(item => item.ProjectId == projectId && item.BranchId != branchId && item.DeletedAt == null)
-                .ToList();
             var replacement = deletingActive
-                ? remaining.OrderByDescending(item => item.LastActiveAt).ThenByDescending(item => item.Ordinal).FirstOrDefault()
+                ? context.Session.Query<ConversationBranch>()
+                    .Where(item => item.ProjectId == projectId && item.BranchId != branchId && item.DeletedAt == null)
+                    .ToList().OrderByDescending(item => item.LastActiveAt).ThenByDescending(item => item.Ordinal).FirstOrDefault()
                 : null;
-            var createdReplacement = deletingActive && replacement is null;
-            if (createdReplacement)
-            {
-                var nextOrdinal = context.Session.Query<ConversationBranch>().Where(item => item.ProjectId == projectId)
-                    .Select(item => item.Ordinal).Max() + 1;
-                replacement = ConversationBranch.Create(Guid.NewGuid(), projectId, nextOrdinal, null,
-                    context.Principal.PrincipalId, context.Now);
-                context.Session.Add(replacement);
-                EmitBranchUpdated(context, replacement);
-            }
             branch.Delete(context.Now);
             foreach (var clone in context.Session.Query<FriendCloneState>()
                          .Where(item => item.ProjectId == projectId && item.BranchId == branchId &&
@@ -280,14 +269,16 @@ public sealed partial class AdminService
                     BranchSessions.Close(context, member, row, branchId, RouteSessionCloseReasons.BranchDeleted);
             }
             if (!deletingActive) project.AdvanceBranchRevision();
+            else if (replacement is null) project.ClearActiveBranch();
             context.Emit("conversation.branch_deleted", branch.BranchId, branch.Version,
-                new { branch_id = branch.BranchId, branch_revision = project.BranchRevision + (deletingActive ? 1 : 0),
+                new { branch_id = branch.BranchId, branch_revision = project.BranchRevision + (replacement is null ? 0 : 1),
                     active_branch_id = replacement?.BranchId ?? project.ActiveBranchId });
             if (replacement is not null)
             {
                 replacement.Activate(context.Now);
-                return await ActivateBranchAsync(context, project, replacement, createdReplacement, cancellationToken);
+                return await ActivateBranchAsync(context, project, replacement, created: false, cancellationToken);
             }
+            if (deletingActive) EmitProjectUpdated(context, project);
             await context.Session.SaveChangesAsync(cancellationToken);
             return ConversationBranches.ListView(context.Session, project, context.Now);
         }, cancellationToken: cancellationToken);
@@ -327,7 +318,8 @@ public sealed partial class AdminService
         // Pin even generation-zero base sessions before moving the primary;
         // otherwise null session_branch_id would start following the new primary.
         var independent = routes.Where(route => BranchSessions.Supports(context.Session, route)).ToHashSet();
-        foreach (var route in routes.Where(route => route.ReceiverRoutingAutomatic || independent.Contains(route))) route.PinSessionBranch(previous);
+        if (previous != Guid.Empty)
+            foreach (var route in routes.Where(route => route.ReceiverRoutingAutomatic || independent.Contains(route))) route.PinSessionBranch(previous);
         project.ActivateBranch(branch);
         var mode = created ? BranchSessionModes.Fresh : BranchSessionModes.Resume;
         var cutoff = context.Session.Query<EventRecord>().Where(item => item.ProjectId == project.Id)

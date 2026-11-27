@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useState } from 'preact/hooks';
 import { HarnessProgramField, HubAddressField, hubAddress } from '../components/ConnectionFields.tsx';
 import { Icon } from '../components/icons.tsx';
 import { Button, Field, Modal, Notice, Segmented } from '../components/ui.tsx';
-import { dialog, run, select, state } from '../store.ts';
+import { busy, dialog, run, select, state } from '../store.ts';
 import { secretLabel } from '../tabs/Access.tsx';
 import { supportsNativeConfigDirectory } from '../tabs/NativeFollow.tsx';
 
@@ -24,17 +24,19 @@ export function AddReceiver() {
   const customHub = destination !== null && destination !== hubAddress(state.value?.hub.url ?? '');
   const authMode = customHub ? 'token' : mode;
 
-  useEffect(() => {
+  const chooseIntegration = (next: string) => {
+    setName(next);
     setSecrets({});
     setAccept(false);
     setBin('');
-  }, [integration?.name]);
+  };
 
   const close = () => { dialog.value = null; };
   if (!integration) {
     return <Modal title="添加接收端" icon="plus" onClose={close}><p class="muted">这个仓库里没有可安装的接入。</p></Modal>;
   }
   const target = instance.trim() ? `${integration.name}@${instance.trim()}` : integration.name;
+  const installing = busy.value === `安装 ${target}`;
   const missing = integration.secrets.filter(secret => !secrets[secret]?.trim());
   let blocker: string | null = null;
   if (instance.trim() && !INSTANCE.test(instance.trim())) blocker = '实例名只能用小写字母、数字和 -，且不能以 - 开头。';
@@ -61,14 +63,14 @@ export function AddReceiver() {
       footer={<>
         <span class="foot-hint">{blocker ?? (authMode === 'discovery' ? `装好后到 Hub 的「发现好友」里把 ${target} 加为好友。` : '装好后直接以这位好友的身份连接 Hub。')}</span>
         <Button variant="ghost" onClick={close}>取消</Button>
-        <Button variant="primary" icon="play" disabled={Boolean(blocker)} onClick={submit}>安装并启动</Button>
+        <Button variant="primary" icon="play" busy={installing} disabled={Boolean(blocker) || installing} onClick={submit}>安装并启动</Button>
       </>}>
       <div class="add-grid">
         <fieldset class="pick">
           <legend class="field-label">接入</legend>
           {integrations.map(item => (
             <label class={`pick-card ${item.name === integration.name ? 'is-active' : ''}`}>
-              <input type="radio" name="integration" value={item.name} checked={item.name === integration.name} onChange={() => setName(item.name)} />
+              <input type="radio" name="integration" value={item.name} checked={item.name === integration.name} onChange={() => chooseIntegration(item.name)} />
               <span class="pick-title"><strong>{item.name}</strong>{item.experimental && <span class="tag tag-warn">实验性</span>}</span>
               <span class="pick-desc">{item.description}</span>
               <span class="pick-meta">{item.targets.length ? `已装 ${item.targets.length} 个` : '未安装'}{supportsNativeConfigDirectory(item) ? '，可跟随本机配置' : item.login.length ? '，官方账号登录' : ''}</span>
@@ -84,7 +86,7 @@ export function AddReceiver() {
             if (hubAddress(value) !== destination) setToken('');
             setHubUrl(value);
           }} />
-          <HarnessProgramField integration={integration} value={bin} onChange={setBin} optional />
+          <HarnessProgramField key={integration.name} integration={integration} value={bin} onChange={setBin} optional />
           {integration.secrets.map(secret => (
             <Field label={secretLabel(secret)} hint="保存在此接收端的本机配置中">
               <input class="input" type="password" autocomplete="off" spellcheck={false} value={secrets[secret] ?? ''}

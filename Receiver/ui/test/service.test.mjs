@@ -1,12 +1,14 @@
-// The real bin/service.sh against a stand-in codex, in temporary directories: sign-in, proxy and
+// The real scripts/service.sh against a stand-in codex, in temporary directories: sign-in, proxy and
 // the experimental confirmation. Nothing here installs a unit or touches the user's own config.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runService } from '../server.mjs';
+import { receiverCredentialPattern } from '../../common/receiver-credential.mjs';
 import { writeSharedMcpCache, sharedExtensionId } from '../../common/shared-mcp.mjs';
 
 // Records which proxy it saw, signs in by writing auth.json into CODEX_HOME.
@@ -59,6 +61,63 @@ async function setup() {
   return { dir, env, sh, home: path.join(dir, 'data', 'codex-home') };
 }
 
+test('credential dialog and native manager accept both Hub formats and reject incomplete tokens', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'receiver-credential-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'receiver-credential.env');
+  const env = { ...process.env, HARNESSHUB_RECEIVER_HOME: root, CREDENTIAL_FILE: file, HUB_URL: 'https://hub.invalid' };
+  const tenantToken = 'hhc.' + 'a'.repeat(32) + '.' + 'b'.repeat(64);
+  const routed = 'hhr_' + tenantToken;
+  for (const credential of ['hhr_' + 'x'.repeat(43), routed]) {
+    assert.ok(receiverCredentialPattern.test(credential));
+    const result = await runService(['credential'], `  ${credential}  \n`, { env });
+    assert.ok(result.ok, result.output);
+    assert.ok(!result.output.includes(credential));
+    const contents = await readFile(file, 'utf8');
+    assert.ok(contents.includes(`HARNESSHUB_RECEIVER_CREDENTIAL=${credential}\n`));
+  }
+  const saved = await readFile(file, 'utf8');
+  for (const credential of [tenantToken, routed.slice(0, -1), routed + '0', routed.replace('.', ' ')]) {
+    assert.ok(!receiverCredentialPattern.test(credential));
+    const result = await runService(['credential'], credential + '\n', { env });
+    assert.ok(!result.ok);
+    assert.ok(!result.output.includes(credential));
+    assert.equal(await readFile(file, 'utf8'), saved);
+  }
+});
+
+test('Linux DSH candidates find the executable on PATH and honor DSH_BIN', { skip: process.platform === 'win32' }, async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-candidates-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dsh = path.join(dir, 'dsh');
+  const override = path.join(dir, 'alternate dsh');
+  for (const file of [dsh, override]) await writeFile(file, '#!/bin/sh\n', { mode: 0o755 });
+  for (const selected of ['', override]) {
+    const env = { ...process.env, PATH: dir + ':' + process.env.PATH, DSH_BIN: selected };
+    const result = await runService(['dsh-acp', 'candidates'], '', { env });
+    assert.ok(result.ok, result.output);
+    assert.equal(result.output.split('\t')[0], selected || dsh);
+  }
+});
+
+test('Codex rejects a DSH npm entry even through a codex symlink', { skip: process.platform === 'win32' }, async t => {
+  const { dir, sh } = await setup();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pkg = path.join(dir, 'node_modules', '@deepseek-ai', 'dsh', 'lib');
+  await mkdir(pkg, { recursive: true });
+  const entry = path.join(pkg, 'bin.js');
+  await writeFile(entry, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const bin = path.join(dir, 'bin');
+  await mkdir(bin);
+  await symlink(entry, path.join(bin, 'codex'));
+  for (const candidate of [entry, path.join(bin, 'codex'), bin]) {
+    const result = await sh(['resolve-program', candidate]);
+    assert.equal(result.ok, false);
+    assert.match(result.output, /DeepSeek Harness.*codex-app-server/);
+  }
+  assert.ok((await sh(['resolve-program', path.join(dir, 'codex')])).ok);
+});
+
 test('an experimental install without the confirmation stops before anything is written', async () => {
   const { env } = await setup();
   const { ACCEPT_EXPERIMENTAL, ...unconfirmed } = env;
@@ -79,7 +138,7 @@ test('settings command saves only model fields and does not invoke Harness or sy
   assert.match(shown.version, /^[a-f0-9]{64}$/);
   const result = await sh(['settings', 'set'], JSON.stringify({ model: 'fixed-model', reasoning_effort: 'high' }));
   assert.equal(result.ok, true, result.output);
-  assert.match(result.output, /尚未应用/);
+  assert.match(result.output, /默认设置和价格在空闲重启后生效/);
   const saved = JSON.parse(await readFile(file, 'utf8'));
   assert.deepEqual(saved, { ...original, codex: { ...original.codex, model: 'fixed-model', reasoning_effort: 'high' } });
   assert.equal((await sh(['settings', 'set'], '{bad-json')).ok, false);
@@ -300,7 +359,13 @@ test('the generic follow and native-models commands keep CAS, never restart and 
 });
 
 test('WSL install starts receiver-owned and follow remains an explicit choice', async t => {
-  const { dir, env, sh } = await setup();
+  const { dir, env } = await setup();
+  env.TEST_MANAGER = fileURLToPath(new URL('../../scripts/service.sh', import.meta.url));
+  env.TEST_UNITS = path.join(dir, 'units');
+  await mkdir(env.TEST_UNITS);
+  const script = path.join(dir, 'test-system.sh');
+  await writeFile(script, '#!/usr/bin/env bash\nsource "$TEST_MANAGER" help >/dev/null\nUNIT_DIR="$TEST_UNITS"\nadmin() { "$@"; }\nrun_target "$@"\n');
+  const sh = (args, input = '') => runService(['codex-app-server@t', ...args], input, { env, script });
   t.after(() => rm(dir, { recursive: true, force: true }));
   const hostTools = path.join(dir, 'host-tools');
   const nativeHome = path.join(dir, '.codex');
@@ -310,11 +375,15 @@ test('WSL install starts receiver-owned and follow remains an explicit choice', 
   const original = 'model = "already-configured-model"\n';
   await writeFile(nativeConfig, original);
   env.PATH = `${hostTools}:${env.PATH}`;
-  env.SKIP_LINGER = '1';
-
+  const legacy = path.join(dir, '.config', 'systemd', 'user', env.SERVICE_NAME + '.service');
+  await mkdir(path.dirname(legacy), { recursive: true });
+  await writeFile(legacy, '# Written by Code Party Receiver bin/service.sh for codex-app-server@t; reinstall instead of editing.\n');
   assert.equal((await sh(['token'], 'synthetic-local-token\n')).ok, true);
   const installed = await sh(['install', '--accept-experimental']);
   assert.equal(installed.ok, true, installed.output);
+  assert.equal(existsSync(legacy), false);
+  assert.equal(existsSync(legacy + '.migrated'), true);
+  assert.equal(existsSync(path.join(env.TEST_UNITS, env.SERVICE_NAME + '.service')), true);
   const file = path.join(env.CONFIG_DIR, 'config.json');
   const config = JSON.parse(await readFile(file, 'utf8'));
   assert.equal(Object.hasOwn(config, 'native_follow'), false);

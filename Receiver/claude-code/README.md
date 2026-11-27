@@ -9,14 +9,14 @@
 
 ## 环境要求与平台支持
 
-- **运行环境**：**仅支持 Linux / WSL2**（需启用 systemd 用户服务），[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)、`npm`。
-- **依赖自动还原**：`bin/service.sh claude-code install` 检测到缺少 `node_modules` 时会自动在 `Receiver/claude-code/` 下执行 `npm ci --omit=dev` 安装 `@anthropic-ai/claude-agent-sdk`（SDK 自带匹配平台的 Claude Code 二进制，下载较大，遵循 Anthropic 的条款；公开源码不包含该二进制）。也可通过 `CLAUDE_BIN` 指定 Linux / WSL 内已安装的 `claude`。
+- **运行环境**：**仅支持 Linux / WSL2**（需启用 systemd 系统服务），[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)、`npm`。
+- **依赖自动还原**：`scripts/service.sh claude-code install` 检测到缺少 `node_modules` 时会自动在 `Receiver/claude-code/` 下执行 `npm ci --omit=dev` 安装 `@anthropic-ai/claude-agent-sdk`（SDK 自带匹配平台的 Claude Code 二进制，下载较大，遵循 Anthropic 的条款；公开源码不包含该二进制）。也可通过 `CLAUDE_BIN` 指定 Linux / WSL 内已安装的 `claude`。
 
 ## 安装与登录
 
 ### 1. 通过管理页安装（Linux / WSL2）
 
-先按 [`../README.md`](../README.md) 在 `Receiver/` 目录下构建前端并在 WSL2 / Linux 下运行 `bin/service.sh ui`（`http://127.0.0.1:5619/`；若连接非默认/远程 Hub 且使用 `hhr_` 发现好友，须在启动管理页前先 `export HUB_URL=https://...`）：
+先按 [`../README.md`](../README.md) 在 `Receiver/` 目录下构建前端并在 WSL2 / Linux 下运行 `bash scripts/service.sh ui`（`http://127.0.0.1:5619/`；若连接非默认/远程 Hub 且使用 `hhr_` 发现好友，须在启动管理页前先 `export HUB_URL=https://...`）：
 
 1. 在管理页左下角点击「接收端凭证」保存 `hhr_` 凭证。
 2. 点击「添加接收端」，选择 `claude-code`，保持默认 Hub 地址以使用「发现好友」模式（在对话框内修改地址会强制切入「接入 Token」配对模式），勾选实验性确认并安装（首次安装自动执行 `npm ci`）。
@@ -33,15 +33,14 @@
 在 `Receiver/` 目录下执行：
 
 ```bash
-chmod +x bin/service.sh
 export HUB_URL=http://127.0.0.1:5617                           # 按实际可达 Hub 地址调整
-bin/service.sh credential                                      # 首次保存 hhr_ 接收端凭证
-bin/service.sh claude-code install --accept-experimental       # 自动安装 SDK 依赖、生成配置并启用服务
-printf 'http://127.0.0.1:7890\n' | bin/service.sh claude-code proxy set   # 可选：配置实例代理
-bin/service.sh claude-code login claudeai                      # 可选：claudeai | console | api_key
-bin/service.sh claude-code login-status
-bin/service.sh claude-code status
-bin/service.sh claude-code logs -f
+bash scripts/service.sh credential                                      # 首次保存 hhr_ 接收端凭证
+bash scripts/service.sh claude-code install --accept-experimental       # 自动安装 SDK 依赖、生成配置并启用服务
+printf 'http://127.0.0.1:7890\n' | bash scripts/service.sh claude-code proxy set   # 可选：配置实例代理
+bash scripts/service.sh claude-code login claudeai                      # 可选：claudeai | console | api_key
+bash scripts/service.sh claude-code login-status
+bash scripts/service.sh claude-code status
+bash scripts/service.sh claude-code logs -f
 ```
 
 默认情况下，登录凭据保存在实例专用的 `CLAUDE_CONFIG_DIR`（`~/.local/share/harnesshub-claude-code[-实例名]/claude-home`，权限 `0700`），与用户自己的 `~/.claude` 隔离，且默认设置 `DISABLE_AUTOUPDATER=1`。未登录时接收端以退出码 `3`（日志码 `CLAUDE_AUTH_REQUIRED`）停止。

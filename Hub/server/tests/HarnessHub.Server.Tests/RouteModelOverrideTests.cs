@@ -28,6 +28,59 @@ public sealed class RouteModelOverrideTests(ServerTestFixture fixture) : IClassF
     private const string Endpoint = "/api/v1/receiver-model-settings/sync";
     private IAdminService Admin => fixture.GetService<IAdminService>();
 
+    [Fact]
+    public async Task Desktop_catalog_refresh_waits_for_the_receivers_matching_reply()
+    {
+        var setup = await SetupAsync();
+        var empty = Catalog();
+        await AcceptSyncAsync(setup, empty, supports: true);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using var stream = await setup.Client.GetAsync($"/api/v1/receiver-workspaces/events?receiver_instance_id={setup.InstanceId:D}",
+            HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        stream.EnsureSuccessStatusCode();
+        using var reader = new StreamReader(await stream.Content.ReadAsStreamAsync(timeout.Token));
+
+        async Task<ReceiverWorkspaceIntentsView> ReadSnapshot()
+        {
+            while (await reader.ReadLineAsync(timeout.Token) is { } line)
+                if (line.StartsWith("data: ", StringComparison.Ordinal))
+                    return JsonSerializer.Deserialize<ReceiverWorkspaceIntentsView>(line[6..], HarnessJson.Options)!;
+            throw new EndOfStreamException();
+        }
+
+        var before = await ReadSnapshot();
+        Assert.Null(before.ModelCatalogRefreshId);
+        using var client = fixture.App.GetTestClient();
+        await using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
+        { ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken }, client);
+        var pending = remote.Create<IAdminService>().RefreshRouteModelCatalogAsync(setup.ProjectId, setup.MembershipId,
+            cancellationToken: timeout.Token);
+        var intent = await ReadSnapshot();
+        var id = Assert.IsType<Guid>(intent.ModelCatalogRefreshId);
+        Assert.Equal(Assert.Single(before.Workspaces).Workspace, Assert.Single(intent.Workspaces).Workspace);
+
+        using (var unrelated = await SyncAsync(setup, empty, true, null, refresh: new() { RequestId = Guid.NewGuid(), Success = true }))
+            unrelated.EnsureSuccessStatusCode();
+        Assert.False(pending.IsCompleted);
+        var updated = Catalog(("imported-model", ["high"]));
+        using (var accepted = await SyncAsync(setup, updated, true, null, refresh: new() { RequestId = id, Success = true }))
+            accepted.EnsureSuccessStatusCode();
+        var result = await pending;
+        Assert.Equal("imported-model", Assert.Single(result.Catalog!.Models).ModelId);
+        Assert.False(result.SessionActive);
+        await timeout.CancelAsync();
+
+        var branches = await fixture.GetService<IQueryService>().GetConversationBranchesAsync(setup.ProjectId);
+        var created = (await Admin.CreateConversationBranchAsync(setup.ProjectId, new CreateConversationBranchCommand
+        {
+            ExpectedBranchRevision = branches.BranchRevision, ExpectedActiveBranchId = branches.ActiveBranchId, CreateOnly = true
+        }, fixture.Options())).Data;
+        var second = created.Branches.Single(item => item.BranchId != branches.ActiveBranchId).BranchId;
+        var saved = await Admin.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId, second);
+        Assert.Equal(updated.Version, saved.Catalog?.Version);
+        Assert.False(saved.SessionActive);
+    }
+
     [Theory]
     [InlineData("catalog_changed", ReceiverSessionStates.Ready)]
     [InlineData("native_rejected", ReceiverSessionStates.None)]
@@ -590,11 +643,12 @@ public sealed class RouteModelOverrideTests(ServerTestFixture fixture) : IClassF
     }
 
     private Task<HttpResponseMessage> SyncAsync(Setup setup, ReceiverModelCatalog catalog, bool? supports,
-        IReadOnlyList<RouteModelReceipt>? receipts, bool? branchSupports = null, bool? speedSupports = null) =>
+        IReadOnlyList<RouteModelReceipt>? receipts, bool? branchSupports = null, bool? speedSupports = null,
+        ReceiverModelCatalogRefreshReceipt? refresh = null) =>
         setup.Client.PostAsync(Endpoint, new StringContent(JsonSerializer.Serialize(new ReceiverModelSettingsSync
         {
             ReceiverInstanceId = setup.InstanceId, Catalog = catalog, SupportsRouteOverrides = supports,
-            SupportsBranchOverrides = branchSupports ?? supports, SupportsServiceTiers = speedSupports, RouteReceipts = receipts
+            SupportsBranchOverrides = branchSupports ?? supports, SupportsServiceTiers = speedSupports, RouteReceipts = receipts, CatalogRefresh = refresh
         }, HarnessJson.Options), Encoding.UTF8, "application/json"));
 
     private static RequestRouteModelOverrideCommand Request(Setup setup, ReceiverModelCatalog catalog, long revision, string? model, string? effort) => new()

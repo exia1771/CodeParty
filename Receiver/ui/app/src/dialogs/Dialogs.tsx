@@ -4,6 +4,7 @@ import { Button, Kbd, Modal } from '../components/ui.tsx';
 import { activity, confirmRequest, dialog, run, state } from '../store.ts';
 import { AddReceiver } from './AddReceiver.tsx';
 import { Palette } from './Palette.tsx';
+import { receiverCredentialPattern } from '../../../../common/receiver-credential.mjs';
 
 function Confirm() {
   const request = confirmRequest.value;
@@ -31,12 +32,10 @@ function Confirm() {
   );
 }
 
-const CREDENTIAL = /^hhr_[A-Za-z0-9_-]{43}$/;
-
 function Credential() {
   const [value, setValue] = useState('');
   const saved = state.value?.credentialSaved;
-  const valid = CREDENTIAL.test(value.trim());
+  const valid = receiverCredentialPattern.test(value.trim());
   const save = async () => {
     if (!valid) return;
     const result = await run('保存接收端凭证', '/api/credential', { credential: value.trim() });
@@ -55,7 +54,7 @@ function Credential() {
         <input class="input mono" type="password" autocomplete="off" spellcheck={false} value={value} placeholder="hhr_…" data-autofocus
           onInput={event => setValue((event.currentTarget as HTMLInputElement).value)} onKeyDown={event => { if (event.key === 'Enter') save(); }} />
         {value.trim() && !valid
-          ? <span class="field-error">应是 hhr_ 加 43 位字母、数字、- 或 _，请重新复制。</span>
+          ? <span class="field-error">请从 Hub 的「发现好友 → 接收端凭证」重新复制完整凭证。</span>
           : <span class="field-hint">只经标准输入交给 service.sh，不显示、不回传。</span>}
       </label>
     </Modal>

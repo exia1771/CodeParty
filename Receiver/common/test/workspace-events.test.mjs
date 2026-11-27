@@ -53,23 +53,26 @@ test('workspace subscription reconnects for a fresh snapshot, stays quiet while 
   assert.equal(subscription.running, null);
 });
 
-test('a changed model revision wakes settings without reconciling unchanged workspaces', async t => {
+test('changed model revisions and explicit refresh requests wake settings without reconciling unchanged workspaces', async t => {
   const instanceId = '11111111-1111-4111-8111-111111111111';
   const snapshot = { connector_id: '22222222-2222-4222-8222-222222222222', receiver_instance_id: instanceId, workspaces: [] };
+  const refreshId = '33333333-3333-4333-8333-333333333333';
   const hub = await server(t, (_, response) => {
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     for (const version of ['a'.repeat(64), 'b'.repeat(64), 'b'.repeat(64)]) {
       response.write(`event: workspace_intents\ndata: ${JSON.stringify({ ...snapshot, model_settings_version: version })}\n\n`);
     }
+    response.write(`event: workspace_intents\ndata: ${JSON.stringify({ ...snapshot, model_settings_version: 'b'.repeat(64), model_catalog_refresh_id: refreshId })}\n\n`);
   });
-  let workspaceReads = 0, modelReads = 0;
+  let workspaceReads = 0;
+  const modelReads = [];
   const errors = [];
   const subscription = new WorkspaceIntentSubscription({ hub, instanceId,
-    onSnapshot: () => workspaceReads++, onModelSettingsChange: () => modelReads++, onError: error => errors.push(error.code) });
+    onSnapshot: () => workspaceReads++, onModelSettingsChange: id => modelReads.push(id), onError: error => errors.push(error.code) });
   t.after(() => subscription.stop());
   subscription.start();
-  for (let attempt = 0; modelReads < 2 && attempt < 100; attempt++) await delay(5);
-  assert.equal(modelReads, 2);
+  for (let attempt = 0; modelReads.length < 3 && attempt < 100; attempt++) await delay(5);
+  assert.deepEqual(modelReads, [null, null, refreshId]);
   assert.equal(workspaceReads, 1);
   assert.deepEqual(errors, []);
 });

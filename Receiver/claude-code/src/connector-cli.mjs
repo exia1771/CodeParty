@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import process from 'node:process';
-import { loadConfig } from '../src/config.mjs';
+import { loadConfig } from './config.mjs';
 import { createLogger } from '../../dsh-acp/src/log.mjs';
 import { createConnector } from '../../codex-app-server/src/connector.mjs';
 import { DiscoveryReceiver } from '../../codex-app-server/src/discovery.mjs';
 
 function usage() {
-  process.stderr.write('Usage: claude-code-connector --config <file> [--log-level info|debug]\nHub credentials come from environment references. Sign in the dedicated CLAUDE_CONFIG_DIR separately (bin/service.sh claude-code login).\n');
+  process.stderr.write('Usage: claude-code-connector --config <file> [--log-level info|debug]\nHub credentials come from environment references. Sign in the dedicated CLAUDE_CONFIG_DIR separately (scripts/service.sh claude-code login).\n');
 }
 function parseArgs(argv) {
   const options = { config: null, logLevel: 'info' };

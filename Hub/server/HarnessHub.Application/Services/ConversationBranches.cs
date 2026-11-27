@@ -28,15 +28,20 @@ internal static class ConversationBranches
     /// <summary>The tracked active branch row, including an initial branch created in this unit of work.</summary>
     public static ConversationBranch ActiveBranch(IDataSession session, Project project) =>
         project.Branches.FirstOrDefault(branch => branch.BranchId == project.ActiveBranchId)
-        ?? session.Query<ConversationBranch>().Single(branch => branch.BranchId == project.ActiveBranchId);
+        ?? session.Query<ConversationBranch>().SingleOrDefault(branch => branch.BranchId == project.ActiveBranchId && branch.DeletedAt == null)
+        ?? throw Fail.InvalidTransition("Create a conversation branch first.");
 
     /// <summary>
     /// branch-sessions.md §4: the command's target branch (desktop window, harness source event or explicit open branch),
     /// the primary branch when none was set (conversation-branches.md §3 for old clients and receivers).
     /// </summary>
-    public static Guid Target(CommandContext context, Project project) =>
+    public static Guid Target(CommandContext context, Project project)
+    {
         // A command may also write into another project (task conversation scopes); the bound branch is only its own.
-        context.ProjectId == project.Id ? context.Branch ?? project.ActiveBranchId : project.ActiveBranchId;
+        var branchId = context.ProjectId == project.Id ? context.Branch ?? project.ActiveBranchId : project.ActiveBranchId;
+        if (branchId == Guid.Empty) throw Fail.InvalidTransition("Create a conversation branch first.");
+        return branchId;
+    }
 
     /// <summary>Every new message goes to the command's target branch, read in the same write transaction.</summary>
     public static ConversationBranch Place(CommandContext context, Project project, Message message)

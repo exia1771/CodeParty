@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createConnector } from '../connector.mjs';
@@ -86,6 +86,8 @@ async function setup(t, kind, { modelControl = false, leaveRunning = false } = {
       receiver_turn_controls: true, ...(modelControl ? { receiver_model_settings: true } : {}) } }; },
     ...(modelControl ? { async post(url, body) {
       if (url !== '/api/v1/receiver-model-settings/sync') return {};
+      state.catalog = body.catalog;
+      if (body.catalog_refresh) state.modelCatalogRefresh = body.catalog_refresh;
       if (body.receipt) state.receipts.push(body.receipt);
       return { connector_id: C, receiver_instance_id: body.receiver_instance_id, catalog: body.catalog,
         revision: state.modelSelection.revision, desired: state.modelSelection };
@@ -140,6 +142,53 @@ async function setup(t, kind, { modelControl = false, leaveRunning = false } = {
     pending: () => kind === 'plan' ? route.planResume : route.pendingWake.has('job-1'),
     wake: () => connector.idleFollowup(route) };
 }
+
+test('saved catalogs are published automatically and manual refresh does not wait for native application', async t => {
+  const { connector, route, runtime, state } = await setup(t, 'plan', { modelControl: true });
+  const file = path.join(connector.config.stateDir, 'config.json');
+  connector.config.configFile = file;
+  const saved = { hub: { base_url: connector.config.hub.baseUrl }, dsh: {},
+    models: [...state.catalog.models, { model_id: 'added-model', reasoning_efforts: [] }] };
+  await writeFile(file, JSON.stringify(saved));
+  await connector.discover();
+  assert.ok(state.catalog.models.some(item => item.model_id === 'added-model'));
+  route.planResume = false;
+  state.modelSelection = { ...state.modelSelection, revision: 2, reasoning_effort: 'low' };
+  const release = Promise.withResolvers();
+  const reconfigure = runtime.reconfigure;
+  const closedThreads = [];
+  runtime.close = async threadId => { closedThreads.push(threadId); };
+  let applying = false;
+  runtime.reconfigure = async (...args) => {
+    applying = true;
+    await release.promise;
+    return reconfigure(...args);
+  };
+  const sync = connector.syncModelSettings();
+  const refreshId = '77777777-7777-4777-8777-777777777778';
+  try {
+    await until(() => applying);
+    saved.models = [...saved.models, { model_id: 'refreshed-model', reasoning_efforts: [] }];
+    await writeFile(file, JSON.stringify(saved));
+    const refresh = connector.workspaceSubscription.onModelSettingsChange(refreshId);
+    await until(() => state.modelCatalogRefresh?.request_id === refreshId);
+    await refresh;
+    assert.deepEqual(state.modelCatalogRefresh, { request_id: refreshId, success: true });
+    assert.ok(state.catalog.models.some(item => item.model_id === 'refreshed-model'));
+  } finally {
+    release.resolve();
+    await sync;
+    await connector.modelSettingsWorker;
+  }
+  assert.deepEqual(closedThreads, [], 'adding a model must preserve the active native thread');
+  const version = state.catalog.version;
+  for (const edit of [{ ...saved, models: ['invalid'] }, { ...saved, hub: { base_url: 'https://other.invalid' }, models: [] }]) {
+    await writeFile(file, JSON.stringify(edit));
+    await connector.syncSavedModelCatalog(refreshId);
+    assert.deepEqual(state.modelCatalogRefresh, { request_id: refreshId, success: false });
+    assert.equal(state.catalog.version, version);
+  }
+});
 
 test('idle plan continuation survives a transient output read failure', async t => {
   const f = await setup(t, 'plan');

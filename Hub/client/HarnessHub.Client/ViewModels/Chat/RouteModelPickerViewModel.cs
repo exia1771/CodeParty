@@ -54,7 +54,8 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     private sealed class PendingRead(long owner)
     {
         public long Owner { get; } = owner;
-        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool RefreshCatalog { get; set; }
+        public TaskCompletionSource<string?> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private sealed record RouteRequestIdentity(Guid Membership, Guid? Branch, Guid Connector, string CatalogVersion,
@@ -644,10 +645,16 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>One read at a time, with one merged follow-up. Each caller waits for its own batch, not future polling.</summary>
-    public Task RefreshAsync()
+    public Task RefreshAsync() => QueueRead(refreshCatalog: false);
+
+    internal Task<string?> RefreshCatalogAsync() => QueueRead(refreshCatalog: true);
+
+    private Task<string?> QueueRead(bool refreshCatalog)
     {
-        if (!HasRoute || paused || lifetime.IsCancellationRequested) return Task.CompletedTask;
+        if (!HasRoute || paused || lifetime.IsCancellationRequested)
+            return Task.FromResult<string?>(refreshCatalog ? "当前会话无法请求刷新。" : null);
         var batch = pendingRead ??= new PendingRead(epoch);
+        batch.RefreshCatalog |= refreshCatalog;
         if (!reading)
         {
             reading = true;
@@ -663,27 +670,33 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         if (batch is null) { reading = false; return; }
         var owner = batch.Owner;
         var serial = ++readSerial;
+        string? refreshError = null;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         readCancellation = cancellation;
         try
         {
             if (!Current(owner) || paused || membershipId is not { } membership) return;
             IsLoading = view is null;
-            var read = await gateway.AdminAsync(admin => admin.GetRouteModelSettingsAsync(projectId, membership, branchId, cancellation.Token));
+            var branch = branchId;
+            var read = await gateway.AdminAsync(admin => batch.RefreshCatalog
+                ? admin.RefreshRouteModelCatalogAsync(projectId, membership, branch, cancellation.Token)
+                : admin.GetRouteModelSettingsAsync(projectId, membership, branch, cancellation.Token));
             if (!Current(owner) || cancellation.IsCancellationRequested || serial != readSerial) return;
             Apply(read);
             if (Error is not null && !IsSubmitting) Error = null;
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) { refreshError = "模型目录刷新已取消。"; }
         catch (Exception exception)
         {
-            if (Current(owner) && !cancellation.IsCancellationRequested && serial == readSerial && view is null) Error = Describe(exception);
+            if (batch.RefreshCatalog) refreshError = DescribeCatalogRefreshError(exception);
+            else if (Current(owner) && !cancellation.IsCancellationRequested && serial == readSerial && view is null)
+                Error = Describe(exception);
         }
         finally
         {
             if (Current(owner) && serial == readSerial) IsLoading = false;
             if (ReferenceEquals(readCancellation, cancellation)) readCancellation = null;
-            batch.Completion.TrySetResult();
+            batch.Completion.TrySetResult(cancellation.IsCancellationRequested ? "模型目录刷新已取消。" : refreshError);
             if (pendingRead is not null)
             {
                 // Give input/rendering a turn between batches, even for a fast service under continuous polling.
@@ -697,7 +710,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     {
         readSerial++;
         readCancellation?.Cancel();
-        pendingRead?.Completion.TrySetResult();
+        pendingRead?.Completion.TrySetResult("模型目录刷新已取消。");
         pendingRead = null;
         IsLoading = false;
     }
@@ -882,6 +895,23 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         "catalog_changed" => "可选模型已更新，请重新选择",
         _ => "接收端暂不可用"
     };
+
+    private static string DescribeCatalogRefreshError(Exception exception)
+    {
+        if (exception is HarnessHubBusinessException business)
+        {
+            if (business.Code == BusinessErrorCodes.UnsupportedCapability)
+                return "请更新 Hub 服务端，再请求接收端刷新。";
+            return business.Details?.GetValueOrDefault("catalog_refresh") switch
+            {
+                "offline" => "接收端离线，连接后可刷新模型目录。",
+                "timeout" => "接收端未返回模型目录，请确认接收端已更新并重启，然后重试。",
+                "config_invalid" => "接收端无法读取已保存的模型目录，请检查接收端配置。",
+                _ => Describe(business)
+            };
+        }
+        return Describe(exception);
+    }
 
     private static string Describe(Exception exception) => exception is HarnessHubBusinessException business ? business.Code switch
     {

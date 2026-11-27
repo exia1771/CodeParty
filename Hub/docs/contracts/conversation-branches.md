@@ -8,7 +8,7 @@
 
 | 编号 | 决定 |
 | --- | --- |
-| CB-1 | 分支是Project（群/私聊/委托scope）内的聊天时间线。每个Project任一时刻只有一个**活动分支**；群内所有好友同时跟随，不存在成员各自停留在不同分支。 |
+| CB-1 | 分支是 Project（群、私聊或委托范围）内的聊天时间线。Project 有分支时恰有一个活动分支，删空后没有活动分支。支持多会话的好友可在其他分支保留各自的会话。 |
 | CB-2 | 分支相互独立：新建分支是空白时间线，不复制历史；迁移前全部消息归入首个分支（ordinal=1）。 |
 | CB-3 | 新建/切换只在桌面进行（`IAdminService`），不映射HTTP/MCP。Harness可读分支列表（只读），不可新建、切换或改名。 |
 | CB-4 | 新建/切换=对每条自动参与路由同时发起一次新的工作区代次（沿用[receiver-workspaces](receiver-workspaces.md)的generation/cutoff/围栏），代次绑定`branch_id`与`session_mode`。新建为`fresh`；切换为`resume`：Receiver重开该路由在目标分支的原生会话，做不到时新开并在回执中如实报告`not_resumed`。 |
@@ -17,15 +17,15 @@
 | CB-7 | @分支：桌面消息携带结构化`context_branch_ids`（1–3个非活动分支）；Receiver在处理该消息时经认证HTTP读取Hub按固定格式渲染、按预算截断的分支公开记录，原样内联进本轮输入。不依赖模型自己调工具，Codex与DSH行为一致；不含思考过程。 |
 | CB-8 | 会话级模型覆盖按会话（路由）持久，跨分支不变，见[receiver-route-model-settings](receiver-route-model-settings.md)。 |
 
-非目标：删除/合并分支、分支间复制或移动消息、按成员独立分支、Harness发起切换、跨Project引用分支。
+非目标：合并分支、分支间复制或移动消息、Harness 发起切换、跨 Project 引用分支。
 
 ## 2. 协商与数据模型
 
 - Hub：`meta.entries.conversation_branches=true`；`meta.limits.context_branches_per_message=3`、`branch_context_chars=32000`（旧Hub缺省0）。
 - Receiver：`capabilities.conversation_branches.state=supported`（报告键须在meta开启后才发送，否则旧Hub按未知键422）表示满足§10全部义务。缺失视为不支持：Hub仍允许切换（该成员新开原生会话，界面显示“未确认恢复”），不允许Hub或UI声称它恢复了旧分支。
 - 表`conversation_branches`：`branch_id`、`project_id`、`ordinal`（Project内从1递增、不复用）、`custom_title`（可空）、`auto_title`（可空）、`created_at`、`created_by_principal_id`、`activated_at`、`last_message_at`（可空）、`message_count`（随消息写入同事务+1）、`version`。唯一`(project_id, ordinal)`。
-- `projects.active_branch_id`（迁移后非空）、`projects.branch_revision`（≥1，每次新建/切换+1）。`ProjectView.active_branch_id/branch_revision`（旧Hub缺省省略/0）。
-- 新Project（群、私聊、委托scope、Demo）在创建事务中写入ordinal=1分支并设为活动；不得出现无活动分支的Project。
+- `projects.active_branch_id` 在删空后写为零 UUID。`projects.branch_revision` 用于新建、切换和删除的并发检查。旧 Hub 省略 `ProjectView.active_branch_id`。
+- 新 Project 在创建事务中写入 ordinal=1 的活动分支。删除最后一个分支后，列表保持为空。手动新建的第一条分支自动成为活动分支，沿用递增序号。
 - 标题：`title`=custom_title ?? auto_title ?? `会话 {ordinal}`。auto_title在该分支首条顶层**公开消息**写入时一次性生成：正文首个非空行，压缩空白，取前40个UTF-16单元（不切断代理对），卡片/纯附件消息不生成；之后不再变化。custom_title 1–60字符、trim后非空、无控制字符；null恢复自动标题。
 - 上限：每Project 200个分支，超出422 `VALIDATION_ERROR`（`field=branches`）。
 - `last_active_at`=max(activated_at, last_message_at)。列表按“活动分支第一，其余last_active_at倒序”。
@@ -66,7 +66,7 @@
 
 全部使用现有`CommandOptions`幂等键；同键同请求返回首次结果。版本/活动分支不符409 `BRANCH_CONFLICT`；切换到当前活动分支422 `INVALID_TRANSITION`；branch不属于本Project 404。归档Project 404；`task_directory_unavailable`的委托scope拒绝新建/切换（沿用其写入口拒绝码），改名允许。
 
-创建仅模式（`create_only=true`）：同样校验管理员、可写 Project、标题、分支 revision/活动 ID 与 200 分支上限，插入非活动分支并发出 `conversation.branch_updated` 刷新目录；保持活动分支、branch_revision、所有路由 generation/request_id、cutoff、runtime、工作记录及模型回执不变，不发出 `receiver.session_requested` 或 `conversation.branch_changed`，不要求 Harness 空闲或具备切换能力。同幂等键重放只返回同一个分支；不同键可连续创建。只有随后显式 Switch 才执行以下门禁与激活事务。其余段落的“新建/切换”涉及创建激活时均指旧版 `create_only` 省略/false。
+创建仅模式（`create_only=true`）校验管理员权限、Project、标题、分支 revision、活动 ID 和 200 分支上限。有活动分支时创建非活动分支，发出 `conversation.branch_updated`，保持路由代次与活动分支。列表为空时，手动新建的第一条分支立即成为活动分支。同幂等键重放只返回原结果。
 
 ### 5.2 前置校验（同一事务内，任一失败整体回滚）
 
@@ -201,11 +201,11 @@ Receiver处理带`context_branch_ids`的消息时，先调用§7.2读取（失�
 
 桌面已读取的当前分支 `message_count=0` 时，ready 且 not_resumed 的好友显示“已新开会话”，旧端未确认显示“会话已就绪”；隐藏恢复原因与汇总的“没有恢复原会话”告警。真正的 pending/failed/离线状态继续保留。计数未知或非零时沿用真实恢复提示，不更改 Receiver 回执。
 
-桌面专用 `DeleteConversationBranchAsync(projectId, branchId, command, options)` 返回 `ConversationBranchesView`。command 包含 `expected_branch_revision`、`expected_active_branch_id`、目标 `expected_version`。仅允许删除非当前分支，事务内同时验证项目CAS和目标版本；同幂等键回放同一结果。删除使分支列表revision递增，活动分支、工作区generation、当前聊天和草稿不变，不调用Receiver清理原生文件，也不因当前好友忙碌而禁止删除另一非当前分支。
+桌面专用 `DeleteConversationBranchAsync(projectId, branchId, command, options)` 返回 `ConversationBranchesView`。命令使用 `expected_branch_revision`、`expected_active_branch_id` 和目标 `expected_version` 进行事务内并发检查，同幂等键重放原结果。删除增加分支 revision，并关闭该分支的原生会话。删除活动分支时优先选择剩余分支中最近活跃的一条。删空后需手动新建才能发言。
 
 删除以 `DeletedAt` 墓碑持久化以保留已有任务/卡片/审计关联；没有用户恢复入口，列表、搜索、会话上下文及新的@引用均不再提供被删内容。已删除记录不计入200个可用分支上限，ordinal仍按所有历史记录递增、不复用。旧消息的 `context_branch_ids` 数量和顺序不变：每个已删引用返回同ID占位，title为“已删除的会话”，transcript为“该会话已删除，内容不可用。”，两个消息计数均0、truncated=false，避免旧Receiver将消息拒绝为BRANCH_CONTEXT_INVALID。
 
-事件 `conversation.branch_deleted` 包含 `branch_id`、`branch_revision`、`active_branch_id`；客户端刷新列表、清掉该分支搜索命中/历史预览与输入框引用，不重载当前聊天。删除按钮仅非当前行可见，删除需独立确认，切换保持点击即提交。
+事件 `conversation.branch_deleted` 包含 `branch_id`、`branch_revision` 和 `active_branch_id`。客户端刷新列表并清除已删除分支的搜索命中、历史预览与草稿引用。删除需要确认，唯一会话删除后展示空状态和新建入口。
 
 
 ## 2026-11-04：浏览与 Harness 激活分离
@@ -220,4 +220,4 @@ Receiver处理带`context_branch_ids`的消息时，先调用§7.2读取（失�
 
 ## 2026-11-10 一期 UI 契约增补
 
-[一期 UI 分支与工作区契约增补](ui-phase1-branches.md) 定义分支独立模型、active/最后分支删除、estimated_tokens、分支清除点及批量重开会话。该增补替代本文旧有的“仅允许删除非当前分支”限制。
+[一期 UI 分支与工作区契约增补](ui-phase1-branches.md) 还说明了分支模型、删除后的活动分支、累计 Token 估算、分支清除点及批量重开会话。

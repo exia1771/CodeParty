@@ -1449,6 +1449,13 @@
                                TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" />
                 </StackPanel>
 
+                <StackPanel x:Name="NoBranchesHint" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" Panel.ZIndex="2"
+                            Visibility="{Binding SelectedGroup.Branches.HasNoBranches, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                    <TextBlock Text="还没有会话" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" />
+                    <Button Style="{StaticResource SoftButton}" Content="新建会话" Margin="0,12,0,0" HorizontalAlignment="Center"
+                            Command="{Binding SelectedGroup.Branches.CreateCommand}" />
+                </StackPanel>
+
                 <!-- 还没连上服务、也没有可显示的群（2026-11-08 服务端 / 客户端拆分）：说明原因，直接去 全部设置 → 连接服务 -->
                 <StackPanel x:Name="ServerSetupCard" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="380" Panel.ZIndex="2"
                             Visibility="{Binding ShowServerSetup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" behaviors:Motion.RevealOffsetY="12">

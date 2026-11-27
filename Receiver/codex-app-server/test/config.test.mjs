@@ -80,7 +80,7 @@ test('native adapter detects an existing Codex profile by files without reading 
   const profile = path.join(dir, 'external-profile');
   await mkdir(profile);
   await writeFile(path.join(profile, 'auth.json'), 'synthetic-profile-credential\n');
-  const entry = fileURLToPath(new URL('../bin/native.mjs', import.meta.url));
+  const entry = fileURLToPath(new URL('../src/native-cli.mjs', import.meta.url));
   const response = await run(process.execPath, [entry, 'detect', file], { env: { ...process.env, CODEX_HOME: profile }, windowsHide: true });
   assert.ok(!response.stdout.includes('synthetic-profile-credential'));
   assert.deepEqual(JSON.parse(response.stdout), {
@@ -194,7 +194,7 @@ test('malformed JSON errors contain no source text', async t => {
 test('CLI exits 5 with a coded diagnostic and keeps malformed source private', async t => {
   const { file } = await fixture(t);
   await writeFile(file, '{"secret":"synthetic-secret" invalid');
-  await assert.rejects(() => run(process.execPath, [fileURLToPath(new URL('../bin/connector.mjs', import.meta.url)), '--config', file], { windowsHide: true }), error => {
+  await assert.rejects(() => run(process.execPath, [fileURLToPath(new URL('../src/connector-cli.mjs', import.meta.url)), '--config', file], { windowsHide: true }), error => {
     assert.equal(error.code, 5);
     assert.equal(error.stdout, '');
     assert.equal(error.stderr.includes('synthetic-secret'), false);
@@ -205,7 +205,7 @@ test('CLI exits 5 with a coded diagnostic and keeps malformed source private', a
 
 test('CLI missing Hub credentials exits 3 without trying Codex login', async t => {
   const { file } = await fixture(t, raw => { raw.hub.token_env = 'SYNTHETIC_UNSET_TOKEN'; raw.hub.credential_env = 'SYNTHETIC_UNSET_CREDENTIAL'; });
-  await assert.rejects(() => run(process.execPath, [fileURLToPath(new URL('../bin/connector.mjs', import.meta.url)), '--config', file], { windowsHide: true }), error => {
+  await assert.rejects(() => run(process.execPath, [fileURLToPath(new URL('../src/connector-cli.mjs', import.meta.url)), '--config', file], { windowsHide: true }), error => {
     assert.equal(error.code, 3);
     assert.equal(JSON.parse(error.stderr).code, 'AUTH_MISSING');
     return true;

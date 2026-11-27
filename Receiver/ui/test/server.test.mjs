@@ -26,7 +26,7 @@ const DESCRIBE = [
   'credential\t/home/u/.config/harnesshub/receiver-credential.env',
   'systemd\tyes',
   'integration\tdsh-acp\tHarnessHub DSH ACP receiver\tDEEPSEEK_API_KEY',
-  'target\tdsh-acp\tharnesshub-dsh-connector\t/home/u/.config/harnesshub-dsh\t/home/u/.local/share/harnesshub-dsh\t/home/u/.config/systemd/user/harnesshub-dsh-connector.service',
+  'target\tdsh-acp\tharnesshub-dsh-connector\t/home/u/.config/harnesshub-dsh\t/home/u/.local/share/harnesshub-dsh\t/etc/systemd/system/harnesshub-dsh-connector.service',
   '',
 ].join('\n');
 
@@ -259,7 +259,7 @@ function codexRecorder(dir) {
     run: async (args, input, options) => {
       calls.push({ args, input, bin: options?.env?.CODEX_BIN });
       if (args[0] === 'describe') return { ok: true, code: 0, output: CODEX_DESCRIBE(dir) };
-      if (args[1] === 'candidates') return { ok: true, code: 0, output: `/usr/bin/codex\tWSL 里的 Codex\n${WIN_EXE}\tWindows 桌面端的 Codex\n` };
+      if (args[1] === 'candidates') return { ok: true, code: 0, output: `/usr/bin/codex\tWSL 里的 Codex\n${WIN_EXE}\tWindows 桌面端的 Codex\n/opt/node_modules/@deepseek-ai/dsh/lib/bin.js\tDSH\n` };
       return { ok: true, code: 0, output: `ok ${args.join(' ')}` };
     },
   };
@@ -307,7 +307,7 @@ test('sign-in status and proxy are read without exposing secrets', () => {
 test('an experimental install needs the confirmation and passes it on; the executable must be a listed one', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'ui-codex-'));
   const fake = codexRecorder(dir);
-  const actions = createActions({ run: fake.run });
+  const actions = createActions({ run: fake.run, env: { HARNESSHUB_UPDATE_STATE_DIR: dir } });
   await assert.rejects(() => actions.install({ integration: 'codex-app-server', instance: 'win' }), { status: 400 });
   await assert.rejects(() => actions.install({ integration: 'codex-app-server', instance: 'x', acceptExperimental: true, bin: '/tmp/evil' }), { status: 400 });
   assert.equal(fake.calls.some(call => call.args[1] === 'install'), false);

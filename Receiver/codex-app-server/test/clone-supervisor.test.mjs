@@ -44,7 +44,7 @@ test('Codex plans an independent clone from the current connector and its select
   assert.equal(supervisor.config.state_dir, path.join(stateDir, 'clone-supervisor'));
   const launch = supervisor.config.launch;
   assert.equal(launch.command, process.execPath);
-  assert.deepEqual(launch.args, [fileURLToPath(new URL('../bin/connector.mjs', import.meta.url)), '--config', '{config}']);
+  assert.deepEqual(launch.args, [fileURLToPath(new URL('../src/connector-cli.mjs', import.meta.url)), '--config', '{config}']);
   assert.equal(launch.config_template, configFile);
   assert.equal(launch.copy_home_from, selectedHome);
   assert.deepEqual(launch.copy_home_files, ['auth.json', 'config.toml']);

@@ -12,9 +12,9 @@
 
 ## 删除分支
 
-DeleteConversationBranchAsync 继续要求项目 revision、active 分支和目标 version 的 CAS，并允许删除 active 分支。删除当前分支时，选择剩余分支中最近活跃的一项（相同时间按 ordinal 倒序）；没有剩余分支时新建一个空分支，ordinal 不复用。接收端原分支会话关闭，旧历史保留为墓碑。
+DeleteConversationBranchAsync 使用项目 revision、活动分支 ID 和目标 version 进行并发检查。删除活动分支时，选择剩余分支中最近活跃的一项（相同时间按 ordinal 倒序）。删除最后一个分支后，分支列表为空，`active_branch_id` 为零 UUID。接收端关闭原分支会话，历史记录保留为墓碑。用户手动新建后才能在新分支发送消息，新分支继续使用递增的 ordinal。
 
-切换与删除在同一事务中进行；无法安全跟随切换的旧接收端仍按既有 busy/active-run/capability 规则整体拒绝。成功后发 `conversation.branch_deleted`、`conversation.branch_changed` 与 `project.updated`；project.updated 包含新的 `active_branch_id` 和 `branch_revision`，私聊也会发出。
+切换与删除在同一事务中进行，旧接收端的 busy、active-run 和能力检查继续适用。删除发出 `conversation.branch_deleted`。切换到其他分支时同时发出 `conversation.branch_changed`。活动分支变化或删空时，群聊和私聊都发出带有 `active_branch_id` 和 `branch_revision` 的 `project.updated`。
 
 ## 累计估算 Token
 

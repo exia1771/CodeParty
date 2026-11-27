@@ -68,7 +68,7 @@ function nativeSetting(value, field, max, allowEmpty = false) {
 
 /**
  * The DSH launch settings and state directory, without the Hub or credential checks, so the native
- * adapter (bin/native.mjs) can start DSH exactly as the connector does. With `native_follow` the
+ * adapter (src/native-cli.mjs) can start DSH exactly as the connector does. With `native_follow` the
  * followed DSH setup supplies keys from its own store, so the model key variable may be unset.
  */
 
@@ -99,7 +99,7 @@ export function dshSection(raw, environment = process.env) {
   // The Hub no longer keeps model keys (receiver-discovery §6): the receiver holds its own.
   const apiKeySource = dsh.api_key_source ?? 'env';
   if (apiKeySource === 'hub') {
-    fail('dsh.api_key_source "hub" is no longer supported: set it to "env" and store the key with bin/service.sh dsh-acp secret.');
+    fail('dsh.api_key_source "hub" is no longer supported: set it to "env" and store the key with scripts/service.sh dsh-acp secret.');
   }
   if (apiKeySource !== 'env') fail('dsh.api_key_source must be "env".');
   const apiKeyEnv = envRef(dsh.api_key_env ?? 'DEEPSEEK_API_KEY', 'dsh.api_key_env', { required: true });

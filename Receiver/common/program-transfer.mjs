@@ -225,7 +225,22 @@ async function cacheBytes(cacheDir) {
  * settled before returning/rethrowing, so they cannot overwrite a terminal job.
  * The observer is optional and observational failure never fails the transfer.
  */
-export async function trackTransferProgress(cacheDir, { phase, onProgress, intervalMs = 1000 } = {}, operation) {
+export function trackTransferProgress(cacheDir, options, operation) {
+  return trackBytes(() => cacheBytes(cacheDir), 'npm_cache_bytes', options, operation);
+}
+
+export function trackFileTransferProgress(file, options, operation) {
+  const fileBytes = async () => {
+    const info = await lstat(file).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    return info?.isFile() ? info.size : 0;
+  };
+  return trackBytes(fileBytes, 'file_bytes', options, operation);
+}
+
+async function trackBytes(measure, metric, { phase, onProgress, intervalMs = 1000 } = {}, operation) {
   if (typeof onProgress !== 'function') return operation();
   const interval = Number.isFinite(intervalMs) && intervalMs > 0 ? Math.max(1, intervalMs) : 1000;
   let baseline = null;
@@ -234,7 +249,7 @@ export async function trackTransferProgress(cacheDir, { phase, onProgress, inter
   let previousBytes = 0;
   const sample = async () => {
     try {
-      const bytes = await cacheBytes(cacheDir);
+      const bytes = await measure();
       const now = performance.now();
       if (baseline === null) baseline = bytes;
       const received = Math.max(0, bytes - baseline, highWater);
@@ -245,7 +260,7 @@ export async function trackTransferProgress(cacheDir, { phase, onProgress, inter
       previousTime = now;
       await onProgress({
         phase, bytes_received: received, bytes_per_second: speed, total_bytes: null,
-        metric: 'npm_cache_bytes', observed_at: new Date().toISOString(),
+        metric, observed_at: new Date().toISOString(),
       });
     } catch { /* Observation must not break downloading or installation. */ }
   };

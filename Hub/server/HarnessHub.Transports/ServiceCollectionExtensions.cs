@@ -53,6 +53,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IConnectorAuthenticator, ConnectorAuthenticator>();
         services.AddSingleton<IReceiverDiscoveryService, ReceiverDiscoveryService>();
         services.AddSingleton<IReceiverModelSettingsService, ReceiverModelSettingsService>();
+        services.AddSingleton<ReceiverModelCatalogRefresh>();
         services.AddSingleton<IReceiverExtensionsService, ReceiverExtensionsService>();
         services.AddSingleton<IReceiverSkillRequestService, ReceiverSkillRequestService>();
         services.AddSingleton<IReceiverTurnControlService, ReceiverTurnControlService>();

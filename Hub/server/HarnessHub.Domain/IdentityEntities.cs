@@ -144,8 +144,10 @@ public sealed class Project
     /// </summary>
     public DateTimeOffset? HiddenAt { get; private set; }
 
-    /// <summary>conversation-branches.md §2: the single branch every member follows. Set at creation, never empty.</summary>
+    /// <summary>The primary branch. Guid.Empty represents a conversation whose last branch was deleted.</summary>
     public Guid ActiveBranchId { get; private set; }
+
+    public bool HasActiveBranch => ActiveBranchId != Guid.Empty;
 
     /// <summary>Incremented by every branch create or switch; the desktop's compare-and-set token.</summary>
     public long BranchRevision { get; private set; }
@@ -177,6 +179,13 @@ public sealed class Project
             // A legacy project settings write must not carry over to a different primary branch.
             NotifyUnmentionedMembers = branch.NotifyUnmentionedMembers;
         }
+    }
+
+    public void ClearActiveBranch()
+    {
+        ActiveBranchId = Guid.Empty;
+        AdvanceBranchRevision();
+        Version = checked(Version + 1);
     }
 
     /// <summary>Branch-list changes that do not replace the active conversation or native workspace.</summary>

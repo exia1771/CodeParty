@@ -11,7 +11,7 @@ export { createAttachmentPermissionState, setAttachmentPermissionMode } from './
 
 export const LOCAL_SERVER_NAME = 'harnesshub_local';
 export const LOCAL_SERVER_VERSION = '1.0.0';
-export const LOCAL_MCP_SCRIPT = fileURLToPath(new URL('../bin/attachments-mcp.mjs', import.meta.url));
+export const LOCAL_MCP_SCRIPT = fileURLToPath(new URL('../scripts/attachments-mcp.mjs', import.meta.url));
 
 function bindRouteContext(routeContext, { memoryRoot = null, platform = process.platform, windows = false } = {}) {
   if (!routeContext || typeof routeContext !== 'object' || Array.isArray(routeContext)) return routeContext;

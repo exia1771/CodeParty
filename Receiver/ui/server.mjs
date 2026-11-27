@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Local web page over bin/service.sh: store the receiver credential, install receivers, set
+// Local web page over scripts/service.sh: store the receiver credential, install receivers, set
 // their keys, sign their Harness in, set their proxy, migrate old installs, start / stop them and
 // read their logs, without typing commands. Every change still goes through service.sh, so the
 // page and the CLI never disagree.
@@ -21,12 +21,14 @@ import { accessToken, connectionSettings } from '../common/connection-settings.m
 import { configuredBrowseRootsState, inspectBrowseRoots, normalizeConfiguredBrowseRoots, PROFILE_ROOTS_MAX, readEndpointProfileSnapshot } from '../common/endpoint-profile.mjs';
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
 import { HarnessUpdateManager } from '../common/harness-updates.mjs';
+import { installedPrograms } from '../common/program-install.mjs';
+import { SudoPrompts, withPageAuthorization } from './sudo-prompts.mjs';
 import { readProgramProxy, setProgramProxy } from '../common/program-transfer.mjs';
-import { listProgramProviders, normalizeProgramDownloads, programProviderForIntegration, resolveProgramExecutable } from '../common/program-providers.mjs';
+import { listProgramProviders, normalizeProgramDownloads, programPathMismatch, programProviderForIntegration, resolveProgramExecutable } from '../common/program-providers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SERVICE = path.resolve(HERE, '..', 'bin', 'service.sh');
-const WINDOWS_SERVICE = path.resolve(HERE, '..', 'bin', 'windows-service.mjs');
+const SERVICE = path.resolve(HERE, '..', 'scripts', 'service.sh');
+const WINDOWS_SERVICE = path.resolve(HERE, '..', 'scripts', 'windows-service.mjs');
 const TARGET = /^[a-z0-9][a-z0-9-]*(@[a-z0-9][a-z0-9-]*)?$/;
 const serviceIsStopped = (active, mainPid) => (active === 'inactive' || active === 'failed')
   && !(Number.isSafeInteger(mainPid) && mainPid > 0);
@@ -88,13 +90,16 @@ function launchService(args, env, script, detached = false) {
   const nativeWindows = process.platform === 'win32' && script === SERVICE;
   const program = nativeWindows ? process.execPath : 'bash';
   const entry = nativeWindows ? WINDOWS_SERVICE : script;
-  return spawn(program, [entry, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'], detached, windowsHide: true });
+  return withPageAuthorization(args, (askpass, proof) => spawn(program, [entry, ...args], {
+    env: askpass ? { ...env, HARNESSHUB_UI_ASKPASS: askpass, HARNESSHUB_UI_SUDO_PROOF: proof } : env,
+    stdio: ['pipe', 'pipe', 'pipe'], detached, windowsHide: true,
+  }));
 }
 
 /** Runs the local receiver manager with input on stdin. */
-export function runService(args, input = '', { env = process.env, timeoutMs = 120000, script = SERVICE } = {}) {
+export async function runService(args, input = '', { env = process.env, timeoutMs = 120000, script = SERVICE } = {}) {
+  const child = await launchService(args, env, script);
   return new Promise(resolve => {
-    const child = launchService(args, env, script);
     let output = '';
     child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.on('data', chunk => { output += chunk; });
@@ -445,8 +450,8 @@ async function managerStatus(target, manager, env, serviceRunner = runService) {
     return { active: value.active, sub: value.sub, exitStatus: value.exitStatus, autostart: value.autostart, mainPid, unit: '', journalText: log.ok ? log.output : '' };
   }
   const [show, journalText, unit] = await Promise.all([
-    capture('systemctl', ['--user', 'show', `${target.service}.service`, '-p', 'ActiveState', '-p', 'SubState', '-p', 'ExecMainStatus', '-p', 'MainPID']),
-    capture('journalctl', ['--user', '-u', `${target.service}.service`, '-n', '400', '--no-pager', '-o', 'cat']),
+    capture('systemctl', ['show', `${target.service}.service`, '-p', 'ActiveState', '-p', 'SubState', '-p', 'ExecMainStatus', '-p', 'MainPID']),
+    capture('journalctl', ['-u', `${target.service}.service`, '-n', '400', '--no-pager', '-o', 'cat']),
     readFile(target.unitFile, 'utf8').catch(() => ''),
   ]);
   const props = Object.fromEntries(show.split('\n').filter(Boolean).map(line => line.split(/=(.*)/s).slice(0, 2)));
@@ -508,7 +513,7 @@ async function inspectTarget(target, integration, credentialSaved, env, manager)
     secrets: Object.fromEntries([...new Set([...integration.secrets, ...extensionSecrets])].map(name => [name, names.has(name)])),
     extensionSecrets,
     // Installs from before 2026-10-24: the model key came from the Hub and the unit only read token.env.
-    needsMigration: config?.dsh?.api_key_source === 'hub' || (unit !== '' && !unit.includes('EnvironmentFile=-')),
+    needsMigration: config?.dsh?.api_key_source === 'hub' || (unit !== '' && !unit.includes('service-env.sh') && !unit.includes('EnvironmentFile=-')),
     login,
     proxy: proxyOf(proxyText),
     // Units written before proxy.env existed; saving a proxy rewrites them.
@@ -558,7 +563,10 @@ export async function collectState(env = process.env) {
     }))),
   ]);
   const updateListing = await harnessUpdates(env).list({ entries: [] }).catch(() => null);
-  const programs = await loadProgramProviders(described.integrations.map(item => item.name));
+  const catalog = await loadProgramProviders(described.integrations.map(item => item.name));
+  const programs = await Promise.all(catalog.map(async provider => ({
+    ...provider, managed_installs: await harnessUpdates(env).managedPrograms(provider.integration),
+  })));
   return {
     hub: { url: described.hubUrl, ...hub }, credentialSaved, systemd: described.systemd, manager: described.manager,
     terminalProxy: terminalProxyOf(env), integrations,
@@ -586,7 +594,7 @@ export function spawnService(args, env, script = SERVICE) {
   return launchService(args, env, script, true);
 }
 
-export function createActions({ env = process.env, run = runService, start = spawnService, loginTimeoutMs = LOGIN_TIMEOUT_MS, providers = loadProgramProviders,
+export function createActions({ env = process.env, platform = process.platform, run = runService, start = spawnService, loginTimeoutMs = LOGIN_TIMEOUT_MS, providers = loadProgramProviders,
   programDownloader = (manager, request) => manager.downloadProgram(request), updateManager = harnessUpdates } = {}) {
   let chain = Promise.resolve();
   // One service.sh change at a time: two installs must not interleave their systemctl calls.
@@ -623,13 +631,19 @@ export function createActions({ env = process.env, run = runService, start = spa
 
   async function candidatesOf(name) {
     const text = (await exec([name, 'candidates'], '')).output;
-    return text.split('\n').map(line => line.split('\t')).filter(([file]) => file &&
+    const found = text.split('\n').map(line => line.split('\t')).filter(([file]) => file &&
       (path.win32.isAbsolute(file) || path.posix.isAbsolute(file))).map(([file, label]) => ({ path: file, label: label ?? file }));
+    const managed = programProviderForIntegration(name) ? await installedPrograms(updateManager(env).stateDir, name) : [];
+    const choices = new Map();
+    for (const item of [...managed, ...found]) {
+      if (!choices.has(item.path) && !await programPathMismatch(SETTINGS_SECTION[name], item.path)) choices.set(item.path, item);
+    }
+    return [...choices.values()];
   }
 
-  function startLogin(target, method) {
+  async function startLogin(target, method) {
     const id = randomBytes(12).toString('base64url');
-    const child = start([target, 'login', method], env);
+    const child = await start([target, 'login', method], env);
     const job = { id, target, done: false, closed: false, ok: false, output: '', child };
     child.stdin?.on('error', () => {});
     const append = chunk => {
@@ -844,7 +858,19 @@ export function createActions({ env = process.env, run = runService, start = spa
           });
         }
       }
-      return updateManager(env).checkAll({ entries });
+      const manager = updateManager(env);
+      const checked = await manager.checkAll({ entries });
+      if (platform === 'win32') return checked;
+      const managed = await Promise.all(described.integrations.filter(item => programProviderForIntegration(item.name)).map(async item => {
+        try {
+          await manager.managedPrograms(item.name, { check: true });
+          return null;
+        } catch (error) {
+          return { target: item.name, ok: false, error: { code: error.code ?? 'CHECK_FAILED', message: '无法检查管理页安装的 CLI 版本。' } };
+        }
+      }));
+      const failures = managed.filter(Boolean);
+      return { ...checked, ok: checked.ok && !failures.length, results: [...checked.results, ...failures] };
     },
 
     harnessUpdateAllow: async body => {
@@ -989,8 +1015,10 @@ export function createActions({ env = process.env, run = runService, start = spa
     },
 
     harnessProgramDownload: async body => {
+      if (platform === 'win32') return { ok: false, code: 'DOWNLOAD_DISABLED', output: '管理页一键下载安装仅在 Linux / WSL 提供。请在 Windows 安装 CLI 后选择其程序位置，或在 WSL 启动管理页。' };
       const integration = oneLine(body.integration, '接入');
       const sourceId = oneLine(body.sourceId, '下载来源');
+      const autoInstall = body.autoInstall === true;
       if (body.execute !== true) {
         return { ok: false, code: 'EXPLICIT_AUTHORIZATION_REQUIRED', output: '本次下载没有明确的确认授权，未执行。' };
       }
@@ -1004,6 +1032,9 @@ export function createActions({ env = process.env, run = runService, start = spa
         return { ok: false, code: 'PROGRAM_SOURCE_NOT_FOUND', output: '这个下载来源不在当前接入的固定来源里。' };
       }
       const manager = updateManager(env);
+      const nativeCli = integration === 'antigravity' && sourceId === 'cli';
+      if (autoInstall && (!body.requestId || !(nativeCli || (match.source.kind === 'npm-package' && match.source.component_id === 'program'))))
+        throw badRequest('自动安装需要下载请求 ID 和当前接入的 CLI 来源。');
       // Old callers can still use the simple request/response contract. The current
       // UI supplies a per-download ID so read-only progress survives a page reload.
       if (body.requestId === undefined) return programDownloader(manager, { integration, sourceId, execute: true });
@@ -1011,7 +1042,7 @@ export function createActions({ env = process.env, run = runService, start = spa
       if (!/^[a-zA-Z0-9_-]{1,100}$/.test(requestId)) throw badRequest('下载请求 ID 无效。');
       const previous = programDownloads.get(requestId);
       if (previous) {
-        if (previous.integration !== integration || previous.source_id !== sourceId)
+        if (previous.integration !== integration || previous.source_id !== sourceId || previous.autoInstall !== autoInstall)
           return { ok: false, code: 'REQUEST_ID_CONFLICT', output: '下载请求 ID 与原操作不一致。' };
         if (previous.state === 'downloading') return { ok: false, code: 'DOWNLOAD_IN_PROGRESS', output: '这次下载仍在进行，请查看进度。' };
         return previous.result ?? { ok: false, output: '这次下载没有完成。' };
@@ -1019,13 +1050,31 @@ export function createActions({ env = process.env, run = runService, start = spa
       if ([...programDownloads.values()].some(item => item.state === 'downloading' && item.integration === integration && item.source_id === sourceId))
         return { ok: false, code: 'DOWNLOAD_IN_PROGRESS', output: '已有同一来源的下载正在进行，请查看进度。' };
       const now = () => new Date().toISOString();
-      const entry = { request_id: requestId, integration, source_id: sourceId, state: 'downloading', updated_at: now(), progress: null };
+      const entry = { request_id: requestId, integration, source_id: sourceId, autoInstall, state: 'downloading', updated_at: now(), progress: null };
       programDownloads.set(requestId, entry);
+      const reportProgress = progress => {
+        entry.progress = progress;
+        entry.phase = progress.phase;
+        if (progress.bytes_per_second > 0) entry.last_transfer = progress;
+        entry.updated_at = now();
+      };
       const finished = [...programDownloads.values()].filter(item => item.state !== 'downloading');
       for (const old of finished.slice(0, Math.max(0, finished.length - 40))) programDownloads.delete(old.request_id);
       try {
-        const result = await programDownloader(manager, { integration, sourceId, execute: true,
-          onProgress: progress => { entry.progress = progress; entry.updated_at = now(); } });
+        let result = autoInstall && nativeCli ? { ok: true } : await programDownloader(manager, { integration, sourceId, execute: true,
+          onProgress: reportProgress });
+        if (autoInstall && result?.ok) {
+          let archive;
+          if (!nativeCli) {
+            if (result.kind !== 'npm-package' || !result.file_path || !result.version) throw badRequest('下载回执缺少程序包位置或版本。');
+            archive = { id: path.basename(path.dirname(result.file_path)), version: result.version };
+            entry.file_path = result.file_path;
+            entry.phase = 'installing';
+          }
+          entry.updated_at = now();
+          const version = await manager.installProgram({ integration, ...archive, onProgress: reportProgress });
+          result = { ok: true, kind: 'installed', version, output: match.provider.display_name + ' ' + version + ' 已安装，可在「添加接收端」中选择。' };
+        }
         entry.result = result;
         entry.state = result?.ok === true ? 'succeeded' : 'failed';
         if (entry.state === 'succeeded') {
@@ -1036,7 +1085,7 @@ export function createActions({ env = process.env, run = runService, start = spa
       } catch (error) {
         entry.state = 'failed';
         entry.updated_at = now();
-        entry.error = { code: error?.code ?? 'DOWNLOAD_FAILED', message: '下载没有完成。' };
+        entry.error = { code: error?.code ?? 'DOWNLOAD_FAILED', message: error.status ? error.message : '下载或安装未完成。' };
         throw error;
       }
     },
@@ -1072,6 +1121,10 @@ export function createActions({ env = process.env, run = runService, start = spa
       const customHub = hubUrl !== normalizeHubUrl(state.hubUrl);
       if (customHub && !body.token) throw badRequest('请填写这个 Hub 签发的接入 Token。');
       const extra = { HUB_URL: hubUrl };
+      if (!body.bin && integration.binVar && programProviderForIntegration(integration.name)) {
+        const managed = await installedPrograms(updateManager(env).stateDir, integration.name);
+        if (managed.length === 1) extra[integration.binVar] = managed[0].path;
+      }
       if (body.bin) {
         if (!integration.binVar) throw badRequest(`${integration.name} 不能选择 Harness 程序。`);
         const program = oneLine(body.bin, 'Harness 程序位置');
@@ -1196,7 +1249,7 @@ export function createActions({ env = process.env, run = runService, start = spa
         return serial(() => steps([[[body.target, 'login', 'api_key'], `${key}\n`]]));
       }
       if (running) return { ok: true, job: running.id, output: '这个实例已经在登录中。' };
-      return { ok: true, job: startLogin(body.target, body.method).id, output: '' };
+      return { ok: true, job: (await startLogin(body.target, body.method)).id, output: '' };
     },
 
     loginProgress: id => {
@@ -1301,7 +1354,7 @@ export function createActions({ env = process.env, run = runService, start = spa
       const { state } = await integrationOf(target.split('@')[0]);
       if (state.manager === 'windows') return (await exec([target, 'logs'], '')).output;
       const service = state.integrations.flatMap(item => item.targets).find(item => item.target === target).service;
-      return capture('journalctl', ['--user', '-u', `${service}.service`, '-n', '200', '--no-pager', '-o', 'short-iso']);
+      return capture('journalctl', ['-u', `${service}.service`, '-n', '200', '--no-pager', '-o', 'short-iso']);
     },
   };
 }
@@ -1310,6 +1363,7 @@ export function createActions({ env = process.env, run = runService, start = spa
 // Scripts, styles and fonts only from this server's own /assets; no inline code at all.
 export const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 export function createServer({ port, token = randomBytes(24).toString('base64url'), env = process.env, actions = createActions({ env }), state = () => collectState(env) }) {
+  const sudo = new SudoPrompts();
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
   const expected = Buffer.from(token);
   // Read per request: a rebuild of ui/dist takes effect without restarting the page server.
@@ -1332,7 +1386,8 @@ export function createServer({ port, token = randomBytes(24).toString('base64url
     });
     request.on('end', () => {
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+        const body = Buffer.concat(chunks);
+        resolve(JSON.parse(body.toString('utf8') || '{}'));
       } catch {
         reject(badRequest('请求不是 JSON。'));
       }
@@ -1363,6 +1418,9 @@ export function createServer({ port, token = randomBytes(24).toString('base64url
       const given = Buffer.from(String(request.headers['x-ui-token'] ?? ''));
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) return send(response, 403, { error: 'forbidden' });
 
+      const client = request.headers['x-ui-client'];
+      if (request.method === 'GET' && url.pathname === '/api/sudo-prompt')
+        return send(response, 200, { prompt: sudo.current(client) });
       if (request.method === 'GET' && url.pathname === '/api/state') {
         void actions.resumeUpdateRestorations?.();
         const value = await state();
@@ -1392,9 +1450,13 @@ export function createServer({ port, token = randomBytes(24).toString('base64url
           'harness-update-request': 'harnessUpdateRequest', 'harness-update-cancel': 'harnessUpdateCancel',
           'harness-program-download': 'harnessProgramDownload', 'harness-program-proxy': 'setProgramProxy',
         };
-        if (!posts[name]) return send(response, 404, { error: 'not found' });
+        if (!Object.hasOwn(posts, name) && name !== 'sudo-prompt') return send(response, 404, { error: 'not found' });
         if (!String(request.headers['content-type'] ?? '').startsWith('application/json')) throw badRequest('需要 JSON。');
-        return send(response, 200, await actions[posts[name]](await readBody(request)));
+        const body = await readBody(request);
+        if (name === 'sudo-prompt') return send(response, 200, sudo.answer(client, body));
+        const disconnected = new AbortController();
+        response.once('close', () => { if (!response.writableEnded) disconnected.abort(); });
+        return send(response, 200, await sudo.run(client, disconnected.signal, () => actions[posts[name]](body)));
       }
       return send(response, 405, { error: 'method not allowed' });
     } catch (error) {

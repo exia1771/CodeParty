@@ -30,7 +30,7 @@ The manifest schema and compatibility rules are in [../docs/contracts/app-update
 
 ## Development
 
-`scripts/Start-Dev.cmd` builds the solution, starts or authenticates an existing independent local server, then opens the client. The two processes have independent lifetimes. `Start-Server.ps1` starts only the server; `Stop-Server.ps1` gracefully stops a same-session development server. Console closure does not stop either application.
+`scripts/Start-Dev.ps1` builds the solution, starts or authenticates an existing independent local server, then opens the client. The two processes have independent lifetimes. `Start-Server.ps1` starts the server and `Stop-Server.ps1` gracefully stops a same-session development server. Console closure does not stop either application.
 
 Normal startup never creates demonstration friends or issues Connector tokens. The old root-level `-BootstrapDemo` option is rejected with an explanation: test data must be created within an explicitly enrolled test tenant.
 
@@ -72,6 +72,11 @@ Read-only SQLite backup is an explicit maintenance command. Select an actual ten
 The backup command uses SQLite Backup API and starts neither a listener nor a desktop window. Root-level demo bootstrap is not supported by the multi-tenant gateway.
 
 ## Upgrades and verification
+
+```powershell
+# From the Hub source directory in an administrator PowerShell.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Update-Server.ps1 -SystemService
+```
 
 Stop an installed service before replacing its program files. Back up its registry and each actual tenant directory, then restart after the upgrade. Tenant workers terminate with the gateway and are recreated on demand. The desktop installer backs up the legacy per-user database when it exists; it cannot infer a separately configured gateway root. Installing does not delete or migrate either store.
 

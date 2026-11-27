@@ -4,6 +4,7 @@ import { Icon } from './components/icons.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { Button } from './components/ui.tsx';
 import { Dialogs } from './dialogs/Dialogs.tsx';
+import { SudoAuthorization } from './dialogs/SudoAuthorization.tsx';
 import {
   confirmRequest, current, dialog, dismiss, globalPage, offline, refresh, select, selectTab, state, tab, targets, toasts, within,
 } from './store.ts';
@@ -136,13 +137,14 @@ export function App() {
         {state.value && state.value.manager !== 'windows' && systemd === false && (
           <div class="banner banner-warn" role="alert">
             <Icon name="alert" />
-            <span>systemd 用户服务不可用。WSL 需要在 <code>/etc/wsl.conf</code> 里设 <code>[boot] systemd=true</code>，再在 Windows 上执行 <code>wsl --shutdown</code> 后重新打开。</span>
+            <span>systemd 系统服务不可用。WSL 需要在 <code>/etc/wsl.conf</code> 里设 <code>[boot] systemd=true</code>，再在 Windows 上执行 <code>wsl --shutdown</code> 后重新打开。</span>
           </div>
         )}
         <Main />
       </main>
       <Toasts />
       <Dialogs />
+      {state.value && state.value.manager !== 'windows' && <SudoAuthorization />}
     </div>
   );
 }

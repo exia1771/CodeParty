@@ -4,6 +4,7 @@ import { access, open, readFile, rename, stat, unlink, writeFile } from 'node:fs
 import path from 'node:path';
 import { retainedAccessToken, validateConnectionUpdate } from './connection-settings.mjs';
 import { normalizeHubUrl } from './hub-auth-scope.mjs';
+import { programPathMismatch } from './program-providers.mjs';
 
 const programNames = { codex: ['codex', 'codex.exe'], dsh: ['dsh', 'dsh.mjs', 'dsh.cjs'], antigravity: ['agy'], claude: ['claude'] };
 
@@ -23,10 +24,12 @@ async function resolveProgram(section, value) {
     throw new Error('请输入 Harness 程序或所在目录的绝对路径。');
   }
   const file = path.resolve(value);
-  if (await isProgram(file, section)) return file;
-  for (const name of names) {
-    const candidate = path.join(file, name);
-    if (await isProgram(candidate, section)) return candidate;
+  for (const candidate of [file, ...names.map(name => path.join(file, name))]) {
+    if (await isProgram(candidate, section)) {
+      const mismatch = await programPathMismatch(section, candidate);
+      if (mismatch) throw new Error(mismatch);
+      return candidate;
+    }
   }
   throw new Error('指定位置没有找到可运行的 Harness 程序。');
 }

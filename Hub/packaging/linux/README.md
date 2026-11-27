@@ -39,6 +39,11 @@ sudo systemctl status harnesshub-server.service
 
 The unit uses `Type=simple`, a dynamic unprivileged user, a systemd-owned private state directory, a restrictive umask, and restart-on-failure. No application-specific systemd notification package is required. systemd sends SIGTERM and waits up to 30 seconds during a stop. `sudo systemctl stop harnesshub-server` and `sudo systemctl restart harnesshub-server` deliberately control the service; the desktop does not.
 
+```bash
+# From the Hub source directory, publish the current source and restart the installed unit.
+bash scripts/update-server.sh --system-service
+```
+
 `StateDirectory=harnesshub` manages `/var/lib/harnesshub` (backed by systemd's private state directory when `DynamicUser=yes`). The desktop credential remains private to the service identity and administrators. An administrator must securely provide it to an authorized client. Do not put credentials in the unit, environment files, command line, logs or shared chat.
 
 For remote connections, configure HTTPS and a certificate using standard Kestrel configuration. Non-loopback HTTP is refused. The default loopback listener opens no external firewall access.

@@ -5,12 +5,12 @@
 // It deliberately has no interactive output: every command writes one JSON object to stdout.
 //
 // Examples:
-//   node bin/harness-updates-cli.mjs list --entries '[{"harness":"codex","executable":"/path"}]'
-//   node bin/harness-updates-cli.mjs check --install hi_...
-//   node bin/harness-updates-cli.mjs request --install hi_... --to 1.2.3 --wait
-//   node bin/harness-updates-cli.mjs status --request-id <uuid>
-//   node bin/harness-updates-cli.mjs maintenance --install hi_... --active --reason update
-//   node bin/harness-updates-cli.mjs allow-execute --on
+//   node scripts/harness-updates-cli.mjs list --entries '[{"harness":"codex","executable":"/path"}]'
+//   node scripts/harness-updates-cli.mjs check --install hi_...
+//   node scripts/harness-updates-cli.mjs request --install hi_... --to 1.2.3 --wait
+//   node scripts/harness-updates-cli.mjs status --request-id <uuid>
+//   node scripts/harness-updates-cli.mjs maintenance --install hi_... --active --reason update
+//   node scripts/harness-updates-cli.mjs allow-execute --on
 
 import { HarnessUpdateManager, compareVersions } from '../common/harness-updates.mjs';
 import { allProgramIntegrationNames, listProgramProviders } from '../common/program-providers.mjs';

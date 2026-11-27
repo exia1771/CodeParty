@@ -4,10 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
+import { programPathMismatch } from '../common/program-providers.mjs';
 import { combinedSecretNames } from '../common/shared-mcp.mjs';
 
 export const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-export const manager = path.join(repo, 'bin', 'windows-service.mjs');
+export const manager = path.join(repo, 'scripts', 'windows-service.mjs');
 export const defaultHubUrl = 'http://127.0.0.1:5617';
 export const credentialName = 'HARNESSHUB_RECEIVER_CREDENTIAL';
 export const tokenName = 'HARNESSHUB_TOKEN';
@@ -59,7 +60,7 @@ export function targetInstance(root, integrations, target) {
     secretsFile: path.join(configDir, 'secrets.env'),
     proxyFile: path.join(configDir, 'proxy.env'),
     controlFile: path.join(configDir, 'control.json'),
-    exitFile: path.join(configDir, 'exit.json'),
+    exitFile: path.join(dataDir, 'exit.json'),
     logFile: path.join(dataDir, 'receiver.log') };
 }
 
@@ -272,12 +273,18 @@ export async function candidates(integration, env = process.env) {
     directories.unshift(...builds.filter(Boolean).sort((left, right) => right.modified - left.modified).map(item => item.directory));
   }
   const resolved = await Promise.all([...new Set(directories)].map(directory => fromProgramPath(directory, integration.program)));
-  return [...new Set(resolved.filter(Boolean))];
+  const matching = [];
+  for (const file of new Set(resolved.filter(Boolean))) {
+    if (!await programPathMismatch(integration.section, file)) matching.push(file);
+  }
+  return matching;
 }
 
 export async function resolveExecutable(integration, supplied, env = process.env) {
   const executable = supplied ? await fromProgramPath(supplied, integration.program) : (await candidates(integration, env))[0];
   if (!executable) throw failure('CONFIG_INVALID', '找不到可用的 Harness 程序，请选择 .exe、npm 程序或安装目录。');
+  const mismatch = await programPathMismatch(integration.section, executable);
+  if (mismatch) throw failure('CONFIG_INVALID', mismatch);
   return executable;
 }
 

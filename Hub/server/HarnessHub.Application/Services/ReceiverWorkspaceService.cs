@@ -15,7 +15,8 @@ namespace HarnessHub.Application.Services;
 
 /// <summary>A lightweight read of desired sessions; a failed or obsolete native session must still discover its replacement.</summary>
 public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrincipalAccessor accessor,
-    IConnectorAuthenticator authenticator, IClock clock, IEventNotifier notifier, ReceiverInboxNotifier inboxNotifier) : IReceiverWorkspaceService
+    IConnectorAuthenticator authenticator, IClock clock, IEventNotifier notifier, ReceiverInboxNotifier inboxNotifier,
+    ReceiverModelCatalogRefresh modelCatalogRefresh) : IReceiverWorkspaceService
 {
     public async IAsyncEnumerable<ReceiverWorkspaceEvent> ReadAsync(Guid receiverInstanceId, bool includeInboxWake,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -154,7 +155,8 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
             ConnectorId = connectorId,
             ReceiverInstanceId = receiverInstanceId,
             Workspaces = items,
-            ModelSettingsVersion = modelVersion
+            ModelSettingsVersion = modelVersion,
+            ModelCatalogRefreshId = modelCatalogRefresh.RequestedId(connectorId, receiverInstanceId)
         };
     }
 

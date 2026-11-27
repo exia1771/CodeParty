@@ -3,6 +3,22 @@ import assert from 'node:assert/strict';
 import { createActions, parseDescribe } from '../server.mjs';
 import { followVersion } from '../../common/native-harness.mjs';
 import * as settingsUi from '../app/src/lib/settings.ts';
+import { modelCatalogReader } from '../app/src/lib/native-model-catalog.ts';
+
+test('reopening the DSH catalog shares a running read and only reuses a recent success', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  let calls = 0;
+  const read = modelCatalogReader('dsh-acp', true, async () => ({ ok: ++calls !== 2, models: [] }));
+  const first = read();
+  assert.equal(read(), first);
+  const result = await first;
+  assert.equal(await read(), result);
+  assert.equal((await read(true)).ok, false);
+  assert.equal((await read()).ok, true);
+  t.mock.timers.tick(60_000);
+  await read();
+  assert.equal(calls, 4);
+});
 
 const describe = (native = 'follow models') => [
   'hub\thttp://127.0.0.1:5617',

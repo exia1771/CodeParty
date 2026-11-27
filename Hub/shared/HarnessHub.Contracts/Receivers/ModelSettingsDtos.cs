@@ -56,6 +56,13 @@ public sealed record ReceiverModelSettingsSync
     [JsonPropertyName("supports_service_tiers")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? SupportsServiceTiers { get; init; }
     /// <summary>Changed per-route receipts, at most 200 per sync; requires supports_route_overrides=true.</summary>
     [JsonPropertyName("route_receipts")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<RouteModelReceipt>? RouteReceipts { get; init; }
+    [JsonPropertyName("catalog_refresh")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ReceiverModelCatalogRefreshReceipt? CatalogRefresh { get; init; }
+}
+
+public sealed record ReceiverModelCatalogRefreshReceipt
+{
+    [JsonPropertyName("request_id")] public required Guid RequestId { get; init; }
+    [JsonPropertyName("success")] public required bool Success { get; init; }
 }
 
 public sealed record ReceiverModelSettingsView

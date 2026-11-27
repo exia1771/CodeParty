@@ -95,7 +95,7 @@ function Login({ integration, target }: { integration: Integration; target: Targ
 
   return (
     <Section title="Harness 登录" icon="user"
-      description="登录的是 Harness 自己的账号（官方认证），保存在这个实例专用的目录里；页面和 Hub 都看不到凭据。登录使用下面的代理。"
+      description={`${target.target} 的登录进程${target.proxy ? '使用实例代理 ' + target.proxy.url : '未设置代理，将直接连接'}。可在本页「代理」中修改。浏览器授权页面使用浏览器自己的网络设置。`}
       actions={signedIn && !running ? <Button size="sm" variant="ghost" icon="logout" onClick={() => logout(target)}>退出登录</Button> : null}>
       {signedIn && !running ? (
         <div class="signed-in"><Icon name="check" /><span>已登录{target.login?.summary ? `：${target.login.summary}` : ''}。要换账号先退出登录。</span></div>

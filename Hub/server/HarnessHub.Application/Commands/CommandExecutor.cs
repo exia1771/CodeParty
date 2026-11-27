@@ -107,6 +107,7 @@ public sealed class CommandExecutor
             "admin.branches.create",
             "admin.branches.switch",
             "admin.branches.rename",
+            "admin.branches.delete",
             "admin.branches.update_settings",
             "admin.branches.reopen_sessions",
             "admin.conversation_receiver.set",

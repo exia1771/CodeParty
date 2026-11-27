@@ -22,6 +22,41 @@ public sealed partial class AdminService
         return RouteModelSettingsRules.View(session, member, branch.BranchId, clock.UtcNow);
     }
 
+    public async Task<RouteModelSettingsView> RefreshRouteModelCatalogAsync(Guid projectId, Guid membershipId,
+        Guid? branchId = null, CancellationToken cancellationToken = default)
+    {
+        RequireDesktopAdmin();
+        Guid connectorId, instanceId;
+        await using (var session = await sessions.BeginReadAsync(cancellationToken))
+        {
+            LoadLiveProject(session, projectId);
+            var project = session.Query<Project>().Single(item => item.Id == projectId);
+            var member = LoadRoute(session, projectId, membershipId);
+            branchId = RequireModelBranch(session, project, member, branchId).BranchId;
+            if (member.ParticipationConnectorId is not { } selected)
+                throw CatalogRefreshFailure("offline", "This friend has no selected receiver.");
+            _ = ReceiverModelSettingsRules.RequireActiveConnector(session, selected);
+            var lease = session.QueryNoTracking<ReceiverLease>().SingleOrDefault(item => item.ConnectorId == selected);
+            if (lease is null || lease.LeaseExpiresAt <= clock.UtcNow)
+                throw CatalogRefreshFailure("offline", "The selected receiver is offline.");
+            connectorId = selected;
+            instanceId = lease.ReceiverInstanceId;
+        }
+
+        var refreshed = await modelCatalogRefresh.RequestAsync(connectorId, instanceId, cancellationToken);
+        if (refreshed is null)
+            throw CatalogRefreshFailure("timeout", "The receiver did not acknowledge the catalog refresh.");
+        if (!refreshed.Value)
+            throw CatalogRefreshFailure("config_invalid", "The receiver could not read its saved model catalog.");
+        var view = await GetRouteModelSettingsAsync(projectId, membershipId, branchId, cancellationToken);
+        if (view.ConnectorId != connectorId)
+            throw new BusinessException(BusinessErrorCodes.ParticipationConflict, "The selected receiver changed during refresh.");
+        return view;
+    }
+
+    private static BusinessException CatalogRefreshFailure(string state, string message) =>
+        new(BusinessErrorCodes.ResourceBusy, message, new Dictionary<string, object?> { ["catalog_refresh"] = state });
+
     public Task<CommandResult<RouteModelSettingsView>> RequestRouteModelOverrideAsync(Guid projectId,
         RequestRouteModelOverrideCommand command, CommandOptions options, CancellationToken cancellationToken = default) =>
         executor.ExecuteAdminAsync("admin.receivers.route_model_override", projectId, options, command, context =>

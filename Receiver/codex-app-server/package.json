@@ -5,7 +5,7 @@
   "description": "HarnessHub receiver using a dedicated Codex app-server session (experimental prototype).",
   "type": "module",
   "engines": { "node": ">=22" },
-  "bin": { "codex-app-server-connector": "./bin/connector.mjs" },
+  "bin": { "codex-app-server-connector": "./src/connector-cli.mjs" },
   "scripts": { "test": "node --test \"test/*.mjs\" \"../common/test/*.test.mjs\"" },
   "license": "MIT"
 }

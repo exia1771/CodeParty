@@ -4,10 +4,10 @@
 // variables. With a receiver credential instead of an access token it first
 // announces itself until it is added as a friend (discovery mode).
 import process from 'node:process';
-import { loadConfig } from '../src/config.mjs';
-import { createLogger } from '../src/log.mjs';
-import { createConnector } from '../src/connector.mjs';
-import { DiscoveryReceiver } from '../src/discovery.mjs';
+import { loadConfig } from './config.mjs';
+import { createLogger } from './log.mjs';
+import { createConnector } from './connector.mjs';
+import { DiscoveryReceiver } from './discovery.mjs';
 
 function usage() {
   process.stderr.write([
@@ -33,7 +33,7 @@ function parseArgs(argv) {
   return options;
 }
 
-// Exit codes a supervisor (bin/service.sh at the repository root) can act on: 1 = transient (Hub not up
+// Exit codes a supervisor (scripts/service.sh at the repository root) can act on: 1 = transient (Hub not up
 // yet, network; retry), 3 = the credential needs the user (same as a token revoked at runtime),
 // 4 = another instance owns the data directory, 5 = the configuration, Hub or Harness cannot work
 // as is.

@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { collectSecretValues, secretRedactor } from './secret-redaction.mjs';
+import { receiverCredentialFormat } from './receiver-credential.mjs';
 
 const exec = promisify(execFile);
 export const MEMORY_MAX_ENTRIES = 128; // per scope
@@ -27,7 +28,7 @@ const ID = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
 const DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const KEY = /^[\p{L}\p{N}][\p{L}\p{N}._-]{0,95}$/u;
 const CURSOR = /^v1:([1-9][0-9]{0,2}):([a-f0-9]{64})$/;
-const KNOWN_SECRET = /\b(?:hhr_[A-Za-z0-9_-]{43}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b/;
+const KNOWN_SECRET = /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b/;
 const fault = code => Object.assign(new Error(code), { code });
 const invalid = () => fault('MEMORY_INVALID');
 const unavailable = () => fault('MEMORY_UNAVAILABLE');
@@ -390,7 +391,8 @@ export function createMemoryStore(binding, { now = () => Date.now(), secretValue
   const memberParts = modern ? [...friendParts, 'conversations', memberOwner.project_id, memberOwner.membership_id] : null;
   const redactor = secretRedactor(collectSecretValues({ values: secretValues, envs: [process.env] }));
   function secretCheck(...values) {
-    if (values.some(value => typeof value === 'string' && (redactor(value) !== value || KNOWN_SECRET.test(value))))
+    if (values.some(value => typeof value === 'string' &&
+      (redactor(value) !== value || receiverCredentialFormat.test(value) || KNOWN_SECRET.test(value))))
       throw fault('MEMORY_SENSITIVE_CONTENT');
   }
   const state = scope => stateOf(scope, modern ? scopedOwner(scope) : legacyOwner, modern ? 2 : 1);

@@ -266,7 +266,7 @@ public sealed partial class GroupViewModel : ObservableObject
     private string? readOnlyReason;
     public bool CanManageConversation => canSend;
     /// <summary>branch-sessions.md §11: every branch can send; the first message starts that branch's sessions.</summary>
-    public bool CanSend => canSend;
+    public bool CanSend => canSend && Branches?.HasNoBranches != true;
     /// <summary>Why the conversation is read-only (archived, no permission…).</summary>
     public string? ReadOnlyReason => readOnlyReason;
 
@@ -373,14 +373,15 @@ public sealed partial class GroupViewModel : ObservableObject
     }
 
     /// <summary>True when this conversation has at least one friend or direct route eligible for model settings.</summary>
-    public bool HasModelPicker => IsDirect
+    public bool HasModelPicker => Branches?.HasNoBranches != true && (IsDirect
         ? ModelPicker is { HasRoute: true }
         : (MemberModelPickerProvider is not null && Members.Any(member => member.MembershipId is not null))
-          || ModelPicker is { HasRoute: true };
+          || ModelPicker is { HasRoute: true });
 
     /// <summary>Returns all active friends with their current branch-scoped model pickers for the composer dialog.</summary>
     public IReadOnlyList<(MemberViewModel Member, RouteModelPickerViewModel Picker)> GetRouteModelPickers()
     {
+        if (Branches?.HasNoBranches == true) return [];
         if (IsDirect)
         {
             if (ModelPicker is not { HasRoute: true } directPicker) return [];
@@ -1517,6 +1518,7 @@ public sealed partial class GroupViewModel : ObservableObject
         BranchReferences.Clear();
         BranchNotice = null;
         OnPropertyChanged(nameof(Branches));
+        OnPropertyChanged(nameof(CanSend));
         OnPropertyChanged(nameof(HeaderTitle));
         ObserveLiveRailBranches(value);
         RaiseRailBranches();
@@ -1532,6 +1534,12 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private void OnBranchesChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
+        if (args.PropertyName == nameof(ConversationBranchesViewModel.HasNoBranches))
+        {
+            OnPropertyChanged(nameof(CanSend));
+            OnPropertyChanged(nameof(ShowsEmptyBranch));
+            sendCommand?.RaiseCanExecuteChanged();
+        }
         if (args.PropertyName == nameof(ConversationBranchesViewModel.ViewedBranchId))
         {
             ReconcileBranchReferences();
@@ -1610,7 +1618,7 @@ public sealed partial class GroupViewModel : ObservableObject
     public bool HasBranchReferences => BranchReferences.Count > 0;
 
     /// <summary>A branch without messages yet (e.g. just created): the timeline says so instead of looking broken.</summary>
-    public bool ShowsEmptyBranch => Branches is { IsSupported: true, BranchRevision: > 1 } && !IsHistoryLoading
+    public bool ShowsEmptyBranch => Branches is { IsSupported: true, HasNoBranches: false, BranchRevision: > 1 } && !IsHistoryLoading
         && !Items.Any(item => item is not HistoryEdgeViewModel and not DayDividerViewModel);
 
     public string EmptyBranchText => $"「{Branches?.ActiveTitle ?? "这个分支"}」还没有消息，发出第一条就会启动这个会话。其他会话在会话名称下方的分支按钮里。";

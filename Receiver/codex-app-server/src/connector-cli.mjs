@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import process from 'node:process';
-import { loadConfig } from '../src/config.mjs';
+import { loadConfig } from './config.mjs';
 import { createLogger } from '../../dsh-acp/src/log.mjs';
-import { createConnector } from '../src/connector.mjs';
-import { DiscoveryReceiver } from '../src/discovery.mjs';
+import { createConnector } from './connector.mjs';
+import { DiscoveryReceiver } from './discovery.mjs';
 
 function usage() {
   process.stderr.write('Usage: codex-app-server-connector --config <file> [--log-level info|debug]\nHub credentials come from environment references. Authenticate the dedicated CODEX_HOME separately with codex login.\n');

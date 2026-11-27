@@ -59,7 +59,8 @@ export async function listNativeModels(dsh, { timeoutMs = 90000 } = {}) {
     if (!model) throw fault('NATIVE_MODELS_UNSUPPORTED');
     const models = [];
     for (const { value, name } of flatten(model)) {
-      const changed = await peer.request('session/set_config_option', { sessionId: created.sessionId, configId: 'model', value }, 30000);
+      const changed = value === model.currentValue ? created : await peer.request(
+        'session/set_config_option', { sessionId: created.sessionId, configId: 'model', value }, 30000);
       const effort = changed?.configOptions?.find(option => option.id === 'reasoning_effort');
       models.push({ model_id: value, display_name: name ?? value, provider: providerOf(value),
         reasoning_efforts: flatten(effort).map(item => item.value), current: value === model.currentValue });

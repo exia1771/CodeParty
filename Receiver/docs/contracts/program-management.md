@@ -1,12 +1,12 @@
 # Receiver 程序版本、更新与下载契约（v1）
 
-2026-11-26 Exia 确认：原生 Harness 程序的安装来源、版本、更新和下载由 Receiver 自行管理，Hub 不展示或发出这类任务。Receiver 管理 UI 使用左下角、接收端凭证上方的全局「程序更新」入口，只保留一个紧凑程序列表：名称、版本、路径以及行级下载/更新和日志。无返回按钮、独立下载区或结果卡，切换页面使用侧栏。多包/依赖、过程及回执在弹窗中展示。它只列出本环境已经实现的接收端对应程序。
+2026-11-26 Exia 确认：原生 Harness 程序的安装来源、版本、更新和下载由 Receiver 自行管理，Hub 不展示或发出这类任务。Receiver 管理 UI 使用左下角、接收端凭证上方的全局「程序更新」入口，只保留一个紧凑程序列表：名称、版本、路径以及行级下载/更新和日志。无返回按钮、独立下载区或结果卡，切换页面使用侧栏。过程及回执可从行内日志查看。它只列出本环境已经实现的接收端对应程序。
 
 ## 1. 接收端实现要求
 
 - 每个接入在其目录提供 `program-management.mjs` 的 v1 provider，并在 `common/program-providers.mjs` 注册；公共层不按商店、某个工具或第三方列表推断新增应用。未实现/未注册的接收端不应出现下载、更新按钮。
 - Provider 标识与实际 `service.conf` / 原生 Windows integration 一致：`version: 1`、`integration`、`harness`、`display_name`、支持的平台、`update_sources`、`downloads`。更新来源声明 `{source, adapter, package_name}`（当前真正执行的 adapter 为经验证 `npm-global` 的 `npm`，将来的来源需实现自己的探测/执行/复核能力）。下载声明固定的 `{id,label,kind,package_name?,url?}`，现支持 `npm-package` 和 `official-page`，不会因描述里出现任意命令就执行。
-- 多组件下载使用每一来源可选的 `component_id`（默认 `program`）、`component_label`（默认程序展示名）、`component_optional`（默认 `false`）。同组件的多个来源是互斥选择，不同组件是不同获取项；同组名称/可选性必须一致、来源 ID 不重复。下载弹窗列出各组件，必需项选一种来源，可选项由用户勾选，确认后逐项执行固定 ID。npm 来源可声明精确 SemVer `version`，用于接收端固定依赖；不指定则查询官方最新。下载专用依赖不因此获得主程序更新权限，更新仍只认 `update_sources`。
+- 多组件下载使用每一来源可选的 `component_id`（默认 `program`）、`component_label`（默认程序展示名）、`component_optional`（默认 `false`）。同组件的多个来源是互斥选择，不同组件是不同获取项；同组名称/可选性必须一致、来源 ID 不重复。一键下载使用主程序的固定 CLI 来源。npm 来源可声明精确 SemVer `version`，用于接收端固定依赖；不指定则查询官方最新。下载专用依赖不因此获得主程序更新权限，更新仍只认 `update_sources`。
 - 通用 `resolveProgramExecutable(integration,config)` 从注册 provider 对应的 `config[harness].executable` 取得显式入口；如 SDK 捆绑默认入口、Codex 桌面版已替换旧版本目录等特殊情况，由该 provider 可选的 `resolve_executable(section)` 优先负责本机只读解析，返回空值时仍保留显式入口。Codex 复用原生启动时的桌面程序定位函数，不另猜安装目录、不改配置、不赋予桌面安装自动更新权限。公共管理页不再维护另一份 Harness 程序名字表。解析不到、来源未知时不伪造已安装状态。
 - `listProgramProviders(integrationNames)` 按当前 Receiver manager 实际支持的 integration 及平台过滤；已实现但没有配置任何实例的程序可以有下载行，不因此伪造已安装版本。Windows 原生仅显示 Codex / DSH / Antigravity，Claude 当前有 WSL/Linux 实现。新增接收端要实现/注册自己的来源声明和对应适配器，补实际支持的平台与测试，不能只添加一个 UI 按钮或冒用已有包名。
 
@@ -29,7 +29,7 @@ npm 更新先在独立 prefix 和 cache 中准备确切目标版本，核实 man
 
 ## 3. 下载
 
-全局 UI 使用当前 manager 的支持列表，获得 `updates.programs`；`POST /api/harness-program-download` 只接受已实现 integration/sourceId 和本次明确授权，实际包名、来源及模式取自 Provider。
+全局 UI 通过 `updates.programs` 获得当前 manager 的来源。Linux / WSL 的「下载」按固定主程序来源提交 `execute: true`、`autoInstall: true` 和请求 ID。npm 包按注册版本校验完整性后安装到管理目录，Antigravity 校验官方二进制。只有安装完成才返回 `kind: installed`。原生 Windows 管理页和该 HTTP 下载入口均禁用下载。命令行及未请求自动安装的 Linux API 调用沿用以下获取方式。
 
 - `npm-package`：通过所选真实 npm 入口获取固定官方包的确切候选或声明版本，以 `npm pack --ignore-scripts` 下载到 Receiver `<updateStateDir>/downloads/<uuid>/`。这是官方 npm tarball，不是含平台可选依赖的完整离线安装器。下载不启动程序、不变更 npm 全局安装、不停止正在运行的接收端。反馈核实的实际文件路径和版本，失败报告真实原因。
 - `official-page`：返回该 Provider 已核实的 HTTPS 官方入口，用户点击后在浏览器获取原厂安装器或阅读官方下载说明；不声称已经把程序安装到机器。此模式不在 Receiver 内运行未经验证的安装脚本。

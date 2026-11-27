@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs any receiver in this repository as a systemd user service in WSL, so it starts with WSL
+# Runs any receiver in this repository as a systemd system service on Linux / WSL, so it starts with WSL
 # and comes up on its own once the Hub is running (acp-participation C0-5: the Hub never starts
 # receivers; auto-start belongs to the receiver and is opt-in here). A receiver joins by shipping
 # <name>/service.conf (format in README.md).
@@ -38,9 +38,12 @@
 # instance announces itself and is added as a friend under the Hub's discovered friends; with a
 # connector token it joins an existing friend. Credential, token and secrets are typed once (not
 # echoed) into 0600 files (C0-9). Overridable for a single target (tests): SERVICE_NAME,
-# CONFIG_DIR, DATA_DIR, HUB_URL, RUNTIME_BIN, ENTRY_DIR, CREDENTIAL_FILE; SKIP_LINGER=1 leaves the
-# account linger setting alone. Descriptors may read more, e.g. DSH_BIN.
+# CONFIG_DIR, DATA_DIR, HUB_URL, RUNTIME_BIN, ENTRY_DIR, CREDENTIAL_FILE. Descriptors may read more, e.g. DSH_BIN.
 set -euo pipefail
+# The per-command capability belongs only to sudo's askpass helper.
+ui_askpass="${HARNESSHUB_UI_ASKPASS:-}"
+ui_sudo_proof="${HARNESSHUB_UI_SUDO_PROOF:-}"
+unset HARNESSHUB_UI_ASKPASS HARNESSHUB_UI_SUDO_PROOF
 
 # Resolved so the script also works through a symlink, e.g. ~/.local/bin/hh-service.
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -48,7 +51,7 @@ ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 SELF="$0"
 [ "$(command -v "$(basename "$0")" 2>/dev/null)" = "$0" ] && SELF="$(basename "$0")"
 HUB_URL="${HUB_URL:-http://127.0.0.1:5617}"
-UNIT_DIR="$HOME/.config/systemd/user"
+UNIT_DIR="/etc/systemd/system"
 # One receiver credential per machine, shared by every instance (Hub contract receiver-discovery §2).
 CREDENTIAL_FILE="${CREDENTIAL_FILE:-$HOME/.config/harnesshub/receiver-credential.env}"
 CREDENTIAL_ENV="HARNESSHUB_RECEIVER_CREDENTIAL"
@@ -69,8 +72,8 @@ usage() {
 }
 
 require_systemd() {
-  systemctl --user show-environment >/dev/null 2>&1 \
-    || die "systemd 用户服务不可用。WSL 需在 /etc/wsl.conf 里设 [boot] systemd=true，然后在 Windows 上执行 wsl --shutdown 再打开。"
+  systemctl show -p Version --value >/dev/null 2>&1 \
+    || die "systemd 系统服务不可用。WSL 需在 /etc/wsl.conf 里设 [boot] systemd=true，然后在 Windows 上执行 wsl --shutdown 再打开。"
 }
 
 # Absolute but not symlink-resolved: nvm's bin/dsh sits next to node, and the receiver puts the
@@ -80,6 +83,10 @@ resolve_bin() {
   found="${given:-$(command -v "$name" || true)}"
   [ -n "$found" ] || die "找不到 $name，请用 ${name^^}_BIN=/绝对路径 指定。"
   realpath -s "$found"
+}
+
+resolve_harness_program() {
+  "$RUNTIME_BIN" "$ROOT/common/connection-settings-cli.mjs" resolve "$INTEGRATION_SETTINGS_SECTION" "$1"
 }
 
 integrations() {
@@ -134,6 +141,7 @@ load_target() {
 
   local suffix="${INSTANCE:+-$INSTANCE}"
   SERVICE_NAME="${OVERRIDE_SERVICE_NAME:-$INTEGRATION_SERVICE$suffix}"
+  [[ "$SERVICE_NAME" =~ ^[a-zA-Z0-9_-]+$ ]] || die "服务名称无效。"
   CONFIG_DIR="${OVERRIDE_CONFIG_DIR:-$HOME/.config/$INTEGRATION_DIRNAME$suffix}"
   DATA_DIR="${OVERRIDE_DATA_DIR:-$HOME/.local/share/$INTEGRATION_DIRNAME$suffix}"
   CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -142,6 +150,9 @@ load_target() {
   SECRETS_FILE="$CONFIG_DIR/secrets.env"
   PROXY_FILE="$CONFIG_DIR/proxy.env"
   UNIT_FILE="$UNIT_DIR/$SERVICE_NAME.service"
+  if [ -e "$UNIT_FILE" ] && [ "${INVENTORY:-}" != 1 ] && ! owned_unit "$UNIT_FILE"; then
+    die "同名系统服务已由其他实例或账号使用：$SERVICE_NAME。"
+  fi
   ENTRY="$(cd "${ENTRY_DIR:-$ROOT/$NAME/$(dirname "$INTEGRATION_ENTRY")}" && pwd)/$(basename "$INTEGRATION_ENTRY")"
   HINT="$SELF $TARGET"
 }
@@ -149,10 +160,11 @@ load_target() {
 # Installed instances of the loaded integration: the default unit plus <service>-<instance> units.
 installed_targets() {
   local unit instance
-  [ -f "$UNIT_DIR/$INTEGRATION_SERVICE.service" ] && say "$NAME"
+  [ -f "$UNIT_DIR/$INTEGRATION_SERVICE.service" ] && owned_unit "$UNIT_DIR/$INTEGRATION_SERVICE.service" && say "$NAME"
   for unit in "$UNIT_DIR/$INTEGRATION_SERVICE"-*.service; do
     [ -f "$unit" ] || continue
     instance="$(basename "$unit" .service)"
+    grep -Fq "# Code Party Receiver uid=$(id -u) target=$NAME@" "$unit" || continue
     say "$NAME@${instance#"$INTEGRATION_SERVICE"-}"
   done
 }
@@ -218,9 +230,10 @@ cmd_credential() {
   else
     read -r credential || true
   fi
-  credential="$(printf '%s' "$credential" | tr -d '[:space:]')"
   [ -n "$credential" ] || die "没有收到接收端凭证。"
-  [[ "$credential" =~ ^hhr_[A-Za-z0-9_-]{43}$ ]] || die "接收端凭证应是 hhr_ 加 43 位字母、数字、- 或 _，请重新复制。"
+  local pattern='^[[:space:]]*(hhr_(hhc\.[a-f0-9]{32}\.[a-f0-9]{64}|[A-Za-z0-9_-]{43}))[[:space:]]*$'
+  [[ "$credential" =~ $pattern ]] || die "请从 Hub 的「发现好友 → 接收端凭证」重新复制完整凭证。"
+  credential="${BASH_REMATCH[1]}"
   mkdir -p "$(dirname "$CREDENTIAL_FILE")"
   runtime="$(resolve_bin node "${RUNTIME_BIN:-}")"
   url="$("$runtime" "$ROOT/common/connection-settings-cli.mjs" hub-url "" "$HUB_URL")"
@@ -261,18 +274,70 @@ ask_secret() {
   mv "$SECRETS_FILE.tmp" "$SECRETS_FILE"
 }
 
-write_unit() {
-  local exec path="/usr/local/bin:/usr/bin:/bin"
-  if [ -n "$RUNTIME_BIN" ]; then
-    exec="\"$RUNTIME_BIN\" \"$ENTRY\""
-    path="$(dirname "$RUNTIME_BIN"):$path"
-  else
-    exec="\"$ENTRY\""
+# The web manager pipes stdin for receiver settings. Its foreground terminal
+# can still host sudo's password prompt; detached/background jobs must not read it.
+admin() {
+  if [ "$EUID" = 0 ]; then "$@"; return; fi
+  if [ -n "$ui_askpass" ]; then
+    SUDO_ASKPASS="$ui_askpass" HARNESSHUB_UI_SUDO_PROOF="$ui_sudo_proof" sudo -A -- "$@" </dev/null
+    return
   fi
-  mkdir -p "$UNIT_DIR"
+  local group foreground
+  if read -r group foreground < <(ps -o pgid=,tpgid= -p "$$") && [[ "$group" = "$foreground" && "$foreground" != -1 ]]; then
+    sudo -- "$@" </dev/tty
+  else
+    sudo -n -- "$@" || {
+      if [ -n "${install_retry:-}" ]; then
+        printf '当前操作没有前台终端。如需 sudo 授权，请在 Linux / WSL 终端执行：%s\n' "$install_retry" >&2
+      else
+        printf '当前操作没有前台终端。如需 sudo 授权，请在 Linux / WSL 前台终端运行 %s ui 后重试。\n' "$SELF" >&2
+      fi
+      return 1
+    }
+  fi
+}
+
+owned_unit() {
+  grep -Fxq "# Code Party Receiver uid=$(id -u) target=$TARGET" "$1"
+}
+
+unit_arg() {
+  local arg="$1"
+  [[ "$arg" != *[[:cntrl:]]* ]] || die "服务路径含控制字符。"
+  arg="${arg//\\/\\\\}"
+  arg="${arg//\"/\\\"}"
+  arg="${arg//%/%%}"
+  printf '"%s"' "$arg"
+}
+
+commit_unit() (
+  local source="$1" retire_user_unit="${2:-}" fragment staged
+  fragment="$(systemctl show "$SERVICE_NAME.service" -p FragmentPath --value 2>/dev/null || true)"
+  [[ -z "$fragment" || "$fragment" = "$UNIT_FILE" ]] || die "同名服务来自 $fragment，请选择其他实例名。"
+  [ ! -L "$UNIT_FILE" ] || die "同名服务是符号链接。"
+  staged="$(admin mktemp -- "$UNIT_DIR/.$SERVICE_NAME.XXXXXXXX")" || exit 1
+  trap 'admin rm -f -- "$staged"' EXIT
+  admin install -m 0644 -- "$source" "$staged" || die "写入系统服务失败。"
+  if [ "$retire_user_unit" = yes ]; then retire_legacy_unit || exit 1; fi
+  if [ -e "$UNIT_FILE" ]; then
+    owned_unit "$UNIT_FILE" || die "同名服务已由其他账号或实例使用。"
+    admin mv -T -- "$staged" "$UNIT_FILE" || die "更新系统服务失败。"
+  else
+    admin ln -T -- "$staged" "$UNIT_FILE" || die "注册系统服务失败，请检查同名服务。"
+  fi
+)
+
+write_unit() (
+  local path="$(dirname "$RUNTIME_BIN"):/usr/local/bin:/usr/bin:/bin" temporary arg
+  local -a args=(/bin/bash "$ROOT/scripts/service-env.sh" "$CREDENTIAL_FILE" "$TOKEN_FILE" "$SECRETS_FILE" "$PROXY_FILE")
+  [ -z "$RUNTIME_BIN" ] || args+=("$RUNTIME_BIN")
+  args+=("$ENTRY" --config "$CONFIG_FILE")
+  for arg in "$HOME" "$path" "${args[@]}"; do unit_arg "$arg" >/dev/null || exit 1; done
+  temporary="$(mktemp)"
+  trap 'rm -f -- "$temporary"' EXIT
   {
     cat <<EOF
-# Written by Code Party Receiver bin/service.sh for $TARGET; reinstall instead of editing.
+# Code Party Receiver uid=$(id -u) target=$TARGET
 [Unit]
 Description=$INTEGRATION_DESCRIPTION ($SERVICE_NAME)
 After=network-online.target
@@ -280,48 +345,82 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-# A leading "-" lets a file be absent: the token is not needed with the receiver credential, and
-# the other way round. The connector prefers the token when both are there.
-EnvironmentFile=-$CREDENTIAL_FILE
-EnvironmentFile=-$TOKEN_FILE
-EnvironmentFile=-$SECRETS_FILE
-# The Harness's proxy (service.sh <target> proxy); absent means no proxy at all.
-EnvironmentFile=-$PROXY_FILE
-# systemd starts with a minimal PATH; the runtime (e.g. nvm's node) must be found by scripts that use /usr/bin/env.
-Environment="PATH=$path"
-# Quoted: the repository path may contain spaces.
-ExecStart=$exec --config "$CONFIG_FILE"
-WorkingDirectory=$(dirname "$ENTRY")
-# Hub not up yet / restarted: try again. The descriptor lists the exit codes retrying cannot fix.
-Restart=always
-RestartSec=10
+User=$(id -u)
+Group=$(id -g)
+Environment=$(unit_arg "HOME=$HOME")
+Environment=$(unit_arg "PATH=$path")
+WorkingDirectory=$(dirname "$ENTRY" | sed 's/%/%%/g')/
 EOF
-    [ -n "$INTEGRATION_NO_RESTART" ] && say "RestartPreventExitStatus=$INTEGRATION_NO_RESTART"
+    # ':' disables systemd variable expansion in ExecStart arguments.
+    printf 'ExecStart=:'
+    for arg in "${args[@]}"; do unit_arg "$arg"; printf ' '; done
+    printf '\nRestart=always\nRestartSec=10\n'
+    [ -z "$INTEGRATION_NO_RESTART" ] || say "RestartPreventExitStatus=$INTEGRATION_NO_RESTART"
     cat <<EOF
 KillSignal=SIGTERM
 KillMode=mixed
 TimeoutStopSec=30
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target
 EOF
-  } > "$UNIT_FILE"
-}
+  } > "$temporary"
+  commit_unit "$temporary" yes
+)
 
-enable_linger() {
-  [ "${SKIP_LINGER:-}" = "1" ] && return
-  if loginctl show-user "$USER" --property=Linger 2>/dev/null | grep -q 'Linger=yes'; then
-    return
-  fi
-  if loginctl enable-linger "$USER" >/dev/null 2>&1; then
-    say "已开启 linger：WSL 一启动服务就会运行，不必先开终端。"
-  else
-    say "提示：未能开启 linger（可执行 sudo loginctl enable-linger $USER）。不开也能用，只是要等打开 WSL 终端后服务才会启动。"
-  fi
+retire_legacy_unit() {
+  local legacy="$HOME/.config/systemd/user/$SERVICE_NAME.service"
+  [ -f "$legacy" ] || return 0
+  grep -Fxq "# Written by Code Party Receiver bin/service.sh for $TARGET; reinstall instead of editing." "$legacy" \
+    || die "旧用户目录中存在其他同名服务，请先检查 $legacy。"
+  systemctl --user disable --now "$SERVICE_NAME.service" || die "未能停止旧实例，请在原安装账号的会话重试。"
+  mv -- "$legacy" "$legacy.migrated" || die "备份旧服务定义失败。"
+  systemctl --user daemon-reload || die "重新加载旧服务目录失败。"
 }
 
 require_installed() {
   [ -f "$UNIT_FILE" ] || die "还没有安装 $TARGET，先执行 $HINT install。"
+}
+
+migrate_unit_paths() (
+  local temporary line previous changed=0 old_env new_env old_entry new_entry old_dir new_dir
+  old_env="$(unit_arg "$ROOT/bin/service-env.sh")" || exit 1
+  new_env="$(unit_arg "$ROOT/scripts/service-env.sh")" || exit 1
+  old_entry="$(unit_arg "$ROOT/$NAME/bin/connector.mjs")" || exit 1
+  new_entry="$(unit_arg "$ROOT/$NAME/$INTEGRATION_ENTRY")" || exit 1
+  old_dir="$ROOT/$NAME/bin"
+  old_dir="${old_dir//%/%%}"
+  new_dir="$(dirname "$ROOT/$NAME/$INTEGRATION_ENTRY")"
+  new_dir="${new_dir//%/%%}"
+  temporary="$(mktemp)" || exit 1
+  trap 'rm -f -- "$temporary"' EXIT
+  # Keep the original runtime and config arguments, and any other unit settings.
+  while IFS= read -r line || [ -n "$line" ]; do
+    previous="$line"
+    case "$line" in
+      ExecStart=*)
+        line="${line//"$old_env"/"$new_env"}"
+        line="${line//"$old_entry"/"$new_entry"}"
+        ;;
+      "WorkingDirectory=$old_dir"|"WorkingDirectory=$old_dir/") line="${line/"$old_dir"/"$new_dir"}" ;;
+    esac
+    if [ "$line" != "$previous" ]; then changed=1; fi
+    printf '%s\n' "$line" || exit 1
+  done < "$UNIT_FILE" > "$temporary" || exit 1
+  if [ "$changed" = 1 ]; then
+    [ -f "$ROOT/scripts/service-env.sh" ] && [ -f "$ROOT/$NAME/$INTEGRATION_ENTRY" ] \
+      || die "新版接收端入口缺失，请检查源码目录。"
+    commit_unit "$temporary" || exit 1
+    admin systemctl daemon-reload
+  elif [ "$(systemctl show "$SERVICE_NAME.service" -p NeedDaemonReload --value)" = yes ]; then
+    admin systemctl daemon-reload
+  fi
+)
+
+start_system_service() {
+  migrate_unit_paths || return 1
+  admin systemctl reset-failed "$SERVICE_NAME.service" >/dev/null 2>&1 || true
+  admin systemctl "$1" "$SERVICE_NAME.service"
 }
 
 resolve_runtime() {
@@ -336,13 +435,12 @@ resolve_runtime() {
 restart_if_installed() {
   [ -f "$UNIT_FILE" ] || return 0
   local state
-  state="$(systemctl --user is-active "$SERVICE_NAME.service" 2>/dev/null || true)"
+  state="$(systemctl is-active "$SERVICE_NAME.service" 2>/dev/null || true)"
   if [ "$state" = inactive ]; then
     say "$SERVICE_NAME 已手动停止，没有自动启动；需要时执行 $HINT start。"
     return 0
   fi
-  systemctl --user reset-failed "$SERVICE_NAME.service" >/dev/null 2>&1 || true
-  systemctl --user restart "$SERVICE_NAME.service"
+  start_system_service restart
   say "已重启 $SERVICE_NAME。"
 }
 
@@ -408,7 +506,7 @@ proxy_note() {
   local url
   url="$(proxy_url || true)"
   if [ -n "$url" ]; then say "使用代理：$(printf '%s' "$url" | mask_proxy)"
-  else say "未设置代理（不沿用终端里的代理变量；需要时用 $HINT proxy set）。"
+  else say "$TARGET 未设置代理。登录进程将直接连接。可在此实例的「凭据与代理 → 代理」中保存，或运行 $HINT proxy set。"
   fi
 }
 
@@ -492,18 +590,9 @@ proxy_reachable() {
   fi
 }
 
-# Units written before proxy.env existed do not read it: rewrite them, then restart.
+# All system units load the per-instance proxy before starting the receiver.
 proxy_unit_changed() {
   [ -f "$UNIT_FILE" ] || return 0
-  if ! grep -qF "EnvironmentFile=-$PROXY_FILE" "$UNIT_FILE"; then
-    # Keep the interpreter the unit was installed with, not whichever node is first on PATH now.
-    RUNTIME_BIN=""
-    [ -n "$INTEGRATION_RUNTIME" ] && RUNTIME_BIN="$(sed -n 's/^ExecStart="\([^"]*\)" ".*/\1/p' "$UNIT_FILE" | head -n 1)"
-    [ -n "$RUNTIME_BIN" ] || resolve_runtime
-    write_unit
-    systemctl --user daemon-reload
-    say "已更新服务定义，让它读取代理设置。"
-  fi
   restart_if_installed
 }
 
@@ -574,7 +663,13 @@ cmd_candidates() {
 }
 
 cmd_install() {
+  local install_retry
+  printf -v install_retry '%q %q install' "$SELF" "$TARGET"
+  [ "${1:-}" != "--accept-experimental" ] || install_retry+=" --accept-experimental"
   confirm_experimental "$([ "${1:-}" = "--accept-experimental" ] && echo 1 || echo 0)"
+  if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+    die "请用原安装账号运行 service.sh；脚本会在注册系统服务时请求 sudo。"
+  fi
   require_systemd
   [ -f "$ENTRY" ] || die "找不到接收端入口：$ENTRY"
   resolve_runtime
@@ -606,10 +701,9 @@ cmd_install() {
     fi
   done
   write_unit
-  systemctl --user daemon-reload
-  systemctl --user enable --now "$SERVICE_NAME.service" >/dev/null
-  enable_linger
-  say "已安装并启动：$SERVICE_NAME（随 WSL 自动启动；Hub 没开时会等它）。"
+  admin systemctl daemon-reload
+  admin systemctl enable --now "$SERVICE_NAME.service" >/dev/null
+  say "已安装并启动：$SERVICE_NAME（随系统自动启动；Hub 没开时会等它）。"
   if [ "$mode" = token ]; then
     say "使用已保存的接入 Token（要更换用 $HINT token）。"
   else
@@ -638,19 +732,14 @@ cmd_secret() {
   for name in $names; do ask_secret "$name"; done
   say "已保存到 $SECRETS_FILE（0600）。"
   [ -f "$UNIT_FILE" ] || return 0
-  if ! grep -qF "EnvironmentFile=-$SECRETS_FILE" "$UNIT_FILE"; then
-    say "服务还是旧版，读不到这个文件：执行 $HINT install 升级配置并重写服务。"
-    return 0
-  fi
-  systemctl --user reset-failed "$SERVICE_NAME.service" >/dev/null 2>&1 || true
-  systemctl --user restart "$SERVICE_NAME.service"
+  start_system_service restart
   say "已重启服务。"
 }
 
 cmd_token() {
   ask_token
   if [ -f "$UNIT_FILE" ]; then
-    systemctl --user restart "$SERVICE_NAME.service"
+    start_system_service restart
     say "已重启服务。"
   fi
 }
@@ -671,16 +760,16 @@ cmd_discover() {
     say "已经在用接收端凭证报到。"
   fi
   [ -f "$UNIT_FILE" ] || return 0
-  systemctl --user reset-failed "$SERVICE_NAME.service" >/dev/null 2>&1 || true
-  systemctl --user restart "$SERVICE_NAME.service"
+  start_system_service restart
   say "已重启：到 Hub 的「发现好友」里把它加为好友。"
 }
 
 # Machine-readable state for ui/server.mjs, one tab-separated record per line. Paths and names
 # only: never a credential, token or secret value.
 cmd_describe() {
+  local INVENTORY=1
   local name t systemd=no
-  systemctl --user show-environment >/dev/null 2>&1 && systemd=yes
+  systemctl show -p Version --value >/dev/null 2>&1 && systemd=yes
   printf 'hub\t%s\n' "$HUB_URL"
   printf 'credential\t%s\n' "$CREDENTIAL_FILE"
   printf 'systemd\t%s\n' "$systemd"
@@ -707,10 +796,10 @@ cmd_ui() {
 
 cmd_uninstall() {
   if [ -f "$UNIT_FILE" ]; then
-    systemctl --user disable --now "$SERVICE_NAME.service" >/dev/null 2>&1 || true
-    rm -f "$UNIT_FILE"
-    systemctl --user daemon-reload
-    systemctl --user reset-failed "$SERVICE_NAME.service" >/dev/null 2>&1 || true
+    admin systemctl disable --now "$SERVICE_NAME.service" || die "停止服务失败。"
+    admin rm -- "$UNIT_FILE" || die "移除服务定义失败。"
+    admin systemctl daemon-reload
+    admin systemctl reset-failed "$SERVICE_NAME.service" >/dev/null 2>&1 || true
     say "已停止并移除服务 $SERVICE_NAME。"
   else
     say "没有安装服务 $SERVICE_NAME。"
@@ -722,6 +811,7 @@ cmd_uninstall() {
 }
 
 cmd_list() {
+  local INVENTORY=1
   local name
   for name in $(integrations); do
     (
@@ -735,7 +825,7 @@ cmd_list() {
       for t in $targets; do
         (
           load_target "$t"
-          printf '%s    %s    %s\n' "$t" "$SERVICE_NAME" "$(systemctl --user is-active "$SERVICE_NAME.service" 2>/dev/null || true)"
+          printf '%s    %s    %s\n' "$t" "$SERVICE_NAME" "$(systemctl is-active "$SERVICE_NAME.service" 2>/dev/null || true)"
         )
       done
     )
@@ -826,7 +916,7 @@ run_target() {
     follow) cmd_follow "${1:-show}" "${2:-}" ;;
     resolve-program)
       resolve_runtime
-      "$RUNTIME_BIN" "$ROOT/common/connection-settings-cli.mjs" resolve "$INTEGRATION_SETTINGS_SECTION" "${1:-}"
+      resolve_harness_program "${1:-}"
       ;;
     connection)
       [ "${1:-}" = set ] || die "用法：$HINT connection set <version>"
@@ -842,24 +932,22 @@ run_target() {
       ;;
     proxy) cmd_proxy "${1:-show}" ;;
     candidates) cmd_candidates ;;
-    status) require_installed; systemctl --user status "$SERVICE_NAME.service" --no-pager ;;
-    logs) journalctl --user -u "$SERVICE_NAME.service" -n 50 --no-pager "$@" ;;
+    status) require_installed; systemctl status "$SERVICE_NAME.service" --no-pager ;;
+    logs) journalctl -u "$SERVICE_NAME.service" -n 50 --no-pager "$@" ;;
     stop)
       require_installed
       # A manual stop is not undone by Restart=always; the unit stays enabled for the next WSL start.
-      systemctl --user stop "$SERVICE_NAME.service"
+      admin systemctl stop "$SERVICE_NAME.service"
       say "已停止 $SERVICE_NAME。下次 WSL 启动或执行 $HINT start 时会再运行；不想再自启用 $HINT uninstall。"
       ;;
     start)
       require_installed
-      systemctl --user reset-failed "$SERVICE_NAME.service" >/dev/null 2>&1 || true
-      systemctl --user start "$SERVICE_NAME.service"
+      start_system_service start
       say "已启动 $SERVICE_NAME。"
       ;;
     restart)
       require_installed
-      systemctl --user reset-failed "$SERVICE_NAME.service" >/dev/null 2>&1 || true
-      systemctl --user restart "$SERVICE_NAME.service"
+      start_system_service restart
       say "已重启 $SERVICE_NAME。"
       ;;
     uninstall) cmd_uninstall "${1:-}" ;;
@@ -878,13 +966,16 @@ run_all() {
   if [ "$cmd" = "logs" ]; then
     # One interleaved journal, so -f follows every instance at once.
     for t in "${targets[@]}"; do units+=(-u "$(load_target "$t" && say "$SERVICE_NAME").service"); done
-    journalctl --user "${units[@]}" -n 50 --no-pager "$@"
+    journalctl "${units[@]}" -n 50 --no-pager "$@"
     return
   fi
   local failed=0
   for t in "${targets[@]}"; do
     [ "$cmd" = "status" ] || say "== $t"
-    ( run_target "$t" "$cmd" ) || failed=1
+    set +e
+    ( set -e; run_target "$t" "$cmd" )
+    [ "$?" = 0 ] || failed=1
+    set -e
   done
   return "$failed"
 }

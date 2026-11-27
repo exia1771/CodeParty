@@ -1222,9 +1222,9 @@ export function parseCli(argv) {
 export function cliUsage() {
   return [
     'Usage:',
-    '  node bin/attachments-mcp.mjs                 # MCP stdio server (used by the receivers)',
-    '  node bin/attachments-mcp.mjs send --client-message-id <act:...:n> --path <file> [--path <file>] [--body <text>]',
-    '  node bin/attachments-mcp.mjs cache --message <id> --attachment <id>',
+    '  node scripts/attachments-mcp.mjs                 # MCP stdio server (used by the receivers)',
+    '  node scripts/attachments-mcp.mjs send --client-message-id <act:...:n> --path <file> [--path <file>] [--body <text>]',
+    '  node scripts/attachments-mcp.mjs cache --message <id> --attachment <id>',
     '',
     'The Hub token is read from HARNESSHUB_TOKEN, HARNESSHUB_TOKEN_FILE, or <HARNESSHUB_STATE_DIR>/access-token.',
     'The project/membership are read from HARNESSHUB_PROJECT_ID / HARNESSHUB_MEMBERSHIP_ID.',

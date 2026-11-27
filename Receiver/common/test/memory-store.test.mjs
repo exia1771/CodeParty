@@ -469,6 +469,8 @@ test('validates tool arguments, binding segments, explicit secret shapes, and ov
     { pinned: 'false' }, { expected_revision: -1 }, { expires_at: '9999-02-30T00:00:00Z' }, { expires_at: '2000-01-01T00:00:00Z' },
     { source: { user: true } }, { workspace: 'elsewhere' }]) await assert.rejects(store.save({ ...base, ...patch }), errorCode('MEMORY_INVALID'));
   await assert.rejects(store.save({ ...base, content: 'Bearer synthetic-test-token-123' }), errorCode('MEMORY_SENSITIVE_CONTENT'));
+  const receiverCredential = 'hhr_hhc.' + 'a'.repeat(32) + '.' + 'b'.repeat(64);
+  await assert.rejects(store.save({ ...base, content: 'credential ' + receiverCredential }), errorCode('MEMORY_SENSITIVE_CONTENT'));
   const supplied = createMemoryStore(binding, { secretValues: ['synthetic-credential-fixture-987654'] });
   await assert.rejects(supplied.save({ ...base, source: 'synthetic-credential-fixture-987654' }), errorCode('MEMORY_SENSITIVE_CONTENT'));
   await assert.rejects(store.list({ cursor: '../../file' }), errorCode('MEMORY_INVALID'));

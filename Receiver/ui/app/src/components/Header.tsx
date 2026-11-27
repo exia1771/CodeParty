@@ -41,9 +41,9 @@ export function Header({ integration, target }: { integration: Integration; targ
         <div class="instance-actions">
           {typeof target.autostart === 'boolean' && (
             <Button disabled={Boolean(busy.value)} onClick={() => void run(
-              target.autostart ? '关闭登录启动' : '开启登录启动', '/api/action',
+              target.autostart ? '关闭开机启动' : '开启开机启动', '/api/action',
               { target: target.target, action: target.autostart ? 'autostart-disable' : 'autostart-enable' },
-            )}>{target.autostart ? '关闭登录启动' : '登录时启动'}</Button>
+            )}>{target.autostart ? '关闭开机启动' : '开机时启动'}</Button>
           )}
           {running
             ? <Button icon="stop" onClick={() => stop(target)} busy={busy.value === `停止 ${target.target}`}>停止</Button>
