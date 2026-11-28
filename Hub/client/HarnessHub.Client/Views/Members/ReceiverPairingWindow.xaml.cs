@@ -32,7 +32,9 @@ public partial class ReceiverPairingWindow : Window
         if (model.IsBusy)
         {
             args.Cancel = true;
+            return;
         }
+        OwnedWindowFocus.ReturnToOwner(this);
     }
 
     private void OnDoneClick(object sender, RoutedEventArgs args) => Close();

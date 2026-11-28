@@ -69,6 +69,18 @@ public partial class ActivityFlyoutView : UserControl
 
     private ActivityFlyoutViewModel? Model => DataContext as ActivityFlyoutViewModel;
 
+    private void OnHeaderMenuOpened(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ContextMenu menu) return;
+        if (Model is { } model)
+        {
+            Members.MemberMenu.Build(menu, model.Group, model.Member, model.Group.OpenMemberCommand);
+            return;
+        }
+        menu.Items.Clear();
+        menu.IsOpen = false;
+    }
+
     /// <summary>Focus the first useful control (keyboard users land inside the flyout).</summary>
     public void FocusFirst() => (FlyoutBack.IsVisible ? FlyoutBack : FlyoutPopOut).Focus();
 
@@ -138,11 +150,15 @@ public partial class ActivityFlyoutView : UserControl
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => AnnounceUnseen(added));
     }
 
+    private ScrollViewer? ActivityScroll =>
+        ActivityItems.Template?.FindName("PART_ActivityScroll", ActivityItems) as ScrollViewer ?? FindDescendant<ScrollViewer>(ActivityItems);
+
     private void AnnounceUnseen(IReadOnlyList<WorkItemViewModel> added)
     {
+        if (ActivityScroll is not { } scroll) return;
         ActivityItems.UpdateLayout();
         var unseen = added.Count(item => ContainerFor(item) is not { } row || !row.IsVisible
-            || row.TransformToAncestor(ActivityScroll).Transform(new Point(0, 0)).Y >= ActivityScroll.ViewportHeight - 4);
+            || row.TransformToAncestor(scroll).Transform(new Point(0, 0)).Y >= scroll.ViewportHeight - 4);
         if (unseen == 0) return;
         newCount += unseen;
         NewActivityButton.Content = $"有 {newCount} 条新活动 · 回到最新";
@@ -152,6 +168,7 @@ public partial class ActivityFlyoutView : UserControl
     private void OnActivityScrollChanged(object sender, ScrollChangedEventArgs args)
     {
         if (args.ExtentHeightChange == 0 && args.VerticalChange == 0 && args.ViewportHeightChange == 0) return;
+        if ((sender as ScrollViewer ?? ActivityScroll) is not { } scroll) return;
         // Our own restoring scroll: the anchor already describes the reader's position.
         if (programmaticScroll) { programmaticScroll = false; return; }
         // Rows above changed size while a restore is queued: let the restore put the reader back first.
@@ -165,8 +182,8 @@ public partial class ActivityFlyoutView : UserControl
 
         // The reader scrolled (wheel, keys, thumb): that wins over a queued restore, which would pull the list back.
         restoringAnchor = false;
-        var atBottom = ActivityScroll.ScrollableHeight <= 0
-            || ActivityScroll.VerticalOffset + ActivityScroll.ViewportHeight >= ActivityScroll.ExtentHeight - 2;
+        var atBottom = scroll.ScrollableHeight <= 0
+            || scroll.VerticalOffset + scroll.ViewportHeight >= scroll.ExtentHeight - 2;
         followBottom = atBottom;
         if (atBottom)
         {
@@ -186,23 +203,24 @@ public partial class ActivityFlyoutView : UserControl
         newCount = 0;
         NewActivityButton.Visibility = Visibility.Collapsed;
         ScrollActivityToEnd();
-        ActivityScroll.Focus();
+        ActivityScroll?.Focus();
     }
 
     /// <summary>Auto-follow step: only while still following, flagged so it is not mistaken for the reader scrolling.</summary>
     private void FollowToEnd()
     {
-        if (!followBottom) return;
-        ActivityScroll.UpdateLayout();
-        if (ActivityScroll.ScrollableHeight - ActivityScroll.VerticalOffset <= 0.5) return;
+        if (!followBottom || ActivityScroll is not { } scroll) return;
+        scroll.UpdateLayout();
+        if (scroll.ScrollableHeight - scroll.VerticalOffset <= 0.5) return;
         programmaticScroll = true;
-        ActivityScroll.ScrollToEnd();
+        scroll.ScrollToEnd();
     }
 
     private void ScrollActivityToEnd()
     {
-        ActivityScroll.UpdateLayout();
-        ActivityScroll.ScrollToEnd();
+        if (ActivityScroll is not { } scroll) return;
+        scroll.UpdateLayout();
+        scroll.ScrollToEnd();
     }
 
     private static string ScopeOf(ActivityFlyoutViewModel model, WorkPlanEntryViewModel entry) =>
@@ -224,17 +242,17 @@ public partial class ActivityFlyoutView : UserControl
     /// <summary>Remember the first visible stable activity and its viewport offset before a refresh.</summary>
     private void CaptureAnchor()
     {
-        if (Model?.Entry is not { } entry || ActivityScroll.ViewportHeight <= 0) return;
+        if (Model?.Entry is not { } entry || ActivityScroll is not { ViewportHeight: > 0 } scroll) return;
         (string Id, int Index, double Top)? partial = null;
         for (var index = 0; index < entry.Items.Count; index++)
         {
             if (ActivityItems.ItemContainerGenerator.ContainerFromIndex(index) is not FrameworkElement container) continue;
-            var top = container.TransformToAncestor(ActivityScroll).Transform(new Point(0, 0)).Y;
+            var top = container.TransformToAncestor(scroll).Transform(new Point(0, 0)).Y;
             var bottom = top + container.ActualHeight;
-            if (bottom <= 0 || top >= ActivityScroll.ViewportHeight) continue;
+            if (bottom <= 0 || top >= scroll.ViewportHeight) continue;
             // Prefer the first fully visible row. A partially visible growing row above the reader
             // is a poor anchor: its top can stay while its new height pushes everything below it.
-            if (top >= 0 && bottom <= ActivityScroll.ViewportHeight)
+            if (top >= 0 && bottom <= scroll.ViewportHeight)
             {
                 anchorId = entry.Items[index].Id;
                 anchorIndex = index;
@@ -264,21 +282,21 @@ public partial class ActivityFlyoutView : UserControl
     private void RestoreAnchor()
     {
         if (!restoringAnchor) return; // cancelled by the reader's own scroll
-        if (followBottom || anchorId is null || Model?.Entry is not { } entry) { restoringAnchor = false; return; }
+        if (followBottom || anchorId is null || Model?.Entry is not { } entry || ActivityScroll is not { } scroll) { restoringAnchor = false; return; }
         var item = entry.Items.FirstOrDefault(candidate => candidate.Id == anchorId)
             ?? entry.Items.ElementAtOrDefault(anchorIndex);
         if (item is null) { anchorId = null; restoringAnchor = false; return; }
         ActivityItems.UpdateLayout();
         if (ContainerFor(item) is not { } container) { restoringAnchor = false; return; }
-        var top = container.TransformToAncestor(ActivityScroll).Transform(new Point(0, 0)).Y;
+        var top = container.TransformToAncestor(scroll).Transform(new Point(0, 0)).Y;
         var delta = top - anchorViewportY;
         restoringAnchor = false;
-        var target = Math.Clamp(ActivityScroll.VerticalOffset + delta, 0, ActivityScroll.ScrollableHeight);
+        var target = Math.Clamp(scroll.VerticalOffset + delta, 0, scroll.ScrollableHeight);
         // Only flag a scroll that will really happen (and so raise ScrollChanged); a stuck flag would swallow the next wheel.
-        if (Math.Abs(target - ActivityScroll.VerticalOffset) > 0.5)
+        if (Math.Abs(target - scroll.VerticalOffset) > 0.5)
         {
             programmaticScroll = true;
-            ActivityScroll.ScrollToVerticalOffset(target);
+            scroll.ScrollToVerticalOffset(target);
         }
     }
 
@@ -435,7 +453,7 @@ public partial class ActivityFlyoutView : UserControl
     /// The cap left a tall empty band under the list (2026-11-08 user: “实际的活动窗口上下的高度边距好大，尽量贴近”).
     /// </summary>
     private void FitActivityList() =>
-        ActivityScroll.MaxHeight = double.IsNaN(FlyoutRoot.Height) ? 380 : double.PositiveInfinity;
+        ActivityItems.MaxHeight = double.IsNaN(FlyoutRoot.Height) ? 380 : double.PositiveInfinity;
 
     /// <summary>Remember the size once, when the drag ends, instead of writing on every mouse move.</summary>
     private void OnResizeCompleted(object sender, DragCompletedEventArgs args) => CompleteResize();
@@ -490,6 +508,18 @@ public partial class ActivityFlyoutView : UserControl
         {
             if (source is T match) return match;
             source = VisualTreeHelper.GetParent(source);
+        }
+        return null;
+    }
+
+    private static T? FindDescendant<T>(DependencyObject? root) where T : DependencyObject
+    {
+        if (root is null) return null;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            if (child is T match) return match;
+            if (FindDescendant<T>(child) is { } nested) return nested;
         }
         return null;
     }

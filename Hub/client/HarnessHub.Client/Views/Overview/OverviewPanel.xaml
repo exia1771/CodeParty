@@ -126,6 +126,10 @@
                                                     <controls:HubIcon Kind="Folder" Width="15" Height="15" Foreground="{DynamicResource Brush.OnHero}" />
                                                 </Border>
                                                 <!-- 更换文件夹：只留图标；可用时悬停说明更换的后果，锁定时说明原因（禁用也显示提示） -->
+                                                <Button x:Name="HideWorkspaceTileButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="30"
+                                                        VerticalAlignment="Center" Click="OnHideWorkspaceTile" ToolTip="隐藏工作区磁贴" AutomationProperties.Name="隐藏工作区磁贴">
+                                                    <controls:HubIcon Kind="Close" Width="12" Height="12" />
+                                                </Button>
                                                 <Button x:Name="ChooseFolderButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30"
                                                         Margin="6,0,0,0" VerticalAlignment="Center" Click="OnChooseFolder"
                                                         DataContext="{Binding DataContext.SelectedGroup.WorkspaceSessions, ElementName=Root}"
@@ -137,9 +141,9 @@
                                                 </Button>
                                                 <!-- 目录名：平时单行、右端淡出；确实溢出时鼠标悬停或键盘聚焦才横向滚动，离开复位；拖动可直接移动整张磁贴，双击或回车打开文件夹 -->
                                                 <controls:MarqueeText x:Name="FolderNameMarquee" Margin="10,0,0,0" VerticalAlignment="Center">
-                                                    <TextBox x:Name="FolderNameText" Text="{Binding DataContext.SelectedGroup.FolderDisplayName, ElementName=Root, Mode=OneWay}"
+                                                    <TextBox x:Name="FolderNameText" Text="{Binding DataContext.SelectedGroup.FolderDisplayPath, ElementName=Root, Mode=OneWay, TargetNullValue=接入端默认工作区, FallbackValue=接入端默认工作区}"
                                                              Style="{StaticResource FolderCardText}" Cursor="SizeAll" FontSize="13.5" FontWeight="SemiBold" TextWrapping="NoWrap"
-                                                             Foreground="{DynamicResource Brush.Text}" PreviewMouseDoubleClick="OnOpenFolder" AutomationProperties.Name="文件夹名称"
+                                                             Foreground="{DynamicResource Brush.Text}" PreviewMouseDoubleClick="OnOpenFolder" AutomationProperties.Name="文件夹目录"
                                                              AutomationProperties.HelpText="{Binding DataContext.SelectedGroup.FolderDisplayPath, ElementName=Root}"
                                                              Tag="{Binding DataContext.SelectedGroup, ElementName=Root}" ToolTipService.InitialShowDelay="400">
                                                         <!-- 提示不在视觉树里：经 PlacementTarget.Tag 取当前会话，显示完整路径 -->
@@ -148,6 +152,9 @@
                                                                 <StackPanel>
                                                                     <TextBlock x:Name="FolderPathText" Text="{Binding FolderDisplayPath, TargetNullValue=接入端默认工作区}"
                                                                                FontFamily="{StaticResource Font.Code}" FontSize="11.5" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="FolderTipStatusText" Text="{Binding WorkspaceSessions.FolderWorkspaceStatusText}"
+                                                                               FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}"
+                                                                               Visibility="{Binding WorkspaceSessions.FolderWorkspaceStatusText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                                                                     <TextBlock Text="双击打开文件夹" FontSize="11" Margin="0,6,0,0" Opacity="0.75" />
                                                                 </StackPanel>
                                                             </ToolTip>
@@ -158,9 +165,25 @@
                                                     </TextBox>
                                                 </controls:MarqueeText>
                                             </DockPanel>
-                                            <!-- 只在需要处理时出现的行：远端浏览受限 / 提交中 / 错误 -->
+                                            <!-- 只在需要处理时出现的行：待确认/切换失败/不一致 / 远端浏览受限 / 提交中 / 错误 -->
                                             <StackPanel DataContext="{Binding DataContext.SelectedGroup.WorkspaceSessions, ElementName=Root}"
                                                         Visibility="{Binding DataContext.SelectedGroup.WorkspaceSessions, ElementName=Root, Converter={StaticResource VisibleWhen}}">
+                                                <TextBox x:Name="FolderWorkspaceStatusText" Text="{Binding FolderWorkspaceStatusText, Mode=OneWay}" TextWrapping="Wrap" Margin="2,6,0,0"
+                                                         ToolTip="{Binding FolderWorkspaceStatusDetail}" behaviors:LiveRegion.IsLive="True"
+                                                         Visibility="{Binding FolderWorkspaceStatusText, Converter={StaticResource VisibleWhen}}">
+                                                    <TextBox.Style>
+                                                        <Style TargetType="TextBox" BasedOn="{StaticResource FolderCardText}">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding FolderWorkspaceStatusTone}" Value="pending">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding FolderWorkspaceStatusTone}" Value="fail">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBox.Style>
+                                                </TextBox>
                                                 <TextBox Text="{Binding BrowseNotice, Mode=OneWay}" TextWrapping="Wrap" Margin="2,6,0,0" Style="{StaticResource FolderCardText}"
                                                          Visibility="{Binding BrowseNotice, Converter={StaticResource VisibleWhen}}" />
                                                 <TextBox Text="正在提交…" Style="{StaticResource FolderCardText}" Margin="2,6,0,0"
@@ -251,7 +274,7 @@
                         <Border CornerRadius="{StaticResource MemberPanelRadius}" Background="{DynamicResource Brush.Card.Underlay}"
                                 Effect="{DynamicResource Effect.Floating}" IsHitTestVisible="False" />
                         <chat:ActivityOverflowView x:Name="FriendsList"
-                                                   Host="{Binding DataContext, ElementName=Root}" FillsHost="True" KeepOpenOnNavigation="True" ShowsClose="False" />
+                                                   Host="{Binding DataContext, ElementName=Root}" FillsHost="True" KeepOpenOnNavigation="True" ShowsClose="True" />
                     </Grid>
                 </local:FloatingTile>
             </local:OverviewTileLayout>

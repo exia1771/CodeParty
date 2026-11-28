@@ -49,6 +49,7 @@ public partial class DialogHostWindow : Window
         if (owner is not null && owner.IsLoaded)
         {
             Owner = owner;
+            ShowActivated = owner.ShowActivated;
         }
         else
         {
@@ -76,10 +77,7 @@ public partial class DialogHostWindow : Window
     {
         if (focusInitial is not null)
         {
-            Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
-            {
-                if (IsActive) focusInitial();
-            });
+            OwnedWindowFocus.ActivateAndFocus(this, Owner, focusInitial);
         }
     }
 
@@ -88,6 +86,7 @@ public partial class DialogHostWindow : Window
         if (forceClosing)
         {
             isClosing = true;
+            OwnedWindowFocus.ReturnToOwner(this);
             return;
         }
 

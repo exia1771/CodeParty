@@ -161,12 +161,58 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
             ActiveTurn: null,
             Session: not ReceiverSessionStates.Starting,
             Activity: ReceiverActivities.Idle or ReceiverActivities.Blocked or ReceiverActivities.Queued,
-            Queue: { InFlight: 0, WaitingUser: 0 },
+            Queue: null or { InFlight: 0, WaitingUser: 0 },
             WaitingInteractionIds: not { Count: > 0 }
         };
 
     public bool ShowsRetry => Phase == BranchMemberPhase.Failed && HasCapability(ReceiverCapabilityKeys.WorkspaceSessions)
         && (IsBase || HasCapability(ReceiverCapabilityKeys.BranchSessions));
+
+    /// <summary>
+    /// Availability reason for the avatar context menu's "重试恢复" action in the shown branch.
+    /// In Failed state it stays clickable whenever the receiver is online and not actively running a turn,
+    /// so stale/missing branch activity snapshots never trap a failed friend behind a disabled menu item.
+    /// </summary>
+    public string? RetryResumeBlockedReason
+    {
+        get
+        {
+            if (!input.SessionsKnown) return "正在读取当前分支的会话状态，请稍候。";
+            if (input.UnsupportedHere) return $"这个好友的接入端不支持同时开启多个会话，只在主分支「{input.PrimaryTitle}」里回复。";
+            if (Session is null) return "这个好友在当前分支还没有开过会话；在这个分支发一条消息就会开启。";
+            if (!IsOnline) return "接入端离线，连接后才能重试恢复。";
+            if (!HasCapability(ReceiverCapabilityKeys.WorkspaceSessions) || !IsBase && !HasCapability(ReceiverCapabilityKeys.BranchSessions))
+                return "这个接入端尚不支持在当前分支重试恢复。";
+            if (Session.ConnectorId is { } connector && connector != Member.ParticipationConnectorId)
+                return "接入端已更换；在这个分支发一条消息就会重新启动会话。";
+            if (IsRetrying) return "正在提交上一项会话请求，请稍候。";
+            if (Phase == BranchMemberPhase.Pending) return "上一次会话请求还在等待接入端确认。";
+            if (Phase == BranchMemberPhase.Closed) return null;
+            if (Phase == BranchMemberPhase.Failed)
+            {
+                if (IsBase && Member.ActiveRunCount > 0)
+                    return "好友正在执行工作，结束后再重试恢复。";
+                if (CurrentReceiver is { } failedReceiver && (failedReceiver.ActiveTurn is not null
+                    || failedReceiver.Activity is ReceiverActivities.Responding or ReceiverActivities.WaitingUser
+                    || failedReceiver.Queue is { InFlight: > 0 } or { WaitingUser: > 0 }
+                    || failedReceiver.WaitingInteractionIds is { Count: > 0 }))
+                    return "好友正在处理消息或等待批准，结束后再重试恢复。";
+                return null;
+            }
+            return CurrentReceiver is
+            {
+                ActiveTurn: null,
+                Session: not ReceiverSessionStates.Starting,
+                Activity: ReceiverActivities.Idle or ReceiverActivities.Blocked,
+                Queue: { InFlight: 0, Queued: 0, WaitingUser: 0 },
+                WaitingInteractionIds: not { Count: > 0 }
+            }
+                ? null
+                : CurrentReceiver is null
+                    ? "还没有收到这个分支的运行状态，稍后再试。"
+                    : "好友正在这个分支处理消息或等待批准，结束后再重试恢复。";
+        }
+    }
 
     /// <summary>
     /// 头像菜单 “重开原生会话（仅此好友·当前分支）” on an extra branch (branch-sessions.md §5.1): why a fresh request for this
@@ -225,7 +271,9 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
                 case BranchMemberPhase.Unsupported:
                     return $"ta 只在主分支「{input.PrimaryTitle}」里回复，在这里发的消息 ta 收不到。";
                 case BranchMemberPhase.Failed:
-                    return IsOnline ? "可以重试恢复这位好友在此分支的原会话，或新开会话；其他好友和分支不受影响。失败期间的消息保留在历史，需要处理时请重新发送。" : "接入端离线，重连后才能重试。";
+                    return IsOnline
+                        ? "可在好友头像右键菜单点击“重试恢复”恢复此分支的原会话；其他好友和分支不受影响。失败期间的消息保留在历史，需要处理时请重新发送。"
+                        : "接入端离线，重连后可在好友头像右键菜单重试恢复。";
                 case BranchMemberPhase.Ready:
                     if (CurrentReceiver?.Error is { } receiverError)
                         return ReceiverStatusViewModel.ErrorText(receiverError.Code);

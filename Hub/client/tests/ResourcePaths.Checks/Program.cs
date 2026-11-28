@@ -607,18 +607,16 @@ internal static class Program
                     $"{label}: folder and session must share one card");
                 Assert(!elements.OfType<TextBox>().Any(item => item.IsVisible && !item.IsReadOnly),
                     $"{label}: folder card text must be selectable without a separate directory input");
-                // 2026-11-24 Exia: the workspace tile is one row — the folder name is shown once; the full path is the name's
-                // tooltip and screen-reader help text instead of a second visible line.
-                var folderName = Path.GetFileName(path.TrimEnd('\\', '/'));
-                Assert(elements.OfType<TextBox>().Count(item => item.IsVisible && item.Text == folderName) == 1
-                        && !elements.OfType<TextBox>().Any(item => item.IsVisible && item.Text == path)
+                // The workspace tile displays the full directory once, with the same full path as its help text.
+                Assert(elements.OfType<TextBox>().Count(item => item.IsVisible && item.Text == path) == 1
                         && AutomationProperties.GetHelpText(elements.OfType<TextBox>().Single(item => item.Name == "FolderNameText")) == path,
-                    $"{label}: confirmed folder must be displayed exactly once, with the full path as its help text");
+                    $"{label}: confirmed folder's full path must be displayed exactly once and as help text");
                 Assert(elements.OfType<Border>().Single(item => item.Name == "FolderBindingCard").ActualHeight < 56,
                     $"{label}: the workspace tile is no longer a single row");
                 var folderCard = elements.OfType<Border>().Single(item => item.Name == "FolderBindingCard");
                 var cardElements = Descendants(folderCard).OfType<FrameworkElement>().ToList();
-                Assert(cardElements.OfType<Button>().Count(item => item.IsVisible) == 1 && !cardElements.OfType<Button>().Any(item =>
+                Assert(cardElements.OfType<Button>().Count(item => item.IsVisible) == 2
+                        && cardElements.OfType<Button>().Any(item => item.IsVisible && item.Name == "HideWorkspaceTileButton") && !cardElements.OfType<Button>().Any(item =>
                         item.Content as string is "打开文件夹" or "复制路径"), $"{label}: redundant folder buttons must be absent");
                 foreach (var text in cardElements.OfType<TextBox>().Where(item => item.IsVisible))
                 {

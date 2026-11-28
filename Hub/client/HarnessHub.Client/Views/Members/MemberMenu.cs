@@ -34,6 +34,23 @@ public static class MemberMenu
         }
 
         var action = MemberSessionAction.For(group, member);
+        var retryResume = new MenuItem
+        {
+            Header = MemberSessionAction.RetryResumeTitle,
+            IsEnabled = action.CanRetryResume,
+            ToolTip = action.RetryResumeReason,
+            Icon = new HubIcon { Kind = "Refresh", Width = 14, Height = 14 }
+        };
+        ToolTipService.SetShowOnDisabled(retryResume, true);
+        AutomationProperties.SetName(retryResume, $"重试恢复 {member.Name} 的会话");
+        AutomationProperties.SetHelpText(retryResume, action.RetryResumeReason ?? string.Empty);
+        retryResume.Click += (_, _) =>
+        {
+            var started = action.RetryResume();
+            restarted?.Invoke(started);
+        };
+        menu.Items.Add(retryResume);
+
         var restart = new MenuItem
         {
             Header = MemberSessionAction.Title, IsEnabled = action.CanRestart, ToolTip = action.Reason,
@@ -41,11 +58,17 @@ public static class MemberMenu
         };
         ToolTipService.SetShowOnDisabled(restart, true);
         AutomationProperties.SetHelpText(restart, action.Reason ?? string.Empty);
-        restart.Click += (_, _) => restarted?.Invoke(action.Restart());
+        restart.Click += (_, _) =>
+        {
+            var started = action.Restart();
+            restarted?.Invoke(started);
+        };
         menu.Items.Add(restart);
         menu.Items.Add(new Separator());
         menu.Items.Add(InfoItem("会话状态：" + action.StatusText));
-        if (!action.CanRestart && action.Reason is { Length: > 0 } reason)
+        if (!action.CanRetryResume && action.RetryResumeReason is { Length: > 0 } retryReason)
+            menu.Items.Add(InfoItem(retryReason));
+        else if (!action.CanRestart && action.Reason is { Length: > 0 } reason)
             menu.Items.Add(InfoItem(reason));
     }
 

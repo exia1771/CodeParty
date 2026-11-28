@@ -35,7 +35,7 @@ public partial class ChatWindow : Window
         OverviewPane.HostWindow = this;
         OverviewPane.EnsureHostVisible = () =>
         {
-            if (viewModel.ShowsTilesToggle && !viewModel.IsTilesVisible) viewModel.ToggleTiles();
+            viewModel.ShowMembersTile();
         };
         OverviewPane.NavigateToMessage = (group, messageId, token) => Chat.JumpToMessageAsync(group, messageId, token);
         ViewModel = viewModel;

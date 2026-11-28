@@ -222,10 +222,11 @@ internal static partial class WorkPanelChecks
             friendScroll.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120) { RoutedEvent = UIElement.MouseWheelEvent });
             Drain();
             Assert(friendScroll.VerticalOffset > 0 && Math.Abs(filesTile.VerticalOffset - filesOffset) < 0.5, "the friend list did not scroll on its own");
-            Assert(Descendants<Button>(list).Count(button => button.IsVisible && Equals(button.ToolTip, "关闭")) == 0
+            Assert(((Button)list.FindName("OverflowClose")).IsVisible
+                    && !Descendants<TextBlock>(list).Any(text => text.IsVisible && text.Text.Contains("点头像看资料", StringComparison.Ordinal))
                     && Descendants<Button>(list).Any(button => button.IsVisible && System.Windows.Automation.AutomationProperties.GetName(button) == "邀请好友")
                     && KeyboardNavigation.GetTabNavigation((DependencyObject)list.FindName("OverflowRoot")) == KeyboardNavigationMode.Continue,
-                "the floating friend list shows a close button, lost the invite entry, or traps Tab");
+                "the floating friend list lacks its close button, retained the redundant hint, lost invite, or traps Tab");
 
             window.Height = 620;
             Pause(120);
@@ -689,6 +690,36 @@ internal static partial class WorkPanelChecks
             Drain();
             Assert(!groupA.Work.IsWatched && groupB.Work.IsWatched,
                 $"switching conversation did not release old group or watch new group (A={groupA.Work.IsWatched}, B={groupB.Work.IsWatched})");
+
+            // Each tile closes independently. The global toggle follows any visible tile, not the last command.
+            var membersTile = (FloatingTile)overview.FindName("FriendsTile");
+            var membersList = (ActivityOverflowView)overview.FindName("FriendsList");
+            var closeWorkspace = (Button)overview.FindName("HideWorkspaceTileButton");
+            var closeMembers = (Button)membersList.FindName("OverflowClose");
+            var global = (System.Windows.Controls.Primitives.ToggleButton)chat.FindName("PanelToggleButton");
+            void ClickTile(Button button) { button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Drain(); }
+            void ClickGlobal() { global.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Drain(); }
+            Assert(Equals(global.ToolTip, "隐藏全部磁贴") && global.IsChecked == true, "visible tiles should show hide-all action");
+            ClickTile(closeWorkspace);
+            Assert(!combinedTile.IsVisible && membersTile.IsVisible && model.IsTilesVisible && groupB.Work.IsWatched
+                && Equals(global.ToolTip, "隐藏全部磁贴"), "closing workspace hid members or changed the next global action");
+            ClickGlobal();
+            Assert(!overview.IsVisible && !model.IsTilesVisible && global.IsChecked == false && Equals(global.ToolTip, "显示全部磁贴"),
+                "partial visibility did not hide all on the global click");
+            ClickGlobal();
+            Assert(combinedTile.IsVisible && membersTile.IsVisible, "show-all did not restore both tiles");
+            ClickTile(closeMembers);
+            Assert(combinedTile.IsVisible && !membersTile.IsVisible && model.IsTilesVisible && Equals(global.ToolTip, "隐藏全部磁贴"),
+                "closing members hid workspace or changed the next global action");
+            model.ShowMembersTile(); Drain();
+            Assert(combinedTile.IsVisible && membersTile.IsVisible, "member reveal did not restore the independently hidden tile");
+            ClickTile(closeMembers);
+            ClickTile(closeWorkspace);
+            Assert(!overview.IsVisible && !groupB.Work.IsWatched && Equals(global.ToolTip, "显示全部磁贴"),
+                "individually closing both tiles did not switch the global action to show-all");
+            ClickGlobal();
+            Assert(combinedTile.IsVisible && membersTile.IsVisible, "global action after two individual closes did not show all");
+            Console.WriteLine("PASS: individual workspace/member tile close, partial hide-all, all-hidden show-all, and member reveal");
 
             // Hiding floating tiles releases the watch; showing them again re-subscribes.
             model.ToggleTiles();

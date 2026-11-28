@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
 using HarnessHub.Client.ViewModels;
@@ -20,5 +21,12 @@ public partial class AddSkillWindow : Window
         };
         PreviewKeyDown += (_, args) => { if (args.Key == Key.Escape) { args.Handled = true; Close(); } };
     }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
+    }
+
     private void OnClose(object sender, RoutedEventArgs args) => Close();
 }

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
 using HarnessHub.Client.ViewModels;
@@ -17,5 +18,12 @@ public partial class SharedMcpEditWindow : Window
         Closed += (_, _) => { model.CloseRequested -= Close; model.Closed(); };
         PreviewKeyDown += (_, args) => { if (args.Key == Key.Escape) { args.Handled = true; Close(); } };
     }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
+    }
+
     private void OnCancel(object sender, RoutedEventArgs args) => Close();
 }

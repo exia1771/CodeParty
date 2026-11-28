@@ -85,8 +85,25 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
 
     public ConnectionState? Connection => Member.ConnectionDot;
 
-    public string StatusLine => string.Join(" · ",
-        new[] { Member.ConnectionText, Member.VisibleStatusText }.Where(part => !string.IsNullOrEmpty(part)));
+    public string StatusLine => FormatStatusLine(Member.ConnectionText, Member.VisibleStatusText);
+
+    /// <summary>Deduplicates dot-separated status tokens preserving order and caps at two items.</summary>
+    internal static string FormatStatusLine(params string?[] sources)
+    {
+        var parts = new List<string>(2);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var source in sources)
+        {
+            if (string.IsNullOrWhiteSpace(source)) continue;
+            foreach (var raw in source.Split(" · ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (raw.Length == 0 || !seen.Add(raw)) continue;
+                parts.Add(raw);
+                if (parts.Count == 2) return string.Join(" · ", parts);
+            }
+        }
+        return string.Join(" · ", parts);
+    }
 
     public bool HasStatusLine => StatusLine.Length > 0;
 

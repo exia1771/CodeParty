@@ -39,19 +39,14 @@ public partial class ConversationBranchesWindow : Window
     protected override void OnClosing(CancelEventArgs args)
     {
         base.OnClosing(args);
-        // Hand off before user32 destroys the active window, after subscribers have had a chance to cancel.
-        // A handoff from Closed can expose another application for a frame before the owner returns.
-        if (args.Cancel || !IsActive || Owner is not { IsVisible: true } owner) return;
-        if (owner.WindowState == WindowState.Minimized) owner.WindowState = WindowState.Normal;
-        owner.Activate();
+        if (!args.Cancel) OwnedWindowFocus.ReturnToOwner(this);
     }
 
     public static ConversationBranchesWindow Open(ConversationBranchesViewModel model, string conversationName, Window? owner)
     {
         if (windows.TryGetValue(model, out var existing))
         {
-            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
-            existing.Activate();
+            OwnedWindowFocus.ActivateAndFocus(existing, owner);
             return existing;
         }
 
@@ -59,6 +54,7 @@ public partial class ConversationBranchesWindow : Window
         windows.Add(model, window);
         model.IsWindowOpen = true;
         window.Show();
+        OwnedWindowFocus.ActivateAndFocus(window, owner);
         return window;
     }
 
@@ -84,6 +80,19 @@ public partial class ConversationBranchesWindow : Window
         if (args.Key != Key.Enter || args.ImeProcessedKey != Key.None || sender is not FrameworkElement { DataContext: ConversationBranchItemViewModel item }) return;
         args.Handled = true;
         if (Model.SaveRenameCommand.CanExecute(item)) Model.SaveRenameCommand.Execute(item);
+    }
+
+    private void OnMemberRowMenuOpened(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: BranchMemberStatusViewModel row } } menu)
+            return;
+        if (Model.FindMember(row.MembershipId) is { } member)
+        {
+            Members.MemberMenu.Build(menu, Model.Group, member, Model.Group.OpenMemberCommand);
+            return;
+        }
+        menu.Items.Clear();
+        menu.IsOpen = false;
     }
 
     private void OnEditorVisibleChanged(object sender, DependencyPropertyChangedEventArgs args)

@@ -173,19 +173,44 @@ async function protectMetadata(root, file, sharedRoot = false) {
     await retryTransient(() => writeFile(ignoreFile, '*\n', { flag: 'wx', mode: 0o600 })).catch(error => { if (error.code !== 'EEXIST') throw error; });
     if (!await secureFile(ignoreFile)) throw unavailable();
   }
-  let directory = root;
-  while (!await statIfPresent(path.join(directory, '.git'))) {
-    const parent = path.dirname(directory);
-    if (parent === directory) return;
-    directory = parent;
+  // An empty .git file/directory is not a repository. Keep the existence scan only as a
+  // cheap candidate gate, then let Git identify the real repository (and fall back to an
+  // enclosing work tree when a nested placeholder breaks the search).
+  let marker = root;
+  for (;;) {
+    if (await statIfPresent(path.join(marker, '.git'))) break;
+    const parent = path.dirname(marker);
+    if (parent === marker) return;
+    marker = parent;
   }
-  const env = { ...process.env };
+  const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_PREFIX',
     'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[key];
-  const options = { cwd: root, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 };
-  const tracked = await exec('git', ['ls-files', '--', sharedRoot ? '.' : '.harness'], options).catch(() => { throw unavailable(); });
+  const gitTop = async directory => {
+    try {
+      const result = await exec('git', ['rev-parse', '--show-toplevel'],
+        { cwd: directory, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 });
+      return result.stdout.trim() || null;
+    } catch (error) {
+      const stderr = String(error?.stderr ?? error?.message ?? '');
+      if (error?.code === 128 && /^fatal: (?:not a git repository|invalid gitfile format)/m.test(stderr)) return null;
+      throw unavailable();
+    }
+  };
+  let repository = await gitTop(root);
+  if (!repository) {
+    const parent = path.dirname(marker);
+    if (parent !== marker) repository = await gitTop(parent);
+  }
+  if (!repository) return;
+  const relativeRoot = path.relative(repository, root);
+  if (relativeRoot.startsWith('..') || path.isAbsolute(relativeRoot)) throw unavailable();
+  const relativeFile = path.relative(repository, file);
+  const harness = sharedRoot ? relativeRoot || '.' : path.posix.join(relativeRoot.split(path.sep).join('/'), '.harness');
+  const options = { cwd: repository, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 };
+  const tracked = await exec('git', ['ls-files', '--', harness], options).catch(() => { throw unavailable(); });
   if (tracked.stdout.trim()) throw conflict();
-  await exec('git', ['check-ignore', '--quiet', '--', path.relative(root, file)], options).catch(() => { throw unavailable(); });
+  await exec('git', ['check-ignore', '--quiet', '--', relativeFile], options).catch(() => { throw unavailable(); });
 }
 
 // Atomic replacement means readers needn't hold the write lock. Recheck the

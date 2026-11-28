@@ -266,12 +266,23 @@ internal static class FriendReceiversChecks
         Assert(string.IsNullOrEmpty(choice.WorkspacePath) && choice.EffectiveWorkspacePath is null && !choice.CanBrowseWorkspace,
             "legacy connector without device fingerprint unexpectedly inherited local default or enabled local browse");
 
-        // Switching back to local Windows re-applies bottom local default; switching to remote POSIX clears it again.
+        // Switching back to local Windows re-applies bottom local default. A POSIX receiver gets
+        // the shared Windows folder as a candidate and must verify it natively (the local WSL
+        // host is not provable from the endpoint profile).
         choice.SelectedConnector = localOption;
         Assert(choice.WorkspacePath == @"D:\UnifiedLocal", "switching back to local Windows did not re-apply bottom default");
         choice.SelectedConnector = remotePosixOption;
-        Assert(string.IsNullOrEmpty(choice.WorkspacePath) && choice.EffectiveWorkspacePath is null,
-            "switching from local Windows to remote POSIX kept an incompatible Windows path");
+        Assert(choice.WorkspacePath == @"D:\UnifiedLocal" && choice.EffectiveWorkspacePath == @"D:\UnifiedLocal",
+            "POSIX receiver must receive the shared Windows folder as a verification candidate");
+        Assert(choice.RequiresRemoteDirectoryVerification,
+            "a shared folder inherited by a POSIX receiver must require native verification");
+        choice.WorkspacePath = "/home/fixture/custom";
+        Assert(choice.EffectiveWorkspacePath == "/home/fixture/custom",
+            "an explicitly typed POSIX path must be preserved");
+        choice.SelectedConnector = localOption;
+        Assert(choice.EffectiveWorkspacePath == @"D:\UnifiedLocal",
+            "switching to a Windows receiver must reset an incompatible POSIX path");
+        choice.SelectedConnector = remotePosixOption;
 
         // Browse remote directories via BrowseReceiverDirectoriesAsync:
         // verify confirmation is disabled while loading and on failure, with status + retry preserved.

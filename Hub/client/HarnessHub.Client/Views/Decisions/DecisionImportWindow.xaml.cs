@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
 using HarnessHub.Client.ViewModels.Decisions;
@@ -26,6 +27,12 @@ public partial class DecisionImportWindow : Window
                 Close();
             }
         };
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
     }
 
     private void OnClose(object sender, RoutedEventArgs args) => Close();

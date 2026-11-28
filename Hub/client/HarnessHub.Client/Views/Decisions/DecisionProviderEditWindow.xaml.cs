@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
@@ -41,6 +42,12 @@ public partial class DecisionProviderEditWindow : Window
                 Close();
             }
         };
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
     }
 
     private void OnCancel(object sender, RoutedEventArgs args) => Close();

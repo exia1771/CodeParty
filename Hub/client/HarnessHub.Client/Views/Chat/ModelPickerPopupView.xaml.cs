@@ -112,9 +112,17 @@ public partial class ModelPickerPopupView : UserControl
 
     public void FocusDefault()
     {
+        if (!IsVisible || Window.GetWindow(this) is not { IsVisible: true }) return;
         if (!SearchBox.IsLoaded)
         {
-            Dispatcher.BeginInvoke(DispatcherPriority.Input, () => FocusDefault());
+            RoutedEventHandler? onLoaded = null;
+            onLoaded = (_, _) =>
+            {
+                SearchBox.Loaded -= onLoaded;
+                if (IsVisible && Window.GetWindow(this) is { IsVisible: true, IsActive: true })
+                    SearchBox.Focus();
+            };
+            SearchBox.Loaded += onLoaded;
             return;
         }
         SearchBox.Focus();

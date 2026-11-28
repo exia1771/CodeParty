@@ -42,6 +42,7 @@ public static class OverviewRingChecks
         Stage("missing information", CheckMissingInformation);
         Stage("all-member progress scroll", () => CheckUnknownAndOverflowDock(screenshots));
         Stage("member session menu", () => CheckMemberSessionMenu(screenshots));
+        Stage("workspace request vs confirmed status", CheckWorkspaceRequestVsConfirmedStatus);
         Stage("direct panel", () => CheckDirectPanel(screenshots));
         Stage("conversation switch", CheckConversationSwitch);
         // Last: it swaps palettes for the dark / high-contrast shots.
@@ -259,7 +260,7 @@ public static class OverviewRingChecks
             AssertMergedLayout(panel);
             // Docked: no header button at all (the chat header's panel toggle collapses it); the floating dialog keeps 关闭.
             Assert(panel.FindName("CloseButton") is null, "docked panel contains a close button");
-            Assert(((TextBox)panel.FindName("FolderNameText")).Text == "固定全景仓库", "folder card did not show the group folder name");
+            Assert(((TextBox)panel.FindName("FolderNameText")).Text == FixedFolder("固定全景仓库"), "folder card did not show the full group folder path");
             // Member operations now live in the progress popup, outside the overview panel.
             var text = Descendants<TextBlock>(panel).Where(block => block.IsVisible).Select(block => block.Text).ToArray();
             Assert(!text.Any(line => line.Contains("群里的好友", StringComparison.Ordinal) || line.Contains("执行进行中", StringComparison.Ordinal)
@@ -292,14 +293,15 @@ public static class OverviewRingChecks
             Assert(invite.IsVisible && IsInside(invite, dock, dock), "invite button left the member progress view");
             invite.Command!.Execute(null); Assert(fixture.Invites == 1, "existing invite action was lost");
 
-            // Folder card (formerly 群资源): only 更换文件夹… — no session picker, status, explanation or group-wide restart.
+            // Folder card has change-folder and independent hide actions, no session picker or group-wide restart.
             var card = (Border)panel.FindName("FolderBindingCard");
             Assert(panel.FindName("FolderNameText") is TextBox && panel.FindName("FolderPathText") is TextBlock, "the folder card lost its folder name or the path tooltip");
             Assert(!Descendants<ComboBox>(card).Any() && !Descendants<Expander>(card).Any()
                 && !Descendants<Button>(card).Any(button => button.IsVisible && AutomationProperties.GetName(button) == "重开原生会话（仅此好友·当前分支）")
                 // 2026-11-08 用户恢复群资源入口，群聊和私聊均显示；实际可用性仍由工作区门禁决定。
                 && Descendants<Button>(card).Any(button => button.IsVisible && AutomationProperties.GetName(button) == "更换文件夹…")
-                && !Descendants<Button>(card).Any(button => button.IsVisible && AutomationProperties.GetName(button) != "更换文件夹…"),
+                && Descendants<Button>(card).Any(button => button.IsVisible && AutomationProperties.GetName(button) == "隐藏工作区磁贴")
+                && Descendants<Button>(card).Count(button => button.IsVisible) == 2,
                 "folder card still shows the session picker, explanation, a group-wide restart, or the group folder change");
             Save(backdrop, screenshots, "overview-panel.png");
 
@@ -467,6 +469,215 @@ public static class OverviewRingChecks
         finally { window.Close(); }
     }
 
+    /// <summary>
+    /// Item 8 regression: CreateGroup shared/per-friend folder DTO pass-through + post-create workspace status
+    /// never confuses "pending/requested" with "switched/ready", surfaces actual-vs-requested mismatches and failures,
+    /// and clears only once all members confirm equivalent paths (including Windows &lt;-&gt; WSL /mnt/&lt;drive&gt;).
+    /// </summary>
+    private static void CheckWorkspaceRequestVsConfirmedStatus()
+    {
+        const string localFp = "item8-local-device-fp";
+        const string targetWin = @"D:\Develop\Item8Target";
+        const string targetWsl = "/mnt/d/Develop/Item8Target";
+        const string defaultWsl = "/home/fixture/default-workspace";
+
+        // 1. CreateGroupViewModel DTO pass-through for 2 friends (local Windows + WSL POSIX) with non-default shared folder + per-friend override.
+        var winFriend = Friend("本地甲", 0, 0, 0, 0, null, null);
+        var wslFriend = Friend("WSL乙", 0, 0, 0, 0, null, null);
+        var winConnector = new HarnessHub.Contracts.Admin.ConnectorView
+        {
+            ConnectorId = Guid.NewGuid(), AgentId = winFriend.AgentId!.Value, EntryType = "receiver",
+            HarnessName = "Codex", DisplayName = "Windows本机", ReceiverPathKind = "windows",
+            ReceiverDefaultWorkspace = @"C:\DefaultWin", ReceiverDeviceFingerprint = localFp,
+            IsReceiverOnline = true, CanInvite = true, ProjectAllowlist = [], Capabilities = ["http"], ActiveTokenCount = 1
+        };
+        var wslConnector = new HarnessHub.Contracts.Admin.ConnectorView
+        {
+            ConnectorId = Guid.NewGuid(), AgentId = wslFriend.AgentId!.Value, EntryType = "receiver",
+            HarnessName = "Antigravity", DisplayName = "WSL工作站", ReceiverPathKind = "posix",
+            ReceiverDefaultWorkspace = defaultWsl, ReceiverBrowseRoots = ["/mnt/d/Develop"],
+            IsReceiverOnline = true, CanInvite = true, ProjectAllowlist = [], Capabilities = ["http"], ActiveTokenCount = 1
+        };
+        var form = new CreateGroupViewModel { Name = "目录透传验证群" };
+        form.Offer([winFriend, wslFriend], [winConnector, wslConnector], localDeviceFingerprint: localFp);
+        form.Folder = targetWin;
+        var verified = new Dictionary<(Guid, Guid), string>
+        {
+            [(wslFriend.AgentId!.Value, wslConnector.ConnectorId)] = targetWsl
+        };
+        var selections = form.BuildSelections(null, verified);
+        Assert(selections.Count == 2
+            && selections.Single(s => s.AgentId == winFriend.AgentId).WorkspacePath == targetWin
+            && selections.Single(s => s.AgentId == wslFriend.AgentId).WorkspacePath == targetWsl,
+            "CreateGroup BuildSelections dropped shared/verified workspace paths for one of the two friends");
+
+        // Per-friend explicit override AND remote-picker selected path must win over shared folder and survive later Folder edits.
+        var winChoice = form.Choices.Single(c => c.Friend.AgentId == winFriend.AgentId);
+        var wslChoice = form.Choices.Single(c => c.Friend.AgentId == wslFriend.AgentId);
+        winChoice.WorkspacePath = @"D:\Develop\OnlyWinCustom";
+        wslChoice.ApplyRemotePickedWorkspace(wslConnector.ConnectorId, "/srv/remote-picked-repo");
+        form.Folder = @"D:\Develop\AnotherSharedFolder";
+        var customSelections = form.BuildSelections(null, null);
+        Assert(customSelections.Single(s => s.AgentId == winFriend.AgentId).WorkspacePath == @"D:\Develop\OnlyWinCustom"
+            && customSelections.Single(s => s.AgentId == wslFriend.AgentId).WorkspacePath == "/srv/remote-picked-repo"
+            && wslChoice.IsPickedFromRemoteDirectoryPicker
+            && !wslChoice.RequiresRemoteDirectoryVerification,
+            "changing shared folder overwrote an explicit custom or remote-picked member workspace path");
+
+        // 2. Post-create OverviewPanel workspace status: pending != switched; mismatch & failure surfaced; ready clears.
+        var gateway = new ServiceGateway(
+            ContextMenuServiceProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            ContextMenuServiceProxy.Make<IAdminService>((method, _) => throw new NotSupportedException(method.Name)),
+            ContextMenuServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)));
+        var group = new GroupViewModel("目录状态群", "", [Colors.CadetBlue, Colors.SteelBlue], [winFriend, wslFriend], new Channel())
+        {
+            ProjectId = Guid.NewGuid(),
+            Overview = ProjectOverviewViewModel.FromSessions("全部好友", [winFriend, wslFriend])
+        };
+        group.ApplyDetails(group.Name, targetWin, null, 1);
+        group.SetOverviewScopes([OverviewScope.WholeGroup]);
+        var workspace = new ConversationWorkspaceViewModel(gateway, group.ProjectId!.Value);
+        group.SetWorkspaceSessions(workspace);
+
+        static MemberView MakeMember(MemberViewModel friend, ReceiverWorkspaceView ws) => new()
+        {
+            AgentId = friend.AgentId!.Value, MembershipId = friend.MembershipId!.Value, ParticipationConnectorId = Guid.NewGuid(),
+            Name = friend.Name, Role = "developer", Responsibilities = "", Permissions = [], Archived = false, Version = 1, ActiveRunCount = 0,
+            Workspace = ws,
+            Receiver = new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle,
+                ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            }
+        };
+
+        var req1 = Guid.NewGuid();
+        var req2 = Guid.NewGuid();
+        workspace.ApplyMembers([
+            MakeMember(winFriend, new ReceiverWorkspaceView { Generation = 1, RequestId = req1, HistoryAfterEventSeq = 0, State = "pending", RequestedPath = targetWin }),
+            MakeMember(wslFriend, new ReceiverWorkspaceView { Generation = 1, RequestId = req2, HistoryAfterEventSeq = 0, State = "pending", RequestedPath = targetWsl })
+        ]);
+
+        var fixture = new ShellFixture(group);
+        var (window, _, panel) = Show(fixture, 360, 700, "Item 8 workspace status");
+        try
+        {
+            var statusBox = (TextBox)panel.FindName("FolderWorkspaceStatusText");
+            Assert(statusBox.IsVisible && workspace.FolderWorkspaceStatusTone == "pending"
+                && statusBox.Text.Contains("已请求，等待接入端确认", StringComparison.Ordinal)
+                && workspace.Members[0].StatusText.Contains("已请求工作区", StringComparison.Ordinal),
+                $"pending workspace was misrepresented as switched: visible={statusBox.IsVisible}, text='{statusBox.Text}'");
+
+            // Receiver 2 erroneously stayed in default directory instead of targetWsl -> mismatch must surface!
+            workspace.ApplyMembers([
+                MakeMember(winFriend, new ReceiverWorkspaceView
+                {
+                    Generation = 1, RequestId = req1, HistoryAfterEventSeq = 0, State = "ready", RequestedPath = targetWin,
+                    Applied = new ReceiverWorkspaceReport { Generation = 1, RequestId = req1, State = "ready", ActualPath = targetWin }
+                }),
+                MakeMember(wslFriend, new ReceiverWorkspaceView
+                {
+                    Generation = 1, RequestId = req2, HistoryAfterEventSeq = 0, State = "ready", RequestedPath = targetWsl,
+                    Applied = new ReceiverWorkspaceReport { Generation = 1, RequestId = req2, State = "ready", ActualPath = defaultWsl }
+                })
+            ]);
+            workspace.SelectedMember = workspace.Members.Single(m => m.MembershipId == wslFriend.MembershipId);
+            Drain();
+            Assert(statusBox.IsVisible && workspace.FolderWorkspaceStatusTone == "fail"
+                && statusBox.Text.Contains("实际目录与所选不一致", StringComparison.Ordinal)
+                && workspace.SelectedMember!.StatusText.Contains(defaultWsl, StringComparison.Ordinal)
+                && group.FolderDisplayPath == defaultWsl,
+                $"default-directory fallback was hidden by Repository or marked ready: text='{statusBox.Text}', path='{group.FolderDisplayPath}'");
+
+            // Explicit failure surfaces cleanly.
+            workspace.ApplyMembers([
+                MakeMember(winFriend, new ReceiverWorkspaceView
+                {
+                    Generation = 1, RequestId = req1, HistoryAfterEventSeq = 0, State = "ready", RequestedPath = targetWin,
+                    Applied = new ReceiverWorkspaceReport { Generation = 1, RequestId = req1, State = "ready", ActualPath = targetWin }
+                }),
+                MakeMember(wslFriend, new ReceiverWorkspaceView
+                {
+                    Generation = 1, RequestId = req2, HistoryAfterEventSeq = 0, State = "failed", RequestedPath = targetWsl,
+                    Applied = new ReceiverWorkspaceReport { Generation = 1, RequestId = req2, State = "failed", ErrorCode = "directory_unavailable" }
+                })
+            ]);
+            Drain();
+            Assert(statusBox.IsVisible && workspace.FolderWorkspaceStatusTone == "fail"
+                && statusBox.Text.Contains("工作区切换失败", StringComparison.Ordinal),
+                $"failed workspace switch did not surface error: text='{statusBox.Text}'");
+
+            // Both confirm equivalent paths (Windows D:\Develop\Item8Target + WSL /mnt/d/Develop/Item8Target) -> confirmed & clean!
+            workspace.ApplyMembers([
+                MakeMember(winFriend, new ReceiverWorkspaceView
+                {
+                    Generation = 1, RequestId = req1, HistoryAfterEventSeq = 0, State = "ready", RequestedPath = targetWin,
+                    Applied = new ReceiverWorkspaceReport { Generation = 1, RequestId = req1, State = "ready", ActualPath = targetWin }
+                }),
+                MakeMember(wslFriend, new ReceiverWorkspaceView
+                {
+                    Generation = 1, RequestId = req2, HistoryAfterEventSeq = 0, State = "ready", RequestedPath = targetWin,
+                    Applied = new ReceiverWorkspaceReport { Generation = 1, RequestId = req2, State = "ready", ActualPath = targetWsl }
+                })
+            ]);
+            Drain();
+            Assert(!statusBox.IsVisible && workspace.FolderWorkspaceStatusText is null && workspace.FolderWorkspaceStatusTone == "idle"
+                && workspace.Members.All(m => m.StatusText == "会话已就绪"),
+                $"confirmed equivalent Windows/WSL workspaces did not clear pending/mismatch state: text='{statusBox.Text}'");
+
+            // Path comparison edge cases: Windows<->WSL drive equivalence is case-insensitive, while ordinary POSIX paths
+            // preserve case sensitivity and literal backslashes (valid POSIX filename characters).
+            Assert(ConversationWorkspaceViewModel.WorkspacePathsEquivalent(@"D:\Develop\CodeParty", "/mnt/d/develop/codeparty")
+                && ConversationWorkspaceViewModel.WorkspacePathsEquivalent(@"D:\Develop\CodeParty\", "/mnt/d/Develop/CodeParty/")
+                && !ConversationWorkspaceViewModel.WorkspacePathsEquivalent("/home/dev/App", "/home/dev/app")
+                && !ConversationWorkspaceViewModel.WorkspacePathsEquivalent(@"/home/dev/a\b", "/home/dev/a/b")
+                && ConversationWorkspaceViewModel.WorkspacePathsEquivalent(@"/home/dev/a\b", @"/home/dev/a\b/"),
+                "workspace path equivalence mishandled POSIX case sensitivity, POSIX backslashes, or Windows<->WSL drive mapping");
+
+            // When the viewed branch specifies a WorkspacePath but ResolveMemberWorkspace is null (unconfirmed member),
+            // pending status must stay visible instead of collapsing to idle.
+            var branchId = Guid.NewGuid();
+            var branchGateway = new ServiceGateway(
+                ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name switch
+                {
+                    nameof(IQueryService.GetConversationBranchesAsync) => Task.FromResult(new HarnessHub.Contracts.Branches.ConversationBranchesView
+                    {
+                        ProjectId = group.ProjectId!.Value,
+                        ActiveBranchId = branchId,
+                        BranchRevision = 1,
+                        Branches =
+                        [
+                            new HarnessHub.Contracts.Branches.ConversationBranchView
+                            {
+                                BranchId = branchId, ProjectId = group.ProjectId!.Value, Ordinal = 1, Title = "新分支",
+                                IsActive = true, MessageCount = 0, Version = 1,
+                                WorkspacePath = targetWin, WorkspaceFolderLocked = false,
+                                CreatedAt = DateTimeOffset.UtcNow, LastActiveAt = DateTimeOffset.UtcNow
+                            }
+                        ]
+                    }),
+                    _ => throw new NotSupportedException(method.Name)
+                }),
+                ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+                ContextMenuServiceProxy.Make<IAdminService>((method, _) => throw new NotSupportedException(method.Name)),
+                ContextMenuServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)));
+            using var branches = new HarnessHub.Client.ViewModels.Branches.ConversationBranchesViewModel(branchGateway, group.ProjectId!.Value, group);
+            group.SetBranches(branches);
+            branches.RefreshAsync().GetAwaiter().GetResult();
+            workspace.ApplyMembers([
+                MakeMember(winFriend, new ReceiverWorkspaceView { Generation = 1, RequestId = req1, HistoryAfterEventSeq = 0, State = "ready", RequestedPath = targetWin, BranchId = Guid.NewGuid() }),
+                MakeMember(wslFriend, new ReceiverWorkspaceView { Generation = 1, RequestId = req2, HistoryAfterEventSeq = 0, State = "ready", RequestedPath = targetWsl, BranchId = Guid.NewGuid() })
+            ]);
+            Drain();
+            Assert(statusBox.IsVisible && workspace.FolderWorkspaceStatusTone == "pending"
+                && statusBox.Text.Contains("等待接入端确认", StringComparison.Ordinal),
+                $"unconfirmed viewed branch workspace with null ResolveMemberWorkspace hid pending status: text='{statusBox.Text}', tone='{workspace.FolderWorkspaceStatusTone}'");
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS: create-group folder DTO pass-through and honest post-create workspace status (pending vs mismatch vs failed vs confirmed)");
+    }
+
     /// <summary>A private chat keeps the folder/work panel and one-friend progress view without invite.</summary>
     private static void CheckDirectPanel(string? screenshots)
     {
@@ -482,7 +693,7 @@ public static class OverviewRingChecks
         try
         {
             AssertMergedLayout(panel);
-            Assert(((TextBox)panel.FindName("FolderNameText")).Text == "固定私聊文件夹" && !Descendants<ComboBox>(panel).Any(box => box.IsVisible),
+            Assert(((TextBox)panel.FindName("FolderNameText")).Text == FixedFolder("固定私聊文件夹") && !Descendants<ComboBox>(panel).Any(box => box.IsVisible),
                 "private page lost its folder or exposed an unrelated group-member selector");
             Assert(group.Overview!.Input.FullText.Contains("1.2k", StringComparison.Ordinal) || group.Overview.Input.FullText.Contains("1200", StringComparison.Ordinal),
                 "private overview used latest-turn or lifetime amounts instead of its native session");
@@ -520,7 +731,7 @@ public static class OverviewRingChecks
         {
             void CheckShown(string folder, int avatars, bool invite)
             {
-                Assert(((TextBox)panel.FindName("FolderNameText")).Text == folder && AvatarButtons(panel).Count(button => button.IsVisible) == avatars
+                Assert(((TextBox)panel.FindName("FolderNameText")).Text == FixedFolder(folder) && AvatarButtons(panel).Count(button => button.IsVisible) == avatars
                     && Descendants<Button>(MemberProgress(panel)).Any(button => button.IsVisible && AutomationProperties.GetName(button) == "邀请好友") == invite,
                     "switching conversations kept the other conversation's folder or friends");
                 AssertMergedLayout(panel);

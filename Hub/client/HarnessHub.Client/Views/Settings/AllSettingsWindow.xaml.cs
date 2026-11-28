@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
 using HarnessHub.Client.ViewModels;
@@ -126,6 +127,12 @@ public partial class AllSettingsWindow : Window
             decisionPresets.EditorRequested += ShowDecisionPresetEditor;
             Closed += (_, _) => decisionPresets.EditorRequested -= ShowDecisionPresetEditor;
         }
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
     }
 
     private void ShowDecisionProviderEditor(DecisionProviderEditorViewModel editor)

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
 using HarnessHub.Client.ViewModels;
@@ -25,6 +26,12 @@ public partial class RemoteDirectoryPickerWindow : Window
 
         Loaded += (_, _) => _ = model.LoadAsync();
         Closed += (_, _) => model.Dispose();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
     }
 
     public string? SelectedPath { get; private set; }

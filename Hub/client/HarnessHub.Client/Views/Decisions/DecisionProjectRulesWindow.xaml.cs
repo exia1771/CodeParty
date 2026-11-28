@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
 using HarnessHub.Client.ViewModels.Decisions;
@@ -53,6 +54,12 @@ public partial class DecisionProjectRulesWindow : Window
         };
     }
 
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
+    }
+
     private void OnClose(object sender, RoutedEventArgs args) => Close();
 
     private void ShowEditor(DecisionRuleSetEditorViewModel editor)
@@ -63,15 +70,12 @@ public partial class DecisionProjectRulesWindow : Window
             return;
         }
 
-        var window = new DecisionRuleSetEditWindow(editor) { Owner = this };
+        var window = new DecisionRuleSetEditWindow(editor) { Owner = this, ShowActivated = ShowActivated };
         window.SourceInitialized += (_, _) => applyTitleBar(window);
-        window.Closed += (_, _) =>
-        {
-            editorWindow = null;
-            if (IsVisible) Activate();
-        };
+        window.Closed += (_, _) => editorWindow = null;
         editorWindow = window;
         window.Show();
+        OwnedWindowFocus.ActivateAndFocus(window, this);
     }
 
     private void ShowImport(DecisionImportViewModel import)
@@ -82,20 +86,13 @@ public partial class DecisionProjectRulesWindow : Window
             return;
         }
 
-        var window = new DecisionImportWindow(import) { Owner = this };
+        var window = new DecisionImportWindow(import) { Owner = this, ShowActivated = ShowActivated };
         window.SourceInitialized += (_, _) => applyTitleBar(window);
-        window.Closed += (_, _) =>
-        {
-            importWindow = null;
-            if (IsVisible) Activate();
-        };
+        window.Closed += (_, _) => importWindow = null;
         importWindow = window;
         window.Show();
+        OwnedWindowFocus.ActivateAndFocus(window, this);
     }
 
-    private static void Restore(Window window)
-    {
-        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
-        window.Activate();
-    }
+    private void Restore(Window window) => OwnedWindowFocus.ActivateAndFocus(window, this);
 }

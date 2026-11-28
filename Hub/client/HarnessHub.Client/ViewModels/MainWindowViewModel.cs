@@ -53,7 +53,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     private bool isOverviewOpen;
     private bool isRailExpanded;
     private bool isCompact;
-    private bool isRightPanelPreferred = true;
+    private bool isWorkspaceTileVisible = true;
+    private bool isMembersTileVisible = true;
     private readonly ShellLayoutStore layoutStore;
     private readonly OverviewTileLayoutStore tileLayoutStore;
     private bool isCreateGroupOpen;
@@ -138,7 +139,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         ShellLayoutStore.Shared = layoutStore;
         tileLayoutStore = new OverviewTileLayoutStore(avatars.DataDirectory);
         OverviewTileLayoutStore.Shared = tileLayoutStore;
-        isRightPanelPreferred = layoutStore.Current.RightPanelVisible;
+        isWorkspaceTileVisible = isMembersTileVisible = layoutStore.Current.RightPanelVisible;
         Search = new ConversationSearchViewModel(gateway, attachments);
         Settings = new SettingsViewModel();
         InitializeRail();
@@ -780,25 +781,38 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     /// <summary>The chat header toggle controls floating overview tiles visibility at every width.</summary>
     public bool ShowsTilesToggle => true;
 
-    /// <summary>True while the three floating overview tiles are shown over the chat area.</summary>
-    public bool IsTilesVisible => IsRightPanelPreferred;
+    /// <summary>True when at least one floating tile is visible in this window.</summary>
+    public bool IsTilesVisible => IsWorkspaceTileVisible || IsMembersTileVisible;
+    public bool IsWorkspaceTileVisible => isWorkspaceTileVisible;
+    public bool IsMembersTileVisible => isMembersTileVisible;
 
-    public void ToggleTiles() => IsRightPanelPreferred = !IsRightPanelPreferred;
+    public void ToggleTiles() => IsRightPanelPreferred = !IsTilesVisible;
+    public void HideWorkspaceTile() => SetTileVisibility(false, isMembersTileVisible);
+    public void HideMembersTile() => SetTileVisibility(isWorkspaceTileVisible, false);
+    public void ShowMembersTile() => SetTileVisibility(isWorkspaceTileVisible, true);
 
-    /// <summary>
-    /// The user's choice to show the three floating overview tiles over the chat area (without altering chat width).
-    /// Remembered per user in the data directory (<see cref="ShellLayoutStore"/>).
-    /// </summary>
+    /// <summary>The global tile toggle and persisted aggregate preference.</summary>
     public bool IsRightPanelPreferred
     {
-        get => isRightPanelPreferred;
-        set
+        get => IsTilesVisible;
+        set => SetTileVisibility(value, value);
+    }
+
+    private void SetTileVisibility(bool workspace, bool members)
+    {
+        var before = IsTilesVisible;
+        var workspaceChanged = isWorkspaceTileVisible != workspace;
+        var membersChanged = isMembersTileVisible != members;
+        isWorkspaceTileVisible = workspace;
+        isMembersTileVisible = members;
+        if (workspaceChanged) OnPropertyChanged(nameof(IsWorkspaceTileVisible));
+        if (membersChanged) OnPropertyChanged(nameof(IsMembersTileVisible));
+        if (before != IsTilesVisible)
         {
-            if (SetProperty(ref isRightPanelPreferred, value))
-            {
-                OnPropertyChanged(nameof(IsTilesVisible));
-                _ = layoutStore.UpdateAsync(preferences => preferences with { RightPanelVisible = value });
-            }
+            OnPropertyChanged(nameof(IsRightPanelPreferred));
+            OnPropertyChanged(nameof(IsTilesVisible));
+            var visible = IsTilesVisible;
+            _ = layoutStore.UpdateAsync(preferences => preferences with { RightPanelVisible = visible });
         }
     }
 

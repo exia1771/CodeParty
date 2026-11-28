@@ -29,6 +29,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     private readonly ServiceGateway gateway;
     internal ServiceGateway BrowserPreviewGateway => gateway;
+    internal GroupViewModel Group => group;
+    internal MemberViewModel? FindMember(Guid membershipId) =>
+        group.Members.FirstOrDefault(item => item.MembershipId == membershipId);
     public bool SupportsBrowserPreviews => gateway.SupportsBrowserPreviews;
     private readonly Guid projectId;
     private readonly GroupViewModel group;

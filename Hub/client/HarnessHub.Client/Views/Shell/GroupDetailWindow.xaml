@@ -78,7 +78,10 @@
                             <ItemsControl x:Name="MemberList" ItemsSource="{Binding DetailMembers}" Focusable="False" AutomationProperties.Name="群里的好友">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Style="{StaticResource Secondary.FlatRow}" Padding="14,10" AutomationProperties.Name="{Binding AccessibleName}">
+                                        <Border Style="{StaticResource Secondary.FlatRow}" Background="Transparent" Padding="14,10" AutomationProperties.Name="{Binding AccessibleName}">
+                                            <Border.ContextMenu>
+                                                <ContextMenu Opened="OnMemberMenuOpened" />
+                                            </Border.ContextMenu>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto" />

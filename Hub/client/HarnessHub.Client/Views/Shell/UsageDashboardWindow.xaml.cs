@@ -54,6 +54,12 @@ public partial class UsageDashboardWindow : Window
         };
     }
 
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
+    }
+
     private void OnChartHoverChanged(object? sender, ChartHoverEventArgs e)
     {
         if (e.Tooltip is null)

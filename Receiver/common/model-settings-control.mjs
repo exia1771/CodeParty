@@ -298,9 +298,16 @@ export class ModelSettingsControl {
           }
           return;
         }
+        // Contract reasons only; local causes must not masquerade as a native refusal.
+        // MODEL_SETTINGS_UNAVAILABLE (route changed/busy), workspace state changes and timeouts
+        // are "unavailable"; a native RPC rejection (CODEX_REQUEST_FAILED and friends) is the
+        // only native_rejected. The connector logs stage/method/nativeCode for diagnosis.
         const reason = ['RUNTIME_SETTINGS_INVALID', 'RUNTIME_SETTINGS_UNSUPPORTED', 'CODEX_UNSUPPORTED',
           'CLAUDE_UNSUPPORTED', 'ANTIGRAVITY_UNSUPPORTED', 'ACP_UNSUPPORTED'].includes(code) ? 'unsupported'
-          : ['RUNTIME_SETTINGS_UNCONFIRMED', 'PROTOCOL_MISMATCH'].includes(code) ? 'unconfirmed' : 'native_rejected';
+          : ['RUNTIME_SETTINGS_UNCONFIRMED', 'PROTOCOL_MISMATCH'].includes(code) ? 'unconfirmed'
+          : ['MODEL_SETTINGS_UNAVAILABLE', 'WORKSPACE_UNAVAILABLE', 'WORKSPACE_STATE_CONFLICT', 'WORKSPACE_BUSY', 'TIMEOUT',
+            'PEER_CLOSED', 'PROCESS_EXIT', 'CODEX_AUTH_REQUIRED', 'AUTH_REQUIRED', 'CLEANUP_FAILED'].includes(code) ? 'unavailable'
+          : 'native_rejected';
         if (current()) this.states.set(key, { sessionId, revision: target.revision, sig, target, state: 'failed', error: reason });
       }
     })();
@@ -442,6 +449,11 @@ export class ModelSettingsControl {
   }
 
   async sync({ hub, instanceId, renew, routes, apply }) {
+    if (!this.enabled) return;
+    // A caller at an input boundary can arrive while a periodic exchange is in flight. That
+    // exchange may predate the saved intent, so wait for it and read again instead of
+    // returning its stale view (one merged follow-up batch, not an unbounded queue).
+    if (this.syncing) await this.syncing.catch(() => {});
     if (!this.enabled) return;
     if (this.syncing) return this.syncing;
     const operation = (async () => {

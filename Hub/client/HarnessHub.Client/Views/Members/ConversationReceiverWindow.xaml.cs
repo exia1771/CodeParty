@@ -14,7 +14,11 @@ public partial class ConversationReceiverWindow : Window
     internal ConversationReceiverWindow(Window? owner, ConversationReceiverPickerViewModel model)
     {
         InitializeComponent();
-        if (owner is { IsLoaded: true }) Owner = owner;
+        if (owner is { IsLoaded: true })
+        {
+            Owner = owner;
+            ShowActivated = owner.ShowActivated;
+        }
         else WindowStartupLocation = WindowStartupLocation.CenterScreen;
         this.model = model;
         DataContext = model;
@@ -29,8 +33,7 @@ public partial class ConversationReceiverWindow : Window
             if (existing.model.IsScopeCurrent || existing.model.IsSaving)
             {
                 model.Dispose();
-                if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
-                existing.Activate();
+                OwnedWindowFocus.ActivateAndFocus(existing, owner);
                 return;
             }
             existing.Close();
@@ -42,6 +45,7 @@ public partial class ConversationReceiverWindow : Window
             if (Windows.TryGetValue(key, out var current) && ReferenceEquals(current, window)) Windows.Remove(key);
         };
         window.Show();
+        OwnedWindowFocus.ActivateAndFocus(window, owner);
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
@@ -58,6 +62,7 @@ public partial class ConversationReceiverWindow : Window
     {
         base.OnClosing(e);
         if (model.IsSaving) e.Cancel = true;
+        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
     }
 
     protected override void OnClosed(EventArgs e)

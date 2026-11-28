@@ -1,4 +1,7 @@
+using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Members;
@@ -23,7 +26,88 @@ internal static class MemberRuntimeCardChecks
         CheckThroughput();
         CheckHistoricalRuntime();
         CheckCurrentStepBlock();
-        Console.WriteLine("PASS: shared member runtime card adapter keeps cache 0/100/99.9/unknown/zero-input distinct, shows empty members as dashes, middle-ellipsizes models, marks stale values and derives output throughput only from a complete sample");
+        CheckStatusLineDedupCapAndLeftAlignment();
+        Console.WriteLine("PASS: shared member runtime card adapter keeps cache 0/100/99.9/unknown/zero-input distinct, shows empty members as dashes, middle-ellipsizes models, marks stale values, deduplicates/left-aligns hover status line and derives output throughput only from a complete sample");
+    }
+
+    private static void CheckStatusLineDedupCapAndLeftAlignment()
+    {
+        Assert(MemberRuntimeCardViewModel.FormatStatusLine("已连上 · 待命", "自动接收 · 待命") == "已连上 · 待命",
+            "duplicate status tokens were not deduplicated and capped at 2");
+        Assert(MemberRuntimeCardViewModel.FormatStatusLine("已连上 · 正在启动", "自动接收 · 连接中") == "已连上 · 正在启动",
+            "more than 2 distinct status tokens were not capped at 2");
+        Assert(MemberRuntimeCardViewModel.FormatStatusLine("已连上", "待命 · 自动接收") == "已连上 · 待命",
+            "secondary status token did not fill the second slot cleanly");
+        Assert(MemberRuntimeCardViewModel.FormatStatusLine("待命 · 待命", "待命") == "待命",
+            "identical tokens across sources were not deduplicated to a single item");
+
+        var member = new MemberViewModel("哈基米", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid()
+        };
+        member.UpdateConnection(1, DateTimeOffset.UtcNow, true);
+        member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Idle,
+            ReportedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+
+        var card = new MemberRuntimeCardViewModel(member, null);
+        var parts = card.StatusLine.Split(" · ", StringSplitOptions.RemoveEmptyEntries);
+        Assert(parts.Length is >= 1 and <= 2 && parts.Distinct(StringComparer.Ordinal).Count() == parts.Length,
+            $"hover card StatusLine violated dedup/max-2 rule: '{card.StatusLine}'");
+
+        var host = new ContentPresenter
+        {
+            Content = card,
+            ContentTemplate = (DataTemplate)Application.Current.FindResource("MemberRuntimeCardTemplate")
+        };
+        var window = new Window
+        {
+            Content = host,
+            Width = 360,
+            Height = 420,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Title = "Hover card alignment check"
+        };
+        window.Show();
+        try
+        {
+            var frame = new DispatcherFrame();
+            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => frame.Continue = false);
+            Dispatcher.PushFrame(frame);
+            window.UpdateLayout();
+
+            var nameText = FindNamed<TextBlock>(host, "NameText") ?? throw new InvalidOperationException("Missing NameText in MemberRuntimeCardTemplate");
+            var statusText = FindNamed<TextBlock>(host, "StatusLineText") ?? throw new InvalidOperationException("Missing StatusLineText in MemberRuntimeCardTemplate");
+            Assert(statusText.HorizontalAlignment == HorizontalAlignment.Left,
+                $"StatusLineText HorizontalAlignment expected Left, got {statusText.HorizontalAlignment}");
+            var nameLeft = nameText.TranslatePoint(new Point(0, 0), host).X;
+            var statusLeft = statusText.TranslatePoint(new Point(0, 0), host).X;
+            Assert(Math.Abs(statusLeft - nameLeft) < 0.5,
+                $"StatusLineText is misaligned relative to NameText (nameX={nameLeft:0.##}, statusX={statusLeft:0.##})");
+        }
+        finally
+        {
+            window.Close();
+        }
+        Console.WriteLine("PASS: hover card status line deduplicates tokens, caps at 2 items, and left-aligns with friend name");
+    }
+
+    private static T? FindNamed<T>(DependencyObject root, string name) where T : FrameworkElement
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T typed && typed.Name == name) return typed;
+            var found = FindNamed<T>(child, name);
+            if (found is not null) return found;
+        }
+        return null;
     }
 
     private static void CheckHistoricalRuntime()

@@ -243,12 +243,16 @@ internal static class ComposerReviewChecks
 
     private static void CheckAccentFocus(string palette)
     {
-        var button = new Button { Style = (Style)Application.Current.FindResource("AccentButton") };
-        var marker = new Control { Style = button.FocusVisualStyle, Width = 40, Height = 40 };
-        var panel = new Grid();
-        panel.Children.Add(button);
-        panel.Children.Add(marker);
-        var window = new Window { Content = panel, Width = 120, Height = 120, ShowActivated = false, ShowInTaskbar = false };
+        var accentButton = new Button { Style = (Style)Application.Current.FindResource("AccentButton") };
+        var iconButton = new Button { Style = (Style)Application.Current.FindResource("IconButton") };
+        var accentMarker = new Control { Style = accentButton.FocusVisualStyle, Width = 40, Height = 40 };
+        var iconMarker = new Control { Style = iconButton.FocusVisualStyle, Width = 36, Height = 36 };
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        panel.Children.Add(accentButton);
+        panel.Children.Add(iconButton);
+        panel.Children.Add(accentMarker);
+        panel.Children.Add(iconMarker);
+        var window = new Window { Content = panel, Width = 240, Height = 120, ShowActivated = false, ShowInTaskbar = false };
         window.Resources.MergedDictionaries.Add(new ResourceDictionary
         {
             Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml")
@@ -257,37 +261,66 @@ internal static class ComposerReviewChecks
         {
             window.Show();
             Application.Current.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-            var face = (Border)button.Template.FindName("Face", button);
-            marker.ApplyTemplate();
-            var line = (Border)VisualTreeHelper.GetChild(marker, 0);
+            var face = (Border)accentButton.Template.FindName("Face", accentButton);
+            accentMarker.ApplyTemplate();
+            iconMarker.ApplyTemplate();
+            var accentRing = (Border)VisualTreeHelper.GetChild(accentMarker, 0);
+            var iconRing = (Border)VisualTreeHelper.GetChild(iconMarker, 0);
             var observe = typeof(FocusCue).GetMethod("Observe", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var source = PresentationSource.FromVisual(window);
+
+            // Tab enables keyboard focus ring.
             observe.Invoke(FocusCue.Current, [new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Tab)
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent }]);
             Drain();
-            Assert(line.IsVisible, "keyboard navigation hid its focus cue");
+            Assert(accentRing.IsVisible && iconRing.IsVisible, "keyboard navigation hid its focus cue");
+
+            // Mouse click disables keyboard focus ring; pressing Esc afterwards must NOT turn it back on.
             observe.Invoke(FocusCue.Current, [new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
                 { RoutedEvent = Mouse.PreviewMouseDownEvent }]);
+            observe.Invoke(FocusCue.Current, [new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Escape)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent }]);
+            Drain();
+            Assert(!accentRing.IsVisible && !iconRing.IsVisible, "mouse click followed by Esc unexpectedly triggered keyboard focus cue");
+
+            // Alt disables keyboard focus cue.
             observe.Invoke(FocusCue.Current, [new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.LeftAlt)
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent }]);
             Drain();
-            Assert(!line.IsVisible, "mouse/Alt input retained a keyboard focus underline");
+            Assert(!accentRing.IsVisible, "mouse/Alt input retained a keyboard focus cue");
+
             observe.Invoke(FocusCue.Current, [new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Tab)
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent }]);
             observe.Invoke(FocusCue.Current, [new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.LeftAlt)
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent }]);
             Drain();
-            Assert(!line.IsVisible, "Alt retained an earlier keyboard navigation underline");
+            Assert(!accentRing.IsVisible, "Alt retained an earlier keyboard navigation focus cue");
+
+            // Tab / Shift+Tab navigation restores the full-outline focus ring (never a bottom underline).
             observe.Invoke(FocusCue.Current, [new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Tab)
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent }]);
-            Assert(line.Height == 2 && line.VerticalAlignment == VerticalAlignment.Bottom,
-                "accent focus must remain an inset underline");
-            var foreground = ((SolidColorBrush)line.Background).Color;
+            Drain();
+            Assert(accentRing.IsVisible && iconRing.IsVisible, "Tab did not show focus rings");
+            // Esc during keyboard navigation preserves keyboard mode without showing any bottom underline.
+            observe.Invoke(FocusCue.Current, [new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Escape)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent }]);
+            Drain();
+            Assert(accentRing.IsVisible && iconRing.IsVisible, "Esc during keyboard navigation cleared keyboard mode");
+
+            foreach (var (name, ring) in new[] { ("FocusRing.OnAccent", accentRing), ("FocusRing", iconRing) })
+            {
+                Assert(double.IsNaN(ring.Height) && ring.VerticalAlignment == VerticalAlignment.Stretch
+                    && ring.BorderThickness is { Left: > 0, Top: > 0, Right: > 0, Bottom: > 0 }
+                    && Equals(ring.Background, Brushes.Transparent),
+                    $"{name} must be a full outline ring, not a bottom underline (height={ring.Height}, vAlign={ring.VerticalAlignment}, thickness={ring.BorderThickness})");
+            }
+
+            var foreground = ((SolidColorBrush)accentRing.BorderBrush).Color;
             var background = ((SolidColorBrush)face.Background).Color;
             var a = Luminance(foreground);
             var b = Luminance(background);
             Assert((Math.Max(a, b) + .05) / (Math.Min(a, b) + .05) >= 3,
-                $"{palette} accent focus underline lacks contrast against its button face");
+                $"{palette} accent focus outline lacks contrast against its button face");
         }
         finally { window.Close(); }
     }

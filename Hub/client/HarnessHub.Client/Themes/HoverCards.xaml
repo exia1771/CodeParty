@@ -158,19 +158,19 @@
                 <controls:Avatar Size="48" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
                                  ImageSource="{Binding Member.AvatarImage}" Connection="{Binding Member.ConnectionDot}" ConnectionText="{Binding Member.ConnectionText}"
                                  VerticalAlignment="Top" />
-                <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                <StackPanel Margin="10,0,0,0" VerticalAlignment="Center" HorizontalAlignment="Left">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                        <TextBlock x:Name="NameText" Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                    MaxWidth="180" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
                         <Border CornerRadius="6" Padding="6,0" Margin="6,0,0,0" VerticalAlignment="Center" Background="{DynamicResource Brush.WarningSoft}"
                                 Visibility="{Binding HasQuality, Converter={StaticResource HoverCard.VisibleWhen}}">
                             <TextBlock Text="{Binding QualityText}" FontSize="10.5" Foreground="{DynamicResource Brush.Warning}" />
                         </Border>
                     </StackPanel>
-                    <TextBlock Text="{Binding StatusLine}" FontSize="11.5" Margin="0,1,0,0" MaxWidth="210" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                    <TextBlock x:Name="StatusLineText" Text="{Binding StatusLine}" FontSize="11.5" Margin="0,1,0,0" HorizontalAlignment="Left" MaxWidth="242" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource Brush.TextMuted}"
                                Visibility="{Binding HasStatusLine, Converter={StaticResource HoverCard.VisibleWhen}}" />
-                    <TextBlock Text="{Binding HistoricalRuntimeText}" FontSize="11.5" Margin="0,2,0,0"
+                    <TextBlock Text="{Binding HistoricalRuntimeText}" FontSize="11.5" Margin="0,2,0,0" HorizontalAlignment="Left"
                                Foreground="{DynamicResource Brush.Warning}"
                                Visibility="{Binding HistoricalRuntimeText, Converter={StaticResource HoverCard.VisibleWhen}}" />
                 </StackPanel>

@@ -10,28 +10,6 @@
             <!-- 固定底部动作栏 -->
             <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
                 <StackPanel>
-                    <Border x:Name="OutsideRootConfirmationCard" Style="{StaticResource Secondary.CalloutAccent}" Margin="0,0,0,10"
-                            Visibility="{Binding HasPendingOutsideRootConfirmation, Converter={StaticResource VisibleWhen}}">
-                        <StackPanel DataContext="{Binding PendingOutsideRootConfirmation}">
-                            <DockPanel Margin="0,0,0,6">
-                                <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="取消确认" FontSize="12" Padding="8,2"
-                                        Command="{Binding DataContext.CreateGroup.CancelOutsideRootConfirmationCommand, ElementName=Root}"
-                                        AutomationProperties.Name="取消根外目录确认" />
-                                <TextBlock Text="单次确认：根外绝对路径" FontSize="13" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
-                            </DockPanel>
-                            <ItemsControl ItemsSource="{Binding Items}" Focusable="False">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding DisplayLine}" FontFamily="{StaticResource Font.Code}" FontSize="12"
-                                                   Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" Margin="0,2,0,0" />
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <TextBlock Text="{Binding Summary}" Style="{StaticResource Secondary.Hint}" Margin="0,6,0,0" />
-                        </StackPanel>
-                    </Border>
-
                     <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
                                Margin="0,0,0,10"
                                Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="-4" />

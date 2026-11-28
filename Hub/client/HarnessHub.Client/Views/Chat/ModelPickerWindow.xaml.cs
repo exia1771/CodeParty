@@ -83,10 +83,13 @@ public partial class ModelPickerWindow : Window
 
     private GroupViewModel Group { get; }
 
+    internal static ModelPickerWindow? FindOpen(Window owner, GroupViewModel group) =>
+        owner.OwnedWindows.OfType<ModelPickerWindow>()
+            .FirstOrDefault(item => ReferenceEquals(item.Group, group) && item.IsVisible);
+
     internal static void OpenForMember(Window owner, GroupViewModel group, MemberViewModel member, FrameworkElement anchor)
     {
-        var window = owner.OwnedWindows.OfType<ModelPickerWindow>()
-            .FirstOrDefault(item => ReferenceEquals(item.Group, group) && item.IsVisible);
+        var window = FindOpen(owner, group);
         if (window is null)
         {
             window = new ModelPickerWindow(owner, group, anchor);
@@ -98,11 +101,7 @@ public partial class ModelPickerWindow : Window
             if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
             window.SelectMember(member);
         }
-        if (owner.ShowActivated) window.Activate();
-        window.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
-        {
-            if (window.IsActive) window.PickerContent.FocusDefault();
-        });
+        OwnedWindowFocus.ActivateAndFocus(window, owner, window.PickerContent.FocusDefault);
     }
 
     internal void SelectMember(MemberViewModel member)
@@ -165,11 +164,22 @@ public partial class ModelPickerWindow : Window
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
+        if (viewModel?.IsApplyingAll == true)
+        {
+            e.Cancel = true;
+            return;
+        }
         saveSizeLater.Stop();
         if (userResized)
         {
             _ = SaveSizeNowAsync();
         }
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
     }
 
     private void OnContentCloseRequested()

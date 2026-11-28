@@ -19,7 +19,8 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
     private UiError? error;
     private bool detached;
     private int rightTab;
-    private bool isTilesVisible;
+    private bool isWorkspaceTileVisible;
+    private bool isMembersTileVisible;
     private bool isOnScreen;
     private Members.MemberViewModel? detailMember;
     private Branches.ConversationBranchesViewModel? observedBranches;
@@ -58,7 +59,8 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
         CloseOverviewCommand = new RelayCommand(() => IsTilesVisible = false);
         // The side panel opens on 全景, like the main window (2026-11-07 user: “右侧这个默认显示全景”).
         rightTab = 0;
-        isTilesVisible = main.IsRightPanelPreferred;
+        isWorkspaceTileVisible = main.IsWorkspaceTileVisible;
+        isMembersTileVisible = main.IsMembersTileVisible;
         main.ConnectionErrorChanged += OnConnectionError;
         main.PropertyChanged += OnMainPropertyChanged;
         group.PropertyChanged += OnGroupChanged;
@@ -109,14 +111,31 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
     /// <summary>Pop-out windows also carry the floating tiles toggle in the chat header.</summary>
     public bool ShowsTilesToggle => true;
 
-    /// <summary>Shows or hides the three floating overview tiles over this window's chat area without changing chat width.</summary>
+    /// <summary>True when at least one floating tile is visible in this window.</summary>
     public bool IsTilesVisible
     {
-        get => isTilesVisible;
-        set => SetProperty(ref isTilesVisible, value);
+        get => IsWorkspaceTileVisible || IsMembersTileVisible;
+        set => SetTileVisibility(value, value);
     }
+    public bool IsWorkspaceTileVisible => isWorkspaceTileVisible;
+    public bool IsMembersTileVisible => isMembersTileVisible;
 
     public void ToggleTiles() => IsTilesVisible = !IsTilesVisible;
+    public void HideWorkspaceTile() => SetTileVisibility(false, isMembersTileVisible);
+    public void HideMembersTile() => SetTileVisibility(isWorkspaceTileVisible, false);
+    public void ShowMembersTile() => SetTileVisibility(isWorkspaceTileVisible, true);
+
+    private void SetTileVisibility(bool workspace, bool members)
+    {
+        var before = IsTilesVisible;
+        var workspaceChanged = isWorkspaceTileVisible != workspace;
+        var membersChanged = isMembersTileVisible != members;
+        isWorkspaceTileVisible = workspace;
+        isMembersTileVisible = members;
+        if (workspaceChanged) OnPropertyChanged(nameof(IsWorkspaceTileVisible));
+        if (membersChanged) OnPropertyChanged(nameof(IsMembersTileVisible));
+        if (before != IsTilesVisible) OnPropertyChanged(nameof(IsTilesVisible));
+    }
 
     // ---- Side panel (全景 / 群资源), per window -----------------------------------------------------------
 

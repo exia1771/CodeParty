@@ -33,8 +33,69 @@ internal static class SecondaryWindowsChecks
         CheckMemberDetailDialog(screenshots);
         CheckAllSettingsWindow(screenshots);
         CheckBatch2RepresentativeDialogs(screenshots);
+        CheckOwnedChildWindowCloseAndReopen();
         CheckMainChatComparison(screenshots);
-        Console.WriteLine("PASS: secondary windows design system (white-dominant reading baseline, CreateGroup, Friends, MemberDetail, AllSettings, EditFriend, GroupSettings, Confirm, MainChat comparison)");
+        Console.WriteLine("PASS: secondary windows design system (white-dominant reading baseline, CreateGroup, Friends, MemberDetail, AllSettings, EditFriend, GroupSettings, Confirm, owned child close/reopen, MainChat comparison)");
+    }
+
+    private static void CheckOwnedChildWindowCloseAndReopen()
+    {
+        var shell = CreateShell();
+        var owner = new Window
+        {
+            Width = 820,
+            Height = 600,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Title = "Owned child reopen host"
+        };
+        owner.Show();
+        try
+        {
+            Drain();
+            // Rapidly open, close, and reopen DialogHostWindow (both normal Close and ForceClose) with an owner.
+            for (var round = 0; round < 3; round++)
+            {
+                var view = new FriendsDialog();
+                var host = new DialogHostWindow(owner, "好友与发现", view, shell, 560, 620, 440, 420)
+                {
+                    ShowInTaskbar = false
+                };
+                Assert(host.ShowActivated == owner.ShowActivated,
+                    "DialogHostWindow did not inherit owner's ShowActivated setting");
+                host.Show();
+                Drain();
+                Assert(host.IsVisible && ReferenceEquals(host.Owner, owner),
+                    $"DialogHostWindow round {round} failed to show with owner");
+                if (round % 2 == 0) host.Close();
+                else host.ForceClose();
+                Drain();
+                Assert(!host.IsVisible, $"DialogHostWindow round {round} did not close cleanly");
+            }
+
+            // Open, close, and reopen AllSettingsWindow owned by host.
+            for (var round = 0; round < 2; round++)
+            {
+                var settings = new AllSettingsWindow(shell, _ => { })
+                {
+                    Owner = owner,
+                    ShowActivated = false,
+                    ShowInTaskbar = false
+                };
+                settings.Show();
+                Drain();
+                Assert(settings.IsVisible, $"AllSettingsWindow round {round} failed to show");
+                settings.Close();
+                Drain();
+                Assert(!settings.IsVisible, $"AllSettingsWindow round {round} did not close cleanly");
+            }
+        }
+        finally
+        {
+            owner.Close();
+            Drain();
+        }
+        Console.WriteLine("PASS: owned child windows inherit activation policy and survive rapid close/reopen cleanly");
     }
 
     private static void CheckCreateGroupDialog(string? screenshots)
@@ -120,6 +181,39 @@ internal static class SecondaryWindowsChecks
             var accentStrong = (Brush)Application.Current.FindResource("Brush.AccentStrong");
             Assert(Equals(submitBtn.Background, accentStrong),
                 "CreateGroup primary CTA should use Brush.AccentStrong");
+
+            // Outside-root confirmation keeps "确认并创建" CTA behavior without rendering the bulky callout text block.
+            var confirmSubmits = 0;
+            var previousSubmit = shell.CreateGroup.Submit;
+            shell.CreateGroup.Submit = () => { confirmSubmits++; return Task.FromResult<string?>(null); };
+            var confirmation = new OutsideRootConfirmation
+            {
+                Items =
+                [
+                    new OutsideRootConfirmationItem(codex.AgentId!.Value, codexConnector.ConnectorId, codex.Name, "本机 WSL", "/mnt/d/projects/code-party/Hub", "/mnt/d/projects/code-party/Hub", true, ["/home/dev"]),
+                    new OutsideRootConfirmationItem(gemini.AgentId!.Value, geminiConnector.ConnectorId, gemini.Name, "远程 Linux", "/mnt/d/projects/code-party", "/mnt/d/projects/code-party", true, ["/home/dev"])
+                ],
+                Fingerprint = OutsideRootConfirmation.ComputeFingerprint(shell.CreateGroup.Choices),
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            };
+            shell.CreateGroup.SetOutsideRootConfirmation(confirmation);
+            Drain();
+            var submitLabel = VisualTexts(submitBtn).FirstOrDefault(t => !string.IsNullOrWhiteSpace(t));
+            var visibleDialogTexts = VisualTexts(view).ToArray();
+            Assert(view.FindName("OutsideRootConfirmationCard") is null
+                && !visibleDialogTexts.Any(t => t.Contains("单次确认：根外绝对路径", StringComparison.Ordinal)
+                    || t.Contains("以上目录不在接收端已开放的浏览根目录内", StringComparison.Ordinal)
+                    || t.Contains("不会新增浏览根目录", StringComparison.Ordinal)
+                    || t.Contains("本机 WSL）：/mnt/d/projects/code-party/Hub", StringComparison.Ordinal)),
+                "CreateGroup still rendered redundant outside-root confirmation callout text: " + string.Join(" | ", visibleDialogTexts));
+            Assert(submitLabel == "确认并创建" && submitBtn.IsEnabled,
+                $"CreateGroup primary CTA did not switch to 确认并创建 while outside-root confirmation is armed: '{submitLabel}'");
+            submitBtn.Command.Execute(null);
+            Drain();
+            Assert(confirmSubmits == 1, "Confirming CreateGroup via 确认并创建 did not execute SubmitCommand");
+            shell.CreateGroup.ClearOutsideRootConfirmation();
+            shell.CreateGroup.Submit = previousSubmit;
+            Drain();
             Save(host, screenshots, "create-group-light.png");
 
             WithPalette("Dark", () =>
@@ -632,6 +726,14 @@ internal static class SecondaryWindowsChecks
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
             if (ContainsExactText(VisualTreeHelper.GetChild(root, index), expected)) return true;
         return false;
+    }
+
+    private static IEnumerable<string> VisualTexts(DependencyObject root)
+    {
+        if (root is TextBlock text && text.IsVisible && !string.IsNullOrEmpty(text.Text)) yield return text.Text;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+            foreach (var childText in VisualTexts(VisualTreeHelper.GetChild(root, index)))
+                yield return childText;
     }
 
     private static CounterValue Counter(long value) =>

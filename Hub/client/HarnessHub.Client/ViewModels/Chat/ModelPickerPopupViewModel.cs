@@ -7,6 +7,7 @@ using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Telemetry;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -156,9 +157,90 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public RouteModelPickerViewModel? ActivePicker => selectedMember?.Picker;
 
     public string ActiveScopeDescription => ActivePicker?.ScopeDescription ?? "只影响当前分支的模型与思考级别";
-    public string ActiveStateText => SelectedMember?.SaveFailure is { } failure ? $"保存失败：{failure}" : ActivePicker?.StateText ?? string.Empty;
-    public string ActiveTone => SelectedMember?.SaveFailure is not null ? "fail" : ActivePicker?.Tone ?? "idle";
-    public string ActiveSourceText => ActivePicker?.SourceText ?? string.Empty;
+    public string ActiveStateText
+    {
+        get
+        {
+            if (SelectedMember?.SaveFailure is { } failure) return $"保存失败：{failure}";
+            if (ActivePicker is not { } picker) return string.Empty;
+            var runtimeModel = ResolveBranchRuntimeModel(SelectedMember);
+            if (IsNativeDefaultStatusActive(picker))
+            {
+                var offline = picker.Settings!.Online ? string.Empty : "接入端离线；";
+                if (ModelPickerMemberItem.ReportedModelLabel(runtimeModel) is not null)
+                {
+                    return runtimeModel!.Basis switch
+                    {
+                        ModelBasis.Effective => $"{offline}已生效",
+                        _ => $"{offline}未确认生效"
+                    };
+                }
+                return offline + "接收端实际模型未知（未上报）";
+            }
+            if (HasRuntimeMismatch(picker, runtimeModel, out var desiredLabel, out var actualLabel))
+            {
+                if (picker.Error is null && !picker.IsSubmitting && !picker.IsWaitingForIdle
+                    && picker.Settings?.Receipt?.State is not ("failed" or "pending" or "applying"))
+                {
+                    return $"配置为 {desiredLabel}，但实际运行：{actualLabel}（不一致）";
+                }
+                return $"{picker.StateText}（实际运行：{actualLabel}）";
+            }
+            return picker.StateText;
+        }
+    }
+    public string ActiveTone
+    {
+        get
+        {
+            if (SelectedMember?.SaveFailure is not null) return "fail";
+            if (ActivePicker is not { } picker) return "idle";
+            var runtimeModel = ResolveBranchRuntimeModel(SelectedMember);
+            if (IsNativeDefaultStatusActive(picker))
+            {
+                return picker.Settings!.Online
+                    && runtimeModel is { Basis: ModelBasis.Effective }
+                    && ModelPickerMemberItem.ReportedModelLabel(runtimeModel) is not null
+                    ? "ok"
+                    : "idle";
+            }
+            if (HasRuntimeMismatch(picker, runtimeModel, out _, out _))
+            {
+                return picker.IsSubmitting || picker.IsWaitingForIdle || picker.Settings?.Receipt?.State is "pending" or "applying"
+                    ? "pending"
+                    : "fail";
+            }
+            return picker.Tone;
+        }
+    }
+    public string ActiveSourceText => ActivePicker?.Settings?.Effective.Source == RouteModelSources.NativeDefault
+        ? string.Empty
+        : ActivePicker?.SourceText ?? string.Empty;
+
+    internal static bool IsNativeDefaultStatusActive(RouteModelPickerViewModel picker) =>
+        picker.Error is null
+        && !picker.IsSubmitting
+        && !picker.IsWaitingForIdle
+        && !picker.SessionInactive
+        && picker.Settings is { Effective.Source: RouteModelSources.NativeDefault } settings
+        && settings.Receipt?.State is not ("failed" or "pending" or "applying");
+
+    private RuntimeModel? ResolveBranchRuntimeModel(ModelPickerMemberItem? item) =>
+        item is null ? null : ResolveBranchRuntimeModel(item.Member, item.Picker);
+
+    private RuntimeModel? ResolveBranchRuntimeModel(MemberViewModel member, RouteModelPickerViewModel picker)
+    {
+        if (picker.SessionInactive) return null;
+        if (group.Branches is { IsSupported: true } branches)
+        {
+            if (branches.ViewedBranchId is { } viewed && picker.BranchId is { } pickerBranch && pickerBranch != viewed)
+                return null;
+            if (branches.HasSessionSnapshot
+                && branches.ModelSessionActive(picker.BranchId ?? branches.ViewedBranchId, picker.MembershipId) == false)
+                return null;
+        }
+        return member.Receiver.IsLive ? member.Receiver.Runtime?.Model : null;
+    }
     public string? ActiveDisabledReason => catalogRefreshError ?? ActivePicker?.DisabledReason;
     public bool HasDisabledReason => catalogRefreshError is not null || (HasCatalogModels && !string.IsNullOrEmpty(ActiveDisabledReason));
     public bool IsActiveLoading => ActivePicker is { IsLoading: true, Settings: null };
@@ -286,9 +368,25 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     private void AttachBranches(ConversationBranchesViewModel? branches)
     {
         if (ReferenceEquals(observedBranches, branches)) return;
-        if (observedBranches is not null) observedBranches.PropertyChanged -= OnBranchesPropertyChanged;
+        if (observedBranches is not null)
+        {
+            observedBranches.PropertyChanged -= OnBranchesPropertyChanged;
+            observedBranches.SessionStateChanged -= OnBranchSessionsChanged;
+        }
         observedBranches = branches;
-        if (observedBranches is not null) observedBranches.PropertyChanged += OnBranchesPropertyChanged;
+        if (observedBranches is not null)
+        {
+            observedBranches.PropertyChanged += OnBranchesPropertyChanged;
+            observedBranches.SessionStateChanged += OnBranchSessionsChanged;
+        }
+    }
+
+    private void OnBranchSessionsChanged()
+    {
+        if (disposed) return;
+        foreach (var item in trackedItems) item.NotifyRuntimeScopeChanged();
+        lastCatalogSignature = null;
+        RaiseActiveState(forceRebuild: true);
     }
 
     private void OnBranchesPropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -328,6 +426,15 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasError));
     }
 
+    private void OnMemberRuntimeChanged(ModelPickerMemberItem item)
+    {
+        if (disposed || !ReferenceEquals(item, SelectedMember)) return;
+        RebuildProviderGroups(force: false);
+        OnPropertyChanged(nameof(ActiveStateText));
+        OnPropertyChanged(nameof(ActiveTone));
+        OnPropertyChanged(nameof(ActiveSourceText));
+    }
+
     private void WatchEditedPickers()
     {
         // Keep the staged and submitted rows fresh even when their friend is no longer selected. The
@@ -358,13 +465,14 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             }
             else
             {
-                var created = new ModelPickerMemberItem(member, picker);
+                var created = new ModelPickerMemberItem(member, picker, item => ResolveBranchRuntimeModel(item.Member, item.Picker));
                 // A receiver replacement is not permission to silently retarget a draft. Keep its old
                 // text visible as a reminder, but require a new explicit selection against the new catalog.
                 if (remaining.FirstOrDefault(item => item.UnappliedTargetSummary is not null && item.Picker.MembershipId == picker.MembershipId
                     && item.Picker.BranchId == picker.BranchId)?.UnappliedTargetSummary is { } previousSummary)
                     created.RecordInvalidatedDraft(previousSummary);
                 created.EditStateChanged += OnMemberEditStateChanged;
+                created.RuntimeChanged += OnMemberRuntimeChanged;
                 trackedItems.Add(created);
                 nextItems.Add(created);
             }
@@ -373,6 +481,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         foreach (var stale in remaining)
         {
             stale.EditStateChanged -= OnMemberEditStateChanged;
+            stale.RuntimeChanged -= OnMemberRuntimeChanged;
             stale.Picker.ResetDraft();
             stale.Picker.IsMenuOpen = false;
             stale.Dispose();
@@ -440,7 +549,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         }
 
         var query = SearchQuery.Trim();
-        var signature = $"{applying}|{BuildCatalogSignature(picker, query)}";
+        var runtimeModel = ResolveBranchRuntimeModel(SelectedMember);
+        var signature = $"{applying}|{BuildCatalogSignature(picker, query, runtimeModel)}";
         if (!force && string.Equals(signature, lastCatalogSignature, StringComparison.Ordinal)) return;
         lastCatalogSignature = signature;
 
@@ -459,31 +569,108 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
                 choice,
                 !applying && picker.CanPick,
                 !choice.IsCurrentModel && IsDraftModel(picker, choice.Provider, choice.ModelId),
-                IsAppliedModel(picker, choice),
-                IsHighlightedModel(picker, choice),
+                IsAppliedModel(picker, choice, runtimeModel),
+                IsHighlightedModel(picker, choice, runtimeModel),
                 new RelayCommand(() => SelectModel(choice), () => !applying && ActivePicker is { CanPick: true }))).ToArray();
             ProviderGroups.Add(new ModelProviderGroup(header, hasHeader: true, options));
         }
     }
 
-    private static bool IsAppliedModel(RouteModelPickerViewModel picker, RouteModelChoice choice) =>
-        picker.Settings?.Receipt?.State == "applied"
-            ? choice.IsCurrentModel
-            : picker.Settings?.AppliedReceipt is { State: "applied" } applied
-              && applied.Provider == choice.Provider && applied.ModelId == choice.ModelId;
+    private static bool IsAppliedModel(RouteModelPickerViewModel picker, RouteModelChoice choice, RuntimeModel? runtimeModel)
+    {
+        // An unstarted session has only saved intent ("已保存，将在会话启动时使用"), never an applied model.
+        if (picker.SessionInactive) return false;
+
+        // If the receiver reports an actual running Effective model that disagrees with the configured
+        // selection, only the actual running model may carry the 已生效 badge.
+        if (HasRuntimeMismatch(picker, runtimeModel, out _, out _))
+            return MatchesEffectiveRuntimeModel(picker, choice, runtimeModel);
+
+        // NativeDefault (even with state="applied", ModelId=null receipt) only proves inheritance;
+        // only a receiver-reported Effective runtime model may show 已生效.
+        if (picker.Settings?.Effective.Source == RouteModelSources.NativeDefault
+            || picker.Settings?.Effective.ModelId is null)
+            return MatchesEffectiveRuntimeModel(picker, choice, runtimeModel);
+
+        if (picker.Settings?.Receipt is { State: "applied", ModelId: { } receiptModel } receipt)
+        {
+            return receipt.Provider is not null
+                ? receipt.Provider == choice.Provider && receiptModel == choice.ModelId
+                : receiptModel == picker.Settings.Effective.ModelId
+                    ? choice.IsCurrentModel
+                    : choice.Provider is null && receiptModel == choice.ModelId;
+        }
+        if (picker.Settings?.AppliedReceipt is { State: "applied", ModelId: { } appliedModel } applied)
+        {
+            return applied.Provider is not null
+                ? applied.Provider == choice.Provider && appliedModel == choice.ModelId
+                : appliedModel == picker.Settings.Effective.ModelId
+                    ? choice.IsCurrentModel
+                    : choice.Provider is null && appliedModel == choice.ModelId;
+        }
+        // Without a confirmed non-null model receipt, only a receiver-reported Effective runtime model may show 已生效;
+        // Configured or Unknown models must never be marked as effective.
+        return MatchesEffectiveRuntimeModel(picker, choice, runtimeModel);
+    }
+
+    internal static bool HasRuntimeMismatch(RouteModelPickerViewModel picker, RuntimeModel? runtimeModel, out string desiredLabel, out string actualLabel)
+    {
+        desiredLabel = string.Empty;
+        actualLabel = string.Empty;
+        if (picker.SessionInactive || picker.Settings is not { Online: true, Effective.ModelId: { } desiredId } settings)
+            return false;
+        if (runtimeModel is not { Basis: ModelBasis.Effective } || string.IsNullOrWhiteSpace(runtimeModel.Id))
+            return false;
+        var runtimeId = runtimeModel.Id.Trim();
+        var sameId = string.Equals(desiredId, runtimeId, StringComparison.Ordinal);
+        var sameProvider = string.IsNullOrWhiteSpace(runtimeModel.Provider)
+            || string.IsNullOrWhiteSpace(settings.Effective.Provider)
+            || string.Equals(settings.Effective.Provider.Trim(), runtimeModel.Provider.Trim(), StringComparison.Ordinal);
+        if (sameId && sameProvider) return false;
+        desiredLabel = ModelLabel.Of(settings.Effective.Provider, desiredId);
+        actualLabel = ModelLabel.Of(runtimeModel.Provider, runtimeId);
+        return true;
+    }
+
+    private static bool MatchesRuntimeModel(RouteModelPickerViewModel picker, RouteModelChoice choice, RuntimeModel? runtimeModel, bool requireEffective)
+    {
+        if (runtimeModel is null || string.IsNullOrWhiteSpace(runtimeModel.Id))
+            return false;
+        if (requireEffective)
+        {
+            if (runtimeModel.Basis != ModelBasis.Effective) return false;
+        }
+        else if (runtimeModel.Basis is not (ModelBasis.Effective or ModelBasis.Configured))
+        {
+            return false;
+        }
+        var modelId = runtimeModel.Id.Trim();
+        if (!string.Equals(choice.ModelId, modelId, StringComparison.Ordinal)) return false;
+        if (!string.IsNullOrWhiteSpace(runtimeModel.Provider))
+            return string.Equals(choice.Provider, runtimeModel.Provider.Trim(), StringComparison.Ordinal);
+        if (choice.Provider is null) return true;
+        return !picker.Choices.Any(c => c.Provider is null && string.Equals(c.ModelId, modelId, StringComparison.Ordinal))
+            && picker.Choices.Count(c => string.Equals(c.ModelId, modelId, StringComparison.Ordinal)) == 1;
+    }
+
+    private static bool MatchesEffectiveRuntimeModel(RouteModelPickerViewModel picker, RouteModelChoice choice, RuntimeModel? runtimeModel) =>
+        MatchesRuntimeModel(picker, choice, runtimeModel, requireEffective: true);
 
     private static bool IsDraftModel(RouteModelPickerViewModel picker, string? provider, string modelId) =>
         picker.HasDraft && picker.DraftModelId == modelId && picker.DraftProvider == provider;
 
-    private static bool IsHighlightedModel(RouteModelPickerViewModel picker, RouteModelChoice choice) =>
-        picker.DraftModelId == choice.ModelId && picker.DraftProvider == choice.Provider;
+    private static bool IsHighlightedModel(RouteModelPickerViewModel picker, RouteModelChoice choice, RuntimeModel? runtimeModel) =>
+        picker.DraftModelId is not null
+            ? picker.DraftModelId == choice.ModelId && picker.DraftProvider == choice.Provider
+            : MatchesRuntimeModel(picker, choice, runtimeModel, requireEffective: false);
 
-    private static string BuildCatalogSignature(RouteModelPickerViewModel picker, string query)
+    private static string BuildCatalogSignature(RouteModelPickerViewModel picker, string query, RuntimeModel? runtimeModel)
     {
         var eff = picker.Settings?.Effective;
         var applied = picker.Settings?.AppliedReceipt;
         var choices = string.Join('|', picker.Choices.Select(c => $"{c.Provider}\t{c.ModelId}\t{c.IsCurrentModel}\t{string.Join(',', c.Efforts.Select(e => e.Value))}"));
-        return $"{picker.MembershipId:N}|{picker.BranchId:N}|{picker.Settings?.ConnectorId:N}|{picker.CanPick}|{query}|{eff?.Provider}|{eff?.ModelId}|{picker.DraftProvider}|{picker.DraftModelId}|{picker.Settings?.Receipt?.State}|{applied?.Provider}|{applied?.ModelId}|{choices}";
+        var rt = runtimeModel is null ? string.Empty : $"{runtimeModel.Provider}|{runtimeModel.Id}|{runtimeModel.DisplayName}|{runtimeModel.Basis}";
+        return $"{picker.MembershipId:N}|{picker.BranchId:N}|{picker.Settings?.ConnectorId:N}|{picker.CanPick}|{query}|{eff?.Source}|{eff?.Provider}|{eff?.ModelId}|{picker.DraftProvider}|{picker.DraftModelId}|{picker.Settings?.Receipt?.State}|{applied?.Provider}|{applied?.ModelId}|{rt}|{choices}";
     }
 
     private static bool MatchesQuery(RouteModelChoice choice, string query) =>
@@ -687,6 +874,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         foreach (var item in trackedItems)
         {
             item.EditStateChanged -= OnMemberEditStateChanged;
+            item.RuntimeChanged -= OnMemberRuntimeChanged;
             item.Picker.ResetDraft();
             item.Picker.IsMenuOpen = false;
             item.Dispose();
@@ -704,6 +892,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
 /// <summary>One friend row in the left pane of <see cref="ModelPickerPopupViewModel"/>.</summary>
 public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
 {
+    private readonly Func<ModelPickerMemberItem, RuntimeModel?>? resolveRuntimeModel;
     private bool isSelected;
     private RouteModelDraftSnapshot? savingDraft;
     private RouteModelDraftSnapshot? savedDraft;
@@ -711,18 +900,32 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
     private (long Generation, string Message)? saveFailure;
     private (Guid? Membership, Guid? Branch, long Generation, string Summary)? invalidatedDraft;
 
-    public ModelPickerMemberItem(MemberViewModel member, RouteModelPickerViewModel picker)
+    public ModelPickerMemberItem(MemberViewModel member, RouteModelPickerViewModel picker,
+        Func<ModelPickerMemberItem, RuntimeModel?>? resolveRuntimeModel = null)
     {
+        this.resolveRuntimeModel = resolveRuntimeModel;
         Member = member;
         Picker = picker;
         Picker.PropertyChanged += OnPickerChanged;
         Member.PropertyChanged += OnMemberChanged;
     }
 
+    private RuntimeModel? CurrentRuntimeModel => resolveRuntimeModel is not null
+        ? resolveRuntimeModel(this)
+        : Picker.SessionInactive ? null : (Member.Receiver.IsLive ? Member.Receiver.Runtime?.Model : null);
+
+    internal void NotifyRuntimeScopeChanged()
+    {
+        OnPropertyChanged(nameof(Subtitle));
+        OnPropertyChanged(nameof(AccessibleName));
+        RaiseEditState();
+    }
+
     public MemberViewModel Member { get; private set; }
     public RouteModelPickerViewModel Picker { get; }
     public string Name => Member.Name;
     internal event Action? EditStateChanged;
+    internal event Action<ModelPickerMemberItem>? RuntimeChanged;
 
     public bool IsSelected
     {
@@ -738,10 +941,31 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
         { Settings.ConnectorId: null } => "未选接入端",
         { Settings.Supported: false } => "不支持单独切换",
         { Settings.Effective.ModelId: { } modelId } when Picker.Settings is { } settings =>
-            (settings.Online ? string.Empty : "离线 · ") + ModelLabel.Of(settings.Effective.Provider, modelId),
+            ModelPickerPopupViewModel.HasRuntimeMismatch(Picker, CurrentRuntimeModel, out var desiredLabel, out var actualLabel)
+                ? $"实际 {actualLabel} · 配置 {desiredLabel}"
+                : (settings.Online ? string.Empty : "离线 · ") + ModelLabel.Of(settings.Effective.Provider, modelId),
         { Settings.Online: false } => "接入端离线",
-        _ => "接收端默认"
+        _ => FormatReportedNativeModel(CurrentRuntimeModel)
     };
+
+    internal static string? ReportedModelLabel(RuntimeModel? model)
+    {
+        if (model is null) return null;
+        var name = !string.IsNullOrWhiteSpace(model.Id) ? model.Id.Trim()
+            : !string.IsNullOrWhiteSpace(model.DisplayName) ? model.DisplayName.Trim()
+            : null;
+        return name is null ? null : ModelLabel.Of(model.Provider, name);
+    }
+
+    internal static string FormatReportedNativeModel(RuntimeModel? model)
+    {
+        if (ReportedModelLabel(model) is not { } label) return "未知（未上报）";
+        return model!.Basis switch
+        {
+            ModelBasis.Effective or ModelBasis.Configured => label,
+            _ => $"{label}（未确认）"
+        };
+    }
 
     public string StatusTone => Picker.Tone;
     public bool IsOffline => Picker.Settings is { Online: false };
@@ -764,18 +988,25 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
 
     public string EditBadgeText => IsSaving ? "保存中" : HasDraft ? "未应用" : HasInvalidatedDraft ? "需重选" : !HasSavedResult ? string.Empty
         : Picker.Tone == "fail" ? "应用失败"
+        : ModelPickerPopupViewModel.HasRuntimeMismatch(Picker, CurrentRuntimeModel, out _, out _) ? "运行不一致"
+        : ModelPickerPopupViewModel.IsNativeDefaultStatusActive(Picker)
+            ? (CurrentRuntimeModel is { Basis: ModelBasis.Effective } && ReportedModelLabel(CurrentRuntimeModel) is not null ? "已生效" : "未确认")
         : Picker.Tone == "ok" ? "已生效"
         : Picker.IsWaitingForIdle ? "待空闲"
         : Picker.SessionInactive ? "已保存"
         : "待生效";
 
     public string EditBadgeTone => IsSaving ? "pending" : HasDraft ? SaveFailure is not null ? "fail" : "pending" : HasInvalidatedDraft ? "fail"
-        : HasSavedResult ? Picker.Tone : "idle";
+        : !HasSavedResult ? "idle"
+        : ModelPickerPopupViewModel.HasRuntimeMismatch(Picker, CurrentRuntimeModel, out _, out _) ? "fail"
+        : ModelPickerPopupViewModel.IsNativeDefaultStatusActive(Picker)
+            ? (CurrentRuntimeModel is { Basis: ModelBasis.Effective } && ReportedModelLabel(CurrentRuntimeModel) is not null ? "ok" : "idle")
+        : Picker.Tone;
 
     public string EditDetail => IsSaving ? Picker.DraftTargetSummary
-        : HasDraft ? (SaveFailure is not null ? "保存失败 · " : string.Empty) + Picker.DraftTargetSummary
+        : HasDraft ? (SaveFailure is not null ? string.Empty : Picker.DraftTargetSummary)
         : HasInvalidatedDraft ? $"旧草稿 · {invalidatedDraft!.Value.Summary}"
-        : HasSavedResult ? Picker.StateText : string.Empty;
+        : string.Empty;
 
     public string EditHint
     {
@@ -788,7 +1019,10 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
             if (HasInvalidatedDraft) return $"接入端已变化，旧草稿不会自动转移到新接入端；请核对新目录并重新选择。\n旧草稿：{invalidatedDraft!.Value.Summary}";
             if (!HasSavedResult || savedDraft is not { } saved) return string.Empty;
             var tier = saved.ServiceTier is { } mode ? $" · {ModelSpeedPresentation.Name(mode)}" : string.Empty;
-            return $"已保存：{ModelLabel.Of(saved.Provider, saved.ModelId)} · {RouteModelPickerViewModel.EffortName(saved.ReasoningEffort)}{tier}\n{Picker.StateText}";
+            var status = ModelPickerPopupViewModel.HasRuntimeMismatch(Picker, CurrentRuntimeModel, out var desired, out var actual)
+                ? $"配置为 {desired}，但实际运行：{actual}（不一致）"
+                : Picker.StateText;
+            return $"已保存：{ModelLabel.Of(saved.Provider, saved.ModelId)} · {RouteModelPickerViewModel.EffortName(saved.ReasoningEffort)}{tier}\n{status}";
         }
     }
 
@@ -875,11 +1109,15 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
 
     private void OnMemberChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(MemberViewModel.Name) or nameof(MemberViewModel.ConnectionText) or null or "")
+        if (args.PropertyName is nameof(MemberViewModel.Name) or nameof(MemberViewModel.ConnectionText)
+            or nameof(MemberViewModel.Receiver) or nameof(MemberViewModel.ChatRuntime) or null or "")
         {
             OnPropertyChanged(nameof(Name));
+            OnPropertyChanged(nameof(Subtitle));
             OnPropertyChanged(nameof(AvatarConnectionText));
             OnPropertyChanged(nameof(AccessibleName));
+            RaiseEditState();
+            RuntimeChanged?.Invoke(this);
         }
     }
 

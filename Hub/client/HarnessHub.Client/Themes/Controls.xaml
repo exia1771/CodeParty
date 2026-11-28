@@ -32,27 +32,27 @@
         <Setter Property="BorderBrush" Value="{DynamicResource Brush.Liquid.Rim}" />
     </Style>
 
-    <!-- 焦点环：键盘导航时清晰可见 -->
+    <!-- 焦点环：键盘导航时清晰可见（统一圆角外框，不使用底边框下划线） -->
     <Style x:Key="FocusRing">
         <Setter Property="Control.Template">
             <Setter.Value>
                 <ControlTemplate>
-                    <Border Margin="4,0,4,2" Height="2" VerticalAlignment="Bottom" CornerRadius="1"
+                    <Border Margin="-1" CornerRadius="6" Background="Transparent" BorderThickness="1.5"
                             Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}"
-                            Background="{DynamicResource Brush.FocusRing}" SnapsToDevicePixels="True" />
+                            BorderBrush="{DynamicResource Brush.FocusRing}" SnapsToDevicePixels="True" IsHitTestVisible="False" />
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
     </Style>
 
-    <!-- Accent faces need an inset keyboard marker in their contrasting foreground colour. -->
+    <!-- Accent faces need an inset keyboard outline ring in their contrasting foreground colour. -->
     <Style x:Key="FocusRing.OnAccent" BasedOn="{StaticResource FocusRing}">
         <Setter Property="Control.Template">
             <Setter.Value>
                 <ControlTemplate>
-                    <Border Margin="4,0,4,2" Height="2" VerticalAlignment="Bottom" CornerRadius="1"
+                    <Border Margin="2" CornerRadius="5" Background="Transparent" BorderThickness="1.5"
                             Visibility="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}, Converter={StaticResource VisibleWhen}}"
-                            Background="{DynamicResource Brush.OnAccent}" SnapsToDevicePixels="True" />
+                            BorderBrush="{DynamicResource Brush.OnAccent}" SnapsToDevicePixels="True" IsHitTestVisible="False" />
                 </ControlTemplate>
             </Setter.Value>
         </Setter>

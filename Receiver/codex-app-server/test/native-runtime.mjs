@@ -1795,3 +1795,54 @@ test('a turn reports work and an answer after its last Hub send, never the text'
     assert.doesNotMatch(JSON.stringify(result), /FAKE_ANSWER/);
   }
 });
+
+test('0.172 changes model and effort in place instead of resuming stale settings', async t => {
+  const { runtime, events } = await setup(t, 'settings-0172');
+  await runtime.start();
+  const id = await runtime.open({ settings: { model: 'synthetic-model', reasoningEffort: 'medium' } });
+  await runtime.prompt(id, 'fixed synthetic input');
+  const same = await runtime.reconfigure(id, { model: 'synthetic-other', reasoningEffort: 'high' });
+  assert.equal(same, id);
+  assert.equal(runtime.getMetadata(id).model, 'synthetic-other');
+  assert.equal(runtime.getMetadata(id).reasoningEffort, 'high');
+  const audit = await events();
+  assert.ok(audit.some(item => item.method === 'thread/settings/update'));
+  assert.equal(audit.some(item => item.method === 'thread/resume'), false);
+});
+
+test('0.172 in-place settings keeps the thread for a model/effort change with a default provider', async t => {
+  const { runtime, events } = await setup(t, 'settings-0172');
+  await runtime.start();
+  const id = await runtime.open({ settings: { model: 'synthetic-model', reasoningEffort: 'medium' } });
+  await runtime.prompt(id, 'fixed synthetic input');
+  assert.equal(await runtime.reconfigure(id, { model: 'synthetic-other', reasoningEffort: null }), id);
+  assert.equal(runtime.getMetadata(id).model, 'synthetic-other');
+  const audit = await events();
+  assert.equal(audit.filter(item => item.method === 'thread/settings/update').length, 1);
+  assert.equal(audit.some(item => item.method === 'thread/resume' || item.method === 'thread/fork'), false);
+});
+
+test('0.172 clears an explicit provider by forking instead of keeping it in place', async t => {
+  const { runtime, events } = await setup(t, 'settings-0172');
+  await runtime.start();
+  const id = await runtime.open({ settings: { model: 'synthetic-model', reasoningEffort: 'high',
+    modelProvider: 'synthetic-provider' } });
+  await runtime.prompt(id, 'fixed synthetic input');
+  const moved = await runtime.reconfigure(id, { model: 'synthetic-model', reasoningEffort: 'high' });
+  assert.notEqual(moved, id);
+  const audit = await events();
+  assert.equal(audit.some(item => item.method === 'thread/settings/update'), false);
+  assert.ok(audit.some(item => item.method === 'thread/fork'));
+});
+
+test('0.172 surfaces a settings/update rejection and a readback mismatch instead of resuming the old model', async t => {
+  for (const mode of ['settings-0172-reject', 'settings-0172-ignore']) {
+    const { runtime, events } = await setup(t, mode);
+    await runtime.start();
+    const id = await runtime.open({ settings: { model: 'synthetic-model', reasoningEffort: 'medium' } });
+    await runtime.prompt(id, 'fixed synthetic input');
+    await assert.rejects(runtime.reconfigure(id, { model: 'synthetic-other', reasoningEffort: 'high' }),
+      error => ['CODEX_REQUEST_FAILED', 'CODEX_UNSUPPORTED'].includes(error.code), mode);
+    assert.equal((await events()).some(item => item.method === 'thread/resume'), false, mode);
+  }
+});

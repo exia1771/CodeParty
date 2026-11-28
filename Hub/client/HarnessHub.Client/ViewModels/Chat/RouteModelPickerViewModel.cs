@@ -479,7 +479,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     {
         RouteModelSources.Override => "仅此会话",
         RouteModelSources.Connector => "跟随好友设置",
-        RouteModelSources.NativeDefault => "接收端默认",
+        RouteModelSources.NativeDefault => string.Empty,
         _ => string.Empty
     };
 
@@ -498,7 +498,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
             if (EffectiveReceipt is not { } receipt)
                 return view.Effective.Source switch
                 {
-                    RouteModelSources.NativeDefault => offline + "未单独设置，使用接收端默认",
+                    RouteModelSources.NativeDefault => offline + "接收端实际模型未知（未上报）",
                     RouteModelSources.Override => offline + "切换中…",
                     _ => offline + "同步中…"
                 };

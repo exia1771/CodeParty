@@ -491,3 +491,16 @@ test('route receipts are bounded per sync and a rejected batch does not stall th
   assert.ok(bodies.every(body => (body.route_receipts?.length ?? 0) <= 200));
   assert.equal(control.synced, true);
 });
+
+test('local unavailability is not reported as a native refusal', async () => {
+  const { control, view } = setup();
+  const cases = [['MODEL_SETTINGS_UNAVAILABLE', 'unavailable'], ['TIMEOUT', 'unavailable'],
+    ['PEER_CLOSED', 'unavailable'], ['PROCESS_EXIT', 'unavailable'], ['CODEX_AUTH_REQUIRED', 'unavailable'],
+    ['CODEX_REQUEST_FAILED', 'native_rejected']];
+  for (const [code, expected] of cases) {
+    control.forget('a');
+    control.accept(view(), instance);
+    assert.equal(await control.ensure('a', 's', false, async () => { throw { code }; }), false);
+    assert.equal(control.receipt([{ key: 'a', sessionId: 's' }]).error_code, expected, code);
+  }
+});

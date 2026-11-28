@@ -33,7 +33,7 @@ public sealed class FocusCue : DependencyObject
             var actual = key.Key == Key.System ? key.SystemKey : key.Key;
             if (actual is Key.LeftAlt or Key.RightAlt || (Keyboard.Modifiers & ModifierKeys.Alt) != 0)
                 SetValue(IsKeyboardNavigationProperty, false);
-            else if (actual is not (Key.ImeProcessed or Key.DeadCharProcessed or Key.None))
+            else if (actual is not (Key.ImeProcessed or Key.DeadCharProcessed or Key.None or Key.Escape))
                 SetValue(IsKeyboardNavigationProperty, true);
         }
     }

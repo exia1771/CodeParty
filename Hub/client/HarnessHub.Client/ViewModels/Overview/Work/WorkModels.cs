@@ -183,6 +183,26 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
     /// <summary>Thought with its text withheld (show_thoughts off): the entry and its time remain.</summary>
     public bool IsTextWithheld => IsThought && !HasText;
     public string ThoughtPreview => HasText ? FirstLine(item.Text!) : "思考内容未提供";
+    /// <summary>Single-line collapsed summary shared across every activity kind (command, tool, thought, edit, other).</summary>
+    public string SummaryText
+    {
+        get
+        {
+            if (IsThought) return ThoughtPreview;
+            if (!string.IsNullOrWhiteSpace(item.Title)) return FirstLine(item.Title!);
+            if (HasCommand) return FirstLine(item.Command!);
+            if (HasText) return FirstLine(item.Text!);
+            if (HasPaths) return Paths.Count == 1 ? Paths[0] : $"{Paths[0]} 等 {Paths.Count} 个文件";
+            return KindLabel;
+        }
+    }
+    /// <summary>Small kind label shown before the summary when the summary does not already equal the kind label.</summary>
+    public string SummaryKindPrefix => IsThought || string.Equals(SummaryText, KindLabel, StringComparison.Ordinal)
+        ? string.Empty
+        : KindLabel + "  ";
+    public bool CanExpand => !IsTextWithheld;
+    /// <summary>Non-null only while expanded so collapsed rows never instantiate heavy detail controls (TextBox, Paths).</summary>
+    public WorkItemViewModel? ExpandedContent => isExpanded ? this : null;
     public IReadOnlyList<string> Paths { get; private set; }
     public bool HasPaths => Paths.Count > 0;
     public bool HasLines => IsEdit && (item.AddedLines is not null || item.RemovedLines is not null);
@@ -206,23 +226,50 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
         get => isExpanded;
         set
         {
-            if (SetProperty(ref isExpanded, value)) OnPropertyChanged(nameof(ToggleName));
+            var next = value && CanExpand;
+            if (SetProperty(ref isExpanded, next))
+            {
+                OnPropertyChanged(nameof(ExpandedContent));
+                OnPropertyChanged(nameof(ToggleName));
+            }
         }
     }
 
-    public string ToggleName => !HasText ? "思考内容未提供" : IsExpanded ? "收起思考内容" : "展开思考内容";
+    public string ToggleName => IsTextWithheld ? "思考内容未提供"
+        : IsThought ? (IsExpanded ? "收起思考内容" : "展开思考内容")
+        : IsExpanded ? $"收起{KindLabel}详情" : $"展开{KindLabel}详情";
 
     string HarnessHub.Client.Behaviors.IStableItem.StableKey => item.Id;
 
-    /// <summary>A refresh of the same activity keeps an opened thought open.</summary>
+    /// <summary>A refresh of the same activity keeps any expanded node (command, tool, thought, edit, other) open.</summary>
     void HarnessHub.Client.Behaviors.IStableItem.CarryFrom(object previous)
     {
         if (previous is not WorkItemViewModel before) return;
-        if (before.IsExpanded && HasText) IsExpanded = true;
+        if (before.IsExpanded && CanExpand) IsExpanded = true;
         // Same files: keep the previous list instance so the file rows are not regenerated on every poll
         // (a fresh list re-created them and the timeline visibly jumped, 2026-11-08 user: “像是重新渲染了”).
         if (before.Paths.SequenceEqual(Paths, StringComparer.Ordinal)) Paths = before.Paths;
     }
+
+    bool HarnessHub.Client.Behaviors.IStableItem.SameContent(object previous) =>
+        !IsRunning
+        && previous is WorkItemViewModel before
+        && before.Id == Id
+        && before.Kind == Kind
+        && before.Status == Status
+        && before.live == live
+        && before.Title == Title
+        && before.Command == Command
+        && before.Text == Text
+        && before.StartedAt == StartedAt
+        && before.item.EndedAt == item.EndedAt
+        && before.item.DurationMs == item.DurationMs
+        && before.DurationText == DurationText
+        && before.item.ExitCode == item.ExitCode
+        && before.item.AddedLines == item.AddedLines
+        && before.item.RemovedLines == item.RemovedLines
+        && before.OffsetText == OffsetText
+        && before.Paths.SequenceEqual(Paths, StringComparer.Ordinal);
 
     public string AccessibleName => $"{KindLabel}：{Title}，{StatusLabel}" + (HasExitCode ? "，" + ExitCodeText : string.Empty)
         + (DurationText == WorkText.Unknown ? string.Empty : "，用时 " + DurationText) + "，" + OffsetText;

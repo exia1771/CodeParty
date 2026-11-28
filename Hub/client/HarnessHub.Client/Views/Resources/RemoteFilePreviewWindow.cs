@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.ComponentModel;
 using System.IO;
 using System.Text;
 using System.Windows;
@@ -30,6 +31,12 @@ public sealed class RemoteFilePreviewWindow : Window
         panel.Children.Add(CreatePreview(bytes));
         Content = panel;
         PreviewKeyDown += (_, args) => { if (args.Key == Key.Escape) { Close(); args.Handled = true; } };
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
     }
 
     private static UIElement CreatePreview(byte[] bytes)

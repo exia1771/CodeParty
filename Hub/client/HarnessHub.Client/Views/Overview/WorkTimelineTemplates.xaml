@@ -1,99 +1,144 @@
 <!-- 会话工作时间线的一项：全景的步骤浮层 / 执行历史、执行详情窗口和输入框上方药丸的活动浮层共用（2026-11-07 从 SessionWorkView 提出）。 -->
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime"
                     xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
                     xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
                     xmlns:work="clr-namespace:HarnessHub.Client.ViewModels.Overview.Work">
-        <!-- 浮层时间线的一项：节点图标 + 卡片（标题、状态、退出码、用时、相对时间；命令等宽实底；思考可折叠） -->
+        <!-- Preserve default typography in other hosts; ActivityFlyoutView overrides just these resources. -->
+        <sys:Double x:Key="WorkTimeline.Font.Small">10.5</sys:Double>
+        <sys:Double x:Key="WorkTimeline.Font.Caption">11</sys:Double>
+        <sys:Double x:Key="WorkTimeline.Font.Code">11.5</sys:Double>
+        <sys:Double x:Key="WorkTimeline.Font.Body">12</sys:Double>
+        <sys:Double x:Key="WorkTimeline.Font.Title">12.5</sys:Double>
+
+        <!-- 展开后的完整活动详情：仅在 IsExpanded=True（ExpandedContent 非空）时延迟实例化，避免长列表初开时构造全部 TextBox / Paths 控件 -->
+        <DataTemplate x:Key="TimelineItemExpandedTemplate" DataType="{x:Type work:WorkItemViewModel}">
+            <StackPanel Margin="0,6,0,2">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding OffsetText}" ToolTip="{Binding TimeTip}"
+                               FontFamily="{StaticResource Font.Code}" FontSize="{DynamicResource WorkTimeline.Font.Small}" Margin="8,1,0,0"
+                               VerticalAlignment="Top" Foreground="{DynamicResource Brush.TextSubtle}" />
+                    <TextBlock x:Name="ExpandedTitle" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}">
+                        <Run Text="{Binding KindPrefix, Mode=OneWay}" FontSize="{DynamicResource WorkTimeline.Font.Caption}" Foreground="{DynamicResource Brush.TextSubtle}" /><Run
+                             Text="{Binding Title, Mode=OneWay}" FontSize="{DynamicResource WorkTimeline.Font.Title}" FontWeight="SemiBold" />
+                    </TextBlock>
+                </DockPanel>
+                <WrapPanel Margin="0,5,0,0">
+                    <Border CornerRadius="6" Padding="6,1" Margin="0,0,5,2" Background="{DynamicResource Brush.Hover}"
+                            Visibility="{Binding HasExitCode, Converter={StaticResource VisibleWhen}}">
+                        <TextBlock x:Name="ExitText" Text="{Binding ExitCodeText}" FontSize="{DynamicResource WorkTimeline.Font.Caption}" FontFamily="{StaticResource Font.Code}" Foreground="{DynamicResource Brush.TextMuted}" />
+                    </Border>
+                    <Border CornerRadius="6" Padding="6,1" Margin="0,0,5,2" Background="{DynamicResource Brush.Hover}">
+                        <StackPanel Orientation="Horizontal">
+                            <controls:HubIcon Kind="History" Width="11" Height="11" Foreground="{DynamicResource Brush.TextMuted}" />
+                            <TextBlock Text="{Binding DurationText}" FontSize="{DynamicResource WorkTimeline.Font.Caption}" FontFamily="{StaticResource Font.Code}" Margin="4,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
+                        </StackPanel>
+                    </Border>
+                    <StackPanel Orientation="Horizontal" Margin="2,0,0,2" VerticalAlignment="Center" Visibility="{Binding HasLines, Converter={StaticResource VisibleWhen}}">
+                        <TextBlock Text="{Binding AddedText}" FontFamily="{StaticResource Font.Code}" FontSize="{DynamicResource WorkTimeline.Font.Code}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Diff.Added}" />
+                        <TextBlock Text="{Binding RemovedText}" FontFamily="{StaticResource Font.Code}" FontSize="{DynamicResource WorkTimeline.Font.Code}" FontWeight="SemiBold" Margin="6,0,0,0" Foreground="{DynamicResource Brush.Diff.Removed}" />
+                    </StackPanel>
+                </WrapPanel>
+                <!-- 命令：等宽、实底、可选中复制 -->
+                <Border Margin="0,6,0,0" CornerRadius="8" Padding="9,7" Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}"
+                        BorderThickness="1" Visibility="{Binding HasCommand, Converter={StaticResource VisibleWhen}}">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Left" Text="$" FontFamily="{StaticResource Font.Code}" FontSize="{DynamicResource WorkTimeline.Font.Body}" Margin="0,0,7,0" Foreground="{DynamicResource Brush.AccentStrong}" />
+                        <TextBox x:Name="CommandText" Text="{Binding Command, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource Font.Code}" FontSize="{DynamicResource WorkTimeline.Font.Code}"
+                                 IsTabStop="True" AutomationProperties.Name="命令" />
+                    </DockPanel>
+                </Border>
+                <!-- 思考/文本详情：可选中复制 -->
+                <TextBox x:Name="ThoughtText" Text="{Binding Text, Mode=OneWay}" Style="{StaticResource SelectableText}" FontSize="{DynamicResource WorkTimeline.Font.Body}"
+                         Margin="0,6,0,0" Foreground="{DynamicResource Brush.TextMuted}" IsTabStop="True" AutomationProperties.Name="思考内容"
+                         Visibility="{Binding HasText, Converter={StaticResource VisibleWhen}}" />
+                <!-- 涉及的文件 -->
+                <ItemsControl x:Name="PathsList" ItemsSource="{Binding Paths}" Margin="0,6,0,0" Focusable="False" Visibility="{Binding HasPaths, Converter={StaticResource VisibleWhen}}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <DockPanel Margin="0,1">
+                                <controls:HubIcon DockPanel.Dock="Left" Kind="File" Width="11" Height="11" Margin="0,0,5,0" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                <TextBlock Text="{Binding}" FontFamily="{StaticResource Font.Code}" FontSize="{DynamicResource WorkTimeline.Font.Caption}" TextTrimming="CharacterEllipsis"
+                                           Foreground="{DynamicResource Brush.TextMuted}" />
+                            </DockPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsNonZeroExit}" Value="True">
+                    <Setter TargetName="ExitText" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsThought}" Value="True">
+                    <Setter TargetName="ThoughtText" Property="FontStyle" Value="Italic" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- 浮层时间线的一项：默认统一为紧凑单行摘要（保留状态、耗时与省略标题），点击后延迟实例化完整内容 -->
         <DataTemplate x:Key="TimelineItemTemplate" DataType="{x:Type work:WorkItemViewModel}">
             <Grid AutomationProperties.Name="{Binding AccessibleName}">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="32" />
+                    <ColumnDefinition Width="28" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <Rectangle Width="2" HorizontalAlignment="Center" Fill="{DynamicResource Brush.Border}" IsHitTestVisible="False" />
-                <controls:LiquidBorder x:Name="Node" Width="26" Height="26" CornerRadius="9" VerticalAlignment="Top" Margin="0,7,0,0" IsRow="True"
+                <Border x:Name="Node" Width="22" Height="22" CornerRadius="7" VerticalAlignment="Top" Margin="0,7,0,0"
                         Background="{DynamicResource Brush.Liquid.Row}" BorderBrush="{DynamicResource Brush.Liquid.RowRim}" BorderThickness="1">
-                    <controls:HubIcon x:Name="NodeIcon" Kind="{Binding KindIcon}" Width="14" Height="14" Foreground="{DynamicResource Brush.TextMuted}" />
-                </controls:LiquidBorder>
-                <controls:LiquidBorder Grid.Column="1" Margin="6,3,0,3" Padding="10,6" CornerRadius="11" Background="{DynamicResource Brush.Liquid.Row}" IsRow="True"
-                        BorderBrush="{DynamicResource Brush.Liquid.RowRim}" BorderThickness="1">
-                    <!-- 活动完整显示，不限高、不折叠（2026-11-08 用户：“这个展开就不要了，默认直接展开，也不用收缩了”） -->
+                    <controls:HubIcon x:Name="NodeIcon" Kind="{Binding KindIcon}" Width="12" Height="12" Foreground="{DynamicResource Brush.TextMuted}" />
+                </Border>
+                <Border Grid.Column="1" Margin="5,2,0,2" Padding="8,4" CornerRadius="9"
+                        Background="{DynamicResource Brush.Liquid.Row}" BorderBrush="{DynamicResource Brush.Liquid.RowRim}" BorderThickness="1">
                     <StackPanel>
-                        <DockPanel>
-                            <TextBlock DockPanel.Dock="Right" Text="{Binding OffsetText}" FontFamily="{StaticResource Font.Code}" FontSize="10.5" Margin="8,1,0,0"
-                                       VerticalAlignment="Top" Foreground="{DynamicResource Brush.TextSubtle}" />
-                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}">
-                                <Run Text="{Binding KindPrefix, Mode=OneWay}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" /><Run
-                                     Text="{Binding Title, Mode=OneWay}" FontSize="12.5" FontWeight="SemiBold" />
-                            </TextBlock>
-                        </DockPanel>
-                        <WrapPanel Margin="0,5,0,0">
-                            <Border x:Name="StatusChip" CornerRadius="6" Padding="5,1,7,1" Margin="0,0,5,2" Background="{DynamicResource Brush.Hover}">
-                                <StackPanel Orientation="Horizontal">
-                                    <Grid Width="11" Height="11" VerticalAlignment="Center">
-                                        <controls:HubIcon x:Name="StatusIcon" Kind="{Binding StatusIcon}" Width="11" Height="11" Foreground="{DynamicResource Brush.TextMuted}" />
-                                        <Ellipse x:Name="Spinner" StrokeThickness="1.8" Stroke="{DynamicResource Brush.AccentStrong}" StrokeDashArray="2.6,1.6"
-                                                 Visibility="Collapsed" />
-                                    </Grid>
-                                    <TextBlock x:Name="StatusText" Text="{Binding StatusLabel}" FontSize="11" Margin="4,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
-                                </StackPanel>
-                            </Border>
-                            <Border CornerRadius="6" Padding="6,1" Margin="0,0,5,2" Background="{DynamicResource Brush.Hover}"
-                                    Visibility="{Binding HasExitCode, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock x:Name="ExitText" Text="{Binding ExitCodeText}" FontSize="11" FontFamily="{StaticResource Font.Code}" Foreground="{DynamicResource Brush.TextMuted}" />
-                            </Border>
-                            <Border CornerRadius="6" Padding="6,1" Margin="0,0,5,2" Background="{DynamicResource Brush.Hover}">
-                                <StackPanel Orientation="Horizontal">
-                                    <controls:HubIcon Kind="History" Width="11" Height="11" Foreground="{DynamicResource Brush.TextMuted}" />
-                                    <TextBlock Text="{Binding DurationText}" FontSize="11" FontFamily="{StaticResource Font.Code}" Margin="4,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
-                                </StackPanel>
-                            </Border>
-                            <StackPanel Orientation="Horizontal" Margin="2,0,0,2" VerticalAlignment="Center" Visibility="{Binding HasLines, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock Text="{Binding AddedText}" FontFamily="{StaticResource Font.Code}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Diff.Added}" />
-                                <TextBlock Text="{Binding RemovedText}" FontFamily="{StaticResource Font.Code}" FontSize="11.5" FontWeight="SemiBold" Margin="6,0,0,0" Foreground="{DynamicResource Brush.Diff.Removed}" />
-                            </StackPanel>
-                        </WrapPanel>
-                        <!-- 命令：等宽、实底、可选中复制 -->
-                        <Border Margin="0,6,0,0" CornerRadius="8" Padding="9,7" Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}"
-                                BorderThickness="1" Visibility="{Binding HasCommand, Converter={StaticResource VisibleWhen}}">
+                        <ToggleButton x:Name="RowToggle" Style="{StaticResource CardButton}" Padding="4,3" Margin="-4,-1,-4,-1"
+                                      IsChecked="{Binding IsExpanded}" IsEnabled="{Binding CanExpand}"
+                                      AutomationProperties.Name="{Binding ToggleName}">
                             <DockPanel>
-                                <TextBlock DockPanel.Dock="Left" Text="$" FontFamily="{StaticResource Font.Code}" FontSize="12" Margin="0,0,7,0" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                <TextBox Text="{Binding Command, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource Font.Code}" FontSize="11.5"
-                                         IsTabStop="True" AutomationProperties.Name="命令" />
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                    <Border x:Name="StatusChip" CornerRadius="5" Padding="4,1,6,1" Margin="0,0,5,0" Background="{DynamicResource Brush.Hover}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Grid Width="10" Height="10" VerticalAlignment="Center">
+                                                <controls:HubIcon x:Name="StatusIcon" Kind="{Binding StatusIcon}" Width="10" Height="10" Foreground="{DynamicResource Brush.TextMuted}" />
+                                                <Ellipse x:Name="Spinner" StrokeThickness="1.6" Stroke="{DynamicResource Brush.AccentStrong}" StrokeDashArray="2.6,1.6"
+                                                         Visibility="Collapsed" />
+                                            </Grid>
+                                            <TextBlock x:Name="StatusText" Text="{Binding StatusLabel}" FontSize="{DynamicResource WorkTimeline.Font.Small}" Margin="3,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <TextBlock x:Name="SummaryDuration" Text="{Binding DurationText}" FontSize="{DynamicResource WorkTimeline.Font.Small}" FontFamily="{StaticResource Font.Code}"
+                                               VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                    <controls:HubIcon x:Name="Chevron" Kind="ChevronDown" Width="11" Height="11" Margin="5,0,0,0" VerticalAlignment="Center"
+                                                      Foreground="{DynamicResource Brush.TextSubtle}"
+                                                      Visibility="{Binding CanExpand, Converter={StaticResource VisibleWhen}}" />
+                                </StackPanel>
+                                <TextBlock x:Name="SummaryLine" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Brush.Text}">
+                                    <Run Text="{Binding SummaryKindPrefix, Mode=OneWay}" FontSize="{DynamicResource WorkTimeline.Font.Caption}" Foreground="{DynamicResource Brush.TextSubtle}" /><Run
+                                         x:Name="SummaryRun" Text="{Binding SummaryText, Mode=OneWay}" FontSize="{DynamicResource WorkTimeline.Font.Body}" FontWeight="Medium" />
+                                </TextBlock>
                             </DockPanel>
-                        </Border>
-                        <!-- 思考：默认折叠，斜体弱化 -->
-                        <StackPanel Margin="0,6,0,0" Visibility="{Binding IsThought, Converter={StaticResource VisibleWhen}}">
-                            <ToggleButton Style="{StaticResource CardButton}" Padding="6,4" Margin="-6,0,-6,0" IsChecked="{Binding IsExpanded}"
-                                          IsEnabled="{Binding HasText}" AutomationProperties.Name="{Binding ToggleName}">
-                                <DockPanel>
-                                    <controls:HubIcon x:Name="Chevron" DockPanel.Dock="Right" Kind="ChevronDown" Width="12" Height="12" Margin="6,0,0,0"
-                                                      Foreground="{DynamicResource Brush.TextSubtle}" Visibility="{Binding HasText, Converter={StaticResource VisibleWhen}}" />
-                                    <TextBlock x:Name="Preview" Text="{Binding ThoughtPreview}" FontStyle="Italic" FontSize="12" TextTrimming="CharacterEllipsis"
-                                               Foreground="{DynamicResource Brush.TextMuted}" />
-                                </DockPanel>
-                            </ToggleButton>
-                            <TextBox x:Name="ThoughtText" Text="{Binding Text, Mode=OneWay}" Style="{StaticResource SelectableText}" FontStyle="Italic" FontSize="12"
-                                     Margin="0,4,0,0" Foreground="{DynamicResource Brush.TextMuted}" IsTabStop="True" AutomationProperties.Name="思考内容"
-                                     Visibility="Collapsed" />
-                        </StackPanel>
-                        <!-- 涉及的文件 -->
-                        <ItemsControl ItemsSource="{Binding Paths}" Margin="0,6,0,0" Focusable="False" Visibility="{Binding HasPaths, Converter={StaticResource VisibleWhen}}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <DockPanel Margin="0,1">
-                                        <controls:HubIcon DockPanel.Dock="Left" Kind="File" Width="11" Height="11" Margin="0,0,5,0" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                        <TextBlock Text="{Binding}" FontFamily="{StaticResource Font.Code}" FontSize="11" TextTrimming="CharacterEllipsis"
-                                                   Foreground="{DynamicResource Brush.TextMuted}" />
-                                    </DockPanel>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                        </ToggleButton>
+                        <ContentControl x:Name="ExpandedDetails" Focusable="False" Content="{Binding ExpandedContent}">
+                            <ContentControl.Style>
+                                <Style TargetType="ContentControl">
+                                    <Setter Property="ContentTemplate" Value="{x:Null}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                                            <Setter Property="ContentTemplate" Value="{StaticResource TimelineItemExpandedTemplate}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ContentControl.Style>
+                        </ContentControl>
                     </StackPanel>
-                </controls:LiquidBorder>
+                </Border>
             </Grid>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsThought}" Value="True">
+                    <Setter TargetName="SummaryLine" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                    <Setter TargetName="SummaryLine" Property="FontStyle" Value="Italic" />
+                </DataTrigger>
                 <DataTrigger Binding="{Binding IsRunning}" Value="True">
                     <Setter TargetName="StatusIcon" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="Spinner" Property="Visibility" Value="Visible" />
@@ -118,14 +163,7 @@
                     <Setter TargetName="StatusIcon" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
                     <Setter TargetName="StatusText" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding IsNonZeroExit}" Value="True">
-                    <Setter TargetName="ExitText" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                </DataTrigger>
                 <DataTrigger Binding="{Binding IsExpanded}" Value="True">
-                    <Setter TargetName="ThoughtText" Property="Visibility" Value="Visible" />
-                    <Setter TargetName="Preview" Property="Text" Value="收起思考内容" />
-                    <Setter TargetName="Preview" Property="FontStyle" Value="Normal" />
-                    <Setter TargetName="Preview" Property="FontSize" Value="11" />
                     <Setter TargetName="Chevron" Property="Kind" Value="ChevronUp" />
                 </DataTrigger>
             </DataTemplate.Triggers>

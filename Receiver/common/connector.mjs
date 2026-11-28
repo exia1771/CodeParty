@@ -110,10 +110,10 @@ const APPROVAL_REASON_TEXT = Object.freeze({
 });
 const APPROVAL_FIELDS = new Set(['action', 'action.tool', 'action.summary', 'action.scope', 'action.parameters_summary', 'action.fingerprint',
   'receiver_context', 'operation_context', 'native_ref', 'approval_options']);
-const OPEN_STAGES = new Set(['model_catalog', 'extensions_prepare', 'thread_resume', 'thread_start',
+const OPEN_STAGES = new Set(['model_catalog', 'extensions_prepare', 'thread_resume', 'thread_start', 'settings_update',
   'extensions_verify', 'skills_inventory', 'extensions_config', 'mcp_inventory', 'permissions_prepare']);
 const OPEN_METHODS = new Set(['model/list', 'skills/list', 'skills/extraRoots/set', 'config/read',
-  'thread/start', 'thread/resume', 'mcpServerStatus/list']);
+  'thread/start', 'thread/resume', 'thread/settings/update', 'thread/read', 'mcpServerStatus/list']);
 const USAGE_VALIDATION_FIELD = /^entries(?:\.(?:entry_id|session_key|turn_key|branch_id|observed_at|turn_duration_ms|model\.(?:model_id|provider)|(?:cost|output_throughput)(?:\.[a-z_]+){0,2}|usage(?:\.[a-z_]+){0,2}))?$/;
 
 export async function acquireStateLock(dir) {
@@ -192,6 +192,7 @@ export class Connector {
     this.lastProjectId = null;
     this.authFailed = false;
     this.modelSettings = new ModelSettingsControl(config.models ?? [], { expandModel: this.harness.expandModel });
+    this.modelEpoch = -1;
     this.modelSettingsSyncRequested = false;
     this.modelSettingsWorker = null;
     this.livePermissions = new LivePermissionControl();
@@ -1199,7 +1200,7 @@ export class Connector {
       openedThreadId = threadId;
       route.branch = branch;
       route.threadResumed = resumed ? threadId : null;
-      this.modelSettings.forget(route);
+      this.forgetModelSession(route);
       if (!resumed && this.native.model == null) this.rememberNativeDefaults(threadId);
       route.insights = this.harness.createInsights({ freshSession: !resumed, source: this.harness.insightsSource });
       route.insights.setMetadata(this.runtime.getMetadata?.(threadId));
@@ -1319,7 +1320,7 @@ export class Connector {
     route.wakePending = false;
     route.wakeSkipInboxPull = false;
     this.workSync.forget(route);
-    this.modelSettings.forget(route);
+    this.forgetModelSession(route);
     for (const cancel of route.cancelApprovals ?? []) cancel('session_closed');
     if (route.threadId) {
       try { await this.runtime.close(route.threadId); }
@@ -1475,7 +1476,7 @@ export class Connector {
       }
     }
     this.workSync.forget(route);
-    this.modelSettings.forget(route);
+    this.forgetModelSession(route);
     for (const cancel of route.cancelApprovals ?? []) cancel('session_suspended');
     const threadId = route.threadId;
     route.threadId = null;
@@ -2262,6 +2263,28 @@ export class Connector {
       this.modelSettings.states.get(route)?.state !== 'failed');
   }
 
+  /**
+   * configure() and #refreshCatalog() clear every applied state without knowing routes.
+   * Whenever the control's epoch moves, the old settingsThreadId can no longer attest a
+   * confirmed model, so drop it before the next prompt gate.
+   */
+  syncModelEpoch() {
+    const epoch = this.modelSettings.epoch;
+    if (this.modelEpoch === epoch) return false;
+    // First observation is the baseline: configuration happens before routes open, so an
+    // early epoch bump must not invalidate threads that were opened under it.
+    if (this.modelEpoch < 0) { this.modelEpoch = epoch; return false; }
+    this.modelEpoch = epoch;
+    for (const route of this.routes.values()) route.settingsThreadId = null;
+    return true;
+  }
+
+  /** Drop the applied native model state with the thread it belonged to. */
+  forgetModelSession(route) {
+    this.modelSettings.forget(route);
+    route.settingsThreadId = null;
+  }
+
   modelRouteTerminallyFailed(route) {
     return this.modelSettings.failed(route, this.modelIdentity(route))
       || route.frozen
@@ -2390,6 +2413,12 @@ export class Connector {
         throw fault('PERMISSION_MODE_UNCONFIRMED');
       }
     } catch (error) {
+      // Keep the native rejection diagnosable: the receipt contract only carries a coarse
+      // reason, so the stage/method/native code belong in the local log (never the text).
+      this.log.warn('model-apply-failed', { projectId: id, code: safeCode(error),
+        stage: OPEN_STAGES.has(error?.nativeStage) ? error.nativeStage : 'model_apply',
+        ...(OPEN_METHODS.has(error?.nativeMethod) ? { method: error.nativeMethod } : {}),
+        ...(Number.isSafeInteger(error?.nativeCode) ? { nativeCode: error.nativeCode } : {}) });
       if (this.current(route)) {
         route.threadId = null;
         route.settingsThreadId = null;
@@ -2524,10 +2553,15 @@ export class Connector {
 
   branchesOn() { return branchesEnabled(this.interactionEntries); }
 
-  /** Local settings a new thread opens with while the Hub's target is not applied yet (the control applies it). */
+  /**
+   * Local settings a new thread opens with while the Hub target is not applied yet (the control
+   * applies it before any input). Keeping the workspace open on the native default preserves the
+   * receiver's own default for a later cleared override and avoids a cross-provider resume.
+   */
   openSettings(route) {
     return this.modelSettings.managed(this.modelIdentity(route)) ? { settings: { model: null, reasoningEffort: null } } : {};
   }
+
 
   /**
    * Conversation branches: remember the route's current thread as its branch's native session.
@@ -2568,6 +2602,7 @@ export class Connector {
   }
 
   async ensureModelSettings(route) {
+    this.syncModelEpoch();
     const record = this.modelRoutes().find(item => item.key === route);
     if (!record) return false;
     // A native turn in progress holds the queue: the session cannot be reconfigured or accept another prompt yet.
@@ -2576,7 +2611,7 @@ export class Connector {
     const applied = await this.modelSettings.ensure(route, record.sessionId, record.busy,
       selected => this.applyModelSettingsWhenIdle(route, selected), this.modelIdentity(route));
     if (!this.current(route)) {
-      this.modelSettings.forget(route);
+      this.forgetModelSession(route);
       return false;
     }
     // When deferred work finishes, report the new native state without waiting for discovery.
@@ -2658,7 +2693,7 @@ export class Connector {
     await this.modelSettings.sync({ hub: this.hub, instanceId: this.instanceId, renew: () => this.leaseValid() || this.renew(),
       routes: () => this.modelRoutes(), apply: (record, selected) => this.applyModelSettingsWhenIdle(record.key, selected) });
     for (const key of [...this.modelSettings.states.keys()]) {
-      if (!this.current(key)) this.modelSettings.forget(key);
+      if (!this.current(key)) this.forgetModelSession(key);
     }
     let newlyFailed = false;
     for (const route of this.routes.values()) {
@@ -2865,6 +2900,7 @@ export class Connector {
       await this.report(route);
       return;
     }
+    this.syncModelEpoch();
     if (this.modelSettings.enabled && !this.modelSessionConfigured(route)
       && this.modelSettings.states.get(route)?.state !== 'failed') await this.syncModelSettings();
     if (!this.current(route)) return;
@@ -3395,6 +3431,7 @@ export class Connector {
     } finally { route.programOpening = false; await this.observeProgramInstance(); }
     if (!this.current(route)) { await this.runtime.close(threadId); return; }
     route.threadId = threadId;
+    route.threadResumed = savedThreadId ? threadId : null;
     route.insights = this.harness.createInsights({ freshSession: !savedThreadId, source: this.harness.insightsSource });
     route.insights.setMetadata(this.runtime.getMetadata?.(threadId));
     await this.ensureCostSession(route, !savedThreadId);
@@ -3956,7 +3993,8 @@ export class Connector {
           throw fault('PERMISSION_MODE_UNCONFIRMED');
         }
         route.threadId = threadId;
-        // The open response can emit metadata before this route has its thread ID.
+        route.threadResumed = savedThreadId ? threadId : null;
+          // The open response can emit metadata before this route has its thread ID.
         // Read the adapter's safe snapshot after binding; no raw frame is retained.
         route.insights = this.harness.createInsights({ freshSession: !savedThreadId, source: this.harness.insightsSource });
         route.insights.setMetadata(this.runtime.getMetadata?.(threadId));

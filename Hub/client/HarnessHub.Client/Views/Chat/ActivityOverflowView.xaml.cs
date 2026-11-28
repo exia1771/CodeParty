@@ -70,9 +70,8 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         new PropertyMetadata(false, (target, _) => ((ActivityOverflowView)target).ApplyHostMode()));
 
     /// <summary>
-    /// Shows the header's close button (default). The right panel's docked friend list (2026-11-24) turns it off: the
-    /// list is part of the panel there, and the chat header's panel toggle shows or hides the whole panel. Without a
-    /// close button the list is embedded, so Tab continues out of it instead of cycling inside (no keyboard trap).
+    /// Shows the header's close button (default). Embedded views can opt out; overview tiles keep their own close button
+    /// but use ConfigureOverviewTile to let Tab continue into the chat.
     /// </summary>
     public static readonly DependencyProperty ShowsCloseProperty = DependencyProperty.Register(
         nameof(ShowsClose), typeof(bool), typeof(ActivityOverflowView), new PropertyMetadata(true, (target, args) =>
@@ -199,6 +198,14 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     /// The non-modal “+N” window sets this and lets its child controls handle Escape.
     /// </summary>
     public bool KeepOpenOnNavigation { get; set; }
+
+    internal void ConfigureOverviewTile()
+    {
+        KeyboardNavigation.SetTabNavigation(OverflowRoot, KeyboardNavigationMode.Continue);
+        KeyboardNavigation.SetDirectionalNavigation(OverflowRoot, KeyboardNavigationMode.Continue);
+        OverflowClose.ToolTip = "隐藏全部成员磁贴";
+        System.Windows.Automation.AutomationProperties.SetName(OverflowClose, "隐藏全部成员磁贴");
+    }
 
     public ICommand ProfileClickCommand => profileClickCommand ??= new Mvvm.RelayCommand(QueueProfile,
         member => MemberProfileCommand?.CanExecute(member) == true);

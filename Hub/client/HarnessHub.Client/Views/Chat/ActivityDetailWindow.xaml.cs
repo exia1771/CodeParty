@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
@@ -17,12 +18,14 @@ namespace HarnessHub.Client.Views.Chat;
 public partial class ActivityDetailWindow : Window
 {
     private static readonly Dictionary<(GroupViewModel Group, Guid AgentId), ActivityDetailWindow> windows = [];
+    private readonly GroupViewModel group;
     private readonly DispatcherTimer saveLater;
     private readonly ShellLayoutStore? store = ShellLayoutStore.Shared;
 
     private ActivityDetailWindow(GroupViewModel group, ActivityDetailViewModel model, Window? opener)
     {
         InitializeComponent();
+        this.group = group;
         Model = model;
         DataContext = model;
         WorkView.Group = group;
@@ -39,7 +42,12 @@ public partial class ActivityDetailWindow : Window
         SizeChanged += (_, _) => ScheduleSave();
         LocationChanged += (_, _) => ScheduleSave();
         StateChanged += (_, _) => ScheduleSave();
-        Closing += (_, _) => { saveLater.Stop(); SaveBounds(); };
+        Closing += (_, e) =>
+        {
+            saveLater.Stop();
+            SaveBounds();
+            if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
+        };
         Closed += (_, _) =>
         {
             windows.Remove((group, model.AgentId));
@@ -52,17 +60,23 @@ public partial class ActivityDetailWindow : Window
 
     private void OnCloseClick(object sender, RoutedEventArgs args) => Close();
 
+    private void OnAvatarMenuOpened(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ContextMenu menu) return;
+        Members.MemberMenu.Build(menu, group, Model.Member, group.OpenMemberCommand);
+    }
+
     public static ActivityDetailWindow Open(GroupViewModel group, MemberViewModel member, Window? owner)
     {
         if (windows.TryGetValue((group, member.AgentId!.Value), out var existing))
         {
-            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
-            existing.Activate();
+            OwnedWindowFocus.ActivateAndFocus(existing, owner);
             return existing;
         }
         var window = new ActivityDetailWindow(group, new ActivityDetailViewModel(group, member), owner);
         windows.Add((group, member.AgentId!.Value), window);
         window.Show();
+        OwnedWindowFocus.ActivateAndFocus(window, owner);
         return window;
     }
 

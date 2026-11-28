@@ -45,7 +45,10 @@
                                Foreground="{DynamicResource Brush.Danger}" Visibility="{Binding HasTurnError, Converter={StaticResource VisibleWhen}}"
                                behaviors:LiveRegion.IsLive="True" />
                 </StackPanel>
-                <Grid Width="56" Height="56" VerticalAlignment="Center">
+                <Grid Width="56" Height="56" VerticalAlignment="Center" Background="Transparent">
+                    <Grid.ContextMenu>
+                        <ContextMenu Opened="OnAvatarMenuOpened" />
+                    </Grid.ContextMenu>
                     <controls:Avatar Size="52" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
                                      ImageSource="{Binding Member.AvatarImage}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     <!-- 状态点（不做波纹动画，2026-11-07 用户：“现在的波纹扩散特效太卡了，就是只使用状态点表示就可以”） -->

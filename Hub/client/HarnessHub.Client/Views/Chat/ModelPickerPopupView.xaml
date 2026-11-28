@@ -275,7 +275,7 @@
                                     <DockPanel x:Name="FriendEditState" Grid.Row="1" Grid.ColumnSpan="3" Margin="0,4,0,0" VerticalAlignment="Center"
                                                ToolTip="{Binding EditHint}" AutomationProperties.HelpText="{Binding EditHint}"
                                                Visibility="{Binding HasEditBadge, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                        <Border DockPanel.Dock="Left" CornerRadius="5" Padding="5,1" Margin="0,0,5,0"
+                                        <Border DockPanel.Dock="Left" HorizontalAlignment="Left" CornerRadius="5" Padding="5,1"
                                                 BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
                                                 Background="{DynamicResource Brush.Surface.Card}">
                                             <TextBlock x:Name="FriendEditBadge" Text="{Binding EditBadgeText}" FontSize="10.5" FontWeight="SemiBold">
@@ -297,8 +297,10 @@
                                                 </TextBlock.Style>
                                             </TextBlock>
                                         </Border>
-                                        <TextBlock Text="{Binding EditDetail}" FontSize="11.5" VerticalAlignment="Center"
-                                                   Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock x:Name="FriendEditDetail" Text="{Binding EditDetail}" FontSize="11"
+                                                   Foreground="{DynamicResource Brush.TextMuted}" Margin="6,0,0,0"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                   Visibility="{Binding EditDetail, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                                     </DockPanel>
                                 </Grid>
                             </DataTemplate>
@@ -595,9 +597,6 @@
                                         Content="撤销" Command="{Binding ResetDraftCommand}" Padding="5,4" Margin="0,0,5,0"
                                         Visibility="{Binding HasActiveDraft, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                         ToolTip="仅撤销当前好友尚未应用的预选" AutomationProperties.Name="撤销当前好友的未应用修改" />
-                                <TextBlock x:Name="PendingSummaryText" Text="{Binding PendingSummary}" Style="{StaticResource Text.Caption}"
-                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,12,0"
-                                           ToolTip="{Binding PendingSummary}" behaviors:LiveRegion.IsLive="True" />
                             </DockPanel>
                         </StackPanel>
                     </Border>

@@ -87,14 +87,65 @@ public static class StableItems
     private static void OnSourceChanged(DependencyObject target, DependencyPropertyChangedEventArgs args)
     {
         if (target is not ItemsControl items) return;
+        Wrap(items);
+        var next = Materialize(args.NewValue as IEnumerable);
         if (items.GetValue(SlotsProperty) is not ObservableCollection<StableSlot> slots)
         {
-            slots = [];
+            // Initial bind: populate before attaching ItemsSource so WPF receives one bulk load instead of N Adds.
+            slots = BuildSlots(next);
             items.SetValue(SlotsProperty, slots);
             items.ItemsSource = slots;
+            return;
         }
-        Wrap(items);
-        Sync(slots, (args.NewValue as IEnumerable)?.Cast<object>().ToArray() ?? []);
+
+        // Switching to a completely disjoint list (e.g. another step's timeline): replace in one bulk reset
+        // rather than firing N Inserts + M Removes one by one.
+        if (slots.Count > 0 && next.Count > 0 && !HasAnyKeyOverlap(slots, next))
+        {
+            slots = BuildSlots(next);
+            items.SetValue(SlotsProperty, slots);
+            items.ItemsSource = slots;
+            return;
+        }
+
+        if (slots.Count == 0 && next.Count > 1)
+        {
+            slots = BuildSlots(next);
+            items.SetValue(SlotsProperty, slots);
+            items.ItemsSource = slots;
+            return;
+        }
+
+        Sync(slots, next);
+    }
+
+    private static IReadOnlyList<object> Materialize(IEnumerable? source) => source switch
+    {
+        null => Array.Empty<object>(),
+        IReadOnlyList<object> list => list,
+        _ => source.Cast<object>().ToArray()
+    };
+
+    private static ObservableCollection<StableSlot> BuildSlots(IReadOnlyList<object> next)
+    {
+        var list = new List<StableSlot>(next.Count);
+        for (var index = 0; index < next.Count; index++)
+        {
+            var item = next[index];
+            list.Add(new StableSlot(KeyOf(item, index), item));
+        }
+        return new ObservableCollection<StableSlot>(list);
+    }
+
+    private static bool HasAnyKeyOverlap(ObservableCollection<StableSlot> slots, IReadOnlyList<object> next)
+    {
+        var existing = new HashSet<string>(slots.Count, StringComparer.Ordinal);
+        for (var i = 0; i < slots.Count; i++) existing.Add(slots[i].Key);
+        for (var i = 0; i < next.Count; i++)
+        {
+            if (existing.Contains(KeyOf(next[i], i))) return true;
+        }
+        return false;
     }
 
     /// <summary>Applies the declared item template to the slot's item through a ContentPresenter (once; the template may be set after Source).</summary>
@@ -135,7 +186,11 @@ public static class StableItems
             var slot = slots[index];
             if (!ReferenceEquals(slot.Item, item))
             {
-                if (item is IStableItem stable && slot.Item.GetType() == item.GetType()) stable.CarryFrom(slot.Item);
+                if (item is IStableItem stable && slot.Item.GetType() == item.GetType())
+                {
+                    stable.CarryFrom(slot.Item);
+                    if (stable.SameContent(slot.Item)) continue;
+                }
                 slot.Item = item;
             }
         }

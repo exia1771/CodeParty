@@ -430,6 +430,7 @@ export class NativeRuntime extends EventEmitter {
     this.child = null;
     this.failure = null;
     this.ready = false;
+    this.supportsThreadSettingsUpdate = false;
     this.speedCatalogEpoch = 0;
     this.stopping = null;
     this.exitStatus = { resolved: false, code: null, signal: null };
@@ -535,6 +536,9 @@ export class NativeRuntime extends EventEmitter {
       }
       // The dedicated terminal query and exact persisted item query are present in 0.167's generated experimental schema.
       this.hasBackgroundTerminals = major > 0 || major === 0 && minor >= 167;
+      // 0.170+ confirms thread/settings/update; earlier builds (and thread/resume on 0.172)
+      // do not apply a model/effort change to an existing history thread.
+      this.supportsThreadSettingsUpdate = major > 0 || major === 0 && minor >= 172;
       this.version = version;
       this._send({ method: 'initialized' });
       const readConfig = () => this._request('config/read', { includeLayers: false });
@@ -1070,6 +1074,8 @@ export class NativeRuntime extends EventEmitter {
     if (thread && settings?.modelProvider == null && !this.defaultModelProvider) {
       await this._confirmDefaultModelProvider(options);
     }
+    if (thread && thread.hasHistory !== false && this.supportsThreadSettingsUpdate
+      && await this._reconfigureInPlace(threadId, settings, thread, cwd, permissionMode)) return threadId;
     // Codex does not create a durable rollout for a brand-new empty thread, so
     // unsubscribe+resume would fail. Only a thread created in THIS process with
     // no submitted input may be replaced; unknown/resumed history never falls
@@ -1093,6 +1099,53 @@ export class NativeRuntime extends EventEmitter {
     }
     if (thread) await this.close(threadId);
     return this.open({ savedThreadId: threadId, ...options });
+  }
+
+  /**
+   * Change model/effort on an idle history thread in place. 0.172 ignores these fields on
+   * thread/resume, so the close+resume fallback silently keeps the old model and the caller
+   * rejects the port. No cwd, provider, permission, extension or service-tier change is
+   * handled here; those still need the replace/fork/reopen paths.
+   */
+  async _reconfigureInPlace(threadId, settings, thread, cwd, permissionMode) {
+    if (!settings || settings.model == null && settings.reasoningEffort === undefined) return false;
+    // Explicit tier and tier clearing are per-turn state; the resume/fork path owns them.
+    if (settings.serviceTier != null) return false;
+    if (thread.explicitServiceTier != null && settings.serviceTier == null) return false;
+    const current = this.metadata.get(threadId);
+    // An omitted provider means the startup default, not "keep the current provider".
+    const requestedProvider = settings.modelProvider ?? this.defaultModelProvider ?? null;
+    if (requestedProvider != null && current?.modelProvider != null && requestedProvider !== current.modelProvider) return false;
+    if (cwd != null && cwd !== thread.cwd) return false;
+    if ((permissionMode ?? thread.permissionMode) !== thread.permissionMode) return false;
+    // The startup provider catalog is what `open()` validates against. An explicit provider
+    // cannot be checked by that catalog, exactly as in open().
+    if (settings.model != null && settings.modelProvider == null) this._validateModelSettings(await this._modelCatalog(), settings.model, settings.reasoningEffort);
+    try {
+      await this._request('thread/settings/update', { threadId,
+        ...(settings.model != null ? { model: settings.model } : {}),
+        ...(settings.reasoningEffort !== undefined ? { reasoningEffort: settings.reasoningEffort } : {}) });
+    } catch (error) {
+      // Only "this build has no such method" may fall back; a real rejection must surface.
+      if (error?.nativeCode === -32601) return false;
+      throw error;
+    }
+    const read = await this._request('thread/read', { threadId, includeTurns: false });
+    const model = this._metadataText(read?.thread?.model, 200);
+    const modelProvider = this._metadataText(read?.thread?.modelProvider, 128, true);
+    const reasoningEffort = this._metadataText(read?.thread?.reasoningEffort, 64);
+    // Null effort means inherit/native default, so its readback is not required to be null.
+    if (!model || settings.model != null && model !== settings.model
+      || typeof settings.reasoningEffort === 'string' && reasoningEffort !== settings.reasoningEffort
+      || requestedProvider != null && modelProvider !== requestedProvider) {
+      throw Object.assign(nativeError('CODEX_UNSUPPORTED', 'Codex did not confirm the requested model settings'),
+        { nativeStage: 'settings_update' });
+    }
+    const metadata = { model, modelProvider, reasoningEffort };
+    this.metadata.set(threadId, metadata);
+    thread.settings = { ...thread.settings, model: metadata.model, reasoningEffort: metadata.reasoningEffort };
+    this.emit('metadata', { threadId, ...metadata });
+    return true;
   }
 
   async _confirmDefaultModelProvider(options) {

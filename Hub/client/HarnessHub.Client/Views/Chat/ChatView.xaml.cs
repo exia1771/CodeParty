@@ -48,16 +48,17 @@ public partial class ChatView : UserControl
     private void OnAvatarMenuOpened(object sender, RoutedEventArgs args)
     {
         if (sender is not ContextMenu menu) return;
-        while (menu.Items.Count > 1) menu.Items.RemoveAt(menu.Items.Count - 1);
-        if (menu.PlacementTarget is Button { Tag: GroupViewModel group, CommandParameter: ViewModels.Members.MemberViewModel member })
+        if (menu.PlacementTarget is Button { Tag: GroupViewModel group, CommandParameter: ViewModels.Members.MemberViewModel member } button)
         {
-            Members.MemberMenu.AddModelPicker(menu, group, member, () =>
+            Members.MemberMenu.Build(menu, group, member, button.Command ?? ResolveOpenMemberCommand(), restarted =>
             {
-                if (ReferenceEquals(group, ObservedGroup)) OpenModelPickerPopup(member);
-            });
-            Members.MemberMenu.AddReceiverPicker(menu, group, member);
-            Members.MemberMenu.AddCloneAction(menu, group, member);
+                if (restarted && BarSessionFeedback is not null)
+                    BarSessionFeedback.Visibility = Visibility.Visible;
+            }, openModelPicker: ReferenceEquals(group, ObservedGroup) ? () => OpenModelPickerPopup(member) : null);
+            return;
         }
+        menu.Items.Clear();
+        menu.IsOpen = false;
     }
 
     private void OnDirectHeaderMenuOpened(object sender, RoutedEventArgs args)
@@ -218,7 +219,11 @@ public partial class ChatView : UserControl
 
     private void UpdatePanelToggle()
     {
-        PanelToggleButton.IsChecked = (DataContext as IChatHost)?.IsTilesVisible == true;
+        var anyVisible = (DataContext as IChatHost)?.IsTilesVisible == true;
+        PanelToggleButton.IsChecked = anyVisible;
+        var label = anyVisible ? "隐藏全部磁贴" : "显示全部磁贴";
+        PanelToggleButton.ToolTip = label;
+        System.Windows.Automation.AutomationProperties.SetName(PanelToggleButton, label);
     }
 
     private void OnTogglePanel(object sender, RoutedEventArgs args)
@@ -1159,10 +1164,16 @@ public partial class ChatView : UserControl
 
     private void OnModelButtonClick(object sender, RoutedEventArgs args)
     {
+        var owner = Window.GetWindow(this);
+        var open = ModelPickerWindow ?? (owner is not null && ObservedGroup is { } group ? ModelPickerWindow.FindOpen(owner, group) : null);
+        if (open is not null && !ReferenceEquals(open, ModelPickerWindow))
+        {
+            ModelPickerWindow = open;
+            open.Closed += OnModelPickerWindowClosed;
+        }
         if (ModelPickerWindow is { WindowState: WindowState.Minimized } minimized)
         {
-            minimized.WindowState = WindowState.Normal;
-            minimized.Activate();
+            OwnedWindowFocus.ActivateAndFocus(minimized, owner, minimized.PickerContent.FocusDefault);
             return;
         }
         if (ModelPickerWindow is { IsVisible: true })
@@ -1177,11 +1188,16 @@ public partial class ChatView : UserControl
     {
         if (ObservedGroup is not { HasModelPicker: true } group) return null;
         if (Window.GetWindow(this) is not { } owner) return null;
+        var existing = ModelPickerWindow ?? ModelPickerWindow.FindOpen(owner, group);
+        if (existing is not null && !ReferenceEquals(existing, ModelPickerWindow))
+        {
+            ModelPickerWindow = existing;
+            existing.Closed += OnModelPickerWindowClosed;
+        }
         if (ModelPickerWindow is { IsVisible: true } current && (member is not null || current.WindowState == WindowState.Minimized))
         {
             if (member is not null) current.SelectMember(member);
-            if (current.WindowState == WindowState.Minimized) current.WindowState = WindowState.Normal;
-            if (owner.ShowActivated) current.Activate();
+            OwnedWindowFocus.ActivateAndFocus(current, owner, current.PickerContent.FocusDefault);
             return current.ViewModel;
         }
         PillCardPopup.IsOpen = false;
@@ -1193,11 +1209,7 @@ public partial class ChatView : UserControl
         ModelPickerWindow = window;
         window.Closed += OnModelPickerWindowClosed;
         window.Show();
-        if (owner.ShowActivated) window.Activate();
-        window.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
-        {
-            if (window.IsActive) window.PickerContent.FocusDefault();
-        });
+        OwnedWindowFocus.ActivateAndFocus(window, owner, window.PickerContent.FocusDefault);
         return window.ViewModel;
     }
 
@@ -1207,7 +1219,7 @@ public partial class ChatView : UserControl
         window.Closed -= OnModelPickerWindowClosed;
         ModelPickerWindow = null;
         if (window.IsLoaded || window.IsVisible) window.Close();
-        if (restoreFocus && ModelButton is { IsVisible: true }) ModelButton.Focus();
+        if (restoreFocus && Window.GetWindow(this)?.IsActive == true && ModelButton is { IsVisible: true }) ModelButton.Focus();
     }
 
     private void OnModelPickerWindowClosed(object? sender, EventArgs args)

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -19,11 +20,14 @@ public partial class OverviewPanel : UserControl
 
     private bool storeAssignedExplicitly;
     private ConversationWorkViewModel? watchedWork;
+    private INotifyPropertyChanged? observedTileHost;
 
     public OverviewPanel()
     {
         InitializeComponent();
         WorkspaceFilesTile.HeaderElement = FolderSection;
+        FriendsList.ConfigureOverviewTile();
+        FriendsList.CloseRequested += () => HideTile(host => host.HideMembersTile());
         IsVisibleChanged += OnVisibleChanged;
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -104,9 +108,36 @@ public partial class OverviewPanel : UserControl
 
     private void SyncFriendsHost()
     {
-        if (DataContext is IChatHost host)
+        if (observedTileHost is not null)
         {
-            FriendsList.Host = host;
+            PropertyChangedEventManager.RemoveHandler(observedTileHost, OnTileVisibilityChanged, nameof(IChatHost.IsWorkspaceTileVisible));
+            PropertyChangedEventManager.RemoveHandler(observedTileHost, OnTileVisibilityChanged, nameof(IChatHost.IsMembersTileVisible));
+        }
+        observedTileHost = DataContext as INotifyPropertyChanged;
+        if (observedTileHost is not null)
+        {
+            PropertyChangedEventManager.AddHandler(observedTileHost, OnTileVisibilityChanged, nameof(IChatHost.IsWorkspaceTileVisible));
+            PropertyChangedEventManager.AddHandler(observedTileHost, OnTileVisibilityChanged, nameof(IChatHost.IsMembersTileVisible));
+        }
+        if (DataContext is IChatHost host) FriendsList.Host = host;
+        SyncTileVisibility();
+    }
+
+    private void OnTileVisibilityChanged(object? sender, PropertyChangedEventArgs args) => SyncTileVisibility();
+
+    private void SyncTileVisibility()
+    {
+        if (DataContext is IChatHost { ShowsTilesToggle: true } host)
+        {
+            var stranded = !host.IsWorkspaceTileVisible && WorkspaceFilesTile.IsKeyboardFocusWithin
+                || !host.IsMembersTileVisible && FriendsTile.IsKeyboardFocusWithin;
+            WorkspaceFilesTile.Visibility = host.IsWorkspaceTileVisible ? Visibility.Visible : Visibility.Collapsed;
+            FriendsTile.Visibility = host.IsMembersTileVisible ? Visibility.Visible : Visibility.Collapsed;
+            if (stranded) Dispatcher.BeginInvoke(DispatcherPriority.Input, () => FocusStranded?.Invoke(this, EventArgs.Empty));
+        }
+        else
+        {
+            WorkspaceFilesTile.Visibility = FriendsTile.Visibility = Visibility.Visible;
         }
     }
 
@@ -142,6 +173,14 @@ public partial class OverviewPanel : UserControl
     /// <summary>The shared hover projection also used by the vertical chat member dock.</summary>
     public static MemberRuntimeCardViewModel BuildHoverCard(GroupViewModel group, MemberViewModel member, Guid agentId) =>
         new(member, member.ChatRuntime, ProjectOverviewViewModel.FromSessions(member.Name, group.Members, agentId), group.Work.FindPlan(agentId));
+
+    private void OnHideWorkspaceTile(object sender, RoutedEventArgs args) => HideTile(host => host.HideWorkspaceTile());
+
+    private void HideTile(Action<IChatHost> hide)
+    {
+        if (DataContext is not IChatHost host) return;
+        hide(host);
+    }
 
     private void OnOpenFolder(object sender, MouseButtonEventArgs args)
     {

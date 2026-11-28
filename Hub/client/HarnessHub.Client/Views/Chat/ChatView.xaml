@@ -297,10 +297,8 @@
                       Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}" />
         </ContextMenu>
 
-        <!-- 头像右键：查看详情（“查看思考状态…”与思考状态窗口已于 2026-11-07 去掉，停止 / 继续在输入框上方药丸的切换按钮上）。Tag = 当前群 -->
-        <ContextMenu x:Key="AvatarMenu" x:Shared="False" Opened="OnAvatarMenuOpened">
-            <MenuItem Header="查看详情" Command="{Binding PlacementTarget.Command, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding Author}" />
-        </ContextMenu>
+        <!-- 头像右键：与成员列表、活动药丸共用 MemberMenu.Build（查看详情 / 模型与思考级别 / 会话接收端 / 克隆 / 重试恢复 / 重开原生会话）。Tag = 当前群 -->
+        <ContextMenu x:Key="AvatarMenu" x:Shared="False" Opened="OnAvatarMenuOpened" />
 
         <!-- 话题展开 / 收起：缩进区顶部的一行 -->
         <Style x:Key="ThreadToggleButton" TargetType="ButtonBase">
@@ -589,6 +587,7 @@
                                         <StackPanel>
                                             <StackPanel Orientation="Horizontal">
                                         <Button x:Name="RequesterAvatar" Style="{StaticResource AvatarButton}" VerticalAlignment="Center" Margin="0,0,7,0"
+                                                ContextMenu="{StaticResource AvatarMenu}" Tag="{Binding DataContext.SelectedGroup, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                 CommandParameter="{Binding Requester}"
                                                 ToolTip="{Binding RequesterName}" AutomationProperties.Name="{Binding RequesterName}">
                                             <Button.Command>

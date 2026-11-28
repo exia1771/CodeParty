@@ -77,6 +77,18 @@ public static class ConnectorContractFields
             && string.Equals(connectorFp, localFp, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// A POSIX receiver can still be the local WSL machine. The desktop cannot prove that from
+    /// the endpoint profile (WSL reports no MachineGuid and often defaults under /home), so a
+    /// shared Windows folder is submitted as a candidate and the Receiver maps/validates it
+    /// (a remote Linux host fails explicitly instead of silently using its default).
+    /// </summary>
+    public static bool IsPosixWorkspace(ConnectorView connector, ConnectorMetadata? metadata = null)
+    {
+        var resolved = metadata ?? Read(connector);
+        return string.Equals(resolved.ReceiverPathKind, "posix", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static string? PathKindLabel(string? pathKind) => pathKind?.Trim().ToLowerInvariant() switch
     {
         "windows" => "Windows",

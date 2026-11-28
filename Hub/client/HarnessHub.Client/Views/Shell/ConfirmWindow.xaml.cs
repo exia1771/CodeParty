@@ -73,6 +73,11 @@ public partial class ConfirmWindow : Window
 
     private void OnClosing(object? sender, CancelEventArgs args)
     {
-        if (model.IsBusy) args.Cancel = true;
+        if (model.IsBusy)
+        {
+            args.Cancel = true;
+            return;
+        }
+        OwnedWindowFocus.ReturnToOwner(this);
     }
 }

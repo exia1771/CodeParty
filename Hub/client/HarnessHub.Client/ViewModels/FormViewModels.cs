@@ -93,6 +93,7 @@ public sealed class ConnectorOption
         PathKindLabel = ConnectorContractFields.PathKindLabel(metadata.ReceiverPathKind);
         BrowseRoots = metadata.ReceiverBrowseRoots;
         IsLocalWindows = ConnectorContractFields.IsLocalWindows(connector, localDeviceFingerprint, metadata);
+        IsPosixWorkspace = ConnectorContractFields.IsPosixWorkspace(connector, metadata);
         SupportsAbsoluteDirectoryBrowse = supportsAbsoluteDirectoryBrowse;
     }
 
@@ -104,7 +105,28 @@ public sealed class ConnectorOption
     public string? PathKindLabel { get; }
     public IReadOnlyList<string> BrowseRoots { get; }
     public bool IsLocalWindows { get; }
+    /// <summary>
+    /// A shared local folder may be applicable: same Windows device, or a POSIX receiver that
+    /// must verify the candidate itself (the local WSL host is not provable from the profile).
+    /// </summary>
+    public bool IsLocalFolder => IsLocalWindows || IsPosixWorkspace;
+    public bool IsPosixWorkspace { get; }
     public bool SupportsAbsoluteDirectoryBrowse { get; }
+
+    /// <summary>
+    /// The folder submitted for this receiver. Keep the user's Windows form for POSIX members:
+    /// WSL translates it to /mnt/&lt;drive&gt; and a remote Linux host rejects it explicitly, so the
+    /// choice is verified natively instead of guessed here.
+    /// </summary>
+    public string? MapLocalFolder(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            return null;
+        }
+
+        return IsLocalFolder ? folder.Trim() : null;
+    }
     public bool CanBrowseRemote => !IsLocalWindows
         && (BrowseRoots.Count > 0
             || (SupportsAbsoluteDirectoryBrowse
@@ -195,16 +217,18 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
                 pickedFromRemotePickerPath = null;
             }
 
-            if (previous is not null && value is not null && previous.IsLocalWindows != value.IsLocalWindows)
+            if (hasCustomWorkspace && string.Equals(value?.PathKind, "windows", StringComparison.OrdinalIgnoreCase)
+                && !IsWindowsAbsolutePath(workspacePath))
             {
-                // Switching between local Windows and remote/POSIX resets incompatible manual paths.
+                // A POSIX manual path cannot be used by a Windows receiver; a Windows path can
+                // still be a candidate for a WSL/POSIX receiver, so only this direction resets.
                 hasCustomWorkspace = false;
-                workspacePath = value.IsLocalWindows ? localDefaultFolder : string.Empty;
+                workspacePath = value?.MapLocalFolder(localDefaultFolder) ?? string.Empty;
                 OnPropertyChanged(nameof(WorkspacePath));
             }
             else if (!hasCustomWorkspace)
             {
-                workspacePath = value is { IsLocalWindows: true } ? localDefaultFolder : string.Empty;
+                workspacePath = value is { IsLocalFolder: true } local ? local.MapLocalFolder(localDefaultFolder) ?? string.Empty : string.Empty;
                 OnPropertyChanged(nameof(WorkspacePath));
             }
 
@@ -226,6 +250,10 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
     public string BrowseButtonText => SelectedConnector?.BrowseButtonText ?? "选择目录";
     public string LocationBadge => SelectedConnector?.LocationBadge ?? string.Empty;
 
+    private static bool IsWindowsAbsolutePath(string path) =>
+        path.Length >= 3 && char.IsLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/'
+        || path.StartsWith(@"\\", StringComparison.Ordinal);
+
     public string WorkspacePath
     {
         get => workspacePath;
@@ -245,8 +273,11 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
                 pickedFromRemotePickerPath = null;
             }
 
+            var defaultPath = SelectedConnector is { IsLocalFolder: true } local
+                ? local.MapLocalFolder(localDefaultFolder) ?? localDefaultFolder
+                : localDefaultFolder;
             hasCustomWorkspace = trimmed.Length > 0
-                && !(SelectedConnector is { IsLocalWindows: true } && string.Equals(trimmed, localDefaultFolder, StringComparison.OrdinalIgnoreCase));
+                && !(SelectedConnector is { IsLocalFolder: true } && string.Equals(trimmed, defaultPath, StringComparison.OrdinalIgnoreCase));
             OnPropertyChanged(nameof(IsPickedFromRemoteDirectoryPicker));
             OnPropertyChanged(nameof(RequiresRemoteDirectoryVerification));
             OnPropertyChanged(nameof(WorkspaceHint));
@@ -314,14 +345,14 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
                     return "手填路径将在提交前由接收端按规范路径只读核对；若实际位于已开放根目录之外，需单次确认（不会新增浏览根目录）。";
                 }
 
-                return connector.IsLocalWindows && !hasCustomWorkspace && !string.IsNullOrWhiteSpace(localDefaultFolder)
-                    ? "已自动填充底部本机默认目录，可单独修改。"
+                return connector.IsLocalFolder && !hasCustomWorkspace && !string.IsNullOrWhiteSpace(localDefaultFolder)
+                    ? "已把底部公共目录作为候选填入，提交前由接收端验证，可单独修改。"
                     : $"目录类型：{connector.LocationBadge}";
             }
 
-            if (connector.IsLocalWindows && !string.IsNullOrWhiteSpace(localDefaultFolder))
+            if (connector.IsLocalFolder && !string.IsNullOrWhiteSpace(localDefaultFolder))
             {
-                return $"留空将使用底部本机默认目录：{localDefaultFolder}";
+                return $"留空将使用接收端默认目录；也可填入公共目录候选：{localDefaultFolder}，由接收端验证。";
             }
 
             return connector.DefaultWorkspace is { Length: > 0 } def
@@ -342,9 +373,9 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
                 return trimmed;
             }
 
-            if (SelectedConnector is { IsLocalWindows: true } && localDefaultFolder.Length > 0)
+            if (SelectedConnector is { IsLocalFolder: true } local && localDefaultFolder.Length > 0)
             {
-                return localDefaultFolder;
+                return local.MapLocalFolder(localDefaultFolder) ?? localDefaultFolder;
             }
 
             return null;
@@ -371,9 +402,9 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
     public void ApplyLocalDefaultFolder(string? folder)
     {
         localDefaultFolder = string.IsNullOrWhiteSpace(folder) ? string.Empty : folder.Trim();
-        if (SelectedConnector is { IsLocalWindows: true } && !hasCustomWorkspace)
+        if (SelectedConnector is { IsLocalFolder: true } local && !hasCustomWorkspace)
         {
-            workspacePath = localDefaultFolder;
+            workspacePath = local.MapLocalFolder(localDefaultFolder) ?? localDefaultFolder;
             OnPropertyChanged(nameof(WorkspacePath));
         }
 

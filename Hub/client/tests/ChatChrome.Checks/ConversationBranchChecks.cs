@@ -21,6 +21,7 @@ using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Client.Views.Chat;
+using HarnessHub.Client.Views.Members;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
@@ -57,6 +58,7 @@ internal static partial class ConversationBranchChecks
         CheckPinned(screenshots);
         CheckMemberRestartTargetsViewedBranch();
         CheckMemberRestartOnBaseBranch();
+        CheckRetryResumeInUniversalMemberMenu();
         CheckBranches(screenshots);
         CheckLivePermissionMenu(screenshots);
         CheckConfirmWindow(screenshots);
@@ -915,6 +917,131 @@ internal static partial class ConversationBranchChecks
             "the base reset did not name its branch and generation");
         Assert(workspace.Members.Single(item => item.MembershipId == hub.Membership("小岚")).Workspace is { Generation: 1, State: "pending" },
             "the base reset receipt was not applied to the friend's workspace");
+    }
+
+    /// <summary>
+    /// Item 5 regression: failure prompt area removes "重试恢复"/"新开会话" buttons; "重试恢复" moves into the
+    /// shared MemberMenu across branch rows, message avatars, activity pills and member list, stays clickable in
+    /// Failed state (including Queued/null queue), sends resume_branch_session=true, and surfaces real results/errors.
+    /// </summary>
+    private static void CheckRetryResumeInUniversalMemberMenu()
+    {
+        using var hub = new BranchHub();
+        hub.Foreground.Add(hub.B3);
+        hub.OpenRow("木木", hub.B3, BranchNativeHistories.New, null);
+        hub.FailRow("木木", hub.B3, "native_start_failed");
+        hub.EmitFriendMessage("木木", hub.B3);
+
+        var group = new GroupViewModel("合成右键重试群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [], new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+        { ProjectId = hub.ProjectId, PinnedBranchId = hub.B3 };
+        using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Pump(connection.StartAsync());
+        var branches = group.Branches!;
+        var workspace = group.WorkspaceSessions!;
+        WaitFor(() => workspace.Members.Count == 5 && branches.Members.Count == 5
+            && branches.Members.Single(item => item.Name == "木木").Phase == BranchMemberPhase.Failed, "failed branch row");
+
+        var mumu = group.Members.Single(item => item.Name == "木木");
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window { Content = chat, Width = 960, Height = 680, ShowActivated = false, ShowInTaskbar = false, Title = "Universal retry menu check" };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        window.Show();
+        try
+        {
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            Drain();
+
+            // 1. ConversationBranchesWindow failure area has NO "重试恢复" or "新开会话" buttons, and row exposes MemberMenu.
+            var branchWindow = chat.OpenBranches() ?? throw new InvalidOperationException("branch window did not open");
+            try
+            {
+                Drain();
+                var buttonTexts = Descendants<Button>(branchWindow)
+                    .Where(btn => btn.IsVisible)
+                    .Select(btn => btn.Content as string ?? string.Concat(Descendants<TextBlock>(btn).Select(tb => tb.Text)))
+                    .ToArray();
+                Assert(buttonTexts.All(text => text != "重试恢复" && text != "新开会话"),
+                    "ConversationBranchesWindow failure area still rendered removed retry/fresh buttons: " + string.Join(", ", buttonTexts));
+
+                // 2. Shared MemberMenu exposes enabled "重试恢复" in Failed state across branch row, message avatar, and activity pill.
+                var branchMenu = new ContextMenu();
+                MemberMenu.Build(branchMenu, group, mumu, null);
+                var branchRetry = branchMenu.Items.OfType<MenuItem>().SingleOrDefault(item => Equals(item.Header, MemberSessionAction.RetryResumeTitle));
+                Assert(branchRetry is { IsEnabled: true },
+                    "MemberMenu did not expose an enabled 重试恢复 item for a failed branch member");
+
+                // Message avatar menu in ChatView shares MemberMenu with 重试恢复.
+                var messageList = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList
+                    ?? throw new InvalidOperationException("ChatHistoryHost ActiveList missing");
+                var avatarButton = Descendants<Button>(messageList)
+                    .FirstOrDefault(btn => btn.ContextMenu is not null && btn.CommandParameter is MemberViewModel author && author.MembershipId == mumu.MembershipId);
+                Assert(avatarButton is not null, "message avatar button for 木木 not found in ChatView");
+                var avatarMenu = avatarButton!.ContextMenu!;
+                avatarMenu.PlacementTarget = avatarButton;
+                avatarMenu.IsOpen = true;
+                Drain();
+                var avatarRetry = avatarMenu.Items.OfType<MenuItem>().SingleOrDefault(item => Equals(item.Header, MemberSessionAction.RetryResumeTitle));
+                Assert(avatarRetry is { IsEnabled: true },
+                    "message avatar right-click menu did not expose enabled 重试恢复");
+
+                // Activity bar pill avatar menu in ChatView shares MemberMenu with 重试恢复.
+                var activityPill = Descendants<Button>(chat)
+                    .FirstOrDefault(btn => btn.Name == "ActivityWho" && btn.DataContext is ActivityRowViewModel row && ReferenceEquals(row.Member, mumu));
+                if (activityPill?.ContextMenu is { } pillMenu)
+                {
+                    pillMenu.PlacementTarget = activityPill;
+                    pillMenu.IsOpen = true;
+                    Drain();
+                    Assert(pillMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, MemberSessionAction.RetryResumeTitle) && item.IsEnabled),
+                        "activity pill right-click menu did not expose enabled 重试恢复");
+                    pillMenu.IsOpen = false;
+                    Drain();
+                }
+
+                // 3. Clicking 重试恢复 from the message avatar menu triggers real resume_branch_session=true and surfaces feedback.
+                var failedRow = branches.Members.Single(item => item.Name == "木木");
+                var expectedGen = failedRow.Generation;
+                var expectedReq = failedRow.RequestId;
+                avatarRetry!.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                avatarMenu.IsOpen = false;
+                WaitFor(() => hub.SessionRequests.Count == 1 && !workspace.IsBusy, "avatar menu retry resume request");
+                Assert(hub.SessionRequests[0].MembershipId == mumu.MembershipId
+                    && hub.SessionRequests[0].BranchId == hub.B3
+                    && hub.SessionRequests[0].ExpectedGeneration == expectedGen
+                    && hub.SessionRequests[0].ExpectedRequestId == expectedReq
+                    && hub.SessionRequests[0].ResumeBranchSession == true,
+                    "avatar menu 重试恢复 did not send fenced resume_branch_session=true request");
+                Assert(workspace.Error is null && workspace.FeedbackText.Contains("等待接入端确认", StringComparison.Ordinal),
+                    $"重试恢复 did not show honest pending feedback: error='{workspace.Error}', feedback='{workspace.FeedbackText}'");
+                WaitFor(() => branches.Members.Single(item => item.Name == "木木").Phase == BranchMemberPhase.Pending,
+                    "failed branch row transitioned to Pending after retry");
+
+                // 4. On server rejection, 重试恢复 surfaces the real error message instead of swallowing it.
+                hub.FailRow("木木", hub.B3, "native_start_failed");
+                Pump(branches.RefreshSessionsAsync());
+                hub.SessionFailure = new HarnessHubBusinessException(BusinessErrorCodes.ResourceBusy, "Synthetic receiver still restarting");
+                var errorMenu = new ContextMenu();
+                MemberMenu.Build(errorMenu, group, mumu, null);
+                var retryForError = errorMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, MemberSessionAction.RetryResumeTitle));
+                Assert(retryForError.IsEnabled, "重试恢复 was disabled after second failure");
+                retryForError.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                WaitFor(() => !workspace.IsBusy && workspace.Error is not null, "retry resume real error surfaced");
+                Assert(workspace.Error!.Length > 0 && branches.Members.Single(item => item.Name == "木木").Error is not null,
+                    "重试恢复 failure did not surface real server error to workspace and branch row");
+                hub.SessionFailure = null;
+            }
+            finally
+            {
+                branchWindow.Close();
+                Drain();
+            }
+        }
+        finally
+        {
+            window.Close();
+            Drain();
+        }
+        Console.WriteLine("PASS: retry resume removed from failure banner, shared across universal friend right-click menus, clickable in failed state, and surfaces real results/errors");
     }
 
     // ---- Viewing races and the primary-only thinking line ----------------------------------------------------

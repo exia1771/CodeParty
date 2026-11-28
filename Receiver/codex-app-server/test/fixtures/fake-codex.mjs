@@ -17,6 +17,7 @@ let threadStartCounter = 0;
 let currentTurnId = turnId;
 let experimentalApi = false;
 let speedWithdrawn = false;
+let threadSettings = { model: null, modelProvider: null, reasoningEffort: null };
 const permissionStates = new Map();
 const complete = (status, error) => {
   active = false;
@@ -66,6 +67,7 @@ input.on('line', line => {
       'client-agent': `${request.params.clientInfo.name}/0.164.0-alpha.11.1 (Windows 10.0.26100; x86_64) WindowsTerminal (${request.params.clientInfo.name}; 0.1.0)`,
       'settings-speed-catalog': 'codex_cli_rs/0.169.0-alpha.11.1 (synthetic)',
       'settings-speed-unavailable': 'codex_cli_rs/0.169.0-alpha.11.1 (synthetic)',
+      'settings-0172': 'codex_cli_rs/0.172.0 (synthetic)',
       'approval-session-baseline': `${request.params.clientInfo.name}/0.166.0-alpha.5.1 (synthetic)`,
       'approval-session-future': `${request.params.clientInfo.name}/9.0.0 (synthetic)`,
       'approval-session-not-offered': `${request.params.clientInfo.name}/0.166.0-alpha.5.1 (synthetic)`,
@@ -106,6 +108,14 @@ input.on('line', line => {
     if (mode === 'permission-live-reject') {
       send({ id: request.id, error: { code: -32600, message: 'synthetic-private rejection' } }); return;
     }
+    if (mode === 'settings-0172-reject') {
+      send({ id: request.id, error: { code: -32600, message: 'synthetic model rejection' } }); return;
+    }
+    if (mode !== 'settings-0172-ignore' && (request.params.model !== undefined || request.params.reasoningEffort !== undefined)) {
+      threadSettings = { ...threadSettings,
+        ...(request.params.model !== undefined ? { model: request.params.model } : {}),
+        ...(request.params.reasoningEffort !== undefined ? { reasoningEffort: request.params.reasoningEffort } : {}) };
+    }
     reply(request, {});
     if (mode === 'permission-live-ack') return;
     const state = { ...permissionStates.get(request.params.threadId), ...request.params };
@@ -129,7 +139,7 @@ input.on('line', line => {
     if (mode === 'settings-catalog-invalid') { reply(request, { data: null }); return; }
     if (mode === 'settings-catalog-loop') { reply(request, { data: [], nextCursor: 'repeated' }); return; }
     if (mode === 'settings-paged' && !request.params.cursor) { reply(request, { data: [], nextCursor: 'next' }); return; }
-    reply(request, { data: [{ id: 'synthetic-catalog-id', model: 'synthetic-model',
+    const catalog = [{ id: 'synthetic-catalog-id', model: 'synthetic-model',
       ...(mode === 'settings-speed-catalog' ? {
         serviceTiers: [{ id: 'fast' }, { id: 'ultrafast' }], defaultServiceTier: 'default',
       } : {}),
@@ -137,7 +147,10 @@ input.on('line', line => {
         serviceTiers: [{ id: 'priority' }, { id: 'future-tier' }, { id: 'ultrafast' }], defaultServiceTier: 'default',
         ...(mode === 'settings-speed-route-hidden' ? { hidden: true } : {}),
       } : {}),
-      supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] }], nextCursor: null });
+      supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] }];
+    if (mode === 'settings-0172') catalog.push({ id: 'synthetic-other-id', model: 'synthetic-other',
+      supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] });
+    reply(request, { data: catalog, nextCursor: null });
   } else if (request.method === 'thread/start' || request.method === 'thread/resume' || request.method === 'thread/fork') {
     if (mode === 'permission-server-reject') {
       send({ id: request.id, error: { code: -32600, message: 'synthetic-secret managed rejection' } }); return;
@@ -209,8 +222,12 @@ input.on('line', line => {
       : request.params.threadId ?? (mode === 'settings-empty-thread' ? `synthetic-empty-${++emptyThreadCounter}`
         : mode.startsWith('settings-config-null') && ++threadStartCounter > 1 ? `synthetic-new-${threadStartCounter}` : threadId);
     if (mode.startsWith('permission-')) permissionStates.set(openedThreadId, { ...metadata, sandboxPolicy: metadata.sandbox });
+    threadSettings = { model: metadata.model ?? null, modelProvider: metadata.modelProvider ?? null,
+      reasoningEffort: metadata.reasoningEffort ?? null };
     reply(request, { thread: { id: openedThreadId,
       turns: mode === 'settings-active' ? [{ id: 'synthetic-active', status: 'inProgress' }] : [] }, ...metadata });
+  } else if (request.method === 'thread/read') {
+    reply(request, { thread: { id: request.params.threadId ?? threadId, ...threadSettings } });
   } else if (request.method === 'turn/start') {
     record({ turnSummary: request.params.summary ?? null });
     if (mode.startsWith('settings-speed')) record({ submittedSpeed: request.params.serviceTierForTurn, persistentSpeed: Object.hasOwn(request.params, 'serviceTier') });

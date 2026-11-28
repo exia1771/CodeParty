@@ -28,6 +28,7 @@ using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Telemetry;
 
 internal static class ModelPickerWindowChecks
 {
@@ -37,8 +38,9 @@ internal static class ModelPickerWindowChecks
         CheckWindowHostAndChatIntegration();
         CheckWindowSizePersistenceAndScreenClamp();
         CheckCloseAndEscDiscardDraftsInDirectAndGroupWindows(screenshots);
+        CheckActualModelsNoDuplicateFailureAndUnstartedMismatch();
         CheckViewLayoutScrollingSplitterAndEffortRail(screenshots);
-        Console.WriteLine("PASS: session list active green fill, model picker unified green highlight, multi-friend draft batching and per-route receipts, close/Esc draft discard, window host, size/splitter persistence, effort rail, and scrolling");
+        Console.WriteLine("PASS: session list active green fill, model picker unified green highlight, multi-friend draft batching and per-route receipts, close/Esc draft discard, actual receiver models, no duplicate left failure detail, unstarted/mismatch states, window host, size/splitter persistence, effort rail, and scrolling");
     }
 
     private static void CheckSessionListActiveHighlight(string? screenshots)
@@ -715,6 +717,494 @@ internal static class ModelPickerWindowChecks
         }
     }
 
+    private static void CheckActualModelsNoDuplicateFailureAndUnstartedMismatch()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        const string astra = "gpt-6.2-astra";
+        const string sol = "gpt-6.2-sol";
+        const string mini = "gpt-6.2-mini";
+        var project = Guid.NewGuid();
+        var branch1 = Guid.NewGuid();
+        var branch2 = Guid.NewGuid();
+        var membership1 = Guid.NewGuid();
+        var membership2 = Guid.NewGuid();
+        var membership3 = Guid.NewGuid();
+        var agent1 = Guid.NewGuid();
+        var agent2 = Guid.NewGuid();
+        var agent3 = Guid.NewGuid();
+        var connector1 = Guid.NewGuid();
+        var connector2 = Guid.NewGuid();
+        var connector3 = Guid.NewGuid();
+
+        var catalog = new ReceiverModelCatalog
+        {
+            Version = "cat-item236",
+            Models =
+            [
+                new ReceiverModelOption { Provider = "openai", ModelId = astra, ReasoningEfforts = ["low", "medium", "high"] },
+                new ReceiverModelOption { Provider = "openai", ModelId = sol, ReasoningEfforts = ["low", "medium", "high"] },
+                new ReceiverModelOption { Provider = "openai", ModelId = mini, ReasoningEfforts = ["low", "medium"] }
+            ]
+        };
+
+        var states = new ConcurrentDictionary<(Guid Membership, Guid Branch), RouteModelSettingsView>
+        {
+            // Item 2: NativeDefault across Effective, Configured, and Unreported runtime models.
+            [(membership1, branch1)] = MakeNativeDefaultState(project, membership1, branch1, agent1, connector1, catalog, sessionActive: true),
+            [(membership2, branch1)] = MakeNativeDefaultState(project, membership2, branch1, agent2, connector2, catalog, sessionActive: true),
+            [(membership3, branch1)] = MakeNativeDefaultState(project, membership3, branch1, agent3, connector3, catalog, sessionActive: true),
+            [(membership1, branch2)] = MakeNativeDefaultState(project, membership1, branch2, agent1, connector1, catalog, sessionActive: false),
+            [(membership2, branch2)] = MakeNativeDefaultState(project, membership2, branch2, agent2, connector2, catalog, sessionActive: false),
+            [(membership3, branch2)] = MakeNativeDefaultState(project, membership3, branch2, agent3, connector3, catalog, sessionActive: false)
+        };
+        var writes = new ConcurrentQueue<RequestRouteModelOverrideCommand>();
+        var gateway = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<IAdminService>((method, args) =>
+            {
+                if (method.Name == nameof(IAdminService.GetRouteModelSettingsAsync))
+                {
+                    var mId = (Guid)args![1]!;
+                    var bId = (Guid?)args[2] ?? branch1;
+                    return Task.FromResult(states[(mId, bId)]);
+                }
+                if (method.Name != nameof(IAdminService.RequestRouteModelOverrideAsync)) throw new NotSupportedException(method.Name);
+                var command = (RequestRouteModelOverrideCommand)args![1]!;
+                writes.Enqueue(command);
+                var bKey = command.BranchId ?? branch1;
+                var prev = states[(command.MembershipId, bKey)];
+                var nextRev = prev.RouteRevision + 1;
+                var updated = prev with
+                {
+                    RouteRevision = nextRev,
+                    Override = new RouteModelOverrideView
+                    {
+                        ProjectId = project, MembershipId = command.MembershipId, BranchId = bKey, Revision = nextRev,
+                        Provider = command.Provider, ModelId = command.ModelId, ReasoningEffort = command.ReasoningEffort,
+                        ServiceTier = command.ServiceTier
+                    },
+                    Effective = new RouteModelEffectiveSelection
+                    {
+                        Source = RouteModelSources.Override, Provider = command.Provider, ModelId = command.ModelId,
+                        ReasoningEffort = command.ReasoningEffort, ServiceTier = command.ServiceTier
+                    },
+                    Receipt = prev.SessionActive == false ? null : new RouteModelReceipt
+                    {
+                        ProjectId = project, MembershipId = command.MembershipId, RouteRevision = nextRev,
+                        State = "deferred", Provider = command.Provider, ModelId = command.ModelId,
+                        ReasoningEffort = command.ReasoningEffort, ServiceTier = command.ServiceTier
+                    }
+                };
+                states[(command.MembershipId, bKey)] = updated;
+                return Task.FromResult(new CommandResult<RouteModelSettingsView>
+                {
+                    Data = updated, RequestId = "item236", CommandId = Guid.NewGuid()
+                });
+            }),
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)));
+
+        static void ApplyRuntimeModel(MemberViewModel member, string? modelId, ModelBasis basis)
+        {
+            member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Idle,
+                ReportedAt = DateTimeOffset.UtcNow,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+                Runtime = modelId is null ? null : new ReceiverRuntime
+                {
+                    ObservedAt = DateTimeOffset.UtcNow,
+                    Model = new RuntimeModel { Id = modelId, Basis = basis }
+                }
+            }, true, DateTimeOffset.UtcNow));
+        }
+
+        using var picker1 = new RouteModelPickerViewModel(gateway, project, routeMemberName: "Codex");
+        using var picker2 = new RouteModelPickerViewModel(gateway, project, routeMemberName: "哈基米");
+        using var picker3 = new RouteModelPickerViewModel(gateway, project, routeMemberName: "大肥鱼");
+        picker1.SetBranch(branch1); picker1.SetRoute(membership1);
+        picker2.SetBranch(branch1); picker2.SetRoute(membership2);
+        picker3.SetBranch(branch1); picker3.SetRoute(membership3);
+        PumpTask(picker1.RefreshAsync());
+        PumpTask(picker2.RefreshAsync());
+        PumpTask(picker3.RefreshAsync());
+
+        var member1 = new MemberViewModel("Codex", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = agent1, MembershipId = membership1 };
+        var member2 = new MemberViewModel("哈基米", "developer", Colors.MediumPurple, Colors.SlateBlue, Presence.Idle, "", []) { AgentId = agent2, MembershipId = membership2 };
+        var member3 = new MemberViewModel("大肥鱼", "developer", Colors.DodgerBlue, Colors.RoyalBlue, Presence.Idle, "", []) { AgentId = agent3, MembershipId = membership3 };
+        ApplyRuntimeModel(member1, sol, ModelBasis.Effective);
+        ApplyRuntimeModel(member2, mini, ModelBasis.Configured);
+        ApplyRuntimeModel(member3, null, ModelBasis.Unknown);
+
+        var group = new GroupViewModel("模型状态回归群", "", [Colors.CadetBlue, Colors.SteelBlue], [member1, member2, member3], new NullChannel())
+        {
+            ProjectId = project,
+            MemberModelPickerProvider = m => m.MembershipId == membership1 ? picker1
+                : m.MembershipId == membership2 ? picker2 : m.MembershipId == membership3 ? picker3 : null
+        };
+        group.NotifyRouteModelPickersChanged();
+
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var host = new Window { Content = chat, Width = 960, Height = 640, ShowInTaskbar = false, ShowActivated = false };
+        host.Show();
+        try
+        {
+            Drain();
+            // Item 1: Rapid open/close/reopen (mouse button, CloseButton, Esc, OpenForMember deduplication & retargeting).
+            for (var round = 0; round < 3; round++)
+            {
+                var opened = chat.OpenModelPickerPopup(round % 2 == 0 ? member1 : member2)
+                    ?? throw new InvalidOperationException($"model picker failed to open on round {round}");
+                Drain();
+                var window = chat.ModelPickerWindow!;
+                Assert(ReferenceEquals(ModelPickerWindow.FindOpen(host, group), window),
+                    "FindOpen did not locate the open ModelPickerWindow");
+                var same = chat.OpenModelPickerPopup(member3);
+                Drain();
+                Assert(ReferenceEquals(chat.ModelPickerWindow, window) && ReferenceEquals(same, opened)
+                    && ReferenceEquals(opened.SelectedMember?.Member, member3),
+                    "re-opening ModelPickerWindow created a duplicate window or failed to retarget member");
+                window.WindowState = WindowState.Minimized;
+                ModelPickerWindow.OpenForMember(host, group, member1, (FrameworkElement)chat.FindName("ModelButton"));
+                Drain();
+                Assert(window.WindowState == WindowState.Normal && ReferenceEquals(opened.SelectedMember?.Member, member1),
+                    "OpenForMember did not restore minimized ModelPickerWindow or switch member");
+                if (round % 2 == 0)
+                {
+                    ((Button)chat.ModelPickerView!.FindName("CloseButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                else
+                {
+                    window.PickerContent.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window)!, 0, Key.Escape)
+                    {
+                        RoutedEvent = UIElement.PreviewKeyDownEvent
+                    });
+                }
+                Drain();
+                Assert(chat.ModelPickerWindow is null && ModelPickerWindow.FindOpen(host, group) is null,
+                    $"ModelPickerWindow did not close cleanly on round {round}");
+            }
+
+            // Item 2 & default-model UI alignment:
+            // - Known default model (Effective or Configured) highlights the matching row just like a normal selection
+            //   with plain model label and NO default-only source badge/suffix text.
+            // - Configured default never pretends to be Effective (no "已生效" badge / ok tone).
+            // - Unknown/unreported default never guesses catalog[0] (all rows unhighlighted & unapplied).
+            var popup = chat.OpenModelPickerPopup(member1)!;
+            Drain();
+            var sourceLabel = (TextBlock)chat.ModelPickerView!.FindName("SourceLabelText");
+            var row1 = popup.Members[0];
+            var row2 = popup.Members[1];
+            var row3 = popup.Members[2];
+            Assert(row1.Subtitle == sol && !row1.Subtitle.Contains("接收端默认", StringComparison.Ordinal)
+                && popup.ActiveSourceText.Length == 0 && !sourceLabel.IsVisible
+                && popup.ActiveStateText == "已生效" && popup.ActiveTone == "ok"
+                && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol) is { IsHighlighted: true, IsApplied: true, IsSelected: false }
+                && popup.ProviderGroups.SelectMany(g => g.Models).Where(m => m.ModelId != sol).All(m => !m.IsHighlighted && !m.IsApplied),
+                $"Effective native model wrong: subtitle='{row1.Subtitle}', source='{popup.ActiveSourceText}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}'");
+
+            // Staging a draft over a known default model moves highlight to the draft and restores it on ResetDraft.
+            picker1.SetDraftModel("openai", astra, "high");
+            Drain();
+            Assert(popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == astra) is { IsHighlighted: true, IsSelected: true, IsApplied: false }
+                && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol) is { IsHighlighted: false, IsApplied: true, IsSelected: false },
+                "Draft over known Effective default model did not move highlight cleanly");
+            picker1.ResetDraft();
+            Drain();
+            Assert(popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol) is { IsHighlighted: true, IsApplied: true, IsSelected: false },
+                "Resetting draft did not restore highlight to known Effective default model");
+
+            popup.SelectedMember = row2;
+            Drain();
+            Assert(row2.Subtitle == mini && !row2.Subtitle.Contains("配置", StringComparison.Ordinal) && !row2.Subtitle.Contains("接收端默认", StringComparison.Ordinal)
+                && popup.ActiveSourceText.Length == 0 && !sourceLabel.IsVisible
+                && popup.ActiveStateText == "未确认生效" && popup.ActiveTone == "idle"
+                && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == mini) is { IsHighlighted: true, IsApplied: false, IsSelected: false }
+                && popup.ProviderGroups.SelectMany(g => g.Models).Where(m => m.ModelId != mini).All(m => !m.IsHighlighted && !m.IsApplied),
+                $"Configured native model wrong: subtitle='{row2.Subtitle}', source='{popup.ActiveSourceText}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}'");
+
+            popup.SelectedMember = row3;
+            Drain();
+            Assert(row3.Subtitle == "未知（未上报）" && !row3.Subtitle.Contains("接收端默认", StringComparison.Ordinal)
+                && popup.ActiveSourceText.Length == 0 && !sourceLabel.IsVisible
+                && popup.ActiveTone == "idle"
+                && popup.ActiveStateText == "接收端实际模型未知（未上报）"
+                && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsHighlighted && !m.IsApplied),
+                $"Unreported native model wrong: subtitle='{row3.Subtitle}', source='{popup.ActiveSourceText}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}'");
+
+            // Mid-review regression: NativeDefault WITH state="applied" & ModelId=null receipt (inheritance proof only)
+            // MUST NOT show "已生效" or green tone when runtime is unreported or Configured, MUST highlight Configured
+            // without IsApplied, and MUST highlight + mark IsApplied only for reported Effective model.
+            var nullModelApplied = new RouteModelReceipt
+            {
+                ProjectId = project, MembershipId = membership3, RouteRevision = 0, State = "applied",
+                Provider = null, ModelId = null, ReasoningEffort = null
+            };
+            states[(membership3, branch1)] = states[(membership3, branch1)] with { Receipt = nullModelApplied, AppliedReceipt = nullModelApplied };
+            PumpTask(picker3.RefreshAsync());
+            Drain();
+            Assert(popup.ActiveStateText == "接收端实际模型未知（未上报）" && popup.ActiveTone == "idle"
+                && popup.ActiveSourceText.Length == 0
+                && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsHighlighted && !m.IsApplied),
+                $"NativeDefault with null-model applied receipt falsely claimed 已生效 or guessed highlight when unreported: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
+
+            ApplyRuntimeModel(member3, mini, ModelBasis.Configured);
+            Drain();
+            Assert(popup.ActiveStateText == "未确认生效" && popup.ActiveTone == "idle"
+                && popup.ActiveSourceText.Length == 0
+                && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == mini) is { IsHighlighted: true, IsApplied: false }
+                && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsApplied),
+                $"NativeDefault with null-model applied receipt wrong for Configured model: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
+
+            ApplyRuntimeModel(member3, sol, ModelBasis.Effective);
+            Drain();
+            Assert(popup.ActiveStateText == "已生效" && popup.ActiveTone == "ok"
+                && popup.ActiveSourceText.Length == 0
+                && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol) is { IsHighlighted: true, IsApplied: true },
+                $"NativeDefault with null-model applied receipt failed to mark reported Effective model: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
+            ApplyRuntimeModel(member3, null, ModelBasis.Unknown);
+            states[(membership3, branch1)] = states[(membership3, branch1)] with { Receipt = null, AppliedReceipt = null };
+            PumpTask(picker3.RefreshAsync());
+            Drain();
+
+            // Item 3 & Item 7:
+            // - Unapplied draft keeps its compact "未应用" badge AND specific preview target on the left;
+            // - Bottom redundant summary row ("PendingSummaryText") is removed while Reset/Apply buttons stay;
+            // - Saved "待空闲" and "应用失败" states show ONLY the compact badge on the left (no trailing
+            //   "已安排切换，好友完全空闲后生效" or failure detail text); right pane retains the single status/error.
+            states[(membership2, branch1)] = states[(membership2, branch1)] with { ReceiverBusy = true };
+            PumpTask(picker2.RefreshAsync());
+            popup.SelectedMember = row2;
+            picker2.SetDraftModel("openai", astra, "high");
+            popup.Confirm = _ => Task.FromResult(true);
+            Drain();
+            Assert(chat.ModelPickerView!.FindName("PendingSummaryText") is null,
+                "Item 7: redundant bottom PendingSummaryText was not removed");
+            var memberList = (ListBox)chat.ModelPickerView.FindName("MemberList");
+            var draftLeftTexts = Descendants<TextBlock>(memberList).Where(tb => tb.IsVisible).Select(tb => tb.Text).ToArray();
+            Assert(row2.EditBadgeText == "未应用" && row2.EditDetail.Contains(astra, StringComparison.Ordinal)
+                && draftLeftTexts.Contains("未应用")
+                && draftLeftTexts.Any(text => text.Contains(astra, StringComparison.Ordinal) && text.Contains("high", StringComparison.Ordinal)),
+                "Item 7: unapplied draft lost its specific target preview on the left: " + string.Join(" | ", draftLeftTexts));
+
+            var applyCountBefore = writes.Count;
+            popup.ApplyCommand.Execute(null);
+            WaitForCondition(() => writes.Count == applyCountBefore + 1 && !popup.IsApplyingAll && row2.HasSavedResult, "apply member2 override");
+            Drain();
+            var deferredLeftTexts = Descendants<TextBlock>(memberList).Where(tb => tb.IsVisible).Select(tb => tb.Text).ToArray();
+            var rightStatus = (TextBlock)chat.ModelPickerView.FindName("StateStatusText");
+            Assert(row2.EditBadgeText == "待空闲" && string.IsNullOrEmpty(row2.EditDetail)
+                && deferredLeftTexts.Contains("待空闲")
+                && deferredLeftTexts.All(text => !text.Contains("已安排切换", StringComparison.Ordinal) && !text.Contains("空闲后生效", StringComparison.Ordinal)),
+                "Item 7: left rail still rendered redundant deferred detail text after 待空闲: " + string.Join(" | ", deferredLeftTexts));
+            Assert(rightStatus.IsVisible && rightStatus.Text == "已安排切换，好友完全空闲后生效",
+                $"Item 7: right pane lost deferred status prompt: '{rightStatus.Text}'");
+
+            states[(membership2, branch1)] = states[(membership2, branch1)] with
+            {
+                ReceiverBusy = false,
+                Receipt = new RouteModelReceipt
+                {
+                    ProjectId = project, MembershipId = membership2, RouteRevision = states[(membership2, branch1)].RouteRevision,
+                    State = "failed", ErrorCode = "native_rejected", Provider = "openai", ModelId = astra, ReasoningEffort = "high"
+                }
+            };
+            PumpTask(picker2.RefreshAsync());
+            popup.SelectedMember = row2;
+            Drain();
+            var leftTexts = Descendants<TextBlock>(memberList).Where(tb => tb.IsVisible).Select(tb => tb.Text).ToArray();
+            Assert(row2.EditBadgeText == "应用失败" && string.IsNullOrEmpty(row2.EditDetail)
+                && leftTexts.Contains("应用失败")
+                && leftTexts.All(text => !text.Contains("原生会话拒绝了选择", StringComparison.Ordinal) && !text.Contains("应用失败：", StringComparison.Ordinal)),
+                "left rail still rendered duplicate failure detail or lost badge: " + string.Join(" | ", leftTexts));
+            Assert(rightStatus.IsVisible && rightStatus.Text == "应用失败：原生会话拒绝了选择",
+                $"right pane lost single failure error prompt: '{rightStatus.Text}'");
+
+            // Item 6: Unstarted session saves per-friend & per-branch choices without prematurely showing "已生效";
+            // after startup, actual running mismatch is clearly distinguishable and only confirmed match marks "已生效".
+            writes.Clear();
+            states[(membership1, branch1)] = MakeNativeDefaultState(project, membership1, branch1, agent1, connector1, catalog, sessionActive: false);
+            states[(membership2, branch1)] = MakeNativeDefaultState(project, membership2, branch1, agent2, connector2, catalog, sessionActive: false);
+            PumpTask(picker1.RefreshAsync());
+            PumpTask(picker2.RefreshAsync());
+            Drain();
+
+            // Unstarted branch1 with NativeDefault must neither pretend to be applied nor guess catalog[0].
+            popup.SelectedMember = row1;
+            Drain();
+            Assert(popup.ActiveStateText == "会话尚未启动" && popup.ActiveTone == "idle"
+                && popup.ActiveSourceText.Length == 0
+                && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsHighlighted && !m.IsApplied),
+                $"unstarted NativeDefault guessed a highlight or claimed applied: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
+
+            // Save different non-default models per friend on unstarted branch1.
+            popup.SelectedMember = row1;
+            picker1.SetDraftModel("openai", sol, "high");
+            popup.SelectedMember = row2;
+            picker2.SetDraftModel("openai", astra, "low");
+            Drain();
+            popup.ApplyCommand.Execute(null);
+            WaitForCondition(() => writes.Count == 2 && !popup.IsApplyingAll,
+                "save unstarted branch1 per-friend overrides");
+            chat.CloseModelPickerPopup(restoreFocus: false);
+            Drain();
+
+            popup = chat.OpenModelPickerPopup(member1)!;
+            Drain();
+            row1 = popup.Members[0];
+            row2 = popup.Members[1];
+            Assert(popup.ActiveStateText == "已保存，将在会话启动时使用" && popup.ActiveTone == "idle"
+                && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol) is { IsHighlighted: true, IsApplied: false }
+                && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsApplied),
+                $"unstarted branch1 prematurely marked model as applied or failed to highlight saved choice: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
+            Assert(picker1.Settings?.Effective.ModelId == sol && picker1.Settings.Effective.ReasoningEffort == "high"
+                && picker2.Settings?.Effective.ModelId == astra && picker2.Settings.Effective.ReasoningEffort == "low",
+                "per-friend unstarted overrides on branch1 were not preserved");
+
+            // Switch to unstarted branch2, save DIFFERENT choices per friend, then switch back to branch1 to prove isolation.
+            picker1.SetBranch(branch2); picker2.SetBranch(branch2);
+            PumpTask(picker1.RefreshAsync()); PumpTask(picker2.RefreshAsync());
+            Drain();
+            picker1.SetDraftModel("openai", astra, "low");
+            picker2.SetDraftModel("openai", sol, "high");
+            popup.ApplyCommand.Execute(null);
+            WaitForCondition(() => writes.Count == 4 && !popup.IsApplyingAll,
+                "save unstarted branch2 per-friend overrides");
+            chat.CloseModelPickerPopup(restoreFocus: false);
+            Drain();
+            Assert(picker1.Settings?.Effective.ModelId == astra && picker2.Settings?.Effective.ModelId == sol,
+                "branch2 overrides did not save independently");
+
+            picker1.SetBranch(branch1); picker2.SetBranch(branch1);
+            PumpTask(picker1.RefreshAsync()); PumpTask(picker2.RefreshAsync());
+            Drain();
+            Assert(picker1.Settings?.Effective.ModelId == sol && picker1.Settings.Effective.ReasoningEffort == "high"
+                && picker2.Settings?.Effective.ModelId == astra && picker2.Settings.Effective.ReasoningEffort == "low",
+                "switching back to branch1 lost its saved per-friend overrides");
+
+            // Start branch1: Friend 1 is configured for sol (and saved in-window!), but receiver actually runs astra (mismatch!).
+            // Neither the right status NOR the left saved badge may turn green ("已生效") while actual Effective model disagrees.
+            states[(membership1, branch1)] = states[(membership1, branch1)] with { SessionActive = true };
+            PumpTask(picker1.RefreshAsync());
+            popup = chat.OpenModelPickerPopup(member1)!;
+            Drain();
+            row1 = popup.Members[0];
+            popup.SelectedMember = row1;
+            picker1.SetDraftModel("openai", sol, "low");
+            Drain();
+            popup.ApplyCommand.Execute(null);
+            WaitForCondition(() => !popup.IsApplyingAll && row1.HasSavedResult, "save override before mismatch receipt");
+            states[(membership1, branch1)] = states[(membership1, branch1)] with
+            {
+                SessionActive = true,
+                Receipt = new RouteModelReceipt
+                {
+                    ProjectId = project, MembershipId = membership1, RouteRevision = states[(membership1, branch1)].RouteRevision,
+                    State = "applied", Provider = "openai", ModelId = sol, ReasoningEffort = "low"
+                },
+                AppliedReceipt = new RouteModelReceipt
+                {
+                    ProjectId = project, MembershipId = membership1, RouteRevision = states[(membership1, branch1)].RouteRevision,
+                    State = "applied", Provider = "openai", ModelId = sol, ReasoningEffort = "low"
+                }
+            };
+            ApplyRuntimeModel(member1, astra, ModelBasis.Effective);
+            PumpTask(picker1.RefreshAsync());
+            Drain();
+            Assert(row1.Subtitle.Contains(astra, StringComparison.Ordinal) && row1.Subtitle.Contains(sol, StringComparison.Ordinal)
+                && row1.EditBadgeText == "运行不一致" && row1.EditBadgeTone == "fail"
+                && popup.ActiveTone == "fail"
+                && popup.ActiveStateText.Contains(sol, StringComparison.Ordinal)
+                && popup.ActiveStateText.Contains(astra, StringComparison.Ordinal)
+                && !popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol).IsApplied
+                && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == astra).IsApplied,
+                $"runtime mismatch was not clearly surfaced: subtitle='{row1.Subtitle}', badge='{row1.EditBadgeText}/{row1.EditBadgeTone}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}'");
+
+            // Once receiver actually switches to sol (Effective), both right state and left badge resolve cleanly to "已生效".
+            ApplyRuntimeModel(member1, sol, ModelBasis.Effective);
+            Drain();
+            Assert(popup.ActiveStateText == "已生效" && popup.ActiveTone == "ok"
+                && row1.EditBadgeText == "已生效" && row1.EditBadgeTone == "ok"
+                && row1.Subtitle == $"openai · {sol}"
+                && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol).IsApplied
+                && !popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == astra).IsApplied,
+                $"confirmed runtime match did not resolve mismatch: subtitle='{row1.Subtitle}', badge='{row1.EditBadgeText}/{row1.EditBadgeTone}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}'");
+
+            // Unstarted branch2 must NEVER leak branch1's live runtime model into Subtitle/ActiveStateText/IsApplied.
+            picker1.SetBranch(branch2);
+            PumpTask(picker1.RefreshAsync());
+            Drain();
+            Assert(popup.ActiveTone == "idle" && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsApplied)
+                && !popup.ActiveStateText.Contains(sol, StringComparison.Ordinal),
+                $"unstarted branch2 leaked branch1 runtime: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
+
+            chat.CloseModelPickerPopup(restoreFocus: false);
+            Drain();
+
+            // Item 10 regression: ModelButton, IconButton, and AccentButton never render a bottom-underline focus visual
+            // on Esc / Tab / Shift+Tab; mouse-open + Esc keeps keyboard cue off, while Tab / Shift+Tab shows full outline.
+            var modelButton = (Button)chat.FindName("ModelButton");
+            var permButton = (Button)chat.FindName("SessionPermissionsButton");
+            var sendButton = (Button)chat.FindName("SendButton");
+            var observeFocusCue = typeof(FocusCue).GetMethod("Observe", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var hostSource = PresentationSource.FromVisual(host)!;
+
+            // Simulate mouse click on ModelButton -> open picker -> press Esc -> FocusCue stays false (no focus underline).
+            observeFocusCue.Invoke(FocusCue.Current, [new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = Mouse.PreviewMouseDownEvent }]);
+            Drain();
+            var openedForEsc = chat.OpenModelPickerPopup(member1) ?? throw new InvalidOperationException("picker did not open for Esc focus check");
+            Drain();
+            var escWindow = chat.ModelPickerWindow!;
+            observeFocusCue.Invoke(FocusCue.Current, [new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(escWindow)!, 0, Key.Escape)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent }]);
+            escWindow.PickerContent.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(escWindow)!, 0, Key.Escape)
+            {
+                RoutedEvent = UIElement.PreviewKeyDownEvent
+            });
+            Drain();
+            Assert(chat.ModelPickerWindow is null && !FocusCue.Current.IsKeyboardNavigation,
+                "Item 10: mouse-opening model picker and pressing Esc turned on keyboard focus cue");
+
+            // Simulate Tab / Shift+Tab keyboard navigation -> FocusVisualStyle on ModelButton, IconButton, AccentButton
+            // must be full rounded outline borders (never Height=2 VerticalAlignment=Bottom underlines).
+            observeFocusCue.Invoke(FocusCue.Current, [new KeyEventArgs(Keyboard.PrimaryDevice, hostSource, 0, Key.Tab)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent }]);
+            Drain();
+            Assert(FocusCue.Current.IsKeyboardNavigation, "Tab did not enable keyboard focus cue");
+            foreach (var (label, btn) in new[] { ("ModelButton", modelButton), ("SessionPermissionsButton", permButton), ("SendButton", sendButton) })
+            {
+                var probe = new Control { Style = btn.FocusVisualStyle, Width = 40, Height = 36 };
+                probe.ApplyTemplate();
+                var border = (Border)VisualTreeHelper.GetChild(probe, 0);
+                Assert(double.IsNaN(border.Height) && border.VerticalAlignment == VerticalAlignment.Stretch
+                    && border.BorderThickness is { Left: > 0, Top: > 0, Right: > 0, Bottom: > 0 }
+                    && Equals(border.Background, Brushes.Transparent),
+                    $"Item 10: {label} still uses a bottom underline focus visual");
+            }
+
+            // Tab -> Shift+Tab traversal across buttons inside host keeps keyboard navigation clean.
+            modelButton.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
+            modelButton.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous));
+            Drain();
+        }
+        finally
+        {
+            host.Close();
+        }
+        Console.WriteLine("PASS: model picker child reopen/focus, actual native model labels, no duplicate left failure detail, unstarted pending state, per-friend/per-branch retention, runtime mismatch distinction, and no bottom-underline focus cues");
+    }
+
+    private static RouteModelSettingsView MakeNativeDefaultState(
+        Guid project, Guid membership, Guid branch, Guid agent, Guid connector, ReceiverModelCatalog catalog, bool sessionActive) => new()
+    {
+        ProjectId = project, MembershipId = membership, BranchId = branch, AgentId = agent, ConnectorId = connector,
+        Supported = true, Online = true, SessionActive = sessionActive, RouteRevision = 0, Catalog = catalog,
+        Effective = new RouteModelEffectiveSelection { Source = RouteModelSources.NativeDefault }
+    };
+
     private static RouteModelSettingsView MakeRouteState(
         Guid project, Guid membership, Guid branch, Guid agent, Guid connector, ReceiverModelCatalog catalog,
         string provider, string modelId, string effort, string? serviceTier, string receiptState, string? receiptTier) => new()
@@ -1226,8 +1716,7 @@ internal static class ModelPickerWindowChecks
             window.UpdateLayout();
             Drain();
             Assert(applyButton.IsEnabled, "ApplyButton did not enable after draft change");
-            var pendingSummary = (TextBlock)view.FindName("PendingSummaryText");
-            Assert(pendingSummary.Text.Contains("gpt-6.2-astra", StringComparison.Ordinal), "PendingSummary did not reflect draft model");
+            Assert(view.FindName("PendingSummaryText") is null, "PendingSummaryText should be removed from footer");
             var appliedBadges = Descendants<TextBlock>(providerList)
                 .Where(tb => tb.Text == "已生效" && tb.IsVisible)
                 .ToArray();

@@ -854,10 +854,13 @@ public sealed partial class GroupViewModel : ObservableObject
     public ConversationWorkspaceViewModel? WorkspaceSessions => workspaceSessions;
     public bool ShowsWorkspaceTools => !IsTaskConversation && workspaceSessions is not null;
 
-    public string? FolderDisplayPath => ResourceTreeFolder ?? (WorkspaceSessions?.FolderWorkspace is { } workspace
-        ? workspace.State == "ready" && WorkspaceSessions.FolderReport is { State: "ready" } applied
-            ? applied.ActualPath : workspace.RequestedPath ?? ViewedWorkspacePath
-        : ViewedWorkspacePath ?? Repository);
+    public string? FolderDisplayPath =>
+        WorkspaceSessions?.FolderWorkspace is { State: "ready" } readyWorkspace
+            && WorkspaceSessions.FolderReport is { State: "ready", ActualPath: { Length: > 0 } } applied
+            ? WorkspaceSessions.LocalFolder ?? applied.ActualPath
+            : ResourceTreeFolder ?? (WorkspaceSessions?.FolderWorkspace is { } workspace
+                ? workspace.RequestedPath ?? ViewedWorkspacePath
+                : ViewedWorkspacePath ?? Repository);
 
     public string FolderDisplayName => FolderDisplayPath is { Length: > 0 } path
         ? System.IO.Path.GetFileName(path.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : path
@@ -910,7 +913,8 @@ public sealed partial class GroupViewModel : ObservableObject
     private void OnWorkspaceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
         if (args.PropertyName is nameof(ConversationWorkspaceViewModel.LocalFolder) or nameof(ConversationWorkspaceViewModel.HasMembers)
-            or nameof(ConversationWorkspaceViewModel.RemoteResources))
+            or nameof(ConversationWorkspaceViewModel.RemoteResources) or nameof(ConversationWorkspaceViewModel.StatusText)
+            or nameof(ConversationWorkspaceViewModel.FolderWorkspaceStatusText))
         {
             RefreshResourceFolder();
         }

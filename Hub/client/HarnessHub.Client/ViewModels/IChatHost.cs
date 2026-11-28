@@ -19,6 +19,12 @@ public interface IChatHost
     /// <summary>True while the floating overview tiles are shown over this host's chat area.</summary>
     bool IsTilesVisible => false;
 
-    /// <summary>Shows or hides the floating overview tiles without changing the chat area's width.</summary>
+    bool IsWorkspaceTileVisible => IsTilesVisible;
+    bool IsMembersTileVisible => IsTilesVisible;
+    void HideWorkspaceTile() { }
+    void HideMembersTile() { }
+    void ShowMembersTile() { if (!IsTilesVisible) ToggleTiles(); }
+
+    /// <summary>Hide all when any tile is visible; otherwise show all, without changing chat width.</summary>
     void ToggleTiles() { }
 }

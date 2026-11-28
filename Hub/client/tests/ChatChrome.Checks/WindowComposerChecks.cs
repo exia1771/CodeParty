@@ -1347,6 +1347,21 @@ internal static class WindowComposerChecks
             Drain();
             Assert(pane.IsVisible && Math.Abs(chat.ActualWidth - popChatWidth) < 0.5,
                 "showing the pop-out floating tiles again changed chat width");
+            var popWorkspaceTile = (FrameworkElement)pane.FindName("WorkspaceFilesTile");
+            var popMembersTile = (FrameworkElement)pane.FindName("FriendsTile");
+            ((Button)popFriends.FindName("OverflowClose")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Drain();
+            Assert(popWorkspaceTile.IsVisible && !popMembersTile.IsVisible && context.IsTilesVisible,
+                "pop-out members close did not leave workspace visible");
+            context.ToggleTiles(); Drain();
+            Assert(!pane.IsVisible && !context.IsTilesVisible, "pop-out partial toggle did not hide all");
+            context.ToggleTiles(); Drain();
+            Assert(popWorkspaceTile.IsVisible && popMembersTile.IsVisible, "pop-out show-all did not restore both tiles");
+            ((Button)pane.FindName("HideWorkspaceTileButton")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Drain();
+            Assert(!popWorkspaceTile.IsVisible && popMembersTile.IsVisible, "pop-out workspace close hid members");
+            context.ToggleTiles(); Drain();
+            context.ToggleTiles(); Drain();
             CheckHorizontalResize(pop);
             CheckVerticalResizeAndFrame(pop, "pop-out");
             Assert(context.IsOverviewTab && !context.IsResourcesTab, "pop-out side panel did not start on 全景 (2026-11-07 user: 右侧默认显示全景)");

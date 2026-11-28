@@ -53,7 +53,9 @@ public partial class RoleEditWindow : Window
         if (!editor.TryClose())
         {
             e.Cancel = true;
+            return;
         }
+        OwnedWindowFocus.ReturnToOwner(this);
     }
 
     private void OnCancel(object sender, RoutedEventArgs e) => Close();

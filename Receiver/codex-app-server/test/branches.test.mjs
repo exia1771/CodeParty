@@ -1444,3 +1444,103 @@ test('CB2 discovery keeps the old generation fenced and safely reassigns the bas
   await until(() => hub.reports.at(-1)?.workspace?.branch_id === B);
   assert.deepEqual(hub.reports.at(-1).branch_sessions.map(item => item.branch_id), [A]);
 });
+
+test('a saved override on a never-prompted base branch is confirmed before its first prompt', async t => {
+  const hub = concurrentHub({ modelControl: true });
+  hub.overrides = [{ project_id: projectId, membership_id: membershipId, branch_id: A,
+    revision: 1, model_id: 'synthetic-astra', reasoning_effort: 'high' }];
+  const f = await setup(t, { hub, models: [
+    { model_id: 'synthetic-sol', reasoning_efforts: ['low', 'high'] },
+    { model_id: 'synthetic-astra', reasoning_efforts: ['high'] },
+  ] });
+  const atPrompt = [];
+  const prompt = f.runtime.prompt.bind(f.runtime);
+  f.runtime.prompt = async (thread, text, options) => {
+    atPrompt.push(f.runtime.metadata.get(thread));
+    return prompt(thread, text, options);
+  };
+  hub.sendBranch(1, A);
+  await hub.snapshot(f.instance);
+  await until(() => f.store.event(ids[4])?.state === 'completed');
+  assert.equal(atPrompt[0]?.model, 'synthetic-astra');
+  assert.equal(atPrompt[0]?.reasoningEffort, 'high');
+});
+
+test('a forgotten model state cannot let the first prompt reuse the reopened default', async t => {
+  const hub = concurrentHub({ modelControl: true });
+  const f = await setup(t, { hub, models: [
+    { model_id: 'synthetic-sol', reasoning_efforts: ['low', 'high'] },
+    { model_id: 'synthetic-astra', reasoning_efforts: ['high'] },
+  ] });
+  await until(() => f.receipt()?.state === 'ready');
+  const route = f.instance.routes.get(projectId);
+  hub.overrides = [{ project_id: projectId, membership_id: membershipId, branch_id: A,
+    revision: 1, model_id: 'synthetic-astra', reasoning_effort: 'high' }];
+  await f.instance.syncModelSettings();
+  await until(() => f.instance.modelSessionConfigured(route));
+  // A workspace reopen/resume can keep the thread id while clearing the applied state and
+  // dropping back to the native default; the stale settingsThreadId must not count as configured.
+  f.instance.forgetModelSession(route);
+  f.runtime.metadata.set(route.threadId, { model: 'synthetic-sol', reasoningEffort: null });
+  const atPrompt = [];
+  const prompt = f.runtime.prompt.bind(f.runtime);
+  f.runtime.prompt = async (thread, text, options) => {
+    atPrompt.push(f.runtime.metadata.get(thread));
+    return prompt(thread, text, options);
+  };
+  hub.sendBranch(1, A);
+  await hub.snapshot(f.instance);
+  await until(() => f.store.event(ids[4])?.state === 'completed');
+  assert.equal(atPrompt[0]?.model, 'synthetic-astra');
+});
+
+test('a connector whose new session already has history still applies the first input target', async t => {
+  // DSH reports hasThreadHistory=true as soon as its ACP session exists; that must not be
+  // mistaken for "input was already submitted" before the first prompt.
+  const hub = concurrentHub({ modelControl: true });
+  hub.overrides = [{ project_id: projectId, membership_id: membershipId, branch_id: A,
+    revision: 1, model_id: 'synthetic-astra', reasoning_effort: 'high' }];
+  const f = await setup(t, { hub, models: [
+    { model_id: 'synthetic-sol', reasoning_efforts: ['low', 'high'] },
+    { model_id: 'synthetic-astra', reasoning_efforts: ['high'] },
+  ] });
+  f.runtime.hasThreadHistory = () => true;
+  const atPrompt = [];
+  const prompt = f.runtime.prompt.bind(f.runtime);
+  f.runtime.prompt = async (thread, text, options) => {
+    atPrompt.push(f.runtime.metadata.get(thread));
+    return prompt(thread, text, options);
+  };
+  hub.sendBranch(1, A);
+  await hub.snapshot(f.instance);
+  await until(() => f.store.event(ids[4])?.state === 'completed');
+  assert.equal(atPrompt[0]?.model, 'synthetic-astra');
+});
+
+test('a control reset without an applied state cannot keep the reopened default', async t => {
+  const hub = concurrentHub({ modelControl: true });
+  const f = await setup(t, { hub, models: [
+    { model_id: 'synthetic-sol', reasoning_efforts: ['low', 'high'] },
+    { model_id: 'synthetic-astra', reasoning_efforts: ['high'] },
+  ] });
+  await until(() => f.receipt()?.state === 'ready');
+  const route = f.instance.routes.get(projectId);
+  hub.overrides = [{ project_id: projectId, membership_id: membershipId, branch_id: A,
+    revision: 1, model_id: 'synthetic-astra', reasoning_effort: 'high' }];
+  await f.instance.syncModelSettings();
+  await until(() => f.instance.modelSessionConfigured(route));
+  // configure()/#refreshCatalog clear states and bump epoch without clearing route.settingsThreadId.
+  f.instance.modelSettings.epoch += 1;
+  f.instance.modelSettings.states.clear();
+  f.runtime.metadata.set(route.threadId, { model: 'synthetic-sol', reasoningEffort: null });
+  const atPrompt = [];
+  const prompt = f.runtime.prompt.bind(f.runtime);
+  f.runtime.prompt = async (thread, text, options) => {
+    atPrompt.push(f.runtime.metadata.get(thread));
+    return prompt(thread, text, options);
+  };
+  hub.sendBranch(1, A);
+  await hub.snapshot(f.instance);
+  await until(() => f.store.event(ids[4])?.state === 'completed');
+  assert.equal(atPrompt[0]?.model, 'synthetic-astra');
+});

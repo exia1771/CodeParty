@@ -179,7 +179,7 @@ public partial class RouteModelPicker : UserControl
         menu.Items.Add(new Separator());
         var desired = model.Settings?.ConnectorDesired is { } friend
             ? $"{HarnessHub.Client.Presentation.ModelLabel.Of(friend.Provider, friend.ModelId)} · {RouteModelPickerViewModel.EffortName(friend.ReasoningEffort)}"
-            : "接收端默认";
+            : "接收端未单独指定";
         var follow = new MenuItem
         {
             Header = $"跟随好友设置（{desired}）",

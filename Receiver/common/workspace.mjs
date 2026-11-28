@@ -263,25 +263,72 @@ function segment(value) {
   return value.toLowerCase();
 }
 
+/** Run Git in a fixed English locale so exit codes and stderr prefixes are stable. */
+function gitEnvironment() {
+  return { ...process.env, LC_ALL: 'C', LANG: 'C' };
+}
+
+const NOT_A_REPOSITORY = /^fatal: (?:not a git repository|invalid gitfile format)/m;
+
+/** Top level of the repository containing `cwd`, or null when Git says this is not a repository. */
+async function gitRepository(cwd) {
+  try {
+    const result = await exec('git', ['rev-parse', '--show-toplevel'], { cwd, timeout: 5000, windowsHide: true,
+      env: gitEnvironment() });
+    return result.stdout.trim() || null;
+  } catch (error) {
+    const stderr = String(error?.stderr ?? error?.message ?? '');
+    // Git uses 128 for both "not a repository" and a broken .git gitfile. Anything else
+    // (missing executable, permission, I/O, timeout) must not silently pass the check.
+    if (error?.code === 128 && NOT_A_REPOSITORY.test(stderr)) return null;
+    throw fault('WORKSPACE_UNAVAILABLE');
+  }
+}
+
+/** The nearest `.git` marker, which Git itself treats as the end of its upward search. */
+async function gitMarker(directory) {
+  for (let root = directory;;) {
+    try {
+      await lstat(path.join(root, '.git'));
+      return root;
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw fault('WORKSPACE_UNAVAILABLE');
+    }
+    const parent = path.dirname(root);
+    if (parent === root) return null;
+    root = parent;
+  }
+}
+
 /** Only safe route identifiers and a native session reference go into the project. */
 async function protectMetadata(directory, file) {
   const ignoreFile = path.join(directory, '.harness', '.gitignore');
   const ignore = await lstat(ignoreFile).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
   if (ignore && (!ignore.isFile() || ignore.isSymbolicLink())) throw fault('WORKSPACE_UNAVAILABLE');
   if (!ignore) await writeFile(ignoreFile, '*\n', { mode: 0o600, flag: 'wx' });
-  let root = directory;
-  let git = false;
-  for (;;) {
-    if (await lstat(path.join(root, '.git')).then(() => true, () => false)) { git = true; break; }
-    const parent = path.dirname(root);
-    if (parent === root) break;
-    root = parent;
+  // No marker anywhere above: skip Git entirely (no subprocess, no failure when Git is
+  // not installed). A marker only makes this a candidate; rev-parse decides.
+  const marker = await gitMarker(directory);
+  if (!marker) return;
+  let repository = await gitRepository(directory);
+  if (!repository) {
+    // An empty .git file/directory is not a repository, but this folder can still sit
+    // inside a real parent work tree whose index tracks .harness. Continue from above
+    // the broken marker instead of skipping that protection.
+    const parent = path.dirname(marker);
+    if (parent !== marker) repository = await gitRepository(parent);
   }
-  if (!git) return;
+  if (!repository) return;
+  const relative = path.relative(repository, directory);
+  if (relative.startsWith('..') || path.isAbsolute(relative)) throw fault('WORKSPACE_UNAVAILABLE');
+  const harness = relative ? `${relative.split(path.sep).join('/')}/.harness` : '.harness';
+  const metadata = path.relative(repository, file);
   try {
-    const tracked = await exec('git', ['ls-files', '--', '.harness'], { cwd: directory, timeout: 5000, windowsHide: true });
+    const tracked = await exec('git', ['ls-files', '--', harness], { cwd: repository, timeout: 5000, windowsHide: true,
+      env: gitEnvironment() });
     if (tracked.stdout.trim()) throw fault('WORKSPACE_STATE_CONFLICT');
-    await exec('git', ['check-ignore', '--quiet', '--', path.relative(directory, file)], { cwd: directory, timeout: 5000, windowsHide: true });
+    await exec('git', ['check-ignore', '--quiet', '--', metadata], { cwd: repository, timeout: 5000, windowsHide: true,
+      env: gitEnvironment() });
   } catch (error) {
     if (error.code === 'WORKSPACE_STATE_CONFLICT') throw error;
     throw fault('WORKSPACE_UNAVAILABLE');

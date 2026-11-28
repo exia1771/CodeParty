@@ -330,8 +330,11 @@
                 <ItemsControl x:Name="MemberList" ItemsSource="{Binding Members}" Focusable="False" AutomationProperties.Name="好友会话状态">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border Padding="2,7" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
+                            <Border Padding="2,7" Background="Transparent" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
                                     AutomationProperties.Name="{Binding AccessibleName}">
+                                <Border.ContextMenu>
+                                    <ContextMenu Opened="OnMemberRowMenuOpened" />
+                                </Border.ContextMenu>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -347,12 +350,6 @@
                                                    Visibility="{Binding DetailText, Converter={StaticResource VisibleWhen}}" />
                                         <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Brush.Danger}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"
                                                    behaviors:LiveRegion.IsLive="True" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
-                                        <WrapPanel Margin="0,6,0,0" Visibility="{Binding ShowsRetry, Converter={StaticResource VisibleWhen}}">
-                                            <Button Style="{StaticResource CardSecondaryButton}" Content="重试恢复" Padding="10,3" MinHeight="28" Margin="0,0,8,0"
-                                                    Command="{Binding RetryResumeCommand}" AutomationProperties.Name="{Binding Name, StringFormat=重试恢复 {0} 的原会话}" />
-                                            <Button Style="{StaticResource CardSecondaryButton}" Content="新开会话" Padding="10,3" MinHeight="28"
-                                                    Command="{Binding RetryFreshCommand}" AutomationProperties.Name="{Binding Name, StringFormat=为 {0} 新开原生会话}" />
-                                        </WrapPanel>
                                     </StackPanel>
                                 </Grid>
                             </Border>

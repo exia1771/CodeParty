@@ -21,8 +21,13 @@ public partial class CloneFriendWindow : Window
     {
         if (group.CreateCloneFriendViewModel(member) is not { } model) return null;
         var window = new CloneFriendWindow(model);
-        if (owner is not null && owner.IsLoaded) window.Owner = owner;
+        if (owner is not null && owner.IsLoaded)
+        {
+            window.Owner = owner;
+            window.ShowActivated = owner.ShowActivated;
+        }
         window.Show();
+        OwnedWindowFocus.ActivateAndFocus(window, owner);
         return window;
     }
 

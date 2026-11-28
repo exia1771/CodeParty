@@ -46,9 +46,11 @@ internal static partial class WorkPanelChecks
         CheckFileActions();
         CheckAllScopeAndStates(screenshots);
         CheckLongList(screenshots);
+        CheckLongStepTimelinePerformanceAndUnifiedFolding();
         CheckCompactFilesTile();
         CheckEmptyAndNoPlan(screenshots);
         CheckTaskHistory(screenshots);
+        CheckActivityFlyoutHeader();
         CheckActivityBar(screenshots);
         CheckOverviewTiles(screenshots);
         Console.WriteLine("PASS: work panel formats, newest-first merge, Step N of M, last-known routes, unchanged-revision skip, watched-only polling, flyout open/Escape/stale-close/live update, virtualized long list, empty/no-plan, dark/high-contrast/narrow layouts");
@@ -384,20 +386,31 @@ internal static partial class WorkPanelChecks
                 "task click did not open its light-dismiss flyout");
             Pause(300);
             var items = (ItemsControl)view.FindName("StepItems");
-            Assert(items.Items.Count == 8 && Descendants<TextBox>(items).Any(box => box.Text.StartsWith("dotnet build", StringComparison.Ordinal)), "timeline items or command missing");
             var shownStep = (WorkPlanEntryViewModel)root.DataContext;
+            Assert(items.Items.Count == 8 && shownStep.Items.All(item => !item.IsExpanded) && !Descendants<TextBox>(items).Any(),
+                "step timeline items did not start collapsed as lightweight single-line summaries");
             var starts = shownStep.Items.Select(item => item.StartedAt).ToArray();
             Assert(starts.Zip(starts.Skip(1)).All(pair => pair.First <= pair.Second) && starts[0] < starts[^1], "step timeline is not oldest first");
             Save((FrameworkElement)popup.Child, screenshots, "work-flyout.png");
+            var commandItem = shownStep.Items.First(item => item.Id == "c1");
+            var commandToggle = Descendants<ToggleButton>(items).Single(button => button.Name == "RowToggle" && ReferenceEquals(button.DataContext, commandItem));
+            Toggle(commandToggle);
+            Drain();
+            Assert(commandItem.IsExpanded && Descendants<TextBox>(items).Any(box => box.Name == "CommandText" && box.Text.StartsWith("dotnet build", StringComparison.Ordinal)),
+                "expanding a command item did not lazily show its command text");
             var thought = shownStep.Items.First(item => item.IsThought && item.HasText);
             thought.IsExpanded = true;
             Pause(150);
+            Assert(Descendants<TextBox>(items).Any(box => box.Name == "ThoughtText" && box.Text.Contains("Step N of M", StringComparison.Ordinal)),
+                "expanding a thought item did not lazily show its thought text");
             Save((FrameworkElement)popup.Child, screenshots, "work-flyout-thought.png");
-            // Live update of the same step keeps it open; a reset session closes it.
+            // Live update of the same step keeps it open and preserves expansion across all node types.
             group.Work.Apply(List(View(a, "s1", 2, true, SampleFiles(), SamplePlan(), SampleSteps(extra: true))), Owners(a));
             Drain();
             Assert(popup.IsOpen && ((ItemsControl)view.FindName("StepItems")).Items.Count == 9, "a refresh of the same step closed or did not update the flyout");
-            Assert(((WorkPlanEntryViewModel)root.DataContext).Items.Single(item => item.Id == thought.Id).IsExpanded, "a refresh collapsed the opened thought");
+            Assert(((WorkPlanEntryViewModel)root.DataContext).Items.Single(item => item.Id == thought.Id).IsExpanded
+                && ((WorkPlanEntryViewModel)root.DataContext).Items.Single(item => item.Id == commandItem.Id).IsExpanded,
+                "a refresh collapsed the opened thought or command");
             Escape(root);
             Assert(!popup.IsOpen, "Escape did not close the flyout");
             view.OpenFlyout(group.Work.Plans[0].Entries[2]);
@@ -578,6 +591,196 @@ internal static partial class WorkPanelChecks
         }
         finally { window.Close(); }
         Console.WriteLine("PASS: 300-file list stays virtualized and fills the panel; truncated note");
+    }
+
+    /// <summary>
+    /// #11 &amp; #12: long step timelines (80 heavy items) open smoothly without eager detail instantiation,
+    /// default every node type (command/thought/edit/tool/other) to a single-line summary preserving status
+    /// and duration, lazily expand on click, and keep expanded state + scroll position across live refreshes.
+    /// </summary>
+    private static void CheckLongStepTimelinePerformanceAndUnifiedFolding()
+    {
+        var a = Friend("合成长步骤", Colors.CadetBlue, Colors.SteelBlue);
+        var group = Group("合成长步骤群", [a], direct: a);
+        group.Work.SetScope(a.AgentId);
+
+        var heavyCommand = "dotnet test Hub/server/tests/HarnessHub.Server.Tests.csproj --filter " + new string('a', 3900);
+        var heavyThought = "合成长思考第一行摘要：定位长活动列表初开卡顿与统一折叠。\n" + new string('思', 15800);
+        var twentyPaths = Enumerable.Range(0, 20).Select(p => $"Hub/client/HarnessHub.Client/Views/Module{p:00}/File{p:00}.xaml").ToArray();
+
+        ReceiverWorkItem[] BuildHeavyItems(int count) => Enumerable.Range(0, count).Select(index =>
+        {
+            var startMin = 90.0 - index * 0.5;
+            if (index == 4) return Item("heavy-withheld", "thought", "completed", startMin, 2.5);
+            return (index % 4) switch
+            {
+                0 => Item($"heavy-cmd-{index:00}", "command", index == count - 1 ? "running" : "completed", startMin, index == count - 1 ? null : 1.4 + (index % 5),
+                    $"构建与检查命令 #{index:00} 完整标题用于验证单行省略", command: heavyCommand, exit: index == 8 ? 1 : 0),
+                1 => Item($"heavy-thought-{index:00}", "thought", "completed", startMin, 3.2, text: heavyThought),
+                2 => Item($"heavy-edit-{index:00}", "edit", "completed", startMin, 0.8, $"编辑多文件 #{index:00}", paths: twentyPaths, added: 120, removed: 18),
+                _ => Item($"heavy-tool-{index:00}", index % 8 == 3 ? "tool" : "search", "completed", startMin, 0.6, $"调用工具与检索 #{index:00}",
+                    paths: [$"Hub/client/File{index:00}.cs"])
+            };
+        }).ToArray();
+
+        var initialItems = BuildHeavyItems(80);
+        var step80 = new[] { new ReceiverWorkStep { PlanEntryId = "2", Items = initialItems, ItemsTruncated = true } };
+        group.Work.Apply(List(View(a, "s-long", 1, true, SampleFiles(), SamplePlan(), step80)), Owners(a));
+
+        var (window, _, panel) = Show(group, 420, 900, "HarnessHub synthetic long step timeline");
+        try
+        {
+            var view = (SessionWorkView)panel.FindName("WorkView");
+            var popup = (Popup)view.FindName("StepFlyout");
+            var root = (FrameworkElement)view.FindName("FlyoutRoot");
+
+            var openWatch = System.Diagnostics.Stopwatch.StartNew();
+            view.OpenFlyout(group.Work.Plans[0].Entries[2]);
+            Drain();
+            openWatch.Stop();
+
+            var stepItems = (ItemsControl)view.FindName("StepItems");
+            var shown = (WorkPlanEntryViewModel)root.DataContext;
+            var realized = Enumerable.Range(0, stepItems.Items.Count)
+                .Count(i => stepItems.ItemContainerGenerator.ContainerFromIndex(i) is not null);
+            var eagerTextBoxes = Descendants<TextBox>(stepItems).Count();
+            var eagerPathLists = Descendants<ItemsControl>(stepItems).Count(c => c.Name == "PathsList");
+
+            Console.WriteLine($"INFO: 80-item step flyout open={openWatch.ElapsedMilliseconds}ms, realized={realized}/{stepItems.Items.Count}, eagerTextBoxes={eagerTextBoxes}, eagerPathLists={eagerPathLists}");
+
+            Assert(popup.IsOpen && stepItems.Items.Count == 80 && shown.Items.All(item => !item.IsExpanded),
+                "80-item step flyout did not open with all items collapsed by default");
+            Assert(eagerTextBoxes == 0 && eagerPathLists == 0,
+                $"collapsed 80-item timeline eagerly constructed detail controls (TextBoxes={eagerTextBoxes}, PathsLists={eagerPathLists})");
+            Assert(realized > 0 && realized < 40,
+                $"80-item step timeline was not virtualized (realized {realized} of 80)");
+
+            // Verify collapsed single-line summary preserves status, duration, ellipsis, and compact height.
+            var visibleSummaries = Descendants<TextBlock>(stepItems).Where(t => t.Name == "SummaryLine" && t.IsVisible).ToArray();
+            var visibleStatuses = Descendants<TextBlock>(stepItems).Where(t => t.Name == "StatusText" && t.IsVisible && !string.IsNullOrWhiteSpace(t.Text)).ToArray();
+            var visibleDurations = Descendants<TextBlock>(stepItems).Where(t => t.Name == "SummaryDuration" && t.IsVisible && !string.IsNullOrWhiteSpace(t.Text)).ToArray();
+            Assert(visibleSummaries.All(t => t.Inlines.OfType<System.Windows.Documents.Run>().Any(run => run.Name == "SummaryRun" && run.FontSize == 12))
+                && visibleStatuses.All(t => t.FontSize == 10.5), "activity typography leaked into the shared overview timeline");
+            Assert(visibleSummaries.Length > 0 && visibleSummaries.All(t => t.TextWrapping == TextWrapping.NoWrap && t.TextTrimming == TextTrimming.CharacterEllipsis)
+                && visibleStatuses.Length == visibleSummaries.Length && visibleDurations.Length == visibleSummaries.Length,
+                "collapsed timeline rows lost single-line ellipsis, status, or duration");
+            var firstToggle = Descendants<ToggleButton>(stepItems).First(b => b.Name == "RowToggle");
+            Assert(firstToggle.ActualHeight > 0 && firstToggle.ActualHeight < 52,
+                $"collapsed single-line row is too tall ({firstToggle.ActualHeight:0.#} DIP)");
+
+            // Withheld thought (index 4) cannot expand.
+            var withheld = shown.Items[4];
+            var withheldToggle = Descendants<ToggleButton>(stepItems).Single(b => b.Name == "RowToggle" && ReferenceEquals(b.DataContext, withheld));
+            Assert(!withheld.CanExpand && !withheldToggle.IsEnabled, "withheld thought should not be expandable");
+
+            // Click-to-expand and collapse across command, thought, edit (20 paths), and tool/other.
+            var cmd0 = shown.Items[0];
+            var cmdToggle = Descendants<ToggleButton>(stepItems).Single(b => b.Name == "RowToggle" && ReferenceEquals(b.DataContext, cmd0));
+            Toggle(cmdToggle);
+            Drain();
+            Assert(cmd0.IsExpanded && cmd0.ExpandedContent is not null
+                && Descendants<TextBox>(stepItems).Count(b => b.Name == "CommandText" && b.Text == heavyCommand) == 1,
+                "expanding command #0 did not lazily instantiate its full 4KB command");
+            Toggle(cmdToggle);
+            Drain();
+            Assert(!cmd0.IsExpanded && cmd0.ExpandedContent is null && Descendants<TextBox>(stepItems).Count() == 0,
+                "collapsing command #0 did not release its TextBox");
+
+            var thought1 = shown.Items[1];
+            var thoughtToggle = Descendants<ToggleButton>(stepItems).Single(b => b.Name == "RowToggle" && ReferenceEquals(b.DataContext, thought1));
+            Toggle(thoughtToggle);
+            Drain();
+            Assert(thought1.IsExpanded && Descendants<TextBox>(stepItems).Count(b => b.Name == "ThoughtText" && b.Text == heavyThought) == 1,
+                "expanding thought #1 did not lazily instantiate its full 16KB text");
+            Toggle(thoughtToggle);
+            Drain();
+            Assert(!thought1.IsExpanded && Descendants<TextBox>(stepItems).Count() == 0,
+                "collapsing thought #1 did not release its TextBox");
+
+            var edit2 = shown.Items[2];
+            var editToggle = Descendants<ToggleButton>(stepItems).Single(b => b.Name == "RowToggle" && ReferenceEquals(b.DataContext, edit2));
+            Toggle(editToggle);
+            Drain();
+            var editPaths = Descendants<ItemsControl>(stepItems).Single(c => c.Name == "PathsList");
+            Assert(edit2.IsExpanded && editPaths.Items.Count == 20,
+                $"expanding edit #2 did not lazily instantiate its 20 paths ({editPaths.Items.Count})");
+
+            var tool3 = shown.Items[3];
+            var toolToggle = Descendants<ToggleButton>(stepItems).Single(b => b.Name == "RowToggle" && ReferenceEquals(b.DataContext, tool3));
+            Toggle(toolToggle);
+            Drain();
+            Assert(tool3.IsExpanded && Descendants<TextBlock>(stepItems).Any(t => t.Name == "ExpandedTitle" && ReferenceEquals(t.DataContext, tool3)),
+                "expanding tool #3 did not lazily instantiate its expanded details");
+
+            // Keep command #0, edit #2, and tool #3 expanded, scroll mid-list, and apply a live refresh (+1 item).
+            Toggle(cmdToggle);
+            Drain();
+            var stepScroll = Descendants<ScrollViewer>(stepItems).First();
+            stepScroll.ScrollToVerticalOffset(320);
+            Drain();
+            var offsetBefore = stepScroll.VerticalOffset;
+            var unchangedSlotItemBefore = ((StableSlot)stepItems.Items[10]).Item;
+            Assert(offsetBefore > 100, $"step timeline did not scroll to mid-list ({offsetBefore:0.#})");
+
+            var step81 = new[] { new ReceiverWorkStep { PlanEntryId = "2", Items = BuildHeavyItems(81), ItemsTruncated = true } };
+            var refreshWatch = System.Diagnostics.Stopwatch.StartNew();
+            group.Work.Apply(List(View(a, "s-long", 2, true, SampleFiles(), SamplePlan(), step81)), Owners(a));
+            Drain();
+            refreshWatch.Stop();
+            Console.WriteLine($"INFO: 80->81 live refresh={refreshWatch.ElapsedMilliseconds}ms, scrollBefore={offsetBefore:0.#}, scrollAfter={stepScroll.VerticalOffset:0.#}");
+
+            var refreshed = (WorkPlanEntryViewModel)root.DataContext;
+            Assert(popup.IsOpen && stepItems.Items.Count == 81, "live refresh closed or failed to append item #81");
+            Assert(refreshed.Items[0].IsExpanded && refreshed.Items[2].IsExpanded && refreshed.Items[3].IsExpanded,
+                "live refresh lost expanded state for command/edit/tool items");
+            Assert(stepScroll.VerticalOffset > 100,
+                $"live refresh reset the mid-list scroll position ({offsetBefore:0.#} -> {stepScroll.VerticalOffset:0.#})");
+            Assert(ReferenceEquals(((StableSlot)stepItems.Items[10]).Item, unchangedSlotItemBefore),
+                "unchanged item #10 was unnecessarily rebound on live refresh");
+            view.CloseFlyout(false);
+        }
+        finally { window.Close(); }
+
+        // Also verify ActivityFlyoutView (pill activity timeline) virtualizes an 80-item list with 0 eager TextBoxes.
+        var flyoutGroup = Group("合成药丸长活动群", [a]);
+        Responding(a);
+        flyoutGroup.Work.Apply(List(View(a, "s-long", 1, true, SampleFiles(), SamplePlan(), step80)), Owners(a));
+        flyoutGroup.Thinking.Update([a]);
+        var chat = new ChatView { DataContext = new ChatFixture(flyoutGroup) };
+        var chatWindow = new Window
+        {
+            Content = chat, Width = 860, Height = 560, ShowActivated = false, ShowInTaskbar = false,
+            Title = "HarnessHub synthetic long activity flyout"
+        };
+        chatWindow.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        chatWindow.Show();
+        try
+        {
+            Drain();
+            var bar = (FrameworkElement)chat.FindName("ActivityBar");
+            var pill = Descendants<Grid>(bar).First(grid => grid.Name == "ActivityRow");
+            var flyoutWatch = System.Diagnostics.Stopwatch.StartNew();
+            Invoke(Descendants<Button>(pill).Single(button => button.Name == "ActivityNow"));
+            Drain();
+            flyoutWatch.Stop();
+            var activityFlyout = (Popup)chat.FindName("ActivityFlyout");
+            var flyoutView = (ActivityFlyoutView)chat.FindName("ActivityFlyoutContent");
+            var activityItems = (ItemsControl)flyoutView.FindName("ActivityItems");
+            var flyoutRealized = Enumerable.Range(0, activityItems.Items.Count)
+                .Count(i => activityItems.ItemContainerGenerator.ContainerFromIndex(i) is not null);
+            var flyoutEagerTextBoxes = Descendants<TextBox>(activityItems).Count();
+            Console.WriteLine($"INFO: 80-item activity flyout open={flyoutWatch.ElapsedMilliseconds}ms, realized={flyoutRealized}/{activityItems.Items.Count}, eagerTextBoxes={flyoutEagerTextBoxes}");
+            Assert(activityFlyout.IsOpen && activityItems.Items.Count == 80 && flyoutRealized > 0 && flyoutRealized < 40 && flyoutEagerTextBoxes == 0,
+                $"80-item activity flyout was not virtualized or eagerly built TextBoxes (realized={flyoutRealized}, textBoxes={flyoutEagerTextBoxes})");
+            chat.CloseActivityFlyout(restoreFocus: false);
+        }
+        finally
+        {
+            flyoutGroup.Thinking.Reset();
+            chatWindow.Close();
+        }
+
+        Console.WriteLine("PASS: 80-item step/activity timelines open fast, stay virtualized with 0 eager detail controls, fold all node types to single-line summaries, lazily expand on click, and keep expansion + scroll + unchanged slots on live refresh");
     }
 
     private static void CheckCompactFilesTile()
@@ -1066,6 +1269,79 @@ internal static partial class WorkPanelChecks
             ? members : throw new InvalidOperationException("clicking +N did not open the member window");
     }
 
+    private static void CheckActivityFlyoutHeader()
+    {
+        var friend = Friend("合成页眉好友", Colors.CadetBlue, Colors.SteelBlue);
+        var group = Group("合成页眉群", [friend]);
+        var done = SamplePlan().Take(3).Select(entry => entry with { Status = "completed", CompletedAt = Now }).ToArray();
+        group.Work.Apply(List(View(friend, "s-header", 1, true, [], done, SampleSteps())), Owners(friend));
+        using var model = new ActivityFlyoutViewModel(group, friend, ActivityFlyoutMode.Plan);
+        var flyout = new ActivityFlyoutView { DataContext = model };
+        var window = new Window { Content = flyout, Width = 460, Height = 500, ShowActivated = false, ShowInTaskbar = false,
+            Title = "HarnessHub synthetic compact activity header" };
+        window.Show();
+        try
+        {
+            Drain();
+            var header = (FrameworkElement)flyout.FindName("FlyoutHeader");
+            var subheading = (TextBlock)flyout.FindName("FlyoutSubHeading");
+            void CheckCompactHeader()
+            {
+                Assert(!Descendants<Avatar>(header).Any() && !Descendants<System.Windows.Shapes.Ellipse>(header).Any()
+                    && flyout.FindName("FlyoutState") is null,
+                    "activity header retained the avatar, status dot or status line");
+                Assert(((System.Windows.Documents.Run)flyout.FindName("FlyoutNameRun")).Text == friend.Name,
+                    "activity header lost the friend's name");
+                Assert(((Button)flyout.FindName("FlyoutPopOut")).IsVisible && ((Button)flyout.FindName("FlyoutClose")).IsVisible,
+                    "activity header lost window actions");
+            }
+            CheckCompactHeader();
+            Assert(subheading.Text == "Step 3 of 3" && model.AccessibleName.Contains("Step 3 of 3", StringComparison.Ordinal)
+                && !model.AccessibleName.Contains("已完成", StringComparison.Ordinal) && !model.AccessibleName.Contains("已停止", StringComparison.Ordinal),
+                "completed plan header duplicated progress or status");
+            var codeFont = (FontFamily)flyout.FindResource("Font.Code");
+            var accent = (Brush)flyout.FindResource("Brush.AccentStrong");
+            Assert(subheading.FontFamily.Equals(codeFont) && subheading.FontWeight == FontWeights.SemiBold
+                && Equals(subheading.Foreground, accent) && subheading.FontSize == 14.5,
+                "plan Step caption does not match the pill's code font, accent and semi-bold styling");
+            Assert(((System.Windows.Documents.Run)flyout.FindName("FlyoutNameRun")).FontSize == 17
+                && Descendants<TextBlock>(flyout).Where(t => t.IsVisible && t.Name == "StepText").Any(t => t.FontSize == 15.5),
+                "plan header or body was not enlarged");
+            model.ShowStep(model.Plan!.Entries[2]);
+            Drain();
+            CheckCompactHeader();
+            Assert(model.Heading == "Step 3 of 3" && subheading.Text == done[2].Text
+                && ((Button)flyout.FindName("FlyoutBack")).IsVisible,
+                "activity header lost the selected step text or back action");
+            var heading = (System.Windows.Documents.Run)flyout.FindName("HeadingRun");
+            Assert(heading.FontSize == 15 && heading.FontFamily.Equals(codeFont) && heading.FontWeight == FontWeights.SemiBold
+                && Equals(heading.Foreground, accent) && subheading.FontSize == 14.5,
+                "activity step title or description did not use enlarged typography");
+            var activityItems = (ItemsControl)flyout.FindName("ActivityItems");
+            var summary = Descendants<TextBlock>(activityItems).First(t => t.Name == "SummaryLine" && t.IsVisible);
+            var status = Descendants<TextBlock>(activityItems).First(t => t.Name == "StatusText" && t.IsVisible);
+            var duration = Descendants<TextBlock>(activityItems).First(t => t.Name == "SummaryDuration" && t.IsVisible);
+            Assert(summary.Inlines.OfType<System.Windows.Documents.Run>().Any(run => run.Name == "SummaryRun" && run.FontSize == 15)
+                && status.FontSize == 13 && duration.FontSize == 13 && summary.TextWrapping == TextWrapping.NoWrap,
+                "enlarged activity summary, status or duration lost the shared single-line template");
+            var command = Descendants<ToggleButton>(activityItems).First(b => b.Name == "RowToggle" && b.IsVisible
+                && b.DataContext is WorkItemViewModel { HasCommand: true });
+            Toggle(command); Drain();
+            Assert(Descendants<TextBox>(activityItems).Any(t => t.Name == "CommandText" && t.IsVisible && t.FontSize == 14.5),
+                "expanded activity command did not inherit the larger code font");
+            Toggle(command); Drain();
+            var root = (Grid)flyout.FindName("FlyoutRoot");
+            root.Width = 320; root.Height = 260; window.Width = 370; window.Height = 310;
+            model.ShowPlan(); Drain();
+            var planScroll = (ScrollViewer)flyout.FindName("PlanScroll");
+            Assert(planScroll.ActualHeight > 0 && planScroll.ActualHeight < root.ActualHeight
+                && planScroll.TranslatePoint(new Point(), root).Y + planScroll.ActualHeight <= root.ActualHeight + 1,
+                "enlarged plan scroll viewport escaped a short/narrow flyout");
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS: compact plan/activity headers, unified Step typography, +24–27% fonts, lazy expanded detail, bounded narrow plan scroll");
+    }
+
     private static void CheckActivityFlyoutResize(ActivityFlyoutView flyout, FrameworkElement root)
     {
         var handles = ((Panel)flyout.FindName("ResizeEdges")).Children.OfType<Thumb>()
@@ -1457,6 +1733,8 @@ internal static partial class WorkPanelChecks
     }
 
     private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+
+    private static void Toggle(ToggleButton toggle) => ((IToggleProvider)new ToggleButtonAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)!).Toggle();
 
     private static void Escape(FrameworkElement target)
     {

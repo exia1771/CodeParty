@@ -33,18 +33,13 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
         Refresh();
     }
 
+    internal GroupViewModel Group => group;
     public MemberViewModel Member { get; }
     public Guid AgentId { get; }
     public string Name => Member.Name;
     public ActivityFlyoutMode Mode { get; private set; }
     public bool IsPlanMode => Mode == ActivityFlyoutMode.Plan;
     public bool IsActivityMode => Mode == ActivityFlyoutMode.Activity;
-
-    public bool IsThinking { get; private set; }
-    public bool IsRetrying { get; private set; }
-    /// <summary>thinking / retrying / stopped: the same status dot as the pill.</summary>
-    public string Status => IsRetrying ? "retrying" : IsThinking ? "thinking" : "stopped";
-    public string StateText { get; private set; } = string.Empty;
 
     public WorkPlanViewModel? Plan { get; private set; }
     public bool HasPlan => Plan is { HasPlan: true };
@@ -59,12 +54,12 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
 
     public string Heading => IsPlanMode ? "任务清单" : Entry is { IsPlanStep: true } step ? step.StepText : "执行历史";
     public string? SubHeading => IsPlanMode
-        ? HasPlan ? $"{Plan!.StepText} · 已完成 {Plan.ProgressText}" : null
+        ? HasPlan ? Plan!.StepText : null
         : Entry is { IsPlanStep: true } step ? step.Text : Entry is null ? null : "无计划活动";
     public string EmptyText => IsPlanMode ? $"{Name} 还没有任务清单"
         : Entry?.EmptyActivityText ?? $"{Name} 还没有活动记录";
     public bool ShowsEmpty => IsPlanMode ? !HasPlan : !HasItems;
-    public string AccessibleName => $"{Name} 的{Heading}" + (SubHeading is { } sub ? "，" + sub : string.Empty) + "，" + StateText;
+    public string AccessibleName => $"{Name} 的{Heading}" + (SubHeading is { } sub ? "，" + sub : string.Empty);
 
     public void ShowPlan()
     {
@@ -93,12 +88,6 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     {
         if (disposed) return;
         var now = DateTimeOffset.UtcNow;
-        var entry = group.Thinking.Entries.FirstOrDefault(item => item.AgentId == AgentId);
-        IsThinking = entry is not null;
-        IsRetrying = entry?.Retrying == true;
-        StateText = entry is null ? (Member.Receiver.IsPaused ? "已暂停" : "已停止")
-            : (entry.Retrying ? "连不上服务，重试中" : "思考中") + (entry.Since is { } since ? " · 已 " + WorkText.Duration(now - since) : string.Empty);
-
         Plan = group.Work.FindPlan(AgentId);
         var picked = pinned is { } key ? Plan?.Entries.FirstOrDefault(step => step.SessionKey == key.SessionKey && step.Id == key.Id) : null;
         // Between two steps no step is active for a moment; falling back to the unplanned activity then swapped the whole
