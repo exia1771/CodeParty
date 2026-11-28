@@ -1456,6 +1456,12 @@ export class NativeRuntime extends EventEmitter {
     return [...models.values()];
   }
 
+  readNativeModelDefault() {
+    const model = this.options.model ?? this.nativeDefaults?.model ?? null;
+    return model ? { model, reasoningEffort: this.options.reasoningEffort ??
+      (model === this.nativeDefaults?.model ? this.nativeDefaults?.reasoningEffort : null) ?? null } : null;
+  }
+
   async _applyOption(sessionId, configOptions, configId, value) {
     const option = optionById(configOptions, configId);
     if (!option) throw nativeError('ANTIGRAVITY_UNSUPPORTED', `Antigravity does not expose ${configId}`);

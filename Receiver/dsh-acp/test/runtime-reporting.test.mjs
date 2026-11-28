@@ -215,6 +215,35 @@ test('DSH prices native disjoint cache buckets, persists estimates and suppresse
   }
 });
 
+test('fresh DSH session reports its configured model and reasoning before any input', async () => {
+  const h = await harness({ entries: { receiver_runtime: true } });
+  try {
+    assert.ok(await h.until(() => h.lastReport()?.runtime?.model?.id === 'deepseek-v4'), JSON.stringify(h.logs));
+    const report = h.lastReport();
+    assert.equal(report.session, 'ready');
+    assert.equal(report.activity, 'idle');
+    assert.deepEqual(report.runtime.model, { provider: 'deepseek', id: 'deepseek-v4', display_name: 'DeepSeek V4', basis: 'configured', source: 'acp.config_options' });
+    assert.equal(report.runtime.reasoning.effort_raw, 'Provider default');
+    assert.equal(report.runtime.reasoning.basis, 'configured');
+    assert.equal(report.runtime.turn, null);
+    assert.equal(report.runtime.context.used_tokens.value, null);
+    assert.equal((await h.prompts()).length, 0);
+  } finally {
+    await h.connector.stop();
+  }
+});
+
+test('DSH isolated default probe reads only model and effort without a native prompt', async () => {
+  const h = await harness();
+  try {
+    assert.deepEqual(await h.connector.runtime.readNativeModelDefault(),
+      { model: JSON.stringify(['deepseek', 'deepseek-v4']), reasoningEffort: '' });
+    assert.equal((await h.prompts()).length, 0);
+  } finally {
+    await h.connector.stop();
+  }
+});
+
 test('runtime, response time and thoughts are reported when the Hub offers them', async () => {
   const h = await harness({
     entries: { receiver_runtime: true, receiver_thoughts: true },

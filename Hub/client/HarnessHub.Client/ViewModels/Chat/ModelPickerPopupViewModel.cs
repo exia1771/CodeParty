@@ -41,7 +41,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         RefreshCatalogCommand = new RelayCommand(() => _ = RefreshCatalogAsync(),
             () => !disposed && !applying && !refreshing && ActivePicker is { HasRoute: true });
         ApplyCommand = new RelayCommand(() => _ = ApplyAsync(), () => CanApply);
-        ResetDraftCommand = new RelayCommand(ResetDraft, () => !applying && ActivePicker?.HasDraft == true);
         CycleSpeedCommand = new RelayCommand(() => { if (!disposed && !applying) ActivePicker?.CycleDraftServiceTier(); },
             () => !disposed && !applying && ActivePicker?.CanPickServiceTier == true);
 
@@ -98,7 +97,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         CommandManager.InvalidateRequerySuggested();
     }
     public ICommand ApplyCommand { get; }
-    public ICommand ResetDraftCommand { get; }
     public ICommand CycleSpeedCommand { get; }
     internal event Action? ApplyCompleted;
     internal Func<ConfirmRequest, Task<bool>>? Confirm { get; set; }
@@ -175,7 +173,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
                         _ => $"{offline}未确认生效"
                     };
                 }
-                return offline + "接收端实际模型未知（未上报）";
+                return offline + (ModelPickerMemberItem.CachedDefault(picker) is not null
+                    ? "接入端默认模型（缓存，未确认生效）" : "接收端实际模型未知（未上报）");
             }
             if (HasRuntimeMismatch(picker, runtimeModel, out var desiredLabel, out var actualLabel))
             {
@@ -228,7 +227,10 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     private RuntimeModel? ResolveBranchRuntimeModel(ModelPickerMemberItem? item) =>
         item is null ? null : ResolveBranchRuntimeModel(item.Member, item.Picker);
 
-    private RuntimeModel? ResolveBranchRuntimeModel(MemberViewModel member, RouteModelPickerViewModel picker)
+    private RuntimeModel? ResolveBranchRuntimeModel(MemberViewModel member, RouteModelPickerViewModel picker) =>
+        ResolveBranchRuntime(member, picker)?.Model;
+
+    private ReceiverRuntime? ResolveBranchRuntime(MemberViewModel member, RouteModelPickerViewModel picker)
     {
         if (picker.SessionInactive) return null;
         if (group.Branches is { IsSupported: true } branches)
@@ -239,7 +241,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
                 && branches.ModelSessionActive(picker.BranchId ?? branches.ViewedBranchId, picker.MembershipId) == false)
                 return null;
         }
-        return member.Receiver.IsLive ? member.Receiver.Runtime?.Model : null;
+        return member.Receiver.IsLive ? member.Receiver.Runtime : null;
     }
     public string? ActiveDisabledReason => catalogRefreshError ?? ActivePicker?.DisabledReason;
     public bool HasDisabledReason => catalogRefreshError is not null || (HasCatalogModels && !string.IsNullOrEmpty(ActiveDisabledReason));
@@ -249,9 +251,58 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public bool HasError => !string.IsNullOrEmpty(ActiveError);
     public bool HasCatalogModels => ActivePicker is { Choices.Count: > 0 };
     public bool HasVisibleGroups => ProviderGroups.Count > 0;
-    public string EffortText => ActivePicker is { } picker ? RouteModelPickerViewModel.EffortName(picker.DraftEffort) : "No level";
+    private static RuntimeModel? PreviewModel(RouteModelPickerViewModel picker, RuntimeModel? actual) =>
+        actual is { Basis: ModelBasis.Configured or ModelBasis.Effective, Id: { Length: > 0 } } ? actual
+        : ModelPickerMemberItem.CachedDefault(picker) is { } cached
+            ? new RuntimeModel { Id = cached.ModelId, Provider = cached.Provider, Basis = ModelBasis.Configured }
+            : actual;
+
+    // An inherited native model is a preview, not a draft or a saved override.
+    private RouteModelChoice? NativeModelChoice
+    {
+        get
+        {
+            if (ActivePicker is not { DraftModelId: null } picker || PreviewModel(picker, ResolveBranchRuntimeModel(SelectedMember)) is not { } model)
+                return null;
+            return picker.Choices.FirstOrDefault(choice => MatchesRuntimeModel(picker, choice, model, false));
+        }
+    }
+
+    private string? ResolveNativeEffort(RouteModelChoice choice)
+    {
+        if (SelectedMember is not { } item) return null;
+        var runtime = ResolveBranchRuntime(item.Member, item.Picker);
+        var raw = MatchesRuntimeModel(item.Picker, choice, runtime?.Model, false)
+            && runtime?.Reasoning is { Basis: ReasoningBasis.Configured or ReasoningBasis.Effective, EffortRaw: { } observed }
+            ? observed : null;
+        if (raw is null && ModelPickerMemberItem.CachedDefault(item.Picker) is { } cached
+            && MatchesRuntimeModel(item.Picker, choice, new RuntimeModel
+                { Id = cached.ModelId, Provider = cached.Provider, Basis = ModelBasis.Configured }, false))
+            raw = cached.ReasoningEffort;
+        if (raw is null) return null;
+        var value = raw.Trim();
+        // DSH reports the name of its empty (provider-default) option, rather than
+        // an empty string; prefer a literal catalog value if the harness has one.
+        var exact = choice.Efforts.FirstOrDefault(e => string.Equals(e.Value, value, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null) return exact.Value;
+        if (value.Equals("Provider default", StringComparison.OrdinalIgnoreCase) || value.Equals("Default", StringComparison.OrdinalIgnoreCase))
+            return choice.Efforts.FirstOrDefault(e => e.Value == string.Empty)?.Value;
+        return null;
+    }
+
+    private string? NativeEffort => NativeModelChoice is { } choice ? ResolveNativeEffort(choice) : null;
+    private IReadOnlyList<RouteEffortChoice> ActiveEffortChoices
+    {
+        get
+        {
+            if (NativeModelChoice is not { } choice) return ActivePicker?.DraftEffortChoices ?? [];
+            var effort = ResolveNativeEffort(choice);
+            return choice.Efforts.Select(e => new RouteEffortChoice(e.Value, e.Value == effort)).ToArray();
+        }
+    }
+    public string EffortText => RouteModelPickerViewModel.EffortName(ActivePicker?.DraftEffort ?? NativeEffort);
     public bool HasEfforts => EffortSteps.Count > 0;
-    public bool CanPickEffort => !applying && ActivePicker?.CanPickDraftEffort == true;
+    public bool CanPickEffort => !applying && ActivePicker?.CanPick == true && ActiveEffortChoices.Count > 0;
     public bool HasServiceTiers => ActivePicker?.HasServiceTiers == true;
     private RouteServiceTierChoice? SelectedSpeed => ActivePicker?.ServiceTierChoices.FirstOrDefault(choice => choice.IsSelected);
     public string SpeedTitle => SelectedSpeed?.DisplayName ?? "速度档位";
@@ -264,7 +315,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public int ReadyDraftCount => Members.Count(item => item.Picker.CanApply);
     public bool CanApply => !disposed && !applying && ReadyDraftCount > 0;
     public bool HasDraft => DraftCount > 0;
-    public bool HasActiveDraft => ActivePicker?.HasDraft == true;
     public string ApplyButtonText => Members.Count <= 1 ? "应用" : DraftCount > 0 ? $"应用全部（{DraftCount}）" : "应用全部";
 
     public string PendingSummary
@@ -293,7 +343,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         : ReadyDraftCount == 0 ? "草稿暂不可提交；请查看左侧好友的状态和提示。"
         : $"提交当前分支 {ReadyDraftCount} 位好友的草稿；未修改的好友不受影响。"
           + (ReadyDraftCount < DraftCount ? $" 另有 {DraftCount - ReadyDraftCount} 位当前不可提交，保留草稿。" : string.Empty);
-    public int SelectedEffortIndex => ActivePicker?.SelectedEffortIndex ?? -1;
+    public int SelectedEffortIndex => EffortSteps.ToList().FindIndex(step => step.IsCurrent);
 
     public string EmptyCatalogText
     {
@@ -311,15 +361,15 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public string EffortSummaryHint => ActivePicker switch
     {
         null => string.Empty,
-        { CanPickDraftEffort: true } => string.Empty,
-        { EffortChoices.Count: > 0, DisabledReason: { } reason } => reason,
-        { Settings.Effective.ModelId: null } => "选择具体模型后可调整思考级别",
+        _ when CanPickEffort => string.Empty,
+        { DisabledReason: { } reason } when ActiveEffortChoices.Count > 0 => reason,
+        { DraftModelId: null } when NativeModelChoice is null => "选择具体模型后可调整思考级别",
         _ => "该模型没有可调思考级别"
     };
 
     public void StepEffort(int delta)
     {
-        if (disposed || applying || ActivePicker is not { CanPickDraftEffort: true } picker || EffortSteps.Count <= 1) return;
+        if (disposed || !CanPickEffort || EffortSteps.Count <= 1) return;
         var current = -1;
         for (var i = 0; i < EffortSteps.Count; i++)
         {
@@ -429,10 +479,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     private void OnMemberRuntimeChanged(ModelPickerMemberItem item)
     {
         if (disposed || !ReferenceEquals(item, SelectedMember)) return;
-        RebuildProviderGroups(force: false);
-        OnPropertyChanged(nameof(ActiveStateText));
-        OnPropertyChanged(nameof(ActiveTone));
-        OnPropertyChanged(nameof(ActiveSourceText));
+        RaiseActiveState(forceRebuild: false);
     }
 
     private void WatchEditedPickers()
@@ -534,7 +581,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     private void RaiseBatchState()
     {
         foreach (var name in new[] { nameof(IsApplyingAll), nameof(CanClose), nameof(DraftCount), nameof(ReadyDraftCount),
-            nameof(HasDraft), nameof(HasActiveDraft), nameof(CanApply), nameof(ApplyButtonText), nameof(PendingSummary), nameof(ApplyButtonToolTip) })
+            nameof(HasDraft), nameof(CanApply), nameof(ApplyButtonText), nameof(PendingSummary), nameof(ApplyButtonToolTip) })
             OnPropertyChanged(name);
         CommandManager.InvalidateRequerySuggested();
     }
@@ -550,7 +597,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
 
         var query = SearchQuery.Trim();
         var runtimeModel = ResolveBranchRuntimeModel(SelectedMember);
-        var signature = $"{applying}|{BuildCatalogSignature(picker, query, runtimeModel)}";
+        var preview = PreviewModel(picker, runtimeModel);
+        var signature = $"{applying}|{BuildCatalogSignature(picker, query, runtimeModel)}|{preview}";
         if (!force && string.Equals(signature, lastCatalogSignature, StringComparison.Ordinal)) return;
         lastCatalogSignature = signature;
 
@@ -570,7 +618,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
                 !applying && picker.CanPick,
                 !choice.IsCurrentModel && IsDraftModel(picker, choice.Provider, choice.ModelId),
                 IsAppliedModel(picker, choice, runtimeModel),
-                IsHighlightedModel(picker, choice, runtimeModel),
+                IsHighlightedModel(picker, choice, preview),
                 new RelayCommand(() => SelectModel(choice), () => !applying && ActivePicker is { CanPick: true }))).ToArray();
             ProviderGroups.Add(new ModelProviderGroup(header, hasHeader: true, options));
         }
@@ -647,7 +695,12 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         var modelId = runtimeModel.Id.Trim();
         if (!string.Equals(choice.ModelId, modelId, StringComparison.Ordinal)) return false;
         if (!string.IsNullOrWhiteSpace(runtimeModel.Provider))
-            return string.Equals(choice.Provider, runtimeModel.Provider.Trim(), StringComparison.Ordinal);
+        {
+            if (string.Equals(choice.Provider, runtimeModel.Provider.Trim(), StringComparison.Ordinal)) return true;
+            // Some native catalogs omit the provider even though runtime reports one.
+            // Fall back only to a unique, unqualified model row.
+            return choice.Provider is null && picker.Choices.Count(c => c.ModelId == modelId) == 1;
+        }
         if (choice.Provider is null) return true;
         return !picker.Choices.Any(c => c.Provider is null && string.Equals(c.ModelId, modelId, StringComparison.Ordinal))
             && picker.Choices.Count(c => string.Equals(c.ModelId, modelId, StringComparison.Ordinal)) == 1;
@@ -686,7 +739,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var steps = picker.DraftEffortChoices;
+        var steps = ActiveEffortChoices;
         var enabled = !applying && picker.CanPick && steps.Count > 0;
         if (EffortSteps.Count == steps.Count && EffortSteps.Zip(steps)
             .All(pair => pair.First.Value == pair.Second.Value && pair.First.DisplayName == pair.Second.DisplayName))
@@ -724,7 +777,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         {
             var appliedEffort = picker.AppliedSelection is { } applied && applied.Provider == choice.Provider
                 && applied.ModelId == choice.ModelId ? applied.ReasoningEffort : null;
-            var currentEffort = picker.DraftEffort ?? picker.Settings?.Effective.ReasoningEffort;
+            var currentEffort = picker.DraftEffort ?? NativeEffort;
             effort = (appliedEffort is not null && choice.Efforts.Any(e => e.Value == appliedEffort) ? appliedEffort : null)
                 ?? (currentEffort is not null && choice.Efforts.Any(e => e.Value == currentEffort) ? currentEffort : null)
                 ?? choice.Efforts.FirstOrDefault(e => e.Value == string.Empty)?.Value
@@ -736,12 +789,16 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
 
     private void SelectEffort(string value)
     {
-        if (disposed || applying || ActivePicker is not { CanPickDraftEffort: true } picker) return;
+        if (disposed || !CanPickEffort || ActivePicker is not { } picker || !ActiveEffortChoices.Any(step => step.Value == value)) return;
         var membership = picker.MembershipId;
         var branch = picker.BranchId;
         var connector = picker.Settings?.ConnectorId;
         if (!IsCurrentTarget(picker, membership, branch, connector)) return;
-        picker.SetDraftEffort(value);
+        if (NativeModelChoice is { } native)
+        {
+            if (value != ResolveNativeEffort(native)) picker.SetDraftModel(native.Provider, native.ModelId, value);
+        }
+        else picker.SetDraftEffort(value);
     }
 
     private async Task ApplyAsync()
@@ -851,12 +908,6 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void ResetDraft()
-    {
-        if (disposed || applying || ActivePicker is not { HasDraft: true } picker) return;
-        picker.ResetDraft();
-    }
-
     private bool IsCurrentTarget(RouteModelPickerViewModel picker, Guid? membership, Guid? branch, Guid? connector) =>
         !disposed && ReferenceEquals(ActivePicker, picker)
         && picker.MembershipId == membership
@@ -939,14 +990,19 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
         { Settings: null, Error: not null } => "读取失败",
         { Settings: null } => "未读取",
         { Settings.ConnectorId: null } => "未选接入端",
-        { Settings.Supported: false } => "不支持单独切换",
+        { Settings.Supported: false } when CachedDefault(Picker) is null => "不支持单独切换",
         { Settings.Effective.ModelId: { } modelId } when Picker.Settings is { } settings =>
             ModelPickerPopupViewModel.HasRuntimeMismatch(Picker, CurrentRuntimeModel, out var desiredLabel, out var actualLabel)
                 ? $"实际 {actualLabel} · 配置 {desiredLabel}"
                 : (settings.Online ? string.Empty : "离线 · ") + ModelLabel.Of(settings.Effective.Provider, modelId),
+        _ when ReportedModelLabel(CurrentRuntimeModel) is null && CachedDefault(Picker) is { } cached =>
+            (Picker.Settings?.Online == false ? "离线 · " : string.Empty) + ModelLabel.Of(cached.Provider, cached.ModelId) + "（默认）",
         { Settings.Online: false } => "接入端离线",
         _ => FormatReportedNativeModel(CurrentRuntimeModel)
     };
+
+    internal static ReceiverNativeModelDefault? CachedDefault(RouteModelPickerViewModel picker) =>
+        picker.Settings is { Effective.Source: RouteModelSources.NativeDefault, Catalog.NativeDefault: { } cached } ? cached : null;
 
     internal static string? ReportedModelLabel(RuntimeModel? model)
     {

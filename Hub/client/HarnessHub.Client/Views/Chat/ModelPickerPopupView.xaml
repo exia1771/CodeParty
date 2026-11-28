@@ -586,17 +586,13 @@
                                        TextWrapping="Wrap" Margin="0,0,0,4"
                                        Visibility="{Binding EffortSummaryHint, Converter={StaticResource VisibleWhen}}" />
 
-                            <DockPanel Margin="0,6,0,0">
+                            <DockPanel Margin="0,6,0,0" LastChildFill="False">
                                 <Button x:Name="ApplyButton" DockPanel.Dock="Right" Style="{StaticResource CardPrimaryButton}"
                                         Content="{Binding ApplyButtonText, FallbackValue=应用}" Command="{Binding ApplyCommand}"
                                         IsEnabled="{Binding CanApply, FallbackValue=False}"
                                         Padding="16,5" MinHeight="30" FontSize="12.5"
                                         ToolTip="{Binding ApplyButtonToolTip}" ToolTipService.ShowOnDisabled="True"
                                         AutomationProperties.Name="{Binding ApplyButtonText, FallbackValue=应用}" />
-                                <Button x:Name="ResetDraftButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}"
-                                        Content="撤销" Command="{Binding ResetDraftCommand}" Padding="5,4" Margin="0,0,5,0"
-                                        Visibility="{Binding HasActiveDraft, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
-                                        ToolTip="仅撤销当前好友尚未应用的预选" AutomationProperties.Name="撤销当前好友的未应用修改" />
                             </DockPanel>
                         </StackPanel>
                     </Border>

@@ -835,6 +835,23 @@ export class NativeRuntime extends EventEmitter {
     finally { if (this.speedCatalogRead?.operation === operation) this.speedCatalogRead = null; }
   }
 
+  /** Read the receiver's default without opening a real conversation or submitting a turn. */
+  async readNativeModelDefault() {
+    if (!this.ready) return null;
+    const config = (await this._request('config/read', { includeLayers: false }))?.config;
+    const model = this.options.model ?? config?.model ?? null;
+    const provider = config?.model_provider ?? this.defaultModelProvider ?? null;
+    const effort = this.options.reasoningEffort ?? config?.model_reasoning_effort ?? null;
+    if (model && effort != null) return { model, modelProvider: provider, reasoningEffort: effort };
+    const entries = await this._modelCatalog().catch(() => []);
+    const matching = entries.filter(entry => model ? entry?.model === model : entry?.isDefault === true);
+    const entry = matching.length === 1 ? matching[0] : null;
+    return model || entry?.model ? {
+      model: model ?? entry.model, modelProvider: provider,
+      reasoningEffort: effort ?? entry?.defaultReasoningEffort ?? null
+    } : null;
+  }
+
   async _explicitTurnSpeed(model, provider, tier) {
     const catalog = await this.readModelServiceTiers();
     const selected = catalog?.provider === provider ? catalog.models.find(entry => entry.model_id === model) : null;

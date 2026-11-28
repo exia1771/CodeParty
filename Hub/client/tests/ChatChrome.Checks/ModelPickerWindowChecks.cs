@@ -539,15 +539,9 @@ internal static class ModelPickerWindowChecks
 
             groupPopup.SelectedMember = groupPopup.Members[1];
             Drain();
-            var reset = (Button)groupChat.ModelPickerView.FindName("ResetDraftButton");
-            Assert(reset.IsVisible && reset.IsEnabled, "edited friend did not expose a local-only undo");
-            reset.Command.Execute(null);
-            Drain();
-            Assert(groupPicker1.HasDraft && !groupPicker2.HasDraft && groupPopup.DraftCount == 1 && writes.IsEmpty,
-                "undoing one friend affected another draft or submitted a server request");
-            groupPicker2.SetDraftModel("openai", astra, "high");
-            groupPicker2.SetDraftServiceTier(ModelServiceTiers.Ultrafast);
-            Drain();
+            Assert(groupChat.ModelPickerView.FindName("ResetDraftButton") is null
+                && groupPicker1.HasDraft && groupPicker2.HasDraft && groupPopup.DraftCount == 2 && writes.IsEmpty,
+                "removed undo button remained or switching friends changed unapplied drafts");
 
             ((Button)groupChat.ModelPickerView!.FindName("CloseButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Drain();
@@ -804,7 +798,7 @@ internal static class ModelPickerWindowChecks
             }),
             SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)));
 
-        static void ApplyRuntimeModel(MemberViewModel member, string? modelId, ModelBasis basis)
+        static void ApplyRuntimeModel(MemberViewModel member, string? modelId, ModelBasis basis, string? provider = null, string? effort = null)
         {
             member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
             {
@@ -816,7 +810,8 @@ internal static class ModelPickerWindowChecks
                 Runtime = modelId is null ? null : new ReceiverRuntime
                 {
                     ObservedAt = DateTimeOffset.UtcNow,
-                    Model = new RuntimeModel { Id = modelId, Basis = basis }
+                    Model = new RuntimeModel { Id = modelId, Provider = provider, Basis = basis },
+                    Reasoning = effort is null ? null : new RuntimeReasoning { EffortRaw = effort, Basis = ReasoningBasis.Configured }
                 }
             }, true, DateTimeOffset.UtcNow));
         }
@@ -835,7 +830,7 @@ internal static class ModelPickerWindowChecks
         var member2 = new MemberViewModel("哈基米", "developer", Colors.MediumPurple, Colors.SlateBlue, Presence.Idle, "", []) { AgentId = agent2, MembershipId = membership2 };
         var member3 = new MemberViewModel("大肥鱼", "developer", Colors.DodgerBlue, Colors.RoyalBlue, Presence.Idle, "", []) { AgentId = agent3, MembershipId = membership3 };
         ApplyRuntimeModel(member1, sol, ModelBasis.Effective);
-        ApplyRuntimeModel(member2, mini, ModelBasis.Configured);
+        ApplyRuntimeModel(member2, mini, ModelBasis.Configured, effort: "medium");
         ApplyRuntimeModel(member3, null, ModelBasis.Unknown);
 
         var group = new GroupViewModel("模型状态回归群", "", [Colors.CadetBlue, Colors.SteelBlue], [member1, member2, member3], new NullChannel())
@@ -916,6 +911,30 @@ internal static class ModelPickerWindowChecks
             Assert(popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol) is { IsHighlighted: true, IsApplied: true, IsSelected: false },
                 "Resetting draft did not restore highlight to known Effective default model");
 
+            // Codex reports a provider even when the receiver's imported catalog omits it.
+            states[(membership1, branch1)] = states[(membership1, branch1)] with
+            {
+                Catalog = catalog with { Version = "providerless", Models = catalog.Models.Select(m => m with { Provider = null }).ToArray() }
+            };
+            PumpTask(picker1.RefreshAsync());
+            ApplyRuntimeModel(member1, sol, ModelBasis.Configured, "openai", "high");
+            Drain();
+            Assert(row1.Subtitle.Contains("openai", StringComparison.Ordinal)
+                && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol) is { IsHighlighted: true, IsApplied: false, IsSelected: false }
+                && popup.CanPickEffort && popup.EffortSteps.Single(step => step.IsCurrent).Value == "high"
+                && !popup.CanApply && !picker1.HasDraft && writes.IsEmpty,
+                "providerless Codex catalog did not resolve reported native model and effort without creating a draft");
+            popup.EffortSteps.Single(step => step.Value == "medium").SelectCommand.Execute(null);
+            Drain();
+            Assert(picker1.HasDraft && picker1.DraftModelId == sol && picker1.DraftProvider is null
+                && picker1.DraftEffort == "medium" && popup.CanApply && writes.IsEmpty,
+                "changing inherited effort did not stage the matching providerless model");
+            picker1.ResetDraft();
+            states[(membership1, branch1)] = states[(membership1, branch1)] with { Catalog = catalog };
+            PumpTask(picker1.RefreshAsync());
+            ApplyRuntimeModel(member1, sol, ModelBasis.Effective);
+            Drain();
+
             popup.SelectedMember = row2;
             Drain();
             Assert(row2.Subtitle == mini && !row2.Subtitle.Contains("配置", StringComparison.Ordinal) && !row2.Subtitle.Contains("接收端默认", StringComparison.Ordinal)
@@ -924,6 +943,13 @@ internal static class ModelPickerWindowChecks
                 && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == mini) is { IsHighlighted: true, IsApplied: false, IsSelected: false }
                 && popup.ProviderGroups.SelectMany(g => g.Models).Where(m => m.ModelId != mini).All(m => !m.IsHighlighted && !m.IsApplied),
                 $"Configured native model wrong: subtitle='{row2.Subtitle}', source='{popup.ActiveSourceText}', tone='{popup.ActiveTone}', state='{popup.ActiveStateText}'");
+            Assert(popup.CanPickEffort && popup.EffortSteps.Count == 2
+                && popup.EffortSteps.Single(step => step.IsCurrent).Value == "medium" && !popup.CanApply,
+                "inherited configured model did not display its reported effort");
+            ApplyRuntimeModel(member2, mini, ModelBasis.Configured, effort: "low");
+            Drain();
+            Assert(popup.EffortSteps.Single(step => step.IsCurrent).Value == "low" && !picker2.HasDraft,
+                "live reasoning update did not refresh the native effort highlight");
 
             popup.SelectedMember = row3;
             Drain();
@@ -957,6 +983,26 @@ internal static class ModelPickerWindowChecks
                 && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == mini) is { IsHighlighted: true, IsApplied: false }
                 && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsApplied),
                 $"NativeDefault with null-model applied receipt wrong for Configured model: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
+
+            // ACP reports the provider-default reasoning option by name, with its
+            // actual selectable value represented by an empty string in the catalog.
+            states[(membership3, branch1)] = states[(membership3, branch1)] with
+            {
+                Catalog = catalog with
+                {
+                    Version = "acp-default",
+                    Models = catalog.Models.Select(m => m.ModelId == mini ? m with { ReasoningEfforts = ["low", "medium", ""] } : m).ToArray()
+                }
+            };
+            PumpTask(picker3.RefreshAsync());
+            ApplyRuntimeModel(member3, mini, ModelBasis.Configured, "openai", "Provider default");
+            Drain();
+            Assert(popup.EffortSteps.Single(step => step.IsCurrent).Value == ""
+                && popup.EffortSteps.Single(step => step.IsCurrent).DisplayName == "Default"
+                && !picker3.HasDraft && !popup.CanApply,
+                "ACP provider-default effort did not resolve to the catalog's default stop");
+            states[(membership3, branch1)] = states[(membership3, branch1)] with { Catalog = catalog };
+            PumpTask(picker3.RefreshAsync());
 
             ApplyRuntimeModel(member3, sol, ModelBasis.Effective);
             Drain();
@@ -1038,6 +1084,32 @@ internal static class ModelPickerWindowChecks
                 && popup.ActiveSourceText.Length == 0
                 && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsHighlighted && !m.IsApplied),
                 $"unstarted NativeDefault guessed a highlight or claimed applied: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
+
+            // A receiver-default cache is separate from this branch's runtime report.
+            // It previews the default even before the session exists, but never claims applied.
+            var cached = new ReceiverNativeModelDefault { ModelId = astra, Provider = "openai", ReasoningEffort = "high" };
+            states[(membership1, branch1)] = states[(membership1, branch1)] with { Catalog = catalog with { NativeDefault = cached } };
+            PumpTask(picker1.RefreshAsync());
+            Drain();
+            Assert(row1.Subtitle.Contains(astra, StringComparison.Ordinal) && row1.Subtitle.Contains("默认", StringComparison.Ordinal)
+                && popup.ActiveStateText == "会话尚未启动" && popup.ActiveTone == "idle"
+                && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == astra) is { IsHighlighted: true, IsApplied: false, IsSelected: false }
+                && popup.EffortSteps.Single(e => e.IsCurrent).Value == "high" && !popup.CanApply && writes.IsEmpty,
+                "unstarted session did not preview the cached receiver default, or treated it as an applied override");
+            states[(membership1, branch1)] = states[(membership1, branch1)] with
+            { Catalog = catalog with { NativeDefault = cached with { ModelId = sol, ReasoningEffort = "low" } } };
+            PumpTask(picker1.RefreshAsync());
+            Drain();
+            Assert(popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == sol).IsHighlighted
+                && popup.EffortSteps.Single(e => e.IsCurrent).Value == "low" && !popup.CanApply,
+                "new receiver default did not update the cache preview");
+            states[(membership1, branch1)] = states[(membership1, branch1)] with { Supported = false, Online = false };
+            PumpTask(picker1.RefreshAsync());
+            Drain();
+            Assert(row1.Subtitle.Contains(sol, StringComparison.Ordinal) && row1.Subtitle.Contains("离线", StringComparison.Ordinal)
+                && !popup.CanApply && !popup.CanPickEffort, "offline receiver did not retain its known default preview");
+            states[(membership1, branch1)] = states[(membership1, branch1)] with { Catalog = catalog, Supported = true, Online = true };
+            PumpTask(picker1.RefreshAsync());
 
             // Save different non-default models per friend on unstarted branch1.
             popup.SelectedMember = row1;
@@ -2048,8 +2120,6 @@ internal static class ModelPickerWindowChecks
             || !string.Equals(draftEffort, appliedEffort, StringComparison.Ordinal);
         public string ApplyButtonText => CanApply ? "应用全部（1）" : "应用全部";
         public bool CanClose => true;
-        public bool HasActiveDraft => false;
-        public ICommand? ResetDraftCommand => null;
         public string ApplyButtonToolTip => CanApply ? "提交当前预选的模型与思考级别" : "当前没有未应用的修改";
         public string PendingSummary => CanApply
             ? $"预选：{draftModel} · {draftEffort}，尚未提交"

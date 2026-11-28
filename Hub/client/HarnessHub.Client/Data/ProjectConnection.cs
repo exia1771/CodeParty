@@ -902,10 +902,10 @@ public sealed partial class ProjectConnection : IDisposable
                 branches.ApplyEvent(projectEvent.Type, projectEvent.Payload);
                 runtime = true;
             }
-            else if (projectEvent.Type is "receiver.model_override_requested" or "receiver.model_override_updated")
+            else if (projectEvent.Type is "receiver.model_override_requested" or "receiver.model_override_updated" or "receiver.model_default_updated")
             {
                 modelSettingsChanged = true;
-                if (!inBackground && BranchOfEvent(projectEvent) == ShownBranchId
+                if (!inBackground && (projectEvent.Type == "receiver.model_default_updated" || BranchOfEvent(projectEvent) == ShownBranchId)
                     && projectEvent.Payload.ValueKind == JsonValueKind.Object
                     && projectEvent.Payload.TryGetProperty("membership_id", out var membership)
                     && membership.ValueKind == JsonValueKind.String && membership.TryGetGuid(out var membershipId))

@@ -72,9 +72,13 @@ test('Hydrogen can be selected with xhigh (Extra) and reconfigured while literal
   const runtime = new NativeRuntime({ home: dir, workspace: dir, peer });
   t.after(async () => { await runtime.stop(); await rm(dir, { recursive: true, force: true }); });
   await runtime.start();
+  const initialDefault = runtime.readNativeModelDefault();
+  assert.equal(initialDefault.model, 'gemini-3.1-pro');
+  assert.equal(initialDefault.reasoningEffort, 'low');
   const id = await runtime.open({ cwd: dir, settings: { model: hydrogen, reasoningEffort: 'xhigh' } });
   assert.equal(runtime.threads.get(id).settings.model, hydrogen);
   assert.equal(runtime.threads.get(id).settings.reasoningEffort, 'xhigh');
+  assert.deepEqual(runtime.readNativeModelDefault(), initialDefault, 'route selection must not replace the default');
   await runtime.reconfigure(id, { reasoningEffort: 'high' });
   await runtime.reconfigure(id, { reasoningEffort: 'xhigh' });
   assert.equal(runtime.threads.get(id).settings.reasoningEffort, 'xhigh');

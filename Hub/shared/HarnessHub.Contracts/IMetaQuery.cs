@@ -107,6 +107,9 @@ public sealed record MetaEntriesView
     [JsonPropertyName("receiver_model_service_tiers")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverModelServiceTiers { get; init; }
+    [JsonPropertyName("receiver_native_model_defaults")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReceiverNativeModelDefaults { get; init; }
     /// <summary>Conversation branches, branch-bound session generations and @branch context (conversation-branches.md).</summary>
     [JsonPropertyName("conversation_branches")]
     public bool ConversationBranches { get; init; }

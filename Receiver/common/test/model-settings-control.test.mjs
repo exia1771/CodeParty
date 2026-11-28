@@ -56,6 +56,36 @@ test('old Hub receives only provider-free catalog entries and no provider receip
       return { connector_id: connector, receiver_instance_id: instance, catalog: body.catalog, revision: 0, desired: null };
     } } });
 });
+
+test('native default is negotiated independently of selection and normalizes opaque provider values', async () => {
+  const control = new ModelSettingsControl(models, { expandModel: candidate => {
+    if (!candidate.model_id.startsWith('[')) return candidate;
+    const [provider, model_id] = JSON.parse(candidate.model_id);
+    return { ...candidate, provider, model_id };
+  } });
+  control.configure(true, 'hub', true, true);
+  const version = control.catalog.version;
+  assert.equal(control.updateNativeDefault({ model: '["alpha","default-model"]', reasoningEffort: '' }), true);
+  const bodies = [];
+  const sync = () => control.sync({ instanceId: instance, renew: async () => true, routes: () => [], apply: () => assert.fail(),
+    hub: { post: async (_url, body) => {
+      bodies.push(structuredClone(body));
+      return { connector_id: connector, receiver_instance_id: instance, catalog: body.catalog, revision: 0, desired: null };
+    } } });
+  await sync();
+  assert.equal(bodies.at(-1).catalog.native_default, undefined);
+  control.configure(true, 'hub', true, true, false, false, true);
+  await sync();
+  assert.deepEqual(bodies.at(-1).catalog.native_default,
+    { model_id: 'default-model', provider: 'alpha', reasoning_effort: '' });
+  assert.equal(bodies.at(-1).catalog.version, version);
+  assert.equal(control.selectionFor(r1).source, 'native_default');
+  assert.equal(control.updateNativeDefault(null), false);
+  assert.equal(control.updateNativeDefault({ model: '["alpha","default-model"]' }), false);
+  assert.equal(control.nativeDefault.reasoning_effort, '');
+  assert.equal(control.updateNativeDefault({ model: 'invalid\nmodel' }), false);
+  assert.equal(control.nativeDefault.model_id, 'default-model');
+});
 function setup() {
   const control = new ModelSettingsControl(models);
   control.configure(true, 'fixed-hub');

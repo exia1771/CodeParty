@@ -134,12 +134,14 @@ input.on('line', line => {
   } else if (request.method === 'config/read') {
     reply(request, { config: { model_provider: routeSpeed ? 'openai' : mode.startsWith('settings-config-null') ? null : 'synthetic',
       ...(mode === 'followed-custom' ? { model_providers: { synthetic: { requires_openai_auth: false } } } : {}),
+      ...(mode === 'native-default-config' ? { model: 'synthetic-model', model_reasoning_effort: 'high' } : {}),
       ...(mode === 'settings-speed-catalog' ? { service_tier: 'fast', models: { new_thread: { service_tier: 'ultrafast' } } } : {}) } });
   } else if (request.method === 'model/list') {
     if (mode === 'settings-catalog-invalid') { reply(request, { data: null }); return; }
     if (mode === 'settings-catalog-loop') { reply(request, { data: [], nextCursor: 'repeated' }); return; }
     if (mode === 'settings-paged' && !request.params.cursor) { reply(request, { data: [], nextCursor: 'next' }); return; }
     const catalog = [{ id: 'synthetic-catalog-id', model: 'synthetic-model',
+      ...(mode === 'native-default-catalog' ? { isDefault: true, defaultReasoningEffort: 'medium' } : {}),
       ...(mode === 'settings-speed-catalog' ? {
         serviceTiers: [{ id: 'fast' }, { id: 'ultrafast' }], defaultServiceTier: 'default',
       } : {}),

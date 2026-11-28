@@ -29,6 +29,53 @@ public sealed class RouteModelOverrideTests(ServerTestFixture fixture) : IClassF
     private IAdminService Admin => fixture.GetService<IAdminService>();
 
     [Fact]
+    public async Task Receiver_native_default_cache_is_shared_by_unstarted_branches_and_only_replaced_by_new_evidence()
+    {
+        var setup = await SetupAsync();
+        var catalog = Catalog(("fixed-model", ["high", "low"]), ("other-model", ["high"]));
+        var native = new ReceiverNativeModelDefault { ModelId = "fixed-model", Provider = "openai", ReasoningEffort = "high" };
+        await AcceptSyncAsync(setup, catalog with { NativeDefault = native }, supports: true);
+        var initial = await Admin.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId);
+        Assert.Equal(native, initial.Catalog!.NativeDefault);
+        Assert.Equal(catalog.Version, initial.Catalog.Version);
+        Assert.Null(initial.Effective.ModelId);
+        Assert.False(initial.SessionActive);
+        var branches = await fixture.GetService<IQueryService>().GetConversationBranchesAsync(setup.ProjectId);
+        var created = (await Admin.CreateConversationBranchAsync(setup.ProjectId, new CreateConversationBranchCommand
+        {
+            ExpectedBranchRevision = branches.BranchRevision, ExpectedActiveBranchId = branches.ActiveBranchId, CreateOnly = true
+        }, fixture.Options())).Data;
+        var second = created.Branches.Single(item => item.BranchId != branches.ActiveBranchId).BranchId;
+        await AcceptSyncAsync(setup, catalog, supports: true); // old receiver omitted the field
+        Assert.Equal(native, (await Admin.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId, second)).Catalog!.NativeDefault);
+        await AcceptSyncAsync(setup, catalog with { NativeDefault = native with { ReasoningEffort = null } }, supports: true);
+        Assert.Equal(native, (await Admin.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId, second)).Catalog!.NativeDefault);
+        var next = native with { ModelId = "other-model" };
+        await AcceptSyncAsync(setup, catalog with { NativeDefault = next }, supports: true);
+        Assert.Equal(next, (await Admin.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId, second)).Catalog!.NativeDefault);
+        Assert.Equal(next, (await Admin.GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId, branches.ActiveBranchId)).Catalog!.NativeDefault);
+
+        using var client = fixture.App.GetTestClient();
+        await using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
+        { ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken }, client);
+        Assert.True((await remote.ProbeAsync()).Meta.Entries.ReceiverNativeModelDefaults);
+        Assert.Equal(next, (await remote.Create<IAdminService>().GetRouteModelSettingsAsync(setup.ProjectId, setup.MembershipId, second)).Catalog!.NativeDefault);
+        using var read = new HttpRequestMessage(HttpMethod.Post, DesktopProtocol.Path + "/rpc/admin");
+        read.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
+        read.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+        read.Content = JsonContent.Create(new DesktopCall
+        {
+            Method = DesktopProtocol.MethodKey(typeof(IAdminService).GetMethod(nameof(IAdminService.GetRouteModelSettingsAsync))!),
+            Arguments = [JsonSerializer.SerializeToElement(setup.ProjectId), JsonSerializer.SerializeToElement(setup.MembershipId),
+                JsonSerializer.SerializeToElement<Guid?>(second)]
+        }, options: HarnessJson.Options);
+        using var response = await client.SendAsync(read);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, body);
+        Assert.DoesNotContain("\"native_default\":", body, StringComparison.Ordinal); // old clients still use strict JSON
+    }
+
+    [Fact]
     public async Task Desktop_catalog_refresh_waits_for_the_receivers_matching_reply()
     {
         var setup = await SetupAsync();

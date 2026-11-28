@@ -39,7 +39,7 @@ function providerOf(value) {
   } catch { return null; }
 }
 
-export async function listNativeModels(dsh, { timeoutMs = 90000 } = {}) {
+export async function listNativeModels(dsh, { timeoutMs = 90000, defaultsOnly = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'hh-dsh-models-'));
   const home = path.join(root, 'home'), workspace = path.join(root, 'workspace');
   let native;
@@ -57,6 +57,11 @@ export async function listNativeModels(dsh, { timeoutMs = 90000 } = {}) {
     const created = await peer.request('session/new', { cwd: workspace, mcpServers: [] }, 60000);
     const model = created?.configOptions?.find(option => option.id === 'model');
     if (!model) throw fault('NATIVE_MODELS_UNSUPPORTED');
+    if (defaultsOnly) {
+      const effort = created.configOptions.find(option => option.id === 'reasoning_effort');
+      await peer.request('session/close', { sessionId: created.sessionId }, 15000).catch(() => {});
+      return { model: model.currentValue, reasoningEffort: effort?.currentValue ?? null };
+    }
     const models = [];
     for (const { value, name } of flatten(model)) {
       const changed = value === model.currentValue ? created : await peer.request(

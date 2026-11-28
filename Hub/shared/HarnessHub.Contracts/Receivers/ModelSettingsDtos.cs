@@ -19,6 +19,15 @@ public sealed record ReceiverModelCatalog
     [JsonPropertyName("models")] public required IReadOnlyList<ReceiverModelOption> Models { get; init; }
     /// <summary>The native authentication type used for speed pricing: chatgpt or api.</summary>
     [JsonPropertyName("speed_billing")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SpeedBilling { get; init; }
+    /// <summary>Last explicitly observed receiver default; independent of route overrides and the selectable catalog version.</summary>
+    [JsonPropertyName("native_default")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ReceiverNativeModelDefault? NativeDefault { get; init; }
+}
+
+public sealed record ReceiverNativeModelDefault
+{
+    [JsonPropertyName("provider")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Provider { get; init; }
+    [JsonPropertyName("model_id")] public required string ModelId { get; init; }
+    [JsonPropertyName("reasoning_effort")] public string? ReasoningEffort { get; init; }
 }
 
 public sealed record ReceiverModelSelection

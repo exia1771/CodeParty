@@ -47,13 +47,15 @@ export class ModelSettingsControl {
     this.branchOverrides = false;
     this.serviceTiers = false;
     this.nativeSpeeds = null;
+    this.nativeDefaultsSupported = false;
+    this.nativeDefault = null;
     this.overrides = new Map();
     this.identities = new Map();
     this.sentRoutes = new Map();
   }
 
   configure(enabled, scope = this.scope, routeOverrides = this.routeOverrides, providers = false, branchOverrides = false,
-    serviceTiers = false) {
+    serviceTiers = false, nativeDefaults = false) {
     routeOverrides = enabled && routeOverrides === true;
     providers = enabled && providers === true;
     branchOverrides = routeOverrides && branchOverrides === true;
@@ -76,7 +78,26 @@ export class ModelSettingsControl {
     this.branchOverrides = branchOverrides;
     this.providers = providers;
     this.serviceTiers = serviceTiers;
+    this.nativeDefaultsSupported = enabled && nativeDefaults === true;
     this.catalog = this.#currentCatalog();
+  }
+
+  /** Positive receiver-default evidence only. Unknown never overwrites a cached default. */
+  updateNativeDefault(metadata) {
+    if (!metadata || typeof metadata.model !== 'string') return false;
+    const candidate = { model_id: metadata.model, ...(metadata.modelProvider != null ? { provider: metadata.modelProvider } : {}) };
+    const expanded = this.expandModel ? this.expandModel(candidate) : candidate;
+    const validText = (value, maximum, empty = false) => typeof value === 'string' && value.length <= maximum
+      && (empty || value.trim().length > 0) && value.isWellFormed() && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
+    if (!validText(expanded.model_id, 512) || !validProvider(expanded.provider)) return false;
+    const previousEffort = this.nativeDefault?.model_id === expanded.model_id
+      && (this.nativeDefault?.provider ?? null) === (expanded.provider ?? null)
+      ? this.nativeDefault.reasoning_effort : null;
+    const next = { model_id: expanded.model_id, ...providerField(expanded),
+      reasoning_effort: validText(metadata.reasoningEffort, 64, true) ? metadata.reasoningEffort : previousEffort };
+    if (JSON.stringify(next) === JSON.stringify(this.nativeDefault)) return false;
+    this.nativeDefault = next;
+    return true;
   }
 
   get awaitingLatestIntent() { return this.readIntentNotice !== this.intentNotice; }
@@ -426,7 +447,9 @@ export class ModelSettingsControl {
     const notice = this.intentNotice;
     const receipt = routes ? this.receipt(routes) : null;
     const changed = routes ? this.changedRouteReceipts(routes) : [];
-    const body = { receiver_instance_id: instanceId, catalog: this.catalog, ...(receipt ? { receipt } : {}),
+    const catalog = this.nativeDefaultsSupported && this.nativeDefault
+      ? { ...this.catalog, native_default: this.nativeDefault } : this.catalog;
+    const body = { receiver_instance_id: instanceId, catalog, ...(receipt ? { receipt } : {}),
       ...(catalogRefresh ? { catalog_refresh: catalogRefresh } : {}),
       ...(this.routeOverrides ? { supports_route_overrides: true } : {}),
       ...(this.branchOverrides ? { supports_branch_overrides: true } : {}),

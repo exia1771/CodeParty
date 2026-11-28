@@ -656,6 +656,30 @@ test('Codex synchronizes a pending model selection with no conversation and uses
   assert.equal(f.runtime.opened.length, 0);
 });
 
+test('receiver default is fetched without a conversation and refreshed without changing selectable catalog or route intent', async t => {
+  const hub = controlledHub();
+  hub.visible = false;
+  const meta = hub.meta.bind(hub);
+  hub.meta = async () => { const value = await meta(); value.entries.receiver_native_model_defaults = true; return value; };
+  const runtime = new SettingsNative();
+  let observed = { model: 'synthetic-default', modelProvider: 'openai', reasoningEffort: 'high' };
+  runtime.readNativeModelDefault = async () => observed;
+  const f = await setup(t, { hub, runtime, models: modelRegistry });
+  await until(() => hub.modelSyncs.some(body => body.catalog.native_default?.model_id === 'synthetic-default'));
+  const catalogVersion = hub.modelSyncs.at(-1).catalog.version;
+  assert.equal(runtime.opened.length, 0);
+  observed = { model: 'another-default', modelProvider: 'openai', reasoningEffort: 'low' };
+  await f.instance.refreshNativeModelDefault();
+  await until(() => hub.modelSyncs.at(-1)?.catalog.native_default?.model_id === 'another-default');
+  assert.equal(hub.modelSyncs.at(-1).catalog.version, catalogVersion);
+  assert.equal(hub.modelSyncs.at(-1).catalog.native_default.reasoning_effort, 'low');
+  assert.equal(hub.modelSyncs.at(-1).receipt.state, 'pending');
+  assert.equal(runtime.opened.length, 0);
+  observed = null;
+  await f.instance.refreshNativeModelDefault();
+  assert.equal(f.instance.modelSettings.nativeDefault.model_id, 'another-default');
+});
+
 test('Codex provider selections reach native settings and both receipt scopes without identity loss', async t => {
   const hub = controlledHub(), runtime = new SettingsNative();
   const registry = ['provider-a', 'provider-b'].map(provider => ({ provider, model_id: 'synthetic-model', reasoning_efforts: ['high'] }));

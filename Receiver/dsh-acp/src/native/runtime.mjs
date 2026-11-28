@@ -23,6 +23,7 @@ import { applySessionSettings } from '../session-settings.mjs';
 import { cacheCoversTurn, costCounters, readProjectionCache, sessionCounters, statsDelta, turnCostCounters, turnCounters } from '../session-cache.mjs';
 import { fetchDeepSeekBalance } from '../quotas.mjs';
 import { parseNativeModelValue } from '../model-provider.mjs';
+import { listNativeModels } from '../native-models.mjs';
 import { RouteRuntime, ThoughtBuffer, runtimeBlock, turnOutcome } from '../runtime.mjs';
 import { recoverableTurnFailure } from '../upstream-recovery.mjs';
 import { AcpWorkAdapter } from '../work-activity.mjs';
@@ -79,7 +80,6 @@ export class DshInsights {
   #ledgerUsage = null;
   #sampleId = null;
   #fresh = false;
-  #pendingOptions = null;
 
   constructor(options = {}) {
     this.#fresh = options.freshSession === true;
@@ -92,10 +92,9 @@ export class DshInsights {
       if (data[key] !== undefined) this.#metadata[key] = data[key];
     }
     if (!Array.isArray(data.configOptions)) return;
-    // A fresh native session reports nothing before its first turn: keep the options
-    // for the turn's report instead of making a ready report look observed.
-    if (this.#fresh) this.#pendingOptions = data.configOptions;
-    else this.#runtime.applyConfigOptions(data.configOptions);
+    // ACP confirms these options on session/new, before the first turn. Report
+    // them as configured immediately, without inventing turn or usage metrics.
+    this.#runtime.applyConfigOptions(data.configOptions);
   }
 
   startTurn() {
@@ -135,10 +134,8 @@ export class DshInsights {
   beginNativeTurn() {
     this.#tools.beginTurn();
     if (this.#fresh) {
-      if (this.#pendingOptions) this.#runtime.applyConfigOptions(this.#pendingOptions);
-      else this.#runtime.markObserved();
+      this.#runtime.markObserved();
       this.#fresh = false;
-      this.#pendingOptions = null;
     }
   }
   finishNativeTurn(data = {}) {
@@ -366,6 +363,17 @@ export class DshNativeRuntime extends EventEmitter {
     this.extensionsCompatible = eligible;
     await this.#connect();
     return { name: this.agentInfo?.name ?? 'DeepSeek Harness', version: this.agentInfo?.version ?? this.installationVersion };
+  }
+
+  async readNativeModelDefault() {
+    if (this.config.model != null && this.config.reasoningEffort != null)
+      return { model: this.config.model, reasoningEffort: this.config.reasoningEffort };
+    // ACP exposes its current option only at session creation. Probe an isolated
+    // temporary home (no real conversation, no native prompt or model invocation).
+    const observed = await listNativeModels(this.config, { defaultsOnly: true, timeoutMs: 30000 }).catch(() => null);
+    const model = this.config.model ?? observed?.model;
+    return model ? { model, reasoningEffort: this.config.reasoningEffort ??
+      (model === observed?.model ? observed?.reasoningEffort : null) ?? null } : null;
   }
 
   async #connect() {

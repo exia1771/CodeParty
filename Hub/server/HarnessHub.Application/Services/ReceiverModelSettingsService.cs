@@ -49,6 +49,14 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
         if (lease?.IsHeldBy(command.ReceiverInstanceId, now) != true)
             throw new BusinessException(BusinessErrorCodes.ReceiverConflict, "Model settings require the current live receiver lease.");
         var row = session.Query<ReceiverModelSettings>().SingleOrDefault(item => item.ConnectorId == connectorId);
+        var previousDefault = ReceiverModelSettingsRules.Read<ReceiverModelCatalog>(row?.CatalogJson)?.NativeDefault;
+        // An old receiver, a temporary failed probe or an instance restart can omit
+        // this optional field. Only positive new evidence replaces the cache.
+        var reportedDefault = catalog.NativeDefault;
+        if (reportedDefault is { ReasoningEffort: null } && previousDefault is not null
+            && reportedDefault.ModelId == previousDefault.ModelId && reportedDefault.Provider == previousDefault.Provider)
+            reportedDefault = reportedDefault with { ReasoningEffort = previousDefault.ReasoningEffort };
+        catalog = catalog with { NativeDefault = reportedDefault ?? previousDefault };
         if (row is null) { row = ReceiverModelSettings.Create(connectorId); session.Add(row); }
         else if (row.CatalogVersion != catalog.Version)
         {
@@ -78,6 +86,12 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
         }
         var canonicalRoutes = new HashSet<(Guid ProjectId, Guid MembershipId, Guid BranchId)>();
         var changes = new CommandContext(session, accessor.Current, null, now, Guid.NewGuid(), "model-sync");
+        if (previousDefault != catalog.NativeDefault)
+        {
+            foreach (var member in session.Query<ProjectMember>().Where(item => item.ParticipationConnectorId == connectorId).ToList())
+                changes.EmitFor(member.ProjectId, "receiver.model_default_updated", member.AgentId, null,
+                    new { membership_id = member.MembershipId });
+        }
         for (var index = 0; supportsBranches && index < (command.RouteReceipts?.Count ?? 0); index++)
         {
             var routeReceipt = command.RouteReceipts![index];

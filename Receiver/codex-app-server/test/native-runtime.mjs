@@ -41,6 +41,16 @@ test('native initialize, MCP environment configuration, prompt and resume', asyn
   assert.deepEqual(logs, []);
 });
 
+for (const mode of ['native-default-config', 'native-default-catalog']) {
+  test(`native model default is read before opening a thread (${mode})`, async t => {
+    const { runtime, events } = await setup(t, mode);
+    await runtime.start();
+    assert.deepEqual(await runtime.readNativeModelDefault(),
+      { model: 'synthetic-model', modelProvider: 'synthetic', reasoningEffort: mode.endsWith('config') ? 'high' : 'medium' });
+    assert.equal((await events()).some(item => item.method === 'thread/start' || item.method === 'turn/start'), false);
+  });
+}
+
 test('a slow prompt logs each waiting stage accurately and ignores non-progress notifications', async t => {
   const { runtime } = await setup(t, 'hold');
   await runtime.start();

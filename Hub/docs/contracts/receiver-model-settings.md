@@ -10,6 +10,12 @@
 
 `meta.entries.receiver_model_settings=true`协商。旧端不调用，桌面显示未提供；旧Hub不接收新字段。独立Connector token认证`POST /api/v1/receiver-model-settings/sync`，不映射MCP，不要求project或已有会话。请求`ReceiverModelSettingsSync`先复用receivers.renew取得现有ReceiverLease；服务端重验当前未撤销Connector/好友/凭据及实例持有活租约，其他实例/过期租约403或409。实例级同步不消耗已有report/renew seq，也不延长租约。
 
+### 接收端默认模型缓存
+
+当 `meta.entries.receiver_native_model_defaults=true`，Receiver 可在 `catalog.native_default` 上报 `{model_id, provider?, reasoning_effort}`。该值独立于可选目录及其版本哈希，也独立于好友/分支覆盖与生效回执。首次连接启动后台原生默认读取（无需已有会话，不提交模型输入）；以后在取得新的默认证据时同步，包含刷新目录或确认新的未覆盖原生会话。禁止用已覆盖会话的运行模型冒充默认值。
+
+Hub 按 Connector 持久缓存最近一次已知默认值，缺省字段或探测失败不删除缓存；新值覆盖旧值。桌面通过 `X-HarnessHub-Native-Model-Defaults: 1` 协商读取，旧桌面不接收该字段。未启动/未上报会话可预览缓存默认模型及级别，但不标记已生效、不自动创建覆盖；当前会话上报优先，显式分支或好友级设置优先于缓存。
+
 body：`{receiver_instance_id,catalog:{version,models:[{model_id,reasoning_efforts:[]}]},receipt?}`。catalog.version是规范化目录的SHA256小写hex，model_id 1–512字符，最多32模型，级别最多16项、每项0–64字符；空级别为原生提供方默认，空列表表示无可调级别，对应选择null。拒绝重复模型/级别、控制字符、无效Unicode、非法空模型，目录顺序不作为含义；服务端验证版本与实际内容一致。无目录时models可空，关闭Hub可选入口。目录仅含配置元数据，不含密钥/路径/Prompt。
 
 哈希规范：model_id和每模型的efforts都以ordinal（UTF-16码元）排序，不trim原生值。规范串以`receiver-model-settings-v1\n`开头，再附`模型数:`；每模型附`model_id的UTF8字节数:model_id级别数:`，每级别附`级别的UTF8字节数:级别`，对整个串的UTF8字节求SHA256小写hex。无自由分隔符或JSON编码差异。

@@ -69,6 +69,7 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverRouteModelOverrides = true,
                 ReceiverBranchModelOverrides = true,
                 ReceiverModelServiceTiers = true,
+                ReceiverNativeModelDefaults = true,
                 ReceiverWorktrees = true,
                 ReceiverWorkFileWorktrees = true,
                 ConversationBranches = true,

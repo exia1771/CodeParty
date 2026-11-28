@@ -27,6 +27,9 @@ public sealed class WorkspaceSessionTests(ServerTestFixture fixture) : IClassFix
         var route = await RouteAsync();
         var worktree = new ReceiverWorktreeView { Path = "D:\\fixed-worktree", Branch = "synthetic-feature", Head = new string('a', 40) };
         var ready = Ready() with { Worktree = worktree };
+        using (var first = await ReportAsync(route, ready with { Worktree = null })) Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal("ready", (await WorkspaceAsync(route)).State);
+        Assert.Null((await WorkspaceAsync(route)).Applied!.Worktree);
         using (var response = await ReportAsync(route, ready)) Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(worktree, (await WorkspaceAsync(route)).Applied!.Worktree);
         using (var response = await ReportAsync(route, ready with { Worktree = worktree with { Head = new string('a', 41) } }))

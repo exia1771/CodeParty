@@ -169,36 +169,65 @@ async function setup(t, { hub = branchHub(), runtime = new BranchNative(), model
   return f;
 }
 
-test('a workspace replacement during the initial Git probe cannot persist the old receipt', { timeout: 5000 }, async t => {
+test('a late worktree probe cannot relabel a replacement workspace or delay its receipt', async t => {
   const hub = branchHub();
   hub.entries.receiver_worktrees = true;
   const f = await setup(t, { hub });
   await until(() => f.receipt()?.generation === 0 && f.receipt()?.state === 'ready');
-  const writes = [], setBinding = f.store.setBinding.bind(f.store);
-  f.store.setBinding = async (key, binding) => {
-    writes.push(structuredClone(binding));
-    return setBinding(key, binding);
+  const reached = Promise.withResolvers(), blocked = Promise.withResolvers();
+  const oldTree = { path: path.join(f.dir, 'second'), branch: 'old', head: 'a'.repeat(40) };
+  const newTree = { path: path.join(f.dir, 'work'), branch: 'new', head: 'b'.repeat(40) };
+  f.instance.worktreeProbe.forDirectory = directory => {
+    if (directory === oldTree.path) { reached.resolve(); return blocked.promise; }
+    return Promise.resolve(newTree);
   };
-  let probed, release;
-  const reached = new Promise(resolve => { probed = resolve; });
-  const blocked = new Promise(resolve => { release = resolve; });
-  t.after(() => release(null));
-  f.instance.worktreeProbe.forDirectory = () => { probed(); return blocked; };
-  hub.request(1, { branch_id: B, session_mode: 'fresh', requested_path: path.join(f.dir, 'second') });
-  const discovering = f.instance.discover();
-  await reached;
-  hub.request(2, { branch_id: C, session_mode: 'fresh', requested_path: path.join(f.dir, 'work') });
-  // Workspace intent delivery can replace the binding while reporting/discovery
-  // awaits the in-flight Git probe. Do not await that probe before replacing it.
-  f.instance.routes.get(projectId).binding.workspace = structuredClone(hub.workspace);
-  release(null);
-  await discovering;
-  await f.instance.discover();
-  await until(() => f.receipt()?.generation === 2 && f.receipt()?.state === 'ready');
-  assert.equal(writes.some(binding => binding.workspaceGeneration === 1), false,
-    'an old probe cannot overwrite the durable workspace binding');
-  assert.equal(hub.reports.some(report => report.workspace?.generation === 1), false);
-  assert.equal(f.store.binding(projectId).workspaceGeneration, 2);
+  try {
+    hub.request(1, { branch_id: B, session_mode: 'fresh', requested_path: oldTree.path });
+    await f.instance.discover();
+    await reached.promise;
+    await until(() => f.receipt()?.generation === 1 && f.receipt()?.state === 'ready');
+    const route = f.instance.routes.get(projectId);
+    const oldProbe = route.worktreeRefresh;
+    hub.request(2, { branch_id: C, session_mode: 'fresh', requested_path: newTree.path });
+    await f.instance.discover();
+    await until(() => f.receipt()?.generation === 2 && f.receipt()?.state === 'ready'
+      && f.receipt()?.worktree?.branch === 'new');
+    blocked.resolve(oldTree);
+    await oldProbe;
+    await f.instance.report(route);
+    assert.equal(f.store.binding(projectId).workspaceGeneration, 2);
+    assert.equal(f.receipt().worktree.branch, 'new');
+    assert.equal(hub.reports.some(report => report.workspace?.generation === 2 && report.workspace?.worktree?.branch === 'old'), false);
+  } finally {
+    blocked.resolve(null);
+  }
+});
+
+test('workspace ready and input do not wait for optional Git worktree discovery', async t => {
+  const hub = branchHub();
+  hub.entries.receiver_worktrees = true;
+  const f = await setup(t, { hub });
+  await until(() => f.receipt()?.generation === 0 && f.receipt()?.state === 'ready');
+  const reached = Promise.withResolvers();
+  const blocked = Promise.withResolvers();
+  const worktree = { path: path.join(f.dir, 'second'), branch: 'synthetic-feature', head: 'a'.repeat(40) };
+  f.instance.worktreeProbe.forDirectory = () => { reached.resolve(); return blocked.promise; };
+  try {
+    hub.request(1, { branch_id: B, session_mode: 'fresh', requested_path: path.join(f.dir, 'second') });
+    const discovering = f.instance.discover();
+    await reached.promise;
+    await until(() => f.receipt()?.generation === 1 && f.receipt()?.state === 'ready');
+    assert.equal(f.receipt().worktree, null);
+    assert.equal(f.store.binding(projectId).workspaceGeneration, 1);
+    await discovering;
+    await f.deliver(1);
+    assert.equal(f.store.event(ids[4])?.state, 'completed');
+    blocked.resolve(worktree);
+    await until(() => f.receipt()?.worktree?.branch === worktree.branch);
+    assert.equal(f.runtime.opened.length, 2, 'metadata enrichment must not reopen the native session');
+  } finally {
+    blocked.resolve(null);
+  }
 });
 
 test('Codex observes workspace events without polling or discovery, including recovery from a failed route', async t => {
@@ -539,6 +568,11 @@ test('only the latest branch override applies after the Receiver finishes work i
   const a = f.instance.routes.get(projectId);
   const b = f.instance.routes.get(projectId + ':' + B);
   await until(() => f.runtime.reconfigured.length === 2);
+  // Establish A with actual input first; a ready but unused session instead
+  // configures its first input independently.
+  hub.sendBranch(1, A);
+  await until(() => f.store.event(ids[4])?.state === 'completed' && !a.executing);
+  f.runtime.prompts.length = 0;
   const releaseB = Promise.withResolvers();
   const close = f.runtime.close.bind(f.runtime);
   f.runtime.close = async thread => { releaseB.resolve(); await close(thread); };
@@ -548,7 +582,7 @@ test('only the latest branch override applies after the Receiver finishes work i
     if (thread === b.threadId) await releaseB.promise;
     return { status: 'completed' };
   };
-  hub.sendBranch(1, B);
+  hub.sendBranch(2, B);
   await until(() => f.runtime.prompts.length === 1);
   hub.overrides = [{ project_id: projectId, membership_id: membershipId, branch_id: A,
     revision: 1, model_id: 'synthetic-model', reasoning_effort: 'medium' }];
@@ -556,8 +590,8 @@ test('only the latest branch override applies after the Receiver finishes work i
   assert.equal(f.runtime.reconfigured.length, 2);
   assert.ok(hub.modelSyncs.at(-1).route_receipts.some(receipt =>
     receipt.branch_id === A && receipt.route_revision === 1 && receipt.state === 'deferred'));
-  hub.sendBranch(2, A);
-  await until(() => f.store.event(ids[5])?.state === 'completed');
+  hub.sendBranch(3, A);
+  await until(() => f.store.event(ids[6])?.state === 'completed');
   assert.deepEqual(f.runtime.prompts.map(item => [item.thread, item.effort]), [[b.threadId, 'high'], [a.threadId, 'high']]);
   assert.equal(f.runtime.reconfigured.length, 2);
   hub.overrides = [{ ...hub.overrides[0], revision: 2, reasoning_effort: 'low' }];
@@ -607,6 +641,9 @@ test('a Codex branch speed waits while another branch works and drains already d
   const f = await setup(t, { hub, runtime, models: [model] });
   const a = f.instance.routes.get(projectId), b = f.instance.routes.get(projectId + ':' + B);
   await until(() => runtime.reconfigured.length === 2);
+  hub.sendBranch(1, A);
+  await until(() => f.store.event(ids[4])?.state === 'completed' && !a.executing);
+  runtime.prompts.length = 0;
   const release = Promise.withResolvers();
   const close = runtime.close.bind(runtime);
   runtime.close = async thread => { release.resolve(); await close(thread); };
@@ -619,13 +656,13 @@ test('a Codex branch speed waits while another branch works and drains already d
   const hasReceipt = (state, tier) => hub.modelSyncs.some(body => body.supports_service_tiers &&
     body.catalog.speed_billing === 'chatgpt' && body.route_receipts?.some(receipt =>
       receipt.branch_id === A && receipt.state === state && receipt.service_tier === tier));
-  hub.sendBranch(1, B);
+  hub.sendBranch(2, B);
   await until(() => runtime.prompts.length === 1);
   hub.overrides = [{ ...standard, revision: 2, service_tier: 'fast' }];
   await f.instance.syncModelSettings();
   await until(() => hasReceipt('deferred', 'fast'));
-  hub.sendBranch(2, A);
-  await until(() => f.store.event(ids[5])?.state === 'completed');
+  hub.sendBranch(3, A);
+  await until(() => f.store.event(ids[6])?.state === 'completed');
   assert.deepEqual(runtime.prompts, [[b.threadId, undefined], [a.threadId, 'default']]);
   assert.equal(runtime.reconfigured.length, 2);
   release.resolve();
@@ -1492,6 +1529,58 @@ test('a forgotten model state cannot let the first prompt reuse the reopened def
   await hub.snapshot(f.instance);
   await until(() => f.store.event(ids[4])?.state === 'completed');
   assert.equal(atPrompt[0]?.model, 'synthetic-astra');
+});
+
+test('a ready but never-prompted session applies a new override before its queued first input', async t => {
+  const hub = concurrentHub({ modelControl: true });
+  hub.desired = { revision: 1, model_id: 'synthetic-sol', reasoning_effort: 'low' };
+  const f = await setup(t, { hub, models: [
+    { model_id: 'synthetic-sol', reasoning_efforts: ['low', 'high'] },
+    { model_id: 'synthetic-astra', reasoning_efforts: ['high'] },
+  ] });
+  const route = f.instance.routes.get(projectId);
+  await until(() => f.instance.modelSessionConfigured(route));
+  const atPrompt = [];
+  const prompt = f.runtime.prompt.bind(f.runtime);
+  f.runtime.prompt = async (thread, text, options) => {
+    atPrompt.push(f.runtime.metadata.get(thread));
+    return prompt(thread, text, options);
+  };
+  hub.overrides = [{ project_id: projectId, membership_id: membershipId, branch_id: A,
+    revision: 1, model_id: 'synthetic-astra', reasoning_effort: 'high' }];
+  hub.sendBranch(1, A);
+  await hub.snapshot(f.instance);
+  await until(() => f.store.event(ids[4])?.state === 'completed');
+  assert.equal(atPrompt[0]?.model, 'synthetic-astra');
+  assert.equal(atPrompt[0]?.reasoningEffort, 'high');
+});
+
+test('a ready resumed session applies a new override before its first input after reattach', async t => {
+  const hub = concurrentHub({ modelControl: true });
+  hub.desired = { revision: 1, model_id: 'synthetic-sol', reasoning_effort: 'low' };
+  const f = await setup(t, { hub, models: [
+    { model_id: 'synthetic-sol', reasoning_efforts: ['low', 'high'] },
+    { model_id: 'synthetic-astra', reasoning_efforts: ['high'] },
+  ] });
+  hub.sendBranch(1, A);
+  await until(() => f.store.event(ids[4])?.state === 'completed');
+  const oldThread = f.instance.routes.get(projectId).threadId;
+  await f.restart(new BranchNative(f.runtime.persisted));
+  await until(() => f.instance.routes.get(projectId)?.threadId === oldThread
+    && f.instance.modelSessionConfigured(f.instance.routes.get(projectId)));
+  const atPrompt = [];
+  const prompt = f.runtime.prompt.bind(f.runtime);
+  f.runtime.prompt = async (thread, text, options) => {
+    atPrompt.push(f.runtime.metadata.get(thread));
+    return prompt(thread, text, options);
+  };
+  hub.overrides = [{ project_id: projectId, membership_id: membershipId, branch_id: A,
+    revision: 1, model_id: 'synthetic-astra', reasoning_effort: 'high' }];
+  hub.sendBranch(2, A);
+  await hub.snapshot(f.instance);
+  await until(() => f.store.event(ids[5])?.state === 'completed');
+  assert.equal(atPrompt[0]?.model, 'synthetic-astra');
+  assert.equal(atPrompt[0]?.reasoningEffort, 'high');
 });
 
 test('a connector whose new session already has history still applies the first input target', async t => {

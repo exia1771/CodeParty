@@ -269,6 +269,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         request.Headers.Add(DesktopMessageReceipts.HistoryCardsHeader, DesktopMessageReceipts.Version);
         request.Headers.Add(AttachmentUploadProtocol.Header, AttachmentUploadProtocol.Version);
         request.Headers.Add(DesktopProtocol.ModelServiceTiersHeader, DesktopProtocol.ModelServiceTiersVersion);
+        request.Headers.Add(DesktopProtocol.NativeModelDefaultsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.BackgroundTaskHistoryHeader, DesktopProtocol.BackgroundTaskHistoryVersion);
         request.Headers.Add(DesktopProtocol.BackgroundTaskDetailsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.BackgroundTaskTargetsHeader, DesktopProtocol.Version);

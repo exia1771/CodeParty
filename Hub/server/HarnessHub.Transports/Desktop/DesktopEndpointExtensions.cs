@@ -155,6 +155,8 @@ public static class DesktopEndpointExtensions
         if (context.Request.Headers[DesktopProtocol.UpdatesHeader] == DesktopProtocol.UpdatesVersion)
             meta = meta with { Entries = meta.Entries with { Updates = true } };
         if (!SupportsModelServiceTiers(context)) meta = meta with { Entries = meta.Entries with { ReceiverModelServiceTiers = false } };
+        if (context.Request.Headers[DesktopProtocol.NativeModelDefaultsHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ReceiverNativeModelDefaults = false } };
         if (context.Request.Headers[DesktopProtocol.BackgroundTaskHistoryHeader] != DesktopProtocol.BackgroundTaskHistoryVersion)
             meta = meta with { Entries = meta.Entries with { ReceiverBackgroundTaskHistory = false } };
         if (context.Request.Headers[DesktopProtocol.BackgroundTaskDetailsHeader] != DesktopProtocol.Version)
@@ -307,6 +309,17 @@ public static class DesktopEndpointExtensions
                 _ => result
             };
         }
+        if (context.Request.Headers[DesktopProtocol.NativeModelDefaultsHeader] != DesktopProtocol.Version)
+        {
+            result = result switch
+            {
+                ReceiverModelSettingsView view => view with { Catalog = WithoutNativeDefault(view.Catalog) },
+                RouteModelSettingsView view => view with { Catalog = WithoutNativeDefault(view.Catalog) },
+                CommandResult<ReceiverModelSettingsView> command => command with { Data = command.Data with { Catalog = WithoutNativeDefault(command.Data.Catalog) } },
+                CommandResult<RouteModelSettingsView> command => command with { Data = command.Data with { Catalog = WithoutNativeDefault(command.Data.Catalog) } },
+                _ => result
+            };
+        }
         if (context.Request.Headers[DesktopProtocol.RouteModelSessionHeader] != DesktopProtocol.Version)
         {
             result = result switch
@@ -354,6 +367,9 @@ public static class DesktopEndpointExtensions
         SpeedBilling = null,
         Models = catalog.Models.Select(model => model with { ServiceTiers = null, DefaultServiceTier = null }).ToArray()
     };
+
+    private static ReceiverModelCatalog? WithoutNativeDefault(ReceiverModelCatalog? catalog) =>
+        catalog is null ? null : catalog with { NativeDefault = null };
 
     internal static Guid RequireSession(HttpContext context) =>
         Guid.TryParse(context.Request.Headers[DesktopProtocol.SessionHeader], out var sessionId) && sessionId != Guid.Empty

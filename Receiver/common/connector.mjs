@@ -437,6 +437,7 @@ export class Connector {
       throw error;
     } finally { this.programStarting = false; }
     this.nativeReady = true;
+    this.track(this.refreshNativeModelDefault());
     await this.observeProgramInstance();
     await this.syncExtensions();
     this.pollEndpointProfile();
@@ -967,7 +968,7 @@ export class Connector {
 
   /** Refresh Git branch/HEAD while the native session keeps the same directory and identity. */
   async refreshWorktreeReceipt(route) {
-    if (!this.worktreeReports || !this.current(route) || !route.threadId ||
+    if (!this.worktreeReports || !this.current(route) || !route.threadId || route.workspaceApplying ||
       route.workspace?.receipt?.state !== 'ready' || !route.workspaceResolved?.directory) return;
     if (route.workspace.receipt.generation !== route.binding.workspace?.generation ||
       (route.workspace.receipt.request_id ?? null) !== (route.binding.workspace?.request_id ?? null)) return;
@@ -978,26 +979,33 @@ export class Connector {
     const threadId = route.threadId;
     const directory = route.workspaceResolved.directory;
     const refresh = (async () => {
-      const worktree = await this.worktreeProbe.forDirectory(directory, { windowsNative: Boolean(this.native.windows) });
+      const firstProbe = !Object.hasOwn(receipt, 'worktree');
+      // A new generation needs fresh evidence, but it can already be ready
+      // without it. Subsequent refreshes may reuse the bounded cache.
+      const worktree = await this.worktreeProbe.forDirectory(directory, {
+        windowsNative: Boolean(this.native.windows), ...(firstProbe ? { fresh: true } : {}) });
       if (worktree === undefined) return;
       if (!this.current(route) || route.threadId !== threadId || route.workspace?.receipt !== receipt ||
         route.workspaceResolved?.directory !== directory ||
         receipt.generation !== route.binding.workspace?.generation ||
         (receipt.request_id ?? null) !== (route.binding.workspace?.request_id ?? null)) return;
-      if (JSON.stringify(receipt.worktree ?? null) === JSON.stringify(worktree)) return;
+      const changed = JSON.stringify(receipt.worktree ?? null) !== JSON.stringify(worktree);
+      if (!changed && !firstProbe) return;
       const updated = { ...receipt, worktree };
       route.workspace = { ...route.workspace, receipt: updated, workspaceReceipt: updated };
+      if (!changed) return;
       route.signature = null;
       if (route.work?.refreshWorktree(receipt.worktree, worktree)) this.workSync.changed(route);
+      return true;
     })();
     route.worktreeRefresh = refresh;
-    try { await refresh; } finally { if (route.worktreeRefresh === refresh) route.worktreeRefresh = null; }
+    try { return await refresh; } finally { if (route.worktreeRefresh === refresh) route.worktreeRefresh = null; }
   }
 
   /** Refresh a bounded set of roots already attributed to observed files. */
   async refreshKnownFileWorktrees(route) {
     const work = route.work;
-    if (!this.fileWorktrees || !this.workSync.enabled || !this.current(route) || !route.threadId ||
+    if (!this.fileWorktrees || !this.workSync.enabled || !this.current(route) || !route.threadId || route.workspaceApplying ||
       !work || route.workspace?.receipt?.state !== 'ready' ||
       route.workspace.receipt.generation !== route.binding.workspace?.generation ||
       (route.workspace.receipt.request_id ?? null) !== (route.binding.workspace?.request_id ?? null)) return;
@@ -1200,16 +1208,18 @@ export class Connector {
       openedThreadId = threadId;
       route.branch = branch;
       route.threadResumed = resumed ? threadId : null;
+      route.modelFirstInputPending = true;
       this.forgetModelSession(route);
       if (!resumed && this.native.model == null) this.rememberNativeDefaults(threadId);
+      if (!resumed && !this.modelSettings.managed(this.modelIdentity(route)))
+        this.observeNativeModelDefault(this.runtime.getMetadata?.(threadId));
       route.insights = this.harness.createInsights({ freshSession: !resumed, source: this.harness.insightsSource });
       route.insights.setMetadata(this.runtime.getMetadata?.(threadId));
       await this.ensureCostSession(route, !resumed);
-      receipt = workspaceReceipt(intent, resolved, null, { windowsNative: Boolean(this.native.windows),
-        ...(this.worktreeReports ? { worktree: await this.worktreeProbe.forDirectory(resolved.directory,
-          { windowsNative: Boolean(this.native.windows), fresh: true }) } : {}) });
-      // The Git probe can outlive a replacement workspace request or native session.
-      // Never persist its old receipt over the current request after that await.
+      // Git identity is optional enrichment, not a condition for a usable native
+      // session. Commit and report the verified directory without waiting for Git.
+      receipt = workspaceReceipt(intent, resolved, null, { windowsNative: Boolean(this.native.windows) });
+      // Cost synchronization can outlive a replacement workspace request.
       if (route.threadId !== threadId || !currentIntent()) return;
       if (intent.permissionMode) receipt.permission_mode = intent.permissionMode;
       if (branch) {
@@ -1275,6 +1285,12 @@ export class Connector {
       // may expose a newly opened native thread alongside the old workspace receipt.
       if (committedReceipt && currentIntent() && (receipt.state !== 'ready' || route.threadId === openedThreadId)) {
         route.workspace = { ...workspaceFields(intent, receipt), receipt };
+        // Old asynchronous probes are fenced by their captured receipt/session.
+        // Let a replacement generation discover its own worktree independently.
+        route.worktreeRefresh = null;
+        route.worktreeNextProbe = 0;
+        route.fileWorktreeRefresh = null;
+        route.fileWorktreeNextProbe = 0;
         route.signature = null;
         installedReceipt = true;
       }
@@ -1630,8 +1646,19 @@ export class Connector {
       const candidates = this.branchSessionsOn()
         ? [...this.routes.values()].filter(item => this.current(item) && item.binding.project.project_id === route.binding.project.project_id)
         : [route];
-      await Promise.all(candidates.map(item => Promise.all([
-        this.refreshWorktreeReceipt(item), this.refreshKnownFileWorktrees(item)])));
+      // Optional Git subprocesses (including queued file probes on other
+      // branches) must never gate a workspace, activity or input receipt.
+      for (const item of candidates) {
+        if (this.worktreeReports && !item.worktreeRefresh) {
+          this.track(this.refreshWorktreeReceipt(item).then(changed => {
+            if (changed && this.current(item)) return this.report(item).catch(error => this.handleFailure(error));
+          }).catch(error => this.log.warn('worktree-refresh-failed', { code: safeCode(error) })));
+        }
+        if (this.fileWorktrees && !item.fileWorktreeRefresh) {
+          this.track(this.refreshKnownFileWorktrees(item)
+            .catch(error => this.log.warn('file-worktree-refresh-failed', { code: safeCode(error) })));
+        }
+      }
     }
     return this.enqueue(async () => {
       const id = route.binding.project.project_id;
@@ -2263,6 +2290,13 @@ export class Connector {
       this.modelSettings.states.get(route)?.state !== 'failed');
   }
 
+  // A newly attached session can already have a default-model receipt without
+  // having accepted input since open/resume. Its first queued message must wait
+  // for the latest saved selection, not drain on the previous default.
+  modelSessionInitialized(route) {
+    return this.modelSessionConfigured(route) && route.modelFirstInputPending !== true;
+  }
+
   /**
    * configure() and #refreshCatalog() clear every applied state without knowing routes.
    * Whenever the control's epoch moves, the old settingsThreadId can no longer attest a
@@ -2304,7 +2338,7 @@ export class Connector {
   hasPendingWork(route) {
     if (this.hasBackgroundContinuation(route)) return true;
     if (this.modelSettings.selectionFor(this.modelIdentity(route)).source !== 'override') return false;
-    const configured = this.modelSessionConfigured(route);
+    const configured = this.modelSessionInitialized(route);
     const pending = this.store.snapshot().queue.filter(item => ['queued', 'in_flight', 'waiting_user'].includes(item.state));
     const routeBusy = other => other.executing || other.waiting.size || this.turnControls.active.has(other)
       || this.hasBackgroundContinuation(other)
@@ -2314,7 +2348,7 @@ export class Connector {
       // process its queued items.
       || pending.some(item => this.ownsItem(other, item) && (item.state !== 'queued'
         || ((other === route || !this.modelRouteTerminallyFailed(other))
-          && (configured || other !== route && this.modelSessionConfigured(other)))));
+          && (configured || other !== route && this.modelSessionInitialized(other)))));
     if (!configured) {
       return [...this.routes.values()].some(other => this.current(other)
         && (other === route || Boolean(route.threadId && other.threadId === route.threadId))
@@ -2341,7 +2375,7 @@ export class Connector {
       // A sync or discovery tick can see the new selection before the inbox poll
       // has ingested work already delivered to any of this friend's conversations.
       // An unconfigured route only depends on its own thread and does not wait on siblings.
-      const targets = this.modelSessionConfigured(route)
+      const targets = this.modelSessionInitialized(route)
         ? [...new Map([...this.routes.values()].filter(item => this.current(item))
             .map(item => [item.binding.project.project_id, item])).values()]
         : [route];
@@ -2433,6 +2467,7 @@ export class Connector {
     }
     route.threadId = threadId;
     route.settingsThreadId = threadId;
+    if (!previous) route.modelFirstInputPending = true;
     route.error = null;
     const hasHistory = this.runtime.hasThreadHistory?.(threadId) === true;
     if (threadId !== previous) route.insights = this.harness.createInsights({ freshSession: !hasHistory, source: this.harness.insightsSource });
@@ -2465,6 +2500,30 @@ export class Connector {
     const metadata = this.runtime.getMetadata?.(threadId);
     if (!this.nativeDefaults && metadata?.model) this.nativeDefaults = { model: metadata.model,
       reasoningEffort: metadata.reasoningEffort ?? null, ...(metadata.modelProvider != null ? { modelProvider: metadata.modelProvider } : {}) };
+  }
+
+  observeNativeModelDefault(metadata) {
+    if (!this.modelSettings.nativeDefaultsSupported || !metadata?.model) return;
+    this.nativeDefaultObservation = (this.nativeDefaultObservation ?? 0) + 1;
+    if (this.modelSettings.updateNativeDefault(metadata)) this.requestModelSettingsSync();
+  }
+
+  async refreshNativeModelDefault() {
+    if (!this.nativeReady || !this.modelSettings.nativeDefaultsSupported || this.stopped) return;
+    if (this.nativeDefaultRead) return this.nativeDefaultRead;
+    const observation = this.nativeDefaultObservation ?? 0;
+    const reading = (async () => {
+      try {
+        const metadata = await this.runtime.readNativeModelDefault?.() ??
+          (this.native.model ? { model: this.native.model, reasoningEffort: this.native.reasoningEffort ?? null } : null);
+        if (!this.stopped && observation === (this.nativeDefaultObservation ?? 0))
+          this.observeNativeModelDefault(metadata);
+      } catch (error) {
+        this.log.warn('native-default-read-failed', { code: safeCode(error) });
+      }
+    })();
+    this.nativeDefaultRead = reading;
+    try { await reading; } finally { if (this.nativeDefaultRead === reading) this.nativeDefaultRead = null; }
   }
 
   modelIdentity(route) { return { projectId: route.binding.project.project_id, membershipId: route.binding.membershipId,
@@ -2624,16 +2683,20 @@ export class Connector {
     // background work remains must not: already-received work finishes on the old settings and the model
     // applies once after the last of it ends (verified by hasPendingWork turning false).
     if (this.modelSettings.states.get(route)?.state === 'failed') route.settingsThreadId = null;
-    return this.modelSettings.synced && this.modelSessionConfigured(route) &&
+    return this.modelSettings.synced && this.modelSessionInitialized(route) &&
       !this.modelSettings.applying.has(route) && this.hasPendingWork(route);
   }
 
   configureModelSettings(meta) {
     const entries = meta.entries ?? {};
+    const previouslySupported = this.modelSettings.nativeDefaultsSupported;
     this.modelSettings.configure(entries.receiver_model_settings === true, meta.hub_instance_id ?? null,
       entries.receiver_route_model_overrides === true, entries.receiver_model_providers === true,
       entries.receiver_branch_model_overrides === true,
-      this.harness.kind === 'codex' && entries.receiver_model_service_tiers === true);
+      this.harness.kind === 'codex' && entries.receiver_model_service_tiers === true,
+      entries.receiver_native_model_defaults === true);
+    if (!previouslySupported && this.modelSettings.nativeDefaultsSupported && this.nativeReady)
+      this.track(this.refreshNativeModelDefault());
   }
 
   requestModelSettingsSync() {
@@ -2677,6 +2740,7 @@ export class Connector {
 
   async syncSavedModelCatalog(refreshId = null) {
     if (this.stopped || (!this.config.configFile && !refreshId)) return;
+    if (refreshId) this.track(this.refreshNativeModelDefault());
     await this.modelSettings.syncCatalog({ hub: this.hub, instanceId: this.instanceId,
       renew: () => this.leaseValid() || this.renew(), reloadCatalog: () => this.reloadSavedModelCatalog(), refreshId });
   }
@@ -3432,6 +3496,9 @@ export class Connector {
     if (!this.current(route)) { await this.runtime.close(threadId); return; }
     route.threadId = threadId;
     route.threadResumed = savedThreadId ? threadId : null;
+    route.modelFirstInputPending = true;
+    if (!savedThreadId && !this.modelSettings.managed(this.modelIdentity(route)))
+      this.observeNativeModelDefault(this.runtime.getMetadata?.(threadId));
     route.insights = this.harness.createInsights({ freshSession: !savedThreadId, source: this.harness.insightsSource });
     route.insights.setMetadata(this.runtime.getMetadata?.(threadId));
     await this.ensureCostSession(route, !savedThreadId);
@@ -3648,7 +3715,8 @@ export class Connector {
     const desiredRevision = this.modelSettings.signature(modelIdentity);
     const admittedFollowup = followup !== null || this.hasBackgroundContinuation(route);
     const sameRunningModel = () => modelRevision === this.modelSettings.runningSignature(route, route.threadId)
-      && (admittedFollowup || this.modelSettings.selectionFor(modelIdentity).source === 'override'
+      && (route.modelFirstInputPending !== true || !this.modelSettings.enabled || !this.modelSettings.awaitingLatestIntent)
+      && (admittedFollowup || (route.modelFirstInputPending !== true && this.modelSettings.selectionFor(modelIdentity).source === 'override')
         || desiredRevision === this.modelSettings.signature(modelIdentity));
     route.executing = true;
     await this.observeProgramInstance();
@@ -3669,9 +3737,10 @@ export class Connector {
     let nativeInputSubmitted = false;
     // Keep deferred work pending until the native submission boundary. An
     // unmarked failure is uncertain and consumes it too, rather than replaying it.
-    const noteInputSubmitted = () => {
+    const noteInputSubmitted = threadId => {
       if (nativeInputSubmitted) return;
       nativeInputSubmitted = true;
+      if (route.threadId === threadId) route.modelFirstInputPending = false;
       followup?.onInputSubmitted?.();
     };
     let operation = null;
@@ -3770,10 +3839,11 @@ export class Connector {
             throw Object.assign(fault('NATIVE_INPUT_CANCELLED'), { nativeInputNotSubmitted: true });
           if (!this.current(route) || route.threadId !== threadId || route.binding.workspace?.generation !== generation || !this.workspaceReady(route)
             || !this.livePermissionInputReady(route)
+            || (route.modelFirstInputPending === true && !sameRunningModel())
             || recovery && !recovery.isCurrent())
             throw Object.assign(fault('PARTICIPATION_STALE'), { nativeInputNotSubmitted: true });
           execution.nativeStarted = true;
-          noteInputSubmitted();
+          noteInputSubmitted(threadId);
           this.log.info('prompt-start', timingFields ? {
             ...timingFields, session, sessionOpenMs, sincePreparingMs: Math.round(performance.now() - preparingTick),
           } : { eventId: item.eventId });
@@ -3836,7 +3906,7 @@ export class Connector {
           this.workSync.changed(route, { urgent: true });
         }
         retainExecution = this.harness.settleSubmittedOutputs === true || result.status === 'failed' && !!result.upstreamFailure;
-        noteInputSubmitted();
+        noteInputSubmitted(threadId);
         outcome = execution.stopRequested ? 'cancelled'
           : result.outcome ?? ({ completed: 'completed', interrupted: 'cancelled', failed: 'error' }[result.status] ?? 'unknown');
         if (execution.stopRequested) return { ...result, status: 'interrupted', finalAnswer: false };
@@ -3847,7 +3917,7 @@ export class Connector {
         outcome = 'error';
         if (answeredInteractionId) await this.delivery(id, answeredInteractionId, 'unknown').catch(() => {});
         if (error.nativeInputNotSubmitted === true && !nativeInputSubmitted) execution.nativeStarted = false;
-        else noteInputSubmitted();
+        else noteInputSubmitted(threadId);
         if (/^EXTENSIONS_/.test(error?.code ?? '')) await this.failExtensions(route, error);
         throw error;
       }
@@ -3994,6 +4064,9 @@ export class Connector {
         }
         route.threadId = threadId;
         route.threadResumed = savedThreadId ? threadId : null;
+        route.modelFirstInputPending = true;
+        if (!savedThreadId && !this.modelSettings.managed(this.modelIdentity(route)))
+          this.observeNativeModelDefault(this.runtime.getMetadata?.(threadId));
           // The open response can emit metadata before this route has its thread ID.
         // Read the adapter's safe snapshot after binding; no raw frame is retained.
         route.insights = this.harness.createInsights({ freshSession: !savedThreadId, source: this.harness.insightsSource });

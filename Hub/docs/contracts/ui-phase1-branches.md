@@ -39,7 +39,7 @@ ConversationBranchView 增加可空整数 `estimated_tokens`。从每位好友�
 
 ReceiverWorkspaceReport 增加可选 `worktree: {path, branch, head}`。path 是 Git worktree 根目录的绝对路径；branch 在 detached HEAD 时为 null；head 是 40 或 64 位十六进制提交 ID。未创建首个提交时可提供已验证的根目录和分支，head 为 null；非 Git、Git 不可用或失败回执返回 null，不能以空字符串伪造。
 
-Receiver 在本地对已解析的实际工作区执行 Git 查询。WSL 盘符挂载路径规范为 Windows 路径，使 Windows 与 WSL Harness 可以共享分组键；因此 worktree.path 可以与 actual_path 的平台格式不同。Hub 校验并存储回执，透传于 `MemberView.workspace.applied.worktree` 和分支会话工作区。客户端按 worktree.path 归组并关联使用它的好友；无元数据时显示“未提供”。这是用户已确认的客户端分组方式，不新增服务端分组集合。
+Receiver 在本地对已解析的实际工作区执行 Git 查询。Git 元数据不阻塞已确认的原生工作区就绪回执或消息处理；首次可报告 null，探测完成后在同一代次内补充，迟到的旧代次结果丢弃。WSL 盘符挂载路径规范为 Windows 路径，使 Windows 与 WSL Harness 可以共享分组键；因此 worktree.path 可以与 actual_path 的平台格式不同。Hub 校验并存储回执，透传于 `MemberView.workspace.applied.worktree` 和分支会话工作区。客户端按 worktree.path 归组并关联使用它的好友；无元数据时显示“未提供”。这是用户已确认的客户端分组方式，不新增服务端分组集合。
 
 仅在 `meta.entries.receiver_worktrees=true` 时 Receiver 查询并发送新字段；旧 Hub 的回执形状不变。
 
