@@ -26,7 +26,7 @@ internal static class ModelSpeedChecks
         _ = task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
         Dispatcher.PushFrame(frame);
         task.GetAwaiter().GetResult();
-        Console.WriteLine("PASS: direct speed cycling, capability and billing tooltips, draft/Apply, and confirmed friend speed icons");
+        Console.WriteLine("PASS: direct speed cycling, first-session inherited speed, capability and billing tooltips, draft/Apply, and confirmed friend speed icons");
     }
 
     private static async Task CheckAsync(string? screenshots)
@@ -86,7 +86,8 @@ internal static class ModelSpeedChecks
                         Source = RouteModelSources.Override, Provider = command.Provider, ModelId = command.ModelId,
                         ReasoningEffort = command.ReasoningEffort, ServiceTier = command.ServiceTier
                     },
-                    Receipt = MakeReceipt(1, "deferred", command.Provider, command.ModelId, command.ReasoningEffort, command.ServiceTier)
+                    Receipt = state.SessionActive == false ? null
+                        : MakeReceipt(1, "deferred", command.Provider, command.ModelId, command.ReasoningEffort, command.ServiceTier)
                 };
                 return Task.FromResult(new CommandResult<RouteModelSettingsView>
                 {
@@ -229,6 +230,101 @@ internal static class ModelSpeedChecks
             state = state with { Online = false };
             await picker.RefreshAsync();
             Assert(!activityBadge.IsVisible && !overflowBadge.IsVisible, "an offline receiver must clear the activity badges");
+
+            // A new branch inherits the cached receiver default, not the previous branch's
+            // explicit model or receipt. Its speed control must work before any session exists.
+            branch = Guid.NewGuid();
+            state = new RouteModelSettingsView
+            {
+                ProjectId = project, MembershipId = membership, BranchId = branch, AgentId = agent, ConnectorId = connector,
+                Supported = true, Online = true, RouteRevision = 0, SessionActive = false, Catalog = catalog,
+                Effective = new RouteModelEffectiveSelection { Source = RouteModelSources.NativeDefault }
+            };
+            picker.SetBranch(branch);
+            await picker.RefreshAsync();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(!button.IsVisible && !model.CycleSpeedCommand.CanExecute(null) && !model.HasDraft,
+                "a missing native default must not guess speed capability from the catalog");
+
+            var cached = new ReceiverNativeModelDefault { Provider = "openai", ModelId = sol, ReasoningEffort = "high" };
+            state = state with { Catalog = catalog with { NativeDefault = cached with { Provider = null, ModelId = astra } } };
+            await picker.RefreshAsync();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(!button.IsVisible, "an ambiguous provider-less native model must not borrow another provider's speeds");
+            state = state with { Catalog = catalog with { NativeDefault = cached with { Provider = "mirror", ModelId = astra } } };
+            await picker.RefreshAsync();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(!button.IsVisible, "an inherited model without speed capability must not show the speed selector");
+
+            state = state with { Catalog = catalog with { NativeDefault = cached } };
+            await picker.RefreshAsync();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(button.IsVisible && buttonIcon.Kind == "Lightning" && !model.HasDraft,
+                "the inherited model with an exact provider must expose its advertised speeds");
+
+            // Codex can report its native provider while the configured catalog uses
+            // a unique unqualified model id. Use that catalog identity for the override.
+            var firstTurnCatalog = catalog with
+            {
+                NativeDefault = cached,
+                Models = [catalog.Models[0], catalog.Models[1] with { Provider = null }, catalog.Models[2]]
+            };
+            state = state with { Catalog = firstTurnCatalog };
+            await picker.RefreshAsync();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(button is { IsVisible: true, IsEnabled: true, Focusable: true }
+                && buttonIcon.Kind == "Lightning" && title.Text == "Standard"
+                && model.ActiveStateText == "会话尚未启动" && model.EffortSteps.Single(step => step.IsCurrent).Value == "high"
+                && !model.HasDraft && !model.CanApply && picker.ConfirmedServiceTier is null
+                && !badge.IsVisible && !activityBadge.IsVisible && !overflowBadge.IsVisible,
+                "the first-session preview must expose speed without creating or confirming an override");
+            ModelPickerWindowChecks.Save(window, screenshots, "model-speed-first-session.png");
+
+            await InvokeSpeedAsync();
+            Assert(buttonIcon.Kind == "LightningFast" && title.Text == "Fast" && model.CanApply
+                && picker.DraftModelId == sol && picker.DraftProvider is null && picker.DraftEffort == "high"
+                && picker.DraftServiceTier == ModelServiceTiers.Fast && writes == 1 && !badge.IsVisible,
+                "cycling the first-session speed must stage the same model and effort without submitting");
+            await InvokeSpeedAsync();
+            Assert(buttonIcon.Kind == "Lightning" && !model.HasDraft && !model.CanApply && writes == 1,
+                "cycling back to the native default speed must discard a speed-only draft");
+
+            state = state with
+            {
+                Catalog = firstTurnCatalog with
+                {
+                    Models = [firstTurnCatalog.Models[0],
+                        firstTurnCatalog.Models[1] with { DefaultServiceTier = ModelServiceTiers.Fast }, firstTurnCatalog.Models[2]]
+                }
+            };
+            await picker.RefreshAsync();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert(buttonIcon.Kind == "LightningFast" && title.Text == "Fast" && !model.HasDraft && !badge.IsVisible,
+                "the native default speed must be previewed, not mistaken for confirmed acceleration");
+            await InvokeSpeedAsync();
+            Assert(buttonIcon.Kind == "Lightning" && picker.DraftServiceTier == ModelServiceTiers.Standard && model.CanApply,
+                "turning off a native Fast default should stage an explicit Standard override");
+            await InvokeSpeedAsync();
+            Assert(!model.HasDraft && buttonIcon.Kind == "LightningFast",
+                "returning to an inherited Fast speed should restore inheritance");
+
+            state = state with { Catalog = firstTurnCatalog };
+            await picker.RefreshAsync();
+            await InvokeSpeedAsync();
+            picker.SetDraftEffort("medium");
+            await InvokeSpeedAsync();
+            Assert(model.CanApply && picker.DraftEffort == "medium" && picker.DraftServiceTier is null,
+                "returning to the inherited speed must not discard a deliberate effort change");
+            picker.ResetDraft();
+
+            await InvokeSpeedAsync();
+            model.ApplyCommand.Execute(null);
+            await UntilAsync(() => writes == 2 && !model.IsApplyingAll && !picker.IsSubmitting);
+            Assert(submitted is { Provider: null, ModelId: sol, ReasoningEffort: "high", ServiceTier: ModelServiceTiers.Fast }
+                && submitted.BranchId == branch && !model.HasDraft && picker.ConfirmedServiceTier is null
+                && !badge.IsVisible && !activityBadge.IsVisible && !overflowBadge.IsVisible
+                && model.ActiveStateText.Contains("会话启动时使用"),
+                "Apply before the first input must save the branch speed intent without claiming it is applied");
 
             async Task InvokeSpeedAsync()
             {

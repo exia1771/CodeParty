@@ -42,8 +42,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         RefreshCatalogCommand = new RelayCommand(() => _ = RefreshCatalogAsync(),
             () => !disposed && !applying && !refreshing && ActivePicker is { HasRoute: true });
         ApplyCommand = new RelayCommand(() => _ = ApplyAsync(), () => CanApply);
-        CycleSpeedCommand = new RelayCommand(() => { if (!disposed && !applying) ActivePicker?.CycleDraftServiceTier(); },
-            () => !disposed && !applying && ActivePicker?.CanPickServiceTier == true);
+        CycleSpeedCommand = new RelayCommand(CycleSpeed,
+            () => !disposed && !applying && ActivePicker?.CanPick == true && HasServiceTiers);
 
         group.PropertyChanged += OnGroupPropertyChanged;
         group.RouteModelPickersInvalidated += OnPickersInvalidated;
@@ -259,15 +259,18 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             : actual;
 
     // An inherited native model is a preview, not a draft or a saved override.
-    private RouteModelChoice? NativeModelChoice
+    private RouteModelChoice? InheritedModelChoice
     {
         get
         {
-            if (ActivePicker is not { DraftModelId: null } picker || PreviewModel(picker, ResolveBranchRuntimeModel(SelectedMember)) is not { } model)
+            if (ActivePicker is not { Settings.Effective: { Source: RouteModelSources.NativeDefault, ModelId: null } } picker
+                || PreviewModel(picker, ResolveBranchRuntimeModel(SelectedMember)) is not { } model)
                 return null;
             return picker.Choices.FirstOrDefault(choice => MatchesRuntimeModel(picker, choice, model, false));
         }
     }
+
+    private RouteModelChoice? NativeModelChoice => ActivePicker is { DraftModelId: null } ? InheritedModelChoice : null;
 
     private string? ResolveNativeEffort(RouteModelChoice choice)
     {
@@ -304,8 +307,10 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public string EffortText => RouteModelPickerViewModel.EffortName(ActivePicker?.DraftEffort ?? NativeEffort);
     public bool HasEfforts => EffortSteps.Count > 0;
     public bool CanPickEffort => !applying && ActivePicker?.CanPick == true && ActiveEffortChoices.Count > 0;
-    public bool HasServiceTiers => ActivePicker?.HasServiceTiers == true;
-    private RouteServiceTierChoice? SelectedSpeed => ActivePicker?.ServiceTierChoices.FirstOrDefault(choice => choice.IsSelected);
+    private IReadOnlyList<RouteServiceTierChoice> ActiveServiceTierChoices =>
+        ActivePicker?.GetServiceTierChoices(NativeModelChoice) ?? [];
+    public bool HasServiceTiers => ActiveServiceTierChoices.Count > 0;
+    private RouteServiceTierChoice? SelectedSpeed => ActiveServiceTierChoices.FirstOrDefault(choice => choice.IsSelected);
     public string SpeedTitle => SelectedSpeed?.DisplayName ?? Loc.T("Chat.0356");
     public string SpeedIcon => ModelSpeedPresentation.Icon(SelectedSpeed?.Value);
     public string SpeedToolTip => SelectedSpeed?.Description ?? Loc.T("Chat.0357");
@@ -800,6 +805,15 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             if (value != ResolveNativeEffort(native)) picker.SetDraftModel(native.Provider, native.ModelId, value);
         }
         else picker.SetDraftEffort(value);
+    }
+
+    private void CycleSpeed()
+    {
+        if (disposed || applying || ActivePicker is not { CanPick: true } picker) return;
+        // Keep the inherited preview as the baseline even after a speed-only draft
+        // is staged, so cycling back to the native default can clear that draft.
+        var inherited = InheritedModelChoice;
+        picker.CycleDraftServiceTier(inherited, inherited is null ? null : ResolveNativeEffort(inherited));
     }
 
     private async Task ApplyAsync()

@@ -231,17 +231,23 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
             ? inherited : null;
     }
 
-    public IReadOnlyList<RouteServiceTierChoice> ServiceTierChoices
+    public IReadOnlyList<RouteServiceTierChoice> ServiceTierChoices => GetServiceTierChoices();
+
+    // Inherit the same native model the popup previews when there is no saved model.
+    // Resolving that preview must not create a draft or imply an applied receipt.
+    private ReceiverModelOption? SpeedTarget(RouteModelChoice? inheritedModel) =>
+        DraftModelId is { } modelId ? FindModel(DraftProvider, modelId)
+        : view?.Effective.Source == RouteModelSources.NativeDefault && inheritedModel is { } inherited
+            ? FindModel(inherited.Provider, inherited.ModelId) : null;
+
+    internal IReadOnlyList<RouteServiceTierChoice> GetServiceTierChoices(RouteModelChoice? inheritedModel = null)
     {
-        get
-        {
-            if (!HasServiceTiers || FindModel(DraftProvider, DraftModelId) is not { } model) return [];
-            var modes = DraftServiceTiers;
-            var confirmed = IsEffective(model.Provider, model.ModelId) ? ConfirmedServiceTier : null;
-            var selected = DraftServiceTier ?? confirmed ?? CatalogDefaultSpeed(model, modes);
-            return modes.Select(mode => new RouteServiceTierChoice(mode, ModelSpeedPresentation.Name(mode),
-                ModelSpeedPresentation.Describe(model, view?.Catalog?.SpeedBilling, mode), mode == selected, mode == confirmed)).ToArray();
-        }
+        if (view?.Supported != true || SpeedTarget(inheritedModel) is not { } model) return [];
+        var modes = ModelSpeedPresentation.AvailableModes(model);
+        var confirmed = IsEffective(model.Provider, model.ModelId) ? ConfirmedServiceTier : null;
+        var selected = DraftServiceTier ?? confirmed ?? CatalogDefaultSpeed(model, modes);
+        return modes.Select(mode => new RouteServiceTierChoice(mode, ModelSpeedPresentation.Name(mode),
+            ModelSpeedPresentation.Describe(model, view?.Catalog?.SpeedBilling, mode), mode == selected, mode == confirmed)).ToArray();
     }
 
     private static string CatalogDefaultSpeed(ReceiverModelOption model, IReadOnlyList<string> modes) =>
@@ -358,17 +364,20 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         TouchDraft();
     }
 
-    internal void SetDraftServiceTier(string mode)
+    internal void SetDraftServiceTier(string mode, RouteModelChoice? inheritedModel = null, string? inheritedEffort = null)
     {
-        if (!CanPickServiceTier || FindModel(DraftProvider, DraftModelId) is not { } model) return;
-        var modes = DraftServiceTiers;
+        if (!CanPick || SpeedTarget(inheritedModel) is not { } model) return;
+        var modes = ModelSpeedPresentation.AvailableModes(model);
         if (!modes.Contains(mode)) return;
 
         var isCurrentModel = IsEffective(model.Provider, model.ModelId);
+        var isInheritedModel = view?.Effective.Source == RouteModelSources.NativeDefault
+            && inheritedModel is { } inherited && inherited.Provider == model.Provider && inherited.ModelId == model.ModelId;
         var savedSpeed = isCurrentModel ? view?.Effective.ServiceTier : null;
         var originalSpeed = savedSpeed ?? (isCurrentModel ? ConfirmedServiceTier : null) ?? CatalogDefaultSpeed(model, modes);
-        var effort = DraftEffort;
-        if (mode == originalSpeed && isCurrentModel && effort == view?.Effective.ReasoningEffort)
+        var effort = DraftModelId is null ? inheritedEffort : DraftEffort;
+        if (mode == originalSpeed && (isCurrentModel && effort == view?.Effective.ReasoningEffort
+            || isInheritedModel && effort == inheritedEffort))
         {
             ResetDraft();
             return;
@@ -382,18 +391,18 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         TouchDraft();
     }
 
-    internal void CycleDraftServiceTier()
+    internal void CycleDraftServiceTier(RouteModelChoice? inheritedModel = null, string? inheritedEffort = null)
     {
-        if (!CanPickServiceTier) return;
-        var choices = ServiceTierChoices;
+        if (!CanPick) return;
+        var choices = GetServiceTierChoices(inheritedModel);
         for (var index = 0; index < choices.Count; index++)
         {
             if (!choices[index].IsSelected) continue;
-            SetDraftServiceTier(choices[(index + 1) % choices.Count].Value);
+            SetDraftServiceTier(choices[(index + 1) % choices.Count].Value, inheritedModel, inheritedEffort);
             return;
         }
         // A catalog change can remove the current draft choice.
-        if (choices.Count > 0) SetDraftServiceTier(choices[0].Value);
+        if (choices.Count > 0) SetDraftServiceTier(choices[0].Value, inheritedModel, inheritedEffort);
     }
 
     /// <summary>Commits the staged model, effort and speed together.</summary>
