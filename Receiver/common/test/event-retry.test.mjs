@@ -203,3 +203,31 @@ test('a generation change during backoff keeps the original delivery generation 
   assert.equal(hub.failures.length, 1);
   assert.equal(hub.failures[0].generation, 7, 'the failure receipt must not claim the recovered generation 8');
 });
+
+test('pollRoute delivers the following queued event immediately when an earlier stale event backs off', async t => {
+  const { connector, store, route } = await fixture(t);
+  await ingest(store, { eventId, seq: 1 });
+  await ingest(store, { eventId: nextEventId, seq: 2 });
+  await store.updateEvent(eventId, { staleAttempts: 3 });
+
+  let promptCalls = 0;
+  connector.runtime.prompt = async () => {
+    promptCalls += 1;
+    if (promptCalls === 1) {
+      throw Object.assign(new Error('stale'), { code: 'PARTICIPATION_STALE', nativeInputNotSubmitted: true });
+    }
+    return { status: 'completed', finalAnswer: false };
+  };
+
+  connector.stopped = false;
+  try {
+    await connector.pollRoute(route, { skipInboxPull: true });
+  } finally {
+    connector.stopped = true;
+  }
+
+  assert.equal(promptCalls, 2);
+  assert.equal(store.event(eventId).state, 'queued');
+  assert.ok(Date.parse(store.event(eventId).nextAttemptAt) > Date.now());
+  assert.equal(store.event(nextEventId).state, 'completed');
+});

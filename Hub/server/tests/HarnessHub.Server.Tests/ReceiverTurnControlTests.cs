@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using HarnessHub.Application;
 using HarnessHub.Application.Abstractions;
 using HarnessHub.Application.Security;
 using HarnessHub.Application.Services;
@@ -14,6 +15,7 @@ using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
 using HarnessHub.Domain;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace HarnessHub.Server.Tests;
@@ -48,6 +50,33 @@ public sealed class ReceiverTurnControlTests(ServerTestFixture fixture) : IClass
         Assert.Equal("interrupted", (await ReceiverAsync(route)).TurnStop!.State);
         await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
         Assert.Single(read.QueryNoTracking<ReceiverTurnStop>().Where(row => row.ProjectId == route.ProjectId));
+    }
+
+    [Fact]
+    public async Task Polling_without_receipt_completes_while_external_write_lock_is_held()
+    {
+        var route = await RouteAsync();
+        var stop = (await Admin.RequestReceiverTurnStopAsync(route.ProjectId, StopCommand(route), fixture.Options())).Data;
+        var databasePath = fixture.GetService<HarnessHubServerOptions>().ResolveDatabasePath();
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadWrite,
+            Cache = SqliteCacheMode.Private,
+            Pooling = false,
+            DefaultTimeout = 5
+        }.ToString();
+
+        await using (var locked = new SqliteConnection(connectionString))
+        {
+            await locked.OpenAsync();
+            using var externalWrite = locked.BeginTransaction(deferred: false);
+            var polled = await SyncAsync(route);
+            Assert.Equal(stop.RequestId, polled.StopRequest!.RequestId);
+        }
+
+        var ack = await SyncAsync(route, Receipt(stop, "interrupted"), idle: true);
+        Assert.Null(ack.StopRequest);
     }
 
     [Fact]

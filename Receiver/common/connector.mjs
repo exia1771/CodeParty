@@ -3068,7 +3068,12 @@ export class Connector {
       }
       if (!this.leaseValid() && !await this.renew()) return;
       await this.processItem(route, item);
-      if (this.store.event(item.eventId)?.state === 'queued') break; // retry a read on the next tick
+      if (this.store.event(item.eventId)?.state === 'queued') {
+        if (route.retryAt && performance.now() < route.retryAt) break;
+        const following = this.nextQueued(route);
+        if (!following || following.eventId === item.eventId) break;
+        continue;
+      }
       if (route.retryAt && performance.now() < route.retryAt) break;
     }
     await this.idleFollowup(route);

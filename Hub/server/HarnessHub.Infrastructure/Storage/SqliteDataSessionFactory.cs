@@ -14,6 +14,9 @@ public sealed class SqliteDataSessionFactory : IDataSessionFactory
     private readonly HarnessHubServerOptions options;
     private readonly RequestDiagnostics diagnostics;
     private readonly string connectionString;
+    // Serialize in-process write transactions in FIFO order so writers wake immediately
+    // on commit/rollback instead of burning SQLite's polling busy_timeout.
+    private readonly SemaphoreSlim writeGate = new(1, 1);
 
     public SqliteDataSessionFactory(HarnessHubServerOptions options, RequestDiagnostics diagnostics)
     {
@@ -43,6 +46,8 @@ public sealed class SqliteDataSessionFactory : IDataSessionFactory
     {
         var connection = new SqliteConnection(connectionString);
         var phase = "open";
+        SemaphoreSlim? heldWriteGate = null;
+        SqliteTransaction? transaction = null;
         try
         {
             var openedAt = Stopwatch.GetTimestamp();
@@ -53,9 +58,14 @@ public sealed class SqliteDataSessionFactory : IDataSessionFactory
 
             phase = "begin";
             var beganAt = Stopwatch.GetTimestamp();
-            SqliteTransaction transaction;
             try
             {
+                if (isWrite)
+                {
+                    await writeGate.WaitAsync(cancellationToken);
+                    heldWriteGate = writeGate;
+                }
+
                 // WAL readers can see a committed snapshot while a writer is active.
                 transaction = connection.BeginTransaction(deferred: !isWrite);
             }
@@ -72,12 +82,14 @@ public sealed class SqliteDataSessionFactory : IDataSessionFactory
             // EF must not open a second (nested) transaction; the session owns this one.
             context.Database.UseTransaction(transaction);
 
-            return new EfDataSession(context, connection, transaction, diagnostics);
+            var gate = heldWriteGate;
+            heldWriteGate = null;
+            return new EfDataSession(context, connection, transaction, diagnostics, gate);
         }
         catch (Exception exception) when (FindBusy(exception) is { } busy)
         {
             diagnostics.RecordBusy(busy.SqliteErrorCode, phase);
-            await connection.DisposeAsync();
+            await CleanupFailedBeginAsync(transaction, connection, heldWriteGate);
             throw new BusinessException(
                 BusinessErrorCodes.StorageBusy,
                 "The local database is busy; retry shortly.",
@@ -86,8 +98,28 @@ public sealed class SqliteDataSessionFactory : IDataSessionFactory
         }
         catch
         {
-            await connection.DisposeAsync();
+            await CleanupFailedBeginAsync(transaction, connection, heldWriteGate);
             throw;
+        }
+    }
+
+    private static async Task CleanupFailedBeginAsync(
+        SqliteTransaction? transaction,
+        SqliteConnection connection,
+        SemaphoreSlim? heldWriteGate)
+    {
+        try
+        {
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
+
+            await connection.DisposeAsync();
+        }
+        finally
+        {
+            heldWriteGate?.Release();
         }
     }
 
@@ -118,18 +150,21 @@ internal sealed class EfDataSession : IDataSession
     private readonly SqliteConnection connection;
     private readonly SqliteTransaction transaction;
     private readonly RequestDiagnostics diagnostics;
+    private SemaphoreSlim? writeGate;
     private bool disposed;
 
     public EfDataSession(
         HarnessHubDbContext context,
         SqliteConnection connection,
         SqliteTransaction transaction,
-        RequestDiagnostics diagnostics)
+        RequestDiagnostics diagnostics,
+        SemaphoreSlim? writeGate)
     {
         this.context = context;
         this.connection = connection;
         this.transaction = transaction;
         this.diagnostics = diagnostics;
+        this.writeGate = writeGate;
     }
 
     public IQueryable<T> Query<T>() where T : class => context.Set<T>();
@@ -184,8 +219,15 @@ internal sealed class EfDataSession : IDataSession
         }
 
         disposed = true;
-        await transaction.DisposeAsync();
-        await context.DisposeAsync();
-        await connection.DisposeAsync();
+        try
+        {
+            await transaction.DisposeAsync();
+            await context.DisposeAsync();
+            await connection.DisposeAsync();
+        }
+        finally
+        {
+            Interlocked.Exchange(ref writeGate, null)?.Release();
+        }
     }
 }

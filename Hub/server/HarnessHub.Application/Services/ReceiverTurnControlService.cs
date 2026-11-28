@@ -26,7 +26,10 @@ public sealed class ReceiverTurnControlService(IDataSessionFactory sessions, IPr
         if (principal.IsAdmin || principal.ConnectorId is null || principal.AgentId is null)
             throw Fail.Forbidden("Only the selected receiver connector may synchronize turn controls.");
         if (!principal.CanAccess(projectId)) throw Fail.NotFound("Project");
-        await using var session = await sessions.BeginWriteAsync(cancellationToken);
+        var isWrite = command.Receipt is not null;
+        await using var session = isWrite
+            ? await sessions.BeginWriteAsync(cancellationToken)
+            : await sessions.BeginReadAsync(cancellationToken);
         var context = new CommandContext(session, principal, projectId, clock.UtcNow, Guid.NewGuid(), "req-" + Guid.NewGuid().ToString("N"));
         ProjectMembership.RequireActorMember(context, projectId);
         // branch-sessions.md §8: stops are scoped to one route session; base-session rows keep branch_id null.
@@ -68,13 +71,16 @@ public sealed class ReceiverTurnControlService(IDataSessionFactory sessions, IPr
         var current = pending.FirstOrDefault(request => request.State == "requested" &&
             request.ExecutionId == command.ExecutionId && request.ActionId == command.ActionId) ??
             pending.Where(request => request.State == "requested").OrderBy(request => request.Id).FirstOrDefault();
-        if (context.Events.Count > 0 && project.GroupProjectId is { } parentId)
-            context.EmitFor(parentId, "receiver.turn_stop_updated", project.Id, null,
-                new { conversation_project_id = project.Id, membership_id = member.MembershipId });
-        var cursor = await context.FlushEventsAsync(cancellationToken);
-        await session.SaveChangesAsync(cancellationToken);
-        await session.CommitAsync(cancellationToken);
-        foreach (var changedProject in context.Events.Select(row => row.ProjectId).Distinct()) notifier.Notify(changedProject, cursor);
+        if (isWrite)
+        {
+            if (context.Events.Count > 0 && project.GroupProjectId is { } parentId)
+                context.EmitFor(parentId, "receiver.turn_stop_updated", project.Id, null,
+                    new { conversation_project_id = project.Id, membership_id = member.MembershipId });
+            var cursor = await context.FlushEventsAsync(cancellationToken);
+            await session.SaveChangesAsync(cancellationToken);
+            await session.CommitAsync(cancellationToken);
+            foreach (var changedProject in context.Events.Select(row => row.ProjectId).Distinct()) notifier.Notify(changedProject, cursor);
+        }
         return new ReceiverTurnControlSyncResult { StopRequest = current is null ? null : ReceiverTurnControls.View(current) };
     }
 

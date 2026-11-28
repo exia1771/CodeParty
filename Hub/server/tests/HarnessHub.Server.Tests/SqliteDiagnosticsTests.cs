@@ -145,10 +145,100 @@ public sealed class SqliteDiagnosticsTests
             Assert.Equal(BusinessErrorCodes.StorageBusy, record.ResultCode);
             Assert.True(record.BeginMs > 0);
             Assert.Equal(1L, record.Busy + record.Locked);
+
+            await transaction.DisposeAsync();
+            await using var recovered = await factory.BeginWriteAsync(CancellationToken.None);
+            await recovered.CommitAsync(CancellationToken.None);
         }
         finally
         {
             Delete(directory);
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_writes_queue_in_process_without_busy_failures_and_preserve_wal_reads()
+    {
+        var directory = TempDirectory();
+        try
+        {
+            var options = Options(directory);
+            var connectionString = new SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(directory, options.DatabaseFileName),
+                Mode = SqliteOpenMode.ReadWriteCreate,
+                Cache = SqliteCacheMode.Private,
+                Pooling = false
+            }.ToString();
+            await using (var initialization = new SqliteConnection(connectionString))
+            {
+                await initialization.OpenAsync();
+                await using var command = initialization.CreateCommand();
+                command.CommandText = "PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS teams (id INTEGER PRIMARY KEY);";
+                await command.ExecuteNonQueryAsync();
+            }
+
+            var sink = new CapturingDiagnosticSink();
+            var diagnostics = new RequestDiagnostics(sink);
+            var factory = new SqliteDataSessionFactory(options, diagnostics);
+
+            var first = await factory.BeginWriteAsync(CancellationToken.None);
+            var secondTask = factory.BeginWriteAsync(CancellationToken.None);
+            await Task.Delay(30);
+            Assert.False(secondTask.IsCompleted);
+
+            // WAL read sessions remain concurrent while a writer holds the in-process write gate.
+            await using (var reader = await factory.BeginReadAsync(CancellationToken.None))
+            {
+                Assert.Equal(0, await reader.QueryNoTracking<Team>().CountAsync());
+            }
+
+            // Cancelling a queued writer must leave the write gate intact.
+            using var cancelled = new CancellationTokenSource();
+            var cancelledTask = factory.BeginWriteAsync(cancelled.Token);
+            cancelled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelledTask);
+
+            // Disposing without committing must also release the write gate cleanly.
+            await first.DisposeAsync();
+
+            var second = await secondTask;
+            await second.CommitAsync(CancellationToken.None);
+            await second.DisposeAsync();
+
+            var activeWriters = 0;
+            var maxConcurrentWriters = 0;
+            var writeTasks = Enumerable.Range(0, 6).Select(async _ =>
+            {
+                await using var session = await factory.BeginWriteAsync(CancellationToken.None);
+                var current = Interlocked.Increment(ref activeWriters);
+                UpdateMax(ref maxConcurrentWriters, current);
+                await Task.Delay(10);
+                await session.SaveChangesAsync(CancellationToken.None);
+                await session.CommitAsync(CancellationToken.None);
+                Interlocked.Decrement(ref activeWriters);
+            });
+            await Task.WhenAll(writeTasks);
+
+            Assert.Equal(1, maxConcurrentWriters);
+            Assert.Equal(0L, diagnostics.BusyTotal);
+            Assert.Equal(0L, diagnostics.LockedTotal);
+        }
+        finally
+        {
+            Delete(directory);
+        }
+    }
+
+    private static void UpdateMax(ref int target, int candidate)
+    {
+        int current;
+        while (candidate > (current = Volatile.Read(ref target)))
+        {
+            if (Interlocked.CompareExchange(ref target, candidate, current) == current)
+            {
+                return;
+            }
         }
     }
 
