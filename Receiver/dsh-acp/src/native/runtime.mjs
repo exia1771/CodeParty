@@ -1,5 +1,6 @@
 // DeepSeek Harness native adapter for the shared Hub connector.
 import { dshInventoryHasTool } from '../../../common/tool-help.mjs';
+import { dshInventoryMatchesModelSurface, modelMcpSurfaceEnabled, resolveHubMcpUrl } from '../../../common/hub-mcp.mjs';
 //
 // Hub orchestration (discovery, leases, inbox/ACK, queue, reports, action outputs and the
 // approval card lifecycle) lives in ../../../common/connector.mjs. This file owns only native
@@ -332,9 +333,9 @@ export class DshNativeRuntime extends EventEmitter {
     return value;
   }
 
-  #mcpServers(route = {}, cwd = null, permissionMode = null, attachmentPermissionState = null) {
+  #mcpServers(route = {}, cwd = null, permissionMode = null, attachmentPermissionState = null, mcpSurface = 'legacy') {
     return [
-      { type: 'http', name: 'HarnessHub', url: `${this.config.hubUrl}/mcp`,
+      { type: 'http', name: 'HarnessHub', url: resolveHubMcpUrl(this.config.hubUrl, mcpSurface),
         headers: [{ name: 'Authorization', value: `Bearer ${this.config.token}` }] },
       dshAttachmentServer({
         baseUrl: this.config.hubUrl, token: this.config.token,
@@ -346,6 +347,25 @@ export class DshNativeRuntime extends EventEmitter {
         harnessRoots: [path.join(this.config.home, 'attachments')],
       }),
     ];
+  }
+
+  #cloneSessionExtensions(prepared, fingerprint = null) {
+    return prepared ? { ...prepared, fingerprint, receipt: null } : null;
+  }
+
+  #canVerifyModelSurface(proc) {
+    return this.extensionsSupported() && typeof proc?.inventory === 'function';
+  }
+
+  async #verifyModelSurface(proc, sessionId) {
+    if (!proc || typeof proc.inventory !== 'function') return false;
+    try {
+      const inventory = await proc.inventory(sessionId);
+      return dshInventoryMatchesModelSurface(inventory, 'HarnessHub');
+    } catch (error) {
+      if (error?.code === 'EXTENSIONS_UNCONFIRMED' || error?.code === 'PROCESS_IO_FAILED') return false;
+      throw error;
+    }
   }
 
   async start() {
@@ -516,12 +536,20 @@ export class DshNativeRuntime extends EventEmitter {
         if (this.stopped) return;
         try {
           await setAttachmentPermissionMode(session.attachmentPermissionState, 'workspace_write');
+          const surface = session.hubMcpSurface ?? 'legacy';
           const answer = await this.globalPeer.request('session/resume',
             { sessionId: session.sessionId, cwd: session.cwd,
-              mcpServers: this.#mcpServers(session.route, session.cwd, session.permissionMode, session.attachmentPermissionState) }, 120000);
+              mcpServers: this.#mcpServers(session.route, session.cwd, session.permissionMode, session.attachmentPermissionState, surface) }, 120000);
+          if (surface === 'model') {
+            const verified = await this.#verifyModelSurface(this.globalProcess, session.sessionId);
+            if (!verified) {
+              await this.globalPeer.request('session/close', { sessionId: session.sessionId }, 5000).catch(() => {});
+              throw fault('MODEL_MCP_SURFACE_UNCONFIRMED');
+            }
+          }
           const configOptions = await this.#restoreSettings(this.globalPeer, this.globalProcess, session, answer?.configOptions);
           const restored = { ...session, peer: this.globalPeer, process: this.globalProcess,
-            configOptions, resumed: true };
+            configOptions, resumed: true, hubMcpSurface: surface };
           this.sessions.set(session.sessionId, restored);
           this.active.set(session.sessionId, restored);
           const work = this.work.get(session.sessionId);
@@ -551,18 +579,27 @@ export class DshNativeRuntime extends EventEmitter {
         const target = await this.#scopedProcess({ ...route, savedThreadId: dead[0].sessionId }, previous.intent, null, previous.allowDynamicExtensions === true);
         for (const session of dead) {
           await setAttachmentPermissionMode(session.attachmentPermissionState, 'workspace_write');
-          const builtinServers = this.#mcpServers(session.route, session.cwd, session.permissionMode, session.attachmentPermissionState);
+          const surface = session.hubMcpSurface ?? 'legacy';
+          const builtinServers = this.#mcpServers(session.route, session.cwd, session.permissionMode, session.attachmentPermissionState, surface);
           const servers = [...builtinServers, ...(target.extensions?.servers ?? [])];
           const answer = await target.peer.request('session/resume',
             { sessionId: session.sessionId, cwd: session.cwd, mcpServers: servers }, 120000);
+          if (surface === 'model') {
+            const verified = await this.#verifyModelSurface(target.process, session.sessionId);
+            if (!verified) {
+              await target.peer.request('session/close', { sessionId: session.sessionId }, 5000).catch(() => {});
+              throw fault('MODEL_MCP_SURFACE_UNCONFIRMED');
+            }
+          }
           const configOptions = await this.#restoreSettings(target.peer, target.process, session, answer?.configOptions);
           const builtinServerNames = builtinServers.map(server => server.name);
-          if (target.extensions && previous.intent) {
-            target.extensions.receipt = await new DshExtensions(this.config.extensions ?? []).verify(
-              target.process, session.sessionId, target.extensions, previous.intent, builtinServerNames);
+          const sessionExtensions = this.#cloneSessionExtensions(target.extensions, session.extensions?.fingerprint ?? null);
+          if (sessionExtensions && previous.intent) {
+            sessionExtensions.receipt = await new DshExtensions(this.config.extensions ?? []).verify(
+              target.process, session.sessionId, sessionExtensions, previous.intent, builtinServerNames);
           }
           this.sessions.set(session.sessionId, { ...session, peer: target.peer, process: target.process,
-            configOptions, resumed: true, extensions: target.extensions, builtinServerNames });
+            configOptions, resumed: true, extensions: sessionExtensions, builtinServerNames, hubMcpSurface: surface });
           const work = this.work.get(session.sessionId);
           if (work) this.attachWork(session.sessionId, work.log, work.changed);
         }
@@ -704,48 +741,122 @@ export class DshNativeRuntime extends EventEmitter {
     if (!projectId) throw fault('CONFIG_INVALID', 'route.projectId is required');
     // Controlled extensions need a private process/home for each route. Legacy
     // ACP sessions without that capability keep their shared peer and FIFO.
-    const target = extensions
+    let target = extensions
       ? await this.#scopedProcess({ ...route, savedThreadId }, extensions, checkpoint, allowDynamicExtensions)
       : { peer: this.globalPeer, process: this.globalProcess, extensions: null };
-    const peer = target.peer;
+    let peer = target.peer;
+    const effectiveCwd = cwd ?? this.config.workspace;
     const saved = savedThreadId ? this.sessions.get(savedThreadId) ?? this.idle.get(savedThreadId) : null;
     let attachmentPermissionState = saved?.attachmentPermissionState ?? await createAttachmentPermissionState(this.config.stateDir, 'workspace_write');
     await setAttachmentPermissionMode(attachmentPermissionState, 'workspace_write');
-    let builtinServers = this.#mcpServers(route, cwd ?? this.config.workspace, permissionMode, attachmentPermissionState);
+    let sessionSurface = 'legacy';
+    let sessionExtensions = null;
+    let builtinServers = this.#mcpServers(route, effectiveCwd, permissionMode, attachmentPermissionState, sessionSurface);
     let mcpServers = [...builtinServers, ...(target.extensions?.servers ?? [])];
     checkpoint('attachmentBindingMs');
     let sessionId = savedThreadId;
     let configOptions = null;
     let resumed = false;
     let resumeError = null;
+    let reattached = false;
     if (saved && saved.peer === peer && !peer.closed) {
       this.idle.delete(savedThreadId);
       this.active.set(savedThreadId, saved);
       this.sessions.set(savedThreadId, saved);
       configOptions = saved.configOptions;
       resumed = true;
+      reattached = true;
+      sessionSurface = saved.hubMcpSurface ?? 'legacy';
+      sessionExtensions = saved.extensions ?? this.#cloneSessionExtensions(target.extensions, null);
+      builtinServers = this.#mcpServers(route, effectiveCwd, permissionMode, attachmentPermissionState, sessionSurface);
     } else if (savedThreadId && this.capabilities?.sessionCapabilities?.resume !== undefined) {
-      try {
-        const answer = await peer.request('session/resume', { sessionId: savedThreadId, cwd: cwd ?? this.config.workspace, mcpServers }, 120000);
-        configOptions = answer?.configOptions ?? null;
-        resumed = true;
-      } catch (error) {
-        resumeError = acpResumeError(error);
-        sessionId = null;
+      // Only preserve a proven in-memory model surface on a dedicated unshared scoped process;
+      // unknown cold resumes, legacy sessions, and shared peers stay on legacy /mcp.
+      const hasOtherSessionsOnPeer = candidatePeer => [...this.sessions.values(), ...this.idle.values()]
+        .some(s => s.peer === candidatePeer && s.sessionId !== savedThreadId);
+      let resumeSurface = saved?.hubMcpSurface === 'model'
+        && Boolean(extensions)
+        && !hasOtherSessionsOnPeer(peer)
+        && modelMcpSurfaceEnabled(this.entries)
+        && this.#canVerifyModelSurface(target.process)
+        ? 'model'
+        : 'legacy';
+      for (;;) {
+        builtinServers = this.#mcpServers(route, effectiveCwd, permissionMode, attachmentPermissionState, resumeSurface);
+        mcpServers = [...builtinServers, ...(target.extensions?.servers ?? [])];
+        try {
+          const answer = await peer.request('session/resume', { sessionId: savedThreadId, cwd: effectiveCwd, mcpServers }, 120000);
+          if (resumeSurface === 'model') {
+            const verified = await this.#verifyModelSurface(target.process, savedThreadId);
+            if (!verified) {
+              if (hasOtherSessionsOnPeer(peer)) {
+                await peer.request('session/close', { sessionId: savedThreadId }, 5000).catch(() => {});
+                throw fault('MODEL_MCP_SURFACE_UNCONFIRMED');
+              }
+              this.log.warn('dsh-mcp-model-fallback', { projectId, reason: 'MODEL_MCP_SURFACE_UNCONFIRMED', stage: 'session_resume' });
+              // Avoid DSH -32603 close poisoning on the same peer by restarting the dedicated unshared scoped process.
+              await this.#stopScoped(projectId);
+              target = await this.#scopedProcess({ ...route, savedThreadId }, extensions, null, allowDynamicExtensions);
+              peer = target.peer;
+              resumeSurface = 'legacy';
+              continue;
+            }
+          }
+          configOptions = answer?.configOptions ?? null;
+          resumed = true;
+          sessionSurface = resumeSurface;
+          const keepFingerprint = Boolean(saved?.extensions?.fingerprint)
+            && resumeSurface === saved.hubMcpSurface
+            && extensionSignature(saved.extensionIntent ?? null) === extensionSignature(extensions ?? null);
+          sessionExtensions = this.#cloneSessionExtensions(target.extensions, keepFingerprint ? saved.extensions.fingerprint : null);
+          break;
+        } catch (error) {
+          if (error?.code === 'MODEL_MCP_SURFACE_UNCONFIRMED') throw error;
+          resumeError = acpResumeError(error);
+          sessionId = null;
+          break;
+        }
       }
     } else if (savedThreadId) { resumeError = 'unsupported'; sessionId = null; }
     if (savedThreadId) checkpoint('sessionResumeMs');
     if (!sessionId) {
       if (saved?.attachmentPermissionState === attachmentPermissionState) {
         attachmentPermissionState = await createAttachmentPermissionState(this.config.stateDir, 'workspace_write');
-        builtinServers = this.#mcpServers(route, cwd ?? this.config.workspace, permissionMode, attachmentPermissionState);
-        mcpServers = [...builtinServers, ...(target.extensions?.servers ?? [])];
       }
-      const created = await peer.request('session/new', { cwd: cwd ?? this.config.workspace, mcpServers }, 120000);
-      sessionId = created.sessionId;
-      configOptions = created.configOptions ?? null;
+      let newSurface = modelMcpSurfaceEnabled(this.entries) && this.#canVerifyModelSurface(target.process)
+        ? 'model'
+        : 'legacy';
+      for (;;) {
+        builtinServers = this.#mcpServers(route, effectiveCwd, permissionMode, attachmentPermissionState, newSurface);
+        mcpServers = [...builtinServers, ...(target.extensions?.servers ?? [])];
+        const created = await peer.request('session/new', { cwd: effectiveCwd, mcpServers }, 120000);
+        sessionId = created.sessionId;
+        configOptions = created.configOptions ?? null;
+        if (newSurface === 'model') {
+          let verified;
+          try { verified = await this.#verifyModelSurface(target.process, sessionId); }
+          catch (error) {
+            await peer.request('session/close', { sessionId }, 5000).catch(() => {});
+            throw error;
+          }
+          if (!verified) {
+            await peer.request('session/close', { sessionId }, 5000).catch(() => {});
+            this.log.warn('dsh-mcp-model-fallback', { projectId, reason: 'MODEL_MCP_SURFACE_UNCONFIRMED', stage: 'inventory' });
+            sessionId = null;
+            configOptions = null;
+            newSurface = 'legacy';
+            continue;
+          }
+        }
+        sessionSurface = newSurface;
+        sessionExtensions = this.#cloneSessionExtensions(target.extensions, null);
+        break;
+      }
       checkpoint('sessionNewMs');
     }
+    const builtinServerNames = reattached && Array.isArray(saved?.builtinServerNames)
+      ? saved.builtinServerNames
+      : builtinServers.map(server => server.name);
     try {
       // Native configuration defaults (dsh.model / dsh.reasoningEffort) are the open-time
       // target; a route/Hub selection overrides them before the route is reported ready.
@@ -754,12 +865,12 @@ export class DshNativeRuntime extends EventEmitter {
         ...(this.#nativeSettings(settings) ?? {}) };
       configOptions = await applySessionSettings(peer, sessionId, configOptions, openSettings);
       checkpoint('settingsMs');
-      if (target.extensions && extensions) {
-        target.extensions.receipt = await new DshExtensions(this.config.extensions ?? []).verify(
-          target.process, sessionId, target.extensions, extensions, builtinServers.map(server => server.name));
+      if (sessionExtensions && extensions) {
+        sessionExtensions.receipt = await new DshExtensions(this.config.extensions ?? []).verify(
+          target.process, sessionId, sessionExtensions, extensions, builtinServerNames);
       }
       checkpoint('inventoryMs');
-      if (permissionMode) await target.process.applyPermissionMode(sessionId, cwd ?? this.config.workspace, permissionMode);
+      if (permissionMode) await target.process.applyPermissionMode(sessionId, effectiveCwd, permissionMode);
       await setAttachmentPermissionMode(attachmentPermissionState, permissionMode === 'full_access' ? 'full_access' : 'workspace_write');
       checkpoint('permissionMs');
     } catch (error) {
@@ -768,7 +879,7 @@ export class DshNativeRuntime extends EventEmitter {
     }
     const session = { sessionId, projectId, peer, process: target.process, configOptions,
       permissionMode, attachmentPermissionState, resumed, resumeError, home: target.extensions?.home ?? this.config.home,
-      extensions: target.extensions, builtinServerNames: builtinServers.map(server => server.name), route, cwd: cwd ?? this.config.workspace };
+      extensions: sessionExtensions, extensionIntent: extensions ?? null, builtinServerNames, hubMcpSurface: sessionSurface, route, cwd: effectiveCwd };
     this.sessions.set(sessionId, session);
     this.active.set(sessionId, session);
     const model = configOptions?.find(option => option?.id === 'model')?.currentValue ?? null;

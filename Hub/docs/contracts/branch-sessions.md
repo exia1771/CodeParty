@@ -87,7 +87,7 @@
 
 ### 4.4 收件箱
 
-- `inbox` 增加 `branch_id`，收件箱读取（HTTP `inbox`、MCP `inbox_read`）的条目同名返回（旧条目省略 = 基础会话）。2a 中消息事件（含停止后的继续消息）带分支；卡片 / 审批的答复、关闭等事件不带，接收端按建卡时所在的会话路由。
+- `inbox` 增加 `branch_id`，收件箱读取（HTTP `inbox`、legacy MCP `inbox_read`）的条目同名返回（旧条目省略 = 基础会话）。阶段 B 的模型面 `/mcp/model` 不提供 `inbox_read`；HTTP inbox 仍是 Receiver 的拉取入口，条目形状与分支字段不变。2a 中消息事件（含停止后的继续消息）带分支；卡片 / 审批的答复、关闭等事件不带，接收端按建卡时所在的会话路由。
 - 投递对象按目标分支筛选：
   - 支持能力的路由：收到所有分支的事项，按 `branch_id` 路由到对应的分支会话。
   - 不支持能力的路由：只收到主分支的事项。
@@ -98,7 +98,7 @@
 | 读取 | 规则 |
 | --- | --- |
 | `participation/context` | 新增查询参数 `branch_id`（省略 = 主分支）。返回该分支的 messages、该分支会话的 `workspace`、`branch`；`context_version` 包含分支 ID 与该分支会话的 generation。 |
-| `participation_receipt` | 不变：仍按路由保存，只对应基础会话。分支会话的就绪状态以 §7 报告里的工作区回执为准。 |
+| `participation_receipt` | legacy 不变：仍按路由保存，只对应基础会话；模型面 `/mcp/model` 不暴露该工具。分支会话的就绪状态以 §7 报告里的工作区回执为准。 |
 | `GET messages` / snapshot `recent_messages` | 新增可选 `branch_id`；省略 = 主分支（同 CB-C1）。 |
 | `MemberView.workspace` | 仍为基础会话（旧读端）。分支会话状态由桌面专用 `IAdminService.GetBranchSessionsAsync` 读取：每位好友每个会话（基础 + 分支会话行）的 `branch_id`、`is_base`、`state`、`close_reason`、`workspace`、`foreground`、`idle_deadline_at`，以及不支持本能力的成员列表。 |
 | `GetConversationBranchesAsync` | 每个分支增加 `session_summary`：开启的好友数、运行中数、后台剩余时间最短的截止时刻、不支持的好友数。 |

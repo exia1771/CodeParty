@@ -190,6 +190,7 @@ export class HubClient {
         'X-HarnessHub-Browser-Previews': '1',
         'X-HarnessHub-Unified-Extensions': '1',
         'X-HarnessHub-Tool-Help': '1',
+        'X-HarnessHub-Model-Mcp': '1',
       },
     }, { signal });
     const body = await response.json();

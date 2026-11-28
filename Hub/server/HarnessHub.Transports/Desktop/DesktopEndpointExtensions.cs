@@ -207,6 +207,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { UnifiedExtensions = false, MessageExtensionMentions = false } };
         if (context.Request.Headers[DesktopProtocol.ToolHelpHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ToolHelp = false } };
+        if (context.Request.Headers[DesktopProtocol.ModelMcpSurfaceHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ModelMcpSurface = false } };
         if (context.Request.Headers[DesktopProtocol.ReceiverDirectoryV2Header] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverDirectoryAbsolute = false, ReceiverEndpointWait = false } };
         if (!SupportsConversationFeatures(context))

@@ -11,10 +11,11 @@ public sealed partial class HarnessHubMcpTools
 
     [McpServerTool(Name = "tool_help"), Description("Read static usage guidance for a HarnessHub topic or tool name (read-only; never executes actions or reads user data). Omit topic or pass \"index\" to list topics.")]
     public static Task<CallToolResult> ToolHelp(
+        McpServer server,
         [Description("Topic id or existing tool name (e.g. messages_send, attachments, cards, web, browser, decision, friends_clone, branch_context, plan, memory, extensions, runtime, index).")]
         string? topic = null)
     {
-        return Task.FromResult(Success(McpToolHelpCatalog.Resolve(topic)));
+        return Task.FromResult(Success(McpToolHelpCatalog.Resolve(topic, server.ServerOptions.ToolCollection)));
     }
 }
 
@@ -277,11 +278,20 @@ internal static class McpToolHelpCatalog
         "index", "list", "topics", "help", "tool_help"
     };
 
-    public static object Resolve(string? rawTopic)
+    private static readonly HashSet<string> LocalTools = new(StringComparer.Ordinal)
+    {
+        "attachments_send", "attachments_cache",
+        "web_draft_open", "web_draft_close", "web_artifact_publish", "web_artifact_receive",
+        "browser_open", "browser_snapshot", "browser_click", "browser_fill", "browser_scroll", "browser_reload", "browser_close",
+        "memory_save", "memory_list", "memory_search", "memory_read", "memory_delete",
+        "extension_activate"
+    };
+
+    public static object Resolve(string? rawTopic, McpServerPrimitiveCollection<McpServerTool>? availableTools = null)
     {
         if (string.IsNullOrWhiteSpace(rawTopic))
         {
-            return IndexResponse();
+            return IndexResponse(availableTools);
         }
 
         var trimmed = rawTopic.Trim();
@@ -293,7 +303,7 @@ internal static class McpToolHelpCatalog
         var normalized = trimmed.ToLowerInvariant();
         if (IndexAliases.Contains(normalized))
         {
-            return IndexResponse();
+            return IndexResponse(availableTools);
         }
 
         if (!Lookup.TryGetValue(normalized, out var entry))
@@ -302,6 +312,7 @@ internal static class McpToolHelpCatalog
         }
 
         var matchedAlias = string.Equals(normalized, entry.Topic, StringComparison.Ordinal) ? null : normalized;
+        var (tools, rules, fields) = ShapeEntry(entry, availableTools);
         return new TopicHelpResponse(
             HelpVersion: HarnessHubMcpTools.ToolHelpVersion,
             Kind: "topic",
@@ -310,19 +321,96 @@ internal static class McpToolHelpCatalog
             Topic: entry.Topic,
             MatchedAlias: matchedAlias,
             Title: entry.Title,
-            Tools: entry.Tools,
+            Tools: tools,
             LocalToolsNote: entry.LocalToolsNote,
-            Rules: entry.Rules,
-            Fields: entry.Fields);
+            Rules: rules,
+            Fields: fields);
     }
 
-    private static TopicIndexResponse IndexResponse() => new(
+    private static TopicIndexResponse IndexResponse(McpServerPrimitiveCollection<McpServerTool>? availableTools) => new(
         HelpVersion: HarnessHubMcpTools.ToolHelpVersion,
         Kind: "index",
         Found: true,
         ReadOnly: true,
         Note: "Static read-only guidance. Call the real Hub or bound local tool directly after reading; local tools require active binding and negotiated capability.",
-        Topics: IndexItems);
+        Topics: availableTools is null ? IndexItems : Entries.Select(entry => BuildIndexItem(entry, availableTools)).ToArray());
+
+    private static bool IsCallable(string toolName, McpServerPrimitiveCollection<McpServerTool>? availableTools) =>
+        LocalTools.Contains(toolName) || availableTools is null || availableTools.TryGetPrimitive(toolName, out _);
+
+    private static TopicIndexItem BuildIndexItem(TopicEntry entry, McpServerPrimitiveCollection<McpServerTool> availableTools)
+    {
+        var visibleTools = entry.Tools.Where(tool => IsCallable(tool, availableTools)).ToArray();
+        var hiddenHubTools = entry.Tools
+            .Where(tool => !LocalTools.Contains(tool) && !availableTools.TryGetPrimitive(tool, out _))
+            .ToArray();
+        if (hiddenHubTools.Length == 0)
+        {
+            return new TopicIndexItem(entry.Topic, entry.Summary, entry.Tools);
+        }
+
+        var summary = visibleTools.Length == 0
+            ? $"Compatibility control / receiver-internal flow operations ({string.Join(", ", hiddenHubTools)}); not callable MCP tools on this model endpoint."
+            : $"{entry.Summary} (Compatibility/receiver-internal controls not callable here: {string.Join(", ", hiddenHubTools)}.)";
+        return new TopicIndexItem(entry.Topic, summary, visibleTools);
+    }
+
+    private static (IReadOnlyList<string> Tools, IReadOnlyList<string> Rules, IReadOnlyList<string> Fields) ShapeEntry(
+        TopicEntry entry,
+        McpServerPrimitiveCollection<McpServerTool>? availableTools)
+    {
+        if (availableTools is null)
+        {
+            return (entry.Tools, entry.Rules, entry.Fields);
+        }
+
+        var visibleTools = entry.Tools.Where(tool => IsCallable(tool, availableTools)).ToArray();
+        var hiddenHubTools = entry.Tools
+            .Where(tool => !LocalTools.Contains(tool) && !availableTools.TryGetPrimitive(tool, out _))
+            .ToArray();
+        if (hiddenHubTools.Length == 0)
+        {
+            return (entry.Tools, entry.Rules, entry.Fields);
+        }
+
+        var hiddenSet = new HashSet<string>(hiddenHubTools, StringComparer.Ordinal);
+        if (visibleTools.Length == 0)
+        {
+            return (
+                visibleTools,
+                [
+                    $"Compatibility control capabilities and receiver-internal flow operations ({string.Join(", ", hiddenHubTools)}) are not callable MCP tools on this model endpoint.",
+                    "Never reply in chat to receipts, heartbeats, or delivery status events."
+                ],
+                [$"Not callable as MCP tools on this model endpoint (compatibility/receiver-internal controls): {string.Join(", ", hiddenHubTools)}."]);
+        }
+
+        var rules = entry.Rules
+            .Concat([$"Not callable on this MCP endpoint (compatibility control capability / receiver-internal flow: {string.Join(", ", hiddenHubTools)})."])
+            .ToArray();
+        var fields = entry.Fields
+            .Where(line => !FieldDocumentsOnlyHiddenTools(line, hiddenSet))
+            .ToArray();
+        if (fields.Length == 0)
+        {
+            fields = [$"Callable tools on this endpoint: {string.Join(", ", visibleTools)}."];
+        }
+
+        return (visibleTools, rules, fields);
+    }
+
+    private static bool FieldDocumentsOnlyHiddenTools(string fieldLine, HashSet<string> hiddenTools)
+    {
+        var colon = fieldLine.IndexOf(':', StringComparison.Ordinal);
+        if (colon <= 0)
+        {
+            return false;
+        }
+
+        var names = fieldLine[..colon]
+            .Split('/', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        return names.Length > 0 && names.All(hiddenTools.Contains);
+    }
 
     private static UnknownTopicResponse UnknownResponse() => new(
         HelpVersion: HarnessHubMcpTools.ToolHelpVersion,

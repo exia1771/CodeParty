@@ -102,6 +102,11 @@ public sealed record MetaEntriesView
     [JsonPropertyName("tool_help")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ToolHelp { get; init; }
+
+    /// <summary>Hub MCP serves the reduced model-facing <c>/mcp/model</c> surface while retaining full <c>/mcp</c>. Opt-in via <c>X-HarnessHub-Model-Mcp: 1</c>.</summary>
+    [JsonPropertyName("model_mcp_surface")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ModelMcpSurface { get; init; }
     [JsonPropertyName("task_acceptance_cards")]
     public bool TaskAcceptanceCards { get; init; }
     [JsonPropertyName("interaction_markdown")]

@@ -79,6 +79,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { UnifiedExtensions = false, MessageExtensionMentions = false } };
                 if (context.Request.Headers[DesktopProtocol.ToolHelpHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { ToolHelp = false } };
+                if (context.Request.Headers[DesktopProtocol.ModelMcpSurfaceHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { ModelMcpSurface = false } };
                 return ApiResults.Data(context, view);
             });
 
@@ -382,7 +384,8 @@ public static class EndpointRouteBuilderExtensions
         var options = endpoints.ServiceProvider.GetRequiredService<HarnessHubServerOptions>();
         if (options.McpEnabled)
         {
-            endpoints.MapMcp("/mcp");
+            endpoints.MapMcp(HarnessHub.Transports.Mcp.HarnessHubMcpSurfaces.LegacyPath);
+            endpoints.MapMcp(HarnessHub.Transports.Mcp.HarnessHubMcpSurfaces.ModelPath);
         }
 
         return endpoints;

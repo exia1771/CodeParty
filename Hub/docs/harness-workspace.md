@@ -131,7 +131,7 @@ D:\Work\MyProject\                 # project-root
 
 | 信息 | 当前可用来源与限制 |
 | --- | --- |
-| 已认证的 Connector ID | `connections_heartbeat` 的成功结果 `data.connector_id`；不解析 / 推测 Bearer Token 内容 |
+| 已认证的 Connector ID | `connections_heartbeat` 的成功结果 `data.connector_id`；该工具只在 legacy `/mcp` 与 HTTP 命令可用，阶段 B 模型面不暴露。不解析 / 推测 Bearer Token 内容 |
 | Project ID | 用户接入配置；有权限的 HTTP `GET /api/v1/projects` 也可查询 |
 | Repository / DefaultBranch / Project version | HTTP 项目列表或 `GET /api/v1/projects/{project_id}/snapshot` 中的 Project；都需认证与项目访问权限 |
 | 本地路径映射、clone 位置和状态格式 | 接入端自己的配置，Hub 不知道也不验证其文件系统效果 |

@@ -280,7 +280,7 @@ Connector / Agent 从认证主体推导，payload 不得携带 `agent_id` / `con
 `receivers.*` 不加 MCP 工具：模型与接收端共用 Connector，若出现在 MCP 工具面，模型可以随手伪造状态。已知限制写进兼容矩阵，不宣称不可伪造：
 
 - 同一信任域内模型若能读到 Token，仍可直接调 HTTP，也可以抢占 `rcv:` 幂等键；
-- 模型现在已经能经 MCP 调 `inbox_read` / `inbox_ack` / `connections_heartbeat`，能干扰接收端的 ACK 水位。接收端以自己的持久状态为准，不以 Hub 的 ACK 位置推断“已处理”。
+- legacy `/mcp` 仍暴露 `inbox_read` / `inbox_ack` / `connections_heartbeat`，旧模型仍可能干扰接收端的 ACK 水位。阶段 B 的模型面 `/mcp/model` 不暴露这三项；接收端继续以自己的持久状态为准，不以 Hub 的 ACK 位置推断“已处理”。
 
 ## 6. 查询投影
 
@@ -459,6 +459,7 @@ Connector / Agent 从认证主体推导，payload 不得携带 `agent_id` / `con
 - 未使用接收端的 Connector 行为完全不变：心跳、手动 MCP、receipt 照旧；UI 显示“尚无自动接收信息”，不阻断业务。
 - `meta.entries.receiver_upstream_errors`（2026-10-24）：`receivers.report` 接受 `error.code = agent_upstream_unavailable`（§4.9）。
 - `meta.entries` 增加 `receiver_reports`、`message_lookup`、`action_outputs` 三个布尔值，各自在对应能力实际交付后才为 true；`protocol_support` 增加 `receiver-report/1`（同条件）；`hub_instance_id` 随 B2 交付。
+- `meta.entries.model_mcp_surface`（阶段 B，2026-11-28）：`GET /api/v1/meta` 带 `X-HarnessHub-Model-Mcp: 1` 且 MCP 启用时为 true；未 opt-in 或 MCP 禁用时不输出。该字段只表示 Hub `/mcp/model` 可用，不表示已开启的旧原生会话已刷新工具清单；opt-in 只控制声明与 Receiver 选择，不是额外端点授权，MCP disabled 时两面都不可用。
 - 不修改运行报告 Schema、计量口径或 `contract_version=1.0`。
 
 ## 12. 验收矩阵
@@ -537,6 +538,8 @@ Task<ActionOutputsView> GetActionOutputsAsync(Guid projectId, string actionId, C
 ### 15.1 `receivers.report` 的 `runtime`
 
 2026-10-31 RC2扩展：`meta.entries.receiver_cost_estimates=true` 时，允许可选 `runtime.cost_estimates` 和 `usage/session_usage.cache_write_input_tokens`。价格配置、金额精度、历史价格冻结、缺口与多币种规则见[聊天费用估算契约](receiver-cost-estimates.md)。仍是接收端展示快照，不进入委托用量账本。
+
+阶段 B 起，聊天级运行时继续由本节的 `receivers.report.runtime` 上报；`telemetry.report` 只保留给旧执行模型的 HTTP/legacy 兼容面，不在 `/mcp/model` 暴露。该变化不新增 receipt 字段、不改本节 Schema 或计费口径。
 
 `meta.entries.receiver_runtime = true` 时，`receivers.report` 可带可选 `runtime`（`usage` / `turn` 是该路由最近一轮，`context` 是当前占用，`session_usage` 是原生会话累计），否则带上即按未知字段 422：
 
