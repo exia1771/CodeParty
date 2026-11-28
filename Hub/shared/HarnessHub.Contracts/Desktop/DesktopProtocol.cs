@@ -25,6 +25,7 @@ public static class DesktopProtocol
     public const string ReceiverDirectoryV2Header = "X-HarnessHub-Receiver-Directory-V2";
     public const string BrowserPreviewsHeader = "X-HarnessHub-Browser-Previews";
     public const string UnifiedExtensionsHeader = "X-HarnessHub-Unified-Extensions";
+    public const string ToolHelpHeader = "X-HarnessHub-Tool-Help";
     public const string UpdatesHeader = "X-HarnessHub-Updates";
     public const string UpdatesVersion = "1";
     public const string ModelServiceTiersVersion = "1";

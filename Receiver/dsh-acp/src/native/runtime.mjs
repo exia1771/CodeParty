@@ -1,4 +1,5 @@
 // DeepSeek Harness native adapter for the shared Hub connector.
+import { dshInventoryHasTool } from '../../../common/tool-help.mjs';
 //
 // Hub orchestration (discovery, leases, inbox/ACK, queue, reports, action outputs and the
 // approval card lifecycle) lives in ../../../common/connector.mjs. This file owns only native
@@ -849,6 +850,15 @@ export class DshNativeRuntime extends EventEmitter {
   getExtensionsReceipt(threadId) { return this.sessions.get(threadId)?.extensions?.receipt ?? null; }
   extensionsSupported() { return this.extensionsCompatible; }
   updateExtensions(definitions) { this.config.extensions = definitions; }
+
+  /** Read-only check of the live native inventory; never mutates the active tool list. */
+  async hasTool(threadId, serverName, toolName) {
+    if (typeof threadId !== 'string' || typeof serverName !== 'string' || typeof toolName !== 'string') return false;
+    const session = this.#sessionFor(threadId);
+    if (!session?.process?.inventory) return false;
+    const inventory = await session.process.inventory(threadId);
+    return dshInventoryHasTool(inventory, serverName, toolName);
+  }
 
   async reconfigure(threadId, settings, cwd = null, permissionMode = null) {
     await this.#waitForRecovery(threadId);

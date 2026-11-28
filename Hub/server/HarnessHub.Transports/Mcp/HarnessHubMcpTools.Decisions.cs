@@ -11,13 +11,13 @@ namespace HarnessHub.Transports.Mcp;
 
 public sealed partial class HarnessHubMcpTools
 {
-    [McpServerTool(Name = "decision_evaluate"), Description("Ask the active tenant Decision provider one or more typed questions about explicitly supplied text. No chat history or files are added. Returns structured answers, not generated prose. This may use the user's provider quota.")]
+    [McpServerTool(Name = "decision_evaluate"), Description("Run typed Decision questions on explicitly supplied text (no auto history/files; may use quota). See tool_help(\"decision\").")]
     public static Task<CallToolResult> DecisionEvaluate(
         DecisionService decisions,
-        [Description("Project UUID; the authenticated caller must be a current member.")] Guid project_id,
-        [Description("Only the text needed to make the requested decisions.")] string input,
-        [Description("JSON array of questions: { id, kind: binary|choice|score, instructions, true_description?, false_description?, options?: [{ id, description }], levels?: [string] }. The maximum is 50 questions.")] JsonElement questions,
-        [Description("Optional current visible branch UUID.")] Guid? branch_id = null,
+        [Description("Project UUID.")] Guid project_id,
+        [Description("Explicit input text to evaluate.")] string input,
+        [Description("JSON array (1..50): { id, kind: binary|choice|score, instructions, ... }.")] JsonElement questions,
+        [Description("Optional visible branch UUID.")] Guid? branch_id = null,
         CancellationToken cancellationToken = default)
         => RunQueryAsync(async () =>
         {
@@ -35,15 +35,15 @@ public sealed partial class HarnessHubMcpTools
                 new DecisionEvaluationRequest { Input = input, Questions = list }, cancellationToken);
         });
 
-    [McpServerTool(Name = "decision_route"), Description("Recommend a suitable friend for one planned subtask using the current group's configured Decision rules and visible branch members. Returns matched/no_match/low_confidence/no_candidates and candidate probabilities; it never sends a message or assigns work. The planner remains responsible for deciding and addressing the selected friend.")]
+    [McpServerTool(Name = "decision_route"), Description("Recommend a visible branch friend for one subtask using group Decision rules (never sends or assigns). See tool_help(\"decision\").")]
     public static Task<CallToolResult> DecisionRoute(
         DecisionService decisions,
-        [Description("Group project UUID.")] Guid project_id,
-        [Description("Current conversation branch UUID, from participation_context.")] Guid branch_id,
-        [Description("One planned subtask, described clearly.")] string task_text,
-        [Description("Optional necessary additional context, not the entire conversation.")] string? context = null,
-        [Description("Optional minimum probability and confidence, 0–1 (default 0.60).")] double? min_confidence = null,
-        [Description("Optional minimum gap between the best and next option, 0–1 (default 0.15).")] double? min_margin = null,
+        [Description("Project UUID.")] Guid project_id,
+        [Description("Current branch UUID.")] Guid branch_id,
+        [Description("Planned subtask description.")] string task_text,
+        [Description("Optional minimal extra context.")] string? context = null,
+        [Description("Min probability/confidence, 0-1 (default 0.60).")] double? min_confidence = null,
+        [Description("Min best-vs-next gap, 0-1 (default 0.15).")] double? min_margin = null,
         CancellationToken cancellationToken = default)
         => RunQueryAsync(() => decisions.RouteAsync(project_id, branch_id, new DecisionRouteRequest
         {
