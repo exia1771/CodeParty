@@ -24,11 +24,20 @@ Instead of juggling a dozen terminal tabs and copy-pasting stack traces between 
 
 ## Supported Receivers
 
-| Icon | Receiver |
-| :---: | --- |
-| <img src="docs/images/icon-codex.svg" alt="Codex" width="20" height="20" /> | **[Codex](Receiver/codex-app-server/README.en.md)** |
-| <img src="docs/images/icon-deepseek.svg" alt="DeepSeek Harness" width="20" height="20" /> | **[DeepSeek Harness](Receiver/dsh-acp/README.en.md)** |
-| <img src="docs/images/icon-antigravity.svg" alt="Antigravity" width="20" height="20" /> | **[Antigravity](Receiver/antigravity/README.en.md)** |
+<table>
+  <tr>
+    <td align="center" valign="middle"><img src="docs/images/icon-codex.svg" alt="Codex" width="20" height="20" align="middle" /></td>
+    <td valign="middle"><strong><a href="Receiver/codex-app-server/README.en.md">Codex</a></strong></td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle"><img src="docs/images/icon-deepseek.svg" alt="DeepSeek Harness" width="20" height="20" align="middle" /></td>
+    <td valign="middle"><strong><a href="Receiver/dsh-acp/README.en.md">DeepSeek Harness</a></strong></td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle"><img src="docs/images/icon-antigravity.svg" alt="Antigravity" width="20" height="20" align="middle" /></td>
+    <td valign="middle"><strong><a href="Receiver/antigravity/README.en.md">Antigravity</a></strong></td>
+  </tr>
+</table>
 
 
 ## Deployment Topology
