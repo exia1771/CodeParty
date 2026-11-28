@@ -57,6 +57,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     private bool isMembersTileVisible = true;
     private readonly ShellLayoutStore layoutStore;
     private readonly OverviewTileLayoutStore tileLayoutStore;
+    private readonly LabPreferencesStore labStore;
     private bool isCreateGroupOpen;
     private bool isFriendsOpen;
     private int rightTab;
@@ -139,6 +140,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         ShellLayoutStore.Shared = layoutStore;
         tileLayoutStore = new OverviewTileLayoutStore(avatars.DataDirectory);
         OverviewTileLayoutStore.Shared = tileLayoutStore;
+        labStore = new LabPreferencesStore(avatars.DataDirectory);
         isWorkspaceTileVisible = isMembersTileVisible = layoutStore.Current.RightPanelVisible;
         Search = new ConversationSearchViewModel(gateway, attachments);
         Settings = new SettingsViewModel();
@@ -176,7 +178,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             updateViewModel,
             new Decisions.DecisionProvidersViewModel(gateway),
             new Decisions.DecisionPresetsViewModel(gateway, ResolveTeamAsync),
-            new Decisions.DecisionServerProxyViewModel(gateway));
+            new Decisions.DecisionServerProxyViewModel(gateway),
+            labStore);
+        AllSettings.DecisionApiEnabledChanged += () =>
+        {
+            OnPropertyChanged(nameof(ShowsDecisionGroupTool));
+            CommandManager.InvalidateRequerySuggested();
+        };
+        AllSettings.Extensions.CatalogChanged += RefreshGroupExtensionsFromSettings;
         OpenServerSettingsCommand = new RelayCommand(OpenServerSettings, () => server is not null);
         OpenUpdateSettingsCommand = new RelayCommand(OpenUpdateSettings);
         ReconnectServerCommand = new RelayCommand(() => _ = server?.ReconnectAsync(), () => server is { State: not ServerConnectionState.Connecting });
@@ -992,12 +1001,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
     public bool SupportsDecisionApi => gateway.SupportsDecisionApi;
 
-    public bool ShowsDecisionGroupTool => ShowsGroupTools && gateway.SupportsDecisionApi && SelectedGroup is { ProjectId: not null };
+    public bool ShowsDecisionGroupTool => ShowsGroupTools && gateway.SupportsDecisionApi && AllSettings.IsDecisionApiEnabled && SelectedGroup is { ProjectId: not null };
 
     private readonly Dictionary<GroupViewModel, Decisions.DecisionProjectRulesViewModel> decisionProjectRules = [];
 
     private bool CanOpenDecisionRules(GroupViewModel? group) =>
-        gateway.SupportsDecisionApi && group is { ProjectId: not null, IsDirect: false, IsTaskConversation: false };
+        gateway.SupportsDecisionApi && AllSettings.IsDecisionApiEnabled && group is { ProjectId: not null, IsDirect: false, IsTaskConversation: false };
 
     private void OpenDecisionRules(GroupViewModel? group)
     {
@@ -1390,6 +1399,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             AllSettings.DecisionProviders?.OnConnectionChanged();
             AllSettings.DecisionPresets?.OnConnectionChanged();
             AllSettings.ServerProxy?.OnConnectionChanged();
+            AllSettings.OnConnectionChanged();
+            ApplyUnifiedExtensionsCapability();
             CommandManager.InvalidateRequerySuggested();
             if (server?.State == ServerConnectionState.Incompatible)
             {
@@ -1447,6 +1458,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         AllSettings.DecisionProviders?.OnConnectionChanged();
         AllSettings.DecisionPresets?.OnConnectionChanged();
         AllSettings.ServerProxy?.OnConnectionChanged();
+        AllSettings.OnConnectionChanged();
+        ApplyUnifiedExtensionsCapability();
         // The service drops this desktop's foreground branches when the old desktop session lapses; report them again.
         reportedForeground.Clear();
         await LoadProjectsAsync(select: SelectedGroup?.ProjectId);
@@ -1478,6 +1491,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         AllSettings.DecisionProviders?.Reset();
         AllSettings.DecisionPresets?.Reset();
         AllSettings.ServerProxy?.Reset();
+        AllSettings.OnConnectionChanged();
+        ApplyUnifiedExtensionsCapability();
         OnPropertyChanged(nameof(SupportsDecisionApi));
         OnPropertyChanged(nameof(ShowsDecisionGroupTool));
         OnPropertyChanged(nameof(ShowServerSetup));
@@ -2517,10 +2532,80 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         group.SetServiceMessageCount(project.MessageCount);
         group.SetIdleCloseMinutes(project.IdleCloseMinutes);
         group.SetUserCallName(project.UserCallName);
+        group.SupportsUnifiedExtensions = gateway.SupportsUnifiedExtensions;
+        group.LoadAvailableExtensions = () => FetchEnabledExtensionsAsync(project.TeamId);
         group.Composer.ApplyLimit(gateway.AttachmentsPerMessageLimit);
         group.UserMentioned += message => UserMentioned?.Invoke(group, message);
         FollowUiState(group, project.ProjectId);
         return group;
+    }
+
+    private IEnumerable<GroupViewModel> AllTrackedGroups()
+    {
+        var seen = new HashSet<GroupViewModel>(ReferenceEqualityComparer.Instance);
+        foreach (var group in serviceGroups)
+            if (seen.Add(group)) yield return group;
+        foreach (var view in live.Keys)
+            if (seen.Add(view)) yield return view;
+        foreach (var view in branchViews.Values)
+            if (seen.Add(view)) yield return view;
+    }
+
+    private void ApplyUnifiedExtensionsCapability()
+    {
+        var unified = gateway.SupportsUnifiedExtensions;
+        foreach (var group in AllTrackedGroups())
+        {
+            group.SupportsUnifiedExtensions = unified;
+            group.InvalidateAvailableExtensions(clearItems: !unified);
+        }
+    }
+
+    private void RefreshGroupExtensionsFromSettings()
+    {
+        if (!gateway.SupportsUnifiedExtensions)
+        {
+            ApplyUnifiedExtensionsCapability();
+            return;
+        }
+        var settingsTeamId = AllSettings.Extensions.TeamId;
+        var enabled = AllSettings.Extensions.EnabledReferences();
+        foreach (var group in AllTrackedGroups())
+        {
+            if (settingsTeamId is { } targetTeam && group.TeamId == targetTeam)
+            {
+                group.SetAvailableExtensions(enabled);
+            }
+            else
+            {
+                group.InvalidateAvailableExtensions(clearItems: false);
+                if (ReferenceEquals(group, SelectedGroup) || live.ContainsKey(group))
+                    _ = group.EnsureExtensionsLoadedAsync(forceRefresh: true);
+            }
+        }
+    }
+
+    internal async Task<IReadOnlyList<ExtensionReferenceViewModel>> FetchEnabledExtensionsAsync(Guid? teamId)
+    {
+        if (!gateway.SupportsUnifiedExtensions) return [];
+        var team = teamId ?? await ResolveTeamAsync();
+        if (team is not { } id) return [];
+        var list = new List<ExtensionReferenceViewModel>();
+        try
+        {
+            var mcps = (await gateway.AdminAsync(admin => admin.GetSharedMcpsAsync(id))).Entries;
+            foreach (var mcp in mcps)
+                if (mcp.IsEnabled) list.Add(ExtensionReferenceViewModel.FromMcp(mcp));
+        }
+        catch { /* ignore individual read error */ }
+        try
+        {
+            var skills = (await gateway.AdminAsync(admin => admin.GetSharedSkillsAsync(id))).Entries;
+            foreach (var skill in skills)
+                if (skill.Enabled) list.Add(ExtensionReferenceViewModel.FromSkill(skill));
+        }
+        catch { /* old Hub or unsupported */ }
+        return list;
     }
 
     /// <summary>

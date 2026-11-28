@@ -161,3 +161,34 @@ test('deleted instance settings and native credentials remove the route copies o
   await h.control.prepare(h.options);
   for (const file of ['settings.yaml', '.credentials.yaml']) await assert.rejects(readFile(path.join(h.state.home, file)), { code: 'ENOENT' });
 });
+
+test('dynamic on-demand mode allows updating mounted extensions in the same DSH_HOME on resume while legacy mode keeps rejecting', linuxOnly, async t => {
+  const h = await setup(t, []);
+  const skillAVersion = h.catalog.entries.find(e => e.extension_id === 'skill-a').definition_version;
+  const withSkillIntent = { catalog_version: h.catalog.version, extension_ids: ['skill-a'], definition_versions: { 'skill-a': skillAVersion } };
+  const emptyIntent = { catalog_version: h.catalog.version, extension_ids: [], definition_versions: {} };
+  const emptyState = await h.control.prepare({ ...h.options, intent: emptyIntent, allowDynamicExtensions: true });
+  assert.deepEqual(emptyState.skills, []);
+  // Legacy mode without allowDynamicExtensions still rejects changed selection in same home
+  await assert.rejects(h.control.prepare({
+    ...h.options,
+    intent: withSkillIntent,
+    allowDynamicExtensions: false,
+  }), { code: 'EXTENSIONS_CATALOG_CHANGED' });
+  // Unified dynamic mode cleanly updates skillRoot and extensions.json in the same home
+  const mounted = await h.control.prepare({
+    ...h.options,
+    intent: withSkillIntent,
+    allowDynamicExtensions: true,
+  });
+  assert.equal(mounted.home, emptyState.home);
+  assert.equal(mounted.skills.length, 1);
+  // Disabling back to empty also succeeds atomically
+  const cleared = await h.control.prepare({
+    ...h.options,
+    intent: emptyIntent,
+    allowDynamicExtensions: true,
+  });
+  assert.equal(cleared.home, emptyState.home);
+  assert.deepEqual(cleared.skills, []);
+});

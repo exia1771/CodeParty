@@ -1468,11 +1468,17 @@
     <!-- 提及候选行：好友显示头像与接入状态；文件显示类型图标、文件名与所在目录 -->
     <DataTemplate x:Key="MentionItemTemplate">
         <StackPanel>
-        <!-- “会话分支”分组标题：只在第一条分支上出现（2026-11-04 @分支） -->
+        <!-- “会话分支”与“扩展（MCP / Skill）”分组标题：只在各自第一条上出现 -->
         <TextBlock x:Name="BranchGroupLabel" Text="会话分支 · 选中后作为引用附在消息上" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
+        <TextBlock x:Name="McpGroupLabel" Text="MCP · 按需挂载，不唤醒好友" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
+        <TextBlock x:Name="SkillGroupLabel" Text="Skill · 按需加载，不唤醒好友" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
         <StackPanel Orientation="Horizontal">
             <Border x:Name="BranchIcon" Width="40" Height="40" CornerRadius="12" Background="{DynamicResource Brush.AccentSoft}" Visibility="Collapsed">
                 <controls:HubIcon Kind="Branch" Width="22" Height="22" Foreground="{DynamicResource Brush.AccentStrong}" />
+            </Border>
+            <Border x:Name="ExtensionIcon" Width="32" Height="32" CornerRadius="9" Background="{DynamicResource Brush.AccentSoft}" Visibility="Collapsed">
+                <TextBlock Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Foreground="{DynamicResource Brush.AccentStrong}" />
             </Border>
             <controls:Avatar x:Name="FriendAvatar" Size="40" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}"
                              EndColor="{Binding Member.EndColor}" ImageSource="{Binding Member.AvatarImage}" />
@@ -1483,7 +1489,7 @@
             <StackPanel Margin="8,0,0,0" VerticalAlignment="Center">
                 <TextBlock x:Name="Title" Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
                            TextTrimming="CharacterEllipsis" MaxWidth="240" />
-                <!-- 角色名不在这里显示，只给接入状态；文件给所在目录 -->
+                <!-- 角色名不在这里显示，只给接入状态；文件给所在目录；扩展给说明/版本 -->
                 <TextBlock x:Name="Subtitle" Text="{Binding Subtitle}" FontSize="11" Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" MaxWidth="240"
                            Visibility="{Binding Subtitle, Converter={StaticResource VisibleWhen}}" />
             </StackPanel>
@@ -1496,6 +1502,16 @@
             </DataTrigger>
             <DataTrigger Binding="{Binding StartsBranchGroup}" Value="True">
                 <Setter TargetName="BranchGroupLabel" Property="Visibility" Value="Visible" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsExtension}" Value="True">
+                <Setter TargetName="FriendAvatar" Property="Visibility" Value="Collapsed" />
+                <Setter TargetName="ExtensionIcon" Property="Visibility" Value="Visible" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StartsMcpGroup}" Value="True">
+                <Setter TargetName="McpGroupLabel" Property="Visibility" Value="Visible" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StartsSkillGroup}" Value="True">
+                <Setter TargetName="SkillGroupLabel" Property="Visibility" Value="Visible" />
             </DataTrigger>
             <DataTrigger Binding="{Binding IsFile}" Value="True">
                 <Setter TargetName="FriendAvatar" Property="Visibility" Value="Collapsed" />

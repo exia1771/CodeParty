@@ -153,10 +153,13 @@ internal static class FlatShellChecks
             Assert(!extensionsButton.IsVisible, "a fixture without a workspace should not expose workspace actions");
             foreach (var kind in new[] { "group", "direct", "task" })
             {
-                extensionsButton.DataContext = new { ShowsGroupTools = kind == "group", SelectedGroup = new
-                { IsDirect = kind == "direct", IsTaskConversation = kind == "task", WorkspaceSessions = new object() } };
-                Drain();
-                Assert(extensionsButton.IsVisible, $"{kind} chat hid the direct extensions entry");
+                foreach (var legacy in new[] { true, false })
+                {
+                    extensionsButton.DataContext = new { ShowsGroupTools = kind == "group", SelectedGroup = new
+                    { IsDirect = kind == "direct", IsTaskConversation = kind == "task", WorkspaceSessions = new object(), ShowsLegacySessionExtensions = legacy } };
+                    Drain();
+                    Assert(extensionsButton.IsVisible == legacy, $"{kind} chat exposed the wrong legacy session extension entry for unified={(!legacy)}");
+                }
             }
             extensionsButton.ClearValue(FrameworkElement.DataContextProperty);
             var editGroup = (Button)chat.FindName("EditGroupButton");

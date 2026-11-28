@@ -304,6 +304,7 @@ public static class MentionPicker
             }
 
             var matches = MatchMembers(query);
+            AddExtensions(matches, query, version);
             AddBranches(matches, query, version);
             if (GetRemoteSource(textBox) is { } remote && query.Length > 0)
             {
@@ -377,6 +378,42 @@ public static class MentionPicker
 
             if (matches.Count == 0) notice ??= "当前目录没有匹配的文件或文件夹。";
             ShowMatches(matches, query, loading: false, notice);
+        }
+
+        private void AddExtensions(List<MentionCandidate> matches, string query, int version)
+        {
+            if (GetBranchSource(textBox) is not { SupportsUnifiedExtensions: true } group) return;
+            if (group.NeedsExtensionsRefresh)
+            {
+                _ = LoadExtensionsAsync(group, version);
+            }
+
+            var available = group.AvailableExtensions;
+            if (available.Count == 0) return;
+
+            bool MatchesQuery(ViewModels.Chat.ExtensionReferenceViewModel ext) =>
+                query.Length == 0
+                || ext.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || (ext.Description is { Length: > 0 } desc && desc.Contains(query, StringComparison.OrdinalIgnoreCase))
+                || ext.KindLabel.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+            var mcps = available.Where(ext => ext.IsMcp && MatchesQuery(ext)).Take(20).ToList();
+            var mcpDupes = mcps.GroupBy(ext => ext.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            for (var index = 0; index < mcps.Count; index++)
+                matches.Add(MentionCandidate.ForExtension(mcps[index], index == 0, mcpDupes.Contains(mcps[index].DisplayName)));
+
+            var skills = available.Where(ext => ext.IsSkill && MatchesQuery(ext)).Take(20).ToList();
+            var skillDupes = skills.GroupBy(ext => ext.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            for (var index = 0; index < skills.Count; index++)
+                matches.Add(MentionCandidate.ForExtension(skills[index], index == 0, skillDupes.Contains(skills[index].DisplayName)));
+        }
+
+        private async Task LoadExtensionsAsync(ViewModels.GroupViewModel group, int version)
+        {
+            await group.EnsureExtensionsLoadedAsync();
+            if (version == refreshVersion && group.ExtensionsLoaded && textBox.IsLoaded) Refresh();
         }
 
         /// <summary>Non-active branches whose title contains the query, after friends; reads the list once on demand.</summary>
@@ -564,18 +601,23 @@ public static class MentionPicker
         }
 
         private static bool SameTarget(MentionCandidate left, MentionCandidate right) =>
-            left.IsFile == right.IsFile && left.IsBranch == right.IsBranch && (left.IsFile
+            left.IsFile == right.IsFile && left.IsBranch == right.IsBranch && left.IsExtension == right.IsExtension && (left.IsFile
                 ? string.Equals(left.RelativePath, right.RelativePath, StringComparison.OrdinalIgnoreCase)
                 : left.IsBranch ? left.Branch!.BranchId == right.Branch!.BranchId
+                : left.IsExtension ? left.Extension!.Kind == right.Extension!.Kind && left.Extension.Id == right.Extension.Id
                 : ReferenceEquals(left.Member, right.Member));
 
         private string HintFor(List<MentionCandidate> matches, string query)
         {
             var friends = matches.Count(candidate => candidate.IsFriend);
+            var mcpCount = matches.Count(candidate => candidate.IsMcp);
+            var skillCount = matches.Count(candidate => candidate.IsSkill);
             var branchCount = matches.Count(candidate => candidate.IsBranch);
-            var files = matches.Count - friends - branchCount;
+            var files = matches.Count - friends - mcpCount - skillCount - branchCount;
             var parts = new List<string>();
             if (friends > 0) parts.Add($"{friends} 位好友");
+            if (mcpCount > 0) parts.Add($"{mcpCount} 个 MCP");
+            if (skillCount > 0) parts.Add($"{skillCount} 个 Skill");
             if (branchCount > 0) parts.Add($"{branchCount} 个会话分支");
             if (files > 0) parts.Add($"{files} 个资源");
             var counts = string.Join(" · ", parts);
@@ -594,6 +636,16 @@ public static class MentionPicker
 
             var caret = textBox.CaretIndex;
             var start = anchor;
+            if (candidate.Extension is { } extension)
+            {
+                // An extension reference is structured (extension_mentions: id + version), so the typed "@…" becomes a chip, not text.
+                textBox.Select(start, caret - start);
+                InsertSelection(textBox, string.Empty);
+                GetBranchSource(textBox)?.AddExtensionReference(extension);
+                Close();
+                textBox.Focus();
+                return;
+            }
             if (candidate.Branch is { } branch)
             {
                 // A branch reference is structured (context_branch_ids), so the typed "@…" becomes a chip, not text.

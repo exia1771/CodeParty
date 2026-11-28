@@ -78,3 +78,10 @@ Route 合并同一好友的有效规则，以内部别名与工作描述而非�
 业务/持久化使用隔离真实 SQLite；适配与传输使用注入假 HTTP、回环代理，不让 CI 访问真实 Google。覆盖单活版本竞争、草稿测试、秘密零回读、预设复制、跨分支/跨租户资格、空/单候选/低置信、旧客户端能力解析、真正的桌面 RPC 和 MCP 工具清单。WPF 保持列表只读、编辑弹窗、代理旧状态与旧 Hub 降级。真实 API 可用性与生产密钥联调只有实际测试后才能标称已通过。
 
 真实服务宿主的隔离/重启回归使用 `python3 scripts/Test-TenantIsolation.py --executable <构建后的 HarnessHub.Service> --decision-only --output-dir <私有临时目录>`。它启动两个临时租户 worker，保存不同的合成 Provider 凭据、代理、预设与群规则；核对各自 SQLite 密文和独立密钥、网关不继承共享密钥路径、Unix 0600，以及重启后恢复并重新启用 Provider。此回归不调用真实 Provider；只有生成的 `result.json` 可作为普通测试结果分享，私有 `runtime/` 不属于交付附件。
+
+## 7. 客户端实验室开关与界面联动（2026-11-28）
+
+- 桌面客户端在全部设置 → **实验室**提供本地持久化的 `Decision API` 开关（存于本机应用数据目录 `client-labs.json`，默认关闭，不影响其他端与远端配置）。
+- 开关关闭或所连 Hub 未声明 `decision-api/1` 时：隐藏左侧 Decision 导航与搜索结果、隐藏聊天工具栏的群聊 Decision 规则按钮，并在网络设置中隐藏仅用于 Decision 的服务端出站代理卡片；**本机连接代理**始终保留可用。
+- 关闭实验室开关仅隐藏桌面入口，不删除已保存的 Provider/预设/群规则/服务端代理配置，也不自动停用服务端已激活的 Provider。
+- Provider 新建/编辑弹窗中的类型下拉由服务端 `Catalog.Types` 动态驱动，不支持删除 Provider（沿用单活启停契约）。

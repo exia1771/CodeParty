@@ -22,6 +22,7 @@ const fault = (code, nativeStage) => Object.assign(extensionFault(code), nativeS
 const sorted = values => [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 const referencesOf = mcp => [mcp.bearer_token_env, ...Object.values(mcp.headers_env ?? {}), ...Object.values(mcp.env ?? {})].filter(Boolean);
 const SKILL_REFUSED = 'HarnessHub 没有为这个会话导入这个 Skill。';
+const MCP_REFUSED = 'HarnessHub 已停用或未为这个会话启用该 MCP 服务。';
 
 /** An immutable copy of one skill directory: no links, at most 2048 entries / 32 MiB (as common/extensions.mjs hashes). */
 async function copyTree(source, target, budget = { count: 0, bytes: 0 }, depth = 0) {
@@ -75,7 +76,7 @@ export class ClaudeExtensions {
    * same session resumes with the same selection), the selected MCP servers beside the Hub, and the
    * options that keep everything else out. `env` is the environment Claude Code will expand ${VAR} from.
    */
-  async prepare({ intent, version, root, sessionId, env }) {
+  async prepare({ intent, version, root, sessionId, env, allowDynamicExtensions = false }) {
     if (!this.supported(version)) throw extensionFault('EXTENSIONS_UNSUPPORTED');
     if (!this.catalog) throw extensionFault('EXTENSIONS_UNCONFIRMED');
     const selected = selectExtensions(this.definitions, intent, this.catalog.version);
@@ -83,13 +84,18 @@ export class ClaudeExtensions {
     const versionOf = id => this.catalog.entries.find(entry => entry.extension_id === id).definition_version;
     const snapshot = digest(sorted(selected.map(item => `${item.extension_id}\n${versionOf(item.extension_id)}`)));
     const key = digest(`claude-session\n${sessionId}`);
-    const plugin = `hhx-${key.slice(0, 16)}`;
-    const sessionDir = path.join(root, key.slice(0, 32));
+    // In unified on-demand mode, each snapshot gets its own immutable plugin directory so a
+    // safe turn-boundary resume of the same sessionId can add/remove extensions cleanly.
+    const plugin = allowDynamicExtensions ? `hhx-${key.slice(0, 10)}-${snapshot.slice(0, 6)}` : `hhx-${key.slice(0, 16)}`;
+    const sessionDir = allowDynamicExtensions
+      ? path.join(root, `${key.slice(0, 24)}-${snapshot.slice(0, 12)}`)
+      : path.join(root, key.slice(0, 32));
     const skills = selected.filter(item => item.kind === 'skill');
     let manifest = null;
     try { manifest = JSON.parse(await readFile(path.join(sessionDir, 'extensions.json'), 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw fault('EXTENSIONS_UNCONFIRMED', 'extensions_prepare'); }
-    // A resumed session keeps the skills it was opened with; another selection needs a new session.
+    // A resumed session keeps the skills it was opened with; another selection needs a new session
+    // unless unified dynamic extensions explicitly requested a safe turn-boundary snapshot.
     if (manifest && (manifest.snapshot !== snapshot || manifest.plugin !== plugin || typeof manifest.staged !== 'object')) throw extensionFault('EXTENSIONS_CATALOG_CHANGED');
     const pluginPath = path.join(sessionDir, 'plugin');
     if (!manifest) {
@@ -133,7 +139,7 @@ export class ClaudeExtensions {
     const directories = skills.map(item => nativeExtensionName(item.extension_id));
     return { intent: { catalog_version: intent.catalog_version, extension_ids: sorted(intent.extension_ids),
       ...(intent.definition_versions != null ? { definition_versions: { ...intent.definition_versions } } : {}) },
-    mcpServers, names, plugin, pluginPath: skills.length ? pluginPath : null, directories,
+    mcpServers, names, allowedMcpServers: new Set(names), plugin, pluginPath: skills.length ? pluginPath : null, directories,
     skillNames: directories.map(name => `${plugin}:${name}`), staged: manifest.staged, skillItems: skills,
     // Names the Skill guard lets through; verify adds the names Claude itself lists for the admitted skills.
     allowed: new Set([...directories.map(name => `${plugin}:${name}`), ...directories]) };
@@ -147,16 +153,26 @@ export class ClaudeExtensions {
 
   /** SDK query options for a prepared selection (merged over the session's own options). */
   options(state) {
-    const guard = async input => {
+    const skillGuard = async input => {
       const skill = input?.tool_input?.skill;
       return typeof skill === 'string' && state.allowed.has(skill) ? {}
         : { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: SKILL_REFUSED } };
+    };
+    const mcpGuard = async input => {
+      const serverName = input?.mcp_server?.name
+        ?? (/^mcp__([^_]+(?:_[^_]+)*)__/.exec(input?.tool_name ?? '')?.[1] ?? null);
+      if (!serverName || !serverName.startsWith('hhx_')) return {};
+      return state.allowedMcpServers?.has(serverName) ? {}
+        : { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: MCP_REFUSED } };
     };
     return {
       mcpServers: { ...state.mcpServers },
       skills: [...state.skillNames],
       settings: { syncClaudeAiSkills: false, disableBundledSkills: true },
-      hooks: { PreToolUse: [{ matcher: 'Skill', hooks: [guard] }] },
+      hooks: { PreToolUse: [
+        { matcher: 'Skill', hooks: [skillGuard] },
+        { matcher: '^mcp__hhx_', hooks: [mcpGuard] },
+      ] },
       ...(state.pluginPath ? { plugins: [{ type: 'local', path: state.pluginPath, skipMcpDiscovery: true }], pluginDelivery: 'initialize' } : {}),
     };
   }

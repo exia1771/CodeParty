@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using HarnessHub.Contracts.Receivers;
 
 namespace HarnessHub.Contracts.Commands;
 
@@ -114,6 +115,14 @@ public sealed record SendMessageCommand
     [JsonPropertyName("branch_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? BranchId { get; init; }
+
+    /// <summary>
+    /// Structured @mcp / @skill references (1-16 distinct team extensions); omitted when null so existing
+    /// idempotency hashes and legacy servers stay compatible. Never wakes friends.
+    /// </summary>
+    [JsonPropertyName("extension_mentions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<MessageExtensionMentionInput>? ExtensionMentions { get; init; }
 }
 
 /// <summary>

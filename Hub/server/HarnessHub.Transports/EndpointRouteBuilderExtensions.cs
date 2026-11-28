@@ -75,6 +75,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { ReceiverBackgroundTaskTargets = false } };
                 if (context.Request.Headers[DesktopProtocol.BrowserPreviewsHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { ReceiverBrowserPreviews = false, ReceiverWebDrafts = false } };
+                if (context.Request.Headers[DesktopProtocol.UnifiedExtensionsHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { UnifiedExtensions = false, MessageExtensionMentions = false } };
                 return ApiResults.Data(context, view);
             });
 
@@ -168,6 +170,11 @@ public static class EndpointRouteBuilderExtensions
                     ?? throw Fail.Validation("The extension synchronization body is required.");
                 return ApiResults.Data(context, await extensions.SyncAsync(command, context.RequestAborted));
             }));
+
+        api.MapGet("/receiver-shared-skills/{skillId:guid}/bundle",
+            (Guid skillId, int version, Guid receiver_instance_id, IReceiverExtensionsService extensions, HttpContext context) =>
+                ApiResults.RunAsync(context, async () => ApiResults.Data(context,
+                    await extensions.GetSharedSkillBundleAsync(skillId, version, receiver_instance_id, context.RequestAborted))));
 
         api.MapGet("/receiver-skill-requests",
             (Guid receiver_instance_id, IReceiverSkillRequestService requests, HttpContext context) => ApiResults.RunAsync(context, async () =>

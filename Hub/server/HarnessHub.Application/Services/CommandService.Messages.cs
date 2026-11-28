@@ -90,6 +90,8 @@ public sealed partial class CommandService
                     context.RequireAdmin();
                     if (contextBranchIds is not null)
                         throw Application.Errors.Fail.Validation("Steering requires a message without branch references.", "steer_active_turn");
+                    if (command.ExtensionMentions is { Count: > 0 })
+                        throw Application.Errors.Fail.Validation("Steering requires a message without extension mentions.", "steer_active_turn");
                 }
                 var body = CommandValidation.Text(
                     context.Principal.IsAdmin ? (hasAttachments ? command.Body ?? string.Empty : command.Body) :
@@ -162,6 +164,7 @@ public sealed partial class CommandService
                     var sameReplyTarget =
                         command.ParentMessageId == existing.ReplyToMessageId ||
                         command.ParentMessageId == existing.ParentMessageId;
+                    var existingMentions = SharedSkillRules.ReadMessageMentions(existing.ExtensionMentionsJson);
                     var sameRequest =
                         string.Equals(existing.Body, body, StringComparison.Ordinal) &&
                         existing.ParentMessageId == parentMessageId &&
@@ -169,6 +172,7 @@ public sealed partial class CommandService
                         existing.TaskId == effectiveTaskId &&
                         existing.Mentions.OrderBy(m => m).SequenceEqual(mentions.OrderBy(m => m)) &&
                         (existing.ContextBranchIds ?? []).SequenceEqual(contextBranchIds ?? []) &&
+                        SharedSkillRules.SameMentions(existingMentions, command.ExtensionMentions) &&
                         existingHashes.SequenceEqual(hashes, StringComparer.Ordinal);
 
                     if (!sameRequest)
@@ -220,6 +224,7 @@ public sealed partial class CommandService
                 // Keep historical client-message replays above unchanged. Only new sends
                 // must not appear successful while omitting an explicitly addressed friend.
                 MessageAddressing.Validate(context, project, body, mentions, replyTarget);
+                var resolvedExtensionMentions = SharedSkillRules.ResolveMessageMentions(context.Session, project.TeamId, command.ExtensionMentions);
 
                 var authorConnector = !context.Principal.IsAdmin && context.Principal.ConnectorId is { } connectorId
                     ? context.Session.QueryNoTracking<Connector>().SingleOrDefault(connector =>
@@ -240,6 +245,8 @@ public sealed partial class CommandService
                     authorConnector is null ? null : ReceiverEndpointProfiles.DisplayName(context.Session, authorConnector));
                 var branch = ConversationBranches.Place(context, project, message);
                 if (contextBranchIds is not null) message.ReferenceBranches(contextBranchIds);
+                if (resolvedExtensionMentions is { Count: > 0 })
+                    message.ReferenceExtensions(ReceiverModelSettingsRules.Json(resolvedExtensionMentions));
                 var threadId = parentMessageId ?? message.Id;
                 var recipients = ResolveMessageRecipients(context, project, replyTarget, threadId, mentions, effectiveTaskId);
                 ConversationReceivers.PrepareDelivery(context, project, branch, recipients);
@@ -293,7 +300,7 @@ public sealed partial class CommandService
                 };
                 // Mark desktop attachments here so clients can retry the same request across Hub versions.
                 var autoSteer = !context.Principal.IsAdmin || (hasAttachments && command.SteerActiveTurn is null);
-                if (desktopSteer || (autoSteer && contextBranchIds is null && recipients.Count > 0))
+                if (desktopSteer || (autoSteer && contextBranchIds is null && resolvedExtensionMentions is null && recipients.Count > 0))
                     payload["steer_active_turn"] = true;
                 var messageEvent = context.Emit(
                     "message.created",

@@ -189,7 +189,7 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
 
     public event Action<Decisions.DecisionProjectRulesViewModel>? DecisionRulesRequested;
 
-    public bool ShowsDecisionGroupTool => ShowsGroupTools && main.SupportsDecisionApi && SelectedGroup is { ProjectId: not null };
+    public bool ShowsDecisionGroupTool => ShowsGroupTools && main.SupportsDecisionApi && main.AllSettings.IsDecisionApiEnabled && SelectedGroup is { ProjectId: not null };
 
     /// <summary>The pop-out docks its panel; there is no floating panel to close.</summary>
     public ICommand CloseOverviewCommand { get; }
@@ -302,7 +302,7 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
 
     private void OnMainPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs eventArgs)
     {
-        if (eventArgs.PropertyName is nameof(MainWindowViewModel.SupportsDecisionApi) or null or "")
+        if (eventArgs.PropertyName is nameof(MainWindowViewModel.SupportsDecisionApi) or nameof(MainWindowViewModel.ShowsDecisionGroupTool) or null or "")
         {
             OnPropertyChanged(nameof(ShowsDecisionGroupTool));
             CommandManager.InvalidateRequerySuggested();

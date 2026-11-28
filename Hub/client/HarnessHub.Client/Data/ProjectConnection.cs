@@ -27,6 +27,7 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
         // branch-sessions.md §4.1: the branch the user saw is the target; captured once so a retry sends the same request.
         message.ExpectedBranchId ??= shownBranch?.Invoke();
         var contextBranches = message.ContextBranchIds;
+        var extensionMentions = message.ExtensionReferences;
         var outgoing = message.Outgoing;
         var command = new SendMessageCommand
         {
@@ -36,7 +37,8 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
             // A reply to a reply names that reply; the service files it under the thread root.
             ParentMessageId = message.ReplyToMessageId ?? message.ParentMessageId,
             ContextBranchIds = contextBranches.Count > 0 ? contextBranches : null,
-            SteerActiveTurn = outgoing.Count == 0 && contextBranches.Count == 0 && !string.IsNullOrWhiteSpace(message.Body) ? true : null,
+            ExtensionMentions = extensionMentions.Count > 0 ? extensionMentions.Select(e => e.ToInput()).ToArray() : null,
+            SteerActiveTurn = outgoing.Count == 0 && contextBranches.Count == 0 && extensionMentions.Count == 0 && !string.IsNullOrWhiteSpace(message.Body) ? true : null,
             BranchId = message.ExpectedBranchId
         };
         var options = new CommandOptions { IdempotencyKey = $"msg-{clientId}" };
@@ -44,6 +46,8 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
         {
             var result = await gateway.MessageSendAsync<CommandResult<SendMessageResult>?>(async (commands, remote, meta) =>
             {
+                if (extensionMentions.Count > 0 && !(meta?.Entries.MessageExtensionMentions ?? gateway.SupportsMessageExtensionMentions))
+                    throw new ComposerAttachmentException("当前连接的 Hub 不支持聊天 @ MCP/Skill 扩展引用；请移除扩展标签或升级 Hub 后再发送。");
                 if (outgoing.Count > 0)
                     message.UseAttachmentStaging ??= remote is not null && meta?.Entries.AttachmentStaging == true;
                 if (message.UseAttachmentStaging == true)
@@ -78,6 +82,10 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
         {
             return new SendOutcome(SendState.Failed, Error: "会话分支刚刚发生变化，这条没有发出", BranchConflict: true);
         }
+        catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.VersionConflict && extensionMentions.Count > 0)
+        {
+            return new SendOutcome(SendState.Failed, Error: "所选扩展已停用、删除或版本已更新，原文和标签已保留，请移除或重新 @ 选择后再发送。", RestoreDraft: true);
+        }
         catch (DesktopTransportException exception)
         {
             return new SendOutcome(SendState.Failed,
@@ -85,7 +93,7 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
         }
         catch (ComposerAttachmentException exception)
         {
-            return new SendOutcome(SendState.Failed, Error: exception.Message);
+            return new SendOutcome(SendState.Failed, Error: exception.Message, RestoreDraft: extensionMentions.Count > 0);
         }
         catch (Exception exception)
         {
@@ -1540,6 +1548,8 @@ public sealed partial class ProjectConnection : IDisposable
     private void ApplyReferences(MessageItemViewModel item, MessageView message)
     {
         ApplySteeringReceipt(item);
+        if (message.ExtensionMentions is { Count: > 0 } extensions)
+            item.ExtensionReferences = extensions.Select(ExtensionReferenceViewModel.FromView).ToArray();
         if (message.ContextBranchIds is not { Count: > 0 } references) return;
         item.ContextBranchIds = references;
         item.ContextBranchText = branches.DescribeReferences(references);

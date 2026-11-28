@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using HarnessHub.Application.Abstractions;
 using HarnessHub.Application.Errors;
@@ -74,14 +76,34 @@ internal static class SharedMcpRules
     }
 
     internal static string ExtensionId(SharedMcp row) => $"{Prefix}{row.Id:N}-v{row.Version.ToString(CultureInfo.InvariantCulture)}";
-    internal static SharedMcpView View(SharedMcp row) => new()
-    {
-        McpId = row.Id, TeamId = row.TeamId, Version = row.Version, ExtensionId = ExtensionId(row), DisplayName = row.DisplayName,
-        Description = row.Description, Mcp = ReceiverModelSettingsRules.Read<McpConfiguration>(row.ConfigurationJson)!
-    };
 
-    internal static IReadOnlyList<SharedMcpView> Catalog(IDataSession session, Guid teamId) => session.QueryNoTracking<SharedMcp>()
-        .Where(row => row.TeamId == teamId && row.DeletedAt == null).OrderBy(row => row.CreatedAt).ThenBy(row => row.Id).ToList().Select(View).ToArray();
+    internal static string DefinitionVersion(McpConfiguration configuration) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(ReceiverModelSettingsRules.Json(configuration))));
+
+    internal static SharedMcpView View(SharedMcp row, bool includeUnifiedMetadata = true)
+    {
+        var mcp = ReceiverModelSettingsRules.Read<McpConfiguration>(row.ConfigurationJson)!;
+        return new SharedMcpView
+        {
+            McpId = row.Id,
+            TeamId = row.TeamId,
+            Version = row.Version,
+            ExtensionId = ExtensionId(row),
+            DisplayName = row.DisplayName,
+            Description = row.Description,
+            Enabled = includeUnifiedMetadata ? row.Enabled : null,
+            DefinitionVersion = includeUnifiedMetadata ? DefinitionVersion(mcp) : null,
+            Mcp = mcp
+        };
+    }
+
+    internal static IReadOnlyList<SharedMcpView> Catalog(IDataSession session, Guid teamId, bool enabledOnly = false, bool includeUnifiedMetadata = true) =>
+        session.QueryNoTracking<SharedMcp>()
+            .Where(row => row.TeamId == teamId && row.DeletedAt == null && (!enabledOnly || row.Enabled))
+            .OrderBy(row => row.CreatedAt).ThenBy(row => row.Id)
+            .ToList()
+            .Select(row => View(row, includeUnifiedMetadata))
+            .ToArray();
 
     internal static Guid ConnectorTeam(IDataSession session, Guid connectorId)
     {
@@ -121,7 +143,7 @@ internal static class SharedMcpRules
         if (parsed.Any(entry => !entry.Valid)) return false;
         var teamId = ConnectorTeam(session, connectorId);
         var requestedIds = parsed.Select(entry => entry.Id).Distinct().ToArray();
-        var rows = session.QueryNoTracking<SharedMcp>().Where(row => row.TeamId == teamId && row.DeletedAt == null && requestedIds.Contains(row.Id)).ToDictionary(row => row.Id);
+        var rows = session.QueryNoTracking<SharedMcp>().Where(row => row.TeamId == teamId && row.DeletedAt == null && row.Enabled && requestedIds.Contains(row.Id)).ToDictionary(row => row.Id);
         return parsed.All(entry => rows.TryGetValue(entry.Id, out var row) && row.Version == entry.Version &&
             catalog.Entries.Any(option => option.ExtensionId == entry.Value && option.Kind == "mcp"));
     }

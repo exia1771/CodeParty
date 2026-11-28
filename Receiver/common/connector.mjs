@@ -29,6 +29,7 @@ import { hasInteractionOutput, PLAN_CONTINUATION_PROMPT, planContinuationAllowed
 import { upstreamRetryDelay, UPSTREAM_RECOVERY_PROMPT } from './upstream-recovery.mjs';
 import { collectSecretValues, secretRedactor } from './secret-redaction.mjs';
 import { ExtensionControl, failedExtensionReceipt } from './extension-control.mjs';
+import { OnDemandExtensionManager, formatExplicitExtensionPrompt } from './on-demand-extensions.mjs';
 import { WorkspaceResourcesControl } from './workspace-resources.mjs';
 import { workspaceIntentChanges, newerWorkspaceIntent, WorkspaceIntentSubscription } from './workspace-intents.mjs';
 import { selectExtensions } from './extensions.mjs';
@@ -36,7 +37,7 @@ import { GitWorktreeProbe, prepareWorkspaceSession, resolveWorkspace, sameWorksp
   writeWorkspaceSession } from './workspace.mjs';
 import { ReceiverEndpointProfileSync } from './endpoint-profile.mjs';
 import { createMemoryStore } from './memory-store.mjs';
-import { normalizeMemoryRoot, resolveMemoryRoot } from './local-collaboration-tools.mjs';
+import { clearExtensionTurnStamp, consumeExtensionActivationRequests, normalizeMemoryRoot, resolveMemoryRoot, writeExtensionTurnStamp } from './local-collaboration-tools.mjs';
 import { HarnessUpdateManager } from './harness-updates.mjs';
 
 const TTL = 90;
@@ -216,6 +217,7 @@ export class Connector {
       authReferences: { tokenEnv: config.hub.tokenEnv === null ? null : config.hub.tokenEnv ?? 'HARNESSHUB_TOKEN',
         credentialEnv: config.hub.credentialEnv === null ? null : config.hub.credentialEnv ?? 'HARNESSHUB_RECEIVER_CREDENTIAL' },
       protectedNames: [config.hub.tokenEnv, config.hub.credentialEnv], onChange: definitions => this.runtime.updateExtensions?.(definitions) });
+    this.onDemandExtensions = new OnDemandExtensionManager({ extensions: this.extensions, stateDir: store.dir });
     this.costLedger = new CostLedger(store, config.prices ?? []);
     this.costSync = new CostSync(this.costLedger);
     this.usageLedger = new UsageLedger(store.dir);
@@ -573,7 +575,8 @@ export class Connector {
     this.costSync.configure(meta.entries?.receiver_lifetime_costs === true, meta.hub_instance_id ?? null, this.instanceId);
     this.quotaSync.configure(meta.entries?.receiver_quotas === true, meta.hub_instance_id ?? null, this.instanceId);
     this.extensions.configure(meta.entries?.receiver_extensions === true, meta.hub_instance_id ?? null,
-      this.nativeReady && this.runtime.extensionsSupported?.() === true, meta.entries?.receiver_shared_mcp === true);
+      this.nativeReady && this.runtime.extensionsSupported?.() === true, meta.entries?.receiver_shared_mcp === true,
+      meta.entries?.unified_extensions === true);
     this.resources.configure(meta.entries?.receiver_workspace_resources === true, meta.hub_instance_id ?? null);
     this.configureWorkspaceSubscription();
     // Read with the token first: only an instance that accepts it may take over local
@@ -1161,7 +1164,14 @@ export class Connector {
         ({ sessionId: resume, error: resumeError } = resumeCandidate(entry,
           { actualPath: resolved.nativePath, canResume: intent.permissionMode != null || entry?.permissionMode !== 'full_access' }));
       }
-      if (!effectiveExtensions && this.extensions.enabled && this.extensions.exclusive) {
+      if (this.extensions.unifiedEnabled && this.extensions.exclusive && !intent.extensions) {
+        // Unified on-demand mode: open sessions with ZERO user MCPs/Skills (only system Hub channels).
+        effectiveExtensions = {
+          catalog_version: this.extensions.catalog.version,
+          extension_ids: [],
+          definition_versions: {},
+        };
+      } else if (!effectiveExtensions && this.extensions.enabled && this.extensions.exclusive) {
         const savedExtensions = restartThread ? (branch ? previousHistory : previous?.workspaceReceipt)?.extensions : null;
         if (!restartThread || savedExtensions?.state === 'applied') effectiveExtensions = {
           catalog_version: savedExtensions?.catalog_version ?? this.extensions.catalog.version,
@@ -1175,7 +1185,10 @@ export class Connector {
       route.steeredInput = null;
       // Reopening the same native session must not close it first: DSH reattaches an
       // active session and rejects resume for one it has just closed.
-      if (old && old !== resume) await this.runtime.close(old, { keepNative: Boolean(branch) });
+      if (old && old !== resume) {
+        this.onDemandExtensions.forgetSession(old);
+        await this.runtime.close(old, { keepNative: Boolean(branch) });
+      }
       if (!currentIntent()) return;
       openingSession = true;
       // Workspace readiness remains independent of a later model-setting request.
@@ -2226,7 +2239,8 @@ export class Connector {
 
   async syncExtensions() {
     this.extensions.configure(this.interactionEntries?.receiver_extensions === true, this.store.hubInstanceId,
-      this.nativeReady && this.runtime.extensionsSupported?.() === true, this.interactionEntries?.receiver_shared_mcp === true);
+      this.nativeReady && this.runtime.extensionsSupported?.() === true, this.interactionEntries?.receiver_shared_mcp === true,
+      this.interactionEntries?.unified_extensions === true);
     await this.extensions.sync({ hub: this.hub, instanceId: this.instanceId, renew: () => this.renew() });
     for (const route of this.routes.values()) await this.validateExtensionSelection(route);
   }
@@ -2234,6 +2248,8 @@ export class Connector {
   async validateExtensionSelection(route, { inputBoundary = false } = {}) {
     if (!this.extensions.enabled || !this.current(route) || route.workspace?.receipt?.state !== 'ready'
       || !route.workspace.receipt.extensions || route.workspaceApplying || route.waiting.size || route.executing && !inputBoundary) return true;
+    // Unified on-demand mode reconciles disabled/changed items cleanly at the next turn boundary without freezing the route.
+    if (this.extensions.unifiedEnabled && !route.binding.workspace?.extensions) return true;
     let intent;
     try {
       const workspace = this.desiredWorkspace(route);
@@ -2555,7 +2571,8 @@ export class Connector {
     const localContext = this.store.installationId && this.store.hubInstanceId && this.harness.kind && !agentIdInvalid && !memoryRootInvalid
       ? { ...this.workspaceIds(route), branchId, generation,
           ...(agentId ? { agentId, memoryRoot } : {}),
-          receiverInstanceId: this.instanceId, requestId: route.binding.workspace?.request_id ?? null }
+          receiverInstanceId: this.instanceId, requestId: route.binding.workspace?.request_id ?? null,
+          ...(this.extensions?.unifiedEnabled ? { unifiedExtensions: true } : {}) }
       : null;
     return { projectId: route.binding.project.project_id, membershipId: route.binding.membershipId,
       agentId: route.binding.agentId, connectorId: route.binding.connectorId,
@@ -3526,6 +3543,126 @@ export class Connector {
     // compaction or lost session is a reason to send it once again as well.
     route.memoryContextThread = null;
     route.memoryContextSignature = null;
+    const extSession = this.onDemandExtensions?.sessions?.get(threadId);
+    if (extSession) extSession.directorySignature = null;
+  }
+
+  async prepareUnifiedExtensionsForTurn(route, threadId, sourceMessage, { isFollowup = false } = {}) {
+    if (!this.extensions.unifiedEnabled || !threadId) return { promptPrefix: null, threadId };
+    const mentions = !isFollowup && Array.isArray(sourceMessage?.extension_mentions) ? sourceMessage.extension_mentions : [];
+    const nativeSupported = this.nativeReady && this.runtime.extensionsSupported?.() === true;
+    const supportsContentLoadedSkill = this.harness.kind === 'antigravity';
+    let currentThreadId = threadId;
+
+    const prep = await this.onDemandExtensions.prepareForMessage({
+      threadId: currentThreadId,
+      mentions,
+      hub: this.hub,
+      instanceId: this.instanceId,
+      hubInstanceId: this.store.hubInstanceId,
+      connectorId: this.extensions.connectorId ?? route.binding.connectorId,
+      nativeSupported,
+      supportsContentLoadedSkill,
+      canReconfigureSafely: () => {
+        if (this.hasBackgroundContinuation(route)) {
+          return { ok: false, code: 'busy_background_tasks', reason: '当前会话有后台任务仍在运行，暂不重建原生会话，未强杀后台任务' };
+        }
+        return { ok: true };
+      },
+      applyNativeSelection: async ({ definitions, intent }) => {
+        this.runtime.updateExtensions?.(definitions);
+        const resolved = route.workspaceResolved;
+        const cwd = resolved?.nativePath ?? this.native.workspace;
+        const permissionMode = route.binding.workspace?.permission_mode ?? this.runtime.getPermissionMode?.(currentThreadId) ?? undefined;
+        const previousThreadId = currentThreadId;
+        const confirmedNoHistory = this.runtime.hasThreadHistory?.(previousThreadId) === false
+          || (this.branchesOn?.() && route.branch && this.store.binding?.(this.routeKey(route))?.branchSessions?.[route.branch.branchId]?.noHistory === true);
+        let closedPrevious = false;
+        const verifyAppliedReceipt = reopened => {
+          const applied = this.runtime.getExtensionsReceipt?.(reopened);
+          const expectedIds = [...intent.extension_ids].sort();
+          const actualIds = Array.isArray(applied?.extension_ids) ? [...applied.extension_ids].sort() : null;
+          return Boolean(applied && applied.state === 'applied' && applied.catalog_version === intent.catalog_version
+            && actualIds && JSON.stringify(actualIds) === JSON.stringify(expectedIds));
+        };
+        try {
+          if (confirmedNoHistory) {
+            // Empty-history threads (e.g. Codex 0.172 before any input is submitted) have no durable rollout
+            // so thread/resume returns -32600. Replace ONLY when explicitly confirmed noHistory, updating route & store.
+            const replacement = await this.runtime.open({
+              savedThreadId: null,
+              cwd,
+              ...(permissionMode ? { permissionMode } : {}),
+              extensions: intent,
+              allowDynamicExtensions: true,
+              ...this.openSettings(route),
+              ...this.nativeRouteOptions(route),
+            });
+            if (!verifyAppliedReceipt(replacement)) {
+              await this.runtime.close(replacement).catch(() => {});
+              throw Object.assign(fault('EXTENSIONS_UNCONFIRMED'), { nativeInputNotSubmitted: true });
+            }
+            await this.runtime.close(previousThreadId).catch(() => {});
+            closedPrevious = true;
+            currentThreadId = replacement;
+            route.threadId = replacement;
+            route.settingsThreadId = replacement;
+            route.threadResumed = null;
+            const prev = this.store.binding?.(this.routeKey(route));
+            if (prev) await this.store.setBinding?.(this.routeKey(route), { ...prev, sessionId: replacement });
+            await this.rememberBranchThread?.(route, replacement, { noHistory: this.harness.newThreadsHaveHistory !== true });
+            return replacement;
+          }
+          await this.runtime.close(previousThreadId, { keepNative: true });
+          closedPrevious = true;
+          const reopened = await this.runtime.open({
+            savedThreadId: previousThreadId,
+            cwd,
+            ...(permissionMode ? { permissionMode } : {}),
+            extensions: intent,
+            allowDynamicExtensions: true,
+            ...this.openSettings(route),
+            ...this.nativeRouteOptions(route),
+          });
+          const actuallyResumed = reopened === previousThreadId && (this.runtime.wasResumed?.(reopened) ?? true);
+          if (!actuallyResumed) {
+            await this.runtime.close(reopened).catch(() => {});
+            throw Object.assign(fault('EXTENSIONS_UNCONFIRMED'), { nativeInputNotSubmitted: true });
+          }
+          if (!verifyAppliedReceipt(reopened)) {
+            await this.runtime.close(reopened).catch(() => {});
+            throw Object.assign(fault('EXTENSIONS_UNCONFIRMED'), { nativeInputNotSubmitted: true });
+          }
+          currentThreadId = reopened;
+          return reopened;
+        } catch (error) {
+          if (closedPrevious) {
+            this.onDemandExtensions.forgetSession(previousThreadId);
+            if (route.threadId === previousThreadId) route.threadId = null;
+          }
+          throw Object.assign(error, { nativeInputNotSubmitted: true });
+        }
+      },
+    });
+
+    // Never submit a new turn to a session that still holds disabled tools because background tasks deferred teardown.
+    if (prep.deferred && (prep.removed?.length ?? 0) > 0) {
+      throw Object.assign(fault('EXTENSIONS_DISABLE_DEFERRED'), { nativeInputNotSubmitted: true, retryable: true });
+    }
+    // Fail closed when native close/resume/verification failed so we never send input to a closed or unverified session.
+    if (prep.ok === false && !prep.deferred && prep.nativeError) {
+      throw Object.assign(prep.nativeError, { nativeInputNotSubmitted: true });
+    }
+
+    const parts = [];
+    const directoryNote = this.onDemandExtensions.formatDirectoryMetadata(currentThreadId);
+    if (directoryNote) parts.push(directoryNote);
+    const explicitNote = formatExplicitExtensionPrompt(prep);
+    if (explicitNote) parts.push(explicitNote);
+    if (prep.deferred && prep.reason) {
+      parts.push(`[扩展重配延期提示] ${prep.reason}`);
+    }
+    return { promptPrefix: parts.length > 0 ? parts.join('\n\n') : null, threadId: currentThreadId, prep };
   }
 
   personaSnapshot(route) {
@@ -4106,6 +4243,12 @@ export class Connector {
           : { state: 'unknown', reason: 'lease_or_route_changed' });
         return;
       }
+      let unifiedExtPrefix = null;
+      if (this.extensions.unifiedEnabled) {
+        const preparedExt = await this.prepareUnifiedExtensionsForTurn(route, route.threadId, route.sourceMessage, { isFollowup: Boolean(followup) });
+        if (followup && preparedExt.threadId !== followup.source.threadId) followup.source.threadId = preparedExt.threadId;
+        unifiedExtPrefix = preparedExt.promptPrefix;
+      }
       // The source of this turn's background tasks and of later follow-ups.
       const sourceMessage = route.sourceMessage;
       route.currentSource = followup?.source ?? { item, taskId: route.sourceTaskId, threadId: route.threadId,
@@ -4127,18 +4270,76 @@ export class Connector {
       // A follow-up's source already replied in an earlier turn: only newer replies count for it.
       const replies = outputs => (outputs.items ?? []).filter(output => output.counts_as_reply === true).length;
       const repliedBefore = followup ? replies(await readOutputs()) : 0;
-      const inputThread = route.threadId;
+      let inputThread = route.threadId;
       const inputGeneration = route.binding.workspace?.generation;
       const inputPermissionEpoch = route.permissionEpoch ?? 0;
       const work = this.workSync.enabled ? this.workFor(route) : null;
       const planBefore = work?.planObservations;
       const canContinue = () => !sourceStopped && this.current(route) && route.threadId === inputThread
         && route.binding.workspace?.generation === inputGeneration;
-      const memoriedInput = await this.withLocalMemory(route, text);
+      const baseMemoriedInput = await this.withLocalMemory(route, text);
+      const memoriedInput = unifiedExtPrefix ? `${unifiedExtPrefix}\n\n${baseMemoriedInput}` : baseMemoriedInput;
       if (!canContinue()) throw Object.assign(fault('PARTICIPATION_STALE'), { nativeInputNotSubmitted: true, retryable: true });
-      let result = await prompt(memoriedInput, inputThread, inputGeneration);
+      const turnActionId = actionIdOf(item.eventId);
+      const turnBranchId = this.branchId(route) ?? route.binding.workspace?.branch_id ?? null;
+      if (this.extensions.unifiedEnabled) {
+        const catalogVersions = Object.fromEntries(
+          this.extensions.enabledCatalogMetadata()
+            .filter(entry => typeof entry.definition_version === 'string' && entry.definition_version)
+            .map(entry => [`${entry.kind}:${entry.id}`, entry.definition_version]),
+        );
+        await writeExtensionTurnStamp(this.store.dir, {
+          projectId: id,
+          membershipId: route.binding.membershipId,
+          branchId: turnBranchId,
+          generation: inputGeneration ?? 0,
+          actionId: turnActionId,
+          catalogVersions,
+        });
+      }
+      let result;
+      try {
+        result = await prompt(memoriedInput, inputThread, inputGeneration);
+      } finally {
+        if (this.extensions.unifiedEnabled) {
+          await clearExtensionTurnStamp(this.store.dir, {
+            projectId: id,
+            membershipId: route.binding.membershipId,
+            branchId: turnBranchId,
+          });
+        }
+      }
       if (!canContinue() && result.status !== 'completed') throw fault('OUTPUT_RECONCILIATION_CANCELLED');
       let followedUp = false;
+      if (this.extensions.unifiedEnabled && !permissionDenied && ['completed', 'interrupted'].includes(result.status) && canContinue()) {
+        const activationRequests = await consumeExtensionActivationRequests(this.store.dir, {
+          projectId: id,
+          membershipId: route.binding.membershipId,
+          branchId: turnBranchId,
+          generation: inputGeneration ?? 0,
+          actionId: turnActionId,
+        });
+        if (activationRequests.length > 0 && !steerMayHaveSubmitted && this.leaseValid() && !route.frozen
+          && this.workspaceReady(route) && this.nativePermissionAuthorized(route)
+          && !route.waiting.size && !this.queueCounts(route).queued
+          && (route.permissionEpoch ?? 0) === inputPermissionEpoch && sameRunningModel()) {
+          if (operation) {
+            if (route.operation === operation) route.operation = null;
+            const approval = operation.approval;
+            operation = null;
+            await approval.close(result.status === 'completed' ? 'completed' : 'cancelled');
+          }
+          const activated = await this.prepareUnifiedExtensionsForTurn(route, route.threadId,
+            { extension_mentions: activationRequests }, { isFollowup: false });
+          inputThread = activated.threadId;
+          if (route.currentSource) route.currentSource.threadId = inputThread;
+          followedUp = true;
+          this.log.info('on-demand-extension-continuation', { eventId: item.eventId, count: activationRequests.length });
+          const continuationText = `${activated.promptPrefix ?? '[按需扩展核验已完成]'}\n\n`
+            + '继续处理刚才的请求。以上是你请求按需加载的扩展核验结果；请先核对已有进展，不要重复已执行的操作或已发出的消息，直接完成剩余步骤。';
+          result = await prompt(continuationText, inputThread, inputGeneration);
+        }
+      }
       const canRecoverReview = () => !steerMayHaveSubmitted && canContinue() && this.leaseValid()
         && !route.frozen && this.workspaceReady(route) && this.nativePermissionAuthorized(route)
         && !route.waiting.size && !this.queueCounts(route).queued

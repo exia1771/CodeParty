@@ -90,6 +90,14 @@ public sealed record MetaEntriesView
     public bool ReceiverSharedMcp { get; init; }
     [JsonPropertyName("receiver_extensions")]
     public bool ReceiverExtensions { get; init; }
+    /// <summary>Unified team-scoped MCP/Skill catalog with persistent enable toggles and on-demand loading.</summary>
+    [JsonPropertyName("unified_extensions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UnifiedExtensions { get; init; }
+    /// <summary>Messages accept and return structured extension_mentions (id + version snapshots).</summary>
+    [JsonPropertyName("message_extension_mentions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MessageExtensionMentions { get; init; }
     [JsonPropertyName("task_acceptance_cards")]
     public bool TaskAcceptanceCards { get; init; }
     [JsonPropertyName("interaction_markdown")]

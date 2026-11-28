@@ -114,3 +114,50 @@ test('shared stdio without a usable local command is unavailable before native t
     extension_ids: [definitions[0].extension_id] }, '0.166.0-alpha.5.1'), { code: 'EXTENSIONS_UNAVAILABLE' });
   assert.equal(f.rpc.calls.some(call => call.method === 'thread/start'), false);
 });
+
+test('extraRoots only exposes selected skill roots and clears them on empty selection', async t => {
+  const f = await fixture(t);
+  await f.native.prepare(f.request, f.root, { ...f.intent, extension_ids: [] }, '0.166.0-alpha.5.1');
+  const firstCall = f.rpc.calls.find(call => call.method === 'skills/extraRoots/set');
+  assert.deepEqual(firstCall.params.extraRoots, []);
+  await f.native.prepare(f.request, f.root, { ...f.intent, extension_ids: ['chosen-skill'] }, '0.166.0-alpha.5.1');
+  const secondCall = f.rpc.calls.filter(call => call.method === 'skills/extraRoots/set').at(-1);
+  assert.deepEqual(secondCall.params.extraRoots, [f.root]);
+});
+
+test('Codex 0.172.0 is admitted while unknown versions stay rejected, and dynamic mode preserves multi-thread extraRoots union', async t => {
+  const f = await fixture(t);
+  assert.equal(f.native.supported('0.172.0'), true);
+  assert.equal(f.native.supported('0.173.0'), false);
+
+  const rootB = await mkdtemp(path.join(os.tmpdir(), 'hh-codex-ext-b-'));
+  t.after(() => rm(rootB, { recursive: true, force: true }));
+  const skillB = path.join(rootB, 'second', 'SKILL.md');
+  await mkdir(path.dirname(skillB));
+  await writeFile(skillB, 'Second synthetic Skill.');
+  const unionDefs = await loadExtensionDefinitions([
+    ...f.definitions,
+    { extension_id: 'second-skill', kind: 'skill', display_name: 'Second Skill', skill: { path: skillB } },
+  ]);
+  const dynamicExt = new CodexExtensions(unionDefs);
+  f.rpc.skills = [
+    { path: f.selected, name: 'chosen-skill', enabled: true },
+    { path: skillB, name: 'second-skill', enabled: true },
+  ];
+  const stateA = await dynamicExt.prepare(f.request, f.root, {
+    catalog_version: dynamicExt.catalog.version,
+    extension_ids: ['chosen-skill'],
+    definition_versions: { 'chosen-skill': dynamicExt.catalog.entries.find(e => e.extension_id === 'chosen-skill').definition_version },
+  }, '0.172.0', { allowDynamicExtensions: true });
+  const rootsCall = f.rpc.calls.filter(call => call.method === 'skills/extraRoots/set').at(-1);
+  assert.deepEqual(rootsCall.params.extraRoots, [f.root, rootB].sort());
+  assert.equal(stateA.config.skills.config.find(s => s.path === f.selected).enabled, true);
+  assert.equal(stateA.config.skills.config.find(s => s.path === skillB).enabled, false);
+  // Another thread adding a third root to global skills/list does not invalidate Thread A's verify as long as chosen-skill stays present
+  f.rpc.status = [f.rpc.status[0], f.rpc.status[1], { name: 'ambient', tools: {} }];
+  f.rpc.skills.push({ path: path.join(rootB, 'third', 'SKILL.md'), name: 'third-skill', enabled: true });
+  assert.equal((await dynamicExt.verify(f.request, 'thread-a', stateA)).state, 'applied');
+  // Removing Thread A's own selected skill DOES fail with EXTENSIONS_CHANGED
+  f.rpc.skills = f.rpc.skills.filter(s => s.path !== f.selected);
+  await assert.rejects(dynamicExt.verify(f.request, 'thread-a', stateA), { code: 'EXTENSIONS_CHANGED' });
+});

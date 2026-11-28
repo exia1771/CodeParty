@@ -1,5 +1,7 @@
 // These tools are hosted by the Receiver, not the Hub. All route IDs and the
 // actual workspace/memory root are supplied by the native session binding.
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createMemoryStore, defaultMemoryRoot, MEMORY_SCOPES } from './memory-store.mjs';
 import { isWsl, mountedDrivePath, windowsDrivePath } from './workspace.mjs';
@@ -74,6 +76,7 @@ export function readLocalContext(env, projectId, membershipId, { platform = proc
       ...(memoryRoot ? { memoryRoot } : {}),
       receiverInstanceId: typeof value.receiverInstanceId === 'string' && UUID.test(value.receiverInstanceId) ? value.receiverInstanceId : null,
       requestId: typeof value.requestId === 'string' && UUID.test(value.requestId) ? value.requestId : null,
+      ...(value.unifiedExtensions === true ? { unifiedExtensions: true } : {}),
     };
   } catch { return null; }
 }
@@ -135,6 +138,146 @@ export const WEB_ARTIFACT_TOOLS = [
 
 const memoryNames = new Set(MEMORY_TOOLS.map(tool => tool.name));
 export const isMemoryTool = name => memoryNames.has(name);
+
+const SHA256_HEX = /^[a-f0-9]{64}$/;
+
+export const EXTENSION_ACTIVATION_TOOLS = [
+  {
+    name: 'extension_activate',
+    description: 'Request Receiver-owned on-demand activation of an enabled Hub MCP or Skill at the safe turn boundary. Pure control plane: never proxies external MCP tool calls or reads secrets. Must pass the exact 64-hex definition_version from the available catalog metadata. End the current turn after requesting so the Receiver verifies and mounts the extension before one bounded continuation.',
+    inputSchema: schema({
+      kind: { type: 'string', enum: ['mcp', 'skill'], description: 'Extension kind from the available catalog metadata.' },
+      id: text('Extension UUID from the available catalog metadata.'),
+      definition_version: text('Required 64-hex definition_version digest from the available catalog metadata to pin exact definition identity.'),
+      reason: text('Optional short reason for requesting activation.'),
+    }, ['kind', 'id', 'definition_version']),
+  },
+];
+
+export const isExtensionActivationTool = name => name === 'extension_activate';
+
+export function extensionActivationPath(stateDir, { projectId, membershipId, branchId = null }) {
+  const key = createHash('sha256').update(`${projectId ?? ''}\n${membershipId ?? ''}\n${branchId ?? ''}`).digest('hex').slice(0, 32);
+  return path.join(stateDir, 'extension-activations', `${key}.json`);
+}
+
+export function extensionTurnStampPath(stateDir, { projectId, membershipId, branchId = null }) {
+  const key = createHash('sha256').update(`${projectId ?? ''}\n${membershipId ?? ''}\n${branchId ?? ''}`).digest('hex').slice(0, 32);
+  return path.join(stateDir, 'extension-activations', `turn-${key}.json`);
+}
+
+/** Records trusted active-turn binding (generation + source actionId + optional catalogVersions snapshot) before submitting a native prompt. */
+export async function writeExtensionTurnStamp(stateDir, { projectId, membershipId, branchId = null, generation = 0, actionId, catalogVersions = null }) {
+  if (!stateDir || !projectId || !membershipId || !actionId) return;
+  const target = extensionTurnStampPath(stateDir, { projectId, membershipId, branchId });
+  await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  const temp = `${target}.${randomUUID()}.tmp`;
+  await writeFile(temp, JSON.stringify({
+    projectId,
+    membershipId,
+    branchId: branchId ?? null,
+    generation,
+    actionId,
+    ...(catalogVersions && typeof catalogVersions === 'object' ? { catalogVersions } : {}),
+    started_at: new Date().toISOString(),
+  }), { mode: 0o600 });
+  await rename(temp, target);
+}
+
+export async function clearExtensionTurnStamp(stateDir, { projectId, membershipId, branchId = null }) {
+  if (!stateDir || !projectId || !membershipId) return;
+  await unlink(extensionTurnStampPath(stateDir, { projectId, membershipId, branchId })).catch(() => {});
+}
+
+export async function recordExtensionActivationRequest(config, args = {}) {
+  const local = config?.localContext;
+  if (!local || local.unifiedExtensions !== true || !config?.stateDir) {
+    throw Object.assign(new Error('Unified on-demand extension activation is unavailable in this session.'), { code: 'EXTENSION_ACTIVATION_UNAVAILABLE' });
+  }
+  const kind = args?.kind;
+  const id = typeof args?.id === 'string' ? args.id.trim().toLowerCase() : '';
+  const defVersion = typeof args?.definition_version === 'string' ? args.definition_version.trim().toLowerCase() : '';
+  if ((kind !== 'mcp' && kind !== 'skill') || !UUID.test(id) || !SHA256_HEX.test(defVersion)) {
+    throw Object.assign(new Error('Extension activation requires kind ("mcp" or "skill"), a valid UUID id, and the 64-hex definition_version from catalog metadata.'), { code: 'EXTENSION_ACTIVATION_INVALID' });
+  }
+  let turnStamp = null;
+  try {
+    const parsedStamp = JSON.parse(await readFile(extensionTurnStampPath(config.stateDir, local), 'utf8'));
+    if (parsedStamp?.projectId === local.projectId && parsedStamp?.membershipId === local.membershipId
+      && (parsedStamp?.branchId ?? null) === (local.branchId ?? null)
+      && parsedStamp?.generation === local.generation && typeof parsedStamp?.actionId === 'string' && parsedStamp.actionId) {
+      turnStamp = parsedStamp;
+    }
+  } catch { /* handled below as unavailable */ }
+  if (!turnStamp) {
+    throw Object.assign(new Error('No valid active managed turn is bound for this route; cannot queue on-demand extension activation.'), { code: 'EXTENSION_ACTIVATION_UNAVAILABLE' });
+  }
+  if (turnStamp.catalogVersions && typeof turnStamp.catalogVersions === 'object') {
+    const expected = turnStamp.catalogVersions[`${kind}:${id}`];
+    if (typeof expected !== 'string' || expected !== defVersion) {
+      throw Object.assign(new Error('Requested extension definition_version does not match the active turn catalog snapshot.'), { code: 'EXTENSION_ACTIVATION_STALE' });
+    }
+  }
+  const target = extensionActivationPath(config.stateDir, local);
+  await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  let existing = [];
+  try {
+    const parsed = JSON.parse(await readFile(target, 'utf8'));
+    if (parsed?.generation === local.generation && parsed?.actionId === turnStamp.actionId
+      && Array.isArray(parsed?.requests)) {
+      existing = parsed.requests;
+    }
+  } catch { /* ignore missing or corrupt file */ }
+  const deduped = existing.filter(item => !(item?.kind === kind && item?.id === id)).slice(-7);
+  deduped.push({
+    kind,
+    id,
+    definition_version: defVersion,
+    requested_at: new Date().toISOString(),
+  });
+  const temp = `${target}.${randomUUID()}.tmp`;
+  await writeFile(temp, JSON.stringify({
+    projectId: local.projectId,
+    membershipId: local.membershipId,
+    branchId: local.branchId ?? null,
+    generation: local.generation,
+    actionId: turnStamp.actionId,
+    requests: deduped,
+  }), { mode: 0o600 });
+  await rename(temp, target);
+  return {
+    ok: true,
+    status: 'queued_for_turn_boundary',
+    kind,
+    id,
+    definition_version: defVersion,
+    message: '已登记按需激活请求。请结束当前回合（不要重复已执行的外部操作或过早发送最终结论），接收端会在安全回合边界校验并挂载后自动续跑一次。',
+  };
+}
+
+export async function consumeExtensionActivationRequests(stateDir, { projectId, membershipId, branchId = null, generation = null, actionId = null }) {
+  if (!stateDir || !projectId || !membershipId) return [];
+  const target = extensionActivationPath(stateDir, { projectId, membershipId, branchId });
+  let raw;
+  try { raw = await readFile(target, 'utf8'); }
+  catch { return []; }
+  await unlink(target).catch(() => {});
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.projectId !== projectId || parsed?.membershipId !== membershipId || (parsed?.branchId ?? null) !== (branchId ?? null)) return [];
+    if (generation !== null && parsed?.generation !== generation) return [];
+    if (actionId !== null && parsed?.actionId !== actionId) return [];
+    if (!Array.isArray(parsed.requests)) return [];
+    return parsed.requests.filter(item => (item?.kind === 'mcp' || item?.kind === 'skill')
+      && typeof item?.id === 'string' && UUID.test(item.id)
+      && typeof item?.definition_version === 'string' && SHA256_HEX.test(item.definition_version))
+      .map(item => ({
+        kind: item.kind,
+        id: item.id.toLowerCase(),
+        definition_version: item.definition_version,
+      }));
+  } catch { return []; }
+}
 
 export async function callMemoryTool(config, name, args) {
   if (!config.localContext) throw Object.assign(new Error('This native session has no bound local memory.'), { code: 'MEMORY_UNAVAILABLE' });

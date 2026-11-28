@@ -18,6 +18,7 @@ import { AntigravityBackground } from './background.mjs';
 import { startLifecycleHooks } from './lifecycle-hooks.mjs';
 import { HELPER_TOOL, helperToolArguments, startHelperBridge } from './helper-bridge.mjs';
 import { HELPER_NATIVE_VERSION, runHelperSession } from './helper-session.mjs';
+import { ANTIGRAVITY_EXTENSION_CAPABILITIES } from './extensions.mjs';
 import { readAntigravityQuotaSnapshot } from '../quotas.mjs';
 import { collectSecretValues, secretRedactor } from '../../../common/secret-redaction.mjs';
 import {
@@ -519,6 +520,9 @@ export class NativeRuntime extends EventEmitter {
       thread.active?.live?.refreshVisibility();
     }
   }
+
+  extensionsSupported() { return false; }
+  getExtensionCapabilities() { return ANTIGRAVITY_EXTENSION_CAPABILITIES; }
 
   beginShutdown() {
     this.shuttingDown = true;

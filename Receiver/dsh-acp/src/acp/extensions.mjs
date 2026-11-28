@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, lstat, readdir, realpath, unlink } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, lstat, readdir, realpath, rename, unlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { extensionCatalog, selectExtensions, nativeExtensionName, extensionFault, loadExtensionDefinitions } from '../../../common/extensions.mjs';
 import { resolveDshPlugin } from '../command-review.mjs';
@@ -71,7 +71,7 @@ async function copyTree(source, target, budget = { count: 0, bytes: 0 }, depth =
 
 export class DshExtensions {
   constructor(definitions = []) { this.definitions = definitions; }
-  async prepare({ intent, stateDir, route, config, version, cwd, resumeSessionId = null, environment = process.env }) {
+  async prepare({ intent, stateDir, route, config, version, cwd, resumeSessionId = null, environment = process.env, allowDynamicExtensions = false }) {
     if (!supportsDshExtensions(version)) throw extensionFault('EXTENSIONS_UNSUPPORTED');
     const selected = selectExtensions(this.definitions, intent, extensionCatalog(this.definitions, true).version);
     await this.checkSelected(selected);
@@ -80,8 +80,12 @@ export class DshExtensions {
     let manifest;
     try { manifest = JSON.parse(await readFile(path.join(home, 'extensions.json'), 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw extensionFault('EXTENSIONS_UNCONFIRMED'); }
-    if (manifest && (manifest.snapshot !== snapshot || typeof manifest.root !== 'string'
-      || !/^imported-skills-[a-f0-9-]{36}$/.test(manifest.root) || !Array.isArray(manifest.skills))) throw extensionFault('EXTENSIONS_CATALOG_CHANGED');
+    const manifestMatches = manifest && manifest.snapshot === snapshot && typeof manifest.root === 'string'
+      && /^imported-skills-[a-f0-9-]{36}$/.test(manifest.root) && Array.isArray(manifest.skills);
+    if (manifest && !manifestMatches) {
+      if (!allowDynamicExtensions) throw extensionFault('EXTENSIONS_CATALOG_CHANGED');
+      manifest = null;
+    }
     const skillRoot = path.join(home, manifest?.root ?? `imported-skills-${randomUUID()}`);
     const skills = [];
     if (!manifest) {
@@ -95,7 +99,13 @@ export class DshExtensions {
       const staged = await loadExtensionDefinitions(selected.filter(item => item.kind === 'skill').map((item, index) => ({
         ...item, skill: { path: skills[index] } })));
       manifest = { snapshot, root: path.basename(skillRoot), skills, staged };
-      await writeFile(path.join(home, 'extensions.json'), JSON.stringify(manifest), { mode: 0o600, flag: 'wx' });
+      if (allowDynamicExtensions) {
+        const tempManifest = path.join(home, `extensions.json.${randomUUID()}.tmp`);
+        await writeFile(tempManifest, JSON.stringify(manifest), { mode: 0o600 });
+        await rename(tempManifest, path.join(home, 'extensions.json'));
+      } else {
+        await writeFile(path.join(home, 'extensions.json'), JSON.stringify(manifest), { mode: 0o600, flag: 'wx' });
+      }
     } else {
       for (const skill of manifest.skills) {
         if (typeof skill !== 'string' || path.relative(skillRoot, skill).startsWith('..') || !path.isAbsolute(skill)) throw extensionFault('EXTENSIONS_UNCONFIRMED');

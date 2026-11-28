@@ -47,6 +47,10 @@ public sealed record ReceiverExtensionsSync
     [JsonPropertyName("include_shared_mcp")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? IncludeSharedMcp { get; init; }
+    /// <summary>Opt-in for unified Hub-managed MCP/Skill metadata and on-demand mode.</summary>
+    [JsonPropertyName("include_unified_extensions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IncludeUnifiedExtensions { get; init; }
     [JsonPropertyName("receiver_instance_id")] public required Guid ReceiverInstanceId { get; init; }
     [JsonPropertyName("catalog")] public required ReceiverExtensionCatalog Catalog { get; init; }
     /// <summary>True when this receiver consumes Hub Skill add requests and reports results.</summary>
@@ -61,6 +65,10 @@ public sealed record ReceiverExtensionsView
     [JsonPropertyName("shared_mcp")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<SharedMcpView>? SharedMcp { get; init; }
+    /// <summary>Lightweight Hub-managed Skill metadata, included only when include_unified_extensions is true.</summary>
+    [JsonPropertyName("shared_skills")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SharedSkillView>? SharedSkills { get; init; }
     [JsonPropertyName("connector_id")] public required Guid ConnectorId { get; init; }
     [JsonPropertyName("receiver_instance_id")] public Guid? ReceiverInstanceId { get; init; }
     [JsonPropertyName("catalog")] public ReceiverExtensionCatalog? Catalog { get; init; }

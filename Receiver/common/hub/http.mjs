@@ -188,6 +188,7 @@ export class HubClient {
         'X-HarnessHub-Background-Task-Details': '1',
         'X-HarnessHub-Background-Task-Targets': '1',
         'X-HarnessHub-Browser-Previews': '1',
+        'X-HarnessHub-Unified-Extensions': '1',
       },
     }, { signal });
     const body = await response.json();

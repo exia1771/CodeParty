@@ -421,6 +421,16 @@
                                     <controls:HubIcon Grid.Column="0" Kind="Branch" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
                                     <TextBlock Grid.Column="1" Text="{Binding ContextBranchText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="420" VerticalAlignment="Center" />
                                 </Grid>
+                                <!-- @扩展引用：消息附带的 MCP / Skill 版本化快照 -->
+                                <Grid x:Name="ExtensionRefs" Margin="0,0,0,6" HorizontalAlignment="Left"
+                                      Visibility="{Binding ExtensionMentionsText, Converter={StaticResource VisibleWhen}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <controls:HubIcon Grid.Column="0" Kind="Extensions" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding ExtensionMentionsText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="420" VerticalAlignment="Center" />
+                                </Grid>
 
                                 <!-- 正文完整显示，不限高、不折叠（2026-11-08 用户：“这个展开就不要了，默认直接展开，也不用收缩了”） -->
                                     <StackPanel>
@@ -1275,8 +1285,8 @@
                         <controls:HubIcon Kind="Edit" />
                     </Button>
                     <Button x:Name="ExtensionsButton" Style="{StaticResource IconButton}" Width="34" Height="34"
-                            Click="OnOpenExtensions" ToolTip="会话扩展" AutomationProperties.Name="会话扩展"
-                            Visibility="{Binding SelectedGroup.WorkspaceSessions, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                            Click="OnOpenExtensions" ToolTip="会话扩展（旧版 Hub 兼容）" AutomationProperties.Name="会话扩展"
+                            Visibility="{Binding SelectedGroup.ShowsLegacySessionExtensions, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                         <controls:HubIcon Kind="Extensions" />
                     </Button>
                     <!-- 新窗口（2026-11-05 用户：“这个新窗口放在左边好丑啊，放右边按钮组里面去”）：把正在看的会话分支弹到独立窗口，
@@ -2068,7 +2078,40 @@
                             </Grid>
                             <!-- @分支引用（2026-11-04）：在“@”列表里选中的会话分支作为小卡片内联在输入框里，发送时作为 context_branch_ids；
                                  Delete / Backspace 或 × 移除。发送被分支冲突退回时，这里说明原因并把内容放回。 -->
-                            <StackPanel x:Name="ComposerBranchArea" Grid.Row="1" Grid.ColumnSpan="2" Margin="8,2,0,2"
+                            <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="8,2,0,2">
+                                <!-- @扩展引用 chips（MCP / Skill）：结构化传递 ID+版本，不唤醒好友 -->
+                                <ItemsControl x:Name="ComposerExtensionRefs" Focusable="False" ItemsSource="{Binding SelectedGroup.ExtensionReferences}"
+                                              KeyboardNavigation.TabNavigation="Local" AutomationProperties.Name="引用的 MCP 与 Skill 扩展"
+                                              Visibility="{Binding SelectedGroup.HasExtensionReferences, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <WrapPanel />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="0,4,8,2">
+                                                <Border CornerRadius="8" Padding="8,4,26,4" Background="{DynamicResource Brush.AccentSoft}"
+                                                        BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1"
+                                                        ToolTip="{Binding ShortTag}" AutomationProperties.Name="{Binding AccessibleName}">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" FontSize="12"
+                                                                   Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                                        <TextBlock Text="{Binding DisplayName, StringFormat=@{0}}" FontSize="12.5" Margin="5,0,0,0" MaxWidth="220" TextTrimming="CharacterEllipsis"
+                                                                   Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Border>
+                                                <Button Style="{StaticResource IconButton}" Width="22" Height="22" Margin="0,0,3,0" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                        Focusable="False" ToolTip="移除扩展引用" AutomationProperties.Name="{Binding DisplayName, StringFormat=移除扩展引用 {0}}"
+                                                        Command="{Binding DataContext.SelectedGroup.RemoveExtensionReferenceCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                        CommandParameter="{Binding}">
+                                                    <controls:HubIcon Kind="Close" Width="10" Height="10" />
+                                                </Button>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            <StackPanel x:Name="ComposerBranchArea"
                                         Visibility="{Binding SelectedGroup.Branches.IsSupported, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                 <ItemsControl x:Name="ComposerBranchRefs" Focusable="False" ItemsSource="{Binding SelectedGroup.BranchReferences}"
                                               KeyboardNavigation.TabNavigation="Local" AutomationProperties.Name="引用的会话分支"
@@ -2123,6 +2166,7 @@
                                     <TextBlock FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}" VerticalAlignment="Center"
                                                Text="{Binding SelectedGroup.DetachedAttachmentSendStatus}" behaviors:LiveRegion.IsLive="True" />
                                 </DockPanel>
+                            </StackPanel>
                             </StackPanel>
                             <Grid x:Name="ComposerAttachmentsStrip" Grid.Row="2" Grid.ColumnSpan="2" Margin="4,2,4,2"
                                   Visibility="{Binding SelectedGroup.Composer.HasItems, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"

@@ -27,9 +27,41 @@ public sealed class ReceiverExtensionsService(IDataSessionFactory sessions, IPri
             catalog.Version, ReceiverModelSettingsRules.Json(catalog), command.SkillRequestsSupported, now);
         await session.SaveChangesAsync(cancellationToken);
         var result = ReceiverExtensionsRules.View(session, connectorId, row, now);
-        if (command.IncludeSharedMcp == true)
-            result = result with { SharedMcp = SharedMcpRules.Catalog(session, SharedMcpRules.ConnectorTeam(session, connectorId)) };
+        var teamId = SharedMcpRules.ConnectorTeam(session, connectorId);
+        var unified = command.IncludeUnifiedExtensions == true;
+        if (command.IncludeSharedMcp == true || unified)
+            result = result with
+            {
+                SharedMcp = SharedMcpRules.Catalog(session, teamId, enabledOnly: !unified, includeUnifiedMetadata: unified)
+            };
+        if (unified)
+            result = result with
+            {
+                SharedSkills = SharedSkillRules.Catalog(session, teamId, enabledOnly: false)
+            };
         await session.CommitAsync(cancellationToken);
         return result;
+    }
+
+    public async Task<SharedSkillDetailView> GetSharedSkillBundleAsync(Guid skillId, int version, Guid receiverInstanceId, CancellationToken cancellationToken = default)
+    {
+        if (skillId == Guid.Empty) throw Fail.Validation("A valid skill_id is required.", "skill_id");
+        if (version < 1) throw Fail.Validation("A positive version is required.", "version");
+        if (receiverInstanceId == Guid.Empty) throw Fail.Validation("A receiver instance is required.", "receiver_instance_id");
+        await using var session = await sessions.BeginReadAsync(cancellationToken);
+        var now = clock.UtcNow;
+        var connectorId = ReceiverModelSettingsRules.RequireReceiver(session, accessor.Current, now);
+        var lease = session.QueryNoTracking<ReceiverLease>().SingleOrDefault(item => item.ConnectorId == connectorId);
+        if (lease?.IsHeldBy(receiverInstanceId, now) != true)
+            throw new BusinessException(BusinessErrorCodes.ReceiverConflict, "Skill bundle download requires the current live receiver lease.");
+        var teamId = SharedMcpRules.ConnectorTeam(session, connectorId);
+        var row = session.QueryNoTracking<SharedSkill>()
+            .SingleOrDefault(item => item.Id == skillId && item.TeamId == teamId && item.DeletedAt == null);
+        if (row is null || !row.Enabled)
+            throw Fail.NotFound("Shared Skill");
+        if (row.Version != version)
+            throw new BusinessException(BusinessErrorCodes.VersionConflict, "The requested Skill version is no longer current.");
+        var files = session.QueryNoTracking<SharedSkillFile>().Where(item => item.SkillId == skillId).ToList();
+        return SharedSkillRules.Detail(row, files);
     }
 }

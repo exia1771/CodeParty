@@ -1,4 +1,5 @@
-<!-- 全部设置：独立窗口，左侧分类导航（Secondary.NavItem）、右侧 8px 不透明内容区 + 细分隔线分区。 -->
+<!-- 全部设置：独立窗口。左栏常展开的分类导航（顶部设置名称搜索，二级分组无展开 / 收起控件），右侧不再重复页面大标题，内容从首行操作开始。
+     扩展分 MCP / Skill 两页，实验室控制 Decision API 分组是否显示；目录式页面统一为卡片列表（图标、名称、简述、开关、编辑 / 删除）。 -->
 <Window x:Class="HarnessHub.Client.Views.Settings.AllSettingsWindow" Style="{StaticResource HubWindow}"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -29,9 +30,110 @@
             <Setter Property="Margin" Value="0,0,10,0" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
-        <Style x:Key="PageTitle" TargetType="TextBlock" BasedOn="{StaticResource Secondary.PageTitle}">
-            <Setter Property="FontSize" Value="20" />
-            <Setter Property="Margin" Value="0,0,0,12" />
+        <!-- 二级分组标题：纯标签，常展开、不可点击、无展开 / 收起箭头 -->
+        <Style x:Key="NavGroupHeader" TargetType="StackPanel">
+            <Setter Property="Orientation" Value="Horizontal" />
+            <Setter Property="Margin" Value="12,8,12,3" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="TextElement.FontSize" Value="13" />
+        </Style>
+        <!-- 左栏搜索框：沿用 FormTextBox 外观，左侧留出放大镜，右侧留出清除按钮（FormTextBox 的 Padding 会在外框与文字宿主各算一次，故取一半） -->
+        <Style x:Key="NavSearchBox" TargetType="TextBox" BasedOn="{StaticResource FormTextBox}">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="Padding" Value="15,4,14,4" />
+        </Style>
+        <Style x:Key="ToolbarIconButton" TargetType="ButtonBase" BasedOn="{StaticResource IconButton}">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+        </Style>
+        <!-- 目录行的方形图标底 -->
+        <Style x:Key="DirectoryIconTile" TargetType="Border">
+            <Setter Property="Width" Value="36" />
+            <Setter Property="Height" Value="36" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,0,14,0" />
+        </Style>
+        <Style x:Key="DirectoryIconGlyph" TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
+            <Setter Property="FontSize" Value="16" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+        </Style>
+        <Style x:Key="DirectoryName" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <!-- 行间细分隔线：首行（PreviousData 为空）不画，避免与卡片外框重叠 -->
+        <Style x:Key="DirectoryDivider" TargetType="Border" BasedOn="{StaticResource Secondary.HairlineDivider}">
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Visibility" Value="{Binding RelativeSource={RelativeSource PreviousData}, Converter={StaticResource VisibleWhen}}" />
+        </Style>
+        <!-- 整行可点的平面按钮（Provider 类型选择） -->
+        <Style x:Key="DirectoryRowButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="Padding" Value="16,11" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Frame" Background="Transparent" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- 行内开关：去掉 ToggleSwitch 默认上下留白 -->
+        <Style x:Key="RowSwitch" TargetType="CheckBox" BasedOn="{StaticResource ToggleSwitch}">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="12,0,4,0" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+        </Style>
+        <Style x:Key="Tag" TargetType="Border" BasedOn="{StaticResource Secondary.Badge}">
+            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Margin" Value="8,0,0,0" />
+        </Style>
+        <Style x:Key="TagText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+        </Style>
+        <!-- 简短空态：图标 + 一行文字 -->
+        <Style x:Key="EmptyState" TargetType="Border">
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="16,26" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style x:Key="EmptyGlyph" TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
+            <Setter Property="FontSize" Value="24" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="Margin" Value="0,0,0,8" />
+        </Style>
+        <Style x:Key="EmptyText" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="TextAlignment" Value="Center" />
         </Style>
         <!-- 角色卡片的标题行：整行可点，展开 / 收起；读屏念出展开状态（ToggleButton） -->
         <Style x:Key="RoleHeaderToggle" TargetType="ToggleButton" BasedOn="{StaticResource Secondary.DisclosureToggle}">
@@ -61,106 +163,120 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- 左侧分类导航（局部灰底为辅） -->
+            <!-- 左侧分类导航（局部灰底为辅）：顶部搜索只过滤导航项，不改变右侧当前页面 -->
             <Border x:Name="NavRail" Style="{StaticResource Secondary.NavRailPanel}">
-                <StackPanel KeyboardNavigation.DirectionalNavigation="Cycle">
-                    <RadioButton x:Name="ProfileCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsProfileCategory}" AutomationProperties.Name="我">
-                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE77B;" /><TextBlock Text="我" VerticalAlignment="Center" /></StackPanel>
-                    </RadioButton>
-                    <RadioButton x:Name="FirstCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsAppearance}" AutomationProperties.Name="外观">
-                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE790;" /><TextBlock Text="外观" VerticalAlignment="Center" /></StackPanel>
-                    </RadioButton>
-                    <RadioButton Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsInput}" AutomationProperties.Name="聊天输入">
-                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE765;" /><TextBlock Text="聊天输入" VerticalAlignment="Center" /></StackPanel>
-                    </RadioButton>
-                    <RadioButton Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsRolesCategory}" AutomationProperties.Name="角色管理">
-                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE716;" /><TextBlock Text="角色管理" VerticalAlignment="Center" /></StackPanel>
-                    </RadioButton>
-                    <RadioButton Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsDeletedCategory}" AutomationProperties.Name="已删除的群">
-                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE74D;" /><TextBlock Text="已删除" VerticalAlignment="Center" /></StackPanel>
-                    </RadioButton>
-                    <RadioButton Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsExtensionsCategory}" AutomationProperties.Name="扩展">
-                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE74C;" /><TextBlock Text="扩展" VerticalAlignment="Center" /></StackPanel>
-                    </RadioButton>
-                    <!-- Decision API（2026-11-26，Exia 选定 A 型二级导航）：分组标题进入 Provider，组内显示两个子项 -->
-                    <Button x:Name="DecisionCategory" Style="{StaticResource Secondary.NavGroupButton}" Command="{Binding OpenDecisionCommand}"
-                            Tag="{Binding IsDecisionCategory}" Visibility="{Binding HasDecision, Converter={StaticResource VisibleWhen}}"
-                            AutomationProperties.Name="Decision API" AutomationProperties.HelpText="打开 Decision API 设置：Provider 与预设">
-                        <DockPanel>
-                            <TextBlock DockPanel.Dock="Right" FontSize="9.5" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
-                                <TextBlock.Style>
-                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
-                                        <Setter Property="Text" Value="&#xE76C;" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsDecisionCategory}" Value="True">
-                                                <Setter Property="Text" Value="&#xE70D;" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
-                            <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE9D5;" /><TextBlock Text="Decision API" VerticalAlignment="Center" /></StackPanel>
-                        </DockPanel>
-                    </Button>
-                    <StackPanel x:Name="DecisionSubItems" Visibility="{Binding IsDecisionCategory, Converter={StaticResource VisibleWhen}}">
-                        <RadioButton x:Name="DecisionProvidersCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category" IsChecked="{Binding IsDecisionProvidersCategory}"
-                                     Content="Provider" AutomationProperties.Name="Decision API：Provider" />
-                        <RadioButton x:Name="DecisionPresetsCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category" IsChecked="{Binding IsDecisionPresetsCategory}"
-                                     Content="预设" AutomationProperties.Name="Decision API：预设" />
-                    </StackPanel>
-                    <RadioButton x:Name="ProxyCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsProxyCategory}" AutomationProperties.Name="代理"
-                                 Visibility="{Binding HasServer, Converter={StaticResource VisibleWhen}}">
-                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE909;" /><TextBlock Text="代理" VerticalAlignment="Center" /></StackPanel>
-                    </RadioButton>
-                    <RadioButton x:Name="ServerCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsServerCategory}" AutomationProperties.Name="连接服务"
-                                 Visibility="{Binding HasServer, Converter={StaticResource VisibleWhen}}">
-                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE968;" /><TextBlock Text="连接服务" VerticalAlignment="Center" /></StackPanel>
-                    </RadioButton>
-                    <RadioButton x:Name="UpdateCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsUpdateCategory}" AutomationProperties.Name="应用更新"
-                                 Visibility="{Binding HasUpdate, Converter={StaticResource VisibleWhen}}">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource NavIcon}" Text="&#xE895;" />
-                            <TextBlock Text="应用更新" VerticalAlignment="Center" />
-                            <Ellipse Width="7" Height="7" Margin="7,0,0,0" VerticalAlignment="Center"
-                                     Fill="{DynamicResource Brush.AccentStrong}"
-                                     Visibility="{Binding DataContext.Update.HasAvailableUpdate, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
+                <DockPanel>
+                    <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
+                        <TextBox x:Name="SettingsSearchBox" Style="{StaticResource NavSearchBox}"
+                                 Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" MaxLength="40"
+                                 AutomationProperties.Name="搜索设置" AutomationProperties.HelpText="按设置名称筛选左侧列表（Ctrl+F）" />
+                        <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE721;" FontSize="12.5" Margin="11,0,0,0" HorizontalAlignment="Left"
+                                   Foreground="{DynamicResource Brush.TextMuted}" IsHitTestVisible="False" />
+                        <TextBlock Text="搜索设置" FontSize="13" Margin="31,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.TextMuted}" IsHitTestVisible="False"
+                                   Visibility="{Binding SearchText, Converter={StaticResource CollapsedWhen}}" />
+                        <Button x:Name="ClearSearchButton" Style="{StaticResource IconButton}" Width="24" Height="24" FontSize="10" Margin="0,0,5,0"
+                                HorizontalAlignment="Right" Content="&#xE711;" Command="{Binding ClearSearchCommand}" ToolTip="清除"
+                                AutomationProperties.Name="清除搜索" Visibility="{Binding SearchText, Converter={StaticResource VisibleWhen}}" />
+                    </Grid>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                        <StackPanel x:Name="NavItems" KeyboardNavigation.DirectionalNavigation="Cycle">
+                            <RadioButton x:Name="ProfileCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsProfileCategory}" AutomationProperties.Name="我"
+                                         Visibility="{Binding Nav[Profile], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE77B;" /><TextBlock Text="我" VerticalAlignment="Center" /></StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="FirstCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsAppearance}" AutomationProperties.Name="外观"
+                                         Visibility="{Binding Nav[Appearance], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE790;" /><TextBlock Text="外观" VerticalAlignment="Center" /></StackPanel>
+                            </RadioButton>
+                            <RadioButton Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsInput}" AutomationProperties.Name="聊天输入"
+                                         Visibility="{Binding Nav[Input], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE765;" /><TextBlock Text="聊天输入" VerticalAlignment="Center" /></StackPanel>
+                            </RadioButton>
+                            <RadioButton Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsRolesCategory}" AutomationProperties.Name="角色管理"
+                                         Visibility="{Binding Nav[Roles], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE716;" /><TextBlock Text="角色管理" VerticalAlignment="Center" /></StackPanel>
+                            </RadioButton>
+                            <RadioButton Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsDeletedCategory}" AutomationProperties.Name="已删除的群"
+                                         Visibility="{Binding Nav[Deleted], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE74D;" /><TextBlock Text="已删除" VerticalAlignment="Center" /></StackPanel>
+                            </RadioButton>
+
+                            <!-- 扩展：常展开的二级分组（MCP / Skill） -->
+                            <StackPanel x:Name="ExtensionsSubItems" Visibility="{Binding Nav[ExtensionsGroup], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Style="{StaticResource NavGroupHeader}">
+                                    <TextBlock Style="{StaticResource NavIcon}" Text="&#xE74C;" /><TextBlock Text="扩展" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <RadioButton x:Name="McpCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category" IsChecked="{Binding IsExtensionsCategory}"
+                                             Content="MCP" AutomationProperties.Name="扩展：MCP" Visibility="{Binding Nav[Extensions], Converter={StaticResource VisibleWhen}}" />
+                                <RadioButton x:Name="SkillCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category" IsChecked="{Binding IsSkillsCategory}"
+                                             Content="Skill" AutomationProperties.Name="扩展：Skill" Visibility="{Binding Nav[Skills], Converter={StaticResource VisibleWhen}}" />
+                            </StackPanel>
+
+                            <!-- Decision API：常展开的二级分组（Provider / 预设）；只在 实验室 开启后显示 -->
+                            <StackPanel x:Name="DecisionSubItems" Visibility="{Binding Nav[DecisionGroup], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Style="{StaticResource NavGroupHeader}">
+                                    <TextBlock Style="{StaticResource NavIcon}" Text="&#xE9D5;" /><TextBlock Text="Decision API" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <RadioButton x:Name="DecisionProvidersCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category" IsChecked="{Binding IsDecisionProvidersCategory}"
+                                             Content="Provider" AutomationProperties.Name="Decision API：Provider" Visibility="{Binding Nav[DecisionProviders], Converter={StaticResource VisibleWhen}}" />
+                                <RadioButton x:Name="DecisionPresetsCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category" IsChecked="{Binding IsDecisionPresetsCategory}"
+                                             Content="预设" AutomationProperties.Name="Decision API：预设" Visibility="{Binding Nav[DecisionPresets], Converter={StaticResource VisibleWhen}}" />
+                            </StackPanel>
+
+                            <RadioButton x:Name="ProxyCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsProxyCategory}" AutomationProperties.Name="代理"
+                                         Visibility="{Binding Nav[Proxy], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE909;" /><TextBlock Text="代理" VerticalAlignment="Center" /></StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="ServerCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsServerCategory}" AutomationProperties.Name="连接服务"
+                                         Visibility="{Binding Nav[Server], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE968;" /><TextBlock Text="连接服务" VerticalAlignment="Center" /></StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="LabCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsLabCategory}" AutomationProperties.Name="实验室"
+                                         Visibility="{Binding Nav[Lab], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE945;" /><TextBlock Text="实验室" VerticalAlignment="Center" /></StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="UpdateCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsUpdateCategory}" AutomationProperties.Name="应用更新"
+                                         Visibility="{Binding Nav[Update], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource NavIcon}" Text="&#xE895;" />
+                                    <TextBlock Text="应用更新" VerticalAlignment="Center" />
+                                    <Ellipse Width="7" Height="7" Margin="7,0,0,0" VerticalAlignment="Center"
+                                             Fill="{DynamicResource Brush.AccentStrong}"
+                                             Visibility="{Binding DataContext.Update.HasAvailableUpdate, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
+                                </StackPanel>
+                            </RadioButton>
+                            <TextBlock x:Name="NavNoResults" Text="没有匹配的设置" Style="{StaticResource Text.Caption}" Margin="12,10,12,0"
+                                       Visibility="{Binding HasNoSearchResults, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
                         </StackPanel>
-                    </RadioButton>
-                </StackPanel>
+                    </ScrollViewer>
+                </DockPanel>
             </Border>
 
-            <!-- 右侧内容区：白底为主（与主聊天阅读区对齐，无多余外层叠卡） -->
+            <!-- 右侧内容区：白底为主（与主聊天阅读区对齐，无多余外层叠卡）；不显示页面大标题 -->
             <Border Grid.Column="1" Background="{DynamicResource Brush.Surface.ReadingSolid}">
-                <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="28,22,28,22">
+                <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="28,10,28,22">
                     <Grid MaxWidth="640" HorizontalAlignment="Stretch">
-                        <StackPanel DataContext="{Binding Extensions}" Visibility="{Binding DataContext.AllSettings.IsExtensionsCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="6">
-                            <DockPanel Margin="0,0,0,12">
+                        <!-- 扩展 → MCP：团队共享 MCP 目录 -->
+                        <StackPanel x:Name="McpPanel" DataContext="{Binding Extensions}" behaviors:Motion.RevealOffsetY="6"
+                                    Visibility="{Binding DataContext.AllSettings.IsExtensionsCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
+                            <DockPanel Margin="0,0,0,14">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding LastRefreshedText}" Style="{StaticResource Text.Caption}" Margin="0,0,10,0" VerticalAlignment="Center"
-                                               Visibility="{Binding HasRefreshed, Converter={StaticResource VisibleWhen}}" />
-                                    <Button Content="{Binding RefreshText}" Command="{Binding RefreshCommand}" IsEnabled="{Binding CanRefresh}" Style="{StaticResource GhostButton}"
-                                            AutomationProperties.Name="刷新扩展目录" />
+                                    <Button Style="{StaticResource ToolbarIconButton}" Content="&#xE72C;" Margin="0,0,8,0" Command="{Binding RefreshCommand}" IsEnabled="{Binding CanRefresh}"
+                                            ToolTip="{Binding RefreshText}" AutomationProperties.Name="刷新扩展目录" />
+                                    <Button x:Name="NewMcpButton" Command="{Binding NewMcpCommand}" Style="{StaticResource CardPrimaryButton}" AutomationProperties.Name="新建共享 MCP">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
+                                            <TextBlock Text="新建 MCP" />
+                                        </StackPanel>
+                                    </Button>
                                 </StackPanel>
-                                <TextBlock Text="扩展" Style="{StaticResource PageTitle}" Margin="0" VerticalAlignment="Center" />
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding SharedMcps.Count, StringFormat={}{0} 个共享 MCP}" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding LastRefreshedText}" Style="{StaticResource Text.Caption}" Margin="10,0,0,0" VerticalAlignment="Center"
+                                               Visibility="{Binding HasRefreshed, Converter={StaticResource VisibleWhen}}" />
+                                </StackPanel>
                             </DockPanel>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
-                                <Button Command="{Binding NewMcpCommand}" Style="{StaticResource CardPrimaryButton}" Margin="0,0,8,0"
-                                        ToolTip="团队共享 MCP 在 Hub 配置一次，可供各会话导入" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                        AutomationProperties.Name="添加共享 MCP" AutomationProperties.HelpText="团队共享 MCP 在 Hub 配置一次，可供各会话导入">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
-                                        <TextBlock Text="添加 MCP" />
-                                    </StackPanel>
-                                </Button>
-                                <Button Command="{Binding AddSkillCommand}" Style="{StaticResource CardSecondaryButton}"
-                                        ToolTip="Skill 文件存放在各接收端本机，Hub 负责转发添加请求" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                        AutomationProperties.Name="添加 Skill" AutomationProperties.HelpText="Skill 文件存放在各接收端本机，Hub 负责转发添加请求">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
-                                        <TextBlock Text="添加 Skill" />
-                                    </StackPanel>
-                                </Button>
-                            </StackPanel>
                             <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
                                     Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
                                 <DockPanel>
@@ -170,238 +286,525 @@
                                                behaviors:LiveRegion.IsLive="True" />
                                 </DockPanel>
                             </Border>
-                            <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}"/>
-                            <DockPanel Margin="0,0,0,10">
-                                <TextBlock DockPanel.Dock="Right" Text="{Binding SharedMcps.Count, StringFormat={}{0} 项}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                                <TextBlock Text="共享 MCP（Hub 保存）" Style="{StaticResource Secondary.SectionTitle}" FontSize="15" VerticalAlignment="Center"/>
-                            </DockPanel>
-                            <TextBlock Text="暂无共享 MCP" Style="{StaticResource Text.Caption}" Margin="0,0,0,12" Visibility="{Binding IsSharedEmpty, Converter={StaticResource VisibleWhen}}"/>
-                            <ItemsControl ItemsSource="{Binding SharedMcps}" AutomationProperties.Name="团队共享MCP列表"><ItemsControl.ItemTemplate><DataTemplate>
-                                <Border Style="{StaticResource Group}"><StackPanel>
-                                    <DockPanel>
-                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                            <Button Command="{Binding EditCommand}" Style="{StaticResource IconButton}" Width="32" Height="32" ToolTip="编辑" AutomationProperties.Name="{Binding Name, StringFormat=编辑共享MCP {0}}"><Path Width="14" Height="14" Stretch="Uniform" Stroke="{DynamicResource Brush.Text}" StrokeThickness="1.5" Data="M 1,11 L 1,15 L 5,15 L 15,5 L 11,1 Z M 9,3 L 13,7"/></Button>
-                                            <Button Command="{Binding DeleteCommand}" Style="{StaticResource IconButton}" Width="32" Height="32" ToolTip="删除" AutomationProperties.Name="{Binding Name, StringFormat=删除共享MCP {0}}"><Path Width="14" Height="14" Stretch="Uniform" Stroke="{DynamicResource Brush.Text}" StrokeThickness="1.5" Data="M 1,4 L 15,4 M 5,4 L 5,1 L 11,1 L 11,4 M 3,4 L 4,16 L 12,16 L 13,4 M 6,7 L 6,13 M 10,7 L 10,13"/></Button>
-                                        </StackPanel>
-                                        <StackPanel>
-                                            <DockPanel>
-                                                <Border DockPanel.Dock="Right" Style="{StaticResource Secondary.Badge}" Background="{DynamicResource Brush.AccentSoft}" Margin="8,0,0,0">
-                                                    <TextBlock Text="{Binding Transport}" FontSize="10.5" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                                </Border>
-                                                <TextBlock Text="{Binding Name}" FontSize="14.5" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.Name="{Binding Name}" />
-                                            </DockPanel>
-                                            <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,3,0,0" Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <TextBlock Text="{Binding Availability}" Style="{StaticResource Text.Caption}" Margin="0,7,0,0"/>
-                                    <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,10,0,0" Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}"><DockPanel>
-                                        <Button DockPanel.Dock="Right" Content="确认删除" Command="{Binding DeleteCommand}" Style="{StaticResource DangerGhostButton}" AutomationProperties.Name="确认删除共享MCP"/>
-                                        <Button DockPanel.Dock="Right" Content="取消" Command="{Binding CancelDeleteCommand}" Style="{StaticResource GhostButton}"/>
-                                        <StackPanel><TextBlock Text="删除此共享 MCP？" TextWrapping="Wrap"/><TextBlock Text="已导入它的会话需重新选择并新开会话。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/></StackPanel>
-                                    </DockPanel></Border>
-                                    <TextBlock Text="{Binding Error}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True"/>
-                                </StackPanel></Border>
-                            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-
-                            <DockPanel Margin="0,18,0,10">
-                                <TextBlock DockPanel.Dock="Right" Text="{Binding SkillRequests.Count, StringFormat={}{0} 项}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                                <TextBlock Text="Skill（存放在各接收端）" Style="{StaticResource Secondary.SectionTitle}" FontSize="15" VerticalAlignment="Center"
-                                           ToolTip="Skill 文件存放在接收端本机，Hub 只负责转发添加请求" />
-                            </DockPanel>
-                            <TextBlock Text="暂无 Skill" Style="{StaticResource Text.Caption}"
-                                       TextWrapping="Wrap" Margin="0,0,0,12" Visibility="{Binding IsSkillEmpty, Converter={StaticResource VisibleWhen}}"/>
-                            <ItemsControl ItemsSource="{Binding SkillRequests}" AutomationProperties.Name="Skill 添加请求列表"><ItemsControl.ItemTemplate><DataTemplate>
-                                <Border Style="{StaticResource Group}"><StackPanel>
-                                    <DockPanel>
-                                        <Border DockPanel.Dock="Right" Style="{StaticResource Secondary.Badge}" Background="{DynamicResource Brush.AccentSoft}">
-                                            <TextBlock Text="{Binding StatusText}" FontSize="10.5" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                        </Border>
-                                        <TextBlock Text="{Binding DisplayName}" FontSize="14" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                                    </DockPanel>
-                                    <TextBlock Text="{Binding Path}" Style="{StaticResource Text.Caption}" FontFamily="{StaticResource Font.Code}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,3,0,0" />
-                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,5,0,0" />
-                                    <DockPanel Margin="0,4,0,0">
-                                        <TextBlock DockPanel.Dock="Right" Text="{Binding CreatedText}" Style="{StaticResource Text.Caption}" />
-                                        <TextBlock Text="{Binding ReceiverName, StringFormat=接收端：{0}}" Style="{StaticResource Text.Caption}" />
-                                    </DockPanel>
-                                </StackPanel></Border>
-                            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-
-                            <Expander Header="接收端本地目录" Foreground="{DynamicResource Brush.Text}" Margin="0,14,0,0">
-                            <ItemsControl ItemsSource="{Binding Sources}" Margin="0,12,0,0" AutomationProperties.Name="接收端本地扩展目录"><ItemsControl.ItemTemplate><DataTemplate>
-                                <Border Style="{StaticResource Group}" Opacity="{Binding ContentOpacity}"><StackPanel>
-                                    <DockPanel><TextBlock DockPanel.Dock="Right" Text="{Binding Harness}" Style="{StaticResource Text.Caption}" Margin="12,0,0,0"/><TextBlock Text="{Binding Name}" FontSize="14.5" FontWeight="SemiBold" TextWrapping="Wrap"/></DockPanel>
-                                    <TextBlock Text="{Binding Status}" Style="{StaticResource Text.Caption}" Margin="0,4,0,8"/>
-                                    <TextBlock Text="{Binding ReadErrorText}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Margin="0,0,0,8"
-                                               Visibility="{Binding HasReadError, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
-                                    <ItemsControl ItemsSource="{Binding Entries}"><ItemsControl.ItemTemplate><DataTemplate>
-                                        <Grid Margin="0,5"><Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                            <TextBlock Text="{Binding Kind}" FontSize="11" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"/>
-                                            <StackPanel Grid.Column="1"><TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}"/></StackPanel>
-                                        </Grid>
-                                    </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-                                </StackPanel></Border>
-                            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-                            </Expander>
-                        </StackPanel>
-
-                        <!-- Decision API → Provider：只读卡片列表，启用开关单活；新建 / 编辑在独立窗口 -->
-                        <StackPanel x:Name="DecisionProvidersPanel" DataContext="{Binding DecisionProviders}" behaviors:Motion.RevealOffsetY="6"
-                                    Visibility="{Binding DataContext.AllSettings.IsDecisionProvidersCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-                            <TextBlock Text="Decision API · Provider" Style="{StaticResource PageTitle}" />
-                            <Border Style="{StaticResource Secondary.CalloutWarning}" Visibility="{Binding IsUnsupported, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock x:Name="DecisionProvidersUnsupported" Text="{Binding UnsupportedText}" TextWrapping="Wrap" />
+                            <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Margin="0,0,0,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                            <Border Style="{StaticResource EmptyState}" Visibility="{Binding IsSharedEmpty, Converter={StaticResource VisibleWhen}}">
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE74C;" />
+                                    <TextBlock Text="暂无共享 MCP" Style="{StaticResource EmptyText}" />
+                                </StackPanel>
                             </Border>
-                            <StackPanel Visibility="{Binding IsSupported, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,12"
-                                           Text="Hub 服务端调用 Provider 做封闭式判断（是否、选项、评分），只给出建议：不生成计划，也不替好友发消息。同一时间只启用一个 Provider；API Key 只保存在 Hub 服务端，不发给好友或接收端。" />
-                                <DockPanel Margin="0,0,0,8">
-                                    <Button x:Name="NewDecisionProvider" DockPanel.Dock="Left" Style="{StaticResource CardPrimaryButton}" Command="{Binding NewCommand}" AutomationProperties.Name="新建 Provider">
-                                        <StackPanel Orientation="Horizontal">
-                                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
-                                            <TextBlock Text="新建 Provider" />
-                                        </StackPanel>
-                                    </Button>
-                                    <Button DockPanel.Dock="Right" Content="刷新" Style="{StaticResource GhostButton}" Command="{Binding RefreshCommand}" AutomationProperties.Name="刷新 Provider 列表" />
-                                    <Button DockPanel.Dock="Right" Content="全部停用" Style="{StaticResource CardSecondaryButton}" Margin="0,0,8,0" Command="{Binding DeactivateAllCommand}"
-                                            Visibility="{Binding HasActive, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="停用当前 Provider" />
-                                    <Border />
-                                </DockPanel>
-                                <TextBlock x:Name="DecisionActiveSummary" Text="{Binding ActiveSummary}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,8"
-                                           behaviors:LiveRegion.IsLive="True" />
-                                <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
-                                <DockPanel Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}" Margin="0,0,0,8">
-                                    <Button DockPanel.Dock="Right" Content="关闭" Style="{StaticResource GhostButton}" Command="{Binding DismissErrorCommand}" AutomationProperties.Name="关闭错误提示" />
-                                    <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" VerticalAlignment="Center" />
-                                </DockPanel>
-                                <Border Style="{StaticResource Group}" BorderThickness="0" Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="还没有 Provider。点「新建 Provider」添加一个（例如 Google Decisions API），保存后再启用。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
-                                </Border>
-                                <ItemsControl x:Name="DecisionProviderList" ItemsSource="{Binding Items}" Focusable="False" AutomationProperties.Name="Decision Provider 列表">
+                            <Border Style="{StaticResource Secondary.SectionFlushPanel}" Visibility="{Binding SharedMcps.Count, Converter={StaticResource VisibleWhen}}">
+                                <ItemsControl x:Name="SharedMcpList" ItemsSource="{Binding SharedMcps}" Focusable="False" AutomationProperties.Name="团队共享MCP列表">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Border Style="{StaticResource Group}" Padding="4,10,8,10" AutomationProperties.Name="{Binding AccessibleName}">
-                                                <DockPanel>
-                                                    <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" VerticalAlignment="Center" Margin="12,0,0,0"
-                                                            Command="{Binding EditCommand}" AutomationProperties.Name="{Binding Name, StringFormat=编辑 Provider {0}}">
-                                                        <StackPanel Orientation="Horizontal">
-                                                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE70F;" FontSize="12" Margin="0,1,6,0" />
-                                                            <TextBlock Text="编辑" />
+                                            <Grid>
+                                                <Border Style="{StaticResource DirectoryDivider}" />
+                                                <StackPanel Margin="16,12,10,12">
+                                                    <DockPanel>
+                                                        <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
+                                                            <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE943;" />
+                                                        </Border>
+                                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <CheckBox Style="{StaticResource RowSwitch}" IsChecked="{Binding IsEnabled}" IsEnabled="{Binding CanToggle}" ToolTip="{Binding StatusText}"
+                                                                      AutomationProperties.Name="{Binding Name, StringFormat=启用 {0}}" />
+                                                            <Button Command="{Binding EditCommand}" Style="{StaticResource ToolbarIconButton}" Content="&#xE70F;" Margin="8,0,0,0" ToolTip="编辑"
+                                                                    AutomationProperties.Name="{Binding Name, StringFormat=编辑共享MCP {0}}" />
+                                                            <Button Command="{Binding DeleteCommand}" Style="{StaticResource ToolbarIconButton}" Content="&#xE74D;" ToolTip="删除"
+                                                                    AutomationProperties.Name="{Binding Name, StringFormat=删除共享MCP {0}}" />
                                                         </StackPanel>
-                                                    </Button>
-                                                    <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center" Content="{Binding StatusText}"
-                                                              IsChecked="{Binding IsActive}" IsEnabled="{Binding DataContext.DecisionProviders.IsSwitching, ElementName=LayoutRoot, Converter={StaticResource Not}}"
-                                                              AutomationProperties.Name="{Binding Name, StringFormat=启用 {0}}"
-                                                              AutomationProperties.HelpText="同一时间只启用一个 Provider；启用这一项会自动停用原来的一项" />
-                                                    <StackPanel VerticalAlignment="Center">
-                                                        <StackPanel Orientation="Horizontal">
-                                                            <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                                            <Border Background="{DynamicResource Brush.AccentSoft}" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center"
-                                                                    Visibility="{Binding IsExperimental, Converter={StaticResource VisibleWhen}}">
-                                                                <TextBlock Text="实验性" FontSize="11" Foreground="{DynamicResource Brush.Text}" />
-                                                            </Border>
+                                                        <StackPanel VerticalAlignment="Center">
+                                                            <DockPanel>
+                                                                <Border DockPanel.Dock="Right" Style="{StaticResource Tag}">
+                                                                    <TextBlock Text="{Binding Transport}" Style="{StaticResource TagText}" />
+                                                                </Border>
+                                                                <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" AutomationProperties.Name="{Binding Name}" />
+                                                            </DockPanel>
+                                                            <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Margin="0,2,0,0"
+                                                                       ToolTip="{Binding Description}" Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
+                                                            <TextBlock Text="{Binding Availability}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                                                         </StackPanel>
-                                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis">
-                                                            <Run Text="{Binding TypeName, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding ProxyText, Mode=OneWay}" />
-                                                        </TextBlock>
-                                                    </StackPanel>
-                                                </DockPanel>
-                                            </Border>
+                                                    </DockPanel>
+                                                    <Border Style="{StaticResource Secondary.InsetPanel}" Margin="50,10,0,0" Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}">
+                                                        <DockPanel>
+                                                            <Button DockPanel.Dock="Right" Content="确认删除" Command="{Binding DeleteCommand}" Style="{StaticResource DangerGhostButton}" AutomationProperties.Name="确认删除共享MCP" />
+                                                            <Button DockPanel.Dock="Right" Content="取消" Command="{Binding CancelDeleteCommand}" Style="{StaticResource GhostButton}" />
+                                                            <StackPanel VerticalAlignment="Center">
+                                                                <TextBlock Text="删除此共享 MCP？" TextWrapping="Wrap" />
+                                                                <TextBlock Text="删除后新轮次将不再加载，正在执行的任务会安全结束。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                                            </StackPanel>
+                                                        </DockPanel>
+                                                    </Border>
+                                                    <TextBlock Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="50,6,0,0" TextWrapping="Wrap"
+                                                               Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
+                                                </StackPanel>
+                                            </Grid>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+                            </Border>
+
+                            <!-- 接收端本地扩展：只读，默认收起（平面折叠行，跟随主题） -->
+                            <ToggleButton x:Name="LocalExtensionsToggle" Style="{StaticResource RoleHeaderToggle}" Margin="0,18,0,0" AutomationProperties.Name="接收端本地扩展">
+                                <DockPanel>
+                                    <TextBlock FontSize="10" Margin="0,1,10,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
+                                                <Setter Property="Text" Value="&#xE76C;" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsChecked, RelativeSource={RelativeSource AncestorType=ToggleButton}}" Value="True">
+                                                        <Setter Property="Text" Value="&#xE70D;" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock Text="接收端本地扩展" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </ToggleButton>
+                            <ItemsControl ItemsSource="{Binding Sources}" Margin="0,4,0,0"
+                                      Visibility="{Binding IsChecked, ElementName=LocalExtensionsToggle, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="接收端本地扩展目录">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource Group}" Opacity="{Binding ContentOpacity}">
+                                            <StackPanel>
+                                                <DockPanel>
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Harness}" Style="{StaticResource Text.Caption}" Margin="12,0,0,0" />
+                                                    <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                </DockPanel>
+                                                <TextBlock Text="{Binding Status}" Style="{StaticResource Text.Caption}" Margin="0,4,0,8" />
+                                                <TextBlock Text="{Binding ReadErrorText}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Margin="0,0,0,8"
+                                                           Visibility="{Binding HasReadError, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
+                                                <ItemsControl ItemsSource="{Binding Entries}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Grid Margin="0,5">
+                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="42" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                                <TextBlock Text="{Binding Kind}" FontSize="11" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                                                <StackPanel Grid.Column="1">
+                                                                    <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                                    <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
+                                                                </StackPanel>
+                                                            </Grid>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+
+                        <!-- 扩展 → Skill：Hub 统一托管的团队共享 Skill 目录（旧接收端路径请求折叠为兼容查看） -->
+                        <StackPanel x:Name="SkillPanel" DataContext="{Binding Extensions}" behaviors:Motion.RevealOffsetY="6"
+                                    Visibility="{Binding DataContext.AllSettings.IsSkillsCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
+                            <DockPanel Margin="0,0,0,14">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Style="{StaticResource ToolbarIconButton}" Content="&#xE72C;" Margin="0,0,8,0" Command="{Binding RefreshCommand}" IsEnabled="{Binding CanRefresh}"
+                                            ToolTip="{Binding RefreshText}" AutomationProperties.Name="刷新 Skill 列表" />
+                                    <Button x:Name="AddSkillButton" Command="{Binding NewSkillCommand}" Style="{StaticResource CardPrimaryButton}"
+                                            ToolTip="新建或从所选本机目录导入为团队共享 Skill" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                            AutomationProperties.Name="{Binding SkillPrimaryActionText}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
+                                            <TextBlock Text="{Binding SkillPrimaryActionText}" />
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding SkillDisplayCount, StringFormat={}{0} 个 Skill}" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding LastRefreshedText}" Style="{StaticResource Text.Caption}" Margin="10,0,0,0" VerticalAlignment="Center"
+                                               Visibility="{Binding HasRefreshed, Converter={StaticResource VisibleWhen}}" />
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
+                                    Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="关闭" Command="{Binding DismissErrorCommand}" Style="{StaticResource GhostButton}" FontSize="12"
+                                            AutomationProperties.Name="关闭扩展读取错误" />
+                                    <TextBlock Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="2,0,10,0" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Border>
+                            <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Margin="0,0,0,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                            <Border Style="{StaticResource EmptyState}" Visibility="{Binding IsSharedSkillEmpty, Converter={StaticResource VisibleWhen}}">
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE8A5;" />
+                                    <TextBlock Text="暂无共享 Skill" Style="{StaticResource EmptyText}" />
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource Secondary.SectionFlushPanel}" Visibility="{Binding SharedSkills.Count, Converter={StaticResource VisibleWhen}}">
+                                <ItemsControl x:Name="SharedSkillList" ItemsSource="{Binding SharedSkills}" Focusable="False" AutomationProperties.Name="团队共享 Skill 列表">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid AutomationProperties.Name="{Binding AccessibleName}">
+                                                <Border Style="{StaticResource DirectoryDivider}" />
+                                                <StackPanel Margin="16,12,10,12">
+                                                    <DockPanel>
+                                                        <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
+                                                            <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE8A5;" />
+                                                        </Border>
+                                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <CheckBox Style="{StaticResource RowSwitch}" IsChecked="{Binding IsEnabled}" IsEnabled="{Binding CanToggle}" ToolTip="{Binding StatusText}"
+                                                                      AutomationProperties.Name="{Binding Name, StringFormat=启用 {0}}" />
+                                                            <Button Command="{Binding EditCommand}" Style="{StaticResource ToolbarIconButton}" Content="&#xE70F;" Margin="8,0,0,0" ToolTip="编辑"
+                                                                    AutomationProperties.Name="{Binding Name, StringFormat=编辑共享 Skill {0}}" />
+                                                            <Button Command="{Binding DeleteCommand}" Style="{StaticResource ToolbarIconButton}" Content="&#xE74D;" ToolTip="删除"
+                                                                    AutomationProperties.Name="{Binding Name, StringFormat=删除共享 Skill {0}}" />
+                                                        </StackPanel>
+                                                        <StackPanel VerticalAlignment="Center">
+                                                            <DockPanel>
+                                                                <Border DockPanel.Dock="Right" Style="{StaticResource Tag}">
+                                                                    <TextBlock Text="{Binding FileCountText}" Style="{StaticResource TagText}" />
+                                                                </Border>
+                                                                <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" />
+                                                            </DockPanel>
+                                                            <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Margin="0,2,0,0"
+                                                                       ToolTip="{Binding Description}" Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
+                                                            <TextBlock Text="{Binding StatusText}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                    <Border Style="{StaticResource Secondary.InsetPanel}" Margin="50,10,0,0" Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}">
+                                                        <DockPanel>
+                                                            <Button DockPanel.Dock="Right" Content="确认删除" Command="{Binding DeleteCommand}" Style="{StaticResource DangerGhostButton}" AutomationProperties.Name="确认删除共享 Skill" />
+                                                            <Button DockPanel.Dock="Right" Content="取消" Command="{Binding CancelDeleteCommand}" Style="{StaticResource GhostButton}" />
+                                                            <StackPanel VerticalAlignment="Center">
+                                                                <TextBlock Text="删除此共享 Skill？" TextWrapping="Wrap" />
+                                                                <TextBlock Text="删除后新轮次将不再加载，历史消息记录保持不变。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                                            </StackPanel>
+                                                        </DockPanel>
+                                                    </Border>
+                                                    <TextBlock Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="50,6,0,0" TextWrapping="Wrap"
+                                                               Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Border>
+
+                            <!-- 旧接收端 Skill 路径请求：仅在存在历史记录或连旧 Hub 时展示 -->
+                            <StackPanel Margin="0,18,0,0" Visibility="{Binding ShowsLegacySkillSection, Converter={StaticResource VisibleWhen}}">
+                                <Border Style="{StaticResource EmptyState}" Visibility="{Binding IsSkillEmpty, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE8A5;" />
+                                        <TextBlock Text="暂无 Skill" Style="{StaticResource EmptyText}" />
+                                    </StackPanel>
+                                </Border>
+                                <ToggleButton x:Name="LegacySkillRequestsToggle" Style="{StaticResource RoleHeaderToggle}"
+                                              Visibility="{Binding HasLegacySkillRequests, Converter={StaticResource VisibleWhen}}"
+                                              AutomationProperties.Name="旧接收端 Skill 请求">
+                                    <DockPanel>
+                                        <TextBlock FontSize="10" Margin="0,1,10,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
+                                                    <Setter Property="Text" Value="&#xE76C;" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsChecked, RelativeSource={RelativeSource AncestorType=ToggleButton}}" Value="True">
+                                                            <Setter Property="Text" Value="&#xE70D;" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <TextBlock Text="旧接收端 Skill 请求（兼容只读）" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                </ToggleButton>
+                                <Border Style="{StaticResource Secondary.SectionFlushPanel}" Margin="0,6,0,0"
+                                        Visibility="{Binding IsChecked, ElementName=LegacySkillRequestsToggle, Converter={StaticResource VisibleWhen}}">
+                                    <ItemsControl x:Name="SkillList" ItemsSource="{Binding SkillRequests}" Focusable="False" AutomationProperties.Name="Skill 添加请求列表">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid AutomationProperties.Name="{Binding AccessibleName}">
+                                                    <Border Style="{StaticResource DirectoryDivider}" />
+                                                    <DockPanel Margin="16,12,10,12">
+                                                        <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
+                                                            <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE8A5;" />
+                                                        </Border>
+                                                        <StackPanel VerticalAlignment="Center">
+                                                            <DockPanel>
+                                                                <Border DockPanel.Dock="Right" Style="{StaticResource Tag}">
+                                                                    <TextBlock Text="{Binding StatusText}" Style="{StaticResource TagText}" />
+                                                                </Border>
+                                                                <TextBlock Text="{Binding DisplayName}" Style="{StaticResource DirectoryName}" />
+                                                            </DockPanel>
+                                                            <TextBlock Text="{Binding Path}" Style="{StaticResource Text.Caption}" FontFamily="{StaticResource Font.Code}" TextWrapping="NoWrap"
+                                                                       TextTrimming="CharacterEllipsis" Margin="0,2,0,0" ToolTip="{Binding Path}" />
+                                                            <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
+                                                                <Run Text="{Binding ReceiverName, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding CreatedText, Mode=OneWay}" />
+                                                            </TextBlock>
+                                                            <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Margin="0,4,0,0">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource FieldError}">
+                                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsFailed}" Value="True"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+                                                                            <DataTrigger Binding="{Binding IsUnsupported}" Value="True"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </Border>
                             </StackPanel>
                         </StackPanel>
 
-                        <!-- Decision API → 预设：已有预设的只读列表（名称 / 规则数 / 不可用数），展开只读查看；新建 / 编辑在独立窗口，删除在卡片上确认 -->
+                        <!-- 实验室：实验性功能开关。Decision API 默认关闭并持久化，开启且 Hub 支持时显示 Provider / 预设与群规则入口 -->
+                        <StackPanel x:Name="LabPanel" behaviors:Motion.RevealOffsetY="6"
+                                    Visibility="{Binding IsLabCategory, Converter={StaticResource VisibleWhen}}">
+                            <Border Style="{StaticResource Secondary.SectionFlushPanel}" Margin="0,4,0,0">
+                                <DockPanel Margin="16,12,12,12">
+                                    <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
+                                        <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE9D5;" />
+                                    </Border>
+                                    <CheckBox x:Name="DecisionApiToggle" DockPanel.Dock="Right" Style="{StaticResource RowSwitch}"
+                                              IsChecked="{Binding IsDecisionApiEnabled}" IsEnabled="{Binding HasDecision}"
+                                              AutomationProperties.Name="启用 Decision API 设置" AutomationProperties.HelpText="开启后在左侧显示 Decision API 的 Provider 与预设；关闭仅隐藏设置入口，不删除已有配置" />
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="Decision API" Style="{StaticResource DirectoryName}" />
+                                        <TextBlock Text="显示 Provider、预设与群调度规则设置（关闭不删除已有配置）" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <TextBlock x:Name="LabHubUnsupportedNote" Text="当前连接的 Hub 不支持 Decision API，升级 Hub 后开启此开关即可显示相关设置。" Style="{StaticResource Text.Caption}" Margin="2,8,0,0"
+                                       Visibility="{Binding ShowsDecisionLabHubUnsupported, Converter={StaticResource VisibleWhen}}" />
+                            <TextBlock Text="当前客户端未提供 Decision API。" Style="{StaticResource Text.Caption}" Margin="2,8,0,0"
+                                       Visibility="{Binding HasDecision, Converter={StaticResource CollapsedWhen}}" />
+                        </StackPanel>
+
+                        <!-- Decision API → Provider：首行为当前状态与主操作；新建先选择服务端已注册的类型，编辑在独立窗口 -->
+                        <StackPanel x:Name="DecisionProvidersPanel" DataContext="{Binding DecisionProviders}" behaviors:Motion.RevealOffsetY="6"
+                                    Visibility="{Binding DataContext.AllSettings.IsDecisionProvidersCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
+                            <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,4,0,0" Visibility="{Binding IsUnsupported, Converter={StaticResource VisibleWhen}}">
+                                <TextBlock x:Name="DecisionProvidersUnsupported" Text="{Binding UnsupportedText}" TextWrapping="Wrap" />
+                            </Border>
+                            <StackPanel Visibility="{Binding IsSupported, Converter={StaticResource VisibleWhen}}">
+                                <DockPanel Margin="0,0,0,14">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="全部停用" Style="{StaticResource GhostButton}" Margin="0,0,4,0" Command="{Binding DeactivateAllCommand}"
+                                                Visibility="{Binding HasActive, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="停用当前 Provider" />
+                                        <Button Style="{StaticResource ToolbarIconButton}" Content="&#xE72C;" Margin="0,0,8,0" Command="{Binding RefreshCommand}"
+                                                ToolTip="刷新" AutomationProperties.Name="刷新 Provider 列表" />
+                                        <Button x:Name="NewDecisionProvider" Style="{StaticResource CardPrimaryButton}" Command="{Binding ShowTypePickerCommand}"
+                                                AutomationProperties.Name="新建 Provider" AutomationProperties.HelpText="先选择 Provider 类型">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
+                                                <TextBlock Text="新建 Provider" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                    <DockPanel VerticalAlignment="Center">
+                                        <Ellipse DockPanel.Dock="Left" Width="8" Height="8" Margin="2,0,8,0" VerticalAlignment="Center">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="{DynamicResource Brush.TextMuted}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding HasActive}" Value="True">
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Work.Done}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock x:Name="DecisionActiveSummary" Text="{Binding ActiveSummary}" Style="{StaticResource Secondary.SectionTitle}" TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" behaviors:LiveRegion.IsLive="True" ToolTip="{Binding ActiveSummary}" />
+                                    </DockPanel>
+                                </DockPanel>
+
+                                <!-- 类型选择：只列出服务端目录中实际注册的类型 -->
+                                <Border x:Name="DecisionProviderTypePicker" Style="{StaticResource Secondary.SectionFlushPanel}" Margin="0,0,0,14"
+                                        Visibility="{Binding IsChoosingType, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel>
+                                        <DockPanel Margin="16,8,8,4">
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource ToolbarIconButton}" Width="28" Height="28" FontSize="10" Content="&#xE711;"
+                                                    Command="{Binding CancelTypePickerCommand}" ToolTip="取消" AutomationProperties.Name="取消新建 Provider" />
+                                            <TextBlock Text="选择类型" Style="{StaticResource Secondary.SectionSubhead}" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                        <ItemsControl x:Name="DecisionProviderTypeList" ItemsSource="{Binding ProviderTypes}" Focusable="False" AutomationProperties.Name="Provider 类型">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid>
+                                                        <Border Style="{StaticResource Secondary.HairlineDivider}" VerticalAlignment="Top" />
+                                                        <Button Style="{StaticResource DirectoryRowButton}" CommandParameter="{Binding}"
+                                                                Command="{Binding DataContext.ChooseTypeCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                AutomationProperties.Name="{Binding DisplayName, StringFormat=新建 {0}}">
+                                                            <DockPanel>
+                                                                <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
+                                                                    <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE774;" />
+                                                                </Border>
+                                                                <TextBlock DockPanel.Dock="Right" Style="{StaticResource Text.Icon}" Text="&#xE76C;" FontSize="11" Margin="12,0,4,0"
+                                                                           Foreground="{DynamicResource Brush.TextMuted}" />
+                                                                <StackPanel VerticalAlignment="Center">
+                                                                    <StackPanel Orientation="Horizontal">
+                                                                        <TextBlock Text="{Binding DisplayName}" Style="{StaticResource DirectoryName}" />
+                                                                        <Border Style="{StaticResource Tag}" Visibility="{Binding Experimental, Converter={StaticResource VisibleWhen}}">
+                                                                            <TextBlock Text="实验性" Style="{StaticResource TagText}" />
+                                                                        </Border>
+                                                                    </StackPanel>
+                                                                    <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                                                               Margin="0,2,0,0" ToolTip="{Binding Description}" Visibility="{Binding Description, Converter={StaticResource VisibleWhen}}" />
+                                                                </StackPanel>
+                                                            </DockPanel>
+                                                        </Button>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+
+                                <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Margin="0,0,0,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                                <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12" Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Content="关闭" Style="{StaticResource GhostButton}" FontSize="12" Command="{Binding DismissErrorCommand}" AutomationProperties.Name="关闭错误提示" />
+                                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="2,0,10,0" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                </Border>
+                                <Border x:Name="DecisionProvidersEmpty" Style="{StaticResource EmptyState}" Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE774;" />
+                                        <TextBlock Text="还没有 Provider" Style="{StaticResource EmptyText}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource Secondary.SectionFlushPanel}" Visibility="{Binding Items.Count, Converter={StaticResource VisibleWhen}}">
+                                    <ItemsControl x:Name="DecisionProviderList" ItemsSource="{Binding Items}" Focusable="False" AutomationProperties.Name="Decision Provider 列表">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid AutomationProperties.Name="{Binding AccessibleName}">
+                                                    <Border Style="{StaticResource DirectoryDivider}" />
+                                                    <DockPanel Margin="16,12,10,12">
+                                                        <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
+                                                            <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE774;" />
+                                                        </Border>
+                                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <CheckBox Style="{StaticResource RowSwitch}" IsChecked="{Binding IsActive}" ToolTip="{Binding StatusText}"
+                                                                      IsEnabled="{Binding DataContext.DecisionProviders.IsSwitching, ElementName=LayoutRoot, Converter={StaticResource Not}}"
+                                                                      AutomationProperties.Name="{Binding Name, StringFormat=启用 {0}}"
+                                                                      AutomationProperties.HelpText="同一时间只启用一个 Provider；启用这一项会自动停用原来的一项" />
+                                                            <Button Style="{StaticResource ToolbarIconButton}" Content="&#xE70F;" Margin="8,0,0,0" Command="{Binding EditCommand}" ToolTip="编辑"
+                                                                    AutomationProperties.Name="{Binding Name, StringFormat=编辑 Provider {0}}" />
+                                                        </StackPanel>
+                                                        <StackPanel VerticalAlignment="Center">
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" />
+                                                                <Border Style="{StaticResource Tag}" Visibility="{Binding IsExperimental, Converter={StaticResource VisibleWhen}}">
+                                                                    <TextBlock Text="实验性" Style="{StaticResource TagText}" />
+                                                                </Border>
+                                                            </StackPanel>
+                                                            <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
+                                                                <Run Text="{Binding TypeName, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding ProxyText, Mode=OneWay}" />
+                                                            </TextBlock>
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </Border>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- Decision API → 预设：名称 / 规则数，展开只读查看；新建 / 编辑在独立窗口，删除在行内确认 -->
                         <StackPanel x:Name="DecisionPresetsPanel" DataContext="{Binding DecisionPresets}" behaviors:Motion.RevealOffsetY="6"
                                     Visibility="{Binding DataContext.AllSettings.IsDecisionPresetsCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-                            <TextBlock Text="Decision API · 预设" Style="{StaticResource PageTitle}" />
-                            <Border Style="{StaticResource Secondary.CalloutWarning}" Visibility="{Binding IsUnsupported, Converter={StaticResource VisibleWhen}}">
+                            <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,4,0,0" Visibility="{Binding IsUnsupported, Converter={StaticResource VisibleWhen}}">
                                 <TextBlock x:Name="DecisionPresetsUnsupported" Text="{Binding UnsupportedText}" TextWrapping="Wrap" />
                             </Border>
                             <StackPanel Visibility="{Binding IsSupported, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,12"
-                                           Text="每套预设是一组「任务类型 → 推荐好友」规则。群聊在「全部成员 → Decision」里选择预设导入，导入是复制：之后修改预设不会影响已导入的群聊。" />
-                                <DockPanel Margin="0,0,0,8">
-                                    <Button x:Name="NewDecisionPreset" DockPanel.Dock="Left" Style="{StaticResource CardPrimaryButton}" Command="{Binding NewCommand}" AutomationProperties.Name="新建预设">
-                                        <StackPanel Orientation="Horizontal">
-                                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
-                                            <TextBlock Text="新建预设" />
-                                        </StackPanel>
-                                    </Button>
-                                    <Button DockPanel.Dock="Right" Content="刷新" Style="{StaticResource GhostButton}" Command="{Binding RefreshCommand}" AutomationProperties.Name="刷新预设列表" />
-                                    <Border />
+                                <DockPanel Margin="0,0,0,14">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Style="{StaticResource ToolbarIconButton}" Content="&#xE72C;" Margin="0,0,8,0" Command="{Binding RefreshCommand}"
+                                                ToolTip="刷新" AutomationProperties.Name="刷新预设列表" />
+                                        <Button x:Name="NewDecisionPreset" Style="{StaticResource CardPrimaryButton}" Command="{Binding NewCommand}"
+                                                ToolTip="群聊可在「全部成员 → Decision」中导入预设" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                AutomationProperties.Name="新建预设" AutomationProperties.HelpText="群聊可在全部成员 → Decision 中导入预设">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
+                                                <TextBlock Text="新建预设" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding Items.Count, StringFormat={}{0} 套预设}" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
                                 </DockPanel>
-                                <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
-                                <DockPanel Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}" Margin="0,0,0,8">
-                                    <Button DockPanel.Dock="Right" Content="关闭" Style="{StaticResource GhostButton}" Command="{Binding DismissErrorCommand}" AutomationProperties.Name="关闭错误提示" />
-                                    <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" VerticalAlignment="Center" />
-                                </DockPanel>
-                                <Border Style="{StaticResource Group}" BorderThickness="0" Visibility="{Binding ShowsNoTeam, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="暂无团队，发现好友或新建会话后再创建预设。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
+                                <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Margin="0,0,0,10" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                                <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12" Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Content="关闭" Style="{StaticResource GhostButton}" FontSize="12" Command="{Binding DismissErrorCommand}" AutomationProperties.Name="关闭错误提示" />
+                                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="2,0,10,0" VerticalAlignment="Center" />
+                                    </DockPanel>
                                 </Border>
-                                <Border Style="{StaticResource Group}" BorderThickness="0" Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="还没有预设。点「新建预设」，写下任务类型和擅长它的好友。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
+                                <Border Style="{StaticResource EmptyState}" Visibility="{Binding ShowsNoTeam, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE716;" />
+                                        <TextBlock Text="暂无团队" Style="{StaticResource EmptyText}" />
+                                    </StackPanel>
                                 </Border>
-                                <ItemsControl x:Name="DecisionPresetList" ItemsSource="{Binding Items}" Focusable="False" AutomationProperties.Name="预设列表">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Border Style="{StaticResource Group}" Padding="4,6,8,6">
-                                                <StackPanel>
-                                                    <DockPanel>
-                                                        <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" VerticalAlignment="Center" Margin="6,0,0,0" Content="删除"
-                                                                Command="{Binding DeleteCommand}" AutomationProperties.Name="{Binding DeleteAccessibleName}"
-                                                                Visibility="{Binding IsConfirmingDelete, Converter={StaticResource CollapsedWhen}}" />
-                                                        <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" VerticalAlignment="Center" Margin="8,0,0,0"
-                                                                Command="{Binding EditCommand}" AutomationProperties.Name="{Binding EditAccessibleName}">
-                                                            <StackPanel Orientation="Horizontal">
-                                                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE70F;" FontSize="12" Margin="0,1,6,0" />
-                                                                <TextBlock Text="编辑" />
-                                                            </StackPanel>
-                                                        </Button>
-                                                        <ToggleButton Style="{StaticResource RoleHeaderToggle}" IsChecked="{Binding IsExpanded}" AutomationProperties.Name="{Binding HeaderAccessibleName}">
-                                                            <DockPanel>
-                                                                <TextBlock DockPanel.Dock="Right" Text="{Binding CountText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="12,0,0,0" />
-                                                                <TextBlock FontSize="10" Margin="0,1,10,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
-                                                                    <TextBlock.Style>
-                                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
-                                                                            <Setter Property="Text" Value="&#xE76C;" />
-                                                                            <Style.Triggers>
-                                                                                <DataTrigger Binding="{Binding IsExpanded}" Value="True">
-                                                                                    <Setter Property="Text" Value="&#xE70D;" />
-                                                                                </DataTrigger>
-                                                                            </Style.Triggers>
-                                                                        </Style>
-                                                                    </TextBlock.Style>
-                                                                </TextBlock>
-                                                                <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
-                                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                                            </DockPanel>
-                                                        </ToggleButton>
-                                                    </DockPanel>
-                                                    <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="10,6,0,4"
-                                                            Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}">
+                                <Border x:Name="DecisionPresetsEmpty" Style="{StaticResource EmptyState}" Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE8FD;" />
+                                        <TextBlock Text="还没有预设" Style="{StaticResource EmptyText}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource Secondary.SectionFlushPanel}" Visibility="{Binding Items.Count, Converter={StaticResource VisibleWhen}}">
+                                    <ItemsControl x:Name="DecisionPresetList" ItemsSource="{Binding Items}" Focusable="False" AutomationProperties.Name="预设列表">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid>
+                                                    <Border Style="{StaticResource DirectoryDivider}" />
+                                                    <StackPanel Margin="6,6,10,6">
                                                         <DockPanel>
-                                                            <Button DockPanel.Dock="Right" Content="确认删除" Command="{Binding DeleteCommand}" Style="{StaticResource DangerGhostButton}"
-                                                                    AutomationProperties.Name="{Binding DeleteAccessibleName, StringFormat=确认{0}}" />
-                                                            <Button DockPanel.Dock="Right" Content="取消" Command="{Binding CancelDeleteCommand}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,6,0" />
-                                                            <TextBlock Text="删除这套预设？已经导入过它的群聊规则不受影响。" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <Button Style="{StaticResource ToolbarIconButton}" Content="&#xE70F;" Margin="8,0,0,0" Command="{Binding EditCommand}" ToolTip="编辑"
+                                                                        AutomationProperties.Name="{Binding EditAccessibleName}" />
+                                                                <Button Style="{StaticResource ToolbarIconButton}" Content="&#xE74D;" Command="{Binding DeleteCommand}" ToolTip="删除"
+                                                                        AutomationProperties.Name="{Binding DeleteAccessibleName}"
+                                                                        Visibility="{Binding IsConfirmingDelete, Converter={StaticResource CollapsedWhen}}" />
+                                                            </StackPanel>
+                                                            <ToggleButton Style="{StaticResource RoleHeaderToggle}" IsChecked="{Binding IsExpanded}" AutomationProperties.Name="{Binding HeaderAccessibleName}">
+                                                                <DockPanel>
+                                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding CountText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="12,0,0,0" />
+                                                                    <TextBlock FontSize="10" Margin="0,1,10,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
+                                                                        <TextBlock.Style>
+                                                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
+                                                                                <Setter Property="Text" Value="&#xE76C;" />
+                                                                                <Style.Triggers>
+                                                                                    <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                                                                                        <Setter Property="Text" Value="&#xE70D;" />
+                                                                                    </DataTrigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </TextBlock.Style>
+                                                                    </TextBlock>
+                                                                    <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" />
+                                                                </DockPanel>
+                                                            </ToggleButton>
                                                         </DockPanel>
-                                                    </Border>
-                                                    <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="10,4,0,0"
-                                                               Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
-                                                    <StackPanel Margin="34,4,0,6" Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
-                                                        <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Visibility="{Binding IsLoadingDetail, Converter={StaticResource VisibleWhen}}" />
-                                                        <TextBlock Text="这套预设还没有规则。" Style="{StaticResource Text.Caption}" Visibility="{Binding HasNoRules, Converter={StaticResource VisibleWhen}}" />
-                                                        <ItemsControl ItemsSource="{Binding Rules}" Focusable="False" AutomationProperties.Name="{Binding Name, StringFormat={}{0} 的规则}">
-                                                            <ItemsControl.ItemTemplate>
-                                                                <DataTemplate>
-                                                                    <Grid Margin="0,3" AutomationProperties.Name="{Binding AccessibleName}">
-                                                                        <Grid.ColumnDefinitions>
-                                                                            <ColumnDefinition Width="*" />
-                                                                            <ColumnDefinition Width="Auto" />
-                                                                        </Grid.ColumnDefinitions>
+                                                        <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="10,6,0,4"
+                                                                Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}">
+                                                            <DockPanel>
+                                                                <Button DockPanel.Dock="Right" Content="确认删除" Command="{Binding DeleteCommand}" Style="{StaticResource DangerGhostButton}"
+                                                                        AutomationProperties.Name="{Binding DeleteAccessibleName, StringFormat=确认{0}}" />
+                                                                <Button DockPanel.Dock="Right" Content="取消" Command="{Binding CancelDeleteCommand}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,6,0" />
+                                                                <TextBlock Text="删除这套预设？已导入的群聊不受影响。" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                                            </DockPanel>
+                                                        </Border>
+                                                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="10,4,0,0"
+                                                                   Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+                                                        <StackPanel Margin="34,4,0,6" Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
+                                                            <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Visibility="{Binding IsLoadingDetail, Converter={StaticResource VisibleWhen}}" />
+                                                            <TextBlock Text="这套预设还没有规则。" Style="{StaticResource Text.Caption}" Visibility="{Binding HasNoRules, Converter={StaticResource VisibleWhen}}" />
+                                                            <ItemsControl ItemsSource="{Binding Rules}" Focusable="False" AutomationProperties.Name="{Binding Name, StringFormat={}{0} 的规则}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Grid Margin="0,3" AutomationProperties.Name="{Binding AccessibleName}">
+                                                                            <Grid.ColumnDefinitions>
+                                                                                <ColumnDefinition Width="*" />
+                                                                                <ColumnDefinition Width="Auto" />
+                                                                            </Grid.ColumnDefinitions>
                                                                         <TextBlock Text="{Binding TaskText}" Style="{StaticResource Text.Body}" TextWrapping="Wrap" Margin="0,0,12,0" />
                                                                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
                                                                             <TextBlock Text="{Binding AgentName}" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
@@ -425,23 +828,22 @@
                                                         </ItemsControl>
                                                     </StackPanel>
                                                 </StackPanel>
-                                            </Border>
+                                                    </Grid>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+                                </Border>
                             </StackPanel>
                         </StackPanel>
 
                         <!-- 代理（2026-11-26 Decision API 批次）：客户端代理仍存本机 connection.json，与连接服务共用同一份草稿 -->
                         <StackPanel x:Name="ProxyPanel" DataContext="{Binding Server}" behaviors:Motion.RevealOffsetY="6"
                                     Visibility="{Binding DataContext.AllSettings.IsProxyCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-                            <TextBlock Text="代理" Style="{StaticResource PageTitle}"
-                                       ToolTip="客户端代理只影响本机连接 Hub；Hub 服务端发出的请求使用服务端代理，两者互不复用" />
 
                             <Border Style="{StaticResource Group}" BorderThickness="0">
                                 <StackPanel>
                                     <TextBlock Text="客户端（连接 Hub）" Style="{StaticResource Secondary.SectionTitle}" FontSize="15" />
-                                    <TextBlock Text="本客户端连接 Hub 服务时使用，保存在这台电脑上。代理不可用时会暂停连接，不会自动改为直连。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                    <TextBlock Text="仅用于本机连接 Hub；代理不可用时暂停连接。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,4,0,0" />
                                     <TextBlock Text="连接方式" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,0" />
                                     <Border Style="{StaticResource SettingsSegmentGroup}" Width="288" HorizontalAlignment="Left" Margin="0,6,0,0">
                                         <UniformGrid Columns="2">
@@ -480,7 +882,7 @@
                                     <DockPanel Margin="0,12,0,0" Visibility="{Binding HasSavedToken, Converter={StaticResource CollapsedWhen}}">
                                         <Button DockPanel.Dock="Right" Content="去连接服务" Style="{StaticResource CardSecondaryButton}" VerticalAlignment="Center" Margin="10,0,0,0"
                                                 Command="{Binding DataContext.AllSettings.OpenServerCommand, ElementName=Root}" AutomationProperties.Name="打开连接服务设置" />
-                                        <TextBlock x:Name="ProxyNotConnectedNote" Text="还没有连接服务：先到「连接服务」填写地址和令牌，保存时会使用这里选择的代理。" Style="{StaticResource Text.Caption}"
+                                        <TextBlock x:Name="ProxyNotConnectedNote" Text="尚未连接服务，请先填写服务器地址和令牌。" Style="{StaticResource Text.Caption}"
                                                    TextWrapping="Wrap" VerticalAlignment="Center" />
                                     </DockPanel>
                                     <TextBlock x:Name="ClientProxyTestResult" behaviors:LiveRegion.IsLive="True" Text="{Binding TestResult}" TextWrapping="Wrap" Margin="2,8,0,0"
@@ -501,13 +903,13 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- 服务端（Hub 出站）代理：保存在 Hub 租户，经管理端 RPC 修改；与客户端代理互不复用 -->
+                            <!-- 服务端（Hub 出站）代理：Decision API 专用，随实验室开关与 Hub 能力联动隐藏；客户端代理和已存配置始终保留 -->
                             <Border x:Name="ServerProxyGroup" Style="{StaticResource Group}" BorderThickness="0"
                                     DataContext="{Binding DataContext.AllSettings.ServerProxy, ElementName=Root}"
-                                    Visibility="{Binding DataContext.AllSettings.ServerProxy, ElementName=Root, Converter={StaticResource VisibleWhen}}">
+                                    Visibility="{Binding DataContext.AllSettings.ShowsDecisionServerProxy, ElementName=Root, Converter={StaticResource VisibleWhen}}">
                                 <StackPanel>
                                     <TextBlock Text="服务端（Hub 出站请求）" Style="{StaticResource Secondary.SectionTitle}" FontSize="15" />
-                                    <TextBlock Text="Hub 服务端调用 Decision Provider 等外部服务时使用，保存在 Hub。这里的 127.0.0.1 指 Hub 服务所在的机器，不是这台电脑。代理不可用时请求会失败，不会改为直连。"
+                                    <TextBlock Text="Hub 调用外部服务时使用；127.0.0.1 指 Hub 所在机器。"
                                                Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,4,0,0" />
                                     <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,10,0,0" Visibility="{Binding IsUnsupported, Converter={StaticResource VisibleWhen}}">
                                         <TextBlock x:Name="ServerProxyUnsupported" Text="{Binding UnsupportedText}" TextWrapping="Wrap" />
@@ -546,8 +948,6 @@
                         <!-- 连接服务（2026-11-08 Exia 决定拆分服务端与客户端） -->
                         <StackPanel DataContext="{Binding Server}" behaviors:Motion.RevealOffsetY="6"
                                     Visibility="{Binding DataContext.AllSettings.IsServerCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-                            <TextBlock Text="连接服务" Style="{StaticResource PageTitle}"
-                                       ToolTip="服务独立运行，关闭客户端不会停止服务；离线时客户端仍可打开，连上后自动加载" />
 
                             <!-- 当前状态：图标 + 文字，不只靠颜色 -->
                             <Border Style="{StaticResource Group}" DataContext="{Binding Connection}">
@@ -671,7 +1071,6 @@
 
                         <!-- 外观 -->
                         <StackPanel Visibility="{Binding IsAppearance, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="6">
-                            <TextBlock Text="外观" Style="{StaticResource PageTitle}" />
                             <Border Style="{StaticResource Group}">
                                 <StackPanel DataContext="{Binding Settings}">
                                     <TextBlock Text="主题" Style="{StaticResource Text.Section}" />
@@ -708,7 +1107,6 @@
                         <!-- 我：好友怎么称呼你 -->
                         <StackPanel DataContext="{Binding Profile}" behaviors:Motion.RevealOffsetY="6"
                                     Visibility="{Binding DataContext.AllSettings.IsProfileCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-                            <TextBlock Text="我" Style="{StaticResource PageTitle}" />
                             <Border Style="{StaticResource Group}" BorderThickness="0" Visibility="{Binding HasTeam, Converter={StaticResource CollapsedWhen}}">
                                 <TextBlock Text="暂无团队，发现好友或新建会话后再设置称呼。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
                             </Border>
@@ -735,7 +1133,6 @@
 
                         <!-- 聊天输入 -->
                         <StackPanel Visibility="{Binding IsInput, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="6">
-                            <TextBlock Text="聊天输入" Style="{StaticResource PageTitle}" />
                             <Border Style="{StaticResource Group}">
                                 <StackPanel DataContext="{Binding Settings}">
                                     <CheckBox Style="{StaticResource ToggleSwitch}" Content="Enter 直接发送" IsChecked="{Binding EnterSends}"
@@ -763,7 +1160,6 @@
                         <!-- 角色管理 -->
                         <StackPanel DataContext="{Binding Roles}" Visibility="{Binding DataContext.AllSettings.IsRolesCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}"
                                     behaviors:Motion.RevealOffsetY="6">
-                            <TextBlock Text="角色管理" Style="{StaticResource PageTitle}" />
                             <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Margin="0,0,0,8" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
                             <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="0,0,0,8"
                                        Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
@@ -886,8 +1282,6 @@
                         <!-- 已删除：删除群聊只是归档，这里可以恢复 -->
                         <StackPanel DataContext="{Binding Archived}" Visibility="{Binding DataContext.AllSettings.IsDeletedCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}"
                                     behaviors:Motion.RevealOffsetY="6">
-                            <TextBlock Text="已删除的群" Style="{StaticResource PageTitle}"
-                                       ToolTip="删除群聊后消息和历史仍留在本机，恢复后回到列表且历史完整" />
                             <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
                             <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}"
                                        Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
@@ -936,7 +1330,6 @@
                         <!-- 应用更新 -->
                         <StackPanel x:Name="UpdatePanel" DataContext="{Binding Update}" behaviors:Motion.RevealOffsetY="6"
                                     Visibility="{Binding DataContext.AllSettings.IsUpdateCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-                            <TextBlock Text="应用更新" Style="{StaticResource PageTitle}" />
 
                             <Border Style="{StaticResource Secondary.CalloutInfo}" Margin="0,0,0,12"
                                     Visibility="{Binding HasOutcomeNotice, Converter={StaticResource VisibleWhen}}">

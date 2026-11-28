@@ -41,25 +41,63 @@ public static class DesktopEndpointExtensions
         [typeof(MetaEntriesView)] = ["receiver_endpoint_profiles", "receiver_directory_verify"]
     };
 
-    // Desktop responses can nest these DTOs inside snapshots, command results and message receipts.
-    // Suppress the field by type so every envelope uses the same compatibility rules.
-    private static readonly JsonSerializerOptions LegacyReceiverGroupWorkflowResponses = new(HarnessJson.Options)
+    private static readonly IReadOnlyDictionary<Type, string[]> UnifiedExtensionFields = new Dictionary<Type, string[]>
     {
-        TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { OmitReceiverGroupWorkflowFields } }
+        [typeof(SharedMcpView)] = ["enabled", "definition_version"],
+        [typeof(MessageView)] = ["extension_mentions"]
     };
 
-    private static void OmitReceiverGroupWorkflowFields(JsonTypeInfo info)
+    // Desktop responses can nest these DTOs inside snapshots, search results, threads, command results and message receipts.
+    // Suppress optional capability fields by DTO type so every nested envelope uses the same compatibility rules.
+    private static readonly JsonSerializerOptions LegacyReceiverGroupWorkflowResponses =
+        CreateSuppressedOptions(omitReceiverGroupWorkflows: true, omitUnifiedExtensions: false);
+
+    private static readonly JsonSerializerOptions LegacyUnifiedExtensionsResponses =
+        CreateSuppressedOptions(omitReceiverGroupWorkflows: false, omitUnifiedExtensions: true);
+
+    private static readonly JsonSerializerOptions LegacyReceiverWorkflowAndUnifiedResponses =
+        CreateSuppressedOptions(omitReceiverGroupWorkflows: true, omitUnifiedExtensions: true);
+
+    private static JsonSerializerOptions CreateSuppressedOptions(bool omitReceiverGroupWorkflows, bool omitUnifiedExtensions) =>
+        new(HarnessJson.Options)
+        {
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver
+            {
+                Modifiers =
+                {
+                    info =>
+                    {
+                        if (omitReceiverGroupWorkflows) OmitFields(info, ReceiverGroupWorkflowFields);
+                        if (omitUnifiedExtensions) OmitFields(info, UnifiedExtensionFields);
+                    }
+                }
+            }
+        };
+
+    private static void OmitFields(JsonTypeInfo info, IReadOnlyDictionary<Type, string[]> fieldsByType)
     {
-        if (!ReceiverGroupWorkflowFields.TryGetValue(info.Type, out var fields)) return;
+        if (!fieldsByType.TryGetValue(info.Type, out var fields)) return;
         for (var index = info.Properties.Count - 1; index >= 0; index--)
         {
             if (fields.Contains(info.Properties[index].Name, StringComparer.Ordinal)) info.Properties.RemoveAt(index);
         }
     }
 
-    private static JsonSerializerOptions ResponseOptions(HttpContext context) =>
-        context.Request.Headers[DesktopProtocol.ReceiverGroupWorkflowsHeader] == DesktopProtocol.Version
-            ? HarnessJson.Options : LegacyReceiverGroupWorkflowResponses;
+    private static bool SupportsUnifiedExtensions(HttpContext context) =>
+        context.Request.Headers[DesktopProtocol.UnifiedExtensionsHeader] == DesktopProtocol.Version;
+
+    private static JsonSerializerOptions ResponseOptions(HttpContext context)
+    {
+        var workflows = context.Request.Headers[DesktopProtocol.ReceiverGroupWorkflowsHeader] == DesktopProtocol.Version;
+        var unified = SupportsUnifiedExtensions(context);
+        return (workflows, unified) switch
+        {
+            (true, true) => HarnessJson.Options,
+            (false, true) => LegacyReceiverGroupWorkflowResponses,
+            (true, false) => LegacyUnifiedExtensionsResponses,
+            (false, false) => LegacyReceiverWorkflowAndUnifiedResponses
+        };
+    }
 
     public static IServiceCollection AddHarnessHubDesktopServer(this IServiceCollection services, string accessToken)
     {
@@ -165,6 +203,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { ReceiverBackgroundTaskTargets = false } };
         if (context.Request.Headers[DesktopProtocol.BrowserPreviewsHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverBrowserPreviews = false, ReceiverWebDrafts = false } };
+        if (!SupportsUnifiedExtensions(context))
+            meta = meta with { Entries = meta.Entries with { UnifiedExtensions = false, MessageExtensionMentions = false } };
         if (context.Request.Headers[DesktopProtocol.ReceiverDirectoryV2Header] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverDirectoryAbsolute = false, ReceiverEndpointWait = false } };
         if (!SupportsConversationFeatures(context))

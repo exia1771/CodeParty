@@ -478,6 +478,7 @@ internal sealed class MessageConfiguration : IEntityTypeConfiguration<Message>
                 (left, right) => left == null ? right == null : right != null && left.SequenceEqual(right),
                 value => value == null ? 0 : value.Aggregate(0, (hash, item) => HashCode.Combine(hash, item.GetHashCode())),
                 value => value == null ? null : value.ToList()));
+        builder.Property(x => x.ExtensionMentionsJson).HasColumnName("extension_mentions_json");
         builder.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Restrict);
         // No foreign key: the branch is assigned in the same write transaction by the only creation path
         // (conversation-branches.md §3), and synthetic test/import rows may predate their branch row.

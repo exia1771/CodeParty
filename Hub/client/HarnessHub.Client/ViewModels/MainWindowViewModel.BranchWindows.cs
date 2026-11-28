@@ -120,6 +120,9 @@ public sealed partial class MainWindowViewModel
         view.SetIdleCloseMinutes(source.IdleCloseMinutes);
         view.SetServiceMessageCount(source.ServiceMessageCount);
         view.SetUserCallName(source.UserCallName);
+        view.SupportsUnifiedExtensions = gateway.SupportsUnifiedExtensions;
+        view.LoadAvailableExtensions = () => FetchEnabledExtensionsAsync(source.TeamId);
+        if (source.ExtensionsLoaded) view.SetAvailableExtensions(source.AvailableExtensions);
         // A branch window shares the conversation's service generation; read the same handshake value.
         view.Composer.ApplyLimit(gateway.AttachmentsPerMessageLimit);
         view.BranchReadChanged += (readBranch, seq) =>

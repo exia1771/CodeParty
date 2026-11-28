@@ -28,10 +28,34 @@ public sealed class DecisionProvidersViewModel : ObservableObject
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => opened && !loading && IsSupported);
         DeactivateAllCommand = new RelayCommand(() => _ = SetActiveAsync(null), () => catalog?.ActiveProviderId is not null && !switching);
         DismissErrorCommand = new RelayCommand(() => Error = null);
+        ShowTypePickerCommand = new RelayCommand(() => IsChoosingType = !IsChoosingType, () => catalog is { Types.Count: > 0 } && !loading);
+        ChooseTypeCommand = new RelayCommand(parameter =>
+        {
+            if (parameter is not DecisionProviderTypeView type) return;
+            IsChoosingType = false;
+            OpenEditor(null, type);
+        });
+        CancelTypePickerCommand = new RelayCommand(() => IsChoosingType = false);
     }
 
     public ObservableCollection<DecisionProviderItem> Items { get; } = [];
     public ICommand NewCommand { get; }
+
+    /// <summary>「新建 Provider」：先展开类型选择（列表只来自服务端目录里实际注册的类型），选中后打开编辑窗口。</summary>
+    public ICommand ShowTypePickerCommand { get; }
+    public ICommand ChooseTypeCommand { get; }
+    public ICommand CancelTypePickerCommand { get; }
+
+    /// <summary>服务端当前注册的 Provider 类型（不在客户端补充或虚构）。</summary>
+    public IReadOnlyList<DecisionProviderTypeView> ProviderTypes => catalog?.Types ?? [];
+
+    public bool IsChoosingType
+    {
+        get => choosingType;
+        private set => SetProperty(ref choosingType, value);
+    }
+
+    private bool choosingType;
     public ICommand RefreshCommand { get; }
     public ICommand DeactivateAllCommand { get; }
     public ICommand DismissErrorCommand { get; }
@@ -47,7 +71,7 @@ public sealed class DecisionProvidersViewModel : ObservableObject
     public bool HasActive => catalog?.ActiveProviderId is not null;
     public string ActiveSummary => catalog?.ActiveProviderId is { } id && Items.FirstOrDefault(item => item.ProviderId == id) is { } active
         ? $"当前启用：{active.Name}"
-        : "当前没有启用的 Provider，好友调用 Decision 工具会收到“尚未配置”的明确结果。";
+        : "未启用";
     public bool IsSwitching => switching;
 
     public string? Error
@@ -76,6 +100,7 @@ public sealed class DecisionProvidersViewModel : ObservableObject
         opened = false;
         epoch++;
         loading = false;
+        IsChoosingType = false;
         Changed();
     }
 
@@ -90,6 +115,7 @@ public sealed class DecisionProvidersViewModel : ObservableObject
         epoch++;
         loading = false;
         switching = false;
+        IsChoosingType = false;
         catalog = null;
         Items.Clear();
         Error = null;
@@ -188,7 +214,7 @@ public sealed class DecisionProvidersViewModel : ObservableObject
         }
     }
 
-    internal void OpenEditor(DecisionProviderItem? item)
+    internal void OpenEditor(DecisionProviderItem? item, DecisionProviderTypeView? initialType = null)
     {
         if (catalog is null) return;
         var editor = editors.FirstOrDefault(candidate => candidate.ProviderId == item?.ProviderId);
@@ -200,6 +226,13 @@ public sealed class DecisionProvidersViewModel : ObservableObject
             editor.WindowClosed += () => editors.Remove(current);
         }
 
+        // 新建时按类型选择入口预选类型；同一类型重复选择不重建已填写的字段。
+        if (item is null && initialType is not null)
+        {
+            var match = editor.Types.FirstOrDefault(type => type.TypeKey == initialType.TypeKey);
+            if (match is not null && editor.SelectedType?.TypeKey != match.TypeKey) editor.SelectedType = match;
+        }
+
         EditorRequested?.Invoke(editor);
     }
 
@@ -208,7 +241,7 @@ public sealed class DecisionProvidersViewModel : ObservableObject
         foreach (var name in new[]
                  {
                      nameof(IsSupported), nameof(IsUnsupported), nameof(IsLoading), nameof(IsEmpty), nameof(HasActive),
-                     nameof(ActiveSummary), nameof(IsSwitching)
+                     nameof(ActiveSummary), nameof(IsSwitching), nameof(ProviderTypes)
                  })
         {
             OnPropertyChanged(name);

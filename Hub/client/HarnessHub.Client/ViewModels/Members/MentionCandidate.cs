@@ -1,18 +1,26 @@
 using System.IO;
+using HarnessHub.Client.ViewModels.Chat;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
 /// <summary>
-/// One row in the "@" list: a friend of the group, or a file under the group's folder. Friends come
-/// first; files are offered once the user types something to narrow them down.
+/// One row in the "@" list: a friend of the group, an enabled team MCP/Skill, a non-active branch,
+/// or a file under the group's folder.
 /// </summary>
 public sealed class MentionCandidate
 {
-    private MentionCandidate(MemberViewModel? member, string? relativePath, Branches.ConversationBranchItemViewModel? branch = null)
+    private MentionCandidate(
+        MemberViewModel? member,
+        string? relativePath,
+        Branches.ConversationBranchItemViewModel? branch = null,
+        ExtensionReferenceViewModel? extension = null,
+        bool duplicateExtensionName = false)
     {
         Member = member;
         RelativePath = relativePath;
         Branch = branch;
+        Extension = extension;
+        DuplicateExtensionName = duplicateExtensionName;
     }
 
     public static MentionCandidate Friend(MemberViewModel member) => new(member, null);
@@ -23,12 +31,27 @@ public sealed class MentionCandidate
     public static MentionCandidate ForBranch(Branches.ConversationBranchItemViewModel branch, bool firstOfGroup) =>
         new(null, null, branch) { StartsBranchGroup = firstOfGroup };
 
+    /// <summary>An enabled Hub-managed MCP or Skill: picked as a structured chip (id + version), never waking friends.</summary>
+    public static MentionCandidate ForExtension(ExtensionReferenceViewModel extension, bool firstOfGroup, bool duplicateName = false) =>
+        new(null, null, null, extension, duplicateName)
+        {
+            StartsMcpGroup = firstOfGroup && extension.IsMcp,
+            StartsSkillGroup = firstOfGroup && extension.IsSkill
+        };
+
     public Branches.ConversationBranchItemViewModel? Branch { get; }
+    public ExtensionReferenceViewModel? Extension { get; }
+    public bool DuplicateExtensionName { get; }
 
     public bool IsBranch => Branch is not null;
+    public bool IsExtension => Extension is not null;
+    public bool IsMcp => Extension?.IsMcp == true;
+    public bool IsSkill => Extension?.IsSkill == true;
 
     /// <summary>The first branch row carries the "会话分支" group label.</summary>
     public bool StartsBranchGroup { get; private init; }
+    public bool StartsMcpGroup { get; private init; }
+    public bool StartsSkillGroup { get; private init; }
 
     public MemberViewModel? Member { get; }
 
@@ -39,21 +62,37 @@ public sealed class MentionCandidate
 
     public bool IsFriend => Member is not null;
 
-    /// <summary>What shows in bold: the friend's name or the file name.</summary>
-    public string Title => Member?.Name ?? Branch?.Title ?? Path.GetFileName(RelativePath!.TrimEnd('/'));
+    /// <summary>What shows in bold: the friend's name, extension name, branch title, or file name.</summary>
+    public string Title => Member?.Name ?? Extension?.DisplayName ?? Branch?.Title ?? Path.GetFileName(RelativePath!.TrimEnd('/'));
 
-    /// <summary>The second line: a friend's connection state, or the file's directory.</summary>
-    public string? Subtitle => Member is not null
-        ? Member.ConnectionText
-        : Branch is not null ? Branch.ReferenceSubtitle
-        : Path.GetDirectoryName(RelativePath!.TrimEnd('/')) is { Length: > 0 } directory ? directory.Replace('\\', '/') : "文件夹根目录";
+    /// <summary>The second line: connection state, extension description/disambiguator, branch subtitle, or directory.</summary>
+    public string? Subtitle
+    {
+        get
+        {
+            if (Member is not null) return Member.ConnectionText;
+            if (Extension is { } ext)
+            {
+                var shortId = ext.Id.ToString("N")[..6];
+                var disambiguator = DuplicateExtensionName ? $"v{ext.Version} · #{shortId}" : $"v{ext.Version}";
+                return string.IsNullOrWhiteSpace(ext.Description) ? disambiguator : $"{ext.Description} · {disambiguator}";
+            }
+            if (Branch is not null) return Branch.ReferenceSubtitle;
+            return Path.GetDirectoryName(RelativePath!.TrimEnd('/')) is { Length: > 0 } directory ? directory.Replace('\\', '/') : "文件夹根目录";
+        }
+    }
 
     /// <summary>Text written into the composer after "@".</summary>
-    public string InsertText => Member?.Name ?? Branch?.Title ?? RelativePath!;
+    public string InsertText => Member?.Name ?? Extension?.DisplayName ?? Branch?.Title ?? RelativePath!;
 
-    public string AccessibleName => Member is not null ? $"好友 {Member.Name}" : Branch is not null ? $"会话分支 {Branch.Title}，{Branch.MetaText}" : $"{(RelativePath!.EndsWith('/') ? "文件夹" : "文件")} {RelativePath}";
+    public string AccessibleName => Member is not null ? $"好友 {Member.Name}"
+        : Extension is not null ? Extension.AccessibleName
+        : Branch is not null ? $"会话分支 {Branch.Title}，{Branch.MetaText}"
+        : $"{(RelativePath!.EndsWith('/') ? "文件夹" : "文件")} {RelativePath}";
 
-    public string Glyph => Member is not null || Branch is not null ? string.Empty : GlyphFor(RelativePath!);
+    public string Glyph => Extension is not null ? Extension.Glyph
+        : Member is not null || Branch is not null ? string.Empty
+        : GlyphFor(RelativePath!);
 
     private static string GlyphFor(string path)
     {

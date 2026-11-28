@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { normalizeExtensions, extensionCatalog, selectExtensions, nativeExtensionName, extensionFault, loadExtensionDefinitions } from '../../../common/extensions.mjs';
 import { LOCAL_SERVER_NAME } from '../../../common/local-attachments.mjs';
 
-const knownVersions = new Set(['0.166.0-alpha.5.1']);
+const knownVersions = new Set(['0.166.0-alpha.5.1', '0.172.0']);
 const fault = (code, nativeStage) => Object.assign(extensionFault(code), { nativeStage });
 const samePath = (left, right) => process.platform === 'win32' || /^[a-z]:/i.test(left)
   ? left.replaceAll('\\', '/').toLowerCase() === right.replaceAll('\\', '/').toLowerCase() : left === right;
@@ -22,7 +22,7 @@ export class CodexExtensions {
     this.definitions = normalizeExtensions(definitions);
     this.windows = windows;
     this.catalog = extensionCatalog(definitions, true);
-    this.rootsReady = false;
+    this.appliedExtraRootsKey = null;
     this.rootOperation = null;
   }
   supported(version) { return knownVersions.has(version); }
@@ -36,19 +36,30 @@ export class CodexExtensions {
       .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     return { skills, fingerprint: createHash('sha256').update(JSON.stringify(identity)).digest('hex') };
   }
-  async prepare(request, cwd, intent, version) {
+  async prepare(request, cwd, intent, version, { allowDynamicExtensions = false } = {}) {
     if (!this.supported(version)) throw extensionFault('EXTENSIONS_UNSUPPORTED');
     const selected = selectExtensions(this.definitions, intent, this.catalog.version);
     await this.checkDefinitions();
-    if (!this.rootsReady) {
-      if (!this.rootOperation) this.rootOperation = request('skills/extraRoots/set', { extraRoots: [...new Set(this.definitions
-        .filter(item => item.kind === 'skill').map(item => parent(nativePath(item.skill.path, this.windows))))] })
-        .then(() => { this.rootsReady = true; }).finally(() => { this.rootOperation = null; });
-      await this.rootOperation;
+    const selectedSkills = selected.filter(item => item.kind === 'skill');
+    // Codex's skills/extraRoots/set is process-global across threads.
+    // In unified dynamic mode, `this.definitions` carries the managed union of active mounted
+    // central skills across live threads, so setting extraRoots from that union preserves other
+    // threads' mounted skills while each thread's skills.config enables only its own selectedSkills.
+    const rootSource = allowDynamicExtensions
+      ? this.definitions.filter(item => item.kind === 'skill')
+      : selectedSkills;
+    const desiredExtraRoots = [...new Set(rootSource.map(item => parent(nativePath(item.skill.path, this.windows))))].sort();
+    const rootsKey = JSON.stringify(desiredExtraRoots);
+    if (this.appliedExtraRootsKey !== rootsKey) {
+      const op = request('skills/extraRoots/set', { extraRoots: desiredExtraRoots })
+        .then(() => { this.appliedExtraRootsKey = rootsKey; })
+        .finally(() => { if (this.rootOperation === op) this.rootOperation = null; });
+      this.rootOperation = op;
+      await op;
     }
     const inventory = await this.inventory(request, cwd);
-    const selectedSkills = selected.filter(item => item.kind === 'skill');
-    for (const item of selectedSkills) if (!inventory.skills.some(skill => samePath(skill.path, nativePath(item.skill.path, this.windows)))) {
+    const selectedSkillPaths = selectedSkills.map(item => nativePath(item.skill.path, this.windows));
+    for (const selectedPath of selectedSkillPaths) if (!inventory.skills.some(skill => samePath(skill.path, selectedPath))) {
       throw extensionFault('EXTENSIONS_UNAVAILABLE');
     }
     const skills = { config: inventory.skills.map(skill => ({ path: skill.path,
@@ -80,7 +91,8 @@ export class CodexExtensions {
     // disable automatic Apps for this thread before checking its tool catalog.
     return { config: { mcp_servers: servers, skills, features: { apps: false } }, cwd, intent: { catalog_version: intent.catalog_version,
       extension_ids: [...intent.extension_ids].sort(),
-      ...(intent.definition_versions != null ? { definition_versions: { ...intent.definition_versions } } : {}) }, names, fingerprint: inventory.fingerprint };
+      ...(intent.definition_versions != null ? { definition_versions: { ...intent.definition_versions } } : {}) }, names,
+      fingerprint: inventory.fingerprint, dynamic: allowDynamicExtensions === true, selectedSkillPaths };
   }
   async checkDefinitions() {
     const current = await loadExtensionDefinitions(this.definitions);
@@ -88,7 +100,18 @@ export class CodexExtensions {
   }
   async verify(request, threadId, state, { checkInventory = true } = {}) {
     await this.checkDefinitions();
-    if (checkInventory && (await this.inventory(request, state.cwd)).fingerprint !== state.fingerprint) throw extensionFault('EXTENSIONS_CHANGED');
+    if (checkInventory) {
+      const currentInventory = await this.inventory(request, state.cwd);
+      if (state.dynamic === true) {
+        for (const requiredPath of state.selectedSkillPaths ?? []) {
+          if (!currentInventory.skills.some(skill => samePath(skill.path, requiredPath))) {
+            throw extensionFault('EXTENSIONS_CHANGED');
+          }
+        }
+      } else if (currentInventory.fingerprint !== state.fingerprint) {
+        throw extensionFault('EXTENSIONS_CHANGED');
+      }
+    }
     let cursor = null;
     const seen = new Set();
     let hubToolsConfirmed = false;

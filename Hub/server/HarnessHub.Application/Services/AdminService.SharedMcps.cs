@@ -26,8 +26,19 @@ public sealed partial class AdminService
                 throw Fail.Validation("A team may have at most 128 shared MCP definitions.", "team_id");
             var configuration = SharedMcpRules.Validate(command.Mcp);
             ValidateMcpName(command.DisplayName, command.Description);
-            var row = SharedMcp.Create(Guid.NewGuid(), teamId, command.DisplayName, command.Description, ReceiverModelSettingsRules.Json(configuration), context.Now);
+            var row = SharedMcp.Create(Guid.NewGuid(), teamId, command.DisplayName, command.Description,
+                ReceiverModelSettingsRules.Json(configuration), context.Now, command.Enabled ?? true);
             context.Session.Add(row);
+            return Task.FromResult(SharedMcpRules.View(row));
+        }, cancellationToken: cancellationToken, authorize: context => { context.RequireAdmin(); return Task.CompletedTask; });
+
+    public Task<CommandResult<SharedMcpView>> SetSharedMcpEnabledAsync(Guid mcpId, SetSharedMcpEnabledCommand command, CommandOptions options, CancellationToken cancellationToken = default) =>
+        executor.ExecuteAdminAsync("admin.shared_mcps.set_enabled", null, options, new { mcp_id = mcpId, command }, context =>
+        {
+            context.RequireAdmin();
+            var row = context.Session.Query<SharedMcp>().SingleOrDefault(item => item.Id == mcpId && item.DeletedAt == null) ?? throw Fail.NotFound("Shared MCP");
+            RequireMcpVersion(row, command.ExpectedVersion);
+            row.SetEnabled(command.Enabled, context.Now);
             return Task.FromResult(SharedMcpRules.View(row));
         }, cancellationToken: cancellationToken, authorize: context => { context.RequireAdmin(); return Task.CompletedTask; });
 

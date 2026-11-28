@@ -63,6 +63,9 @@ public sealed class Message
     /// <summary>Ordered @branch references of a desktop message (§7); null when none.</summary>
     public List<Guid>? ContextBranchIds { get; private set; }
 
+    /// <summary>Server-normalized immutable JSON array of @mcp / @skill references; null when none.</summary>
+    public string? ExtensionMentionsJson { get; private set; }
+
     public void PlaceInBranch(Guid branchId)
     {
         if (BranchId != Guid.Empty && BranchId != branchId)
@@ -72,6 +75,9 @@ public sealed class Message
 
     public void ReferenceBranches(IReadOnlyList<Guid> branchIds) =>
         ContextBranchIds = branchIds.Count == 0 ? null : branchIds.ToList();
+
+    public void ReferenceExtensions(string? extensionMentionsJson) =>
+        ExtensionMentionsJson = string.IsNullOrWhiteSpace(extensionMentionsJson) ? null : extensionMentionsJson;
 
     public static Message Create(
         Guid id,

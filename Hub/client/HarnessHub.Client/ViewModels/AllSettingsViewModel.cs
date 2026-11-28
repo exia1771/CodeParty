@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Windows.Input;
+using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Decisions;
 
@@ -10,65 +12,144 @@ public enum SettingsCategory
     Appearance,
     Input,
     Roles,
+    /// <summary>“扩展 → MCP”（保留原名以兼容既有入口）。</summary>
     Extensions,
     Deleted,
     DecisionProviders,
     DecisionPresets,
     Proxy,
     Server,
-    Update
+    Update,
+    /// <summary>“扩展 → Skill”。</summary>
+    Skills,
+    /// <summary>“实验室”：实验性功能的开关。</summary>
+    Lab
 }
 
 /// <summary>
 /// The "全部设置" window: every preference grouped by category. The settings flyout keeps only
 /// everyday switches and links here.
 /// </summary>
-public sealed class AllSettingsViewModel(
-    SettingsViewModel settings,
-    ArchivedConversationsViewModel archived,
-    RoleManagementViewModel roles,
-    ExtensionCatalogViewModel extensions,
-    UserProfileViewModel profile,
-    ServerConnectionViewModel? server = null,
-    ClientUpdateViewModel? update = null,
-    DecisionProvidersViewModel? decisionProviders = null,
-    DecisionPresetsViewModel? decisionPresets = null,
-    DecisionServerProxyViewModel? serverProxy = null) : ObservableObject
+public sealed class AllSettingsViewModel : ObservableObject
 {
+    private readonly LabPreferencesStore? labStore;
     private SettingsCategory category = SettingsCategory.Appearance;
+    private string searchText = string.Empty;
+    private bool decisionApiEnabled;
 
-    public SettingsViewModel Settings { get; } = settings;
+    public AllSettingsViewModel(
+        SettingsViewModel settings,
+        ArchivedConversationsViewModel archived,
+        RoleManagementViewModel roles,
+        ExtensionCatalogViewModel extensions,
+        UserProfileViewModel profile,
+        ServerConnectionViewModel? server = null,
+        ClientUpdateViewModel? update = null,
+        DecisionProvidersViewModel? decisionProviders = null,
+        DecisionPresetsViewModel? decisionPresets = null,
+        DecisionServerProxyViewModel? serverProxy = null,
+        LabPreferencesStore? labStore = null)
+    {
+        this.labStore = labStore;
+        decisionApiEnabled = labStore?.Current.DecisionApiEnabled ?? false;
+        Settings = settings;
+        Archived = archived;
+        Roles = roles;
+        Extensions = extensions;
+        Profile = profile;
+        Server = server;
+        Update = update;
+        DecisionProviders = decisionProviders;
+        DecisionPresets = decisionPresets;
+        ServerProxy = serverProxy;
+        Nav = new SettingsNavFilter(this);
+        ClearSearchCommand = new RelayCommand(() => SearchText = string.Empty);
+    }
+
+    public SettingsViewModel Settings { get; }
 
     /// <summary>"已删除": deleted groups and direct chats, read each time the category opens.</summary>
-    public ArchivedConversationsViewModel Archived { get; } = archived;
+    public ArchivedConversationsViewModel Archived { get; }
 
     /// <summary>"角色管理": the team's roles, read each time the category opens.</summary>
-    public RoleManagementViewModel Roles { get; } = roles;
-    public ExtensionCatalogViewModel Extensions { get; } = extensions;
+    public RoleManagementViewModel Roles { get; }
+
+    /// <summary>“扩展”: shared MCP definitions (MCP page) and skill requests (Skill page) share one catalog.</summary>
+    public ExtensionCatalogViewModel Extensions { get; }
 
     /// <summary>“我”: what friends call the user, read from the Hub each time the category opens.</summary>
-    public UserProfileViewModel Profile { get; } = profile;
+    public UserProfileViewModel Profile { get; }
 
     /// <summary>“连接服务”: server address, desktop token and connection state; null without a remote connection (checks).</summary>
-    public ServerConnectionViewModel? Server { get; } = server;
+    public ServerConnectionViewModel? Server { get; }
 
     /// <summary>“应用更新”: in-app update manifest check, download and installation.</summary>
-    public ClientUpdateViewModel? Update { get; } = update;
+    public ClientUpdateViewModel? Update { get; }
 
     public bool HasServer => Server is not null;
 
     /// <summary>“Decision API → Provider”: the tenant's provider catalog (single active provider).</summary>
-    public DecisionProvidersViewModel? DecisionProviders { get; } = decisionProviders;
+    public DecisionProvidersViewModel? DecisionProviders { get; }
 
     /// <summary>“Decision API → 预设”: the team's named task → friend presets.</summary>
-    public DecisionPresetsViewModel? DecisionPresets { get; } = decisionPresets;
+    public DecisionPresetsViewModel? DecisionPresets { get; }
 
     /// <summary>“代理 → 服务端”: the Hub's outbound proxy for Decision requests (stored on the server).</summary>
-    public DecisionServerProxyViewModel? ServerProxy { get; } = serverProxy;
+    public DecisionServerProxyViewModel? ServerProxy { get; }
 
     public bool HasDecision => DecisionProviders is not null && DecisionPresets is not null;
 
-    /// <summary>The 「Decision API」 group header: opens its first sub-page, sub-items stay visible while inside.</summary>
+    /// <summary>当前连接的 Hub 是否支持 Decision API。</summary>
+    public bool SupportsDecisionApi => DecisionProviders?.IsSupported == true;
+
+    /// <summary>
+    /// 实验室 → Decision API。默认关闭并持久化到本机 client-labs.json；关闭时隐藏导航、搜索与群规则入口，
+    /// 不删除 Hub 已保存的 Provider / 预设 / 代理配置，也不停用服务端已激活 Provider。
+    /// </summary>
+    public bool IsDecisionApiEnabled
+    {
+        get => decisionApiEnabled;
+        set
+        {
+            if (!SetProperty(ref decisionApiEnabled, value)) return;
+            _ = labStore?.SaveDecisionApiEnabledAsync(value);
+            OnPropertyChanged(nameof(ShowsDecisionNav));
+            OnPropertyChanged(nameof(ShowsDecisionServerProxy));
+            Nav.Refresh();
+            DecisionApiEnabledChanged?.Invoke();
+            if (!ShowsDecisionNav && IsDecisionCategory) Category = SettingsCategory.Lab;
+            if (Category == SettingsCategory.Proxy)
+            {
+                if (ShowsDecisionServerProxy) _ = ServerProxy?.OpenAsync();
+                else ServerProxy?.Close();
+            }
+        }
+    }
+
+    public event Action? DecisionApiEnabledChanged;
+
+    /// <summary>Decision API 分组在导航中可见（实验室已开启且当前 Hub 支持）。</summary>
+    public bool ShowsDecisionNav => HasDecision && IsDecisionApiEnabled && SupportsDecisionApi;
+
+    /// <summary>代理页的 Hub 出站代理区块（Decision API 专用）随实验室与 Hub 能力联动显示。</summary>
+    public bool ShowsDecisionServerProxy => ServerProxy is not null && IsDecisionApiEnabled && SupportsDecisionApi;
+
+    /// <summary>实验室页在当前 Hub 不支持 Decision API 时展示明确说明。</summary>
+    public bool ShowsDecisionLabHubUnsupported => HasDecision && !SupportsDecisionApi;
+
+    public void OnConnectionChanged()
+    {
+        OnPropertyChanged(nameof(SupportsDecisionApi));
+        OnPropertyChanged(nameof(ShowsDecisionNav));
+        OnPropertyChanged(nameof(ShowsDecisionServerProxy));
+        OnPropertyChanged(nameof(ShowsDecisionLabHubUnsupported));
+        Nav.Refresh();
+        DecisionApiEnabledChanged?.Invoke();
+        if (IsDecisionCategory && !ShowsDecisionNav) Category = SettingsCategory.Lab;
+        if (Category == SettingsCategory.Proxy && !ShowsDecisionServerProxy) ServerProxy?.Close();
+    }
+
+    /// <summary>Kept for existing entry points: opens Decision → Provider, or 实验室 while the group is hidden.</summary>
     public ICommand OpenDecisionCommand => openDecisionCommand ??= new RelayCommand(() =>
     {
         if (!IsDecisionCategory) Category = SettingsCategory.DecisionProviders;
@@ -82,11 +163,51 @@ public sealed class AllSettingsViewModel(
     private ICommand? openServerCommand;
     public bool HasUpdate => Update is not null;
 
+    // ==================== 左栏搜索 ====================
+
+    /// <summary>左栏设置名称搜索：只过滤导航项，不改变右侧当前页面。</summary>
+    public string SearchText
+    {
+        get => searchText;
+        set
+        {
+            if (!SetProperty(ref searchText, value ?? string.Empty)) return;
+            OnPropertyChanged(nameof(HasSearchText));
+            Nav.Refresh();
+        }
+    }
+
+    public bool HasSearchText => SearchText.Trim().Length > 0;
+    public ICommand ClearSearchCommand { get; }
+
+    /// <summary>导航可见性：XAML 用 <c>Nav[Server]</c>、<c>Nav[ExtensionsGroup]</c> 等键绑定。</summary>
+    public SettingsNavFilter Nav { get; }
+
+    /// <summary>有搜索词但没有匹配项。</summary>
+    public bool HasNoSearchResults => HasSearchText && Nav.VisibleCount == 0;
+
+    internal void OnNavFilterChanged() => OnPropertyChanged(nameof(HasNoSearchResults));
+
+    /// <summary>该页面当前是否可用（与搜索无关）。</summary>
+    internal bool IsAvailable(SettingsCategory value) => value switch
+    {
+        SettingsCategory.DecisionProviders or SettingsCategory.DecisionPresets => ShowsDecisionNav,
+        SettingsCategory.Proxy or SettingsCategory.Server => HasServer,
+        SettingsCategory.Update => HasUpdate,
+        _ => true
+    };
+
     public SettingsCategory Category
     {
         get => category;
         set
         {
+            // Decision API 分组隐藏或当前 Hub 不支持时，外部入口落到实验室，用户可在那里查看状态或开启。
+            if (value is SettingsCategory.DecisionProviders or SettingsCategory.DecisionPresets && !ShowsDecisionNav)
+            {
+                value = SettingsCategory.Lab;
+            }
+
             var previous = category;
             if (SetProperty(ref category, value))
             {
@@ -95,12 +216,15 @@ public sealed class AllSettingsViewModel(
                 OnPropertyChanged(nameof(IsInput));
                 OnPropertyChanged(nameof(IsRolesCategory));
                 OnPropertyChanged(nameof(IsExtensionsCategory));
+                OnPropertyChanged(nameof(IsSkillsCategory));
+                OnPropertyChanged(nameof(IsExtensionsGroup));
                 OnPropertyChanged(nameof(IsDeletedCategory));
                 OnPropertyChanged(nameof(IsDecisionCategory));
                 OnPropertyChanged(nameof(IsDecisionProvidersCategory));
                 OnPropertyChanged(nameof(IsDecisionPresetsCategory));
                 OnPropertyChanged(nameof(IsProxyCategory));
                 OnPropertyChanged(nameof(IsServerCategory));
+                OnPropertyChanged(nameof(IsLabCategory));
                 OnPropertyChanged(nameof(IsUpdateCategory));
                 // 连接服务 and 代理 edit one connection draft (address + token + client proxy): entering the pair from
                 // elsewhere reloads the saved values; moving between the two keeps what was typed.
@@ -122,13 +246,20 @@ public sealed class AllSettingsViewModel(
                 {
                     _ = Roles.LoadAsync();
                 }
-                if (value == SettingsCategory.Extensions) _ = Extensions.OpenAsync();
-                else Extensions.Close();
+                // MCP 与 Skill 两页共用同一份扩展目录：在两页之间切换不重读。
+                if (IsExtensionsPage(value))
+                {
+                    if (!IsExtensionsPage(previous)) _ = Extensions.OpenAsync();
+                }
+                else
+                {
+                    Extensions.Close();
+                }
                 if (value == SettingsCategory.DecisionProviders) _ = DecisionProviders?.OpenAsync();
                 else DecisionProviders?.Close();
                 if (value == SettingsCategory.DecisionPresets) _ = DecisionPresets?.OpenAsync();
                 else DecisionPresets?.Close();
-                if (value == SettingsCategory.Proxy) _ = ServerProxy?.OpenAsync();
+                if (value == SettingsCategory.Proxy && ShowsDecisionServerProxy) _ = ServerProxy?.OpenAsync();
                 else ServerProxy?.Close();
             }
         }
@@ -163,13 +294,25 @@ public sealed class AllSettingsViewModel(
         get => Category == SettingsCategory.Deleted;
         set => Select(value, SettingsCategory.Deleted);
     }
+
+    /// <summary>“扩展 → MCP”。</summary>
     public bool IsExtensionsCategory
     {
         get => Category == SettingsCategory.Extensions;
         set => Select(value, SettingsCategory.Extensions);
     }
 
-    /// <summary>Either Decision API sub-page is shown (expands the group in the navigation).</summary>
+    /// <summary>“扩展 → Skill”。</summary>
+    public bool IsSkillsCategory
+    {
+        get => Category == SettingsCategory.Skills;
+        set => Select(value, SettingsCategory.Skills);
+    }
+
+    /// <summary>Either 扩展 sub-page is shown.</summary>
+    public bool IsExtensionsGroup => IsExtensionsPage(Category);
+
+    /// <summary>Either Decision API sub-page is shown.</summary>
     public bool IsDecisionCategory => Category is SettingsCategory.DecisionProviders or SettingsCategory.DecisionPresets;
 
     public bool IsDecisionProvidersCategory
@@ -197,6 +340,12 @@ public sealed class AllSettingsViewModel(
         set => Select(value, SettingsCategory.Server);
     }
 
+    public bool IsLabCategory
+    {
+        get => Category == SettingsCategory.Lab;
+        set => Select(value, SettingsCategory.Lab);
+    }
+
     public bool IsUpdateCategory
     {
         get => Category == SettingsCategory.Update;
@@ -205,6 +354,8 @@ public sealed class AllSettingsViewModel(
 
     public static bool IsConnectionPage(SettingsCategory value) => value is SettingsCategory.Server or SettingsCategory.Proxy;
 
+    public static bool IsExtensionsPage(SettingsCategory value) => value is SettingsCategory.Extensions or SettingsCategory.Skills;
+
     private void Select(bool value, SettingsCategory target)
     {
         if (value)
@@ -212,4 +363,90 @@ public sealed class AllSettingsViewModel(
             Category = target;
         }
     }
+}
+
+/// <summary>
+/// 全部设置左栏的搜索过滤。按页面标题、所属分组标题及少量设置项名称匹配（忽略大小写与全半角）；
+/// 分组标题命中时显示组内全部子项，子项命中时同时显示分组标题。不可用的页面（未连接服务、Decision API 未开启等）始终隐藏。
+/// XAML 以字符串键绑定索引器：页面键为 <see cref="SettingsCategory"/> 名称，分组键为 ExtensionsGroup / DecisionGroup。
+/// </summary>
+public sealed class SettingsNavFilter : ObservableObject
+{
+    public const string ExtensionsGroup = nameof(ExtensionsGroup);
+    public const string DecisionGroup = nameof(DecisionGroup);
+
+    private sealed record Entry(SettingsCategory Category, string Title, string? Group, string[] Keywords);
+
+    private static readonly Entry[] Entries =
+    [
+        new(SettingsCategory.Profile, "我", null, ["称呼", "名字", "昵称", "个人资料", "profile"]),
+        new(SettingsCategory.Appearance, "外观", null, ["主题", "浅色", "深色", "玻璃", "透视", "动态效果", "柔光", "好友状态", "theme"]),
+        new(SettingsCategory.Input, "聊天输入", null, ["Enter", "发送", "会话分支", "快速列表"]),
+        new(SettingsCategory.Roles, "角色管理", null, ["角色", "提示词", "role"]),
+        new(SettingsCategory.Deleted, "已删除", null, ["已删除的群", "恢复", "归档"]),
+        new(SettingsCategory.Extensions, "MCP", ExtensionsGroup, ["共享 MCP", "服务器", "server"]),
+        new(SettingsCategory.Skills, "Skill", ExtensionsGroup, ["技能"]),
+        new(SettingsCategory.DecisionProviders, "Provider", DecisionGroup, ["Google", "API Key", "密钥"]),
+        new(SettingsCategory.DecisionPresets, "预设", DecisionGroup, ["规则", "preset"]),
+        new(SettingsCategory.Proxy, "代理", null, ["HTTP", "直连", "proxy"]),
+        new(SettingsCategory.Server, "连接服务", null, ["服务器地址", "令牌", "token", "租户", "设备", "重新连接"]),
+        new(SettingsCategory.Lab, "实验室", null, ["实验", "实验性", "Decision API"]),
+        new(SettingsCategory.Update, "应用更新", null, ["版本", "更新", "安装", "update"])
+    ];
+
+    private static readonly Dictionary<string, string> GroupTitles = new(StringComparer.Ordinal)
+    {
+        [ExtensionsGroup] = "扩展",
+        [DecisionGroup] = "Decision API"
+    };
+
+    private readonly AllSettingsViewModel owner;
+    private Dictionary<string, bool> visible = new(StringComparer.Ordinal);
+
+    internal SettingsNavFilter(AllSettingsViewModel owner)
+    {
+        this.owner = owner;
+        Compute();
+    }
+
+    /// <summary>Visible navigation entry (page or group header) for <paramref name="key"/>.</summary>
+    public bool this[string key] => visible.TryGetValue(key, out var value) && value;
+
+    /// <summary>Visible pages (group headers not counted).</summary>
+    public int VisibleCount { get; private set; }
+
+    internal void Refresh()
+    {
+        Compute();
+        OnPropertyChanged("Item[]");
+        OnPropertyChanged(nameof(VisibleCount));
+        owner.OnNavFilterChanged();
+    }
+
+    private void Compute()
+    {
+        var query = owner.SearchText.Trim();
+        var result = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var count = 0;
+        foreach (var entry in Entries)
+        {
+            var groupTitle = entry.Group is { } group ? GroupTitles[group] : null;
+            var shown = owner.IsAvailable(entry.Category)
+                        && (query.Length == 0
+                            || Matches(entry.Title, query)
+                            || (groupTitle is not null && Matches(groupTitle, query))
+                            || entry.Keywords.Any(keyword => Matches(keyword, query)));
+            result[entry.Category.ToString()] = shown;
+            if (!shown) continue;
+            count++;
+            if (entry.Group is { } visibleGroup) result[visibleGroup] = true;
+        }
+
+        visible = result;
+        VisibleCount = count;
+    }
+
+    private static bool Matches(string text, string query) =>
+        CultureInfo.CurrentCulture.CompareInfo.IndexOf(text, query,
+            CompareOptions.IgnoreCase | CompareOptions.IgnoreWidth | CompareOptions.IgnoreKanaType) >= 0;
 }

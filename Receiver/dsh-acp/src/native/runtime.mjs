@@ -547,16 +547,21 @@ export class DshNativeRuntime extends EventEmitter {
     await this.#stopScoped(projectId);
     if (dead.length && route) {
       try {
-        const target = await this.#scopedProcess({ ...route, savedThreadId: dead[0].sessionId }, previous.intent);
+        const target = await this.#scopedProcess({ ...route, savedThreadId: dead[0].sessionId }, previous.intent, null, previous.allowDynamicExtensions === true);
         for (const session of dead) {
           await setAttachmentPermissionMode(session.attachmentPermissionState, 'workspace_write');
-          const servers = [...this.#mcpServers(session.route, session.cwd, session.permissionMode, session.attachmentPermissionState),
-            ...(target.extensions?.servers ?? [])];
+          const builtinServers = this.#mcpServers(session.route, session.cwd, session.permissionMode, session.attachmentPermissionState);
+          const servers = [...builtinServers, ...(target.extensions?.servers ?? [])];
           const answer = await target.peer.request('session/resume',
             { sessionId: session.sessionId, cwd: session.cwd, mcpServers: servers }, 120000);
           const configOptions = await this.#restoreSettings(target.peer, target.process, session, answer?.configOptions);
+          const builtinServerNames = builtinServers.map(server => server.name);
+          if (target.extensions && previous.intent) {
+            target.extensions.receipt = await new DshExtensions(this.config.extensions ?? []).verify(
+              target.process, session.sessionId, target.extensions, previous.intent, builtinServerNames);
+          }
           this.sessions.set(session.sessionId, { ...session, peer: target.peer, process: target.process,
-            configOptions, resumed: true });
+            configOptions, resumed: true, extensions: target.extensions, builtinServerNames });
           const work = this.work.get(session.sessionId);
           if (work) this.attachWork(session.sessionId, work.log, work.changed);
         }
@@ -630,7 +635,7 @@ export class DshNativeRuntime extends EventEmitter {
     return route.isBranchSession && route.branchId ? `${route.projectId}:${route.branchId}` : route.projectId;
   }
 
-  async #scopedProcess(route, extensions, checkpoint) {
+  async #scopedProcess(route, extensions, checkpoint, allowDynamicExtensions = false) {
     const projectId = this.#routeKey(route);
     let scoped = this.scoped.get(projectId);
     let prepared = null;
@@ -642,7 +647,7 @@ export class DshNativeRuntime extends EventEmitter {
           generation: route.generation, requestId: route.requestId },
         config: { ...this.config, apiKey: this.apiKey }, version: this.installationVersion,
         cwd: route.cwd ?? this.config.workspace, resumeSessionId: route.savedThreadId ?? null,
-        environment: { ...process.env, ...this.config.extraEnv } });
+        environment: { ...process.env, ...this.config.extraEnv }, allowDynamicExtensions });
     }
     checkpoint?.('profileMs');
     if (scoped && !scoped.peer.closed && scoped.extensions?.home === prepared?.home
@@ -655,7 +660,7 @@ export class DshNativeRuntime extends EventEmitter {
     const { peer } = await nativeProcess.start();
     checkpoint?.('processStartMs');
     this.#learnSecrets(nativeProcess);
-    scoped = { process: nativeProcess, peer, extensions: prepared, intent: extensions, route, restarting: false };
+    scoped = { process: nativeProcess, peer, extensions: prepared, intent: extensions, allowDynamicExtensions, route, restarting: false };
     this.scoped.set(projectId, scoped);
     this.#watch(nativeProcess, peer, projectId);
     const info = await nativeProcess.initialize(CLIENT);
@@ -681,7 +686,7 @@ export class DshNativeRuntime extends EventEmitter {
     } catch { return null; }
   }
 
-  async open({ savedThreadId = null, cwd = null, settings = null, extensions = null, permissionMode = null, route = {} } = {}) {
+  async open({ savedThreadId = null, cwd = null, settings = null, extensions = null, allowDynamicExtensions = false, permissionMode = null, route = {} } = {}) {
     if (this.stopped) throw fault('CONNECTOR_STOPPED');
     const started = performance.now();
     let checkpointAt = started;
@@ -699,7 +704,7 @@ export class DshNativeRuntime extends EventEmitter {
     // Controlled extensions need a private process/home for each route. Legacy
     // ACP sessions without that capability keep their shared peer and FIFO.
     const target = extensions
-      ? await this.#scopedProcess({ ...route, savedThreadId }, extensions, checkpoint)
+      ? await this.#scopedProcess({ ...route, savedThreadId }, extensions, checkpoint, allowDynamicExtensions)
       : { peer: this.globalPeer, process: this.globalProcess, extensions: null };
     const peer = target.peer;
     const saved = savedThreadId ? this.sessions.get(savedThreadId) ?? this.idle.get(savedThreadId) : null;
@@ -762,7 +767,7 @@ export class DshNativeRuntime extends EventEmitter {
     }
     const session = { sessionId, projectId, peer, process: target.process, configOptions,
       permissionMode, attachmentPermissionState, resumed, resumeError, home: target.extensions?.home ?? this.config.home,
-      extensions: target.extensions, route, cwd: cwd ?? this.config.workspace };
+      extensions: target.extensions, builtinServerNames: builtinServers.map(server => server.name), route, cwd: cwd ?? this.config.workspace };
     this.sessions.set(sessionId, session);
     this.active.set(sessionId, session);
     const model = configOptions?.find(option => option?.id === 'model')?.currentValue ?? null;
@@ -927,6 +932,14 @@ export class DshNativeRuntime extends EventEmitter {
         }
       }
       failureBaseline = await session.process.turnFailure(threadId).catch(() => null);
+      if (session.extensions && typeof session.process?.inventory === 'function') {
+        try {
+          session.extensions.receipt = await new DshExtensions(this.config.extensions ?? []).verify(
+            session.process, threadId, session.extensions, null, session.builtinServerNames ?? ['HarnessHub']);
+        } catch (error) {
+          throw Object.assign(error, { nativeInputNotSubmitted: true });
+        }
+      }
       await beforeInput();
       // A queued live switch owns the newest intent; do not reapply an old
       // cached mode while it is still being confirmed.

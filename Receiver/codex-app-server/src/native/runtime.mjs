@@ -570,7 +570,7 @@ export class NativeRuntime extends EventEmitter {
     }
   }
 
-  async open({ savedThreadId = null, forkThreadId = null, cwd = null, settings = null, extensions = null,
+  async open({ savedThreadId = null, forkThreadId = null, cwd = null, settings = null, extensions = null, allowDynamicExtensions = false,
     permissionMode = null, attachment = null, restoreServiceTier = false } = {}) {
     const stage = async (name, operation) => {
       try { return await operation(); }
@@ -633,7 +633,7 @@ export class NativeRuntime extends EventEmitter {
         ...Object.values(item.mcp.headers_env ?? {}), ...Object.values(item.mcp.env ?? {})]).filter(Boolean);
       if (references.some(name => !this.forwardedExtensionEnvNames?.has(name))) throw extensionFault('EXTENSIONS_UNAVAILABLE');
     }
-    const extensionState = extensions ? await stage('extensions_prepare', () => extensionManager.prepare(this._request.bind(this), effectiveCwd, extensions, this.version)) : null;
+    const extensionState = extensions ? await stage('extensions_prepare', () => extensionManager.prepare(this._request.bind(this), effectiveCwd, extensions, this.version, { allowDynamicExtensions })) : null;
     const attachmentPermissionState = await createAttachmentPermissionState(o.stateDir, 'workspace_write');
     const localServer = codexAttachmentServer({
       baseUrl: o.hubUrl, token: o.token, projectId: attachment?.projectId, membershipId: attachment?.membershipId,

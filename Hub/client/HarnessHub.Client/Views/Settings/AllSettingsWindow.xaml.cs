@@ -9,13 +9,15 @@ namespace HarnessHub.Client.Views.Settings;
 
 /// <summary>
 /// The separate "全部设置" window, owned by the main window. It shares the main view model, so a
-/// change here applies at once; Esc closes it. 角色管理、扩展与 Decision API open their edit windows from here.
+/// change here applies at once; Esc closes it (or first clears the navigation search); Ctrl+F focuses the search.
+/// 角色管理、扩展与 Decision API open their edit windows from here.
 /// </summary>
 public partial class AllSettingsWindow : Window
 {
     private readonly Action<Window> applyTitleBar;
     private readonly Dictionary<RoleEditorViewModel, RoleEditWindow> roleWindows = [];
     private readonly Dictionary<SharedMcpEditorViewModel, SharedMcpEditWindow> mcpWindows = [];
+    private readonly Dictionary<SharedSkillEditorViewModel, SharedSkillEditWindow> sharedSkillWindows = [];
     private readonly Dictionary<AddSkillViewModel, AddSkillWindow> skillWindows = [];
     private readonly Dictionary<DecisionProviderEditorViewModel, DecisionProviderEditWindow> decisionProviderWindows = [];
     private readonly Dictionary<DecisionRuleSetEditorViewModel, DecisionRuleSetEditWindow> decisionPresetWindows = [];
@@ -29,9 +31,24 @@ public partial class AllSettingsWindow : Window
         SizeChanged += (_, _) => ApplyResponsiveLayout();
         PreviewKeyDown += (_, e) =>
         {
+            // Ctrl+F 聚焦左栏搜索；搜索框有内容时 Esc 先清空搜索，否则关闭窗口。
+            if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                e.Handled = true;
+                SettingsSearchBox.Focus();
+                SettingsSearchBox.SelectAll();
+                return;
+            }
+
             if (e.Key == Key.Escape)
             {
                 e.Handled = true;
+                if (SettingsSearchBox.IsKeyboardFocusWithin && viewModel.AllSettings.HasSearchText)
+                {
+                    viewModel.AllSettings.SearchText = string.Empty;
+                    return;
+                }
+
                 Close();
             }
         };
@@ -66,12 +83,24 @@ public partial class AllSettingsWindow : Window
                 update.Open();
                 UpdateCategory.Focus();
             }
+            else if (viewModel.AllSettings.IsLabCategory)
+            {
+                LabCategory.Focus();
+            }
+            else if (viewModel.AllSettings.IsExtensionsCategory)
+            {
+                McpCategory.Focus();
+            }
+            else if (viewModel.AllSettings.IsSkillsCategory)
+            {
+                SkillCategory.Focus();
+            }
             else
             {
                 FirstCategory.Focus();
             }
 
-            if (viewModel.AllSettings.IsExtensionsCategory) _ = viewModel.AllSettings.Extensions.OpenAsync();
+            if (viewModel.AllSettings.IsExtensionsGroup) _ = viewModel.AllSettings.Extensions.OpenAsync();
         };
         var firstActivation = true;
         Activated += (_, _) =>
@@ -115,6 +144,8 @@ public partial class AllSettingsWindow : Window
         Closed += (_, _) => roles.EditorRequested -= ShowRoleEditor;
         viewModel.AllSettings.Extensions.EditorRequested += ShowMcpEditor;
         Closed += (_, _) => viewModel.AllSettings.Extensions.EditorRequested -= ShowMcpEditor;
+        viewModel.AllSettings.Extensions.SharedSkillEditorRequested += ShowSharedSkillEditor;
+        Closed += (_, _) => viewModel.AllSettings.Extensions.SharedSkillEditorRequested -= ShowSharedSkillEditor;
         viewModel.AllSettings.Extensions.SkillEditorRequested += ShowSkillEditor;
         Closed += (_, _) => viewModel.AllSettings.Extensions.SkillEditorRequested -= ShowSkillEditor;
         if (viewModel.AllSettings.DecisionProviders is { } decisionProviders)
@@ -172,6 +203,14 @@ public partial class AllSettingsWindow : Window
         decisionPresetWindows[editor] = window;
         window.Show();
     }
+    private void ShowSharedSkillEditor(SharedSkillEditorViewModel model)
+    {
+        if (sharedSkillWindows.TryGetValue(model, out var existing)) { if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal; existing.Activate(); return; }
+        var window = new SharedSkillEditWindow(model) { Owner = this };
+        window.SourceInitialized += (_, _) => applyTitleBar(window);
+        window.Closed += (_, _) => sharedSkillWindows.Remove(model);
+        sharedSkillWindows.Add(model, window); window.Show();
+    }
     private void ShowSkillEditor(AddSkillViewModel model)
     {
         if (skillWindows.TryGetValue(model, out var existing)) { if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal; existing.Activate(); return; }
@@ -218,6 +257,6 @@ public partial class AllSettingsWindow : Window
         var narrow = ActualWidth > 0 && ActualWidth < 680;
         NavColumn.Width = new GridLength(narrow ? 156 : 206);
         NavRail.Padding = narrow ? new Thickness(8, 8, 8, 12) : new Thickness(12, 10, 12, 14);
-        ContentScroll.Padding = narrow ? new Thickness(18, 16, 18, 16) : new Thickness(28, 22, 28, 22);
+        ContentScroll.Padding = narrow ? new Thickness(18, 8, 18, 16) : new Thickness(28, 10, 28, 22);
     }
 }

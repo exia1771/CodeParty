@@ -1612,6 +1612,10 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("execution_approval_id");
 
+                    b.Property<string>("ExtensionMentionsJson")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("extension_mentions_json");
+
                     b.Property<string>("InteractionId")
                         .HasColumnType("TEXT")
                         .HasColumnName("interaction_id");
@@ -3475,6 +3479,12 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("display_name");
 
+                    b.Property<bool>("Enabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(true)
+                        .HasColumnName("enabled");
+
                     b.Property<string>("TeamId")
                         .IsRequired()
                         .HasColumnType("TEXT")
@@ -3496,6 +3506,115 @@ namespace HarnessHub.Infrastructure.Migrations
                     b.ToTable("shared_mcps", null, t =>
                         {
                             t.HasCheckConstraint("ck_shared_mcps_version", "version >= 1");
+                        });
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.SharedSkill", b =>
+                {
+                    b.Property<string>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<string>("CreatedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("DefinitionVersion")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("definition_version");
+
+                    b.Property<string>("DeletedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("description");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("display_name");
+
+                    b.Property<bool>("Enabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(true)
+                        .HasColumnName("enabled");
+
+                    b.Property<int>("FileCount")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("file_count");
+
+                    b.Property<string>("TeamId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("team_id");
+
+                    b.Property<int>("TotalBytes")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("total_bytes");
+
+                    b.Property<string>("UpdatedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("updated_at");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TeamId");
+
+                    b.ToTable("shared_skills", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_shared_skills_file_count", "file_count >= 1");
+
+                            t.HasCheckConstraint("ck_shared_skills_total_bytes", "total_bytes >= 0");
+
+                            t.HasCheckConstraint("ck_shared_skills_version", "version >= 1");
+                        });
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.SharedSkillFile", b =>
+                {
+                    b.Property<string>("SkillId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("skill_id");
+
+                    b.Property<string>("Path")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("path");
+
+                    b.Property<int>("ByteSize")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("byte_size");
+
+                    b.Property<string>("ContentBase64")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("content_base64");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("sha256");
+
+                    b.HasKey("SkillId", "Path");
+
+                    b.ToTable("shared_skill_files", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_shared_skill_files_byte_size", "byte_size >= 0");
                         });
                 });
 
@@ -4497,6 +4616,24 @@ namespace HarnessHub.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("TeamId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.SharedSkill", b =>
+                {
+                    b.HasOne("HarnessHub.Domain.Team", null)
+                        .WithMany()
+                        .HasForeignKey("TeamId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.SharedSkillFile", b =>
+                {
+                    b.HasOne("HarnessHub.Domain.SharedSkill", null)
+                        .WithMany()
+                        .HasForeignKey("SkillId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

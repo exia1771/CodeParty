@@ -1,0 +1,46 @@
+using HarnessHub.Contracts.Receivers;
+
+namespace HarnessHub.Client.ViewModels.Chat;
+
+/// <summary>One structured @mcp or @skill reference attached to a composer chip or message bubble.</summary>
+public sealed class ExtensionReferenceViewModel(
+    string kind,
+    Guid id,
+    int version,
+    string definitionVersion,
+    string extensionId,
+    string displayName,
+    string? description = null)
+{
+    public string Kind { get; } = kind;
+    public Guid Id { get; } = id;
+    public int Version { get; } = version;
+    public string DefinitionVersion { get; } = definitionVersion;
+    public string ExtensionId { get; } = extensionId;
+    public string DisplayName { get; } = displayName;
+    public string? Description { get; } = description;
+
+    public bool IsMcp => string.Equals(Kind, "mcp", StringComparison.Ordinal);
+    public bool IsSkill => string.Equals(Kind, "skill", StringComparison.Ordinal);
+    public string KindLabel => IsMcp ? "MCP" : "Skill";
+    public string Glyph => IsMcp ? "\uE943" : "\uE8A5";
+    public string ShortTag => $"{KindLabel} · v{Version}";
+    public string AccessibleName => $"{KindLabel} {DisplayName}，版本 {Version}";
+
+    public MessageExtensionMentionInput ToInput() => new()
+    {
+        Kind = Kind,
+        Id = Id,
+        Version = Version,
+        DefinitionVersion = DefinitionVersion
+    };
+
+    public static ExtensionReferenceViewModel FromView(MessageExtensionMentionView view) =>
+        new(view.Kind, view.Id, view.Version, view.DefinitionVersion, view.ExtensionId, view.DisplayName);
+
+    public static ExtensionReferenceViewModel FromMcp(SharedMcpView view) =>
+        new("mcp", view.McpId, view.Version, view.DefinitionVersion ?? string.Empty, view.ExtensionId, view.DisplayName, view.Description);
+
+    public static ExtensionReferenceViewModel FromSkill(SharedSkillView view) =>
+        new("skill", view.SkillId, view.Version, view.DefinitionVersion, view.ExtensionId, view.DisplayName, view.Description);
+}

@@ -72,3 +72,18 @@ Receiver 创建/恢复前解析当前本地定义，关闭自动加载的未选 
 ## 验证边界
 
 隔离 SQLite/认证 HTTP 测试覆盖认证、活租约、CAS、完整集合、重复键、旧回执、换端、撤销、任务目录、忙碌与失败冻结。Receiver 对两个会话不同选择、默认空集合、自动全局来源、重启恢复及每次输入前核查进行验证。WPF 检查统一目录、会话选择与真实回执前状态。原生无模型合成探针与真实模型/桌面联合验收分开记录。
+
+## 统一目录、Hub 托管 Skill 与聊天按需激活（2026-11-28）
+
+1. **能力协商与向后兼容**：
+   - `MetaEntries` 新增 `unified_extensions`（`MetaView.entries.unified_extensions`）与 `message_extension_mentions`（`MetaView.entries.message_extension_mentions`），均仅在请求携带 `X-HarnessHub-Unified-Extensions: 1` 时输出；旧客户端与旧 Receiver 仍收到兼容结构，不触犯 `UnmappedMemberHandling.Disallow`。
+   - `SharedMcpView` 新增 `enabled`（默认 `true`，通过 `IAdminService.SetSharedMcpEnabledAsync` 切换，行 `version` 递增用于 CAS）与 `definition_version`（规范化定义摘要；仅启停不改变摘要），仅对 opt-in 调用方序列化。
+2. **Hub 托管中央 Skill（`shared_skills` / `shared_skill_files`）**：
+   - 新增 `IAdminService` CRUD/启停接口（`GetSharedSkillsAsync`、`GetSharedSkillAsync`、`CreateSharedSkillAsync`、`UpdateSharedSkillAsync`、`SetSharedSkillEnabledAsync`、`DeleteSharedSkillAsync`），以及 Receiver 鉴权包下载 `GET /api/v1/receiver-shared-skills/{skillId}/bundle?version=&receiver_instance_id=`。
+   - `extension_id` 固定为 `shared-skill-{skillId:N}-v{version}`；上传/导入强制校验相对路径（拒绝路径穿越、绝对路径、符号链接、大小写冲突、缺少 `SKILL.md` 及超限文件/字节数），并计算规范化 `definition_version` SHA-256。严禁自动扫描或上传接收端本地私人 Skill。
+   - 桌面设置统一展示并管理 MCP 与 Skill 的新增、编辑、本地文件夹显式导入、启停与删除；新 Hub 下聊天页隐藏旧的每会话 `ExtensionsButton`，旧 Hub 自动降级保留。
+3. **聊天 `@` 扩展与按需加载**：
+   - 仅已启用的 MCP 与 Skill 进入聊天 `@` 候选面板（独立分组与图标），以结构化 chip 保存并通过 `SendMessageCommand.extension_mentions`（`WhenWritingNull`）提交；服务端核验归属与当前可用状态后存入 `messages.extension_mentions_json`，不唤醒好友，且保留好友/文件/分支 `@` 语义。
+   - **零提前加载**：创建、切换启用、同步、启动、重连及打开会话不预装或连接用户 MCP，也不提前下载中央 Skill 正文；系统通信工具照常可用。未显式 `@` 时仅向模型提供轻量元数据目录（无秘密与连接定义），并可通过受控本地控制面 `extension_activate` 绑定当前回合及指定定义摘要登记按需激活（允许一次有界继续，不重投原消息、不代执行外部 MCP 工具，存在活跃后台任务时不强杀）。
+   - **本机缓存与会话注册分离**：同定义摘要的缓存复用不等于新会话已注册；新原生会话必须真实挂载并校验。无热加载的端（Codex / Claude Code / DSH ACP）在安全回合边界通过 `close/unsubscribe + resume` 保持历史与原权限模式并更新挂载集合，原生进程内临时授权可能需要再次审批。仅明确无历史的空会话允许换成新的原生会话；停用项允许在飞回合安全收尾，并在下一新回合前拦截/卸载。Codex 0.172.0 与 Claude Code 2.1.319（SDK 0.3.319）已通过合成 MCP/Skill 原生挂载与同 ID 历史恢复检查；Codex 的 `extraRoots` 为进程共享清单，动态模式取已挂载 Skill 根的并集，每线程仍配置所选 Skill。
+   - **Antigravity 边界**：不修改全局 `mcp_config.json`；Hub 中央 Skill 通过本地校验后以内容加载方式提供（明确标注“非原生注册”并附相对资源路径）。`agy` 1.5.18 的无模型探针证实每会话 stdio MCP 能注册，但没有确认移除后的安全卸载；因此当前适配器对用户动态 MCP（含 HTTP/env）仍返回 `unsupported`。

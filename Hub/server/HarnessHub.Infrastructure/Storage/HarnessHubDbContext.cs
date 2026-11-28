@@ -92,6 +92,8 @@ public sealed class HarnessHubDbContext : DbContext
     public DbSet<ReceiverExtensionCatalogState> ReceiverExtensionCatalogs => Set<ReceiverExtensionCatalogState>();
 
     public DbSet<SharedMcp> SharedMcps => Set<SharedMcp>();
+    public DbSet<SharedSkill> SharedSkills => Set<SharedSkill>();
+    public DbSet<SharedSkillFile> SharedSkillFiles => Set<SharedSkillFile>();
     public DbSet<DecisionProviderRecord> DecisionProviders => Set<DecisionProviderRecord>();
     public DbSet<DecisionTenantSettings> DecisionSettings => Set<DecisionTenantSettings>();
     public DbSet<DecisionPresetRecord> DecisionPresets => Set<DecisionPresetRecord>();

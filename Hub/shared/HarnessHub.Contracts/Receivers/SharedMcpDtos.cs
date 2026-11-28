@@ -29,6 +29,15 @@ public sealed record SharedMcpView
     [JsonPropertyName("extension_id")] public required string ExtensionId { get; init; }
     [JsonPropertyName("display_name")] public required string DisplayName { get; init; }
     [JsonPropertyName("description")] public string? Description { get; init; }
+    /// <summary>Omitted for legacy clients/receivers without unified_extensions opt-in.</summary>
+    [JsonPropertyName("enabled")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Enabled { get; init; }
+    /// <summary>Lowercase SHA-256 digest of the normalized MCP definition; stable across enable/disable toggles.</summary>
+    [JsonPropertyName("definition_version")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DefinitionVersion { get; init; }
+    [JsonIgnore] public bool IsEnabled => Enabled ?? true;
     [JsonPropertyName("mcp")] public required McpConfiguration Mcp { get; init; }
 }
 
@@ -42,6 +51,9 @@ public sealed record CreateSharedMcpCommand
 {
     [JsonPropertyName("display_name")] public required string DisplayName { get; init; }
     [JsonPropertyName("description")] public string? Description { get; init; }
+    [JsonPropertyName("enabled")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Enabled { get; init; }
     [JsonPropertyName("mcp")] public required McpConfiguration Mcp { get; init; }
 }
 
@@ -51,6 +63,12 @@ public sealed record UpdateSharedMcpCommand
     [JsonPropertyName("display_name")] public required string DisplayName { get; init; }
     [JsonPropertyName("description")] public string? Description { get; init; }
     [JsonPropertyName("mcp")] public required McpConfiguration Mcp { get; init; }
+}
+
+public sealed record SetSharedMcpEnabledCommand
+{
+    [JsonPropertyName("expected_version")] public required int ExpectedVersion { get; init; }
+    [JsonPropertyName("enabled")] public required bool Enabled { get; init; }
 }
 
 public sealed record DeleteSharedMcpCommand

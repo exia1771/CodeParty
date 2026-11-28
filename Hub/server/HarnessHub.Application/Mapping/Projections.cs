@@ -117,7 +117,8 @@ public static class Projections
             : [],
         CreatedAt = message.CreatedAt,
         BranchId = message.BranchId,
-        ContextBranchIds = message.ContextBranchIds?.ToArray()
+        ContextBranchIds = message.ContextBranchIds?.ToArray(),
+        ExtensionMentions = Services.SharedSkillRules.ReadMessageMentions(message.ExtensionMentionsJson)
     };
 
     public static MessageAttachmentView ToView(MessageAttachment attachment) => new()

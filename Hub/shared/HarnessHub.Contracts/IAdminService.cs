@@ -63,7 +63,21 @@ public interface IAdminService
     Task<SharedMcpCatalogView> GetSharedMcpsAsync(Guid teamId, CancellationToken cancellationToken = default);
     Task<CommandResult<SharedMcpView>> CreateSharedMcpAsync(Guid teamId, CreateSharedMcpCommand command, CommandOptions options, CancellationToken cancellationToken = default);
     Task<CommandResult<SharedMcpView>> UpdateSharedMcpAsync(Guid mcpId, UpdateSharedMcpCommand command, CommandOptions options, CancellationToken cancellationToken = default);
+    Task<CommandResult<SharedMcpView>> SetSharedMcpEnabledAsync(Guid mcpId, SetSharedMcpEnabledCommand command, CommandOptions options, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Unified extension toggles are unavailable.");
     Task<CommandResult<OkResult>> DeleteSharedMcpAsync(Guid mcpId, DeleteSharedMcpCommand command, CommandOptions options, CancellationToken cancellationToken = default);
+    Task<SharedSkillCatalogView> GetSharedSkillsAsync(Guid teamId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Unified Skill catalog is unavailable.");
+    Task<SharedSkillDetailView> GetSharedSkillAsync(Guid skillId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Unified Skill catalog is unavailable.");
+    Task<CommandResult<SharedSkillView>> CreateSharedSkillAsync(Guid teamId, CreateSharedSkillCommand command, CommandOptions options, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Unified Skill catalog is unavailable.");
+    Task<CommandResult<SharedSkillView>> UpdateSharedSkillAsync(Guid skillId, UpdateSharedSkillCommand command, CommandOptions options, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Unified Skill catalog is unavailable.");
+    Task<CommandResult<SharedSkillView>> SetSharedSkillEnabledAsync(Guid skillId, SetSharedSkillEnabledCommand command, CommandOptions options, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Unified Skill catalog is unavailable.");
+    Task<CommandResult<OkResult>> DeleteSharedSkillAsync(Guid skillId, DeleteSharedSkillCommand command, CommandOptions options, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Unified Skill catalog is unavailable.");
     Task<ReceiverExtensionsView> GetReceiverExtensionsAsync(Guid connectorId, CancellationToken cancellationToken = default);
     /// <summary>
     /// Queues one local SKILL.md add request for a receiver machine. The Hub never reads or writes

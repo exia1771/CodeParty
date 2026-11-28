@@ -190,6 +190,10 @@ public sealed partial class GroupViewModel : ObservableObject
         {
             if (parameter is BranchReferenceViewModel reference) RemoveBranchReference(reference);
         });
+        RemoveExtensionReferenceCommand = new RelayCommand(parameter =>
+        {
+            if (parameter is ExtensionReferenceViewModel reference) RemoveExtensionReference(reference);
+        });
         DismissBranchNoticeCommand = new RelayCommand(() => BranchNotice = null);
         RetryDetachedAttachmentSendsCommand = new RelayCommand(() => _ = RetryDetachedAttachmentSendsAsync(),
             () => CanSend && HasDetachedAttachmentSends && !retryingDetachedAttachmentSends);
@@ -198,6 +202,7 @@ public sealed partial class GroupViewModel : ObservableObject
             OnPropertyChanged(nameof(HasBranchReferences));
             RefreshBranchReferenceWarning();
         };
+        ExtensionReferences.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasExtensionReferences));
         CopyCommand = new RelayCommand(parameter =>
         {
             if (parameter is MessageItemViewModel message)
@@ -907,6 +912,7 @@ public sealed partial class GroupViewModel : ObservableObject
         value.PropertyChanged += OnWorkspaceChanged;
         OnPropertyChanged(nameof(WorkspaceSessions));
         OnPropertyChanged(nameof(ShowsWorkspaceTools));
+        OnPropertyChanged(nameof(ShowsLegacySessionExtensions));
         RefreshResourceFolder();
     }
 
@@ -1737,7 +1743,9 @@ public sealed partial class GroupViewModel : ObservableObject
     {
         RestoreSendToComposer(message);
         if (replyTarget is not null && ReplyTarget is null) ReplyTarget = replyTarget;
-        Composer.Notice = "已取消上传，原文和附件已放回输入框。";
+        Composer.Notice = string.IsNullOrWhiteSpace(message.SendError)
+            ? "已取消上传，原文和附件已放回输入框。"
+            : message.SendError;
         ComposerFocusRequested?.Invoke();
     }
 
@@ -1754,7 +1762,164 @@ public sealed partial class GroupViewModel : ObservableObject
                 && !(Branches is { IsListLoaded: true } known && known.TitleOf(reference.BranchId) is null)
                 && BranchReferences.Count < (Branches?.ContextLimit ?? 0))
                 BranchReferences.Add(reference);
+        foreach (var ext in message.ExtensionReferences) AddExtensionReference(ext);
         if (message.Outgoing.Count > 0) Composer.Restore(message.Outgoing);
+    }
+
+    /// <summary>Structured @mcp / @skill chips attached to the next message (max 16, never wakes friends).</summary>
+    public ObservableCollection<ExtensionReferenceViewModel> ExtensionReferences { get; } = [];
+    public bool HasExtensionReferences => ExtensionReferences.Count > 0;
+    public ICommand RemoveExtensionReferenceCommand { get; }
+
+    private static readonly TimeSpan ExtensionsCacheTtl = TimeSpan.FromSeconds(15);
+    private IReadOnlyList<ExtensionReferenceViewModel> availableExtensions = [];
+    private bool extensionsLoaded;
+    private DateTimeOffset extensionsLoadedAt;
+    private bool loadingExtensions;
+    private bool supportsUnifiedExtensions;
+    private string? activeExtensionNotice;
+
+    public IReadOnlyList<ExtensionReferenceViewModel> AvailableExtensions => availableExtensions;
+    public bool ExtensionsLoaded => extensionsLoaded;
+    public bool NeedsExtensionsRefresh => !extensionsLoaded || (DateTimeOffset.UtcNow - extensionsLoadedAt) >= ExtensionsCacheTtl;
+    public Func<Task<IReadOnlyList<ExtensionReferenceViewModel>>>? LoadAvailableExtensions { get; set; }
+
+    /// <summary>True when connected to a Hub supporting unified MCP/Skill catalog; hides legacy per-session button.</summary>
+    public bool SupportsUnifiedExtensions
+    {
+        get => supportsUnifiedExtensions;
+        set
+        {
+            if (SetProperty(ref supportsUnifiedExtensions, value))
+            {
+                OnPropertyChanged(nameof(ShowsLegacySessionExtensions));
+                if (!value)
+                {
+                    InvalidateAvailableExtensions(clearItems: true);
+                    UpdateExtensionSelectionNotice();
+                }
+            }
+        }
+    }
+
+    /// <summary>Legacy per-session exclusive extension selector; shown only for older Hubs without unified_extensions.</summary>
+    public bool ShowsLegacySessionExtensions => WorkspaceSessions is not null && !SupportsUnifiedExtensions;
+
+    public void InvalidateAvailableExtensions(bool clearItems = false)
+    {
+        extensionsLoaded = false;
+        extensionsLoadedAt = default;
+        if (clearItems)
+        {
+            availableExtensions = [];
+            OnPropertyChanged(nameof(AvailableExtensions));
+        }
+    }
+
+    public void SetAvailableExtensions(IReadOnlyList<ExtensionReferenceViewModel> items)
+    {
+        availableExtensions = SupportsUnifiedExtensions ? (items ?? []) : [];
+        extensionsLoaded = SupportsUnifiedExtensions;
+        extensionsLoadedAt = extensionsLoaded ? DateTimeOffset.UtcNow : default;
+        // Keep user-selected chips and draft intact; warn and block sending if any chip is stale/disabled.
+        UpdateExtensionSelectionNotice();
+        OnPropertyChanged(nameof(AvailableExtensions));
+    }
+
+    public async Task EnsureExtensionsLoadedAsync(bool forceRefresh = false)
+    {
+        if (!SupportsUnifiedExtensions)
+        {
+            InvalidateAvailableExtensions(clearItems: true);
+            return;
+        }
+        if ((!forceRefresh && !NeedsExtensionsRefresh) || loadingExtensions || LoadAvailableExtensions is null) return;
+        loadingExtensions = true;
+        try
+        {
+            var items = await LoadAvailableExtensions();
+            if (!SupportsUnifiedExtensions)
+            {
+                InvalidateAvailableExtensions(clearItems: true);
+                return;
+            }
+            SetAvailableExtensions(items);
+        }
+        catch
+        {
+            // Keep existing list silently; user can retry or open settings.
+        }
+        finally
+        {
+            loadingExtensions = false;
+        }
+    }
+
+    public bool AddExtensionReference(ExtensionReferenceViewModel reference)
+    {
+        var existingIndex = -1;
+        for (var i = 0; i < ExtensionReferences.Count; i++)
+        {
+            if (ExtensionReferences[i].Kind == reference.Kind && ExtensionReferences[i].Id == reference.Id)
+            {
+                existingIndex = i;
+                break;
+            }
+        }
+        if (existingIndex >= 0)
+        {
+            ExtensionReferences[existingIndex] = reference;
+            UpdateExtensionSelectionNotice();
+            return true;
+        }
+        if (ExtensionReferences.Count >= 16) return false;
+        ExtensionReferences.Add(reference);
+        UpdateExtensionSelectionNotice();
+        return true;
+    }
+
+    public void RemoveExtensionReference(ExtensionReferenceViewModel reference)
+    {
+        ExtensionReferences.Remove(reference);
+        UpdateExtensionSelectionNotice();
+    }
+
+    private IReadOnlyList<ExtensionReferenceViewModel> FindStaleExtensionReferences()
+    {
+        if (ExtensionReferences.Count == 0 || !extensionsLoaded) return [];
+        return ExtensionReferences.Where(chip => !availableExtensions.Any(candidate =>
+            candidate.Kind == chip.Kind && candidate.Id == chip.Id && candidate.Version == chip.Version
+            && (string.IsNullOrEmpty(chip.DefinitionVersion) || string.Equals(candidate.DefinitionVersion, chip.DefinitionVersion, StringComparison.Ordinal)))).ToList();
+    }
+
+    private string? EvaluateExtensionSelectionWarning()
+    {
+        if (ExtensionReferences.Count == 0) return null;
+        if (!SupportsUnifiedExtensions)
+            return "当前连接的 Hub 不支持聊天 @ MCP/Skill 扩展引用；请移除扩展标签或升级 Hub 后再发送。";
+        var stale = FindStaleExtensionReferences();
+        if (stale.Count == 0) return null;
+        var names = string.Join("、", stale.Select(item => item.DisplayName));
+        return $"已选扩展「{names}」已停用、删除或版本已更新；原文和标签已保留，请移除或重新 @ 选择后再发送。";
+    }
+
+    private void UpdateExtensionSelectionNotice()
+    {
+        var warning = EvaluateExtensionSelectionWarning();
+        if (warning is not null)
+        {
+            activeExtensionNotice = warning;
+            Composer.Notice = warning;
+        }
+        else if (activeExtensionNotice is not null && string.Equals(Composer.Notice, activeExtensionNotice, StringComparison.Ordinal))
+        {
+            activeExtensionNotice = null;
+            Composer.Notice = null;
+        }
+        else
+        {
+            activeExtensionNotice = null;
+        }
     }
 
     /// <summary>Pictures and files waiting in this conversation's composer; sent with the next message.</summary>
@@ -1762,7 +1927,8 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private sealed record PendingThreadReply(MessageItemViewModel Target, string Text,
         IReadOnlyList<OutgoingAttachment> Outgoing, IReadOnlyList<MessageAttachmentViewModel> Shown,
-        IReadOnlyList<Branches.BranchReferenceViewModel> References, ComposerMessageSent? OnSent);
+        IReadOnlyList<Branches.BranchReferenceViewModel> References,
+        IReadOnlyList<ExtensionReferenceViewModel> Extensions, ComposerMessageSent? OnSent);
 
     private MessageItemViewModel? openingThreadTarget;
     private PendingThreadReply? pendingThreadReply;
@@ -1785,7 +1951,7 @@ public sealed partial class GroupViewModel : ObservableObject
         if (ReferenceEquals(ReplyTarget, target) && ThreadFor(target) is { CanSendNow: true } open)
         {
             open.ReplyTarget = ReferenceEquals(target, open.Root) ? null : target;
-            open.Send(pending.Text, pending.Outgoing, pending.Shown, pending.References, pending.OnSent);
+            open.Send(pending.Text, pending.Outgoing, pending.Shown, pending.References, pending.OnSent, pending.Extensions);
             ReplyTarget = null;
             Composer.Notice = null;
             return;
@@ -1810,6 +1976,7 @@ public sealed partial class GroupViewModel : ObservableObject
                 && !(Branches is { IsListLoaded: true } known && known.TitleOf(reference.BranchId) is null)
                 && BranchReferences.Count < (Branches?.ContextLimit ?? 0))
                 BranchReferences.Add(reference);
+        foreach (var ext in pending.Extensions) AddExtensionReference(ext);
         if (pending.Outgoing.Count > 0) Composer.Restore(pending.Outgoing);
         Composer.Notice = notice;
     }
@@ -1824,6 +1991,12 @@ public sealed partial class GroupViewModel : ObservableObject
             Composer.ExplainBlockedSend();
             return;
         }
+        if (EvaluateExtensionSelectionWarning() is { } extWarning)
+        {
+            activeExtensionNotice = extWarning;
+            Composer.Notice = extWarning;
+            return;
+        }
 
         var text = Draft.Trim();
         // Answering into a thread: the open thread's own pipeline sends it as a reply (with the reply it answers,
@@ -1833,8 +2006,9 @@ public sealed partial class GroupViewModel : ObservableObject
             open.ReplyTarget = ReferenceEquals(target, open.Root) ? null : target;
             if (open.CanSendNow && Composer.Take() is var forThread)
             {
-                open.Send(text, forThread?.Outgoing ?? [], forThread?.Shown ?? [], BranchReferences.ToArray(), onSent);
+                open.Send(text, forThread?.Outgoing ?? [], forThread?.Shown ?? [], BranchReferences.ToArray(), onSent, ExtensionReferences.ToArray());
                 BranchReferences.Clear();
+                ExtensionReferences.Clear();
                 Draft = string.Empty;
                 ReplyTarget = null;
             }
@@ -1849,8 +2023,9 @@ public sealed partial class GroupViewModel : ObservableObject
             if (pendingThreadReply is null && Composer.Take() is var queued)
             {
                 pendingThreadReply = new PendingThreadReply(pendingTarget, text,
-                    queued?.Outgoing ?? [], queued?.Shown ?? [], BranchReferences.ToArray(), onSent);
+                    queued?.Outgoing ?? [], queued?.Shown ?? [], BranchReferences.ToArray(), ExtensionReferences.ToArray(), onSent);
                 BranchReferences.Clear();
+                ExtensionReferences.Clear();
                 Draft = string.Empty;
                 Composer.Notice = "正在打开话题，稍后自动发送…";
                 if (!ReferenceEquals(openingThreadTarget, pendingTarget)) _ = OpenReplyThreadAsync(opener, pendingTarget);
@@ -1866,10 +2041,12 @@ public sealed partial class GroupViewModel : ObservableObject
             Attachments = taken?.Shown ?? [],
             Outgoing = taken?.Outgoing ?? [],
             ContextBranchReferences = BranchReferences.ToArray(),
+            ExtensionReferences = ExtensionReferences.ToArray(),
             // branch-sessions.md §4.1: the branch on screen is the target; captured once so a retry targets the same one.
             ExpectedBranchId = Branches is { IsSupported: true } shown ? shown.ViewedBranchId : null
         };
         BranchReferences.Clear();
+        ExtensionReferences.Clear();
         BranchNotice = null;
         message.RetryCommand = new RelayCommand(parameter =>
         {

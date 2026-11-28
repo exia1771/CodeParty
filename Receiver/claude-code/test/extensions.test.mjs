@@ -188,3 +188,32 @@ test('a resumed session reuses its snapshot; another selection or an edited snap
   await assert.rejects(runtime.prompt(again, 'go'), { code: 'EXTENSIONS_CHANGED', nativeInputNotSubmitted: true });
   await access(pluginPath);
 });
+
+test('dynamic on-demand extensions allow safe turn-boundary resume with changed selection and enforce live MCP disable guard', async () => {
+  process.env.PROBE_FILES_KEY = SECRET;
+  try {
+    const { definitions } = await fixture();
+    const { runtime, sdk } = await runtimeWith(definitions, { sessions: {}, contextUsage: frontmatterNames });
+    const id = await runtime.open({ extensions: intentOf(runtime, []), allowDynamicExtensions: true });
+    assert.deepEqual(runtime.getExtensionsReceipt(id).extension_ids, []);
+    await runtime.close(id);
+    sdk.getSessionInfo = async () => ({ sessionId: id });
+    const resumed = await runtime.open({ savedThreadId: id, extensions: intentOf(runtime, ['files', 'notes']), allowDynamicExtensions: true });
+    assert.equal(resumed, id);
+    assert.deepEqual(runtime.getExtensionsReceipt(id).extension_ids, ['files', 'notes']);
+    const filesServer = nativeExtensionName('files');
+    const mcpGuard = sdk.queries.at(-1).options.hooks.PreToolUse[1].hooks[0];
+    assert.deepEqual(await mcpGuard({ tool_name: `mcp__${filesServer}__read`, mcp_server: { name: filesServer } }), {});
+    // Simulating live disable removes server from allowedMcpServers -> PreToolUse denies immediately
+    runtime.threads.get(id).extensionState.allowedMcpServers.delete(filesServer);
+    const blocked = await mcpGuard({ tool_name: `mcp__${filesServer}__read`, mcp_server: { name: filesServer } });
+    assert.equal(blocked.hookSpecificOutput.permissionDecision, 'deny');
+    await runtime.close(id);
+    // Turning back off at turn boundary succeeds on same sessionId
+    const removed = await runtime.open({ savedThreadId: id, extensions: intentOf(runtime, []), allowDynamicExtensions: true });
+    assert.equal(removed, id);
+    assert.deepEqual(runtime.getExtensionsReceipt(id).extension_ids, []);
+  } finally {
+    delete process.env.PROBE_FILES_KEY;
+  }
+});

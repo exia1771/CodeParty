@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -27,10 +29,11 @@ internal static class DecisionChecks
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckOldHubDegradation();
+        CheckLabPersistence();
         CheckProvidersAndPresets(screenshots);
         CheckServerProxy();
         CheckGroupRulesAndImport(screenshots);
-        Console.WriteLine("PASS: Decision API secondary nav, old Hub degradation, Provider CRUD/test/single-active, named presets, server proxy, group rules/SSE & import preview");
+        Console.WriteLine("PASS: settings search/always-expanded navigation/persistent lab gate, provider type picker, Decision old-Hub degradation, Provider CRUD/test/single-active, presets, proxy, group rules/SSE & import preview");
     }
 
     private static void CheckOldHubDegradation()
@@ -38,15 +41,20 @@ internal static class DecisionChecks
         using var f = new Fixture(supportsDecisionApi: false);
         Assert(!f.Main.SupportsDecisionApi, "old Hub must not report SupportsDecisionApi");
 
+        f.Main.AllSettings.IsDecisionApiEnabled = true; // A saved preference must not advertise unsupported Hub capability.
         f.Main.AllSettings.Category = SettingsCategory.DecisionProviders;
         var window = new AllSettingsWindow(f.Main, _ => { }) { ShowActivated = false, ShowInTaskbar = false };
         window.Show();
         Drain();
-        Assert(f.Main.AllSettings.DecisionProviders!.IsUnsupported, "Provider page shows unsupported notice on old Hub");
-        f.Main.AllSettings.Category = SettingsCategory.DecisionPresets;
+        var all = f.Main.AllSettings;
+        Assert(all.IsDecisionApiEnabled && !all.ShowsDecisionNav && !all.ShowsDecisionServerProxy
+            && all.Category == SettingsCategory.Lab && !((FrameworkElement)window.FindName("DecisionSubItems")).IsVisible,
+            "saved lab setting must not expose unsupported Decision pages on an old Hub");
+        all.Category = SettingsCategory.DecisionPresets;
         Drain();
-        Assert(f.Main.AllSettings.DecisionPresets!.IsUnsupported, "Preset page shows unsupported notice on old Hub");
-        Assert(f.Main.AllSettings.ServerProxy!.IsUnsupported, "Server proxy section shows unsupported notice on old Hub");
+        Assert(all.Category == SettingsCategory.Lab && all.DecisionProviders!.IsUnsupported
+            && all.DecisionPresets!.IsUnsupported && all.ServerProxy!.IsUnsupported,
+            "unsupported direct navigation did not stay in safe Lab fallback");
         Assert(f.CatalogReads == 0 && f.PresetReads == 0 && f.ProxyReads == 0, "old Hub must not receive Decision admin RPCs");
         window.Close();
 
@@ -60,26 +68,77 @@ internal static class DecisionChecks
         Assert(button.Visibility == Visibility.Collapsed, "DecisionRulesButton is collapsed on old Hub");
     }
 
+    private static void CheckLabPersistence()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "HarnessHub-lab-check-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new LabPreferencesStore(directory);
+            Assert(!store.Current.DecisionApiEnabled, "fresh client preferences did not default Decision off");
+            using (var first = new Fixture(supportsDecisionApi: true, dataDirectory: directory))
+            {
+                Assert(!first.Main.AllSettings.IsDecisionApiEnabled && !first.Main.AllSettings.ShowsDecisionNav,
+                    "fresh Main view model did not hide Decision");
+                first.Main.AllSettings.IsDecisionApiEnabled = true;
+                Until(() => new LabPreferencesStore(directory).Load().DecisionApiEnabled);
+                Assert(first.Main.AllSettings.ShowsDecisionNav && first.Main.AllSettings.ShowsDecisionServerProxy,
+                    "enabled experiment failed to expose supported settings");
+                Assert(first.CatalogReads == 0 && first.PresetReads == 0 && first.ProxyReads == 0,
+                    "persisting lab visibility unnecessarily queried or changed server settings");
+            }
+            using (var unsupported = new Fixture(supportsDecisionApi: false, dataDirectory: directory))
+            {
+                Assert(unsupported.Main.AllSettings.IsDecisionApiEnabled && !unsupported.Main.AllSettings.ShowsDecisionNav
+                    && !unsupported.Main.AllSettings.ShowsDecisionServerProxy,
+                    "saved preference was lost or applied to an unsupported Hub");
+            }
+            using (var reopened = new Fixture(supportsDecisionApi: true, dataDirectory: directory))
+            {
+                Assert(reopened.Main.AllSettings.IsDecisionApiEnabled && reopened.Main.AllSettings.ShowsDecisionNav,
+                    "new view model with same local data did not restore lab visibility");
+                reopened.Main.AllSettings.IsDecisionApiEnabled = false;
+                Until(() => !new LabPreferencesStore(directory).Load().DecisionApiEnabled);
+            }
+            using var closed = new Fixture(supportsDecisionApi: true, dataDirectory: directory);
+            Assert(!closed.Main.AllSettings.IsDecisionApiEnabled && !closed.Main.AllSettings.ShowsDecisionNav
+                && !closed.Main.AllSettings.ShowsDecisionServerProxy,
+                "disabling the experiment was not persisted across re-creation");
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
     private static void CheckProvidersAndPresets(string? screenshots)
     {
-        using var f = new Fixture(supportsDecisionApi: true);
+        using var f = new Fixture(supportsDecisionApi: true, alternateProvider: true);
         f.Main.AllSettings.Category = SettingsCategory.Appearance;
         var window = new AllSettingsWindow(f.Main, _ => { }) { ShowActivated = false, ShowInTaskbar = false };
         window.Show();
         Drain();
+        CheckNavigation(f, window, screenshots);
 
-        // A-style secondary navigation: clicking group header opens Provider and reveals sub-items.
-        f.Main.AllSettings.OpenDecisionCommand.Execute(null);
+        Select((RadioButton)window.FindName("DecisionProvidersCategory"));
         Until(() => f.CatalogReads >= 1 && !f.Main.AllSettings.DecisionProviders!.IsLoading);
-        Assert(f.Main.AllSettings.IsDecisionCategory && f.Main.AllSettings.IsDecisionProvidersCategory, "group button opens Decision → Provider");
-        var subItems = (FrameworkElement)window.FindName("DecisionSubItems");
-        Assert(subItems.Visibility == Visibility.Visible, "Decision sub-items expand inside Decision category");
+        Assert(f.Main.AllSettings.IsDecisionProvidersCategory, "Provider child navigation did not select its page");
+        AssertNoPageTitle(window, "Decision API · Provider", "Decision API·Provider");
 
-        // Create first provider via separate popup window + test draft without saving.
-        f.Main.AllSettings.DecisionProviders!.NewCommand.Execute(null);
+        // The actual New button first displays only registered types. Select a second synthetic descriptor
+        // to prove the selector is not hard-coded to Google, then exercise the real editor/save path.
+        var vm = f.Main.AllSettings.DecisionProviders!;
+        Invoke((Button)window.FindName("NewDecisionProvider"));
+        var picker = (FrameworkElement)window.FindName("DecisionProviderTypePicker");
+        Until(() => picker.IsVisible && vm.IsChoosingType);
+        Assert(!window.OwnedWindows.OfType<DecisionProviderEditWindow>().Any(), "New bypassed the provider type picker");
+        var typeList = (ItemsControl)window.FindName("DecisionProviderTypeList");
+        Assert(typeList.Items.Count == 2 && vm.ProviderTypes.Count == 2, "provider type picker is not driven by the returned catalog");
+        window.UpdateLayout();
+        Save(window, screenshots, "settings-provider-type-picker.png");
+        var choice = Descendants<Button>(typeList).Single(button => button.CommandParameter is DecisionProviderTypeView type && type.TypeKey == "synthetic_alternate");
+        Invoke(choice);
+        Until(() => window.OwnedWindows.OfType<DecisionProviderEditWindow>().Count() == 1);
         var editorWindow = window.OwnedWindows.OfType<DecisionProviderEditWindow>().Single();
         var editor = (DecisionProviderEditorViewModel)editorWindow.DataContext;
-        editor.Name = "Google 决策";
+        Assert(editor.SelectedType?.TypeKey == "synthetic_alternate" && !vm.IsChoosingType, "chosen provider type was not applied to the editor");
+        editor.Name = "合成 Provider";
         var keyField = editor.Fields.Single(field => field.IsSecret);
         const string fakeSecret = "synthetic-google-key-do-not-display";
         keyField.SecretDraft = fakeSecret;
@@ -91,21 +150,22 @@ internal static class DecisionChecks
 
         editor.SaveCommand.Execute(null);
         Until(() => f.Providers.Count == 1 && !editorWindow.IsVisible);
+        Assert(f.Providers[0].TypeKey == "synthetic_alternate", "saving used a different provider type than the actual choice");
         Assert(f.Providers[0].HasSecrets["api_key"], "saved provider records secret presence only");
         Assert(!f.Providers[0].Values.ContainsKey("api_key"), "plain values never include secret");
-        Assert(!f.Main.AllSettings.DecisionProviders.Items.Single().AccessibleName.Contains(fakeSecret, StringComparison.Ordinal),
+        Assert(!vm.Items.Single().AccessibleName.Contains(fakeSecret, StringComparison.Ordinal),
             "provider list never exposes secret text");
 
         // Toggle active on and deactivate all.
-        var item = f.Main.AllSettings.DecisionProviders.Items.Single();
+        var item = vm.Items.Single();
         item.IsActive = true;
-        Until(() => f.Main.AllSettings.DecisionProviders.HasActive && !f.Main.AllSettings.DecisionProviders.IsSwitching);
+        Until(() => vm.HasActive && !vm.IsSwitching);
         Assert(item.IsActive && f.ActiveProviderId == item.ProviderId, "single-active toggle updates from server response");
         SecondaryWindowsChecks.AssertCaption(window, "全部设置", "Settings");
         Save(window, screenshots, "decision-providers.png");
 
-        f.Main.AllSettings.DecisionProviders.DeactivateAllCommand.Execute(null);
-        Until(() => !f.Main.AllSettings.DecisionProviders.HasActive && !f.Main.AllSettings.DecisionProviders.IsSwitching);
+        vm.DeactivateAllCommand.Execute(null);
+        Until(() => !vm.HasActive && !vm.IsSwitching);
         Assert(f.ActiveProviderId is null, "DeactivateAll clears active provider");
 
         // Switch to Presets sub-page, create named preset in popup, expand read-only, then two-step delete.
@@ -138,7 +198,121 @@ internal static class DecisionChecks
         presetItem.DeleteCommand.Execute(null);
         Until(() => f.PresetDeletes == 1 && f.Main.AllSettings.DecisionPresets.Items.Count == 0);
 
+        f.Main.AllSettings.IsDecisionApiEnabled = false;
+        Drain();
+        Assert(f.Main.AllSettings.Category == SettingsCategory.Lab
+            && !((FrameworkElement)window.FindName("DecisionSubItems")).IsVisible,
+            "disabling the experiment did not leave the hidden page safely");
+        Assert(f.Providers.Count == 1, "hiding Decision settings deleted provider configuration");
         window.Close();
+    }
+
+    private static void CheckNavigation(Fixture f, AllSettingsWindow window, string? screenshots)
+    {
+        var all = f.Main.AllSettings;
+        var search = (TextBox)window.FindName("SettingsSearchBox");
+        var clear = (Button)window.FindName("ClearSearchButton");
+        var noResults = (FrameworkElement)window.FindName("NavNoResults");
+        var extensions = (StackPanel)window.FindName("ExtensionsSubItems");
+        var decision = (StackPanel)window.FindName("DecisionSubItems");
+        var mcp = (RadioButton)window.FindName("McpCategory");
+        var skill = (RadioButton)window.FindName("SkillCategory");
+        var provider = (RadioButton)window.FindName("DecisionProvidersCategory");
+        var presets = (RadioButton)window.FindName("DecisionPresetsCategory");
+        var lab = (RadioButton)window.FindName("LabCategory");
+        var appearance = (RadioButton)window.FindName("FirstCategory");
+
+        Assert(search.IsVisible && appearance.IsVisible && mcp.IsVisible && skill.IsVisible && extensions.IsVisible,
+            "sidebar search or expanded Extensions children missing at startup");
+        Assert(extensions.Children[0] is StackPanel && decision.Children[0] is StackPanel,
+            "secondary group headers still use a collapsing/clickable control");
+        Assert(!all.IsDecisionApiEnabled && !decision.IsVisible && lab.IsVisible,
+            "Decision group is not hidden by default or Lab is missing");
+        AssertNoPageTitle(window, "外观");
+
+        void Search(string value)
+        {
+            search.SetCurrentValue(TextBox.TextProperty, value);
+            Drain();
+            Assert(all.SearchText == value, "real search box failed to update the filter");
+        }
+
+        Search("sKiLl");
+        Assert(skill.IsVisible && extensions.IsVisible && !mcp.IsVisible && !appearance.IsVisible
+            && all.Category == SettingsCategory.Appearance, "child search failed or changed the current content page");
+        Save(window, screenshots, "settings-search.png");
+        Search("扩展");
+        Assert(mcp.IsVisible && skill.IsVisible && extensions.IsVisible, "group-name search did not show both children");
+        Search("provider");
+        Assert(!decision.IsVisible && noResults.IsVisible, "disabled experiment leaked into search results");
+        Search("无匹配设置_012345");
+        Assert(noResults.IsVisible && !extensions.IsVisible && !lab.IsVisible, "empty search result did not filter sidebar");
+        Invoke(clear);
+        Assert(all.SearchText.Length == 0 && !noResults.IsVisible && appearance.IsVisible && skill.IsVisible,
+            "clear search failed to restore navigation");
+
+        Select(lab);
+        Assert(all.Category == SettingsCategory.Lab && ((FrameworkElement)window.FindName("LabPanel")).IsVisible,
+            "Lab child did not open its content");
+        var labToggle = (CheckBox)window.FindName("DecisionApiToggle");
+        Assert(labToggle.IsVisible && labToggle.IsChecked == false, "Lab switch is not a visible, initially off control");
+        ((IToggleProvider)new CheckBoxAutomationPeer(labToggle).GetPattern(PatternInterface.Toggle)!).Toggle();
+        Drain();
+        Assert(all.IsDecisionApiEnabled && decision.IsVisible && provider.IsVisible && presets.IsVisible,
+            "Lab switch failed to reveal both Decision children");
+        Save(window, screenshots, "settings-lab.png");
+
+        Select(appearance);
+        Assert(decision.IsVisible && provider.IsVisible && presets.IsVisible && mcp.IsVisible && skill.IsVisible,
+            "secondary menus collapse again when navigating to another page");
+        Search("Decision API");
+        Assert(decision.IsVisible && provider.IsVisible && presets.IsVisible, "Decision group search did not show both subpages");
+        Search("provider");
+        Assert(provider.IsVisible && !presets.IsVisible, "Decision child search did not filter individual subpages");
+        Invoke(clear);
+
+        var width = window.Width;
+        var height = window.Height;
+        window.Width = window.MinWidth;
+        window.Height = window.MinHeight;
+        Drain();
+        window.UpdateLayout();
+        Assert(search.IsVisible && extensions.IsVisible && decision.IsVisible && search.ActualWidth > 0,
+            "minimum-size settings navigation or search disappeared");
+        Save(window, screenshots, "settings-nav-narrow.png");
+        window.Width = width;
+        window.Height = height;
+        Drain();
+    }
+
+    private static void AssertNoPageTitle(AllSettingsWindow window, params string[] oldTitles)
+    {
+        var content = (FrameworkElement)window.FindName("ContentScroll");
+        Assert(!Descendants<TextBlock>(content).Any(text => text.IsVisible && text.FontSize >= 18
+               && oldTitles.Contains(text.Text, StringComparer.Ordinal)), "duplicate large page title still appears in content");
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject obj) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(obj); i++)
+        {
+            var child = VisualTreeHelper.GetChild(obj, i);
+            if (child is T value) yield return value;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+
+    private static void Select(RadioButton radio)
+    {
+        ((ISelectionItemProvider)new RadioButtonAutomationPeer(radio).GetPattern(PatternInterface.SelectionItem)!).Select();
+        Drain();
+    }
+
+    private static void Invoke(Button button)
+    {
+        Until(() => button.IsVisible && button.IsEnabled);
+        ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+        Drain();
     }
 
     private static void CheckServerProxy()
@@ -171,7 +345,10 @@ internal static class DecisionChecks
 
         var group = CreateSyntheticGroup(f.Team, isDirect: false, f.ProjectId, f.BranchId, f.AgentA);
         f.Main.SelectedGroup = group;
-        Assert(f.Main.ShowsDecisionGroupTool, "group chat shows Decision tool on Decision-capable Hub");
+        Assert(!f.Main.ShowsDecisionGroupTool, "fresh client exposed a disabled experimental group tool");
+        f.Main.AllSettings.IsDecisionApiEnabled = true;
+        Drain();
+        Assert(f.Main.ShowsDecisionGroupTool, "enabled Lab shows Decision tool on Decision-capable Hub");
 
         var overflow = new ActivityOverflowView { Host = f.Main, Group = group };
         overflow.Measure(new Size(380, 480));
@@ -222,6 +399,11 @@ internal static class DecisionChecks
 
         importWindow.Close();
         rulesWindow.Close();
+        f.Main.AllSettings.IsDecisionApiEnabled = false;
+        Drain();
+        Assert(!f.Main.ShowsDecisionGroupTool && !popOutVm.ShowsDecisionGroupTool
+            && button.Visibility == Visibility.Collapsed,
+            "disabling Lab did not immediately hide main and pop-out group entry points");
         popOutVm.Detach();
     }
 
@@ -321,8 +503,11 @@ internal static class DecisionChecks
             ]
         };
 
-        public Fixture(bool supportsDecisionApi)
+        private readonly bool alternateProvider;
+
+        public Fixture(bool supportsDecisionApi, bool alternateProvider = false, string? dataDirectory = null)
         {
+            this.alternateProvider = alternateProvider;
             ProjectRules = new DecisionProjectRulesView
             {
                 ProjectId = ProjectId,
@@ -498,7 +683,7 @@ internal static class DecisionChecks
                 commands,
                 admin,
                 events,
-                new AvatarStore(Path.Combine(Path.GetTempPath(), "HarnessHub-decision-ui-" + Guid.NewGuid().ToString("N"))),
+                new AvatarStore(dataDirectory ?? Path.Combine(Path.GetTempPath(), "HarnessHub-decision-ui-" + Guid.NewGuid().ToString("N"))),
                 uiCapabilities: caps);
         }
 
@@ -529,7 +714,9 @@ internal static class DecisionChecks
         {
             Version = CatalogVersion,
             ActiveProviderId = ActiveProviderId,
-            Types = [googleType],
+            Types = alternateProvider
+                ? [googleType, googleType with { TypeKey = "synthetic_alternate", DisplayName = "合成第二类型（测试）", Experimental = false }]
+                : [googleType],
             Providers = Providers.Select(p => p with { Enabled = p.ProviderId == ActiveProviderId }).ToArray()
         };
 

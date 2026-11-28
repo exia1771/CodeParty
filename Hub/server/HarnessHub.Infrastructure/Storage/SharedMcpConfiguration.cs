@@ -15,6 +15,7 @@ internal sealed class SharedMcpConfiguration : IEntityTypeConfiguration<SharedMc
         builder.Property(item => item.Version).HasColumnName("version").IsRequired();
         builder.Property(item => item.DisplayName).HasColumnName("display_name").HasMaxLength(200).IsRequired();
         builder.Property(item => item.Description).HasColumnName("description").HasMaxLength(1000);
+        builder.Property(item => item.Enabled).HasColumnName("enabled").IsRequired().HasDefaultValue(true);
         builder.Property(item => item.ConfigurationJson).HasColumnName("configuration_json").IsRequired();
         builder.Property(item => item.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(item => item.UpdatedAt).HasColumnName("updated_at").IsRequired();

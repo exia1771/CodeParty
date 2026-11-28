@@ -11,7 +11,7 @@ import path from 'node:path';
 import { HubClient, HubError } from './hub/http.mjs';
 import { readAttachmentPermissionMode } from './attachment-permission-state.mjs';
 import { isSingleLinkFile } from './public-file.mjs';
-import { callMemoryTool, isMemoryTool, MEMORY_TOOLS, memoryToolsFor, readLocalContext, WEB_ARTIFACT_TOOLS } from './local-collaboration-tools.mjs';
+import { callMemoryTool, EXTENSION_ACTIVATION_TOOLS, isExtensionActivationTool, isMemoryTool, MEMORY_TOOLS, memoryToolsFor, readLocalContext, recordExtensionActivationRequest, WEB_ARTIFACT_TOOLS } from './local-collaboration-tools.mjs';
 import { WebArtifactError, webArtifactPublish, webArtifactReceive } from './web-artifacts.mjs';
 import { BROWSER_PREVIEW_TOOLS, WEB_DRAFT_TOOLS, isBrowserPreviewTool, isWebDraftTool, callBrowserPreviewTool, closeBrowserPreviews, closeWebDraftForArtifact } from './browser-preview.mjs';
 
@@ -1060,7 +1060,8 @@ export const TOOLS = [...ATTACHMENT_TOOLS, ...WEB_ARTIFACT_TOOLS, ...MEMORY_TOOL
 function toolsForBinding(env) {
   const bound = readLocalContext(env, String(env.HARNESSHUB_PROJECT_ID ?? '').trim(), String(env.HARNESSHUB_MEMBERSHIP_ID ?? '').trim());
   return bound ? [...ATTACHMENT_TOOLS, ...WEB_ARTIFACT_TOOLS, ...memoryToolsFor(bound),
-    ...(bound.receiverInstanceId && bound.requestId && bound.branchId ? [...BROWSER_PREVIEW_TOOLS, ...WEB_DRAFT_TOOLS] : [])]
+    ...(bound.receiverInstanceId && bound.requestId && bound.branchId ? [...BROWSER_PREVIEW_TOOLS, ...WEB_DRAFT_TOOLS] : []),
+    ...(bound.unifiedExtensions ? EXTENSION_ACTIVATION_TOOLS : [])]
     : [...ATTACHMENT_TOOLS, ...WEB_ARTIFACT_TOOLS];
 }
 
@@ -1076,6 +1077,7 @@ export async function callTool(bridge, name, args = {}, options = {}) {
   }
   if (name === 'web_artifact_receive') return await webArtifactReceive(bridge, args, { ...options, cacheAttachment });
   if (isMemoryTool(name)) return await callMemoryTool(bridge.config, name, args);
+  if (isExtensionActivationTool(name)) return await recordExtensionActivationRequest(bridge.config, args);
   if (isBrowserPreviewTool(name) || isWebDraftTool(name)) return await callBrowserPreviewTool(bridge, name, args, options);
   throw new BridgeError('UNKNOWN_TOOL', `Unknown tool: ${name}`);
 }
@@ -1090,7 +1092,7 @@ function mcpResult(payload, isError = false) {
 function errorPayload(error) {
   // Local collaboration modules use bounded, content-free errors; preserve their
   // business codes instead of exposing low-level filesystem/SDK exception text.
-  const value = error instanceof BridgeError || error instanceof WebArtifactError || /^(MEMORY|WEB_ARTIFACT|BROWSER)_[A-Z0-9_]+$/.test(error?.code ?? '')
+  const value = error instanceof BridgeError || error instanceof WebArtifactError || /^(MEMORY|WEB_ARTIFACT|BROWSER|EXTENSION_ACTIVATION)_[A-Z0-9_]+$/.test(error?.code ?? '')
     ? error : new BridgeError('TOOL_FAILED', '附件工具执行失败。');
   return { ok: false, code: value.code, message: value.message, ...(Object.keys(value.details ?? {}).length ? { details: value.details } : {}) };
 }
@@ -1146,6 +1148,7 @@ export async function startMcpServer({ env = process.env, input = process.stdin,
           // Local memory still works when a Hub temporarily disconnects. Identity
           // comes from the private native binding, not the model or network response.
           if (isMemoryTool(name)) return await callMemoryTool(await resolveBridgeConfig(env), name, args);
+          if (isExtensionActivationTool(name)) return await recordExtensionActivationRequest(await resolveBridgeConfig(env), args);
           const bridge = await createAttachmentBridge(env, { signal });
           checkCancelled(signal);
           return await callTool(bridge, name, args, { signal, metadataTimeoutMs, onSent: value => { sent = value; } });

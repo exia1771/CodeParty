@@ -303,10 +303,10 @@ export function settingsOf(config) {
 }
 
 export function extensionsOf(config) {
-  if (!config?.codex && !config?.dsh && !config?.claude) return null;
+  if (!config?.codex && !config?.dsh && !config?.claude && !config?.antigravity) return null;
   try { return { definitions: normalizeExtensions(config.extensions ?? []), version: extensionConfigVersion(config.extensions ?? []),
-    // Claude Code: exclusive loading verified per session (claude-code/src/native/extensions.mjs).
-    exclusive: Boolean(config.codex || config.claude) }; }
+    // Align UI exclusive indicator with actual adapter capabilities (DSH supported on Linux; Antigravity has no exclusive native registry).
+    exclusive: Boolean(config.codex || config.claude || (config.dsh && process.platform === 'linux')) }; }
   catch { return { invalid: true }; }
 }
 

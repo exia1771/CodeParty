@@ -85,6 +85,14 @@ public sealed class ServiceGateway
     public bool SupportsDecisionApi =>
         (connection?.Meta?.UiCapabilities ?? fixedUiCapabilities)?.Contains(Contracts.Decisions.DecisionContract.Capability, StringComparer.Ordinal) == true;
 
+    /// <summary>Unified Hub-managed MCP/Skill catalog with persistent enable switches and on-demand loading.</summary>
+    public bool SupportsUnifiedExtensions => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { UnifiedExtensions: true };
+
+    /// <summary>Structured @mcp / @skill message mentions normalized by the Hub.</summary>
+    public bool SupportsMessageExtensionMentions => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { MessageExtensionMentions: true };
+
     public bool HasPermissionMetadata => connection is null || connection.Meta is not null;
     /// <summary>
     /// Effective attachment count from the connected service's <c>Meta.Limits.AttachmentsPerMessage</c>.

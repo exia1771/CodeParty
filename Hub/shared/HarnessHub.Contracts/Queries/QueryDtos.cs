@@ -335,6 +335,11 @@ public sealed record MessageView
     [JsonPropertyName("context_branch_ids")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<Guid>? ContextBranchIds { get; init; }
+
+    /// <summary>Server-normalized immutable @mcp / @skill snapshots referenced by this message.</summary>
+    [JsonPropertyName("extension_mentions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<HarnessHub.Contracts.Receivers.MessageExtensionMentionView>? ExtensionMentions { get; init; }
 }
 
 /// <summary>

@@ -244,6 +244,27 @@ public sealed class MessageItemViewModel : ChatItemViewModel
         }
     }
 
+    private IReadOnlyList<ExtensionReferenceViewModel> extensionReferences = [];
+
+    /// <summary>Structured @mcp / @skill snapshots attached to this message.</summary>
+    public IReadOnlyList<ExtensionReferenceViewModel> ExtensionReferences
+    {
+        get => extensionReferences;
+        set
+        {
+            extensionReferences = value ?? [];
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasExtensionReferences));
+            OnPropertyChanged(nameof(ExtensionMentionsText));
+        }
+    }
+
+    public bool HasExtensionReferences => extensionReferences.Count > 0;
+
+    public string? ExtensionMentionsText => extensionReferences.Count == 0
+        ? null
+        : "扩展：" + string.Join(" · ", extensionReferences.Select(item => $"{item.KindLabel}「{item.DisplayName}」"));
+
     /// <summary>The branch the user saw when composing (expected_branch_id); captured at the first delivery and reused by retries.</summary>
     public Guid? ExpectedBranchId { get; set; }
 

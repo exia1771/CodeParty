@@ -26,8 +26,10 @@ export function normalizeSharedMcp(items = [], { teamId = null, protectedNames =
   let selectedTeam = teamId?.toLowerCase() ?? null;
   const seen = new Set();
   const result = items.map(item => {
-    if (!plain(item) || Object.keys(item).some(key => !['mcp_id', 'team_id', 'version', 'extension_id', 'display_name', 'description', 'mcp'].includes(key))
+    if (!plain(item) || Object.keys(item).some(key => !['mcp_id', 'team_id', 'version', 'extension_id', 'display_name', 'description', 'enabled', 'definition_version', 'mcp'].includes(key))
       || !uuid(item.mcp_id) || !uuid(item.team_id) || !Number.isSafeInteger(item.version) || item.version < 1 || item.version > 2147483647
+      || (item.enabled !== undefined && typeof item.enabled !== 'boolean')
+      || (item.definition_version !== undefined && (typeof item.definition_version !== 'string' || !/^[a-f0-9]{64}$/.test(item.definition_version)))
       || item.extension_id !== sharedExtensionId(item.mcp_id, item.version) || seen.has(item.mcp_id.toLowerCase()) || !plain(item.mcp)) throw fault();
     selectedTeam ??= item.team_id.toLowerCase();
     if (item.team_id.toLowerCase() !== selectedTeam) throw fault();
@@ -49,14 +51,19 @@ export function normalizeSharedMcp(items = [], { teamId = null, protectedNames =
     extensionSecretNames([normalized], protectedNames);
     return { mcp_id: item.mcp_id.toLowerCase(), team_id: selectedTeam, version: item.version,
       extension_id: item.extension_id, display_name: normalized.display_name,
-      ...(normalized.description ? { description: normalized.description } : {}), mcp: normalized.mcp };
+      ...(normalized.description ? { description: normalized.description } : {}),
+      ...(item.enabled !== undefined ? { enabled: item.enabled } : {}),
+      ...(item.definition_version !== undefined ? { definition_version: item.definition_version } : {}),
+      mcp: normalized.mcp };
   });
   return result.sort((a, b) => a.extension_id < b.extension_id ? -1 : a.extension_id > b.extension_id ? 1 : 0);
 }
 
-export function sharedDefinitions(items, bindings = {}, { windowsNative = false, protectedNames = [] } = {}) {
+export function sharedDefinitions(items, bindings = {}, { windowsNative = false, protectedNames = [], enabledOnly = false } = {}) {
   const normalizedBindings = normalizeSharedBindings(bindings);
-  return normalizeSharedMcp(items, { protectedNames }).map(item => {
+  return normalizeSharedMcp(items, { protectedNames })
+    .filter(item => !enabledOnly || item.enabled !== false)
+    .map(item => {
     let mcp = item.mcp;
     if (mcp.transport === 'stdio') {
       const requested = normalizedBindings[item.mcp_id] ?? mcp.command;

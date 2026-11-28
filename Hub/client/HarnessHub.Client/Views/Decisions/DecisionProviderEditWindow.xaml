@@ -67,7 +67,7 @@
                     </StackPanel>
                     <Border Style="{StaticResource Secondary.CalloutInfo}" Margin="0,10,0,0" Visibility="{Binding IsExperimental, Converter={StaticResource VisibleWhen}}">
                         <TextBlock x:Name="ProviderExperimentalNotice" TextWrapping="Wrap"
-                                   Text="实验性：这个 Provider 使用上游标为预览（preview）的接口，字段、价格和可用性都可能变化，结果仅供参考。" />
+                                   Text="实验性：上游接口为预览版，字段与可用性可能变化。" />
                     </Border>
                     <TextBlock Text="{Binding TypeDescription}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
                                Visibility="{Binding HasTypeDescription, Converter={StaticResource VisibleWhen}}" />

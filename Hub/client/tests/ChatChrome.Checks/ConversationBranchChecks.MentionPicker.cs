@@ -9,6 +9,7 @@ using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Contracts;
@@ -99,9 +100,116 @@ internal static partial class ConversationBranchChecks
                 "empty composition update refreshes candidates after cancellation");
             Console.WriteLine("PASS: mention discovery survives text/caret ordering and closed-state caret moves without ordinary candidate matching");
             Console.WriteLine("PASS: simulated IME composition preserves open mention candidates and refreshes on commit or empty cancellation update");
+            CheckUnifiedExtensionMentions(composer, group, hub);
             CheckRemoteMentionPicker(composer, group, hub.ProjectId);
         }
         finally { window.Close(); }
+    }
+
+    private static void CheckUnifiedExtensionMentions(TextBox composer, GroupViewModel group, BranchHub hub)
+    {
+        group.SupportsUnifiedExtensions = true;
+        var mcpOne = Guid.NewGuid();
+        var mcpTwo = Guid.NewGuid();
+        var skill = Guid.NewGuid();
+        var references = new[]
+        {
+            new ExtensionReferenceViewModel("mcp", mcpOne, 2, new string('a', 64), $"shared-mcp-{mcpOne:N}-v2", "合成共享检索", "Synthetic first"),
+            new ExtensionReferenceViewModel("mcp", mcpTwo, 5, new string('b', 64), $"shared-mcp-{mcpTwo:N}-v5", "合成共享检索", "Synthetic second"),
+            new ExtensionReferenceViewModel("skill", skill, 3, new string('c', 64), $"shared-skill-{skill:N}-v3", "合成共享检索", "Synthetic Skill")
+        };
+        group.SetAvailableExtensions(references);
+        composer.Text = "请使用 @合成共享检索";
+        composer.CaretIndex = composer.Text.Length;
+        WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Count(item => item.IsExtension) == 3,
+            "MCP and Skill candidate discovery");
+        var items = PickerItems(composer).Where(item => item.IsExtension).ToArray();
+        Assert(items.Count(item => item.StartsMcpGroup) == 1 && items.Count(item => item.StartsSkillGroup) == 1,
+            "unified extension candidates are not independently grouped");
+        Assert(items.Where(item => item.IsMcp).All(item => item.DuplicateExtensionName)
+            && items.Where(item => item.IsMcp).Select(item => item.Subtitle).Distinct().Count() == 2,
+            "same-name MCP definitions were merged or not disambiguated");
+
+        void Pick(Guid id)
+        {
+            var stateProperty = (DependencyProperty)typeof(MentionPicker).GetField("StateProperty", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+            var state = composer.GetValue(stateProperty)!;
+            var list = (ListBox)state.GetType().GetField("list", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(state)!;
+            list.SelectedItem = PickerItems(composer).Single(item => item.Extension?.Id == id);
+            composer.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(composer), 0, Key.Tab)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Drain();
+        }
+
+        Pick(mcpTwo);
+        Assert(group.ExtensionReferences.Count == 1 && group.ExtensionReferences[0].Id == mcpTwo
+            && !composer.Text.Contains('@'), "MCP choice did not become the exact structured chip");
+        composer.Text = "请使用 @合成共享检索";
+        composer.CaretIndex = composer.Text.Length;
+        WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.Extension?.Id == skill),
+            "Skill candidate rediscovery");
+        Pick(skill);
+        Assert(group.ExtensionReferences.Count == 2 && group.ExtensionReferences.Any(item => item.Id == skill)
+            && !composer.Text.Contains('@'), "Skill choice did not become the exact structured chip");
+        var previous = hub.Sends.Count;
+        group.Draft = "使用选中的两个合成扩展完成测试。";
+        group.SendCommand.Execute(null);
+        WaitFor(() => hub.Sends.Count == previous + 1, "structured extension send");
+        var sent = hub.Sends.Last();
+        Assert(sent.ExtensionMentions is { Count: 2 } && sent.ExtensionMentions.Any(item => item.Id == mcpTwo && item.Version == 5 && item.DefinitionVersion == new string('b', 64))
+            && sent.ExtensionMentions.Any(item => item.Id == skill && item.Kind == "skill" && item.Version == 3)
+            && (sent.Mentions?.Count ?? 0) == 0 && !sent.Body.Contains('@'),
+            "extension chips were not sent with exact IDs/versions or accidentally mentioned a friend");
+        Assert(group.ExtensionReferences.Count == 0, "sent extension chips were not cleared");
+
+        group.SetAvailableExtensions([references[2]]);
+        composer.Text = "@合成共享检索";
+        composer.CaretIndex = composer.Text.Length;
+        WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.Extension?.Id == skill),
+            "updated enabled extension directory");
+        Assert(PickerItems(composer).All(item => !item.IsMcp), "removed/disabled MCP still appeared in @ picker");
+        Pick(skill);
+        var retainedDraft = "保留这条尚未发送的消息。";
+        group.Draft = retainedDraft;
+        var sendsBeforeBlocked = hub.Sends.Count;
+        group.SetAvailableExtensions([]);
+        Assert(group.ExtensionReferences.Count == 1 && group.ExtensionReferences[0].Id == skill
+            && !string.IsNullOrWhiteSpace(group.Composer.Notice),
+            "a removed or disabled directory entry silently discarded the selected chip or omitted its notice");
+        group.SendCommand.Execute(null);
+        Drain();
+        Assert(hub.Sends.Count == sendsBeforeBlocked && group.Draft == retainedDraft && group.ExtensionReferences.Count == 1,
+            "an invalidated extension chip was sent or its draft was lost");
+
+        var updatedSkill = new ExtensionReferenceViewModel("skill", skill, 4, new string('d', 64),
+            $"shared-skill-{skill:N}-v4", references[2].DisplayName, "Synthetic updated Skill");
+        group.SetAvailableExtensions([updatedSkill]);
+        Assert(group.ExtensionReferences[0].Version == 3 && !string.IsNullOrWhiteSpace(group.Composer.Notice),
+            "directory refresh silently replaced an explicit versioned reference");
+        composer.Text = "请使用 @合成共享检索";
+        composer.CaretIndex = composer.Text.Length;
+        WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.Extension?.Version == 4),
+            "updated Skill candidate");
+        Pick(skill);
+        Assert(group.ExtensionReferences.Count == 1 && group.ExtensionReferences[0].Version == 4
+            && string.IsNullOrWhiteSpace(group.Composer.Notice), "reselecting a new extension version did not resolve the stale chip");
+
+        group.SupportsUnifiedExtensions = false;
+        group.SetAvailableExtensions(references);
+        group.Draft = retainedDraft;
+        group.SendCommand.Execute(null);
+        Drain();
+        Assert(group.AvailableExtensions.Count == 0 && group.ExtensionReferences.Count == 1
+            && hub.Sends.Count == sendsBeforeBlocked && group.Draft == retainedDraft
+            && !string.IsNullOrWhiteSpace(group.Composer.Notice),
+            "switching to a legacy Hub exposed extensions or lost/sent an explicitly selected chip");
+        group.RemoveExtensionReference(group.ExtensionReferences[0]);
+        group.SendCommand.Execute(null);
+        WaitFor(() => hub.Sends.Count == sendsBeforeBlocked + 1, "ordinary send after removing unsupported extension chip");
+        Assert((hub.Sends.Last().ExtensionMentions?.Count ?? 0) == 0, "an ordinary send contained a legacy-incompatible extension field");
+        composer.Clear();
+        Drain();
+        Console.WriteLine("PASS: real @ picker MCP/Skill groups, exact sends, stale/versioned chip recovery and legacy Hub draft preservation");
     }
 
     private static void CheckRemoteMentionPicker(TextBox composer, GroupViewModel group, Guid projectId)

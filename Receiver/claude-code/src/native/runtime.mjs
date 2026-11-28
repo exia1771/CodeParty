@@ -452,7 +452,7 @@ export class NativeRuntime extends EventEmitter {
     return entry;
   }
 
-  async open({ savedThreadId = null, forkThreadId = null, cwd = null, settings = null, extensions = null, permissionMode = null, attachment = null } = {}) {
+  async open({ savedThreadId = null, forkThreadId = null, cwd = null, settings = null, extensions = null, allowDynamicExtensions = false, permissionMode = null, attachment = null } = {}) {
     const stage = async (name, operation) => {
       try { return await operation(); } catch (error) { error.nativeStage ??= name; throw error; }
     };
@@ -488,7 +488,7 @@ export class NativeRuntime extends EventEmitter {
     // Session MCP / Skill selection (receiver-extensions.md): prepared before the process starts, verified after.
     const extensionManager = this.extensions;
     const extensionState = extensions ? await stage('extensions_prepare', () => extensionManager.prepare({ intent: extensions,
-      version: this.version, root: join(o.home, 'harnesshub-extensions'), sessionId: id, env: this._childEnv() })) : null;
+      version: this.version, root: join(o.home, 'harnesshub-extensions'), sessionId: id, env: this._childEnv(), allowDynamicExtensions })) : null;
     const thread = { id, cwd: effectiveCwd, attachment, settings: { model, reasoningEffort: effort }, permissionMode,
       adaptiveThinking: entry?.supportsAdaptiveThinking === true,
       extensionManager, extensionState, extensionReceipt: null, init: null,
