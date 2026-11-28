@@ -76,6 +76,8 @@
 
 说明：
 
+- **阶段 B 工具面（2026-11-28）**：`participation_receipt`、`inbox_read`、`inbox_ack`、`interactions_report_delivery`、`connections_heartbeat`、`runs_started`、`runs_finish`、`spans_create`、`telemetry_report` 在模型面 `/mcp/model` 不可调用；HTTP 命令与 legacy `/mcp` 保留，业务校验、幂等和归属不变。
+- `runs.started` / `runs.finish` 的授权只按“原 reporter + 原 Run”，**不要求 `runs.execute`**；`runs.execute` 只用于 `spans.create` / `telemetry.report`。不要把两类权限混用。
 - “owner 例外”不是独立权限：owner 必须同时具备任务参与资格（§4），或另有完成 / 取消 / 重试所需权限。
 - 任务的创建 / 委派 / handoff 目标、Review 指定人、结构化提问目标都必须是**当前群成员 + 有效项目访问**；失败返回 422 并带字段名，而不是 403。
 - 任务控制类操作（complete / cancel / retry）与成果 / 采纳类操作使用同一 owner 例外，不因“历史上是 owner”自动恢复已撤销的权限。

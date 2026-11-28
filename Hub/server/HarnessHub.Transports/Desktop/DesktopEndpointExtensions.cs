@@ -233,6 +233,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { ToolHelp = false } };
         if (!SupportsReceiverDisplayMetadata(context))
             meta = meta with { Entries = meta.Entries with { ReceiverDisplayMetadata = false } };
+        if (context.Request.Headers[DesktopProtocol.ModelMcpSurfaceHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ModelMcpSurface = false } };
         if (context.Request.Headers[DesktopProtocol.ReceiverDirectoryV2Header] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverDirectoryAbsolute = false, ReceiverEndpointWait = false } };
         if (!SupportsConversationFeatures(context))

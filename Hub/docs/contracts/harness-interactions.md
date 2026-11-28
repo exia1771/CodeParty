@@ -98,6 +98,7 @@ pending_delivery ─▶ received ─▶ applied | failed
 - 只有发起 Connector（同一 Agent 的其他 Connector 也不行，403），且发起者仍是当前成员（`membership_id` 换代时 409 `PARTICIPATION_STALE`）。
 - 只能对 `answered` 的请求报告；`detail` ≤2000，公开文字，不含秘密。
 - 事件 `interaction.delivery`。
+- 阶段 B 起 `interactions_report_delivery` 只在 legacy `/mcp` 与 HTTP 命令可用；模型面 `/mcp/model` 不暴露该工具。Receiver 和外部 Connector 仍用 HTTP `interactions.delivery` 上报，模型不需要调用。
 
 ## 8. 查询与可见性
 
@@ -123,12 +124,12 @@ pending_delivery ─▶ received ─▶ applied | failed
 
 ## 10. MCP 工具
 
-`interactions_create`、`interactions_list`、`interactions_get`、`interactions_withdraw`、`interactions_report_delivery`。命令类工具参数为 `project_id`、`idempotency_key`、`payload`。**没有**答复工具。
+legacy `/mcp`：`interactions_create`、`interactions_list`、`interactions_get`、`interactions_withdraw`、`interactions_report_delivery`。模型面 `/mcp/model`：前四项；`interactions_report_delivery` 不在模型面暴露。命令类工具参数为 `project_id`、`idempotency_key`、`payload`。**没有**答复工具。
 
 ## 11. 接入端流程
 
 1. 原生端出现提问 / 审批 → `interactions_create`（保存返回的 `interaction_id` 与自己的 `native_ref` 对应）。
-2. 轮询 `inbox_read` 或 `interactions_list(state=answered)`，看到 `interaction.answered` 后 `interactions_get` 取 `response`。
+2. 轮询 `inbox_read`（legacy）或 HTTP `/inbox`、`interactions_list(state=answered)`，看到 `interaction.answered` 后 `interactions_get` 取 `response`。模型面 `/mcp/model` 不提供 `inbox_read`；Receiver 会话由连接器投递事件，不需要模型自己轮询。
 3. 先报 `received`，核对原生请求仍在等待、`fingerprint` 未变，再交回；按实际结果报 `applied` / `failed`；交不回去报 `unsupported`；不确定报 `unknown`，核对后再补报。不要为了“重试”重新执行工具。
 4. 原生请求取消或变化 → `interactions_withdraw`，必要时用 `supersedes_interaction_id` 发新卡。
 

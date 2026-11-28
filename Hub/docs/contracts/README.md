@@ -9,7 +9,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | decision-api.md | Hub Decision API v1：租户单活 Provider、命名预设、群规则与独立代理、桌面管理/RPC、MCP 封闭判定及兼容/错误语义 |
-| mcp-tool-help.md | Hub MCP 只读 `tool_help(topic)` 与 `meta.entries.tool_help`（`X-HarnessHub-Tool-Help: 1` opt-in）、12 个静态主题格式及既有 25 工具结构兼容契约 |
+| mcp-tool-help.md | Hub MCP 只读 `tool_help(topic)` 与 `meta.entries.tool_help`（`X-HarnessHub-Tool-Help: 1` opt-in）、12 个静态主题格式；阶段 B 的 legacy `/mcp` 26 项与模型面 `/mcp/model` 17 项（`X-HarnessHub-Model-Mcp: 1` / `model_mcp_surface`）兼容契约 |
 | runtime-report.schema.json | Draft 2020-12，全量节点快照的结构、类型和空值约束 |
 | runtime-report.example.json | 一个有模型、思考级别、上下文、累计用量与估算 Cost 的示例 |
 | runtime-report.unknown.example.json | 接入端缺少指标时的合法表示，不能用零填充 |

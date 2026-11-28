@@ -8,6 +8,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { createHash } from 'node:crypto';
 import { CodexExtensions } from './extensions.mjs';
 import { ownsToolName } from '../../../common/tool-help.mjs';
+import { codexServerMatchesModelSurface, modelMcpSurfaceEnabled, resolveHubMcpUrl } from '../../../common/hub-mcp.mjs';
 import { selectExtensions } from '../../../common/extensions.mjs';
 import { extensionFault } from '../../../common/extensions.mjs';
 import { backgroundOperation, countTextLines, countUnifiedDiff, hubSentMessageId, mergeBackgroundOperation } from '../../../common/work-log.mjs';
@@ -438,6 +439,8 @@ export class NativeRuntime extends EventEmitter {
     this.exitStatus = { resolved: false, code: null, signal: null };
     this.cleanupFailure = null;
     this.inputSubmissionNotifications = true;
+    this.entries = {};
+    this.closedIdleThreads = new Set();
     this.liveActivity = { enabled: false, showThoughts: () => false };
     this.liveActivityConfigured = false;
     this.extensions = new CodexExtensions(extensions, Boolean(windows));
@@ -645,61 +648,93 @@ export class NativeRuntime extends EventEmitter {
       readRoots: o.attachmentReadRoots ?? [],
       harnessRoots: [path.join(o.home, 'generated_images'), ...(o.harnessAttachmentRoots ?? [])], windows: Boolean(o.windows),
     });
-    const params = {
-      cwd: effectiveCwd, model: o.model, ...(o.modelProvider !== null ? { modelProvider: o.modelProvider } : {}), sandbox: permission?.sandbox ?? o.sandbox,
-      ...(configuredTier !== undefined ? { serviceTier: configuredTier } : {}),
-      approvalPolicy: permission?.approvalPolicy ?? o.approvalPolicy, approvalsReviewer: permission?.approvalsReviewer ?? 'user',
-      developerInstructions: CHANNEL_INSTRUCTIONS,
-      config: { ...(extensionState?.config ?? {}), ...permissionConfig,
-        ...(o.reasoningEffort !== null ? { model_reasoning_effort: o.reasoningEffort } : {}),
-        // Sub-agents ([features] multi_agent): their threads are tracked as background helpers of the route
-        // (_background) and their approvals go to the route's card (_serverRequest).
-        ...(o.multiAgent ? { features: { ...(extensionState?.config.features ?? {}), multi_agent: true } } : {}),
-        // The Hub's task list (receiver-work) comes from turn/plan/updated. Codex 0.152+ registers update_plan only with
-        // tools.update_plan.enabled (2026-11-07: every Codex session showed 无计划活动, the tool was never offered); in
-        // code mode it is reached as tools.update_plan inside exec and still emits the event. Older builds ignore the key.
-        tools: { ...(extensionState?.config.tools ?? {}), update_plan: { ...(extensionState?.config.tools?.update_plan ?? {}), enabled: true } },
-        mcp_servers: { ...(extensionState?.config.mcp_servers ?? {}), harnesshub: {
-        ...(extensionState ? { enabled: true } : {}),
-        url: `${o.hubUrl}/mcp`, bearer_token_env_var: 'HARNESSHUB_CODEX_TOKEN', required: true,
-        // Hub tools are how the model replies at all, and the Hub checks every call against the
-        // friend's permissions. Asking first (an MCP elicitation the receiver cannot answer) made
-        // every reply fail silently on Codex 0.164 (2026-10-24).
-        default_tools_approval_mode: 'approve',
-      }, [LOCAL_SERVER_NAME]: { enabled: true, ...localServer } } },
+    const buildParams = surface => {
+      const next = {
+        cwd: effectiveCwd, model: o.model, ...(o.modelProvider !== null ? { modelProvider: o.modelProvider } : {}), sandbox: permission?.sandbox ?? o.sandbox,
+        ...(configuredTier !== undefined ? { serviceTier: configuredTier } : {}),
+        approvalPolicy: permission?.approvalPolicy ?? o.approvalPolicy, approvalsReviewer: permission?.approvalsReviewer ?? 'user',
+        developerInstructions: CHANNEL_INSTRUCTIONS,
+        config: { ...(extensionState?.config ?? {}), ...permissionConfig,
+          ...(o.reasoningEffort !== null ? { model_reasoning_effort: o.reasoningEffort } : {}),
+          // Sub-agents ([features] multi_agent): their threads are tracked as background helpers of the route
+          // (_background) and their approvals go to the route's card (_serverRequest).
+          ...(o.multiAgent ? { features: { ...(extensionState?.config.features ?? {}), multi_agent: true } } : {}),
+          // The Hub's task list (receiver-work) comes from turn/plan/updated. Codex 0.152+ registers update_plan only with
+          // tools.update_plan.enabled (2026-11-07: every Codex session showed 无计划活动, the tool was never offered); in
+          // code mode it is reached as tools.update_plan inside exec and still emits the event. Older builds ignore the key.
+          tools: { ...(extensionState?.config.tools ?? {}), update_plan: { ...(extensionState?.config.tools?.update_plan ?? {}), enabled: true } },
+          mcp_servers: { ...(extensionState?.config.mcp_servers ?? {}), harnesshub: {
+          ...(extensionState ? { enabled: true } : {}),
+          url: resolveHubMcpUrl(o.hubUrl, surface), bearer_token_env_var: 'HARNESSHUB_CODEX_TOKEN', required: true,
+          // Hub tools are how the model replies at all, and the Hub checks every call against the
+          // friend's permissions. Asking first (an MCP elicitation the receiver cannot answer) made
+          // every reply fail silently on Codex 0.164 (2026-10-24).
+          default_tools_approval_mode: 'approve',
+        }, [LOCAL_SERVER_NAME]: { enabled: true, ...localServer } } },
+      };
+      if (savedThreadId || forkThreadId) next.threadId = savedThreadId ?? forkThreadId;
+      return next;
     };
-    if (savedThreadId || forkThreadId) params.threadId = savedThreadId ?? forkThreadId;
     const method = forkThreadId ? 'thread/fork' : savedThreadId ? 'thread/resume' : 'thread/start';
+    const openStage = forkThreadId ? 'thread_fork' : savedThreadId ? 'thread_resume' : 'thread_start';
     // A rejected or interrupted in-place native change may still alter the saved
     // thread. Mark it before the RPC so any later inherited resume resets its tier.
     if (explicitTier !== null && savedThreadId)
       await stage('service_tier', () => recordManagedServiceTier(previousTierMarker));
-    const response = await stage(forkThreadId ? 'thread_fork' : savedThreadId ? 'thread_resume' : 'thread_start', () => this._request(method, params));
-    const id = response?.thread?.id;
-    if (typeof id !== 'string' || !id || this.threads.has(id) || (savedThreadId && id !== savedThreadId) || (forkThreadId && id === forkThreadId)) {
-      this._fail(nativeError('PROTOCOL_MISMATCH', 'Invalid Codex thread response'));
-      throw this.failure;
-    }
-    // A resumed active turn must be tracked, so it cannot outlive close().
-    const active = response.thread.turns?.find(turn => turn.status === 'inProgress');
-    this.threads.set(id, { active: active ? this._turn(active.id, false) : null, closing: null,
-      hasHistory: savedThreadId !== null || forkThreadId !== null || Boolean(response.thread.turns?.length),
-      settings: { model: o.model, reasoningEffort: o.reasoningEffort, modelProvider: o.modelProvider }, extensionManager, extensionState, extensionReceipt: null,
-      permissionMode: null, cwd: effectiveCwd, attachment, attachmentPermissionState });
-    if (!savedThreadId && (explicitTier !== null || resetTier && forkThreadId)) {
-      try { await stage('service_tier', () => recordManagedServiceTier(this._managedTierMarker(id))); }
-      catch (error) { await this.close(id).catch(() => {}); throw error; }
-    }
-    if (permission) {
-      if (active || !confirmsPermission(response, permission, effectiveCwd, windowsNative)) {
-        await this.close(id);
-        throw nativeError('PERMISSION_MODE_UNCONFIRMED', 'Codex did not confirm the requested session permission mode');
+    // Only attempt /mcp/model on brand-new threads (thread/start, thread/fork) or a
+    // saved thread this runtime itself cleanly closed while idle. Unknown / cold resumes
+    // may still carry active history or legacy state and stay on /mcp.
+    const canTryModel = modelMcpSurfaceEnabled(this.entries)
+      && (!savedThreadId || this.closedIdleThreads.has(savedThreadId));
+    let surface = canTryModel ? 'model' : 'legacy';
+    let response;
+    let id;
+    let active;
+    for (;;) {
+      const params = buildParams(surface);
+      response = await stage(openStage, () => this._request(method, params));
+      id = response?.thread?.id;
+      if (typeof id !== 'string' || !id || this.threads.has(id) || (savedThreadId && id !== savedThreadId) || (forkThreadId && id === forkThreadId)) {
+        this._fail(nativeError('PROTOCOL_MISMATCH', 'Invalid Codex thread response'));
+        throw this.failure;
       }
-      this.threads.get(id).permissionMode = permissionMode;
-      this.threads.get(id).permissionConfirmed = true;
-      this.threads.get(id).nativeReviewer = reviewerOf(response.approvalsReviewer);
-      this.threads.get(id).permissionSource = method;
-      if (permissionMode === 'full_access') await setAttachmentPermissionMode(attachmentPermissionState, permissionMode);
+      // A resumed active turn must be tracked, so it cannot outlive close().
+      active = response.thread.turns?.find(turn => turn.status === 'inProgress');
+      const initialSurface = active && surface === 'model' ? 'unverified' : surface;
+      this.threads.set(id, { active: active ? this._turn(active.id, false) : null, closing: null,
+        hasHistory: savedThreadId !== null || forkThreadId !== null || Boolean(response.thread.turns?.length),
+        settings: { model: o.model, reasoningEffort: o.reasoningEffort, modelProvider: o.modelProvider }, extensionManager, extensionState, extensionReceipt: null,
+        permissionMode: null, cwd: effectiveCwd, attachment, attachmentPermissionState, mcpSurface: initialSurface });
+      if (!savedThreadId && (explicitTier !== null || resetTier && forkThreadId)) {
+        try { await stage('service_tier', () => recordManagedServiceTier(this._managedTierMarker(id))); }
+        catch (error) { await this.close(id).catch(() => {}); throw error; }
+      }
+      if (permission) {
+        if (active || !confirmsPermission(response, permission, effectiveCwd, windowsNative)) {
+          await this.close(id);
+          throw nativeError('PERMISSION_MODE_UNCONFIRMED', 'Codex did not confirm the requested session permission mode');
+        }
+        this.threads.get(id).permissionMode = permissionMode;
+        this.threads.get(id).permissionConfirmed = true;
+        this.threads.get(id).nativeReviewer = reviewerOf(response.approvalsReviewer);
+        this.threads.get(id).permissionSource = method;
+      }
+      if (surface === 'model' && !active) {
+        let verified;
+        try { verified = await stage('mcp_surface_verify', () => this._verifyModelMcpSurface(id)); }
+        catch (error) { await this.close(id).catch(() => {}); throw error; }
+        if (!verified) {
+          await this.close(id);
+          this.log?.('codex-mcp-model-fallback', { reason: 'MODEL_MCP_SURFACE_UNCONFIRMED', stage: 'mcp_surface_verify' });
+          surface = 'legacy';
+          continue;
+        }
+      }
+      this.closedIdleThreads.delete(id);
+      if (permission && permissionMode === 'full_access') {
+        await setAttachmentPermissionMode(attachmentPermissionState, permissionMode);
+      }
+      break;
     }
     if (extensionState) {
       try { this.threads.get(id).extensionReceipt = await stage('extensions_verify', () => this.verifyExtensions(id)); }
@@ -1068,7 +1103,53 @@ export class NativeRuntime extends EventEmitter {
       throw nativeError('PERMISSION_MODE_UNCONFIRMED', 'Codex managed requirements do not permit the requested permission profile');
   }
 
+  setEntries(entries) {
+    this.entries = entries ?? {};
+  }
+
   extensionsSupported() { return this.extensions.supported(this.version); }
+
+  async _readMcpServerStatus(threadId, serverName) {
+    let cursor = null;
+    const seen = new Set();
+    for (let page = 0; page < 20; page++) {
+      const status = await this._request('mcpServerStatus/list', {
+        threadId, limit: 100, ...(cursor ? { cursor } : {}),
+      });
+      if (!Array.isArray(status?.data)) return null;
+      for (const server of status.data) {
+        if (typeof server?.name !== 'string' || seen.has(server.name)) continue;
+        seen.add(server.name);
+        if (server.name.toLowerCase() === serverName.toLowerCase()) return server;
+      }
+      if (status.nextCursor == null) return null;
+      if (typeof status.nextCursor !== 'string' || !status.nextCursor || status.nextCursor === cursor) return null;
+      cursor = status.nextCursor;
+    }
+    return null;
+  }
+
+  /**
+   * Confirm that the live thread's `harnesshub` server is connected and exposes the exact
+   * frozen v1 model allowlist (rejecting stale 26-tool lists, missing tools, or non-connected rows).
+   */
+  async _verifyModelMcpSurface(threadId) {
+    const settled = new Set(['connected', 'failed', 'disabled', 'disconnected', 'error']);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      let server;
+      try {
+        server = await this._readMcpServerStatus(threadId, 'harnesshub');
+      } catch (error) {
+        if (error?.code === 'CODEX_UNSUPPORTED' || error?.code === 'CODEX_REQUEST_FAILED') return false;
+        throw error;
+      }
+      if (codexServerMatchesModelSurface(server, 'harnesshub')) return true;
+      const lifecycle = server ? (server.runtimeStatus ?? server.status) : undefined;
+      if (!server || lifecycle === undefined || settled.has(lifecycle)) return false;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    return false;
+  }
 
   /** Read-only check that one MCP server exposes a tool on this live thread. */
   async hasTool(threadId, serverName, toolName) {
@@ -1359,14 +1440,25 @@ export class NativeRuntime extends EventEmitter {
     }
   }
 
+  _recordClosedIdleThread(threadId, wasActive) {
+    this.closedIdleThreads.delete(threadId);
+    if (wasActive || typeof threadId !== 'string' || !threadId) return;
+    this.closedIdleThreads.add(threadId);
+    while (this.closedIdleThreads.size > 512) {
+      this.closedIdleThreads.delete(this.closedIdleThreads.values().next().value);
+    }
+  }
+
   async close(threadId) {
     const thread = this.threads.get(threadId);
     if (!thread) return;
+    const wasActive = Boolean(thread.active && !thread.active.terminal);
     thread.permissionUpdate?.evidence.reject(this._permissionChangeError(threadId));
     if (this._normalExit()) {
       this.backgroundCommands.forget(threadId);
       this.threads.delete(threadId);
       this.metadata.delete(threadId);
+      this._recordClosedIdleThread(threadId, wasActive);
       return 0;
     }
     if (thread.closing) return thread.closing;
@@ -1380,6 +1472,7 @@ export class NativeRuntime extends EventEmitter {
       this.backgroundCommands.forget(threadId);
       this.threads.delete(threadId);
       this.metadata.delete(threadId);
+      this._recordClosedIdleThread(threadId, wasActive);
     })();
     try { await thread.closing; }
     catch (error) {

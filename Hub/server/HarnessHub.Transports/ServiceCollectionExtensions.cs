@@ -98,11 +98,14 @@ public static class ServiceCollectionExtensions
         {
             options.McpProtocolVersions = McpProtocolSupport.Versions;
 
+            var surfaceCatalog = new HarnessHubMcpSurfaceCatalog();
+            services.AddSingleton(surfaceCatalog);
             services.AddTransient<IStartupFilter, McpAuthenticationStartupFilter>();
             services.AddMcpServer()
                 .WithHttpTransport(transport =>
                 {
                     transport.SessionMode = HttpServerSessionMode.Stateless;
+                    transport.ConfigureSessionOptions = surfaceCatalog.ConfigureSessionOptionsAsync;
                 })
                 .WithTools<HarnessHubMcpTools>();
         }

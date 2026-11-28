@@ -6,6 +6,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { normalizeHubUrl } from './hub-auth-scope.mjs';
 import { msg } from './locale.mjs';
+import { modelMcpSurfaceEnabled } from './hub-mcp.mjs';
 import { HubClient } from './hub/http.mjs';
 import { loadActionOutputs, settleActionOutputs, loadBranchContext, loadMessage, loadProposal, loadInteraction, loadExecutionApproval, loadMessageImages, MESSAGE_IMAGE_REASONS } from './hub/messages.mjs';
 import { branchesEnabled, branchReceipt, branchSessionsOf, codexResumeError, confirmedWorkspaceReceipt, lostSessionReceipt,
@@ -426,6 +427,7 @@ export class Connector {
     this.taskConversations = this.workspaceReports && meta.entries?.task_conversations === true && meta.entries?.delegation_retired !== true;
     this.interactionEntries = meta.entries ?? {};
     this.configureToolHelp(meta);
+    this.configureModelMcpSurface(meta);
     this.protocolSupport = Array.isArray(meta.protocol_support) ? meta.protocol_support : [];
     this.runtime.setEntries?.(this.interactionEntries);
     this.turnControls.configure(this.workspaceReports && meta.entries?.receiver_turn_controls === true);
@@ -585,6 +587,7 @@ export class Connector {
     this.taskConversations = this.workspaceReports && meta.entries?.task_conversations === true && meta.entries?.delegation_retired !== true;
     this.interactionEntries = meta.entries ?? {};
     this.configureToolHelp(meta);
+    this.configureModelMcpSurface(meta);
     this.protocolSupport = Array.isArray(meta.protocol_support) ? meta.protocol_support : [];
     this.runtime.setEntries?.(this.interactionEntries);
     this.turnControls.configure(this.workspaceReports && meta.entries?.receiver_turn_controls === true);
@@ -2654,6 +2657,10 @@ export class Connector {
 
   configureToolHelp(meta) {
     this.toolHelpProtocol = meta.entries?.tool_help === true;
+  }
+
+  configureModelMcpSurface(meta) {
+    this.modelMcpSurface = modelMcpSurfaceEnabled(meta?.entries);
   }
 
   /**
