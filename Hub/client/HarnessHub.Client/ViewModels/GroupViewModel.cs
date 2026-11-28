@@ -79,6 +79,7 @@ public sealed partial class GroupViewModel : ObservableObject
     private ConversationWorkspaceViewModel? workspaceSessions;
     private object? historyLoadOwner;
     private (string Author, string Body, DateTimeOffset At)? latestElsewhere;
+    private readonly TimeProvider clock;
 
     public GroupViewModel(
         string name,
@@ -93,6 +94,7 @@ public sealed partial class GroupViewModel : ObservableObject
         Palette = palette;
         this.members = members;
         this.channel = channel;
+        clock = activityClock ?? TimeProvider.System;
         Thinking = new ThinkingIndicatorViewModel(activityClock);
         sendCommand = new LocalCommand(() => Send(), () => CanSend && Composer.IsSendable && (!string.IsNullOrWhiteSpace(Draft) || Composer.HasReady));
         SendCommand = sendCommand;
@@ -1775,14 +1777,31 @@ public sealed partial class GroupViewModel : ObservableObject
     private IReadOnlyList<ExtensionReferenceViewModel> availableExtensions = [];
     private bool extensionsLoaded;
     private DateTimeOffset extensionsLoadedAt;
-    private bool loadingExtensions;
     private bool supportsUnifiedExtensions;
     private string? activeExtensionNotice;
+    private long extensionsGeneration;
+    private long appliedExtensionsGeneration;
+    private Task<bool>? inFlightExtensionsLoad;
+    private long inFlightExtensionsGeneration;
+    private Func<Task<IReadOnlyList<ExtensionReferenceViewModel>>>? loadAvailableExtensions;
 
     public IReadOnlyList<ExtensionReferenceViewModel> AvailableExtensions => availableExtensions;
     public bool ExtensionsLoaded => extensionsLoaded;
-    public bool NeedsExtensionsRefresh => !extensionsLoaded || (DateTimeOffset.UtcNow - extensionsLoadedAt) >= ExtensionsCacheTtl;
-    public Func<Task<IReadOnlyList<ExtensionReferenceViewModel>>>? LoadAvailableExtensions { get; set; }
+    public bool NeedsExtensionsRefresh => !extensionsLoaded || (clock.GetUtcNow() - extensionsLoadedAt) >= ExtensionsCacheTtl;
+    internal bool CanLoadExtensions => SupportsUnifiedExtensions && loadAvailableExtensions is not null;
+
+    public Func<Task<IReadOnlyList<ExtensionReferenceViewModel>>>? LoadAvailableExtensions
+    {
+        get => loadAvailableExtensions;
+        set
+        {
+            if (ReferenceEquals(loadAvailableExtensions, value)) return;
+            loadAvailableExtensions = value;
+            extensionsGeneration++;
+            inFlightExtensionsLoad = null;
+            inFlightExtensionsGeneration = 0;
+        }
+    }
 
     /// <summary>True when connected to a Hub supporting unified MCP/Skill catalog; hides legacy per-session button.</summary>
     public bool SupportsUnifiedExtensions
@@ -1807,10 +1826,14 @@ public sealed partial class GroupViewModel : ObservableObject
 
     public void InvalidateAvailableExtensions(bool clearItems = false)
     {
+        extensionsGeneration++;
+        inFlightExtensionsLoad = null;
+        inFlightExtensionsGeneration = 0;
         extensionsLoaded = false;
         extensionsLoadedAt = default;
         if (clearItems)
         {
+            appliedExtensionsGeneration = 0;
             availableExtensions = [];
             OnPropertyChanged(nameof(AvailableExtensions));
         }
@@ -1818,41 +1841,100 @@ public sealed partial class GroupViewModel : ObservableObject
 
     public void SetAvailableExtensions(IReadOnlyList<ExtensionReferenceViewModel> items)
     {
+        var generation = ++extensionsGeneration;
+        inFlightExtensionsLoad = null;
+        inFlightExtensionsGeneration = 0;
+        ApplyAvailableExtensionsCore(items, generation);
+    }
+
+    private void ApplyAvailableExtensionsCore(IReadOnlyList<ExtensionReferenceViewModel>? items, long generation)
+    {
         availableExtensions = SupportsUnifiedExtensions ? (items ?? []) : [];
         extensionsLoaded = SupportsUnifiedExtensions;
-        extensionsLoadedAt = extensionsLoaded ? DateTimeOffset.UtcNow : default;
+        extensionsLoadedAt = extensionsLoaded ? clock.GetUtcNow() : default;
+        appliedExtensionsGeneration = extensionsLoaded ? generation : 0;
         // Keep user-selected chips and draft intact; warn and block sending if any chip is stale/disabled.
         UpdateExtensionSelectionNotice();
         OnPropertyChanged(nameof(AvailableExtensions));
     }
 
-    public async Task EnsureExtensionsLoadedAsync(bool forceRefresh = false)
+    public Task EnsureExtensionsLoadedAsync(bool forceRefresh = false) =>
+        RefreshExtensionsIfNeededAsync(forceRefresh);
+
+    internal Task<bool> RefreshExtensionsIfNeededAsync(bool forceRefresh = false)
     {
         if (!SupportsUnifiedExtensions)
         {
             InvalidateAvailableExtensions(clearItems: true);
-            return;
+            return Task.FromResult(false);
         }
-        if ((!forceRefresh && !NeedsExtensionsRefresh) || loadingExtensions || LoadAvailableExtensions is null) return;
-        loadingExtensions = true;
+
+        var loader = loadAvailableExtensions;
+        if (loader is null)
+        {
+            return Task.FromResult(false);
+        }
+
+        if (!forceRefresh && !NeedsExtensionsRefresh)
+        {
+            return Task.FromResult(false);
+        }
+
+        if (!forceRefresh && inFlightExtensionsLoad is { IsCompleted: false } existing)
+        {
+            return existing;
+        }
+
+        var generation = ++extensionsGeneration;
+        var task = RunExtensionsLoadAsync(loader, generation);
+        if (!task.IsCompleted && generation == extensionsGeneration)
+        {
+            inFlightExtensionsLoad = task;
+            inFlightExtensionsGeneration = generation;
+        }
+        return task;
+    }
+
+    private async Task<bool> RunExtensionsLoadAsync(
+        Func<Task<IReadOnlyList<ExtensionReferenceViewModel>>> loader,
+        long generation)
+    {
         try
         {
-            var items = await LoadAvailableExtensions();
-            if (!SupportsUnifiedExtensions)
+            var items = await loader();
+            if (generation != extensionsGeneration || !SupportsUnifiedExtensions)
             {
-                InvalidateAvailableExtensions(clearItems: true);
-                return;
+                return await FollowSupersededExtensionsLoadAsync(generation);
             }
-            SetAvailableExtensions(items);
+
+            ApplyAvailableExtensionsCore(items, generation);
+            return true;
         }
         catch
         {
             // Keep existing list silently; user can retry or open settings.
+            return await FollowSupersededExtensionsLoadAsync(generation);
         }
         finally
         {
-            loadingExtensions = false;
+            if (inFlightExtensionsGeneration == generation)
+            {
+                inFlightExtensionsLoad = null;
+                inFlightExtensionsGeneration = 0;
+            }
         }
+    }
+
+    private async Task<bool> FollowSupersededExtensionsLoadAsync(long generation)
+    {
+        if (SupportsUnifiedExtensions
+            && inFlightExtensionsLoad is { IsCompleted: false } newer
+            && inFlightExtensionsGeneration > generation)
+        {
+            return await newer;
+        }
+
+        return SupportsUnifiedExtensions && extensionsLoaded && appliedExtensionsGeneration > generation;
     }
 
     public bool AddExtensionReference(ExtensionReferenceViewModel reference)

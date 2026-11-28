@@ -305,7 +305,17 @@ public static class MentionPicker
 
             var matches = MatchMembers(query);
             AddExtensions(matches, query, version);
+            if (version != refreshVersion)
+            {
+                return;
+            }
+
             AddBranches(matches, query, version);
+            if (version != refreshVersion)
+            {
+                return;
+            }
+
             if (GetRemoteSource(textBox) is { } remote && query.Length > 0)
             {
                 await FindRemoteMatchesAsync(remote, matches, query, version);
@@ -338,6 +348,11 @@ public static class MentionPicker
                     Highlight();
                     ShowResult(matches, query);
                 });
+                return;
+            }
+
+            if (version != refreshVersion)
+            {
                 return;
             }
 
@@ -383,9 +398,14 @@ public static class MentionPicker
         private void AddExtensions(List<MentionCandidate> matches, string query, int version)
         {
             if (GetBranchSource(textBox) is not { SupportsUnifiedExtensions: true } group) return;
-            if (group.NeedsExtensionsRefresh)
+            if (group.NeedsExtensionsRefresh && group.CanLoadExtensions)
             {
-                _ = LoadExtensionsAsync(group, version);
+                var previousItems = group.AvailableExtensions;
+                var loadTask = group.RefreshExtensionsIfNeededAsync();
+                if (!loadTask.IsCompleted)
+                {
+                    _ = CompleteExtensionsLoadAsync(group, loadTask, previousItems, version);
+                }
             }
 
             var available = group.AvailableExtensions;
@@ -410,10 +430,58 @@ public static class MentionPicker
                 matches.Add(MentionCandidate.ForExtension(skills[index], index == 0, skillDupes.Contains(skills[index].DisplayName)));
         }
 
-        private async Task LoadExtensionsAsync(ViewModels.GroupViewModel group, int version)
+        private async Task CompleteExtensionsLoadAsync(
+            ViewModels.GroupViewModel group,
+            Task<bool> loadTask,
+            IReadOnlyList<ViewModels.Chat.ExtensionReferenceViewModel> previousItems,
+            int version)
         {
-            await group.EnsureExtensionsLoadedAsync();
-            if (version == refreshVersion && group.ExtensionsLoaded && textBox.IsLoaded) Refresh();
+            var loaded = await loadTask.ConfigureAwait(false);
+            if (!loaded)
+            {
+                return;
+            }
+
+            await textBox.Dispatcher.InvokeAsync(() =>
+            {
+                if (version != refreshVersion
+                    || !textBox.IsLoaded
+                    || ChatInput.GetIsComposing(textBox)
+                    || !ReferenceEquals(GetBranchSource(textBox), group)
+                    || !group.SupportsUnifiedExtensions
+                    || !group.ExtensionsLoaded
+                    || ExtensionCatalogEquals(previousItems, group.AvailableExtensions))
+                {
+                    return;
+                }
+
+                Refresh();
+            });
+        }
+
+        private static bool ExtensionCatalogEquals(
+            IReadOnlyList<ViewModels.Chat.ExtensionReferenceViewModel> left,
+            IReadOnlyList<ViewModels.Chat.ExtensionReferenceViewModel> right)
+        {
+            if (ReferenceEquals(left, right)) return true;
+            if (left.Count != right.Count) return false;
+            for (var index = 0; index < left.Count; index++)
+            {
+                var a = left[index];
+                var b = right[index];
+                if (!string.Equals(a.Kind, b.Kind, StringComparison.Ordinal)
+                    || a.Id != b.Id
+                    || a.Version != b.Version
+                    || !string.Equals(a.DefinitionVersion, b.DefinitionVersion, StringComparison.Ordinal)
+                    || !string.Equals(a.ExtensionId, b.ExtensionId, StringComparison.Ordinal)
+                    || !string.Equals(a.DisplayName, b.DisplayName, StringComparison.Ordinal)
+                    || !string.Equals(a.Description, b.Description, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         /// <summary>Non-active branches whose title contains the query, after friends; reads the list once on demand.</summary>
@@ -422,8 +490,17 @@ public static class MentionPicker
             if (GetBranchSource(textBox)?.Branches is not { IsSupported: true } branches) return;
             if (!branches.IsListLoaded)
             {
-                _ = LoadBranchesAsync(branches, version);
-                return;
+                var loadTask = branches.EnsureListAsync();
+                if (!loadTask.IsCompleted)
+                {
+                    _ = CompleteBranchesLoadAsync(branches, loadTask, version);
+                    return;
+                }
+
+                if (!branches.IsListLoaded)
+                {
+                    return;
+                }
             }
 
             var found = branches.ReferenceCandidates
@@ -436,17 +513,38 @@ public static class MentionPicker
             }
         }
 
-        private async Task LoadBranchesAsync(ViewModels.Branches.ConversationBranchesViewModel branches, int version)
+        private async Task CompleteBranchesLoadAsync(
+            ViewModels.Branches.ConversationBranchesViewModel branches,
+            Task loadTask,
+            int version)
         {
-            await branches.EnsureListAsync();
-            if (version == refreshVersion && branches.IsListLoaded && textBox.IsLoaded) Refresh();
+            try
+            {
+                await loadTask.ConfigureAwait(false);
+            }
+            catch
+            {
+                return;
+            }
+
+            await textBox.Dispatcher.InvokeAsync(() =>
+            {
+                if (version == refreshVersion
+                    && textBox.IsLoaded
+                    && !ChatInput.GetIsComposing(textBox)
+                    && ReferenceEquals(GetBranchSource(textBox)?.Branches, branches)
+                    && branches.IsListLoaded)
+                {
+                    Refresh();
+                }
+            });
         }
 
         private void ShowResult(List<MentionCandidate> matches, string query)
         {
             if (matches.Count == 0)
             {
-                Close();
+                HidePopup();
                 return;
             }
 
@@ -470,10 +568,8 @@ public static class MentionPicker
             }
         }
 
-        public void Close()
+        private void HidePopup()
         {
-            refreshVersion++;
-            closeVersion++;
             anchor = -1;
             if (popup.IsOpen)
             {
@@ -481,6 +577,13 @@ public static class MentionPicker
             }
 
             textBox.SetValue(IsOpenPropertyKey, false);
+        }
+
+        public void Close()
+        {
+            refreshVersion++;
+            closeVersion++;
+            HidePopup();
         }
 
         public void OnPreviewKeyDown(object sender, KeyEventArgs eventArgs)

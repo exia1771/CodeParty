@@ -104,6 +104,7 @@ internal static partial class ConversationBranchChecks
             CheckRemoteMentionPicker(composer, group, hub.ProjectId);
         }
         finally { window.Close(); }
+        MentionPickerRefreshChecks.Run();
     }
 
     private static void CheckUnifiedExtensionMentions(TextBox composer, GroupViewModel group, BranchHub hub)
