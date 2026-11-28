@@ -109,7 +109,7 @@ public sealed class McpTests : IClassFixture<ServerTestFixture>
             "runs_started", "runs_finish", "spans_create", "telemetry_report", "inbox_ack",
             "connections_heartbeat", "interactions_create", "interactions_list", "interactions_get",
             "interactions_withdraw", "interactions_report_delivery", "session_tasks_set", "friends_clone_preview", "friends_clone",
-            "decision_route", "decision_evaluate"
+            "decision_route", "decision_evaluate", "tool_help"
         };
 
         Assert.Equal(expected.OrderBy(name => name), names.OrderBy(name => name));

@@ -408,6 +408,7 @@ export class Connector {
     this.fileWorktrees = meta.entries?.receiver_work_file_worktrees === true;
     this.taskConversations = this.workspaceReports && meta.entries?.task_conversations === true && meta.entries?.delegation_retired !== true;
     this.interactionEntries = meta.entries ?? {};
+    this.configureToolHelp(meta);
     this.protocolSupport = Array.isArray(meta.protocol_support) ? meta.protocol_support : [];
     this.runtime.setEntries?.(this.interactionEntries);
     this.turnControls.configure(this.workspaceReports && meta.entries?.receiver_turn_controls === true);
@@ -565,6 +566,7 @@ export class Connector {
     this.fileWorktrees = meta.entries?.receiver_work_file_worktrees === true;
     this.taskConversations = this.workspaceReports && meta.entries?.task_conversations === true && meta.entries?.delegation_retired !== true;
     this.interactionEntries = meta.entries ?? {};
+    this.configureToolHelp(meta);
     this.protocolSupport = Array.isArray(meta.protocol_support) ? meta.protocol_support : [];
     this.runtime.setEntries?.(this.interactionEntries);
     this.turnControls.configure(this.workspaceReports && meta.entries?.receiver_turn_controls === true);
@@ -2627,6 +2629,38 @@ export class Connector {
       'Current input follows:', input].filter(Boolean).join('\n\n');
   }
 
+  configureToolHelp(meta) {
+    this.toolHelpProtocol = meta.entries?.tool_help === true;
+  }
+
+  /**
+   * Resolve the help capability only for the native session that will receive the prompt.
+   * This is deliberately not cached: the Hub may withdraw/re-add the capability, and a
+   * native session with the same thread id may be closed, resumed or reopened. A stale
+   * confirmation must never enable the compact prompt. One check per submitted turn is
+   * the safe fallback; an unavailable/erroring inventory keeps the original prompt.
+   */
+  async routeHasToolHelp(route) {
+    if (this.toolHelpProtocol !== true || !route?.threadId || !this.current(route)) return false;
+    const generation = route.binding.workspace?.generation ?? 0;
+    const threadId = route.threadId;
+    let value = false;
+    try {
+      value = typeof this.runtime.hasTool === 'function'
+        && await this.runtime.hasTool(threadId, 'harnesshub', 'tool_help') === true;
+    } catch { /* Old/missing native inventory: use the original prompts. */ }
+    if (!this.current(route) || this.toolHelpProtocol !== true
+      || route.binding.workspace?.generation !== generation || route.threadId !== threadId) return false;
+    return value;
+  }
+
+  async finalToolHelpText(route, item, text) {
+    const pending = route.pendingToolHelp;
+    if (!pending || pending.eventId !== item.eventId) return text;
+    route.pendingToolHelp = null;
+    return await this.routeHasToolHelp(route) ? pending.text : text;
+  }
+
   branchesOn() { return branchesEnabled(this.interactionEntries); }
 
   /**
@@ -3776,7 +3810,9 @@ export class Connector {
     const id = project.project_id;
     const args = { binding, project, eventId: item.eventId, entries: this.interactionEntries, harnessKind: this.harness.kind,
       protocolSupport: this.protocolSupport ?? [], queued: this.queueCounts(route).queued,
+      toolHelp: false,
       includeTaskHistory: taskHistoryPending(project, route.threadId, this.store.binding(this.routeKey(route))) };
+    route.pendingToolHelp = null;
     route.sourceTaskId = null;
     route.sourcePeerHandoff = false;
     route.sourceMessage = null;
@@ -3797,7 +3833,12 @@ export class Connector {
       const queued = ambient ? 0 : this.store.snapshot().queue.filter(other => other.eventId !== item.eventId && other.state === 'queued'
         && other.type === 'message.created' && this.ownsItem(route, other)
         && messageDelivery({ binding, project, recipients: other.payload?.ambient_recipients }) === 'directed').length;
-      return directedMessagePrompt({ ...args, message, branchContext, ambient, queued });
+      const full = directedMessagePrompt({ ...args, message, branchContext, ambient, queued });
+      if (this.toolHelpProtocol === true) {
+        route.pendingToolHelp = { eventId: item.eventId,
+          text: directedMessagePrompt({ ...args, message, branchContext, ambient, queued, toolHelp: true }) };
+      }
+      return full;
     }
     if (item.type === 'proposal.decided') {
       const proposal = await loadProposal(this.hub, id, payload.proposal_id);
@@ -4249,6 +4290,9 @@ export class Connector {
         if (followup && preparedExt.threadId !== followup.source.threadId) followup.source.threadId = preparedExt.threadId;
         unifiedExtPrefix = preparedExt.promptPrefix;
       }
+      // The session that will actually receive this prompt is now final (including a
+      // unified-extension close/resume). Only here may the compact prompt be selected.
+      if (!followup) text = await this.finalToolHelpText(route, item, text);
       // The source of this turn's background tasks and of later follow-ups.
       const sourceMessage = route.sourceMessage;
       route.currentSource = followup?.source ?? { item, taskId: route.sourceTaskId, threadId: route.threadId,

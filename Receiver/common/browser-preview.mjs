@@ -39,7 +39,7 @@ const schema = (properties, required) => ({ type: 'object', properties, required
 const previewId = string('ID returned by browser_open in the current bound session.');
 
 export const BROWSER_PREVIEW_TOOLS = [
-  { name: 'browser_open', description: 'Open and display a real isolated browser for an explicitly selected local HTML project in the current workspace; report its visible frame to the Hub. Not for arbitrary URLs.',
+  { name: 'browser_open', description: 'Open an isolated browser for a selected local HTML project and report its frame; not for arbitrary URLs.',
     inputSchema: schema({ root: string('Workspace-relative POSIX directory; "." explicitly selects the workspace root.'),
       entry: string('HTML/HTM path relative to root.'), title: string('Short human-readable preview title.') }, ['root', 'entry', 'title']) },
   { name: 'browser_snapshot', description: 'Capture and report the current rendered page frame.', inputSchema: schema({ preview_id: previewId }, ['preview_id']) },
@@ -58,11 +58,11 @@ export const BROWSER_PREVIEW_TOOLS = [
 
 export const WEB_DRAFT_TOOLS = [
   { name: 'web_draft_open',
-    description: 'Show the user incremental saved-file snapshots of an explicitly selected local HTML project in a chat draft card. The source is published first; an isolated real browser frame is added when available. Browser Use is a separate tool.',
+    description: 'Share incremental saved-file snapshots of a selected local HTML project; Browser Use is separate.',
     inputSchema: schema({ root: string('Workspace-relative POSIX directory; "." explicitly selects the workspace root.'),
       entry: string('Existing HTML/HTM entry relative to root. An empty HTML file is allowed.'),
       title: string('Short human-readable draft title.') }, ['root', 'entry', 'title']) },
-  { name: 'web_draft_close', description: 'Stop sharing this temporary webpage draft, without stopping any separate Browser Use session.',
+  { name: 'web_draft_close', description: 'Stop sharing this temporary draft; separate Browser Use stays open.',
     inputSchema: schema({ preview_id: string('Draft preview UUID returned by web_draft_open.') }, ['preview_id']) },
 ];
 

@@ -33,6 +33,7 @@ public sealed class MetaQuery : IMetaQuery
                 Http = true,
                 // MCP is mapped only when enabled; A2A is not implemented and is not advertised.
                 Mcp = options.McpEnabled,
+                ToolHelp = options.McpEnabled,
                 A2a = false,
                 EventStream = true,
                 // docs/contracts/acp-participation.md §11; served by this build.

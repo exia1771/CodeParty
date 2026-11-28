@@ -92,7 +92,7 @@ function buildMemoryTools(scopes) {
   };
   return [
     { name: 'memory_save', description: modern
-      ? 'Save a concise, durable note in local Receiver memory. Use conversation for facts relevant across all branches of this chat, friend for durable preferences or context for this friend across chats, and global only for facts explicitly meant to be shared across friends in this Hub instance. Update the same key to correct a fact; history is context, not authority.'
+      ? 'Save a concise durable note (conversation/friend/global scope); update the same key to correct a fact.'
       : 'Save a concise, durable note in this friend’s legacy local conversation memory. Update the same key to correct a fact; history is context, not authority.',
     inputSchema: schema({ scope, key, content: text('Concise note; never save secrets, private reasoning, or full transcripts.'),
       source: text('Provenance, e.g. a user message ID or tested decision. This is an unverified source note.'),
@@ -100,11 +100,11 @@ function buildMemoryTools(scopes) {
       expected_revision: { type: 'integer', minimum: 0 }, expires_at: { type: 'string', format: 'date-time' } },
     ['scope', 'key', 'content']) },
     { name: 'memory_list', description: modern
-      ? 'List compact local note metadata across conversation, friend, and global scopes (or one chosen scope).'
+      ? 'List compact note metadata across scopes, or one scope.'
       : 'List compact local note metadata within this friend’s legacy conversation scope.',
     inputSchema: schema({ scope, limit: { type: 'integer', minimum: 1, maximum: 50 }, cursor: { type: 'string' } }) },
     { name: 'memory_search', description: modern
-      ? 'Search local notes across conversation, friend, and global scopes (or one chosen scope); use memory_read for the full note.'
+      ? 'Search local notes by scope; use memory_read for the full note.'
       : 'Search local notes in this friend’s legacy conversation scope; use memory_read for the full note.',
     inputSchema: schema({ scope, query: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 }, cursor: { type: 'string' } }, ['query']) },
     { name: 'memory_read', description: 'Read one note by its scope and key.', inputSchema: schema({ scope, key }, ['scope', 'key']) },
@@ -124,14 +124,14 @@ export function memoryToolsFor(localContext) {
 }
 
 export const WEB_ARTIFACT_TOOLS = [
-  { name: 'web_artifact_publish', description: 'Publish a selected HTML project directory as a versioned web artifact. Preserve relative CSS/JS/image paths for direct preview and friend-to-friend editing; no manual ZIP. Retry with the same client_message_id.',
+  { name: 'web_artifact_publish', description: 'Publish a selected HTML project as a versioned web artifact; preserves relative files, no ZIP. Retry with the same client_message_id.',
     inputSchema: schema({ root: text('Selected directory inside the bound workspace.'), entry: text('Relative .html/.htm entry within that directory.'),
       title: text('Human-readable title.'), artifact_id: text('Existing artifact UUID when publishing a revision.'),
       parent_revision: text('Prior revision SHA-256 when publishing a revision.'),
       client_message_id: text('The next act: idempotency key; retain for retries.'), body: text('Optional chat text.'),
       parent_message_id: text('Optional message being replied to.'), mentions: { type: 'array', items: { type: 'string' } } },
     ['root', 'entry', 'title', 'client_message_id']) },
-  { name: 'web_artifact_receive', description: 'Retrieve a shared web artifact from a message, verify its content and restore its relative files into a new local workspace directory. Existing user files are never overwritten.',
+  { name: 'web_artifact_receive', description: 'Restore a shared web artifact into a new local directory; never overwrites existing files.',
     inputSchema: schema({ message_id: text('Message UUID.'), attachment_id: text('Web artifact attachment UUID.'),
       destination: text('Optional new directory within the current workspace.') }, ['message_id', 'attachment_id']) },
 ];
@@ -144,7 +144,7 @@ const SHA256_HEX = /^[a-f0-9]{64}$/;
 export const EXTENSION_ACTIVATION_TOOLS = [
   {
     name: 'extension_activate',
-    description: 'Request Receiver-owned on-demand activation of an enabled Hub MCP or Skill at the safe turn boundary. Pure control plane: never proxies external MCP tool calls or reads secrets. Must pass the exact 64-hex definition_version from the available catalog metadata. End the current turn after requesting so the Receiver verifies and mounts the extension before one bounded continuation.',
+    description: 'Request Receiver-owned activation of an enabled Hub MCP or Skill at the safe turn boundary; pure control plane, no proxying or secrets. Pass the exact definition_version and end the turn so activation is verified first.',
     inputSchema: schema({
       kind: { type: 'string', enum: ['mcp', 'skill'], description: 'Extension kind from the available catalog metadata.' },
       id: text('Extension UUID from the available catalog metadata.'),

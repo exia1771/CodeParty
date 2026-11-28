@@ -1025,16 +1025,16 @@ export async function cacheAttachment(bridge, args = {}, { signal } = {}) {
 const ATTACHMENT_TOOLS = [
   {
     name: 'attachments_send',
-    description: '把本机允许读取的文件作为 HarnessHub 消息附件发送。先写重试快照，大批文件在支持的 Hub 上逐件上传后提交消息。返回消息 id、附件元数据和 client_message_id。',
+    description: '把本机文件作为 HarnessHub 消息附件发送；先写重试快照，逐件上传后提交。返回消息 id、附件元数据和 client_message_id。',
     inputSchema: {
       type: 'object',
       properties: {
-        paths: { type: 'array', minItems: 1, maxItems: 12, items: { type: 'string' }, description: '本机绝对路径或相对当前会话工作区的路径，最多 12 个；运行时按 Hub 发布的能力夹限（旧 Hub 为 4）。' },
-        body: { type: 'string', description: '消息正文（Markdown），换行直接写换行，不要写成 \\n 转义；可为空。' },
+        paths: { type: 'array', minItems: 1, maxItems: 12, items: { type: 'string' }, description: '本机绝对路径或相对当前工作区路径，最多 12 个（旧 Hub 为 4 个）。' },
+        body: { type: 'string', description: '消息正文（Markdown，真实换行；可为空）。' },
         parent_message_id: { type: 'string', description: '回复的话题根消息 id。' },
         mentions: { type: 'array', items: { type: 'string' }, description: '需要定向通知的 Agent ID。' },
         task_id: { type: 'string', description: '可选的任务 id。' },
-        client_message_id: { type: 'string', description: '稳定消息 id，必须提供（本轮下一个 act: 键）；重试沿用同一值，否则会重复发送。' },
+        client_message_id: { type: 'string', description: '稳定消息 id，必须提供（下一个 act: 键）；重试沿用。' },
       },
       required: ['paths', 'client_message_id'],
       additionalProperties: false,
@@ -1042,7 +1042,7 @@ const ATTACHMENT_TOOLS = [
   },
   {
     name: 'attachments_cache',
-    description: '按消息/附件 id 通过既有鉴权 HTTP 路由下载附件到本机缓存，返回真实本地路径。用于 Hub MCP 的 path 模式或普通文件读取；不接受 storage_ref 或任意 URL。',
+    description: '按消息/附件 id 下载到本机缓存，返回真实路径；不接受 storage_ref 或任意 URL。',
     inputSchema: {
       type: 'object',
       properties: {

@@ -6,6 +6,7 @@ import path, { isAbsolute, posix, win32 } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { createHash } from 'node:crypto';
 import { CodexExtensions } from './extensions.mjs';
+import { ownsToolName } from '../../../common/tool-help.mjs';
 import { selectExtensions } from '../../../common/extensions.mjs';
 import { extensionFault } from '../../../common/extensions.mjs';
 import { backgroundOperation, countTextLines, countUnifiedDiff, hubSentMessageId, mergeBackgroundOperation } from '../../../common/work-log.mjs';
@@ -1067,6 +1068,34 @@ export class NativeRuntime extends EventEmitter {
   }
 
   extensionsSupported() { return this.extensions.supported(this.version); }
+
+  /** Read-only check that one MCP server exposes a tool on this live thread. */
+  async hasTool(threadId, serverName, toolName) {
+    if (typeof threadId !== 'string' || typeof serverName !== 'string' || typeof toolName !== 'string') return false;
+    let cursor = null;
+    const seen = new Set();
+    for (let page = 0; page < 20; page++) {
+      const status = await this._request('mcpServerStatus/list', {
+        threadId, limit: 100, ...(cursor ? { cursor } : {}),
+      });
+      if (!Array.isArray(status?.data)) return false;
+      for (const server of status.data) {
+        if (typeof server?.name !== 'string' || seen.has(server.name)) continue;
+        seen.add(server.name);
+        if (server.name.toLowerCase() !== serverName.toLowerCase()) continue;
+        const lifecycle = server.runtimeStatus ?? server.status;
+        if (lifecycle !== undefined && lifecycle !== 'connected') return false;
+        const names = Array.isArray(server.tools)
+          ? server.tools.map(tool => typeof tool === 'string' ? tool : tool?.name).filter(Boolean)
+          : Object.keys(server.tools ?? {});
+        return names.some(name => ownsToolName(name, server.name, toolName, { allowBare: true }));
+      }
+      if (status.nextCursor == null) return false;
+      if (typeof status.nextCursor !== 'string' || !status.nextCursor || status.nextCursor === cursor) return false;
+      cursor = status.nextCursor;
+    }
+    return false;
+  }
 
   updateExtensions(definitions) {
     this.extensions = new CodexExtensions(definitions, Boolean(this.options.windows));

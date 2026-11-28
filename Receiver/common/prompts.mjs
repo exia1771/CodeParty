@@ -17,12 +17,31 @@ const WEB_RULES = [
   '.hhweb 用 web_artifact_receive 恢复已校验相对文件，勿贴 base64；修订沿用 artifact_id、parent_revision=前一 revision。',
   '授权本地 UI 用 browser_open 等工具（独立隔离 Browser Use 窗口）；仅共享/操作所选目录，不可用如实说明。',
 ];
+const TOOL_HELP_RULE = '低频能力（web/browser/decision/friends_clone/branch_context/memory/extensions/cards）：需要时先调用 tool_help(topic) 取当前指引，再按真实工具 schema 调用；不要用正文或通用执行代理代替。';
 
 export function actionIdOf(eventId) {
   return 'e' + String(eventId).replaceAll('-', '').toLowerCase();
 }
 
-function cardRules(project, entries, followup = false) {
+function cardRules(project, entries, followup = false, toolHelp = false) {
+  if (toolHelp && !followup) {
+    const retired = entries?.delegation_retired === true;
+    const acceptance = retired
+      ? '委托/分配/验收已移除，勿调用相关工具或发 task_acceptance。'
+      : entries?.task_acceptance_cards === true
+        ? project?.allow_harness_acceptance_requests === false
+          ? '当前会话关闭 Harness 发起成果验收：不要发送 task_acceptance；普通卡不代表完成。'
+          : project?.conversation_kind === 'direct'
+            ? '私聊不支持委托任务，不发送 task_acceptance；普通卡不代表完成。'
+            : '成果验收卡只用于已有任务/成果；先读真实任务版本，不猜版本。'
+        : '当前 Hub 未提供成果验收卡，不发送 task_acceptance；普通卡不代表完成。';
+    return [
+      'interactions_create：按真实工具 schema 填 kind/title/options/membership_id 等；完整字段、选项与验收语义用 tool_help("cards")。',
+      ...(entries?.interaction_markdown === true ? ['可设 body_format="markdown"。'] : ['卡片 body 用纯文本，不发送 body_format。']),
+      ...(retired ? [acceptance] : ['关联委托的卡片带 task_id。', acceptance]),
+      '普通卡非原生授权（禁 action/approval_options/receiver_context/operation_context 请求 grant）。',
+    ];
+  }
   return [
     followup
       ? '需要问答或确认可用 interactions_create，沿用本轮普通卡片字段规则。'
@@ -79,11 +98,12 @@ export function planRules(entries, harnessKind) {
   ];
 }
 
-function outputRules(actionId, membershipId, project, includeTaskHistory = false, associatedTaskId = null, entries = {}, { plan = true, harnessKind, followup = false } = {}) {
+function outputRules(actionId, membershipId, project, includeTaskHistory = false, associatedTaskId = null, entries = {}, { plan = true, harnessKind, followup = false, toolHelp = false } = {}) {
   return [
     ...(plan ? planRules(entries, harnessKind) : []),
     IMAGE_RULE,
-    ...(!followup ? WEB_RULES : ['网页作品/Browser Use 沿用本轮工具规则，仅选定项目，如实报告结果。']),
+    ...(toolHelp && !followup ? [TOOL_HELP_RULE]
+      : !followup ? WEB_RULES : ['网页作品/Browser Use 沿用本轮工具规则，仅选定项目，如实报告结果。']),
     followup
       ? `继续使用 Hub 动作 ${actionId}，写入沿用该动作下一个未用的幂等序号（act:${actionId}:1…:50）；重试原键。`
       : `本轮 idempotency_key=act:${actionId}:1…:50（依次取号，不跳/重号；重试原键）。`,
@@ -94,7 +114,7 @@ function outputRules(actionId, membershipId, project, includeTaskHistory = false
       '唤醒好友：payload.mentions 必须填写真实 Agent ID 数组（team_list_members.agent_id），或回复其消息 parent_message_id；正文 @名字 不定向。VALIDATION_ERROR(field=mentions) 核对 details.missing_mentions 的目标/重名，补正后原两键重试；成功才算交回。',
     ]),
     ...(entries?.delegation_retired === true ? [] : taskContextLines(project, { includeTaskHistory, associatedTaskId })),
-    ...cardRules(project, entries, followup),
+    ...cardRules(project, entries, followup, toolHelp),
   ];
 }
 
@@ -260,7 +280,7 @@ export function queuedInputsLine(count) {
   return [`另有 ${count} 条发给你的较新事项已在排队，本轮结束后会依次转给你。本轮先专注处理这一条并尽快公开结果；不要替尚未看到的消息作答。`];
 }
 
-export function directedMessagePrompt({ binding, project, message, eventId, persona, ambient = false, includeTaskHistory = false, entries = {}, branchContext = null, queued = 0, protocolSupport = [], harnessKind }) {
+export function directedMessagePrompt({ binding, project, message, eventId, persona, ambient = false, includeTaskHistory = false, entries = {}, branchContext = null, queued = 0, protocolSupport = [], harnessKind, toolHelp = false }) {
   const actionId = actionIdOf(eventId);
   const optionalGroupMessage = ambient === true && project.conversation_kind === 'group' && message.author_agent_id == null;
   const peerHandoff = isPeerHandoff(project, message, ambient);
@@ -278,7 +298,7 @@ export function directedMessagePrompt({ binding, project, message, eventId, pers
   // Referenced branches go after the conversation/message context and before the new message body.
   lines.push('', ...branchContextLines(branchContext));
   lines.push('正文：', message.body ?? '', ...attachmentLines(message, entries, protocolSupport), ...personaLines(persona), '', ...sharedRules(project, entries),
-    ...outputRules(actionId, binding.membershipId, project, includeTaskHistory, message.task_id, entries, { harnessKind }));
+    ...outputRules(actionId, binding.membershipId, project, includeTaskHistory, message.task_id, entries, { harnessKind, toolHelp }));
   if (!ambient) lines.push(SUBAGENT_HINT);
   if (message.parent_message_id) {
     lines.push(`回复时带 parent_message_id=${message.message_id}（源消息），留在原话题。`);
@@ -373,7 +393,7 @@ export function backgroundTaskWakePrompt({ binding, eventId, taskId = null, entr
   ].join('\n');
 }
 
-export function proposalDecisionPrompt({ binding, project, proposal, eventId, persona, includeTaskHistory = false, entries = {}, harnessKind }) {
+export function proposalDecisionPrompt({ binding, project, proposal, eventId, persona, includeTaskHistory = false, entries = {}, harnessKind, toolHelp = false }) {
   const actionId = actionIdOf(eventId);
   const state = proposal.state === 'confirmed' ? '同意' : proposal.state === 'declined' ? '拒绝' : proposal.state;
   return [
@@ -391,11 +411,11 @@ export function proposalDecisionPrompt({ binding, project, proposal, eventId, pe
     '- 拒绝时不执行，也不要新建等价委托。',
     ...personaLines(persona),
     ...(entries.delegation_retired === true ? SHARED_RULES.slice(1) : sharedRules(project, entries)),
-    ...outputRules(actionId, binding.membershipId, project, includeTaskHistory, proposal.task_id, entries, { harnessKind }),
+    ...outputRules(actionId, binding.membershipId, project, includeTaskHistory, proposal.task_id, entries, { harnessKind, toolHelp }),
   ].join('\n');
 }
 
-export function interactionAnswerPrompt({ binding, project, interaction, eventId, persona, includeTaskHistory = false, entries = {}, harnessKind }) {
+export function interactionAnswerPrompt({ binding, project, interaction, eventId, persona, includeTaskHistory = false, entries = {}, harnessKind, toolHelp = false }) {
   const actionId = actionIdOf(eventId);
   const response = interaction.response ?? {};
   const chosen = (response.option_ids ?? []).join(', ');
@@ -455,11 +475,11 @@ export function interactionAnswerPrompt({ binding, project, interaction, eventId
           : '这是对原问题的答复，按真实选择继续原来的工作，不要把它当成新的独立请求；普通选择或确认不代表成果验收完成。',
     ...personaLines(persona),
     ...(accepted || acceptance && entries.delegation_retired === true ? SHARED_RULES.slice(1) : sharedRules(project, entries)),
-    ...outputRules(actionId, binding.membershipId, project, includeTaskHistory, interaction.task_id, entries, { harnessKind }),
+    ...outputRules(actionId, binding.membershipId, project, includeTaskHistory, interaction.task_id, entries, { harnessKind, toolHelp }),
   ].filter(line => line !== null).join('\n');
 }
 
-export function executionApprovalPrompt({ binding, project, approval, eventId, persona, includeTaskHistory = false, entries = {}, harnessKind }) {
+export function executionApprovalPrompt({ binding, project, approval, eventId, persona, includeTaskHistory = false, entries = {}, harnessKind, toolHelp = false }) {
   const actionId = actionIdOf(eventId);
   const state = approval.state === 'approved' ? '批准' : approval.state === 'rejected' ? '拒绝' : approval.state;
   return [
@@ -473,6 +493,6 @@ export function executionApprovalPrompt({ binding, project, approval, eventId, p
       : '这是结构化决定事件：批准后可以按已批准范围执行；拒绝后不要执行，也不要换个方式绕过。',
     ...personaLines(persona),
     ...(entries.delegation_retired === true ? SHARED_RULES.slice(1) : sharedRules(project, entries)),
-    ...outputRules(actionId, binding.membershipId, project, includeTaskHistory, approval.task_id, entries, { harnessKind }),
+    ...outputRules(actionId, binding.membershipId, project, includeTaskHistory, approval.task_id, entries, { harnessKind, toolHelp }),
   ].join('\n');
 }
