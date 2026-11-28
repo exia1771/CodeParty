@@ -21,12 +21,17 @@ internal static class ProjectMembership
                    .Any(member => member.ProjectId == projectId && member.AgentId == agentId.Value);
     }
 
-    /// <summary>A current, non-archived group member; used to filter chat notification recipients.</summary>
-    public static bool IsActiveMember(IDataSession session, Guid projectId, Guid agentId)
+    /// <summary>A current, non-archived group member visible in the target branch; used to filter chat notification recipients.</summary>
+    public static bool IsActiveMember(IDataSession session, Guid projectId, Guid agentId, Guid? branchId = null)
     {
         var member = session.QueryNoTracking<ProjectMember>()
-            .Any(item => item.ProjectId == projectId && item.AgentId == agentId);
-        if (!member)
+            .SingleOrDefault(item => item.ProjectId == projectId && item.AgentId == agentId);
+        if (member is null)
+        {
+            return false;
+        }
+
+        if (branchId is { } scopedBranch && member.ScopeBranchId is { } cloneBranch && cloneBranch != scopedBranch)
         {
             return false;
         }

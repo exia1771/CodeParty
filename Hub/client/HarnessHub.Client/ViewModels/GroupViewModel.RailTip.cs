@@ -23,7 +23,7 @@ public sealed partial class GroupViewModel
     /// <summary>The direct conversation's friend: the open snapshot's instance, else the team's.</summary>
     public MemberViewModel? RailTipPeer => DirectFriend ?? DirectPeer;
 
-    private IReadOnlyList<MemberViewModel> RailTipSource => Members.Count > 0 ? Members : railTipRead ?? [];
+    private IReadOnlyList<MemberViewModel> RailTipSource => OrdinaryFriends(Members.Count > 0 ? Members : railTipRead ?? []);
 
     /// <summary>Busy friends first, at most <see cref="RailTipLimit"/>.</summary>
     public IReadOnlyList<MemberViewModel> RailTipMembers => RailTipSource.OrderBy(member => member.Presence).Take(RailTipLimit).ToArray();
@@ -49,7 +49,8 @@ public sealed partial class GroupViewModel
                 return "暂时读不到群里的好友";
             }
 
-            return railTipReadAt is null || railTipLoading ? "正在读取群里的好友…" : "还没有好友";
+            return Members.Count > 0 ? "还没有好友"
+                : railTipReadAt is null || railTipLoading ? "正在读取群里的好友…" : "还没有好友";
         }
     }
 
@@ -69,7 +70,7 @@ public sealed partial class GroupViewModel
         railTipFailed = read is null;
         if (read is not null)
         {
-            railTipRead = read;
+            railTipRead = OrdinaryFriends(read);
             railTipReadAt = now;
         }
 

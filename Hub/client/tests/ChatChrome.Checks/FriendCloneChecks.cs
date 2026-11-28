@@ -138,6 +138,21 @@ internal static class FriendCloneChecks
                 $"unexpected initial clone badge: '{cloneMember.CloneBadgeText}'");
             Assert(group.MentionMembers.Any(m => m.AgentId == cloneMember.AgentId),
                 "cloned friend missing from MentionMembers");
+            Assert(group.AvatarMembers.All(m => !m.IsClone) && group.RailTipMembers.All(m => !m.IsClone)
+                && group.DetailMembers.All(m => !m.IsClone) && group.MemberSummary == "1 位好友",
+                "own-branch clone appeared in a persistent friend overview");
+
+            var otherBranchClone = hub.AddServerSideClone(hub.BranchB, "另一分支的临时会话");
+            var workspace = group.WorkspaceSessions!;
+            // The folder/legacy extension refreshes receive the whole-project
+            // member snapshot, including clones from both branches.
+            workspace.ApplyMembers(hub.AllMembers);
+            workspace.Extensions.UpdateMembers(hub.AllMembers);
+            Assert(workspace.Members.Any(m => m.MembershipId == cloneMember.MembershipId)
+                && workspace.Members.All(m => m.MembershipId != otherBranchClone.MembershipId)
+                && workspace.Extensions.Members.Any(m => m.Member.MembershipId == cloneMember.MembershipId)
+                && workspace.Extensions.Members.All(m => m.Member.MembershipId != otherBranchClone.MembershipId),
+                "unscoped receiver refresh mixed different branches' clones");
 
             var resolved = group.ResolveMentions("请 @小岚 - 分支特化 先分析这个分支");
             Assert(resolved.Count == 1 && resolved[0] == cloneMember.AgentId!.Value,
@@ -177,14 +192,24 @@ internal static class FriendCloneChecks
 
             CheckFailedCloneProfile(screenshots);
 
-            // 5. Switch to branchB -> branchA's clone stays isolated from branchB members & @mentions.
+            // 5. Switch to branchB -> branchA's clone stays isolated from branchB members, @mentions, and workspace/extensions immediately.
             Pump(group.Branches!.RequestSwitchToAsync(hub.BranchB));
             WaitFor(() => group.Branches.ViewedBranchId == hub.BranchB
                 && group.Members.All(m => m.ScopeBranchId != hub.BranchA),
                 "branch isolation hid branchA clone in branchB");
+            Assert(workspace.Members.All(m => m.MembershipId != cloneMember.MembershipId)
+                && workspace.Extensions.Members.All(m => m.Member.MembershipId != cloneMember.MembershipId),
+                "branch switch left stale branchA clone in workspace or extensions before reload");
             Assert(!group.MentionMembers.Any(m => m.AgentId == cloneMember.AgentId)
                 && !group.ResolveMentions("@小岚 - 分支特化").Contains(cloneMember.AgentId!.Value),
                 "branchB mention resolution leaked branchA clone");
+            workspace.ApplyMembers(hub.AllMembers);
+            workspace.Extensions.UpdateMembers(hub.AllMembers);
+            Assert(workspace.Members.All(m => m.MembershipId != cloneMember.MembershipId)
+                && workspace.Members.Any(m => m.MembershipId == otherBranchClone.MembershipId)
+                && workspace.Extensions.Members.All(m => m.Member.MembershipId != cloneMember.MembershipId)
+                && workspace.Extensions.Members.Any(m => m.Member.MembershipId == otherBranchClone.MembershipId),
+                "branch switch or later full member refresh reintroduced the old branch's clone");
 
             // Switch back to branchA -> clone re-appears and second clone preview skips taken "原名 - 2" -> "原名 - 3".
             Pump(group.Branches.RequestSwitchToAsync(hub.BranchA));
@@ -504,6 +529,7 @@ internal static class FriendCloneChecks
         private long eventSeq = 10;
         private readonly List<MemberView> baseMembers = [];
         private readonly List<MemberView> cloneMembers = [];
+        public IReadOnlyList<MemberView> AllMembers => baseMembers.Concat(cloneMembers).ToArray();
         private readonly Dictionary<Guid, List<MessageView>> branchMessages = [];
         private readonly System.Threading.Channels.Channel<ProjectEventView> events =
             System.Threading.Channels.Channel.CreateUnbounded<ProjectEventView>();
@@ -584,6 +610,7 @@ internal static class FriendCloneChecks
                 nameof(IQueryService.GetBranchMessagesAsync) => Task.FromResult(Page((Guid)args![1]!)),
                 nameof(IQueryService.GetConversationBranchesAsync) => Task.FromResult(BranchesView()),
                 nameof(IQueryService.GetBranchMembersAsync) => Task.FromResult(QueryBranchMembers((Guid)args![1]!)),
+                nameof(IQueryService.GetMembersAsync) => Task.FromResult(new MembersResult { Members = AllMembers }),
                 nameof(IQueryService.GetFriendClonePreviewAsync) => Task.FromResult(BuildPreview((FriendClonePreviewQuery)args![1]!)),
                 _ => throw new NotSupportedException(method.Name)
             });
@@ -659,6 +686,7 @@ internal static class FriendCloneChecks
             {
                 AgentId = Guid.NewGuid(),
                 MembershipId = Guid.NewGuid(),
+                ParticipationConnectorId = Guid.NewGuid(),
                 Name = name,
                 Role = "developer",
                 Responsibilities = string.Empty,

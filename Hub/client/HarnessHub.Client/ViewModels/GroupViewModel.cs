@@ -43,7 +43,8 @@ public sealed partial class GroupViewModel : ObservableObject
             if (mentionCandidates is null) return Members;
             var branchId = Branches is { IsSupported: true } known ? known.ViewedBranchId : null;
             return Members
-                .Concat(mentionCandidates.Where(member => member.ScopeBranchId is null || member.ScopeBranchId == branchId))
+                .Concat(mentionCandidates.Where(member => !member.IsClone ||
+                    (branchId is not null && member.ScopeBranchId == branchId)))
                 .DistinctBy(member => member.AgentId)
                 .ToArray();
         }
@@ -585,6 +586,7 @@ public sealed partial class GroupViewModel : ObservableObject
     /// </summary>
     public void SetAvatarMembers(IReadOnlyList<MemberViewModel> members)
     {
+        members = OrdinaryFriends(members);
         if (ReferenceEquals(avatarMembers, members))
         {
             return;
@@ -635,8 +637,17 @@ public sealed partial class GroupViewModel : ObservableObject
         }
     }
 
+    private static IReadOnlyList<MemberViewModel> OrdinaryFriends(IReadOnlyList<MemberViewModel> members) =>
+        members.Any(member => member.IsClone) ? members.Where(member => !member.IsClone).ToArray() : members;
+
     private void OnAvatarMemberChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs changed)
     {
+        if (changed.PropertyName == nameof(MemberViewModel.IsClone) && sender is MemberViewModel { IsClone: true })
+        {
+            SetAvatarMembers(avatarMembers);
+            return;
+        }
+
         // An empty name means "everything changed" (MemberViewModel.UpdateProfile does that).
         if (string.IsNullOrEmpty(changed.PropertyName)
             || changed.PropertyName is nameof(MemberViewModel.AvatarImage) or nameof(MemberViewModel.Name))
@@ -749,13 +760,14 @@ public sealed partial class GroupViewModel : ObservableObject
                 return DirectFriend is { } friend ? DirectReach(friend) : "正在读取好友…";
             }
 
-            if (Members.Count == 0)
+            var friends = OrdinaryFriends(Members);
+            if (friends.Count == 0)
             {
                 return "还没有好友";
             }
 
-            var busy = Members.Count(member => member.IsBusy);
-            var own = busy == 0 ? $"{Members.Count} 位好友" : $"{Members.Count} 位好友 · {busy} 位在忙";
+            var busy = friends.Count(member => member.IsBusy);
+            var own = busy == 0 ? $"{friends.Count} 位好友" : $"{friends.Count} 位好友 · {busy} 位在忙";
             return own;
         }
     }

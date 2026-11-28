@@ -30,6 +30,11 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
         var project = world.Project;
         var branchId = project.ActiveBranchId!.Value;
         var source = world.Developer;
+        var ordinaryAgents = (await Admin.GetTeamAgentsAsync(world.Team.TeamId)).Agents
+            .Select(agent => agent.AgentId).OrderBy(id => id).ToArray();
+        var ordinaryConnectors = (await Admin.GetTeamConnectorsAsync(world.Team.TeamId)).Connectors
+            .Select(connector => connector.ConnectorId).OrderBy(id => id).ToArray();
+        Assert.Contains(source.Connector.ConnectorId, ordinaryConnectors);
         var sourceMembership = (await Queries.GetMembersAsync(project.ProjectId)).Members
             .Single(member => member.AgentId == source.Agent.AgentId).MembershipId;
         _ = await Admin.UpdateAgentAsync(source.Agent.AgentId,
@@ -67,6 +72,15 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
         Assert.Equal("Fixed clone prompt", clone.Responsibilities);
         Assert.Equal(FriendCloneStartStates.Pending, clone.CloneStartState);
         Assert.False(clone.ShowThoughts);
+        Assert.Equal(result.Data.ConnectorId, clone.ParticipationConnectorId);
+
+        // Global friend/receiver catalogs (including All Settings > MCP) are not
+        // branch membership lists. The pending clone still has its own connector,
+        // but neither catalog may enumerate that temporary identity.
+        Assert.Equal(ordinaryAgents, (await Admin.GetTeamAgentsAsync(world.Team.TeamId)).Agents
+            .Select(agent => agent.AgentId).OrderBy(id => id).ToArray());
+        Assert.Equal(ordinaryConnectors, (await Admin.GetTeamConnectorsAsync(world.Team.TeamId)).Connectors
+            .Select(connector => connector.ConnectorId).OrderBy(id => id).ToArray());
 
         var route = await Admin.GetRouteModelSettingsAsync(project.ProjectId, result.Data.MembershipId, branchId);
         Assert.Equal("fixed-clone-model", route.Effective.ModelId);
@@ -89,6 +103,14 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
                 BranchId = otherBranch,
                 ExpectedBranchRevision = branchB.Data.BranchRevision
             }));
+
+        // Retired/offline clone connectors remain in the historical database,
+        // but must not leak back into the team-level receiver catalog.
+        await Admin.RemoveProjectMemberAsync(project.ProjectId, result.Data.AgentId, fixture.Options());
+        Assert.Equal(ordinaryAgents, (await Admin.GetTeamAgentsAsync(world.Team.TeamId)).Agents
+            .Select(agent => agent.AgentId).OrderBy(id => id).ToArray());
+        Assert.Equal(ordinaryConnectors, (await Admin.GetTeamConnectorsAsync(world.Team.TeamId)).Connectors
+            .Select(connector => connector.ConnectorId).OrderBy(id => id).ToArray());
     }
 
     [Fact]
@@ -613,5 +635,252 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
         Assert.Equal("scope_ended", final.QueryNoTracking<FriendCloneState>().Single(item => item.AgentId == first.AgentId).StartDetail);
         Assert.Equal(second.AgentId, final.QueryNoTracking<FriendCloneName>()
             .Single(item => item.ProjectId == project.ProjectId && item.BranchId == branchId && item.NameKey == nameKey).AgentId);
+    }
+
+    [Fact]
+    public async Task Branch_permissions_and_token_estimates_isolate_clones_to_their_owning_branch()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var projectId = world.Project.ProjectId;
+        var branchA = world.Project.ActiveBranchId!.Value;
+        var created = (await Admin.CreateConversationBranchAsync(projectId, new CreateConversationBranchCommand
+        {
+            ExpectedActiveBranchId = branchA,
+            ExpectedBranchRevision = world.Project.BranchRevision,
+            CreateOnly = true,
+            Title = "Branch B"
+        }, fixture.Options())).Data;
+        var branchB = created.Branches.Single(item => item.BranchId != branchA).BranchId;
+        var source = (await Queries.GetMembersAsync(projectId)).Members
+            .Single(member => member.AgentId == world.Developer.Agent.AgentId);
+
+        var clone = (await Admin.CreateFriendCloneAsync(projectId, new CreateFriendCloneCommand
+        {
+            SourceMembershipId = source.MembershipId,
+            BranchId = branchA,
+            ExpectedBranchRevision = created.BranchRevision,
+            Name = "Clone A"
+        }, fixture.Options())).Data;
+
+        // Branch B permission settings exclude Branch A's clone and reject cross-branch override.
+        var permsB = await Admin.GetBranchPermissionSettingsAsync(projectId, branchB);
+        Assert.DoesNotContain(permsB.Members, member => member.MembershipId == clone.MembershipId);
+        Assert.Equal(2, permsB.Members.Count);
+        Assert.Equal(2, permsB.FollowerCount);
+        var crossOverride = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Admin.SetBranchMemberPermissionOverrideAsync(projectId, new SetBranchMemberPermissionOverrideCommand
+            {
+                BranchId = branchB,
+                MembershipId = clone.MembershipId,
+                PermissionMode = ReceiverPermissionModes.FullAccess,
+                ExpectedVersion = permsB.Version
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.NotFound, crossOverride.Code);
+
+        // Owning Branch A keeps the clone in permission settings and allows overriding it.
+        var permsA = await Admin.GetBranchPermissionSettingsAsync(projectId, branchA);
+        Assert.Contains(permsA.Members, member => member.MembershipId == clone.MembershipId);
+        Assert.Equal(3, permsA.Members.Count);
+        var updatedA = (await Admin.SetBranchMemberPermissionOverrideAsync(projectId, new SetBranchMemberPermissionOverrideCommand
+        {
+            BranchId = branchA,
+            MembershipId = clone.MembershipId,
+            PermissionMode = ReceiverPermissionModes.FullAccess,
+            ExpectedVersion = permsA.Version
+        }, fixture.Options())).Data;
+        Assert.Equal(ReceiverPermissionModes.FullAccess,
+            updatedA.Members.Single(member => member.MembershipId == clone.MembershipId).OverridePermissionMode);
+
+        // Branch B token estimates sum only ordinary members (Branch A's clone has no session on Branch B).
+        var sessions = fixture.GetService<IDataSessionFactory>();
+        static string RuntimeJson(DateTimeOffset at, long input, long output) => JsonSerializer.Serialize(
+            new ReceiverRuntime
+            {
+                ObservedAt = at,
+                SessionUsage = new ReceiverRuntimeUsage
+                {
+                    Coverage = "self",
+                    InputTokens = new HarnessHub.Contracts.Telemetry.CounterValue { Value = input, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported, Source = "fixed.test" },
+                    OutputTokens = new HarnessHub.Contracts.Telemetry.CounterValue { Value = output, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported, Source = "fixed.test" },
+                    CachedInputTokens = new HarnessHub.Contracts.Telemetry.CounterValue { Value = 0, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported, Source = "fixed.test" },
+                    ReasoningOutputTokens = new HarnessHub.Contracts.Telemetry.CounterValue { Value = 0, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported, Source = "fixed.test" }
+                }
+            }, HarnessJson.Options);
+
+        await using (var write = await sessions.BeginWriteAsync(CancellationToken.None))
+        {
+            foreach (var (agentId, connectorId, input, output) in new[]
+            {
+                (world.Lead.Agent.AgentId, world.Lead.Connector.ConnectorId, 30L, 10L),
+                (world.Developer.Agent.AgentId, world.Developer.Connector.ConnectorId, 45L, 15L)
+            })
+            {
+                var member = write.Query<ProjectMember>().Single(item => item.ProjectId == projectId && item.AgentId == agentId);
+                member.SelectParticipationConnector(connectorId);
+                var row = BranchSession.Create(projectId, agentId, member.MembershipId, branchB, connectorId, fixture.Clock.UtcNow);
+                row.RequestSession(Guid.NewGuid(), null, 0, branchB);
+                row.RecordRuntime(RuntimeJson(fixture.Clock.UtcNow, input, output));
+                write.Add(row);
+            }
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
+
+        var branches = (await Queries.GetConversationBranchesAsync(projectId)).Branches;
+        Assert.Equal(100, branches.Single(item => item.BranchId == branchB).EstimatedTokens);
+    }
+
+    [Fact]
+    public async Task Team_project_creation_invites_direct_chat_and_role_display_counts_exclude_branch_clones()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var projectId = world.Project.ProjectId;
+        var branchId = world.Project.ActiveBranchId!.Value;
+        var roleBefore = (await Admin.GetTeamRolesAsync(world.Team.TeamId)).Roles.Single(role => role.RoleKey == "developer");
+        var source = (await Queries.GetMembersAsync(projectId)).Members
+            .Single(member => member.AgentId == world.Developer.Agent.AgentId);
+
+        var clone = (await Admin.CreateFriendCloneAsync(projectId, new CreateFriendCloneCommand
+        {
+            SourceMembershipId = source.MembershipId,
+            BranchId = branchId,
+            ExpectedBranchRevision = world.Project.BranchRevision,
+            Name = "Clone Hidden From Team"
+        }, fixture.Options())).Data;
+
+        // Roles page display counts exclude temporary clones (both GET and UPDATE responses).
+        var roleAfter = (await Admin.GetTeamRolesAsync(world.Team.TeamId)).Roles.Single(role => role.RoleKey == "developer");
+        Assert.Equal(roleBefore.AgentCount, roleAfter.AgentCount);
+        Assert.Equal(roleBefore.HolderCount, roleAfter.HolderCount);
+        var updatedRole = (await Admin.UpdateTeamRoleAsync(world.Team.TeamId, "developer", new UpdateTeamRoleCommand
+        {
+            ExpectedVersion = roleAfter.Version,
+            DisplayName = roleAfter.DisplayName,
+            Prompt = "Updated developer prompt"
+        }, fixture.Options())).Data;
+        Assert.Equal(roleBefore.AgentCount, updatedRole.AgentCount);
+        Assert.Equal(roleBefore.HolderCount, updatedRole.HolderCount);
+
+        // Default CreateProjectAsync (MemberAgentIds == null) does not add the active branch clone.
+        var defaultProject = (await Admin.CreateProjectAsync(world.Team.TeamId, new CreateProjectCommand
+        {
+            Name = "New group without clones"
+        }, fixture.Options())).Data;
+        var defaultMembers = (await Queries.GetMembersAsync(defaultProject.ProjectId)).Members;
+        Assert.DoesNotContain(defaultMembers, member => member.AgentId == clone.AgentId);
+        Assert.Contains(defaultMembers, member => member.AgentId == world.Developer.Agent.AgentId);
+
+        // Explicit project creation, member additions, invites, and direct chat all reject temporary clone IDs.
+        var explicitCreate = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Admin.CreateProjectAsync(world.Team.TeamId, new CreateProjectCommand
+            {
+                Name = "Explicit clone group",
+                MemberAgentIds = [clone.AgentId]
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, explicitCreate.Code);
+
+        var inviteCreate = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Admin.CreateProjectWithInvitesAsync(world.Team.TeamId, new CreateProjectWithInvitesCommand
+            {
+                Name = "Invite clone group",
+                Members = [new InviteMemberSelection { AgentId = clone.AgentId, ConnectorId = clone.ConnectorId }]
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, inviteCreate.Code);
+
+        var addMembers = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Admin.AddProjectMembersAsync(defaultProject.ProjectId, new AddProjectMembersCommand
+            {
+                AgentIds = [clone.AgentId]
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, addMembers.Code);
+
+        var inviteMembers = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Admin.InviteProjectMembersAsync(defaultProject.ProjectId, new InviteProjectMembersCommand
+            {
+                Members = [new InviteMemberSelection { AgentId = clone.AgentId, ConnectorId = clone.ConnectorId }]
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, inviteMembers.Code);
+
+        var directChat = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Admin.OpenDirectConversationAsync(clone.AgentId, new OpenDirectConversationCommand(), fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, directChat.Code);
+    }
+
+    [Fact]
+    public async Task Cross_branch_message_addressing_and_ambient_recipients_do_not_leak_other_branch_clones()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var projectId = world.Project.ProjectId;
+        var branchA = world.Project.ActiveBranchId!.Value;
+        var source = (await Queries.GetMembersAsync(projectId)).Members
+            .Single(member => member.AgentId == world.Developer.Agent.AgentId);
+        var clone = (await Admin.CreateFriendCloneAsync(projectId, new CreateFriendCloneCommand
+        {
+            SourceMembershipId = source.MembershipId,
+            BranchId = branchA,
+            ExpectedBranchRevision = world.Project.BranchRevision,
+            Name = "小岚分支专属"
+        }, fixture.Options())).Data;
+
+        // In owning Branch A, addressing the clone without payload.mentions is still rejected by MessageAddressing.
+        var leadMember = (await Queries.GetMembersAsync(projectId)).Members
+            .Single(member => member.AgentId == world.Lead.Agent.AgentId);
+        var branchASendKey = Guid.NewGuid().ToString("N");
+        using var branchARaw = await fixture.PostCommandRawAsync(world.Lead.Client, projectId,
+            CommandOperations.MessagesSend, JsonSerializer.SerializeToElement(new SendMessageCommand
+            {
+                MembershipId = leadMember.MembershipId,
+                Body = "@小岚分支专属 请看下这里",
+                ClientMessageId = branchASendKey
+            }, HarnessJson.Options), branchASendKey);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, branchARaw.StatusCode);
+        using var branchAError = JsonDocument.Parse(await branchARaw.Content.ReadAsStringAsync());
+        Assert.Equal(BusinessErrorCodes.ValidationError, branchAError.RootElement.GetProperty("error").GetProperty("code").GetString());
+
+        // Create and activate Branch B, enabling optional unmentioned group notifications.
+        var branchesBefore = await Queries.GetConversationBranchesAsync(projectId);
+        var created = (await Admin.CreateConversationBranchAsync(projectId, new CreateConversationBranchCommand
+        {
+            ExpectedActiveBranchId = branchA,
+            ExpectedBranchRevision = branchesBefore.BranchRevision,
+            CreateOnly = false,
+            Title = "Branch B"
+        }, fixture.Options())).Data;
+        var branchBView = created.Branches.Single(item => item.BranchId != branchA);
+        var branchB = branchBView.BranchId;
+        await Admin.UpdateConversationBranchSettingsAsync(projectId, branchB, new UpdateConversationBranchSettingsCommand
+        {
+            ExpectedVersion = branchBView.Version,
+            NotifyUnmentionedMembers = true
+        }, fixture.Options());
+
+        // In Branch B, mentioning Branch A's clone name in body without payload.mentions succeeds (does not leak clone ID).
+        var branchBSendKey = Guid.NewGuid().ToString("N");
+        var branchBSent = await fixture.SendCommandAsync<SendMessageResult>(world.Lead.Client, projectId,
+            CommandOperations.MessagesSend, new SendMessageCommand
+            {
+                MembershipId = leadMember.MembershipId,
+                Body = "@小岚分支专属 仅在其他分支提及名字",
+                ClientMessageId = branchBSendKey
+            }, branchBSendKey);
+        Assert.NotEqual(Guid.Empty, branchBSent.Data.MessageId);
+
+        // Unmentioned desktop message in Branch B (NotifyUnmentionedMembers=true) must not include Branch A's clone in ambient_recipients.
+        var commands = fixture.GetService<ICommandService>();
+        var ambientMsg = await commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            BranchId = branchB,
+            Body = "Branch B ambient message",
+            ClientMessageId = Guid.NewGuid().ToString("N")
+        }, fixture.Options());
+        await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+        var createdEvent = read.QueryNoTracking<EventRecord>()
+            .Single(item => item.ProjectId == projectId && item.Type == "message.created" && item.EntityId == ambientMsg.Data.MessageId);
+        using var payload = JsonDocument.Parse(createdEvent.PayloadJson);
+        var ambientIds = payload.RootElement.GetProperty("ambient_recipients")
+            .EnumerateArray()
+            .Select(item => item.GetProperty("agent_id").GetGuid())
+            .ToArray();
+        Assert.DoesNotContain(clone.AgentId, ambientIds);
     }
 }

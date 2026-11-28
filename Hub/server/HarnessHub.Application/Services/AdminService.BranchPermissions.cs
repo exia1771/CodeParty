@@ -43,7 +43,9 @@ public sealed partial class AdminService
         {
             var (project, branch) = PermissionBranch(context, command.BranchId, command.ExpectedVersion);
             BranchPermissionPolicies.ValidateMode(command.PermissionMode, allowFollow: true);
-            if (command.MembershipId == Guid.Empty || !context.Session.Query<ProjectMember>().Any(item => item.ProjectId == projectId && item.MembershipId == command.MembershipId)) throw Fail.NotFound("Membership");
+            if (command.MembershipId == Guid.Empty || !context.Session.Query<ProjectMember>().Any(item =>
+                item.ProjectId == projectId && item.MembershipId == command.MembershipId &&
+                (item.ScopeBranchId == null || item.ScopeBranchId == branch.BranchId))) throw Fail.NotFound("Membership");
             BranchPermissionPolicies.SetOverride(context, branch, command.MembershipId, command.PermissionMode);
             await context.Session.SaveChangesAsync(cancellationToken);
             BranchPermissionPolicies.ReconcileBranch(context, project, branch, membershipId: command.MembershipId, retryFailed: true);

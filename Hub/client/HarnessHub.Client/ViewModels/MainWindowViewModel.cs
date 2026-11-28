@@ -255,7 +255,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         OpenCreateGroupForFriendCommand = new RelayCommand(
             parameter =>
             {
-                if (parameter is MemberViewModel { AgentId: { } agentId } member)
+                if (parameter is MemberViewModel { AgentId: { } agentId, IsClone: false } member)
                 {
                     var fromFriendsDialog = IsFriendsOpen && friendsScope is { } scope && scope.Friends.Contains(member);
                     var target = fromFriendsDialog ? friendsScope : null;
@@ -267,7 +267,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                     _ = OpenCreateGroupAsync(agentId, member, target?.TeamId, target?.Friends);
                 }
             },
-            parameter => parameter is MemberViewModel { AgentId: not null } && !CreateGroup.IsBusy);
+            parameter => parameter is MemberViewModel { AgentId: not null, IsClone: false } && !CreateGroup.IsBusy);
         CloseCreateGroupCommand = new RelayCommand(() => { CreateGroup.ClearOutsideRootConfirmation(); IsCreateGroupOpen = false; }, () => !CreateGroup.IsBusy);
         OpenFriendsCommand = new RelayCommand(() =>
         {
@@ -306,12 +306,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         PopOutCommand = new RelayCommand(parameter => _ = PopOutAsync(parameter), parameter => parameter switch
         {
             GroupViewModel => true,
-            MemberViewModel { AgentId: not null } => !CreateGroup.IsBusy,
+            MemberViewModel { AgentId: not null, IsClone: false } => !CreateGroup.IsBusy,
             _ => false
         });
         OpenDirectChatCommand = new RelayCommand(
             parameter => _ = OpenDirectChatAsync(parameter as MemberViewModel ?? SelectedFriend),
-            parameter => (parameter as MemberViewModel ?? SelectedFriend)?.AgentId is not null && !CreateGroup.IsBusy);
+            parameter => (parameter as MemberViewModel ?? SelectedFriend) is { AgentId: not null, IsClone: false } && !CreateGroup.IsBusy);
         ChooseDirectConnectorCommand = new RelayCommand(
             parameter => _ = ChooseDirectConnectorAsync(parameter as ConnectorOption),
             parameter => parameter is ConnectorOption && !IsDirectBusy);
@@ -1690,7 +1690,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         try
         {
             var result = await gateway.QueryAsync((queries, token) => queries.GetMembersAsync(projectId, token), CancellationToken.None);
-            read = result.Members.Where(member => !member.Archived)
+            read = result.Members.Where(member => !member.Archived && MemberVisibility.IsOrdinary(member))
                 .Select(member => ContractMapping.ToMember(member, [], avatars)).ToArray();
         }
         catch (Exception)
@@ -1728,7 +1728,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             {
                 var result = await gateway.QueryAsync((queries, token) => queries.GetMembersAsync(projectId, token), CancellationToken.None);
                 if (generation != gateway.Generation) return;
-                var members = result.Members.Where(member => !member.Archived)
+                var members = result.Members.Where(member => !member.Archived && MemberVisibility.IsOrdinary(member))
                     .Select(member => teamFriends.FirstOrDefault(friend => friend.AgentId == member.AgentId)
                         ?? ContractMapping.ToMember(member, [], avatars))
                     .ToArray();
@@ -2674,8 +2674,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         // The first click of the double-click opened the member card; the window replaces it.
         DetailMember = null;
         var group = parameter as GroupViewModel;
-        if (parameter is MemberViewModel { AgentId: { } agentId } member)
+        if (parameter is MemberViewModel member)
         {
+            if (member.IsClone || member.AgentId is not { } agentId)
+            {
+                return;
+            }
             group = serviceGroups.FirstOrDefault(item => item.IsDirect && item.DirectAgentId == agentId);
             if (group is null)
             {
@@ -2812,7 +2816,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     /// </summary>
     private async Task OpenDirectChatAsync(MemberViewModel? friend)
     {
-        if (friend?.AgentId is not { } agentId || CreateGroup.IsBusy)
+        if (friend is not { AgentId: { } agentId, IsClone: false } || CreateGroup.IsBusy)
         {
             return;
         }
@@ -3182,6 +3186,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     private async Task OpenCreateGroupAsync(Guid? preselectedAgentId = null, MemberViewModel? preselectedFriend = null,
         Guid? teamId = null, IReadOnlyList<MemberViewModel>? offeredFriends = null)
     {
+        if (preselectedFriend?.IsClone == true)
+        {
+            preselectedAgentId = null;
+            preselectedFriend = null;
+        }
+
         if (IsCreateGroupOpen)
         {
             OnPropertyChanged(nameof(IsCreateGroupOpen));
@@ -3209,7 +3219,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 ? (await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team))).Connectors
                 : Array.Empty<ConnectorView>();
             if (teamId is { } resolved) friends = await GetDialogFriendsAsync(scope, resolved, connectors);
-            if (preselectedFriend is { AgentId: { } targetId } && friends.All(item => item.AgentId != targetId))
+            if (preselectedFriend is { AgentId: { } targetId, IsClone: false } && friends.All(item => item.AgentId != targetId))
                 friends = [.. friends, preselectedFriend];
             scope.Friends = friends;
             if (!IsDialogScopeCurrent(scope) || key != CreateGroup.Key || preserveSelection && (!IsCreateGroupOpen || !allowWhileBusy && CreateGroup.IsBusy))

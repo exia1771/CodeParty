@@ -57,6 +57,36 @@ internal static class RailAvatarChecks
         CheckLazyMembers(output);
         CheckContextMenus(output);
         CheckRightClickKeepsSelection();
+        CheckCloneBlockedFromGroupAndDirectCommands();
+    }
+
+    private static void CheckCloneBlockedFromGroupAndDirectCommands()
+    {
+        var ordinary = Member("普通好友", Presence.Idle, "");
+        var clone = Member("临时克隆好友", Presence.Idle, "");
+        clone.UpdateCloneState(Guid.NewGuid(), ordinary.AgentId, FriendCloneStartStates.Ready, null);
+        var shell = Shell(ordinary);
+        try
+        {
+            Assert(shell.PopOutCommand.CanExecute(ordinary), "ordinary friend pop-out command should be enabled");
+            Assert(shell.OpenCreateGroupForFriendCommand.CanExecute(ordinary), "ordinary friend create-group command should be enabled");
+            Assert(shell.OpenDirectChatCommand.CanExecute(ordinary), "ordinary friend direct-chat command should be enabled");
+
+            Assert(!shell.PopOutCommand.CanExecute(clone), "clone avatar double-click / pop-out must be disabled");
+            Assert(!shell.OpenCreateGroupForFriendCommand.CanExecute(clone), "clone create-group command must be disabled");
+            Assert(!shell.OpenDirectChatCommand.CanExecute(clone), "clone direct-chat command must be disabled");
+
+            shell.PopOutCommand.Execute(clone);
+            shell.OpenCreateGroupForFriendCommand.Execute(clone);
+            shell.OpenDirectChatCommand.Execute(clone);
+            Drain();
+            Assert(!shell.IsCreateGroupOpen && shell.CreateGroup.Choices.All(item => item.Friend.AgentId != clone.AgentId),
+                "temporary branch clone leaked into create-group dialog");
+        }
+        finally
+        {
+            shell.Shutdown();
+        }
     }
 
     private static void CheckViewportBatches(string? output)
@@ -267,7 +297,13 @@ internal static class RailAvatarChecks
         {
             if (method.Name != nameof(IQueryService.GetMembersAsync)) throw new NotSupportedException(method.Name);
             calls++;
-            return Task.FromResult(new MembersResult { Members = [View("固定读到的甲", 1), View("固定读到的乙", 0)] });
+            var first = View("固定读到的甲", 1);
+            var temporary = View("固定临时克隆", 1) with
+            {
+                ScopeBranchId = Guid.NewGuid(),
+                SourceAgentId = first.AgentId
+            };
+            return Task.FromResult(new MembersResult { Members = [first, View("固定读到的乙", 0), temporary] });
         });
         var shell = new MainWindowViewModel(new Info(), queries,
             ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)), Admin(),
@@ -290,6 +326,8 @@ internal static class RailAvatarChecks
             WithTip(rail, "ConversationRailTip", closed, anchor, tip =>
             {
                 Assert(Visible(tip).Contains("固定读到的甲"), "closed group card did not show the read friends");
+                Assert(!Visible(tip).Contains("固定临时克隆") && closed.DetailMembers.Count == 2,
+                    "closed group hover/detail leaked a temporary branch clone");
                 Save(tip, output, "rail-tip-closed-group.png");
             });
         }

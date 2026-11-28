@@ -69,6 +69,7 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
         conversation = value;
         value.PropertyChanged += OnConversationChanged;
         Extensions.IsReadOnly = () => !value.CanSend;
+        Extensions.ViewedBranchId = () => ViewedMemberBranchId;
         TrackFolderSessions();
         RaiseFolderState();
     }
@@ -359,8 +360,28 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
         finally { IsBusy = false; }
     }
 
+    private Guid? ViewedMemberBranchId => conversation?.Branches is { IsSupported: true } branches
+        ? branches.ViewedBranchId : null;
+
+    internal void PruneToViewedBranch()
+    {
+        var branchId = ViewedMemberBranchId;
+        Extensions.PruneToViewedBranch();
+        var stale = Members.Where(item => !MemberVisibility.InBranch(item.Member, branchId)).ToList();
+        if (stale.Count == 0) return;
+        var keep = SelectedMember?.MembershipId;
+        foreach (var item in stale) Members.Remove(item);
+        SelectedMember = Members.FirstOrDefault(item => item.MembershipId == keep) ?? Members.FirstOrDefault();
+        OnPropertyChanged(nameof(HasMembers));
+        OnPropertyChanged(nameof(HasMemberChoices));
+    }
+
     public void ApplyMembers(IReadOnlyList<MemberView> members)
     {
+        // Some refresh paths use the complete project member snapshot. A clone
+        // from another branch must never be offered as this branch's receiver.
+        var branchId = ViewedMemberBranchId;
+        members = members.Where(member => MemberVisibility.InBranch(member, branchId)).ToArray();
         Extensions.WorkspaceChanged = (membership, workspace) => Members.FirstOrDefault(item => item.MembershipId == membership)?.ApplyWorkspace(workspace);
         Extensions.UpdateMembers(members);
         var eligible = members.Where(member => !member.Archived && member.ParticipationConnectorId is not null && member.MembershipId != Guid.Empty).ToList();
@@ -630,6 +651,7 @@ public sealed class WorkspaceMemberViewModel : ObservableObject
 
     public WorkspaceMemberViewModel(MemberView member) => this.member = member;
 
+    internal MemberView Member => member;
     public Guid MembershipId => member.MembershipId;
     public Guid AgentId => member.AgentId;
     public string Name => member.Name;

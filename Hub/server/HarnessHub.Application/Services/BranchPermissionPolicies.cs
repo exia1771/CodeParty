@@ -118,7 +118,9 @@ internal static class BranchPermissionPolicies
 
     public static void ReconcileBranch(CommandContext context, Project project, ConversationBranch branch, Guid? membershipId = null, bool followersOnly = false, bool retryFailed = false)
     {
-        foreach (var member in context.Session.Query<ProjectMember>().Where(item => item.ProjectId == project.Id).ToList())
+        foreach (var member in context.Session.Query<ProjectMember>()
+            .Where(item => item.ProjectId == project.Id && (item.ScopeBranchId == null || item.ScopeBranchId == branch.BranchId))
+            .ToList())
         {
             if (membershipId is not null && member.MembershipId != membershipId) continue;
             if (followersOnly && context.Session.Query<BranchPermissionOverride>().Any(item => item.BranchId == branch.BranchId && item.MembershipId == member.MembershipId)) continue;

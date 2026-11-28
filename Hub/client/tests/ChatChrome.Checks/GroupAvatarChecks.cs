@@ -41,6 +41,24 @@ internal static class GroupAvatarChecks
             && group.AvatarCells[1].StartColor == Colors.OrangeRed,
             "same-name friends were not ordered by agent id: " + string.Join(",", group.AvatarCells.Select(cell => cell.StartColor)));
 
+        // Temporary clones remain in the branch participant list, never the
+        // group's persistent friend summaries, avatar montage or detail popup.
+        var temporary = Member("0-临时会话", 21, Colors.OrangeRed);
+        group.Members = [same[1], temporary];
+        Assert(group.AvatarCells.Count == 2, "fixture must start with two ordinary friends");
+        temporary.UpdateCloneState(Guid.NewGuid(), same[1].AgentId, "ready", null);
+        Drain();
+        Assert(group.Members.Contains(temporary) && group.AvatarMembers.Count == 1
+            && group.AvatarCells.Single().StartColor == same[1].StartColor
+            && group.RailTipMembers.Single() == same[1] && group.DetailMembers.Single() == same[1]
+            && group.MemberSummary == "1 位好友" && group.RailTipSummary == "1 位好友",
+            "temporary clone was retained in a persistent group friend surface");
+        group.Members = [temporary];
+        Assert(group.AvatarMembers.Count == 0 && group.AvatarCells.Count == 0
+            && group.RailTipMembers.Count == 0 && group.DetailMembers.Count == 0
+            && group.MemberSummary == "还没有好友" && group.RailTipSummary == "还没有好友",
+            "a clone-only participant list was counted as ordinary friends");
+
         // GA-01: one to four cells, each a different arrangement inside one circle.
         group.Members = new[] { Member("A", 1), Member("B", 2), Member("C", 3), Member("D", 4) };
         Drain();

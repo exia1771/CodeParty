@@ -266,6 +266,7 @@ public interface IAdminService
     /// <summary>Desktop tenant-scoped usage and estimates for registered friends.</summary>
     Task<UsageDashboardView> GetUsageDashboardAsync(Guid teamId, UsageDashboardQuery query, CancellationToken cancellationToken = default) => throw new NotSupportedException("The usage dashboard is unavailable.");
 
+    /// <summary>Team friend receiver directory; excludes temporary branch clone connectors.</summary>
     Task<ConnectorsResult> GetTeamConnectorsAsync(Guid teamId, CancellationToken cancellationToken = default);
 
     Task<ReceiverCredentialsResult> GetReceiverCredentialsAsync(Guid teamId, CancellationToken cancellationToken = default);
