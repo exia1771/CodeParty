@@ -2,6 +2,7 @@ using System.Windows.Input;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Collaboration;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -21,7 +22,7 @@ public abstract class DecisionCardViewModel : ChatItemViewModel
     public MemberViewModel? Author { get; }
     public string FallbackTitle { get; }
     public DateTimeOffset CreatedAt { get; }
-    public string AuthorName => Author?.Name ?? "好友";
+    public string AuthorName => Author?.Name ?? Loc.T("Ui.0046");
     public string TimeText => CreatedAt.ToLocalTime().ToString("HH:mm");
     public abstract bool IsLoaded { get; }
     public abstract bool IsPending { get; }
@@ -78,19 +79,19 @@ public sealed class ProposalCardViewModel : DecisionCardViewModel
     public Guid? TaskId => view?.TaskId;
 
     public string ExecutorName => view?.SuggestedExecutorAgentId is { } id
-        ? findMember(id)?.Name ?? view.SuggestedExecutorName ?? "已离开的好友"
+        ? findMember(id)?.Name ?? view.SuggestedExecutorName ?? Loc.T("Ui.0045")
         : string.Empty;
 
     /// <summary>Who would do it, said as this proposal's fact rather than a standing role.</summary>
     public string ExecutorText => view?.SuggestedExecutorAgentId switch
     {
         null when view is null => string.Empty,
-        null => "未指定由谁来做",
-        { } id when id == view.ProposerAgentId => $"{AuthorName} 自己来做",
-        _ => $"建议交给 {ExecutorName} 来做"
+        null => Loc.T("Decision.0001"),
+        { } id when id == view.ProposerAgentId => Loc.F("Decision.0002", AuthorName),
+        _ => Loc.F("Decision.0003", ExecutorName)
     };
 
-    public string RevisionText => view is { Revision: > 1 } ? $"第 {view.Revision} 版" : "初版";
+    public string RevisionText => view is { Revision: > 1 } ? Loc.F("Decision.0004", view.Revision) : Loc.T("Decision.0005");
 
     public string StatusGlyph => view?.State switch
     {
@@ -103,16 +104,16 @@ public sealed class ProposalCardViewModel : DecisionCardViewModel
     /// <summary>What is true now, in words.</summary>
     public string StatusText => view switch
     {
-        null => "正在读取…",
-        { State: ProposalStates.Pending } => $"历史提案 · {RevisionText}（旧功能，已停用）",
-        { State: ProposalStates.Confirmed, ExecutionApprovalId: not null } => $"你当时已同意（{RevisionText}），并允许 {ExecutorName} 开始执行{DecisionNoteText}",
-        { State: ProposalStates.Confirmed } => $"你当时已同意（{RevisionText}）{DecisionNoteText}",
-        { State: ProposalStates.Declined } => $"你没有同意{DecisionNoteText}",
-        { State: ProposalStates.Withdrawn } => view.DecisionNote is { Length: > 0 } reason ? $"{AuthorName} 撤回了提案：{reason}" : $"{AuthorName} 撤回了提案",
-        _ => "已关闭"
+        null => Loc.T("Common.Loading"),
+        { State: ProposalStates.Pending } => Loc.F("Decision.0006", RevisionText),
+        { State: ProposalStates.Confirmed, ExecutionApprovalId: not null } => Loc.F("Decision.0007", RevisionText, ExecutorName, DecisionNoteText),
+        { State: ProposalStates.Confirmed } => Loc.F("Decision.0008", RevisionText, DecisionNoteText),
+        { State: ProposalStates.Declined } => Loc.F("Decision.0009", DecisionNoteText),
+        { State: ProposalStates.Withdrawn } => view.DecisionNote is { Length: > 0 } reason ? Loc.F("Decision.0010", AuthorName, reason) : Loc.F("Decision.0011", AuthorName),
+        _ => Loc.T("Decision.0012")
     };
 
-    public override string AccessibleText => $"{AuthorName} 的历史提案（旧功能），{TimeText}：{Title}。{ExecutorText}。{StatusText}";
+    public override string AccessibleText => Loc.F("Decision.0013", AuthorName, TimeText, Title, ExecutorText, StatusText);
 
     private string DecisionNoteText => view?.DecisionNote is { Length: > 0 } note ? $"：“{note}”" : string.Empty;
 
@@ -182,16 +183,16 @@ public sealed class ExecutionApprovalCardViewModel : DecisionCardViewModel
 
     public string StatusText => view switch
     {
-        null => "正在读取…",
-        { State: ExecutionApprovalStates.Pending } => "历史执行申请（旧功能，已停用）",
-        { State: ExecutionApprovalStates.Approved } => $"当时已批准 {ExecutorName} 开始执行{DecisionNoteText}",
-        { State: ExecutionApprovalStates.Rejected } => $"你没有批准{DecisionNoteText}",
-        { State: ExecutionApprovalStates.Withdrawn } => $"{ExecutorName} 撤回了申请{DecisionNoteText}",
-        { State: ExecutionApprovalStates.Closed } => "任务已经结束，不再需要批准",
-        _ => "已关闭"
+        null => Loc.T("Common.Loading"),
+        { State: ExecutionApprovalStates.Pending } => Loc.T("Decision.0014"),
+        { State: ExecutionApprovalStates.Approved } => Loc.F("Decision.0015", ExecutorName, DecisionNoteText),
+        { State: ExecutionApprovalStates.Rejected } => Loc.F("Decision.0016", DecisionNoteText),
+        { State: ExecutionApprovalStates.Withdrawn } => Loc.F("Decision.0017", ExecutorName, DecisionNoteText),
+        { State: ExecutionApprovalStates.Closed } => Loc.T("Decision.0018"),
+        _ => Loc.T("Decision.0012")
     };
 
-    public override string AccessibleText => $"{ExecutorName} 的历史执行申请（旧功能），{TimeText}：{TaskTitle}。{StatusText}";
+    public override string AccessibleText => Loc.F("Decision.0019", ExecutorName, TimeText, TaskTitle, StatusText);
 
     private string DecisionNoteText => view?.DecisionNote is { Length: > 0 } note ? $"：“{note}”" : string.Empty;
 

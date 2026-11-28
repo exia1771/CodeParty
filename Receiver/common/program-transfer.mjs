@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { msg } from './locale.mjs';
 
 const PROXY_MODES = new Set(['inherit', 'direct', 'proxy']);
 const PROXY_SCHEMES = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
@@ -24,7 +25,10 @@ function proxyStorageError(code, message) {
 }
 
 function normalizeProxyUrl(value) {
-  const message = '代理地址应为 http://、https://、socks5:// 或 socks5h:// 主机:端口（可含 URL 编码的认证信息），不能含路径、查询、片段或控制字符。';
+  const message = msg(
+    '代理地址应为 http://、https://、socks5:// 或 socks5h:// 主机:端口（可含 URL 编码的认证信息），不能含路径、查询、片段或控制字符。',
+    'Proxy address must be http://, https://, socks5://, or socks5h:// host:port (with optional URL-encoded credentials), without path, query, fragment, or control characters.',
+  );
   if (typeof value !== 'string' || value.length > 4096 || /[\s\p{Cc}\\"'`$?#]/u.test(value) || !/^[a-z][a-z0-9+.-]*:\/\/[^/]+\/?$/i.test(value)) {
     throw invalidProxy(message);
   }
@@ -38,7 +42,10 @@ function normalizeProxyUrl(value) {
 }
 
 function normalizeNoProxy(value) {
-  const message = '不走代理的地址请使用逗号分隔，只能包含字母、数字、点、星号、冒号、下划线、连字符和方括号。';
+  const message = msg(
+    '不走代理的地址请使用逗号分隔，只能包含字母、数字、点、星号、冒号、下划线、连字符和方括号。',
+    'No-proxy hosts must be comma-separated using only letters, digits, dots, asterisks, colons, underscores, hyphens, and brackets.',
+  );
   if (typeof value !== 'string' || value.length > 4096 || /\p{Cc}/u.test(value)) throw invalidProxy(message);
   const entries = value.split(',').map(item => item.trim()).filter(Boolean);
   if (!entries.every(item => /^[A-Za-z0-9.*:_\-\[\]]+$/.test(item))) throw invalidProxy(message);
@@ -107,7 +114,10 @@ async function loadPrivateProxy(stateDir) {
       : { mode };
   } catch (error) {
     if (error?.code === 'ENOENT') return { mode: 'inherit' };
-    throw proxyStorageError('PROGRAM_PROXY_READ_FAILED', '无法读取程序代理设置（请重新保存设置）。');
+    throw proxyStorageError('PROGRAM_PROXY_READ_FAILED', msg(
+      '无法读取程序代理设置（请重新保存设置）。',
+      'Could not read program proxy settings (save the settings again).',
+    ));
   }
 }
 
@@ -119,7 +129,7 @@ export async function readProgramProxy(stateDir, baseEnv = process.env) {
 /** Explicit program-only settings, written atomically to a dedicated private file. */
 export async function setProgramProxy(stateDir, input, baseEnv = process.env) {
   if (!input || typeof input !== 'object' || Array.isArray(input) || !PROXY_MODES.has(input.mode)) {
-    throw invalidProxy('无效的程序代理模式。');
+    throw invalidProxy(msg('无效的程序代理模式。', 'Invalid program proxy mode.'));
   }
   let settings = { mode: input.mode };
   if (input.mode === 'proxy') {
@@ -157,7 +167,7 @@ export async function setProgramProxy(stateDir, input, baseEnv = process.env) {
     }
   } catch {
     await unlink(temporary).catch(() => {});
-    throw proxyStorageError('PROGRAM_PROXY_WRITE_FAILED', '无法保存程序代理设置。');
+    throw proxyStorageError('PROGRAM_PROXY_WRITE_FAILED', msg('无法保存程序代理设置。', 'Could not save program proxy settings.'));
   }
   return publicProxy(settings, baseEnv);
 }

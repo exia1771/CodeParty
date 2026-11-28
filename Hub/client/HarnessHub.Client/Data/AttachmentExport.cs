@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using Microsoft.Win32;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data;
 
@@ -72,7 +73,7 @@ public static class AttachmentExport
 
     public static string? SaveParsedArtifactFolder(ParsedWebArtifact artifact, string? titleHint = null, Window? owner = null)
     {
-        var promptTitle = string.IsNullOrWhiteSpace(titleHint) ? $"另存完整作品：{artifact.Title}" : $"另存完整作品：{titleHint}";
+        var promptTitle = string.IsNullOrWhiteSpace(titleHint) ? Loc.F("Ui.0013", artifact.Title) : Loc.F("Ui.0013", titleHint);
         var parentFolder = SaveFolderPickerOverride is not null
             ? SaveFolderPickerOverride(promptTitle)
             : PickFolder(promptTitle, owner);
@@ -86,7 +87,7 @@ public static class AttachmentExport
 
     public static string? SaveMaterializedDirectory(MaterializedWebPreview preview, Window? owner = null)
     {
-        var promptTitle = $"另存完整作品：{preview.Title}";
+        var promptTitle = Loc.F("Ui.0013", preview.Title);
         var parentFolder = SaveFolderPickerOverride is not null
             ? SaveFolderPickerOverride(promptTitle)
             : PickFolder(promptTitle, owner);
@@ -102,7 +103,7 @@ public static class AttachmentExport
     {
         var dialog = new SaveFileDialog
         {
-            Title = "另存为",
+            Title = Loc.T("Ui.0014"),
             FileName = suggestedName,
             Filter = filter,
             OverwritePrompt = true,
@@ -129,13 +130,13 @@ public static class AttachmentExport
         var ext = Path.GetExtension(fileName).ToLowerInvariant();
         return ext switch
         {
-            ".html" or ".htm" => "HTML 网页 (*.html;*.htm)|*.html;*.htm|所有文件 (*.*)|*.*",
-            ".hhweb" => "HarnessHub 网页作品 (*.hhweb)|*.hhweb|所有文件 (*.*)|*.*",
-            ".png" => "PNG 图片 (*.png)|*.png|所有文件 (*.*)|*.*",
-            ".jpg" or ".jpeg" => "JPEG 图片 (*.jpg;*.jpeg)|*.jpg;*.jpeg|所有文件 (*.*)|*.*",
-            ".json" => "JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*",
-            ".md" => "Markdown (*.md)|*.md|所有文件 (*.*)|*.*",
-            _ => "所有文件 (*.*)|*.*"
+            ".html" or ".htm" => Loc.T("Ui.0015"),
+            ".hhweb" => Loc.T("Ui.0016"),
+            ".png" => Loc.T("Ui.0017"),
+            ".jpg" or ".jpeg" => Loc.T("Ui.0018"),
+            ".json" => Loc.T("Ui.0019"),
+            ".md" => Loc.T("Ui.0020"),
+            _ => Loc.T("Ui.0021")
         };
     }
 

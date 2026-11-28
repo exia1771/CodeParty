@@ -1,5 +1,7 @@
 # ACP 协议测试套件（ACP-P0）
 
+**简体中文** ｜ [English](README.en.md) ｜ 返回 Hub 文档：[../../README.md](../../README.md)
+
 通用接入校验工具（见 [ACP 接入契约](../../docs/contracts/acp-participation.md) §2）。这里**不是**接收端实现，而是检验任何接收端（DeepSeek 自己写的、以后别的 Harness 写的、或将来的 C# 参考实现）是否守 ACP 与 Hub 契约规矩的工具。Hub 宿主不引用这些项目，也不随 Hub 打包。
 
 | 项目 | 内容 |

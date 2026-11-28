@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { NativeRuntime } from '../src/native/runtime.mjs';
 import { AcpPeer } from '../src/native/peer.mjs';
 import { FakeAcpPeer } from './fake-peer.mjs';
+import { currentLang } from '../../common/locale.mjs';
 
 const configValue = (peer, threadId, id) => peer.sessions.get(threadId)?.configOptions
   .find(option => option.id === id)?.currentValue;
@@ -566,7 +567,7 @@ test('NativeRuntime recognizes native MCP permission envelopes without granting 
     { outcome: { outcome: 'selected', optionId: 'reject-once' } });
   assert.equal(approvals.at(-1).forcePrompt, true);
   assert.equal(approvals.at(-1).reviewUnavailable, null);
-  assert.match(approvals.at(-1).review.summary, /调用工具/);
+  assert.match(approvals.at(-1).review.summary, currentLang() === 'zh-CN' ? /调用工具/ : /Call tool:/);
 
   const incomplete = nativeMcpCall('incomplete');
   delete incomplete.rawInput.Arguments;

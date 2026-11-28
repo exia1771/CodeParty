@@ -8,6 +8,7 @@ using HarnessHub.Client.Data;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 using Block = System.Windows.Documents.Block;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -209,10 +210,10 @@ public static partial class RichText
                     target.Add(span);
                     foreach (var work in MarkdownInlineSteps(emphasis.FirstChild, span.Inlines, tokens, brush, allowLinks)) yield return work;
                     break;
-                case LinkInline media when allowLinks && MediaKind(media.Url) is { } mediaKind:
+                case LinkInline media when allowLinks && IsVideoMedia(media.Url) is { } mediaIsVideo:
                     var mediaUrl = media.Url!;
                     var mediaFile = tokens.TryGetValue("u:" + mediaUrl, out var mediaFiles) ? mediaFiles.FirstOrDefault().FullPath : null;
-                    target.Add(MediaCard(mediaUrl, mediaKind, mediaFile, MarkdownPlainText(media)));
+                    target.Add(MediaCard(mediaUrl, mediaIsVideo, mediaFile, MarkdownPlainText(media)));
                     yield return 1;
                     break;
                 case LinkInline link:
@@ -230,7 +231,7 @@ public static partial class RichText
                             rendered = fileLink;
                         }
                     }
-                    if (link.IsImage) target.Add(new Run("[图片] "));
+                    if (link.IsImage) target.Add(new Run(Loc.T("Chat.0053")));
                     target.Add(rendered);
                     foreach (var work in MarkdownInlineSteps(link.FirstChild, label.Inlines, tokens, brush, allowLinks: false)) yield return work;
                     break;

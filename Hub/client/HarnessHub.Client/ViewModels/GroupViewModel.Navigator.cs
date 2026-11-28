@@ -1,13 +1,14 @@
 using System.Collections.ObjectModel;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
 /// <summary>A friend's reply to some message that the user has not looked at yet (2026-11-10 一期 R6 chat navigator).</summary>
 public sealed record FriendReplyCue(Guid RootId, MemberViewModel Friend, DateTimeOffset At, Guid? ReplyMessageId = null)
 {
-    public string AccessibleName => $"{Friend.Name} 回复了一条消息，点击跳到那里";
+    public string AccessibleName => Loc.F("Shell.0024", Friend.Name);
 }
 
 /// <summary>

@@ -1,4 +1,5 @@
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -31,7 +32,7 @@ public sealed partial class GroupViewModel
     /// <summary>Every friend in the group, busy first, for the group detail window (2026-11-07).</summary>
     public IReadOnlyList<MemberViewModel> DetailMembers => RailTipSource.OrderBy(member => member.Presence).ToArray();
 
-    public string? RailTipMoreText => RailTipSource.Count > RailTipLimit ? $"还有 {RailTipSource.Count - RailTipLimit} 位好友" : null;
+    public string? RailTipMoreText => RailTipSource.Count > RailTipLimit ? Loc.F("Shell.0025", RailTipSource.Count - RailTipLimit) : null;
 
     public string RailTipSummary
     {
@@ -41,16 +42,16 @@ public sealed partial class GroupViewModel
             if (source.Count > 0)
             {
                 var busy = source.Count(member => member.IsBusy);
-                return busy == 0 ? $"{source.Count} 位好友" : $"{source.Count} 位好友 · {busy} 位在忙";
+                return busy == 0 ? Loc.F("Chat.0014", source.Count) : Loc.F("Shell.0026", source.Count, busy);
             }
 
             if (railTipFailed)
             {
-                return "暂时读不到群里的好友";
+                return Loc.T("Shell.0027");
             }
 
-            return Members.Count > 0 ? "还没有好友"
-                : railTipReadAt is null || railTipLoading ? "正在读取群里的好友…" : "还没有好友";
+            return Members.Count > 0 ? Loc.T("Shell.0028")
+                : railTipReadAt is null || railTipLoading ? Loc.T("Shell.0029") : Loc.T("Shell.0028");
         }
     }
 

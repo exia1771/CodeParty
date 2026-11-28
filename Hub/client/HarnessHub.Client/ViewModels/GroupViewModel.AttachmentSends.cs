@@ -1,5 +1,6 @@
 using System.Windows.Input;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -13,8 +14,8 @@ public sealed partial class GroupViewModel
     public ICommand RetryDetachedAttachmentSendsCommand { get; }
 
     public string DetachedAttachmentSendStatus => retryingDetachedAttachmentSends
-        ? "正在确认附件消息…"
-        : detachedAttachmentSendError ?? $"有 {detachedAttachmentSends.Count} 条附件消息的发送结果未确认";
+        ? Loc.T("Shell.0018")
+        : detachedAttachmentSendError ?? Loc.F("Shell.0019", detachedAttachmentSends.Count);
 
     private void RetainDetachedAttachmentSend(MessageItemViewModel message)
     {
@@ -61,12 +62,12 @@ public sealed partial class GroupViewModel
 
             if (restored > 0)
             {
-                BranchNotice = $"有 {restored} 条附件消息未发送，原文和附件已放回输入框。";
+                BranchNotice = Loc.F("Shell.0020", restored);
                 ComposerFocusRequested?.Invoke();
             }
             else if (confirmed > 0)
             {
-                BranchNotice = $"已确认 {confirmed} 条附件消息发送到原会话。";
+                BranchNotice = Loc.F("Shell.0021", confirmed);
             }
         }
         finally

@@ -1,5 +1,6 @@
 <Window x:Class="HarnessHub.Client.Views.Settings.SharedMcpEditWindow" Style="{StaticResource HubWindow}"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
         Title="{Binding Title}" Width="620" Height="720" MinWidth="420" MinHeight="520"
@@ -15,19 +16,19 @@
                     <!-- 表单 / JSON 共用一个草稿；切回表单前先解析校验，非法 JSON 留在 JSON 面板。 -->
                     <Border DockPanel.Dock="Right" Background="{DynamicResource Brush.Surface.Sunken}"
                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
-                            CornerRadius="7" Padding="2" Width="176" VerticalAlignment="Center" Margin="12,0,0,0">
+                            CornerRadius="7" Padding="2" MinWidth="196" VerticalAlignment="Center" Margin="12,0,0,0">
                         <UniformGrid Columns="2">
                             <RadioButton x:Name="FormModeButton" GroupName="McpEditorMode" Style="{StaticResource Segment}" Command="{Binding SwitchToFormCommand}"
-                                         IsChecked="{Binding IsFormMode, Mode=OneWay}" AutomationProperties.Name="表单编辑">
-                                <AccessText Text="表单 (_F)" />
+                                         IsChecked="{Binding IsFormMode, Mode=OneWay}" AutomationProperties.Name="{loc:T Settings.0479}">
+                                <AccessText Text="{loc:T Settings.0480}" />
                             </RadioButton>
                             <RadioButton GroupName="McpEditorMode" Style="{StaticResource Segment}" Command="{Binding SwitchToJsonCommand}"
-                                         IsChecked="{Binding IsJsonMode, Mode=OneWay}" AutomationProperties.Name="JSON编辑">
+                                         IsChecked="{Binding IsJsonMode, Mode=OneWay}" AutomationProperties.Name="{loc:T Settings.0481}">
                                 <AccessText Text="JSON (_J)" />
                             </RadioButton>
                         </UniformGrid>
                     </Border>
-                    <TextBlock Text="编辑方式" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
+                    <TextBlock Text="{loc:T Settings.0482}" Style="{StaticResource Secondary.SectionTitle}" VerticalAlignment="Center" />
                 </DockPanel>
             </Border>
 
@@ -38,15 +39,15 @@
                     <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,10"
                             Visibility="{Binding ConfirmDiscard, Converter={StaticResource VisibleWhen}}">
                         <DockPanel>
-                            <Button DockPanel.Dock="Right" Content="放弃修改" Command="{Binding DiscardCommand}" Style="{StaticResource DangerGhostButton}" AutomationProperties.Name="放弃MCP修改并关闭" />
-                            <Button DockPanel.Dock="Right" Content="继续编辑" Command="{Binding KeepEditingCommand}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,6,0" />
-                            <TextBlock Text="放弃未保存的修改？" VerticalAlignment="Center" TextWrapping="Wrap" />
+                            <Button DockPanel.Dock="Right" Content="{loc:T Decision.0127}" Command="{Binding DiscardCommand}" Style="{StaticResource DangerGhostButton}" AutomationProperties.Name="{loc:T Settings.0483}" />
+                            <Button DockPanel.Dock="Right" Content="{loc:T Decision.0129}" Command="{Binding KeepEditingCommand}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,6,0" />
+                            <TextBlock Text="{loc:T Decision.0130}" VerticalAlignment="Center" TextWrapping="Wrap" />
                         </DockPanel>
                     </Border>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Content="取消" Click="OnCancel" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="取消MCP编辑" />
+                        <Button Content="{loc:T Common.Cancel}" Click="OnCancel" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="{loc:T Settings.0484}" />
                         <Button x:Name="SaveMcpButton" Content="{Binding SaveText}" Command="{Binding SaveCommand}" IsEnabled="{Binding CanSave}"
-                                Style="{StaticResource CardPrimaryButton}" AutomationProperties.Name="保存共享MCP" />
+                                Style="{StaticResource CardPrimaryButton}" AutomationProperties.Name="{loc:T Settings.0485}" />
                     </StackPanel>
                 </StackPanel>
             </Border>
@@ -57,13 +58,13 @@
                     <StackPanel IsEnabled="{Binding CanEdit}">
                         <Border Style="{StaticResource Secondary.SectionPanel}" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="名字" Style="{StaticResource Secondary.FieldLabel}" />
+                                <TextBlock Text="{loc:T Settings.0168}" Style="{StaticResource Secondary.FieldLabel}" />
                                 <TextBox x:Name="NameBox" Style="{StaticResource FormTextBox}" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
-                                         MaxLength="200" AutomationProperties.Name="MCP名字" />
-                                <TextBlock Text="说明（可选）" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
+                                         MaxLength="200" AutomationProperties.Name="{loc:T Settings.0486}" />
+                                <TextBlock Text="{loc:T Settings.0305}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
                                 <TextBox Style="{StaticResource FormTextBox}" Text="{Binding Description, UpdateSourceTrigger=PropertyChanged}"
                                          MaxLength="1000" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="58" MaxHeight="100"
-                                         VerticalScrollBarVisibility="Auto" AutomationProperties.Name="MCP说明" />
+                                         VerticalScrollBarVisibility="Auto" AutomationProperties.Name="{loc:T Settings.0487}" />
                             </StackPanel>
                         </Border>
 
@@ -73,54 +74,54 @@
                                         BorderThickness="1" CornerRadius="7" Padding="2" Margin="0,0,0,14">
                                     <UniformGrid Columns="2">
                                         <RadioButton Content="HTTP" Style="{StaticResource Segment}" GroupName="McpTransport" IsChecked="{Binding IsHttp}" AutomationProperties.Name="HTTP MCP" />
-                                        <RadioButton Content="本机程序" Style="{StaticResource Segment}" GroupName="McpTransport" IsChecked="{Binding IsStdio}" AutomationProperties.Name="本机程序MCP" />
+                                        <RadioButton Content="{loc:T Settings.0071}" Style="{StaticResource Segment}" GroupName="McpTransport" IsChecked="{Binding IsStdio}" AutomationProperties.Name="{loc:T Settings.0488}" />
                                     </UniformGrid>
                                 </Border>
 
                                 <StackPanel Visibility="{Binding IsHttp, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="地址" Style="{StaticResource Secondary.FieldLabel}" />
+                                    <TextBlock Text="{loc:T Settings.0169}" Style="{StaticResource Secondary.FieldLabel}" />
                                     <TextBox Style="{StaticResource FormTextBox}" Text="{Binding Url, UpdateSourceTrigger=PropertyChanged}"
-                                             MaxLength="2000" AutomationProperties.Name="MCP HTTP地址" />
-                                    <TextBlock Text="凭据变量名（可选）" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
+                                             MaxLength="2000" AutomationProperties.Name="{loc:T Settings.0489}" />
+                                    <TextBlock Text="{loc:T Settings.0490}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
                                     <TextBox Style="{StaticResource FormTextBox}" Text="{Binding BearerTokenEnv, UpdateSourceTrigger=PropertyChanged}"
-                                             MaxLength="128" AutomationProperties.Name="MCP凭据环境变量名" />
+                                             MaxLength="128" AutomationProperties.Name="{loc:T Settings.0491}" />
                                     <ToggleButton x:Name="HttpHeadersToggle" Style="{StaticResource Secondary.DisclosureToggle}" HorizontalAlignment="Left"
-                                                  Margin="0,12,0,0" FontSize="12.5" FontWeight="SemiBold" Content="其他请求头"
-                                                  AutomationProperties.Name="展开或收起其他请求头" />
+                                                  Margin="0,12,0,0" FontSize="12.5" FontWeight="SemiBold" Content="{loc:T Settings.0492}"
+                                                  AutomationProperties.Name="{loc:T Settings.0493}" />
                                     <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,6,0,0"
                                             Visibility="{Binding IsChecked, ElementName=HttpHeadersToggle, Converter={StaticResource VisibleWhen}}">
                                         <StackPanel>
-                                            <TextBlock Text="每行：请求头名=接收端变量名" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,6" />
+                                            <TextBlock Text="{loc:T Settings.0494}" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,6" />
                                             <TextBox Style="{StaticResource FormTextBox}" Text="{Binding HeadersText, UpdateSourceTrigger=PropertyChanged}"
                                                      AcceptsReturn="True" TextWrapping="Wrap" MinHeight="74" VerticalScrollBarVisibility="Auto"
-                                                     AutomationProperties.Name="MCP请求头变量映射" />
+                                                     AutomationProperties.Name="{loc:T Settings.0495}" />
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
 
                                 <StackPanel Visibility="{Binding IsStdio, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="默认命令（可选）" Style="{StaticResource Secondary.FieldLabel}" />
+                                    <TextBlock Text="{loc:T Settings.0496}" Style="{StaticResource Secondary.FieldLabel}" />
                                     <TextBox Style="{StaticResource FormTextBox}" Text="{Binding Command, UpdateSourceTrigger=PropertyChanged}"
                                              MaxLength="2000"
-                                             ToolTip="接收端可另行绑定本机程序路径；Hub 不会执行这里粘贴的命令"
+                                             ToolTip="{loc:T Settings.0497}"
                                              ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                             AutomationProperties.Name="MCP默认命令"
-                                             AutomationProperties.HelpText="接收端可另行绑定本机程序路径；Hub 不会执行这里粘贴的命令" />
-                                    <TextBlock Text="参数（每行一个）" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
+                                             AutomationProperties.Name="{loc:T Settings.0498}"
+                                             AutomationProperties.HelpText="{loc:T Settings.0497}" />
+                                    <TextBlock Text="{loc:T Settings.0499}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
                                     <TextBox Style="{StaticResource FormTextBox}" Text="{Binding ArgsText, UpdateSourceTrigger=PropertyChanged}"
                                              AcceptsReturn="True" TextWrapping="NoWrap" MinHeight="82" MaxHeight="150"
                                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                                             AutomationProperties.Name="MCP程序参数" />
+                                             AutomationProperties.Name="{loc:T Settings.0500}" />
                                     <ToggleButton x:Name="StdioEnvToggle" Style="{StaticResource Secondary.DisclosureToggle}" HorizontalAlignment="Left"
-                                                  Margin="0,12,0,0" FontSize="12.5" FontWeight="SemiBold" Content="环境变量"
-                                                  AutomationProperties.Name="展开或收起环境变量" />
+                                                  Margin="0,12,0,0" FontSize="12.5" FontWeight="SemiBold" Content="{loc:T Settings.0501}"
+                                                  AutomationProperties.Name="{loc:T Settings.0502}" />
                                     <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,6,0,0"
                                             Visibility="{Binding IsChecked, ElementName=StdioEnvToggle, Converter={StaticResource VisibleWhen}}">
                                         <StackPanel>
-                                            <TextBlock Text="每行：程序变量名=接收端变量名" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,6" />
+                                            <TextBlock Text="{loc:T Settings.0503}" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,6" />
                                             <TextBox Style="{StaticResource FormTextBox}" Text="{Binding EnvText, UpdateSourceTrigger=PropertyChanged}"
                                                      AcceptsReturn="True" TextWrapping="Wrap" MinHeight="74" VerticalScrollBarVisibility="Auto"
-                                                     AutomationProperties.Name="MCP环境变量映射" />
+                                                     AutomationProperties.Name="{loc:T Settings.0504}" />
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
@@ -144,7 +145,7 @@
                              Text="{Binding JsonText, UpdateSourceTrigger=PropertyChanged}"
                              AcceptsTab="False" TextWrapping="NoWrap" IsEnabled="{Binding CanEdit}"
                              MinHeight="240" SpellCheck.IsEnabled="False" AutomationProperties.Name="MCP JSON"
-                             AutomationProperties.HelpText="直接粘贴契约形状，或只含一个 MCP 的 mcpServers 包装；未识别字段会报错，不会静默丢弃" />
+                             AutomationProperties.HelpText="{loc:T Settings.0505}" />
                 </DockPanel>
             </Grid>
         </DockPanel>

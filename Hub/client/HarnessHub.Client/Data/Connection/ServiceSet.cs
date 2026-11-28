@@ -1,6 +1,7 @@
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Remote;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data.Connection;
 
@@ -22,7 +23,7 @@ public sealed record ServiceSet(
     IReceiverResourceService? Resources);
 
 /// <summary>A service call made while no server is configured; shown with the 连接服务 hint.</summary>
-public sealed class ServerNotConnectedException() : Exception("还没有连接服务。");
+public sealed class ServerNotConnectedException() : Exception(Loc.T("Ui.0119"));
 
 /// <summary>The service's answer to a tenant enrollment, as the client uses it (mapped from the contract DTO).</summary>
 public sealed record TenantEnrollment(Guid TenantId, string AccessToken, Guid ClientId, string Name);
@@ -34,4 +35,4 @@ public sealed record TenantEnrollment(Guid TenantId, string AccessToken, Guid Cl
 public delegate Task<TenantEnrollment> TenantEnroller(ServerEndpoint initial, Guid clientId, string clientName, string enrollmentKey, CancellationToken cancellationToken);
 
 /// <summary>The enrollment answer does not belong to this computer (other client id, or token / tenant mismatch); nothing is saved.</summary>
-public sealed class TenantEnrollmentMismatchException() : Exception("租户注册结果与本机不符。");
+public sealed class TenantEnrollmentMismatchException() : Exception(Loc.T("Ui.0120"));

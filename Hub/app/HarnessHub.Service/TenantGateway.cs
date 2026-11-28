@@ -34,17 +34,32 @@ internal sealed class TenantGateway(NativeCredentialResolver credentials)
                     throw new GatewayFailure(413, "PAYLOAD_TOO_LARGE", "The request exceeds the gateway body limit.");
                 await next(context);
             }
-            catch (GatewayFailure failure) { await WriteErrorAsync(context, failure.StatusCode, failure.Code, failure.Message); }
-            catch (JsonException) { await WriteErrorAsync(context, 422, "VALIDATION_ERROR", "The request is not valid contract JSON."); }
+            catch (GatewayFailure failure)
+            {
+                await WriteLocalizedErrorAsync(context, failure.StatusCode, failure.Code, failure.Message);
+            }
+            catch (JsonException)
+            {
+                await WriteLocalizedErrorAsync(context, 422, "VALIDATION_ERROR", "The request is not valid contract JSON.");
+            }
             catch (BadHttpRequestException failure)
             {
-                await WriteErrorAsync(context, failure.StatusCode == 413 ? 413 : 422, "VALIDATION_ERROR", "The request body could not be read.");
+                await WriteLocalizedErrorAsync(context, failure.StatusCode == 413 ? 413 : 422, "VALIDATION_ERROR", "The request body could not be read.");
             }
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested || host.Lifetime.ApplicationStopping.IsCancellationRequested)
             { context.Abort(); }
             catch (Exception)
-            { await WriteErrorAsync(context, 503, "SERVICE_UNREACHABLE", "The tenant service is unavailable; retry shortly."); }
+            {
+                await WriteLocalizedErrorAsync(context, 503, "SERVICE_UNREACHABLE", "The tenant service is unavailable; retry shortly.");
+            }
         });
+
+        static Task WriteLocalizedErrorAsync(HttpContext context, int statusCode, string code, string message)
+        {
+            var lang = HarnessHub.Contracts.Localization.HarnessLanguage.ParseAcceptLanguage(
+                context.Request.Headers.AcceptLanguage.ToString());
+            return WriteErrorAsync(context, statusCode, code, ServiceText.LocalizeGatewayMessage(message, lang));
+        }
 
         host.MapGet("/health/live", () => Results.Json(new { status = "alive", mode = "tenant_gateway" }, HarnessJson.Options));
         host.MapGet("/health/ready", () => Results.Json(new { status = "ready", mode = "tenant_gateway", database = "not_applicable" }, HarnessJson.Options));

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -62,7 +63,7 @@ public sealed class FriendQuotaViewModel
     public bool HasPreview => PreviewMeters.Count > 0;
     public int HiddenCount { get; }
     public bool HasMore => HiddenCount > 0;
-    public string MoreText => HasMore ? $"另有 {HiddenCount} 项，点头像查看" : string.Empty;
+    public string MoreText => HasMore ? Loc.F("Member.0351", HiddenCount) : string.Empty;
 
     /// <summary>When the first source has no meters: say so in the hover instead of drawing nothing.</summary>
     public string? PreviewEmptyText => HasSources && !HasPreview ? Sources[0].EmptyText : null;
@@ -77,8 +78,8 @@ public sealed class FriendQuotaViewModel
     public QuotaLevel TightLevel => IsTight ? Primary!.Level : QuotaLevel.Unknown;
 
     public string AccessibleText => HasSources
-        ? "剩余额度：" + string.Join("；", Sources.Select(source => source.AccessibleText))
-        : "没有上报剩余额度";
+        ? Loc.T("Member.0313") + string.Join("；", Sources.Select(source => source.AccessibleText))
+        : Loc.T("Member.0352");
 }
 
 public sealed class QuotaSourceViewModel
@@ -94,11 +95,11 @@ public sealed class QuotaSourceViewModel
         IsLive = source.Live;
         var staleAfter = snapshot.StaleAfterSeconds is { } seconds and > 0 ? TimeSpan.FromSeconds(seconds) : DefaultStale;
         Meters = snapshot.Meters.Select(meter => new QuotaMeterViewModel(meter, snapshot.ObservedAt, staleAfter, source.Live, now)).ToArray();
-        UpdatedText = "更新于 " + QuotaText.When(snapshot.ObservedAt, now);
-        ErrorText = snapshot.Error is { } error ? "最近一次刷新失败：" + QuotaText.Error(error.Code) : null;
+        UpdatedText = Loc.T("Member.0353") + QuotaText.When(snapshot.ObservedAt, now);
+        ErrorText = snapshot.Error is { } error ? Loc.T("Member.0354") + QuotaText.Error(error.Code) : null;
         EmptyText = snapshot.Error?.Code == ReceiverQuotaErrorCodes.Unsupported
-            ? "这个账号拿不到额度信息"
-            : "未提供额度（这个账号可能没有额度限制）";
+            ? Loc.T("Member.0355")
+            : Loc.T("Member.0356");
     }
 
     public Guid ConnectorId { get; }
@@ -112,10 +113,10 @@ public sealed class QuotaSourceViewModel
     public string? ErrorText { get; }
 
     /// <summary>"Claude Code · Max 套餐"; falls back to "接收端" so a header never shows an empty line.</summary>
-    public string Title => string.Join(" · ", new[] { HarnessName ?? "接收端", Plan }.OfType<string>());
+    public string Title => string.Join(" · ", new[] { HarnessName ?? Loc.T("Member.0357"), Plan }.OfType<string>());
 
     /// <summary>One short line of trust state for hovers: offline and failed refresh, never only colour.</summary>
-    public string? StateNote => string.Join(" · ", new[] { IsLive ? null : "接收端离线，显示离线前的数据", ErrorText }.OfType<string>()) is { Length: > 0 } note
+    public string? StateNote => string.Join(" · ", new[] { IsLive ? null : Loc.T("Member.0358"), ErrorText }.OfType<string>()) is { Length: > 0 } note
         ? note
         : null;
 
@@ -128,7 +129,7 @@ public sealed class QuotaMeterViewModel
     public QuotaMeterViewModel(ReceiverQuotaMeter meter, DateTimeOffset snapshotObservedAt, TimeSpan staleAfter, bool live, DateTimeOffset now)
     {
         Id = meter.Id;
-        Label = meter.Label;
+        Label = QuotaText.Label(meter);
         var remaining = QuotaText.Parse(meter.Remaining);
         var limit = meter.Unit == ReceiverQuotaUnits.Percent ? 100d : QuotaText.Parse(meter.Limit);
         Ratio = remaining is { } r && limit is { } l && l > 0 ? r / l : double.NaN;
@@ -153,12 +154,12 @@ public sealed class QuotaMeterViewModel
         ResetText = QuotaText.Reset(meter, now);
         LevelText = Level switch
         {
-            QuotaLevel.Low => "紧张",
-            QuotaLevel.Critical => "告急",
-            QuotaLevel.Exhausted => "已用尽",
+            QuotaLevel.Low => Loc.T("Member.0359"),
+            QuotaLevel.Critical => Loc.T("Member.0360"),
+            QuotaLevel.Exhausted => Loc.T("Member.0361"),
             _ => string.Empty
         };
-        StateText = IsResetPassed ? "已到重置时间" : IsStale ? "过期" : IsOffline ? "离线前" : string.Empty;
+        StateText = IsResetPassed ? Loc.T("Member.0362") : IsStale ? Loc.T("Member.0363") : IsOffline ? Loc.T("Member.0364") : string.Empty;
     }
 
     public string Id { get; }
@@ -186,7 +187,7 @@ public sealed class QuotaMeterViewModel
     public bool HasLevelText => LevelText.Length > 0;
     public string StateText { get; }
     public bool HasStateText => StateText.Length > 0;
-    public string QualityText => IsEstimated ? "估算" : string.Empty;
+    public string QualityText => IsEstimated ? Loc.T("Ui.0099") : string.Empty;
     public bool HasQualityText => IsEstimated;
 
     /// <summary>One short phrase for compact slots: "5 小时 剩 8%".</summary>
@@ -199,38 +200,117 @@ public sealed class QuotaMeterViewModel
 /// <summary>Formatting for receiver quota values; decimal strings are shown as sent (trailing zeros trimmed), never rounded to 0.</summary>
 public static class QuotaText
 {
-    private static readonly string[] Weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    private static string[] Weekdays => [Loc.T("Member.0365"), Loc.T("Member.0366"), Loc.T("Member.0367"), Loc.T("Member.0368"), Loc.T("Member.0369"), Loc.T("Member.0370"), Loc.T("Member.0371")];
 
     public static double? Parse(string? value) =>
         value is not null && double.TryParse(value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var parsed)
             ? parsed
             : null;
 
+    public static string Label(ReceiverQuotaMeter meter)
+    {
+        if (!string.IsNullOrWhiteSpace(meter.LabelKey))
+        {
+            var key = meter.LabelKey.Trim();
+            var subject = string.IsNullOrWhiteSpace(meter.LabelSubject) ? null : meter.LabelSubject.Trim();
+            var resolved = key switch
+            {
+                "five_hours" => Combine(Loc.T("Quota.Label.FiveHours"), subject, subjectFirst: false),
+                "weekly" => Combine(Loc.T("Quota.Label.Weekly"), subject, subjectFirst: false),
+                "group_five_hours" => Combine(Loc.T("Quota.Label.FiveHours"), subject, subjectFirst: true),
+                "group_weekly" => Combine(Loc.T("Quota.Label.Weekly"), subject, subjectFirst: true),
+                "model_quota_five_hours" => $"{Loc.T("Quota.Label.ModelQuota")} · {Loc.T("Quota.Label.FiveHours")}",
+                "model_quota_weekly" => $"{Loc.T("Quota.Label.ModelQuota")} · {Loc.T("Quota.Label.Weekly")}",
+                "primary_quota" => Combine(Loc.T("Quota.Label.Primary"), subject, subjectFirst: false),
+                "secondary_quota" => Combine(Loc.T("Quota.Label.Secondary"), subject, subjectFirst: false),
+                "credits" => Combine(Loc.T("Quota.Label.Credits"), subject, subjectFirst: false),
+                "ai_credits" => Combine(Loc.T("Quota.Label.AiCredits"), subject, subjectFirst: false),
+                "balance" => Combine(Loc.T("Quota.Label.Balance"), subject, subjectFirst: false),
+                _ => null
+            };
+            if (resolved is not null) return resolved;
+            return meter.Label;
+        }
+
+        return LocalizeLegacyLabel(meter.Label);
+    }
+
+    private static string Combine(string baseLabel, string? subject, bool subjectFirst) =>
+        subject is null ? baseLabel : subjectFirst ? $"{subject} · {baseLabel}" : $"{baseLabel} · {subject}";
+
+    private static string LocalizeLegacyLabel(string label)
+    {
+        if (string.IsNullOrWhiteSpace(label)) return label;
+        var trimmed = label.Trim();
+        var direct = MatchLegacyBaseLabel(trimmed);
+        if (direct is not null) return direct;
+
+        var sep = trimmed.IndexOf(" · ", StringComparison.Ordinal);
+        if (sep > 0 && sep + 3 < trimmed.Length && trimmed.IndexOf(" · ", sep + 3, StringComparison.Ordinal) < 0)
+        {
+            var left = trimmed[..sep].Trim();
+            var right = trimmed[(sep + 3)..].Trim();
+            if (left is "模型额度" or "Model quota" && MatchLegacyBaseLabel(right) is { } rightWindow)
+            {
+                return $"{Loc.T("Quota.Label.ModelQuota")} · {rightWindow}";
+            }
+            if (MatchLegacyBaseLabel(left) is { } localizedLeft)
+            {
+                return $"{localizedLeft} · {right}";
+            }
+            if (MatchLegacyBaseLabel(right) is { } localizedRight)
+            {
+                return $"{left} · {localizedRight}";
+            }
+        }
+
+        return label;
+    }
+
+    private static string? MatchLegacyBaseLabel(string token) => token switch
+    {
+        "5 小时" or "5h" => Loc.T("Quota.Label.FiveHours"),
+        "本周" or "Weekly" => Loc.T("Quota.Label.Weekly"),
+        "主要额度" or "Primary quota" => Loc.T("Quota.Label.Primary"),
+        "次要额度" or "Secondary quota" => Loc.T("Quota.Label.Secondary"),
+        "积分" or "Credits" => Loc.T("Quota.Label.Credits"),
+        "AI 积分" or "AI Credits" => Loc.T("Quota.Label.AiCredits"),
+        "余额" or "Balance" => Loc.T("Quota.Label.Balance"),
+        _ => null
+    };
+
     public static string Value(ReceiverQuotaMeter meter)
     {
-        if (meter.Remaining is null) return "未知";
+        if (meter.Remaining is null) return Loc.T("Update.0057");
         var remaining = meter.Remaining;
         var limit = meter.Limit;
         return meter.Unit switch
         {
-            ReceiverQuotaUnits.Percent => $"剩 {Number(remaining, grouped: false)}%",
+            ReceiverQuotaUnits.Percent => Loc.F("Member.0372", Number(remaining, grouped: false)),
             ReceiverQuotaUnits.Currency => $"{meter.Currency} {Number(remaining, grouped: false)}" + (limit is null ? string.Empty : $" / {Number(limit, grouped: false)}"),
-            ReceiverQuotaUnits.Tokens => $"剩 {Tokens(remaining)}" + (limit is null ? string.Empty : $" / {Tokens(limit)}") + " Token",
-            ReceiverQuotaUnits.Requests => $"剩 {Number(remaining)}" + (limit is null ? string.Empty : $" / {Number(limit)}") + " 次",
-            ReceiverQuotaUnits.Credits => Number(remaining) + (limit is null ? string.Empty : $" / {Number(limit)}") + " " + (string.IsNullOrWhiteSpace(meter.UnitLabel) ? "积分" : meter.UnitLabel),
+            ReceiverQuotaUnits.Tokens => Loc.F("Member.0373", Tokens(remaining)) + (limit is null ? string.Empty : $" / {Tokens(limit)}") + " Token",
+            ReceiverQuotaUnits.Requests => Loc.F("Member.0373", Number(remaining)) + (limit is null ? string.Empty : $" / {Number(limit)}") + Loc.T("Member.0374"),
+            ReceiverQuotaUnits.Credits => Number(remaining) + (limit is null ? string.Empty : $" / {Number(limit)}") + " " + FormatCreditUnitLabel(meter.UnitLabel),
             _ => Number(remaining) + (limit is null ? string.Empty : $" / {Number(limit)}")
         };
+    }
+
+    private static string FormatCreditUnitLabel(string? unitLabel)
+    {
+        if (string.IsNullOrWhiteSpace(unitLabel)) return Loc.T("Member.0375");
+        var trimmed = unitLabel.Trim();
+        return trimmed is "积分" or "credits" or "Credits" ? Loc.T("Member.0375") : trimmed;
     }
 
     public static string Reset(ReceiverQuotaMeter meter, DateTimeOffset now)
     {
         if (meter.ResetsAt is not { } reset)
-            return meter.WindowSeconds is { } window and > 0 && meter.Kind == ReceiverQuotaKinds.Window ? $"{Duration(TimeSpan.FromSeconds(window))}滚动窗口" : string.Empty;
-        if (reset <= now) return "已到重置时间，等待刷新";
+            return meter.WindowSeconds is { } window and > 0 && meter.Kind == ReceiverQuotaKinds.Window ? Loc.F("Member.0376", Duration(TimeSpan.FromSeconds(window))) : string.Empty;
+        if (reset <= now) return Loc.T("Member.0377");
         var left = reset - now;
-        if (left < TimeSpan.FromHours(24)) return $"{Duration(left)}后重置";
+        if (left < TimeSpan.FromHours(24)) return Loc.F("Member.0378", Duration(left));
         var local = reset.ToLocalTime();
-        return $"{local.ToString("MM-dd", CultureInfo.InvariantCulture)} {Weekdays[(int)local.DayOfWeek]} {local.ToString("HH:mm", CultureInfo.InvariantCulture)} 重置";
+        return Loc.F("Member.0379", local.ToString("MM-dd", CultureInfo.InvariantCulture), Weekdays[(int)local.DayOfWeek], local.ToString("HH:mm", CultureInfo.InvariantCulture));
     }
 
     public static string When(DateTimeOffset at, DateTimeOffset now)
@@ -243,19 +323,19 @@ public static class QuotaText
 
     public static string Error(string code) => code switch
     {
-        ReceiverQuotaErrorCodes.Unauthorized => "未授权",
-        ReceiverQuotaErrorCodes.RateLimited => "被限流",
-        ReceiverQuotaErrorCodes.Unsupported => "不支持",
-        _ => "暂时取不到"
+        ReceiverQuotaErrorCodes.Unauthorized => Loc.T("Member.0380"),
+        ReceiverQuotaErrorCodes.RateLimited => Loc.T("Member.0381"),
+        ReceiverQuotaErrorCodes.Unsupported => Loc.T("Member.0382"),
+        _ => Loc.T("Member.0383")
     };
 
     /// <summary>"1 小时 5 分" / "45 分" / "不到 1 分"; whole hours only above a day.</summary>
     private static string Duration(TimeSpan span)
     {
-        if (span.TotalDays >= 1 && span.Hours == 0 && span.Minutes == 0) return $"{(int)span.TotalDays} 天";
+        if (span.TotalDays >= 1 && span.Hours == 0 && span.Minutes == 0) return Loc.F("Member.0384", (int)span.TotalDays);
         if (span.TotalHours >= 1)
-            return span.Minutes == 0 ? $"{(int)span.TotalHours} 小时" : $"{(int)span.TotalHours} 小时 {span.Minutes} 分";
-        return span.TotalMinutes >= 1 ? $"{(int)span.TotalMinutes} 分" : "不到 1 分";
+            return span.Minutes == 0 ? Loc.F("Member.0385", (int)span.TotalHours) : Loc.F("Member.0386", (int)span.TotalHours, span.Minutes);
+        return span.TotalMinutes >= 1 ? Loc.F("Member.0387", (int)span.TotalMinutes) : Loc.T("Member.0388");
     }
 
     /// <summary>Trims trailing fractional zeros and groups the integer part; exact for any receiver-legal length.</summary>

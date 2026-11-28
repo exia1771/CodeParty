@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using AngleSharp.Html.Parser;
 using HarnessHub.Client.Data.Connection;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data;
 
@@ -261,61 +262,61 @@ public static partial class WebArtifactPackage
     {
         if (string.IsNullOrEmpty(relativePath))
         {
-            throw new WebArtifactException("作品内文件路径不能为空");
+            throw new WebArtifactException(Loc.T("Preview.0001"));
         }
 
         if (relativePath.Length > MaxRelativePathLength)
         {
-            throw new WebArtifactException($"作品内路径过长（超过 {MaxRelativePathLength} 字符）");
+            throw new WebArtifactException(Loc.F("Preview.0002", MaxRelativePathLength));
         }
 
         if (!IsWellFormedUtf16(relativePath))
         {
-            throw new WebArtifactException("作品内路径包含无效 Unicode 字符");
+            throw new WebArtifactException(Loc.T("Preview.0003"));
         }
 
         if (relativePath.StartsWith('/') || relativePath.EndsWith('/') || relativePath.Contains("//", StringComparison.Ordinal))
         {
-            throw new WebArtifactException($"作品内路径不允许绝对路径或空目录段：{relativePath}");
+            throw new WebArtifactException(Loc.F("Preview.0004", relativePath));
         }
 
         var segments = relativePath.Split('/');
         if (segments.Length > MaxPathDepth)
         {
-            throw new WebArtifactException($"作品目录层级过深（超过 {MaxPathDepth} 层）：{relativePath}");
+            throw new WebArtifactException(Loc.F("Preview.0005", MaxPathDepth, relativePath));
         }
 
         foreach (var segment in segments)
         {
             if (segment.Length == 0 || segment.Length > MaxSegmentLength || segment is "." or "..")
             {
-                throw new WebArtifactException($"作品内路径不允许空段、超长段或目录穿越：{relativePath}");
+                throw new WebArtifactException(Loc.F("Preview.0006", relativePath));
             }
 
             if (ContainsForbiddenPathCharacter(segment))
             {
-                throw new WebArtifactException($"作品内路径包含非法或不可移植字符：{relativePath}");
+                throw new WebArtifactException(Loc.F("Preview.0007", relativePath));
             }
 
             if (segment.EndsWith(' ') || segment.EndsWith('.'))
             {
-                throw new WebArtifactException($"作品内路径不允许以点或空格结尾：{relativePath}");
+                throw new WebArtifactException(Loc.F("Preview.0008", relativePath));
             }
 
             if (IsReservedWindowsSegment(segment))
             {
-                throw new WebArtifactException($"作品内路径包含 Windows 保留名称：{relativePath}");
+                throw new WebArtifactException(Loc.F("Preview.0009", relativePath));
             }
 
             if (IsPrivateOrCredentialSegment(segment))
             {
-                throw new WebArtifactException($"作品内路径包含受保护的私有或凭据项 {segment}：{relativePath}");
+                throw new WebArtifactException(Loc.F("Preview.0010", segment, relativePath));
             }
         }
 
         if (requireHtmlExtension && !HasHtmlExtension(relativePath))
         {
-            throw new WebArtifactException($"作品入口必须是 .html 或 .htm 文件：{relativePath}");
+            throw new WebArtifactException(Loc.F("Preview.0011", relativePath));
         }
 
         return relativePath;
@@ -326,7 +327,7 @@ public static partial class WebArtifactPackage
     {
         if (string.IsNullOrWhiteSpace(packagePath) || !File.Exists(packagePath))
         {
-            throw new WebArtifactException("找不到网页作品文件");
+            throw new WebArtifactException(Loc.T("Preview.0012"));
         }
 
         var limit = ResolveByteLimit(maxArtifactBytes);
@@ -334,12 +335,12 @@ public static partial class WebArtifactPackage
         var info = new FileInfo(packagePath);
         if (info.Length <= 0)
         {
-            throw new WebArtifactException("网页作品文件为空");
+            throw new WebArtifactException(Loc.T("Preview.0013"));
         }
 
         if (info.Length > limit)
         {
-            throw new WebArtifactException($"网页作品超过 {ComposerAttachmentReader.FormatSize(limit)} 单附件上限");
+            throw new WebArtifactException(Loc.F("Preview.0014", ComposerAttachmentReader.FormatSize(limit)));
         }
 
         var raw = File.ReadAllBytes(packagePath);
@@ -352,12 +353,12 @@ public static partial class WebArtifactPackage
         var limit = ResolveByteLimit(maxArtifactBytes);
         if (utf8Bytes.Length == 0)
         {
-            throw new WebArtifactException("网页作品内容为空");
+            throw new WebArtifactException(Loc.T("Preview.0015"));
         }
 
         if (utf8Bytes.Length > limit)
         {
-            throw new WebArtifactException($"网页作品超过 {ComposerAttachmentReader.FormatSize(limit)} 单附件上限");
+            throw new WebArtifactException(Loc.F("Preview.0014", ComposerAttachmentReader.FormatSize(limit)));
         }
 
         // Strict UTF-8 validation matching Receiver TextDecoder('utf-8', { fatal: true }).
@@ -368,7 +369,7 @@ public static partial class WebArtifactPackage
         }
         catch (DecoderFallbackException)
         {
-            throw new WebArtifactException("网页作品不是有效的 UTF-8 编码");
+            throw new WebArtifactException(Loc.T("Preview.0016"));
         }
 
         JsonDocument document;
@@ -383,7 +384,7 @@ public static partial class WebArtifactPackage
         }
         catch (JsonException)
         {
-            throw new WebArtifactException("网页作品 JSON 格式无效");
+            throw new WebArtifactException(Loc.T("Preview.0017"));
         }
 
         using (document)
@@ -391,25 +392,25 @@ public static partial class WebArtifactPackage
             var root = document.RootElement;
             if (!HasExactProperties(root, RequiredManifestFields))
             {
-                throw new WebArtifactException("网页作品清单字段不完整或包含未定义字段");
+                throw new WebArtifactException(Loc.T("Preview.0018"));
             }
 
             var format = RequireString(root, "format");
             if (!string.Equals(format, FormatId, StringComparison.Ordinal))
             {
-                throw new WebArtifactException($"不支持的网页作品格式：{format}");
+                throw new WebArtifactException(Loc.F("Preview.0019", format));
             }
 
             var artifactId = RequireString(root, "artifact_id");
             if (!LowercaseUuidPattern().IsMatch(artifactId))
             {
-                throw new WebArtifactException("网页作品 artifact_id 必须是规范小写 UUID");
+                throw new WebArtifactException(Loc.T("Preview.0020"));
             }
 
             var revision = RequireString(root, "revision");
             if (!Sha256HexPattern().IsMatch(revision))
             {
-                throw new WebArtifactException("网页作品 revision 不是有效的小写 SHA-256");
+                throw new WebArtifactException(Loc.T("Preview.0021"));
             }
 
             string? parentRevision = null;
@@ -417,13 +418,13 @@ public static partial class WebArtifactPackage
             {
                 if (parentProperty.ValueKind != JsonValueKind.String)
                 {
-                    throw new WebArtifactException("网页作品 parent_revision 必须是字符串或 null");
+                    throw new WebArtifactException(Loc.T("Preview.0022"));
                 }
 
                 parentRevision = parentProperty.GetString();
                 if (string.IsNullOrEmpty(parentRevision) || !Sha256HexPattern().IsMatch(parentRevision))
                 {
-                    throw new WebArtifactException("网页作品 parent_revision 不是有效的小写 SHA-256");
+                    throw new WebArtifactException(Loc.T("Preview.0023"));
                 }
             }
 
@@ -435,18 +436,18 @@ public static partial class WebArtifactPackage
             var filesElement = root.GetProperty("files");
             if (filesElement.ValueKind != JsonValueKind.Array)
             {
-                throw new WebArtifactException("网页作品缺少 files 列表");
+                throw new WebArtifactException(Loc.T("Preview.0024"));
             }
 
             var fileCount = filesElement.GetArrayLength();
             if (fileCount == 0)
             {
-                throw new WebArtifactException("网页作品不包含任何文件");
+                throw new WebArtifactException(Loc.T("Preview.0025"));
             }
 
             if (fileCount > MaxFileCount)
             {
-                throw new WebArtifactException($"网页作品文件数过多（{fileCount} > {MaxFileCount}）");
+                throw new WebArtifactException(Loc.F("Preview.0026", fileCount, MaxFileCount));
             }
 
             var rawDecodedLimit = (limit * 3) / 4;
@@ -460,7 +461,7 @@ public static partial class WebArtifactPackage
             {
                 if (!HasExactProperties(item, RequiredFileFields))
                 {
-                    throw new WebArtifactException("网页作品文件项字段不完整或包含未定义字段");
+                    throw new WebArtifactException(Loc.T("Preview.0027"));
                 }
 
                 var relativePath = ValidateRelativePath(RequireString(item, "path"));
@@ -469,12 +470,12 @@ public static partial class WebArtifactPackage
                     var cmp = string.CompareOrdinal(previousPath, relativePath);
                     if (cmp == 0)
                     {
-                        throw new WebArtifactException($"网页作品存在重复路径：{relativePath}");
+                        throw new WebArtifactException(Loc.F("Preview.0028", relativePath));
                     }
 
                     if (cmp > 0)
                     {
-                        throw new WebArtifactException($"网页作品文件列表未按路径字典序排列：{relativePath}");
+                        throw new WebArtifactException(Loc.F("Preview.0029", relativePath));
                     }
                 }
 
@@ -484,25 +485,25 @@ public static partial class WebArtifactPackage
                 var sizeProp = item.GetProperty("size");
                 if (sizeProp.ValueKind != JsonValueKind.Number || !sizeProp.TryGetInt64(out var declaredSize) || declaredSize < 0)
                 {
-                    throw new WebArtifactException($"作品文件 size 无效：{relativePath}");
+                    throw new WebArtifactException(Loc.F("Preview.0030", relativePath));
                 }
 
                 if (declaredSize > rawDecodedLimit)
                 {
-                    throw new WebArtifactException($"作品内单文件超过上限：{relativePath}");
+                    throw new WebArtifactException(Loc.F("Preview.0031", relativePath));
                 }
 
                 var declaredSha = RequireString(item, "sha256");
                 if (!Sha256HexPattern().IsMatch(declaredSha))
                 {
-                    throw new WebArtifactException($"作品文件 sha256 格式无效：{relativePath}");
+                    throw new WebArtifactException(Loc.F("Preview.0032", relativePath));
                 }
 
                 var base64 = RequireString(item, "content_base64", allowEmpty: true);
                 var expectedBase64Len = ((declaredSize + 2) / 3) * 4;
                 if (base64.Length != expectedBase64Len)
                 {
-                    throw new WebArtifactException($"作品文件 base64 编码长度不规范：{relativePath}");
+                    throw new WebArtifactException(Loc.F("Preview.0033", relativePath));
                 }
 
                 byte[] decoded;
@@ -512,24 +513,24 @@ public static partial class WebArtifactPackage
                 }
                 catch (FormatException)
                 {
-                    throw new WebArtifactException($"作品文件 content_base64 解码失败：{relativePath}");
+                    throw new WebArtifactException(Loc.F("Preview.0034", relativePath));
                 }
 
                 if (decoded.LongLength != declaredSize || !string.Equals(Convert.ToBase64String(decoded), base64, StringComparison.Ordinal))
                 {
-                    throw new WebArtifactException($"作品文件长度或 base64 编码不匹配：{relativePath}");
+                    throw new WebArtifactException(Loc.F("Preview.0035", relativePath));
                 }
 
                 totalDecoded += decoded.LongLength;
                 if (totalDecoded > rawDecodedLimit)
                 {
-                    throw new WebArtifactException($"网页作品解包总大小超过 {ComposerAttachmentReader.FormatSize(limit)} 限制");
+                    throw new WebArtifactException(Loc.F("Preview.0036", ComposerAttachmentReader.FormatSize(limit)));
                 }
 
                 var actualSha = Convert.ToHexStringLower(SHA256.HashData(decoded));
                 if (!string.Equals(actualSha, declaredSha, StringComparison.Ordinal))
                 {
-                    throw new WebArtifactException($"作品文件 SHA-256 校验失败：{relativePath}");
+                    throw new WebArtifactException(Loc.F("Preview.0037", relativePath));
                 }
 
                 if (string.Equals(relativePath, entry, StringComparison.Ordinal))
@@ -542,7 +543,7 @@ public static partial class WebArtifactPackage
 
             if (!hasEntry)
             {
-                throw new WebArtifactException($"作品入口文件不在 files 列表中：{entry}");
+                throw new WebArtifactException(Loc.F("Preview.0038", entry));
             }
 
             var computedRevision = ComputeRevision(
@@ -552,7 +553,7 @@ public static partial class WebArtifactPackage
                 entries.Select(f => (f.RelativePath, f.Size, f.Sha256)));
             if (!string.Equals(computedRevision, revision, StringComparison.Ordinal))
             {
-                throw new WebArtifactException("网页作品 revision 完整性校验失败");
+                throw new WebArtifactException(Loc.T("Preview.0039"));
             }
 
             return new ParsedWebArtifact(artifactId, revision, parentRevision, title, entry, entries, totalDecoded);
@@ -634,19 +635,19 @@ public static partial class WebArtifactPackage
     {
         if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
         {
-            throw new WebArtifactException("找不到 HTML 文件");
+            throw new WebArtifactException(Loc.T("Preview.0040"));
         }
 
         EnsureNoReparsePoint(sourcePath);
         var info = new FileInfo(sourcePath);
         if (info.Length <= 0)
         {
-            throw new WebArtifactException("HTML 文件为空");
+            throw new WebArtifactException(Loc.T("Preview.0041"));
         }
 
         if (info.Length > MaxSingleFileBytes)
         {
-            throw new WebArtifactException($"HTML 文件超过 {ComposerAttachmentReader.FormatSize(MaxSingleFileBytes)} 上限");
+            throw new WebArtifactException(Loc.F("Preview.0042", ComposerAttachmentReader.FormatSize(MaxSingleFileBytes)));
         }
 
         var bytes = File.ReadAllBytes(sourcePath);
@@ -662,12 +663,12 @@ public static partial class WebArtifactPackage
         ArgumentNullException.ThrowIfNull(bytes);
         if (bytes.Length == 0)
         {
-            throw new WebArtifactException("HTML 文件为空");
+            throw new WebArtifactException(Loc.T("Preview.0041"));
         }
 
         if (bytes.LongLength > MaxSingleFileBytes)
         {
-            throw new WebArtifactException($"HTML 文件超过 {ComposerAttachmentReader.FormatSize(MaxSingleFileBytes)} 上限");
+            throw new WebArtifactException(Loc.F("Preview.0042", ComposerAttachmentReader.FormatSize(MaxSingleFileBytes)));
         }
 
         var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -730,7 +731,7 @@ public static partial class WebArtifactPackage
         var limit = maxBytes < 1 ? MaxRemoteSingleHtmlBytes : Math.Min(MaxSingleFileBytes, maxBytes);
         if (bytes.LongLength > limit)
         {
-            throw new WebArtifactException($"HTML 文件超过 {ComposerAttachmentReader.FormatSize(limit)} 上限");
+            throw new WebArtifactException(Loc.F("Preview.0042", ComposerAttachmentReader.FormatSize(limit)));
         }
 
         var safeFileName = SafeSingleHtmlFileName(displayName);
@@ -824,7 +825,7 @@ public static partial class WebArtifactPackage
     {
         if (string.IsNullOrWhiteSpace(rootDirectory) || !Directory.Exists(rootDirectory))
         {
-            throw new WebArtifactException("作品目录不存在");
+            throw new WebArtifactException(Loc.T("Preview.0043"));
         }
 
         var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootDirectory));
@@ -834,7 +835,7 @@ public static partial class WebArtifactPackage
         var entryFullPath = ResolveContainedPath(fullRoot, entry);
         if (!File.Exists(entryFullPath))
         {
-            throw new WebArtifactException($"找不到作品入口文件：{entry}");
+            throw new WebArtifactException(Loc.F("Preview.0044", entry));
         }
 
         EnsureNoReparsePointChain(fullRoot, entryFullPath);
@@ -853,7 +854,7 @@ public static partial class WebArtifactPackage
             {
                 if ((entryInfo.Attributes & FileAttributes.ReparsePoint) != 0)
                 {
-                    throw new WebArtifactException($"作品目录包含符号链接，已拒绝预览：{entryInfo.Name}");
+                    throw new WebArtifactException(Loc.F("Preview.0045", entryInfo.Name));
                 }
 
                 if (entryInfo.Name.Equals(VerifiedMarkerFile, StringComparison.OrdinalIgnoreCase)
@@ -866,7 +867,7 @@ public static partial class WebArtifactPackage
                 {
                     if (IsPrivateOrCredentialSegment(dir.Name))
                     {
-                        throw new WebArtifactException($"作品目录包含受保护目录，已拒绝预览：{dir.Name}");
+                        throw new WebArtifactException(Loc.F("Preview.0046", dir.Name));
                     }
 
                     pending.Push(dir.FullName);
@@ -875,7 +876,7 @@ public static partial class WebArtifactPackage
                 {
                     if (files.Count >= MaxFileCount)
                     {
-                        throw new WebArtifactException($"作品目录文件数超过上限（{MaxFileCount}）");
+                        throw new WebArtifactException(Loc.F("Preview.0047", MaxFileCount));
                     }
 
                     var relative = Path.GetRelativePath(fullRoot, file.FullName).Replace('\\', '/');
@@ -884,7 +885,7 @@ public static partial class WebArtifactPackage
                     totalBytes += file.Length;
                     if (totalBytes > maxDecoded)
                     {
-                        throw new WebArtifactException($"作品目录总大小超过 {ComposerAttachmentReader.FormatSize(MaxPackageBytes)} 限制");
+                        throw new WebArtifactException(Loc.F("Preview.0048", ComposerAttachmentReader.FormatSize(MaxPackageBytes)));
                     }
 
                     files.Add(new WebPreviewSourceFile(relative, file.FullName, file.Length));
@@ -902,7 +903,7 @@ public static partial class WebArtifactPackage
     {
         if (string.IsNullOrWhiteSpace(parentDirectory) || WorkspaceIndex.IsPrivatePath(parentDirectory))
         {
-            throw new WebArtifactException("无效的保存目录");
+            throw new WebArtifactException(Loc.T("Preview.0049"));
         }
 
         var folderBaseName = SanitizeFolderName(artifact.Title, $"web-artifact-{artifact.Summary.ShortRevision}");
@@ -917,7 +918,7 @@ public static partial class WebArtifactPackage
     {
         if (string.IsNullOrWhiteSpace(parentDirectory) || WorkspaceIndex.IsPrivatePath(parentDirectory))
         {
-            throw new WebArtifactException("无效的保存目录");
+            throw new WebArtifactException(Loc.T("Preview.0049"));
         }
 
         var folderBaseName = SanitizeFolderName(preview.Title, "web-artifact");
@@ -983,14 +984,14 @@ public static partial class WebArtifactPackage
         {
             if (string.IsNullOrWhiteSpace(fullPath) || !File.Exists(fullPath))
             {
-                return (null, "找不到该文件");
+                return (null, Loc.T("Preview.0050"));
             }
 
             EnsureNoReparsePoint(fullPath);
             var info = new FileInfo(fullPath);
             if (info.Length > MaxSourceViewBytes)
             {
-                return (null, $"文件较大（{ComposerAttachmentReader.FormatSize(info.Length)}），超出源码预览上限，请另存后用编辑器查看。");
+                return (null, Loc.F("Preview.0051", ComposerAttachmentReader.FormatSize(info.Length)));
             }
 
             var bytes = File.ReadAllBytes(fullPath);
@@ -1001,19 +1002,19 @@ public static partial class WebArtifactPackage
             }
             catch (DecoderFallbackException)
             {
-                return (null, $"此文件为二进制或非 UTF-8 编码（{ComposerAttachmentReader.FormatSize(bytes.LongLength)}），请另存后查看。");
+                return (null, Loc.F("Preview.0052", ComposerAttachmentReader.FormatSize(bytes.LongLength)));
             }
 
             if (text.Any(ch => char.IsControl(ch) && ch is not '\r' and not '\n' and not '\t'))
             {
-                return (null, $"此文件为二进制内容（{ComposerAttachmentReader.FormatSize(bytes.LongLength)}），请另存后查看。");
+                return (null, Loc.F("Preview.0053", ComposerAttachmentReader.FormatSize(bytes.LongLength)));
             }
 
             return (text.TrimStart('\uFEFF'), null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or WebArtifactException)
         {
-            return (null, $"无法读取文件源码：{exception.Message}");
+            return (null, Loc.F("Preview.0054", exception.Message));
         }
     }
 
@@ -1024,7 +1025,7 @@ public static partial class WebArtifactPackage
         var prefix = fullRoot + Path.DirectorySeparatorChar;
         if (!combined.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
         {
-            throw new WebArtifactException($"路径超出作品目录边界：{relativePosixPath}");
+            throw new WebArtifactException(Loc.F("Preview.0055", relativePosixPath));
         }
 
         return combined;
@@ -1033,7 +1034,7 @@ public static partial class WebArtifactPackage
     private static long ResolveByteLimit(long? requested)
     {
         if (requested is null) return MaxPackageBytes;
-        if (requested.Value < 1) throw new WebArtifactException("网页作品大小上限无效");
+        if (requested.Value < 1) throw new WebArtifactException(Loc.T("Preview.0056"));
         return Math.Min(MaxPackageBytes, requested.Value);
     }
 
@@ -1050,7 +1051,7 @@ public static partial class WebArtifactPackage
             {
                 if (!string.Equals(existing.Path, prefix, StringComparison.Ordinal) || existing.IsFile || isFile)
                 {
-                    throw new WebArtifactException($"网页作品含有冲突或重复路径：{relativePath}");
+                    throw new WebArtifactException(Loc.F("Preview.0057", relativePath));
                 }
             }
             else
@@ -1082,7 +1083,7 @@ public static partial class WebArtifactPackage
             || value.Any(char.IsControl)
             || !string.Equals(value.Trim(), value, StringComparison.Ordinal))
         {
-            throw new WebArtifactException("网页作品 title 必须是 1–200 字符且不含控制字符或首尾空白");
+            throw new WebArtifactException(Loc.T("Preview.0058"));
         }
 
         return value;
@@ -1178,7 +1179,7 @@ public static partial class WebArtifactPackage
         var attributes = File.GetAttributes(path);
         if ((attributes & FileAttributes.ReparsePoint) != 0)
         {
-            throw new WebArtifactException("检测到符号链接，已拒绝访问");
+            throw new WebArtifactException(Loc.T("Preview.0059"));
         }
     }
 
@@ -1193,7 +1194,7 @@ public static partial class WebArtifactPackage
             var parent = Path.GetDirectoryName(current);
             if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
             {
-                throw new WebArtifactException("路径脱离作品目录");
+                throw new WebArtifactException(Loc.T("Preview.0060"));
             }
 
             current = Path.TrimEndingDirectorySeparator(parent);
@@ -1204,13 +1205,13 @@ public static partial class WebArtifactPackage
     {
         if (!parent.TryGetProperty(propertyName, out var prop) || prop.ValueKind != JsonValueKind.String)
         {
-            throw new WebArtifactException($"网页作品缺少字符串字段 {propertyName}");
+            throw new WebArtifactException(Loc.F("Preview.0061", propertyName));
         }
 
         var value = prop.GetString() ?? string.Empty;
         if (!allowEmpty && string.IsNullOrWhiteSpace(value))
         {
-            throw new WebArtifactException($"网页作品字段 {propertyName} 不能为空");
+            throw new WebArtifactException(Loc.F("Preview.0062", propertyName));
         }
 
         return value;

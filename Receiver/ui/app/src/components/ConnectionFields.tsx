@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api } from '../api.ts';
+import { t } from '../i18n.ts';
 import { Field } from './ui.tsx';
 import type { Integration } from '../types.ts';
 
@@ -19,8 +20,8 @@ export function HubAddressField({ value, onChange, optional = false, disabled = 
 }) {
   const invalid = value.trim() ? !hubAddress(value) : !optional;
   return (
-    <Field label="Hub 地址" hint={optional ? '留空使用管理器的默认地址。' : undefined}
-      error={invalid ? '请输入完整的 HTTP 或 HTTPS 地址。' : null}>
+    <Field label={t('Hub 地址', 'Hub URL')} hint={optional ? t('留空使用管理器的默认地址。', 'Leave blank to use the manager default.') : undefined}
+      error={invalid ? t('请输入完整的 HTTP 或 HTTPS 地址。', 'Enter a full HTTP or HTTPS URL.') : null}>
       <input class="input mono" type="url" value={value} placeholder="https://hub.example.com" spellcheck={false} disabled={disabled}
         onInput={event => onChange(event.currentTarget.value)} />
     </Field>
@@ -46,18 +47,18 @@ export function HarnessProgramField({ integration, value, onChange, optional, di
 
   const custom = editingPath || Boolean(value && !candidates.some(item => item.path === value));
   return (<>
-    <Field label={`${integration.name} 程序位置`}>
+    <Field label={t(`${integration.name} 程序位置`, `${integration.name} executable`)}>
       <select class="input" value={custom ? 'custom' : value} disabled={disabled} onChange={event => {
         const choice = event.currentTarget.value;
         setEditingPath(choice === 'custom');
         if (choice !== 'custom') onChange(choice);
       }}>
-        {optional && <option value="">自动查找</option>}
+        {optional && <option value="">{t('自动查找', 'Auto-detect')}</option>}
         {candidates.map(item => <option key={item.path} value={item.path}>{item.label} — {item.path}</option>)}
-        <option value="custom">手动填写路径</option>
+        <option value="custom">{t('手动填写路径', 'Enter path manually')}</option>
       </select>
     </Field>
-    {custom && <Field label="程序文件或所在目录的绝对路径" hint={optional ? '留空自动查找。' : undefined}>
+    {custom && <Field label={t('程序文件或所在目录的绝对路径', 'Absolute path to executable or its directory')} hint={optional ? t('留空自动查找。', 'Leave blank to auto-detect.') : undefined}>
       <input class="input mono" value={value} autoComplete="off" spellcheck={false} disabled={disabled}
         onInput={event => onChange(event.currentTarget.value)} />
     </Field>}

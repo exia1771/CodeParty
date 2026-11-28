@@ -1,10 +1,11 @@
+using HarnessHub.Client.Localization;
 namespace HarnessHub.Client.ViewModels;
 
 /// <summary>
 /// A confirmation shown in its own popup window (2026-11-06 用户：“以后所有的确认框都是弹出窗口确认而不是内联”).
 /// <paramref name="Submit"/> runs after the user confirms; null closes the window, a message keeps it open with the reason.
 /// </summary>
-public sealed record ConfirmRequest(string Title, string Message, string ConfirmText, Func<Task<string?>> Submit, string BusyText = "正在删除…");
+public sealed record ConfirmRequest(string Title, string Message, string ConfirmText, Func<Task<string?>> Submit, string? BusyText = null);
 
 /// <summary>
 /// The small "really delete?" box before a friend, group or conversation goes away. It states what
@@ -14,7 +15,7 @@ public sealed class DeleteConfirmViewModel : FormViewModel
 {
     private string title = string.Empty;
     private string message = string.Empty;
-    private string confirmText = "删除";
+    private string confirmText = Loc.T("Common.Delete");
 
     public string Title
     {

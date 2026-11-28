@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -103,7 +104,7 @@ public static partial class CodeHighlighter
     public static string Label(string? info)
     {
         var value = FirstWord(info);
-        if (string.IsNullOrEmpty(value)) return "代码";
+        if (string.IsNullOrEmpty(value)) return Loc.T("Ui.0001");
         return value.Length > 24 ? value[..24] : value;
     }
 

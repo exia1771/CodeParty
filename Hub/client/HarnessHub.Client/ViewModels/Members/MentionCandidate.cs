@@ -1,5 +1,6 @@
 using System.IO;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -78,17 +79,17 @@ public sealed class MentionCandidate
                 return string.IsNullOrWhiteSpace(ext.Description) ? disambiguator : $"{ext.Description} · {disambiguator}";
             }
             if (Branch is not null) return Branch.ReferenceSubtitle;
-            return Path.GetDirectoryName(RelativePath!.TrimEnd('/')) is { Length: > 0 } directory ? directory.Replace('\\', '/') : "文件夹根目录";
+            return Path.GetDirectoryName(RelativePath!.TrimEnd('/')) is { Length: > 0 } directory ? directory.Replace('\\', '/') : Loc.T("Member.0335");
         }
     }
 
     /// <summary>Text written into the composer after "@".</summary>
     public string InsertText => Member?.Name ?? Extension?.DisplayName ?? Branch?.Title ?? RelativePath!;
 
-    public string AccessibleName => Member is not null ? $"好友 {Member.Name}"
+    public string AccessibleName => Member is not null ? Loc.F("Member.0336", Member.Name)
         : Extension is not null ? Extension.AccessibleName
-        : Branch is not null ? $"会话分支 {Branch.Title}，{Branch.MetaText}"
-        : $"{(RelativePath!.EndsWith('/') ? "文件夹" : "文件")} {RelativePath}";
+        : Branch is not null ? Loc.F("Member.0337", Branch.Title, Branch.MetaText)
+        : $"{(RelativePath!.EndsWith('/') ? Loc.T("Member.0338") : Loc.T("Background.0052"))} {RelativePath}";
 
     public string Glyph => Extension is not null ? Extension.Glyph
         : Member is not null || Branch is not null ? string.Empty

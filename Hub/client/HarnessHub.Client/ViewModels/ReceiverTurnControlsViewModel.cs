@@ -6,6 +6,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -27,6 +28,7 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
     private bool polling;
     private bool paused;
     private string? error;
+    private Guid? errorTargetMembershipId;
     private string? unsupportedMessage;
     private IReadOnlyList<MemberView> ownMembers = [];
     private Guid? branchScope;
@@ -46,6 +48,7 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
                 ObserveMember(item, ownMembers.FirstOrDefault(member => member.MembershipId == item.View.MembershipId));
             RaiseState(); UpdatePoll();
         };
+        ObserveLanguage<ReceiverTurnControlsViewModel>(static self => self.RaiseState());
     }
     public ObservableCollection<ReceiverTurnTargetItem> Targets { get; } = [];
     public ObservableCollection<ReceiverTurnStatusItem> StatusRows { get; } = [];
@@ -88,15 +91,21 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
                     report.Activity is ReceiverActivities.Responding or ReceiverActivities.WaitingUser).Select(member => (Id: member.MembershipId, Name: member.Name)))
                 .Concat(observations.Values.Where(item => item.View.State == "requested" || IsPausedEntry(item) || IsResumePending(item.View)).Select(item => (Id: item.View.MembershipId, Name: item.Label)))
                 .DistinctBy(item => item.Id).Select(item => item.Name).ToArray();
-            return string.Join("、", names.Take(2)) + (names.Length > 2 ? $" 等 {names.Length} 位" : string.Empty);
+            return string.Join("、", names.Take(2)) + (names.Length > 2 ? Loc.F("Member.0058", names.Length) : string.Empty);
         }
     }
+    public bool IsCompactWaitingResponse =>
+        !ownMembers.Any(member => IsLive(member) && !ReceiverTurnFacts.IsPauseCurrent(member) && !ReceiverTurnFacts.IsConfirmedEnded(member) && member.Receiver?.Activity is ReceiverActivities.Responding or ReceiverActivities.WaitingUser)
+        && !observations.Values.Any(item => item.View.State == "requested")
+        && !Targets.Any(IsTargetLive)
+        && observations.Values.Any(item => IsResumePending(item.View));
     public string CompactStateText => ownMembers.Any(member => IsLive(member) && !ReceiverTurnFacts.IsPauseCurrent(member) && !ReceiverTurnFacts.IsConfirmedEnded(member) && member.Receiver?.Activity == ReceiverActivities.Responding)
-        ? "思考中" : ownMembers.Any(member => IsLive(member) && !ReceiverTurnFacts.IsPauseCurrent(member) && !ReceiverTurnFacts.IsConfirmedEnded(member) && member.Receiver?.Activity == ReceiverActivities.WaitingUser)
-            ? "等你决定" : observations.Values.Any(item => item.View.State == "requested") ? "暂停待确认" : Targets.Any(IsTargetLive) ? "处理中"
-            : observations.Values.Any(item => IsResumePending(item.View)) ? "等待回应" : observations.Values.Any(IsPausedEntry) ? "已暂停" : "状态";
+        ? Loc.T("Usage.0031") : ownMembers.Any(member => IsLive(member) && !ReceiverTurnFacts.IsPauseCurrent(member) && !ReceiverTurnFacts.IsConfirmedEnded(member) && member.Receiver?.Activity == ReceiverActivities.WaitingUser)
+            ? Loc.T("Member.0059") : observations.Values.Any(item => item.View.State == "requested") ? Loc.T("Member.0060") : Targets.Any(IsTargetLive) ? Loc.T("Member.0061")
+            : observations.Values.Any(item => IsResumePending(item.View)) ? Loc.T("Member.0062") : observations.Values.Any(IsPausedEntry) ? Loc.T("Member.0063") : Loc.T("Member.0064");
     public bool IsBusy { get => isBusy; private set { SetProperty(ref isBusy, value); RaiseState(); } }
-    public string? Error { get => error; private set { SetProperty(ref error, value); OnPropertyChanged(nameof(IsVisible)); } }
+    public string? Error { get => error; private set { if (value is null) errorTargetMembershipId = null; SetProperty(ref error, value); OnPropertyChanged(nameof(IsVisible)); } }
+    internal string? ErrorFor(Guid? membershipId) => membershipId is { } id && errorTargetMembershipId == id ? Error : null;
     public string? UnsupportedMessage => unsupportedMessage;
     public string TargetLabel => SelectedTarget?.Label ?? string.Empty;
     public string OtherResultsText
@@ -109,22 +118,22 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
                     ? item.ProjectId != selected.View.ProjectId || !Matches(item.View, selected.View)
                     : item != latest)
                 .OrderByDescending(item => item.View.RequestedAt).Take(3)
-                .Select(item => item.Label + " · " + (item.View.State == "requested" ? string.Empty : $"上次停止结果 {item.View.RequestedAt.ToLocalTime():HH:mm} · ") + DescribeObservation(item)));
+                .Select(item => item.Label + " · " + (item.View.State == "requested" ? string.Empty : Loc.F("Member.0065", item.View.RequestedAt.ToLocalTime())) + DescribeObservation(item)));
         }
     }
-    public string StopButtonText => SelectedStop?.State == "requested" ? "停止请求中" : "停止思考";
+    public string StopButtonText => SelectedStop?.State == "requested" ? Loc.T("Member.0066") : Loc.T("Member.0067");
     public string StatusText
     {
         get
         {
-            if (IsBusy) return "正在发送停止请求…";
+            if (IsBusy) return Loc.T("Member.0068");
             if (SelectedTarget is { } target)
             {
                 if (SelectedStop is { } stop) return observations.TryGetValue(stop.RequestId, out var observed) ? DescribeObservation(observed) : Describe(stop);
-                return target.View.CanStop ? "当前这一轮仍在进行，可请求停止。" : "当前接入端暂时不能停止这一轮。";
+                return target.View.CanStop ? Loc.T("Member.0069") : Loc.T("Member.0070");
             }
             var latest = observations.Values.OrderByDescending(item => item.View.RequestedAt).FirstOrDefault();
-            return latest is null ? string.Empty : latest.Label + " · " + (latest.View.State == "requested" ? string.Empty : "上次停止结果：") + DescribeObservation(latest);
+            return latest is null ? string.Empty : latest.Label + " · " + (latest.View.State == "requested" ? string.Empty : Loc.T("Member.0071")) + DescribeObservation(latest);
         }
     }
     private ReceiverTurnStopView? SelectedStop => SelectedTarget is not { } target ? null :
@@ -179,7 +188,7 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
             receiver.Activity is ReceiverActivities.Responding or ReceiverActivities.WaitingUser &&
             (receiver.ActiveTurn is null || receiver.Capabilities?.GetValueOrDefault(ReceiverCapabilityKeys.TurnControls)?.State != ReceiverCapabilityStates.Supported))
             .Select(member => member.Name).ToArray();
-        unsupportedMessage = unsupported.Length == 0 ? null : string.Join("、", unsupported) + " 的接入端暂不支持停止当前思考。";
+        unsupportedMessage = unsupported.Length == 0 ? null : string.Join("、", unsupported) + Loc.T("Member.0072");
         UpdatePoll();
         OnPropertyChanged(nameof(SelectedTarget));
         RaiseState();
@@ -258,7 +267,7 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
             UpdatePoll();
             if (Refresh is not null) await Refresh();
         }
-        catch (Exception exception) { if (!lifetime.IsCancellationRequested && scopeVersion == branchScopeVersion) Error = target.Label + "：" + UiError.From(exception).Message; }
+        catch (Exception exception) { if (!lifetime.IsCancellationRequested && scopeVersion == branchScopeVersion) { errorTargetMembershipId = view.MembershipId; Error = target.Label + "：" + UiError.From(exception).Message; } }
         finally { IsBusy = false; }
     }
     internal bool CanResume(ReceiverTurnStopView stop) => !IsBusy && !lifetime.IsCancellationRequested &&
@@ -283,7 +292,7 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
             UpdatePoll();
             if (Refresh is not null) await Refresh();
         }
-        catch (Exception exception) { if (!lifetime.IsCancellationRequested && scopeVersion == branchScopeVersion) Error = observation.Label + "：" + UiError.From(exception).Message; }
+        catch (Exception exception) { if (!lifetime.IsCancellationRequested && scopeVersion == branchScopeVersion) { errorTargetMembershipId = stop.MembershipId; Error = observation.Label + "：" + UiError.From(exception).Message; } }
         finally { IsBusy = false; }
     }
     private void Remember(Guid scope, string label, ReceiverTurnStopView view)
@@ -302,15 +311,15 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
         }
         if (observed.View.State != "requested") return;
         var report = member?.Receiver;
-        var notice = member is null || member.Archived ? "好友已离开此会话，原轮停止尚未确认。"
+        var notice = member is null || member.Archived ? Loc.T("Member.0073")
             : member.ParticipationConnectorId != observed.View.ConnectorId ||
                 report?.ReceiverInstanceId is { } instance && instance != observed.View.ReceiverInstanceId ||
                 member.Workspace is { } workspace && workspace.Generation != observed.View.Generation
-                ? "接收端或会话已更换，原轮停止尚未确认。"
+                ? Loc.T("Member.0074")
             : report is null || report.Status != ReceiverStatuses.Live || report.ExpiresAt <= DateTimeOffset.UtcNow
-                ? "接收端当前离线，原轮停止尚未确认。"
+                ? Loc.T("Member.0075")
             : report.ActiveTurn is null || report.ActiveTurn.ExecutionId != observed.View.ExecutionId || report.ActiveTurn.ActionId != observed.View.ActionId
-                ? "原轮已不在当前上报中，停止结果仍待接入端确认。"
+                ? Loc.T("Member.0076")
             : null;
         observations[observed.View.RequestId] = observed with { Notice = notice };
     }
@@ -343,7 +352,7 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
             if (!lifetime.IsCancellationRequested) { UpdatePoll(); RaiseState(); }
         }
         catch (OperationCanceledException) { }
-        catch (Exception exception) { if (!lifetime.IsCancellationRequested) Error = UiError.From(exception).Message; }
+        catch (Exception exception) { if (!lifetime.IsCancellationRequested) { errorTargetMembershipId = null; Error = UiError.From(exception).Message; } }
         finally { polling = false; }
     }
     public void SetPaused(bool value) { paused = value; if (!value) RaiseState(); UpdatePoll(); }
@@ -362,7 +371,7 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
         OnPropertyChanged(nameof(TargetLabel)); OnPropertyChanged(nameof(StatusText)); OnPropertyChanged(nameof(StopButtonText));
         OnPropertyChanged(nameof(UnsupportedMessage)); OnPropertyChanged(nameof(CanStop));
         OnPropertyChanged(nameof(OtherResultsText));
-        OnPropertyChanged(nameof(IsCompactVisible)); OnPropertyChanged(nameof(CompactNamesText)); OnPropertyChanged(nameof(CompactStateText));
+        OnPropertyChanged(nameof(IsCompactVisible)); OnPropertyChanged(nameof(IsCompactWaitingResponse)); OnPropertyChanged(nameof(CompactNamesText)); OnPropertyChanged(nameof(CompactStateText));
         CommandManager.InvalidateRequerySuggested();
     }
     private void RefreshRows()
@@ -373,21 +382,21 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
             var stop = StopFor(target);
             var member = ownMembers.FirstOrDefault(member => member.MembershipId == target.View.MembershipId);
             var receiver = member is null ? null : ContractMapping.ToReceiver(member);
-            var activity = receiver?.IsRetrying == true ? "连不上服务，重试中" : receiver?.IsResponding == true ? "思考中" : receiver?.Headline ?? "处理中";
+            var activity = receiver?.IsRetrying == true ? Loc.T("Member.0077") : receiver?.IsResponding == true ? Loc.T("Usage.0031") : receiver?.Headline ?? Loc.T("Member.0061");
             var state = stop is not null ? observations.TryGetValue(stop.RequestId, out var observed) ? DescribeObservation(observed) : Describe(stop)
-                : !IsTargetLive(target) ? "接入端状态已过期或会话已更换，当前执行待确认。"
-                : target.View.CanStop ? activity : activity + " · 当前接入端暂时无法停止这一轮。";
+                : !IsTargetLive(target) ? Loc.T("Member.0078")
+                : target.View.CanStop ? activity : activity + Loc.T("Member.0079");
             desired.Add(($"active:{target.View.MembershipId:N}:{target.View.ActiveTurn.ExecutionId:N}:{target.View.ActiveTurn.ActionId}", target.Label, state, target, stop is not null && IsCurrentPause(stop) ? stop : null));
         }
         foreach (var member in ownMembers.Where(member => IsLive(member) && !ReceiverTurnFacts.IsPauseCurrent(member) && !ReceiverTurnFacts.IsConfirmedEnded(member) && member.Receiver is { } report &&
             report.Activity is ReceiverActivities.Responding or ReceiverActivities.WaitingUser &&
             !Targets.Any(target => target.View.MembershipId == member.MembershipId)))
-            desired.Add(($"unsupported:{member.MembershipId:N}", member.Name, "当前接入端不支持暂停本轮思考。", null, null));
+            desired.Add(($"unsupported:{member.MembershipId:N}", member.Name, Loc.T("Member.0080"), null, null));
         foreach (var observed in observations.Values.OrderByDescending(item => item.View.RequestedAt).Take(20))
         {
             if (Targets.Any(target => Matches(observed.View, target.View))) continue;
             desired.Add(($"result:{observed.View.RequestId:N}", observed.Label,
-                (observed.View.State == "requested" || IsCurrentPause(observed.View) || IsResumePending(observed.View) ? string.Empty : $"上次暂停结果 {observed.View.RequestedAt.ToLocalTime():HH:mm} · ") + DescribeObservation(observed), null,
+                (observed.View.State == "requested" || IsCurrentPause(observed.View) || IsResumePending(observed.View) ? string.Empty : Loc.F("Member.0081", observed.View.RequestedAt.ToLocalTime())) + DescribeObservation(observed), null,
                 IsCurrentPause(observed.View) ? observed.View : null));
         }
         for (var index = 0; index < desired.Count; index++)
@@ -402,18 +411,18 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
     }
     private static string Describe(ReceiverTurnStopView view) => view.State switch
     {
-        "requested" => "暂停请求中，等待接入端确认。",
-        "interrupted" => view.ResumeMessageId is not null ? "继续消息已发送。" : view.CanResume ? "已暂停，可以继续。" : "已暂停，当前暂不可继续。",
-        "already_finished" => "本轮已经结束。",
-        "failed" => "未能暂停本轮思考，可检查接入端后重试。",
-        _ => "停止状态尚未确认。"
+        "requested" => Loc.T("Member.0082"),
+        "interrupted" => view.ResumeMessageId is not null ? Loc.T("Member.0083") : view.CanResume ? Loc.T("Member.0084") : Loc.T("Member.0085"),
+        "already_finished" => Loc.T("Member.0086"),
+        "failed" => Loc.T("Member.0087"),
+        _ => Loc.T("Member.0088")
     };
     private string DescribeObservation(StopObservation observation)
     {
         if (observation.View.State == "requested" && observation.Notice is { } notice) return notice;
-        if (IsResumePending(observation.View)) return "继续已发送，等待接入端回应。";
+        if (IsResumePending(observation.View)) return Loc.T("Member.0089");
         if (observation.View is { State: "interrupted", ResumeMessageId: null } stop)
-            return !IsCurrentPause(stop) ? "本轮已暂停。" : CanResume(stop) ? "已暂停，可以继续。" : "已暂停，当前暂不可继续。";
+            return !IsCurrentPause(stop) ? Loc.T("Member.0090") : CanResume(stop) ? Loc.T("Member.0084") : Loc.T("Member.0085");
         return Describe(observation.View);
     }
     public void Dispose() { lifetime.Cancel(); poll.Stop(); freshness.Stop(); }
@@ -436,7 +445,7 @@ public sealed class ReceiverTurnStatusItem : ObservableObject
     public string StateText => stateText;
     public bool HasStop => target is not null;
     public bool HasResume => resume is not null || target is not null;
-    public string StartedText => target is { } current ? $"开始于 {current.View.ActiveTurn.StartedAt.ToLocalTime():HH:mm:ss}" : string.Empty;
+    public string StartedText => target is { } current ? Loc.F("Member.0091", current.View.ActiveTurn.StartedAt.ToLocalTime()) : string.Empty;
     public ICommand StopCommand { get; }
     public ICommand ResumeCommand { get; }
     internal void Update(string name, string state, ReceiverTurnTargetItem? target, ReceiverTurnStopView? resume)

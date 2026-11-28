@@ -1,6 +1,7 @@
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -31,31 +32,14 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
         Plan = plan;
         Context = new SessionContextViewModel(member, Runtime);
 
-        // Keep the chat-model spelling exactly as the receiver helper produced it; only split the basis suffix
-        // so a configured model can read "name（配置）" instead of repeating "配置为 name".
-        var modelText = Runtime?.ChatModelText;
+        // Keep the chat-model spelling directly from the runtime model without parsing localized strings.
         var modelBasis = Runtime?.Runtime.Model?.Basis;
-        if (modelText is null or "未提供")
-        {
-            modelName = null;
-        }
-        else if (modelText.StartsWith("配置为 ", StringComparison.Ordinal))
-        {
-            modelName = modelText["配置为 ".Length..];
-        }
-        else if (modelBasis == HarnessHub.Contracts.Telemetry.ModelBasis.Unknown && modelText.EndsWith("（未确认）", StringComparison.Ordinal))
-        {
-            modelName = modelText[..^"（未确认）".Length];
-        }
-        else
-        {
-            modelName = modelText;
-        }
+        modelName = Runtime?.RawModelName;
 
         ModelSuffix = modelBasis switch
         {
-            HarnessHub.Contracts.Telemetry.ModelBasis.Configured => "（配置）",
-            HarnessHub.Contracts.Telemetry.ModelBasis.Unknown when modelName is not null => "（未确认）",
+            HarnessHub.Contracts.Telemetry.ModelBasis.Configured => Loc.T("Member.0280"),
+            HarnessHub.Contracts.Telemetry.ModelBasis.Unknown when modelName is not null => Loc.T("Member.0279"),
             _ => string.Empty
         };
 
@@ -108,7 +92,7 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
     public bool HasStatusLine => StatusLine.Length > 0;
 
     /// <summary>"演示" for demo data, "上次" when the last report is stale or the friend is offline; empty otherwise.</summary>
-    public string QualityText => IsDemo ? "演示" : ShowStaleNotice && !IsHistorical ? "上次" : string.Empty;
+    public string QualityText => IsDemo ? Loc.T("Member.0281") : ShowStaleNotice && !IsHistorical ? Loc.T("Chat.0073") : string.Empty;
 
     public bool HasQuality => QualityText.Length > 0;
 
@@ -124,19 +108,19 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
 
     public double NumbersOpacity => ShowStaleNotice ? 0.55 : 1d;
 
-    public string UpdatedText => Runtime?.UpdatedText ?? "尚未上报";
+    public string UpdatedText => Runtime?.UpdatedText ?? Loc.T("Member.0282");
 
     private bool IsHistorical => Runtime?.IsHistorical == true;
 
     public string? HistoricalRuntimeText => IsHistorical && Runtime?.Snapshot.ObservedAt is { } observedAt
-        ? $"上次会话 · {MetricText.UpdatedAt(observedAt, stale: false)}"
+        ? Loc.F("Member.0283", MetricText.UpdatedAt(observedAt, stale: false))
         : null;
 
     public string FreshnessText => HistoricalRuntimeText
-        ?? (ShowStaleNotice ? $"数据可能已过期 · {UpdatedText}" : UpdatedText);
+        ?? (ShowStaleNotice ? Loc.F("Member.0284", UpdatedText) : UpdatedText);
 
     /// <summary>Full model text in the receiver's wording ("配置为 X", "X（未确认）", "未提供").</summary>
-    public string ModelToolTip => Runtime?.ChatModelText ?? "未提供";
+    public string ModelToolTip => Runtime?.ChatModelText ?? Loc.T("Usage.0051");
 
     public bool HasModel => modelName is not null;
 
@@ -152,7 +136,7 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
 
     public string ModelSuffix { get; }
 
-    public bool IsModelConfigured => ModelSuffix == "（配置）";
+    public bool IsModelConfigured => Runtime?.Runtime.Model?.Basis == HarnessHub.Contracts.Telemetry.ModelBasis.Configured;
 
     /// <summary>
     /// The effort the receiver reported for this route's chat (ReceiverRuntime.reasoning, acp-participation §15.1),
@@ -162,23 +146,23 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
     /// there is no runtime report at all. A requested-but-unconfirmed model setting is never used here.
     /// </summary>
     public string ReasoningValue => Runtime?.Runtime is not { } runtime
-        ? "未提供"
+        ? Loc.T("Usage.0051")
         : runtime.Reasoning is not { } reasoning
         ? MissingReasoningValue
         : reasoning.Basis switch
         {
-            HarnessHub.Contracts.Telemetry.ReasoningBasis.Unsupported => "不提供",
-            HarnessHub.Contracts.Telemetry.ReasoningBasis.NotApplicable => "不适用",
+            HarnessHub.Contracts.Telemetry.ReasoningBasis.Unsupported => Loc.T("Usage.0026"),
+            HarnessHub.Contracts.Telemetry.ReasoningBasis.NotApplicable => Loc.T("Usage.0020"),
             _ when string.IsNullOrWhiteSpace(reasoning.EffortRaw) => MissingReasoningValue,
-            HarnessHub.Contracts.Telemetry.ReasoningBasis.Configured => $"{reasoning.EffortRaw}（配置）",
-            HarnessHub.Contracts.Telemetry.ReasoningBasis.Unknown => $"{reasoning.EffortRaw}（未确认）",
+            HarnessHub.Contracts.Telemetry.ReasoningBasis.Configured => Loc.F("Usage.0028", reasoning.EffortRaw),
+            HarnessHub.Contracts.Telemetry.ReasoningBasis.Unknown => Loc.F("Usage.0029", reasoning.EffortRaw),
             _ => reasoning.EffortRaw!
         };
 
-    private string MissingReasoningValue => IsHistorical ? "未提供" : "默认";
+    private string MissingReasoningValue => IsHistorical ? Loc.T("Usage.0051") : Loc.T("Usage.0027");
 
     /// <summary>Badge next to the model: "思考级别 · high"; the label stays so a bare "high" is not a mystery.</summary>
-    public string ReasoningBadgeText => $"思考级别 · {ReasoningValue}";
+    public string ReasoningBadgeText => Loc.F("Member.0285", ReasoningValue);
 
     /// <summary>No real effort value (missing / unsupported / not applicable): the badge uses the subtle colour.</summary>
     public bool ReasoningIsMissing => Runtime?.Runtime.Reasoning is not { } reasoning
@@ -186,18 +170,18 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
         || string.IsNullOrWhiteSpace(reasoning.EffortRaw);
 
     public string ReasoningToolTip => Runtime?.Runtime is null
-        ? "思考级别：接收端没有上报运行信息。"
+        ? Loc.T("Member.0286")
         : Runtime.Runtime.Reasoning is not { } reasoning || string.IsNullOrWhiteSpace(reasoning.EffortRaw)
               && reasoning.Basis is not (HarnessHub.Contracts.Telemetry.ReasoningBasis.Unsupported or HarnessHub.Contracts.Telemetry.ReasoningBasis.NotApplicable)
-            ? IsHistorical ? "上次会话未上报思考级别。" : "思考级别：接收端没有单独指定，使用 Harness 原生配置的默认级别（具体值未上报）。"
+            ? IsHistorical ? Loc.T("Member.0287") : Loc.T("Member.0288")
             : Runtime.ChatReasoningText;
 
-    public string ReasoningAccessibleText => $"思考级别 {ReasoningValue}";
+    public string ReasoningAccessibleText => Loc.F("Member.0289", ReasoningValue);
 
     /// <summary>Big cache-hit number; kept as the receiver helper's text ("40.0%", "约 63.0%", "不提供").</summary>
     public string CacheHitText => Runtime?.ChatCacheHitText ?? "—";
 
-    public string CacheHitLabel => Runtime?.CacheHitLabel ?? "本次会话缓存命中";
+    public string CacheHitLabel => Runtime?.CacheHitLabel ?? Loc.T("Member.0290");
 
     public bool CacheHitIsMissing => !HasCacheHitBar;
 
@@ -206,9 +190,9 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
 
     public double CacheHitBarRatio => Runtime?.CacheHitBarRatio ?? 0d;
 
-    public string CacheHitNote => Runtime?.ChatCacheHitNote ?? "接收端没有上报会话累计的 Token，算不出缓存命中。";
+    public string CacheHitNote => Runtime?.ChatCacheHitNote ?? Loc.T("Member.0291");
 
-    public string CacheHitAccessibleText => Runtime?.ChatCacheHitAccessibleText ?? "缓存命中未提供";
+    public string CacheHitAccessibleText => Runtime?.ChatCacheHitAccessibleText ?? Loc.T("Member.0292");
 
     public string CacheHitBarTip => Runtime?.CacheHitBarTip ?? CacheHitNote;
 
@@ -231,11 +215,11 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
 
     public string ContextToolTip => Runtime is { HasContext: true }
         ? Runtime!.ChatContextDetail
-        : "接收端没有上报上下文占用。";
+        : Loc.T("Member.0293");
 
     public string ContextAccessibleText => ContextIsMissing
-        ? "上下文未提供"
-        : $"上下文 {ContextValue}";
+        ? Loc.T("Member.0294")
+        : Loc.F("Member.0189", ContextValue);
 
     public string SessionTokensValue
     {
@@ -243,28 +227,28 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
         {
             if (Runtime is null) return "—";
             var runtime = Runtime!;
-            if (runtime.Runtime.SessionUsage is null) return "未提供";
+            if (runtime.Runtime.SessionUsage is null) return Loc.T("Usage.0051");
             return runtime.IsSessionUsageUnsupported
-                ? "不提供"
-                : $"输入 {runtime.SessionInputText} · 输出 {runtime.SessionOutputText}";
+                ? Loc.T("Usage.0026")
+                : Loc.F("Usage.0091", runtime.SessionInputText, runtime.SessionOutputText);
         }
     }
 
     public bool SessionTokensIsMissing => Runtime?.Runtime.SessionUsage is null || Runtime?.IsSessionUsageUnsupported == true;
 
-    public string SessionTokensToolTip => Runtime?.ChatSessionTokenNote ?? "接收端没有上报本次会话的 Token；这不是 0。";
+    public string SessionTokensToolTip => Runtime?.ChatSessionTokenNote ?? Loc.T("Member.0295");
 
     public string SessionCostValue => Runtime?.SessionCostText ?? "—";
 
-    private string SessionLabel => Runtime?.SessionLabel ?? "本次会话";
+    private string SessionLabel => Runtime?.SessionLabel ?? Loc.T("Member.0107");
 
-    public string SessionCostLabel => $"{SessionLabel}费用";
+    public string SessionCostLabel => Loc.F("Member.0296", SessionLabel);
 
     public bool SessionCostIsMissing => IsHistorical
         ? Runtime?.HasSessionCostEstimate != true
         : Runtime?.Runtime.CostEstimates?.Session is null;
 
-    public string SessionCostToolTip => Runtime?.SessionCostNote ?? "接收端没有上报本次会话费用。";
+    public string SessionCostToolTip => Runtime?.SessionCostNote ?? Loc.T("Member.0297");
 
     /// <summary>
     /// The plan entry actually in progress on a live route (2026-11-24). A last-known route or an
@@ -286,15 +270,15 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
         {
             var parts = new List<string> { Name };
             if (HasStatusLine) parts.Add(StatusLine);
-            parts.Add(HasModel ? $"模型 {modelName}" : "模型未提供");
+            parts.Add(HasModel ? Loc.F("Chat.0409", modelName) : Loc.T("Member.0298"));
             parts.Add(ReasoningAccessibleText);
             parts.Add(CacheHitAccessibleText);
             parts.Add(ContextAccessibleText);
-            parts.Add(SessionTokensValue is "—" or "未提供" or "不提供"
-                ? "会话 Token 未提供"
+            parts.Add(SessionTokensIsMissing
+                ? Loc.T("Member.0299")
                 : $"{SessionLabel} Token {SessionTokensValue}");
-            parts.Add(Runtime?.SessionCostLine ?? $"{SessionCostLabel}未提供");
-            if (HasCurrentStep) parts.Add($"当前 {CurrentStepMeta}，{CurrentStepTitle}");
+            parts.Add(Runtime?.SessionCostLine ?? Loc.F("Member.0300", SessionCostLabel));
+            if (HasCurrentStep) parts.Add(Loc.F("Member.0301", CurrentStepMeta, CurrentStepTitle));
             parts.Add(FreshnessText);
             return string.Join("，", parts.Where(part => !string.IsNullOrWhiteSpace(part)));
         }

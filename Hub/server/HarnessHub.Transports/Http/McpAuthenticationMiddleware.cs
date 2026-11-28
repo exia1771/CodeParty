@@ -1,9 +1,11 @@
 using System.Text.Json;
 using HarnessHub.Application;
 using HarnessHub.Application.Errors;
+using HarnessHub.Application.Localization;
 using HarnessHub.Application.Security;
 using HarnessHub.Application.Services;
 using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Localization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -39,6 +41,8 @@ internal sealed class McpAuthenticationMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
+        using var languageScope = RequestLanguageContext.BeginScope(
+            HarnessLanguage.ParseAcceptLanguage(context.Request.Headers.AcceptLanguage.ToString()));
         context.Response.Headers["X-Request-Id"] = ApiResults.RequestId(context);
 
         try

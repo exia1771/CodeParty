@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, Offline } from '../api.ts';
 import { isRunning } from '../actions.tsx';
 import { Button, IconButton, Modal } from '../components/ui.tsx';
+import { langMsg, resolvedLang, t, type Lang } from '../i18n.ts';
+import { intlLocale } from '../lib/i18n.ts';
 import { ask, busy as siteBusy, notify, offline, onState, refresh, state } from '../store.ts';
 import {
   canRequestMaintenance, canRestoreInstall, checkFailureMessage, didNotSubmitUpdate, installStatus, installWriteBlocked,
@@ -15,20 +17,45 @@ import { mergeDownloads, proxyRequest, transferProgressView } from '../lib/progr
 import type { HarnessUpdateJob, ProgramDownloadReceipt, ProgramProxyMode, ProgramProxySettings,
   ProgramTransferProgress, Target } from '../types.ts';
 
-const SOURCE_LABEL: Record<string, string> = {
-  'npm-global': 'npm', standalone: '独立版', 'desktop-app': '桌面版', store: '商店版', sdk: 'SDK',
-};
+function sourceLabel(source: string, lang: Lang): string {
+  switch (source) {
+    case 'npm-global': return 'npm';
+    case 'standalone': return langMsg('独立版', 'Standalone', lang);
+    case 'desktop-app': return langMsg('桌面版', 'Desktop', lang);
+    case 'store': return langMsg('商店版', 'Store', lang);
+    case 'sdk': return 'SDK';
+    default: return source;
+  }
+}
 
-const JOB_LABEL: Record<string, string> = {
-  requested: '已请求', accepted: '已接受', draining: '等待空闲', staging: '准备中',
-  installing: '正在安装', verifying: '正在复核', succeeded: '已完成',
-  failed: '失败', blocked: '已阻止', cancelled: '已取消', unknown: '回执待对账',
-  restore_failed: '服务恢复失败',
-};
-const RESTORE_LABEL: Record<string, string> = {
-  pending: '等待恢复接收端', restoring: '正在恢复接收端', succeeded: '接收端已恢复',
-  failed: '接收端恢复失败', skipped: '未启动接收端',
-};
+function jobLabel(value: string, lang: Lang): string {
+  switch (value) {
+    case 'requested': return langMsg('已请求', 'Requested', lang);
+    case 'accepted': return langMsg('已接受', 'Accepted', lang);
+    case 'draining': return langMsg('等待空闲', 'Waiting for idle', lang);
+    case 'staging': return langMsg('准备中', 'Staging', lang);
+    case 'installing': return langMsg('正在安装', 'Installing', lang);
+    case 'verifying': return langMsg('正在复核', 'Verifying', lang);
+    case 'succeeded': return langMsg('已完成', 'Succeeded', lang);
+    case 'failed': return langMsg('失败', 'Failed', lang);
+    case 'blocked': return langMsg('已阻止', 'Blocked', lang);
+    case 'cancelled': return langMsg('已取消', 'Cancelled', lang);
+    case 'unknown': return langMsg('回执待对账', 'Pending confirmation', lang);
+    case 'restore_failed': return langMsg('服务恢复失败', 'Service restoration failed', lang);
+    default: return value;
+  }
+}
+
+function restoreLabel(value: string, lang: Lang): string {
+  switch (value) {
+    case 'pending': return langMsg('等待恢复接收端', 'Pending receiver restore', lang);
+    case 'restoring': return langMsg('正在恢复接收端', 'Restoring receivers', lang);
+    case 'succeeded': return langMsg('接收端已恢复', 'Receivers restored', lang);
+    case 'failed': return langMsg('接收端恢复失败', 'Receiver restoration failed', lang);
+    case 'skipped': return langMsg('未启动接收端', 'Receivers not restarted', lang);
+    default: return value;
+  }
+}
 
 interface MaintenanceResult { state: string; message: string; job?: HarnessUpdateJob | null }
 type LogTone = 'info' | 'ok' | 'error';
@@ -100,44 +127,46 @@ function findTarget(name: string): Target | null {
 
 async function lifecycle(target: Target, action: 'start' | 'stop') {
   const result = await api<{ ok: boolean; output?: string }>('/api/action', { target: target.target, action });
-  if (!result.ok) throw new Error(result.output || `${action} ${target.target} 失败。`);
+  if (!result.ok) throw new Error(result.output || t(`${action} ${target.target} 失败。`, `${action} ${target.target} failed.`));
 }
 
-function jobStateMessage(job: HarnessUpdateJob): string {
-  const error = job.error ? `${job.error.code}：${job.error.message || '更新失败。'}` : '';
+function jobStateMessage(job: HarnessUpdateJob, lang: Lang): string {
+  const sep = langMsg('；', '; ', lang);
+  const colon = langMsg('：', ': ', lang);
+  const error = job.error ? `${job.error.code}${colon}${job.error.message || langMsg('更新失败。', 'Update failed.', lang)}` : '';
   const restore = job.restoration;
-  const restoration = restore ? RESTORE_LABEL[restore.state] ?? restore.state : '';
+  const restoration = restore ? restoreLabel(restore.state, lang) : '';
   const detail = restore?.message || '';
   const targetErrors = (restore?.targets ?? []).filter(target => target.code || target.state === 'failed')
-    .map(target => `${target.target}：${target.code || target.state}`).join('；');
+    .map(target => `${target.target}${colon}${target.code || target.state}`).join(sep);
   const recovery = job.recovery && !job.recovery.safe_to_restore
-    ? '未确认安装安全，不自动启动接收端。'
-    : job.recovery?.installed_version ? '已复核安装版本：' + job.recovery.installed_version : '';
-  return [error, recovery, restoration, detail, targetErrors].filter(Boolean).join('；');
+    ? langMsg('未确认安装安全，不自动启动接收端。', 'Installation not confirmed safe; receivers not auto-started.', lang)
+    : job.recovery?.installed_version ? langMsg('已复核安装版本：', 'Verified installed version: ', lang) + job.recovery.installed_version : '';
+  return [error, recovery, restoration, detail, targetErrors].filter(Boolean).join(sep);
 }
 
 async function applyInstallUpdate(card: InstallCard, toVersion: string, requestId: string, log: Reporter,
-  releaseSiteBusy: () => void): Promise<MaintenanceResult> {
+  releaseSiteBusy: () => void, lang: Lang): Promise<MaintenanceResult> {
   const { install, targets } = card;
   const primary = targets[0];
-  if (!primary || !install.install_id) return { state: 'blocked', message: '找不到这个安装对应的接收端。' };
+  if (!primary || !install.install_id) return { state: 'blocked', message: langMsg('找不到这个安装对应的接收端。', 'Cannot find a receiver for this installation.', lang) };
   if (!canRequestMaintenance(install)) {
-    return { state: 'blocked', message: '暂不可更新：候选版本不高于当前安装，或来源只读；没有停止服务。' };
+    return { state: 'blocked', message: langMsg('暂不可更新：候选版本不高于当前安装，或来源只读；没有停止服务。', 'Cannot update right now: candidate is not newer or source is read-only; services left running.', lang) };
   }
 
   const originallyRunning = targets.filter(isRunning);
-  let phase = '准备';
+  let phase = langMsg('准备', 'Prepare', lang);
   let jobStarted = false;
   let markNeedsClear = false;
   let stopAttempted = false;
-  let outcome: MaintenanceResult = { state: 'failed', message: '更新没有完成。' };
+  let outcome: MaintenanceResult = { state: 'failed', message: langMsg('更新没有完成。', 'Update did not finish.', lang) };
 
   const clearMaintenance = async (): Promise<string | null> => {
     try {
       const result = await api<{ ok: boolean; output?: string }>('/api/harness-update-maintenance', {
         target: primary.target, active: false, reason: `ui:${requestId}`,
       });
-      return result.ok ? null : result.output || '清除维护状态未确认。';
+      return result.ok ? null : result.output || langMsg('清除维护状态未确认。', 'Clearing maintenance state unconfirmed.', lang);
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
@@ -147,32 +176,33 @@ async function applyInstallUpdate(card: InstallCard, toVersion: string, requestI
     // This path is only reached before a job was submitted. Even then, check
     // the exact old install and version before issuing a start command.
     if (!stopAttempted) return errors;
+    const colon = langMsg('：', ': ', lang);
     for (const item of [...originallyRunning].reverse()) {
       try {
-        if (!await refresh()) throw new Error('未取得最新状态，没有自动启动。');
+        if (!await refresh()) throw new Error(langMsg('未取得最新状态，没有自动启动。', 'Latest state unavailable; did not auto-start.', lang));
         const fresh = findTarget(item.target);
-        if (!fresh) throw new Error('无法确认接收端仍存在，没有自动启动。');
+        if (!fresh) throw new Error(langMsg('无法确认接收端仍存在，没有自动启动。', 'Receiver existence unconfirmed; did not auto-start.', lang));
         if (fresh.active === 'active') continue;
         if (!serviceStopped(fresh.active, fresh.mainPid) || !canRestoreInstall(fresh.updates, install, install.installed_version))
-          throw new Error('未确认原安装、版本与停止状态，没有自动启动。');
-        log(`恢复接收端 ${item.target}`);
+          throw new Error(langMsg('未确认原安装、版本与停止状态，没有自动启动。', 'Original installation, version, or stopped state unconfirmed; did not auto-start.', lang));
+        log(langMsg(`恢复接收端 ${item.target}`, `Restoring receiver ${item.target}`, lang));
         await lifecycle(item, 'start');
         const started = await waitFor(() => {
           const fresh = findTarget(item.target);
           return fresh ? fresh.active === 'active' && canRestoreInstall(fresh.updates, install, install.installed_version) : null;
         }, 30_000);
-        if (!started) errors.push(`${item.target}：启动后未确认 active`);
-        else log(`${item.target} 已恢复`, 'ok');
+        if (!started) errors.push(`${item.target}${colon}${langMsg('启动后未确认 active', 'not confirmed active after start', lang)}`);
+        else log(langMsg(`${item.target} 已恢复`, `${item.target} restored`, lang), 'ok');
       } catch (error) {
-        errors.push(`${item.target}：${error instanceof Error ? error.message : String(error)}`);
+        errors.push(`${item.target}${colon}${error instanceof Error ? error.message : String(error)}`);
       }
     }
     return errors;
   };
 
   try {
-    phase = '准备更新状态';
-    log('准备更新，等待当前工作自然结束。');
+    phase = langMsg('准备更新状态', 'Prepare update state', lang);
+    log(langMsg('准备更新，等待当前工作自然结束。', 'Preparing update; waiting for active work to finish.', lang));
     markNeedsClear = true; // A timeout can lose the receipt after the mark was written.
     const marked = await api<{ ok: boolean; output?: string; job_submitted?: boolean }>('/api/harness-update-maintenance', {
       target: primary.target, active: true, reason: `ui:${requestId}`,
@@ -181,32 +211,32 @@ async function applyInstallUpdate(card: InstallCard, toVersion: string, requestI
       // The server explicitly refused before touching another owner's marker.
       // Otherwise try to clear only our own request marker in the finally path.
       markNeedsClear = marked.job_submitted !== false;
-      outcome = { state: 'blocked', message: marked.output ?? '暂不可更新：无法标记维护状态。' };
+      outcome = { state: 'blocked', message: marked.output ?? langMsg('暂不可更新：无法标记维护状态。', 'Cannot update right now: unable to enter maintenance mode.', lang) };
       return outcome;
     }
 
-    phase = '等待空闲';
-    log('等待相关接收端空闲。');
+    phase = langMsg('等待空闲', 'Wait for idle', lang);
+    log(langMsg('等待相关接收端空闲。', 'Waiting for related receivers to become idle.', lang));
     const idle = await waitFor(() => {
       const fresh = findTarget(primary.target);
       if (!fresh?.updates?.instances) return null;
       return fresh.updates.instances.confirmed_idle === true;
     }, 10 * 60 * 1000);
     if (!idle) {
-      outcome = { state: 'blocked', message: '未能确认当前轮次/后台工作结束，没有停止服务。' };
+      outcome = { state: 'blocked', message: langMsg('未能确认当前轮次/后台工作结束，没有停止服务。', 'Could not confirm active turns/background work ended; services left running.', lang) };
       return outcome;
     }
 
-    phase = '停止服务';
+    phase = langMsg('停止服务', 'Stop services', lang);
     for (const item of originallyRunning) {
-      log(`停止接收端 ${item.target}`);
+      log(langMsg(`停止接收端 ${item.target}`, `Stopping receiver ${item.target}`, lang));
       stopAttempted = true;
       try {
         await lifecycle(item, 'stop');
       } catch (error) {
         const fresh = await refresh() ? findTarget(item.target) : null;
         if (!fresh || !serviceStopped(fresh.active, fresh.mainPid)) {
-          outcome = { state: 'blocked', message: `${item.target} 未确认停止：${error instanceof Error ? error.message : String(error)}` };
+          outcome = { state: 'blocked', message: langMsg(`${item.target} 未确认停止：`, `${item.target} stop unconfirmed: `, lang) + (error instanceof Error ? error.message : String(error)) };
           return outcome;
         }
       }
@@ -215,14 +245,14 @@ async function applyInstallUpdate(card: InstallCard, toVersion: string, requestI
         return fresh ? serviceStopped(fresh.active, fresh.mainPid) : null;
       }, 60 * 1000);
       if (!stoppedOk) {
-        outcome = { state: 'blocked', message: `${item.target} 没有给出已停止的正向证据，已取消这个安装的更新。` };
+        outcome = { state: 'blocked', message: langMsg(`${item.target} 没有给出已停止的正向证据，已取消这个安装的更新。`, `Positive stop evidence missing for ${item.target}; update cancelled for this install.`, lang) };
         return outcome;
       }
-      log(`${item.target} 已停止`);
+      log(langMsg(`${item.target} 已停止`, `${item.target} stopped`, lang));
     }
 
-    phase = '确认实例退出';
-    log('确认相关实例已退出。');
+    phase = langMsg('确认实例退出', 'Verify process exit', lang);
+    log(langMsg('确认相关实例已退出。', 'Verifying related instances exited.', lang));
     const gone = await waitFor(() => {
       const fresh = findTarget(primary.target);
       const current = fresh?.updates?.instances;
@@ -234,12 +264,12 @@ async function applyInstallUpdate(card: InstallCard, toVersion: string, requestI
       });
     }, 120 * 1000);
     if (!gone) {
-      outcome = { state: 'blocked', message: '实例退出或服务停止没有可确认的正向证据，已取消这个安装的更新。' };
+      outcome = { state: 'blocked', message: langMsg('实例退出或服务停止没有可确认的正向证据，已取消这个安装的更新。', 'Could not verify process exit and stopped services; update cancelled.', lang) };
       return outcome;
     }
 
-    phase = '请求更新';
-    log(`提交更新任务：${install.installed_version ?? '未知版本'} → ${toVersion}`);
+    phase = langMsg('请求更新', 'Submit update', lang);
+    log(langMsg('提交更新任务：', 'Submitting update job: ', lang) + `${install.installed_version ?? langMsg('未知版本', 'unknown', lang)} → ${toVersion}`);
     let requested: UpdateRequestReceipt | null = null;
     let requestError = '';
     // From this point an absent/lost response does not authorize a start or a
@@ -256,12 +286,12 @@ async function applyInstallUpdate(card: InstallCard, toVersion: string, requestI
       });
     } catch (error) {
       requestError = error instanceof Error ? error.message : String(error);
-      log('更新请求结果未确认，正在核对任务回执。');
+      log(langMsg('更新请求结果未确认，正在核对任务回执。', 'Update request result unconfirmed; checking job receipt.', lang));
     }
     if (requested && didNotSubmitUpdate(requested)) {
       jobStarted = false;
       outcome = { state: requested.ok ? 'succeeded' : 'blocked',
-        message: requested.ok ? '已经是最新版本。' : requested.output || '更新在创建任务前被拒绝。' };
+        message: requested.ok ? langMsg('已经是最新版本。', 'Already up to date.', lang) : requested.output || langMsg('更新在创建任务前被拒绝。', 'Update rejected before creating a job.', lang) };
       return outcome;
     }
     const matchingJob = (job: HarnessUpdateJob | null | undefined): job is HarnessUpdateJob =>
@@ -272,11 +302,15 @@ async function applyInstallUpdate(card: InstallCard, toVersion: string, requestI
       const recovered = await refresh() ? findJobByRequestId(requestId) : null;
       if (matchingJob(recovered)) {
         accepted = recovered;
-        log('已按 requestId 重新取得更新任务回执。');
+        log(langMsg('已按 requestId 重新取得更新任务回执。', 'Recovered update job receipt via requestId.', lang));
       }
     }
     if (!accepted) {
-      outcome = { state: 'unknown', message: `更新请求未确认（${requestError || requested?.output || '没有任务回执'}）；未恢复接收端、未清除维护状态。请查看任务记录，不要重复提交。` };
+      outcome = { state: 'unknown', message: langMsg(
+        `更新请求未确认（${requestError || requested?.output || '没有任务回执'}）；未恢复接收端、未清除维护状态。请查看任务记录，不要重复提交。`,
+        `Update request unconfirmed (${requestError || requested?.output || 'no job receipt'}); receivers not restored and maintenance lock retained. Check job logs before retrying.`,
+        lang,
+      ) };
       return outcome;
     }
 
@@ -284,7 +318,7 @@ async function applyInstallUpdate(card: InstallCard, toVersion: string, requestI
     // The backend now owns installation and restoration. Keep the local program
     // write lock, but do not lock every other page while merely observing a job.
     if (managed) releaseSiteBusy();
-    phase = '执行更新';
+    phase = langMsg('执行更新', 'Execute update', lang);
     const jobId = accepted.job_id;
     let latest = accepted;
     let lastJobState = '';
@@ -292,11 +326,11 @@ async function applyInstallUpdate(card: InstallCard, toVersion: string, requestI
     const reportJob = (job: HarnessUpdateJob) => {
       if (job.state !== lastJobState) {
         lastJobState = job.state;
-        log(`安装任务：${JOB_LABEL[job.state] ?? job.state}`);
+        log(langMsg('安装任务：', 'Install job: ', lang) + jobLabel(job.state, lang));
       }
       if (job.restoration?.state && job.restoration.state !== lastRestoreState) {
         lastRestoreState = job.restoration.state;
-        log(RESTORE_LABEL[job.restoration.state] ?? job.restoration.state,
+        log(restoreLabel(job.restoration.state, lang),
           job.restoration.state === 'failed' ? 'error' : job.restoration.state === 'succeeded' ? 'ok' : 'info');
       }
     };
@@ -311,30 +345,38 @@ async function applyInstallUpdate(card: InstallCard, toVersion: string, requestI
     }, 10 * 60 * 1000, 1500);
 
     if (!finished) {
-      outcome = { state: 'unknown', message: `页面等待回执超时（${JOB_LABEL[latest.state] ?? latest.state}）；后台任务可能仍在执行，请查看任务日志。`, job: latest };
+      outcome = { state: 'unknown', message: langMsg(
+        `页面等待回执超时（${jobLabel(latest.state, lang)}）；后台任务可能仍在执行，请查看任务日志。`,
+        `Timed out waiting for completion receipt (${jobLabel(latest.state, lang)}); background task may still be running. Check logs.`,
+        lang,
+      ), job: latest };
       return outcome;
     }
 
     let finalState = latest.state;
-    let message = jobStateMessage(latest);
+    let message = jobStateMessage(latest, lang);
     if (latest.restoration?.state === 'failed'
         || (finalState === 'succeeded' && originallyRunning.length && latest.restoration?.state !== 'succeeded')) {
       finalState = 'restore_failed';
-      if (!managed) message = [message, '服务器未确认托管恢复；没有自动启动接收端，请核对安装后处理。'].filter(Boolean).join('；');
+      if (!managed) message = [message, langMsg('服务器未确认托管恢复；没有自动启动接收端，请核对安装后处理。', 'Server did not confirm managed restoration; receivers not auto-started. Verify post-install state.', lang)].filter(Boolean).join(langMsg('；', '; ', lang));
     }
     outcome = { state: finalState, message, job: latest };
     return outcome;
   } catch (error) {
     outcome = { state: error instanceof Offline ? 'unknown' : 'failed',
-      message: `${phase}阶段${error instanceof Offline ? '回执未确认' : '出错'}：${error instanceof Error ? error.message : String(error)}` };
+      message: langMsg(
+        `${phase}阶段${error instanceof Offline ? '回执未确认' : '出错'}：${error instanceof Error ? error.message : String(error)}`,
+        `${phase} ${error instanceof Offline ? 'receipt unconfirmed' : 'failed'}: ${error instanceof Error ? error.message : String(error)}`,
+        lang,
+      ) };
     return outcome;
   } finally {
     if (!jobStarted) {
       const clearError = markNeedsClear ? await clearMaintenance() : null;
-      const errors = clearError ? ['维护状态清除未确认：' + clearError + '；没有自动恢复接收端。'] : await restore();
+      const errors = clearError ? [langMsg('维护状态清除未确认：' + clearError + '；没有自动恢复接收端。', 'Maintenance clear unconfirmed: ' + clearError + '; receivers not auto-started.', lang)] : await restore();
       if (errors.length) {
         outcome.state = 'restore_failed';
-        outcome.message = `${outcome.message}${outcome.message ? ' ' : ''}服务恢复失败：${errors.join('；')}`;
+        outcome.message = `${outcome.message}${outcome.message ? ' ' : ''}${langMsg('服务恢复失败：', 'Service restoration failed: ', lang)}${errors.join(langMsg('；', '; ', lang))}`;
       }
     }
   }
@@ -358,15 +400,16 @@ function checkLocked() {
 
 async function checkAll() {
   if (checkLocked()) return;
+  const lang = resolvedLang.value;
   checking.value = true;
   try {
     const count = state.value?.integrations.reduce((sum, item) => sum + item.targets.length, 0) ?? 1;
     const result = await api<{ ok: boolean; output?: string; results?: UpdateCheckFailure[] }>('/api/harness-update-check-all', {},
       Math.min(10 * 60 * 1000, 105_000 + count * 45_000));
-    if (!result.ok) notify(false, '检查更新', checkFailureMessage(result.results) || result.output || '部分程序未能完成检查。');
+    if (!result.ok) notify(false, langMsg('检查更新', 'Check for Updates', lang), checkFailureMessage(result.results, lang) || result.output || langMsg('部分程序未能完成检查。', 'Some programs could not be checked.', lang));
     await refresh();
   } catch (error) {
-    notify(false, '检查更新', error instanceof Error ? error.message : String(error));
+    notify(false, langMsg('检查更新', 'Check for Updates', lang), error instanceof Error ? error.message : String(error));
   } finally {
     checking.value = false;
   }
@@ -378,7 +421,7 @@ interface OperationControl {
 
 async function withOperation(row: ProgramRow, kind: 'update' | 'download', batch: boolean, work: (control: OperationControl) => Promise<void>) {
   if (locked()) return;
-  const label = (kind === 'update' ? '更新 ' : '下载 ') + (batch ? '全部程序' : row.name);
+  const label = (kind === 'update' ? t('更新 ', 'Update ') : t('下载 ', 'Download ')) + (batch ? t('全部程序', 'all programs') : row.name);
   siteBusy.value = label;
   operation.value = { key: row.key, kind, batch };
   const releaseSiteBusy = () => { if (siteBusy.value === label) siteBusy.value = null; };
@@ -397,47 +440,50 @@ async function withOperation(row: ProgramRow, kind: 'update' | 'download', batch
   }
 }
 
-async function updateRow(row: ProgramRow, control: OperationControl): Promise<MaintenanceResult> {
+async function updateRow(row: ProgramRow, control: OperationControl, lang: Lang): Promise<MaintenanceResult> {
   const card = row.card;
-  if (!card?.install.candidate_version) return { state: 'blocked', message: '没有可确认的候选版本。' };
+  if (!card?.install.candidate_version) return { state: 'blocked', message: langMsg('没有可确认的候选版本。', 'No confirmed candidate version.', lang) };
   const log = reporter(row.key);
-  log('开始更新 ' + row.name + '：' + (row.version ?? '未知版本') + ' → ' + card.install.candidate_version);
+  log(langMsg('开始更新 ', 'Starting update for ', lang) + row.name + langMsg('：', ': ', lang) + (row.version ?? langMsg('未知版本', 'unknown', lang)) + ' → ' + card.install.candidate_version);
   try {
-    const result = await applyInstallUpdate(card, card.install.candidate_version, crypto.randomUUID(), log, control.releaseSiteBusy);
+    const result = await applyInstallUpdate(card, card.install.candidate_version, crypto.randomUUID(), log, control.releaseSiteBusy, lang);
     const ok = result.state === 'succeeded';
-    log((JOB_LABEL[result.state] ?? result.state) + (result.message ? '：' + result.message : '。'), ok ? 'ok' : 'error');
+    log(jobLabel(result.state, lang) + (result.message ? langMsg('：', ': ', lang) + result.message : langMsg('。', '.', lang)), ok ? 'ok' : 'error');
     return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    log('更新未确认：' + message, 'error');
+    log(langMsg('更新未确认：', 'Update unconfirmed: ', lang) + message, 'error');
     return { state: 'unknown', message };
   }
 }
 
 async function updateOne(row: ProgramRow) {
   if (locked() || row.action !== 'update' || !row.card?.install.candidate_version) return;
+  const lang = resolvedLang.value;
   const answer = await ask({
-    title: '更新 ' + row.name,
-    body: <p>更新到 <code>{row.card.install.candidate_version}</code>。可能短暂停止并恢复相关接收端。</p>,
-    confirm: '确认更新',
+    title: langMsg('更新 ', 'Update ', lang) + row.name,
+    body: lang === 'zh-CN'
+      ? <p>更新到 <code>{row.card.install.candidate_version}</code>。可能短暂停止并恢复相关接收端。</p>
+      : <p>Update to <code>{row.card.install.candidate_version}</code>. Related receivers may restart briefly.</p>,
+    confirm: langMsg('确认更新', 'Confirm Update', lang),
   });
   if (!answer.ok) return;
   await withOperation(row, 'update', false, async control => {
-    const result = await updateRow(row, control);
+    const result = await updateRow(row, control, lang);
     const ok = result.state === 'succeeded';
-    notify(ok, row.name + (ok ? ' 更新完成' : result.state === 'unknown' ? ' 更新结果待确认' : ' 更新未完成'),
-      result.message || (ok ? '已完成。' : '请查看这一行的日志。'));
+    notify(ok, row.name + (ok ? langMsg(' 更新完成', ' updated', lang) : result.state === 'unknown' ? langMsg(' 更新结果待确认', ' update unconfirmed', lang) : langMsg(' 更新未完成', ' update incomplete', lang)),
+      result.message || (ok ? langMsg('已完成。', 'Completed.', lang) : langMsg('请查看这一行的日志。', 'See logs on this row.', lang)));
   });
 }
 
 async function updateAll(rows: ProgramRow[]) {
-  const windows = state.value?.manager === 'windows';
   const updateable = rows.filter(row => row.action === 'update');
   if (locked() || !updateable.length) return;
+  const lang = resolvedLang.value;
   const answer = await ask({
-    title: '更新 ' + updateable.length + ' 个程序',
-    body: <p>逐个更新所有可更新的程序，必要时短暂停止并恢复相关接收端。</p>,
-    confirm: '确认全部更新',
+    title: langMsg(`更新 ${updateable.length} 个程序`, `Update ${updateable.length} program(s)`, lang),
+    body: <p>{langMsg('逐个更新所有可更新的程序，必要时短暂停止并恢复相关接收端。', 'Update all eligible programs sequentially, restarting related receivers if needed.', lang)}</p>,
+    confirm: langMsg('确认全部更新', 'Confirm Update All', lang),
   });
   if (!answer.ok) return;
   await withOperation(updateable[0], 'update', true, async control => {
@@ -445,17 +491,18 @@ async function updateAll(rows: ProgramRow[]) {
     for (const [index, row] of updateable.entries()) {
       if (index > 0 && !control.acquireSiteBusy()) break;
       operation.value = { key: row.key, kind: 'update', batch: true };
-      const result = await updateRow(row, control);
+      const result = await updateRow(row, control, lang);
       if (result.state === 'succeeded') completed++;
       if (result.state === 'unknown' || activeProgramWrites()) break;
     }
-    notify(completed === updateable.length, '全部更新', completed + '/' + updateable.length + ' 项完成。详情见各行日志。');
+    notify(completed === updateable.length, langMsg('全部更新', 'Update All', lang), langMsg(`${completed}/${updateable.length} 项完成。详情见各行日志。`, `${completed}/${updateable.length} completed. See individual logs.`, lang));
   });
 }
 
 async function downloadProgram(row: ProgramRow) {
   const source = installSource(row.provider);
-  if (!source) return notify(false, row.name, '没有可安装的下载源。');
+  const lang = resolvedLang.value;
+  if (!source) return notify(false, row.name, langMsg('没有可安装的下载源。', 'No installable download source available.', lang));
   await withOperation(row, 'download', false, async control => {
     const log = reporter(row.key);
     control.releaseSiteBusy();
@@ -488,14 +535,14 @@ async function downloadProgram(row: ProgramRow) {
     try {
       const response = await pending;
       if (response.download) rememberDownload(response.download);
-      if (!response.ok || response.kind !== 'installed') throw new Error(response.output || '尚未确认安装完成。');
-      log(response.output || '已安装', 'ok');
-      notify(true, row.name, '已安装，可在「添加接收端」中选择。');
+      if (!response.ok || response.kind !== 'installed') throw new Error(response.output || langMsg('尚未确认安装完成。', 'Installation completion unconfirmed.', lang));
+      log(response.output || langMsg('已安装', 'Installed', lang), 'ok');
+      notify(true, row.name, langMsg('已安装，可在「添加接收端」中选择。', 'Installed; available under Add Receiver.', lang));
     } catch (error) {
       const receipt = await observe();
       const installed = receipt?.state === 'succeeded' && receipt.kind === 'installed';
-      const message = installed ? '已安装，可在「添加接收端」中选择。' : receipt?.error?.message
-        || (receipt?.state === 'downloading' ? '后台仍在处理，请查看日志。' : error instanceof Error ? error.message : String(error));
+      const message = installed ? langMsg('已安装，可在「添加接收端」中选择。', 'Installed; available under Add Receiver.', lang) : receipt?.error?.message
+        || (receipt?.state === 'downloading' ? langMsg('后台仍在处理，请查看日志。', 'Still processing in background; check logs.', lang) : error instanceof Error ? error.message : String(error));
       log(message, installed ? 'ok' : 'error');
       notify(installed, row.name, message);
     } finally {
@@ -517,7 +564,7 @@ function ProgramProxyDialog({ onClose }: { onClose: () => void }) {
       .then(result => {
         if (!current) return;
         if (!result.ok || !['inherit', 'direct', 'proxy'].includes(result.mode)) {
-          setError(result.output || '无法取得程序代理设置。'); return;
+          setError(result.output || t('无法取得程序代理设置。', 'Unable to load program proxy settings.')); return;
         }
         setSettings(result);
         setMode(result.mode);
@@ -534,42 +581,42 @@ function ProgramProxyDialog({ onClose }: { onClose: () => void }) {
     setError('');
     try {
       const result = await api<ProgramProxySettings & { ok: boolean; output?: string }>('/api/harness-program-proxy', request, 15_000);
-      if (!result.ok) { setError(result.output || '程序代理设置未确认。'); return; }
+      if (!result.ok) { setError(result.output || t('程序代理设置未确认。', 'Program proxy update unconfirmed.')); return; }
       setUrl('');
-      notify(true, '程序 Proxy', '已保存，从下一次程序网络操作生效。');
+      notify(true, t('程序 Proxy', 'Program Proxy'), t('已保存，从下一次程序网络操作生效。', 'Saved; takes effect on the next program network operation.'));
       onClose();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally { setSaving(false); }
   };
   return (
-    <Modal title="程序 Proxy" size="sm" onClose={() => { if (!saving) onClose(); }}
+    <Modal title={t('程序 Proxy', 'Program Proxy')} size="sm" onClose={() => { if (!saving) onClose(); }}
       footer={<>
-        <Button variant="ghost" disabled={saving} onClick={onClose}>取消</Button>
-        <Button variant="primary" busy={saving} disabled={!settings || !request} onClick={() => void save()}>保存</Button>
+        <Button variant="ghost" disabled={saving} onClick={onClose}>{t('取消', 'Cancel')}</Button>
+        <Button variant="primary" busy={saving} disabled={!settings || !request} onClick={() => void save()}>{t('保存', 'Save')}</Button>
       </>}>
-      <p class="muted">此代理用于程序下载、检查和更新。要为登录或模型请求设置代理，请打开对应接收端的「凭据与代理」。</p>
-      {!settings && !error && <p class="muted">正在读取…</p>}
+      <p class="muted">{t('此代理用于程序下载、检查和更新。要为登录或模型请求设置代理，请打开对应接收端的「凭据与代理」。', 'Used for program downloads, checks, and updates. For sign-in or model requests, configure Proxy under the receiver’s Credentials & Proxy tab.')}</p>
+      {!settings && !error && <p class="muted">{t('正在读取…', 'Loading…')}</p>}
       {settings && <>
         <label class="field">
-          <span class="field-label">代理模式</span>
+          <span class="field-label">{t('代理模式', 'Proxy mode')}</span>
           <select class="input" value={mode} disabled={saving} onChange={event => setMode(event.currentTarget.value as ProgramProxyMode)}>
-            <option value="inherit">沿用环境</option>
-            <option value="direct">直连</option>
-            <option value="proxy">自定义</option>
+            <option value="inherit">{t('沿用环境', 'Inherit env')}</option>
+            <option value="direct">{t('直连', 'Direct')}</option>
+            <option value="proxy">{t('自定义', 'Custom')}</option>
           </select>
         </label>
-        {settings.url && <p class="field-hint">当前代理：<span class="mono">{settings.url}</span></p>}
+        {settings.url && <p class="field-hint">{t('当前代理：', 'Current proxy: ')}<span class="mono">{settings.url}</span></p>}
         {mode === 'proxy' && <>
           <label class="field">
-            <span class="field-label">代理地址</span>
+            <span class="field-label">{t('代理地址', 'Proxy URL')}</span>
             <input type="text" class="input mono" value={url} disabled={saving} autocomplete="off"
-              placeholder={settings.mode === 'proxy' && !settings.editable_url && settings.url ? '留空保留已保存地址' : 'http://host:port'}
+              placeholder={settings.mode === 'proxy' && !settings.editable_url && settings.url ? t('留空保留已保存地址', 'Leave blank to keep saved URL') : 'http://host:port'}
               onInput={event => setUrl(event.currentTarget.value)} spellcheck={false} />
-            <span class="field-hint">支持 HTTP(S) 和 SOCKS5(H)；认证地址不回填，更换时须重新输入。</span>
+            <span class="field-hint">{t('支持 HTTP(S) 和 SOCKS5(H)；认证地址不回填，更换时须重新输入。', 'Supports HTTP(S) and SOCKS5(H); URLs with credentials are not echoed and must be re-entered when changed.')}</span>
           </label>
           <label class="field">
-            <span class="field-label">no_proxy（可选）</span>
+            <span class="field-label">{t('no_proxy（可选）', 'no_proxy (optional)')}</span>
             <input class="input mono" value={noProxy} disabled={saving} onInput={event => setNoProxy(event.currentTarget.value)}
               placeholder="localhost,127.0.0.1" spellcheck={false} />
           </label>
@@ -580,8 +627,8 @@ function ProgramProxyDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-function ProgramProgress({ progress }: { progress?: ProgramTransferProgress | null }) {
-  const view = transferProgressView(progress);
+function ProgramProgress({ progress, lang }: { progress?: ProgramTransferProgress | null; lang: Lang }) {
+  const view = transferProgressView(progress, lang);
   return (
     <div class="program-progress" title={view.text}>
       <progress aria-label={view.text} max={view.total ?? 1} value={view.value} />
@@ -590,25 +637,29 @@ function ProgramProgress({ progress }: { progress?: ProgramTransferProgress | nu
   );
 }
 
-function jobEntries(row: ProgramRow): ProgramLogEntry[] {
+function jobEntries(row: ProgramRow, lang: Lang): ProgramLogEntry[] {
+  const colon = langMsg('：', ': ', lang);
+  const comma = langMsg('，', ', ', lang);
   return jobsForProgram(row, allJobs()).map(job => ({
     at: Date.parse(job.updated_at),
     tone: job.restoration?.state === 'failed' || ['failed', 'blocked', 'cancelled'].includes(job.state) ? 'error' as const
       : job.state === 'succeeded' && !jobInProgress(job) ? 'ok' as const : 'info' as const,
-    message: (job.from_version ?? '未知版本') + ' → ' + job.to_version + '：' + (JOB_LABEL[job.state] ?? job.state)
-      + (jobStateMessage(job) ? '，' + jobStateMessage(job) : ''),
+    message: (job.from_version ?? langMsg('未知版本', 'unknown', lang)) + ' → ' + job.to_version + colon + jobLabel(job.state, lang)
+      + (jobStateMessage(job, lang) ? comma + jobStateMessage(job, lang) : ''),
   })).sort((left, right) => left.at - right.at);
 }
 
-function downloadEntries(row: ProgramRow): ProgramLogEntry[] {
+function downloadEntries(row: ProgramRow, lang: Lang): ProgramLogEntry[] {
+  const colon = langMsg('：', ': ', lang);
+  const comma = langMsg('，', ', ', lang);
   return downloadsForRow(row).map(record => {
     const source = row.provider.downloads.find(item => item.id === record.source_id);
-    const message = '下载 ' + (source?.label ?? record.source_id) + '：'
-      + (record.state === 'succeeded' ? '已完成' : record.state === 'failed' ? '失败' : '进行中')
-      + (record.file_path ? '，' + record.file_path : '')
-      + (record.version ? '（' + record.version + '）' : '')
-      + (record.state !== 'downloading' && record.last_transfer ? '，最近传输速度 ' + transferProgressView(record.last_transfer).rate : '')
-      + (record.error ? '，' + [record.error.code, record.error.message].filter(Boolean).join('：') : '');
+    const message = langMsg('下载 ', 'Download ', lang) + (source?.label ?? record.source_id) + colon
+      + (record.state === 'succeeded' ? langMsg('已完成', 'Completed', lang) : record.state === 'failed' ? langMsg('失败', 'Failed', lang) : langMsg('进行中', 'In progress', lang))
+      + (record.file_path ? comma + record.file_path : '')
+      + (record.version ? ` (${record.version})` : '')
+      + (record.state !== 'downloading' && record.last_transfer ? comma + langMsg('最近传输速度 ', 'last rate ', lang) + transferProgressView(record.last_transfer, lang).rate : '')
+      + (record.error ? comma + [record.error.code, record.error.message].filter(Boolean).join(colon) : '');
     return { at: Date.parse(record.updated_at ?? ''), message,
       tone: record.state === 'succeeded' ? 'ok' : record.state === 'failed' ? 'error' : 'info',
       url: record.kind === 'official-page' && record.url === source?.url ? record.url : undefined };
@@ -624,8 +675,9 @@ function progressForRow(row: ProgramRow, download = activeDownloadForRow(row)) {
 }
 
 function LogDialog({ row, onClose }: { row: ProgramRow; onClose: () => void }) {
+  const lang = resolvedLang.value;
   const recorded = logs.value[row.key] ?? [];
-  const entries = [...recorded, ...jobEntries(row), ...downloadEntries(row)].sort((a, b) => a.at - b.at);
+  const entries = [...recorded, ...jobEntries(row, lang), ...downloadEntries(row, lang)].sort((a, b) => a.at - b.at);
   const download = activeDownloadForRow(row);
   const progress = progressForRow(row, download);
   const inProgress = operation.value?.key === row.key || Boolean(row.activeJob) || Boolean(download);
@@ -634,15 +686,15 @@ function LogDialog({ row, onClose }: { row: ProgramRow; onClose: () => void }) {
     if (view.current) view.current.scrollTop = view.current.scrollHeight;
   }, [entries.length]);
   return (
-    <Modal title={row.name + ' · 日志'} icon="scroll" size="md" onClose={onClose}
-      footer={<Button onClick={onClose}>关闭</Button>}>
-      {inProgress && <p class="program-log-running"><span class="spinner" aria-hidden="true" />操作中…</p>}
-      {progress.active && <ProgramProgress progress={progress.progress} />}
-      <div class="program-log" role="log" aria-label="操作日志" aria-live="polite" ref={view}>
-        {!entries.length ? <p class="muted">暂无操作记录。</p> : entries.map((entry, index) => (
+    <Modal title={row.name + t(' · 日志', ' · Logs')} icon="scroll" size="md" onClose={onClose}
+      footer={<Button onClick={onClose}>{t('关闭', 'Close')}</Button>}>
+      {inProgress && <p class="program-log-running"><span class="spinner" aria-hidden="true" />{t('操作中…', 'In progress…')}</p>}
+      {progress.active && <ProgramProgress progress={progress.progress} lang={lang} />}
+      <div class="program-log" role="log" aria-label={t('操作日志', 'Operation log')} aria-live="polite" ref={view}>
+        {!entries.length ? <p class="muted">{t('暂无操作记录。', 'No operation history yet.')}</p> : entries.map((entry, index) => (
           <div class={'program-log-line is-' + entry.tone} key={entry.at + ':' + index}>
-            <time>{Number.isFinite(entry.at) ? new Date(entry.at).toLocaleTimeString('zh-CN', { hour12: false }) : '—'}</time>
-            <span>{entry.message}{entry.url && <> <a href={entry.url} target="_blank" rel="noopener noreferrer">打开官方页面</a></>}</span>
+            <time>{Number.isFinite(entry.at) ? new Date(entry.at).toLocaleTimeString(intlLocale(lang), { hour12: false }) : '—'}</time>
+            <span>{entry.message}{entry.url && <> <a href={entry.url} target="_blank" rel="noopener noreferrer">{t('打开官方页面', 'Open Official Page')}</a></>}</span>
           </div>
         ))}
       </div>
@@ -650,38 +702,40 @@ function LogDialog({ row, onClose }: { row: ProgramRow; onClose: () => void }) {
   );
 }
 
-function rowStatus(row: ProgramRow, download = activeDownloadForRow(row)): string | null {
-  if (download) return download.phase === 'installing' ? '安装中' : '下载中';
+function rowStatus(row: ProgramRow, lang: Lang, download = activeDownloadForRow(row)): string | null {
+  const colon = langMsg('：', ': ', lang);
+  if (download) return download.phase === 'installing' ? langMsg('安装中', 'Installing', lang) : langMsg('下载中', 'Downloading', lang);
   if (row.activeJob) {
     const job = row.activeJob;
     const restoration = job.restoration?.state;
     const phase = restoration === 'pending' || restoration === 'restoring'
-      ? RESTORE_LABEL[restoration] : JOB_LABEL[job.state] ?? job.state;
-    return phase + (job.to_version ? ' · ' + (job.from_version ?? '未知版本') + ' → ' + job.to_version : '');
+      ? restoreLabel(restoration, lang) : jobLabel(job.state, lang);
+    return phase + (job.to_version ? ' · ' + (job.from_version ?? langMsg('未知版本', 'unknown', lang)) + ' → ' + job.to_version : '');
   }
   const install = row.card?.install;
   const failed = row.latestJob && (['failed', 'blocked', 'cancelled'].includes(row.latestJob.state)
     || row.latestJob.restoration?.state === 'failed'
     || (row.latestJob.restore_targets?.length && row.latestJob.restoration?.state === 'skipped'));
   const previousDownload = downloadsForRow(row)[0];
-  const failure = failed ? '上次更新未完成' + (row.latestJob?.error?.code ? '：' + row.latestJob.error.code : '')
-    : previousDownload?.state === 'failed' ? '上次下载失败' + (previousDownload.error?.code ? '：' + previousDownload.error.code : '') : '';
+  const failure = failed ? langMsg('上次更新未完成', 'Last update failed', lang) + (row.latestJob?.error?.code ? colon + row.latestJob.error.code : '')
+    : previousDownload?.state === 'failed' ? langMsg('上次下载失败', 'Last download failed', lang) + (previousDownload.error?.code ? colon + previousDownload.error.code : '') : '';
   if (row.managed && row.action !== 'update') {
-    return [row.managed.candidate_version ? '可安装 ' + row.managed.candidate_version : '已安装', failure].filter(Boolean).join(' · ');
+    return [row.managed.candidate_version ? langMsg('可安装 ', 'Installable ', lang) + row.managed.candidate_version : langMsg('已安装', 'Installed', lang), failure].filter(Boolean).join(' · ');
   }
-  if (!install) return [row.path ? '版本未知' : '未配置', failure].filter(Boolean).join(' · ');
-  const status = installStatus(install);
+  if (!install) return [row.path ? langMsg('版本未知', 'Version unknown', lang) : langMsg('未配置', 'Not configured', lang), failure].filter(Boolean).join(' · ');
+  const status = installStatus(install, lang);
   if (['restoring', 'updating', 'maintenance'].includes(status.kind)) return status.text;
   if (status.kind === 'available' || status.kind === 'blocked') {
     return [install.candidate_version ? '→ ' + install.candidate_version : status.text, failure].filter(Boolean).join(' · ');
   }
-  if (status.kind === 'latest') return ['已是最新', failure].filter(Boolean).join(' · ');
-  if (status.kind === 'unchecked') return ['未检查', failure].filter(Boolean).join(' · ');
+  if (status.kind === 'latest') return [langMsg('已是最新', 'Up to date', lang), failure].filter(Boolean).join(' · ');
+  if (status.kind === 'unchecked') return [langMsg('未检查', 'Unchecked', lang), failure].filter(Boolean).join(' · ');
   if (status.kind === 'unknown') return [status.text, failure].filter(Boolean).join(' · ');
   return failure || null;
 }
 
 export function GlobalUpdates() {
+  const lang = resolvedLang.value;
   const [logRow, setLogRow] = useState<ProgramRow | null>(null);
   const [showProxy, setShowProxy] = useState(false);
   const rows = programRows(state.value?.updates?.programs ?? [], state.value?.integrations ?? [], allJobs());
@@ -690,29 +744,29 @@ export function GlobalUpdates() {
   const disabled = locked();
 
   return (
-    <section class="program-page" aria-label="程序更新">
+    <section class="program-page" aria-label={t('程序更新', 'Program Updates')}>
       <header class="program-toolbar">
-        <h1>程序更新</h1>
+        <h1>{t('程序更新', 'Program Updates')}</h1>
         <div class="program-toolbar-actions">
           <Button size="sm" onClick={() => setShowProxy(true)}>Proxy</Button>
-          <Button icon="restart" size="sm" onClick={() => void checkAll()} busy={checking.value} disabled={checkLocked()}>检查更新</Button>
+          <Button icon="restart" size="sm" onClick={() => void checkAll()} busy={checking.value} disabled={checkLocked()}>{t('检查更新', 'Check Updates')}</Button>
           <Button icon="download" size="sm" variant="soft" onClick={() => void updateAll(rows)}
             busy={operation.value?.batch === true} disabled={disabled || !updateable.length}>
-            全部更新{updateable.length ? '（' + updateable.length + '）' : ''}
+            {t('全部更新', 'Update All')}{updateable.length ? ` (${updateable.length})` : ''}
           </Button>
         </div>
       </header>
-      {windows && <p class="muted" id="download-platform">一键下载安装仅支持 Linux / WSL。在 Windows 上请先安装官方 CLI，再到「添加接收端」选择程序。</p>}
-      {!rows.length && <p class="program-empty muted">当前环境没有已接入的程序。</p>}
-      <ul class="program-list" aria-label="程序列表">
+      {windows && <p class="muted" id="download-platform">{t('一键下载安装仅支持 Linux / WSL。在 Windows 上请先安装官方 CLI，再到「添加接收端」选择程序。', 'One-click download & install is only available on Linux / WSL. On Windows, install the official CLI separately and select it under Add Receiver.')}</p>}
+      {!rows.length && <p class="program-empty muted">{t('当前环境没有已接入的程序。', 'No integrated programs found in this environment.')}</p>}
+      <ul class="program-list" aria-label={t('程序列表', 'Program list')}>
         {rows.map(row => {
           const install = row.card?.install;
           const download = activeDownloadForRow(row);
-          const status = rowStatus(row, download);
+          const status = rowStatus(row, lang, download);
           const running = operation.value?.key === row.key || Boolean(row.activeJob) || Boolean(download);
           const progress = progressForRow(row, download);
           const downloading = Boolean(download) || (operation.value?.key === row.key && operation.value.kind === 'download');
-          const source = row.managed ? '管理页安装' : install?.source ? SOURCE_LABEL[install.source] : null;
+          const source = row.managed ? t('管理页安装', 'Console-installed') : install?.source ? sourceLabel(install.source, lang) : null;
           const blockedDownload = windows && (row.action === 'download' || row.action === 'install-newer');
           return (
             <li class="program-row" key={row.key} data-program={row.provider.integration}>
@@ -722,22 +776,25 @@ export function GlobalUpdates() {
                   {source && <span class="program-source">{source}</span>}
                   {row.version && <span class="program-version mono">{row.version}</span>}
                   {status && <span class={'program-version-note' + (row.action === 'update' ? ' has-update' : '')}
-                    title={[install ? installStatus(install).text : status, row.latestJob ? jobStateMessage(row.latestJob) : ''].filter(Boolean).join('；')}>{status}</span>}
+                    title={[install ? installStatus(install, lang).text : status, row.latestJob ? jobStateMessage(row.latestJob, lang) : ''].filter(Boolean).join(t('；', '; '))}>{status}</span>}
                 </div>
                 {row.path && <div class="program-path mono" title={row.path}>{row.path}</div>}
-                {progress.active && <ProgramProgress progress={progress.progress} />}
+                {progress.active && <ProgramProgress progress={progress.progress} lang={lang} />}
               </div>
               <div class="program-row-actions">
                 {(row.action || running) && <Button size="sm" variant="soft" class="program-action"
                   icon={row.action === 'download' || downloading ? 'download' : 'restart'}
                   busy={running} disabled={disabled || running || blockedDownload}
                   aria-describedby={blockedDownload ? 'download-platform' : undefined}
-                  aria-label={(row.action === 'download' || downloading ? '下载 ' : '更新 ') + row.name}
+                  aria-label={(row.action === 'download' || downloading ? t('下载 ', 'Download ') : t('更新 ', 'Update ')) + row.name}
                   onClick={() => row.action === 'update' ? void updateOne(row) : void downloadProgram(row)}>
-                  {running ? downloading ? (download?.phase === 'installing' ? '安装中' : '下载中') : row.activeJob?.restoration?.state === 'restoring' ? '恢复中' : '更新中'
-                    : row.action === 'update' ? '更新' : row.action === 'install-newer' ? '安装新版' : '下载'}
+                  {running
+                    ? downloading
+                      ? (download?.phase === 'installing' ? t('安装中', 'Installing') : t('下载中', 'Downloading'))
+                      : row.activeJob?.restoration?.state === 'restoring' ? t('恢复中', 'Restoring') : t('更新中', 'Updating')
+                    : row.action === 'update' ? t('更新', 'Update') : row.action === 'install-newer' ? t('安装新版', 'Install Newer') : t('下载', 'Download')}
                 </Button>}
-                <IconButton icon="scroll" size="sm" label={row.name + ' 日志'} onClick={() => setLogRow(row)} />
+                <IconButton icon="scroll" size="sm" label={row.name + t(' 日志', ' Logs')} onClick={() => setLogRow(row)} />
               </div>
             </li>
           );

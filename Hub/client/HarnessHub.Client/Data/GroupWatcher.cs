@@ -4,6 +4,7 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data;
 
@@ -245,7 +246,7 @@ public sealed class GroupWatcher : IDisposable
     }
 
     private void ShowLatest(MessageView message) =>
-        group.ShowLatest(message.AuthorAgentId is null ? "我" : message.AuthorName ?? "好友", message.Body, message.CreatedAt);
+        group.ShowLatest(message.AuthorAgentId is null ? Loc.T("Shell.0003") : message.AuthorName ?? Loc.T("Ui.0046"), message.Body, message.CreatedAt);
 
     private void Post(Action action) => _ = dispatcher.InvokeAsync(() =>
     {

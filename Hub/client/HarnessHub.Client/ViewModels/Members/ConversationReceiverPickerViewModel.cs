@@ -4,6 +4,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -50,7 +51,7 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
     public ICommand ApplyCommand { get; }
     public bool IsLocked => receiversLocked || string.Equals(view?.Reason, "locked", StringComparison.OrdinalIgnoreCase);
     public bool CanEdit => !IsLocked && !IsBusy;
-    public string? LockNotice => IsLocked ? "本会话的接收端在建群时已锁定，创建后仅支持查看，不能更改。" : null;
+    public string? LockNotice => IsLocked ? Loc.T("Member.0232") : null;
     public bool IsSaving { get => isSaving; private set => SetProperty(ref isSaving, value); }
     public bool IsBusy { get => isBusy; private set { if (SetProperty(ref isBusy, value)) { OnPropertyChanged(nameof(CanEdit)); CommandManager.InvalidateRequerySuggested(); } } }
     public string? Feedback { get => feedback; private set => SetProperty(ref feedback, value); }
@@ -71,8 +72,8 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
         {
             if (view is null) return null;
             var endpoint = Choices.FirstOrDefault(choice => !choice.Automatic && choice.ConnectorId == view.ConnectorId);
-            if (view.Automatic) return endpoint is null ? "按文件夹自动选择" : $"文件夹匹配到 {endpoint.Label}";
-            return endpoint?.Label ?? (view.ConnectorId is null ? "尚未选择接收端" : "已选接收端不可用");
+            if (view.Automatic) return endpoint is null ? Loc.T("Member.0233") : Loc.F("Member.0234", endpoint.Label);
+            return endpoint?.Label ?? (view.ConnectorId is null ? Loc.T("Member.0235") : Loc.T("Member.0236"));
         }
     }
 
@@ -80,10 +81,10 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
         ? null
         : view?.Reason switch
         {
-            "ambiguous" => "有多个接收端匹配这个文件夹，请手动指定。",
-            "no_match" => "这个文件夹暂无匹配的接收端。可在好友编辑中查看接收端配置，或手动指定接收端。",
-            "offline" => "匹配的接收端当前离线。",
-            "workspace_required" => "选择会话文件夹后即可自动匹配接收端。",
+            "ambiguous" => Loc.T("Member.0237"),
+            "no_match" => Loc.T("Member.0238"),
+            "offline" => Loc.T("Member.0239"),
+            "workspace_required" => Loc.T("Member.0240"),
             _ => null
         };
 
@@ -93,7 +94,7 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
 
     internal async Task LoadAsync()
     {
-        if (!Begin("正在读取接收端…")) return;
+        if (!Begin(Loc.T("Member.0241"))) return;
         var cancellation = lifetime.Token;
         try
         {
@@ -115,7 +116,7 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
 
     private async Task ApplyAsync()
     {
-        if (view is not { } current || Selected is not { } choice || !CanApply || !Begin("正在保存接收端…")) return;
+        if (view is not { } current || Selected is not { } choice || !CanApply || !Begin(Loc.T("Member.0242"))) return;
         IsSaving = true;
         var command = new SetConversationReceiverCommand
         {
@@ -136,13 +137,13 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
             if (CheckScope())
             {
                 SetView(result.Data);
-                Feedback = "已保存接收端设置。";
+                Feedback = Loc.T("Member.0243");
             }
         }
         catch (Exception exception)
         {
             var failure = UiError.From(exception);
-            Error = failure.IsVersionConflict ? "接收端设置刚刚更新，请刷新后重试。" : Describe(exception);
+            Error = failure.IsVersionConflict ? Loc.T("Member.0244") : Describe(exception);
             if (failure.IsVersionConflict)
             {
                 view = null;
@@ -170,7 +171,7 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
     private bool CheckScope()
     {
         if (IsCurrent) return true;
-        if (!disposed) Error = "会话或服务器已切换，请从当前会话重新打开接收端设置。";
+        if (!disposed) Error = Loc.T("Member.0245");
         return false;
     }
 
@@ -178,7 +179,7 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
     {
         if (value.MembershipId != membershipId) throw new InvalidOperationException("Unexpected receiver membership.");
         view = value;
-        Choices = [new Choice(null, true, "按文件夹自动选择"),
+        Choices = [new Choice(null, true, Loc.T("Member.0233")),
             .. value.Connectors.Where(connector => connector.RevokedAt is null).Select(ForConnector)];
         Selected = value.Automatic ? Choices[0] : Choices.FirstOrDefault(choice =>
             !choice.Automatic && choice.ConnectorId == value.ConnectorId);
@@ -193,12 +194,12 @@ internal sealed class ConversationReceiverPickerViewModel : ObservableObject, ID
     private static Choice ForConnector(ConnectorView connector)
     {
         var label = connector.DisplayName ?? new ConnectorOption(connector).Label;
-        var status = connector.IsReceiverOnline switch { true => "在线", false => "离线", _ => "在线状态未知" };
+        var status = connector.IsReceiverOnline switch { true => Loc.T("Member.0246"), false => Loc.T("Member.0247"), _ => Loc.T("Member.0248") };
         return new Choice(connector.ConnectorId, false, $"{label} · {status}");
     }
 
     private static string Describe(Exception exception) => exception is NotSupportedException
-        ? "当前服务器不支持会话接收端设置。"
+        ? Loc.T("Member.0249")
         : UiError.From(exception).Message;
 
     public void Dispose()

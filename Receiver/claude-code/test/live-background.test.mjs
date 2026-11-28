@@ -4,6 +4,7 @@ import { mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { NativeRuntime } from '../src/native/runtime.mjs';
+import { msg } from '../../common/locale.mjs';
 import { assistant, fakeSdk, result, streamEvent, system, toolResult, unreadable } from './fake-sdk.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -54,13 +55,13 @@ test('live activity: thinking text only while shown, replies and tool arguments 
   const turnId = work[0].turnId;
   const base = { version: 1, execution_id: turnId };
   assert.deepEqual(live(work), [
-    { ...base, sequence: 1, type: 'start', activity_id: 'm1:0', kind: 'thought', title: '模型思考' },
+    { ...base, sequence: 1, type: 'start', activity_id: 'm1:0', kind: 'thought', title: msg('模型思考', 'Model thinking'), system_label: 'thought' },
     { ...base, sequence: 2, type: 'update', activity_id: 'm1:0', text: 'plan a' },
     { ...base, sequence: 3, type: 'complete', activity_id: 'm1:0', status: 'completed', text: 'plan a' },
-    { ...base, sequence: 4, type: 'start', activity_id: 'm1:1', kind: 'reply', title: '生成回复' },
+    { ...base, sequence: 4, type: 'start', activity_id: 'm1:1', kind: 'reply', title: msg('生成回复', 'Generating reply'), system_label: 'reply' },
     { ...base, sequence: 5, type: 'update', activity_id: 'm1:1' },
     { ...base, sequence: 6, type: 'complete', activity_id: 'm1:1', status: 'completed' },
-    { ...base, sequence: 7, type: 'start', activity_id: 'prepare:b1', kind: 'tool_preparation', title: '生成工具调用 · Bash' },
+    { ...base, sequence: 7, type: 'start', activity_id: 'prepare:b1', kind: 'tool_preparation', title: msg('生成工具调用 · Bash', 'Preparing tool call · Bash'), system_label: 'tool_preparation', system_detail: 'Bash' },
     { ...base, sequence: 8, type: 'update', activity_id: 'prepare:b1' },
     { ...base, sequence: 9, type: 'complete', activity_id: 'prepare:b1', status: 'completed' },
     { ...base, sequence: 10, type: 'start', activity_id: 'b1', kind: 'command', work_item_id: 'b1' },
@@ -162,7 +163,7 @@ test('background tasks: subagents and background commands, their activity, notif
     [true, 't2', { kind: 'command', status: 'running', reopen: true, title: 'npm test', detail: 'npm test' }],
     [true, 'moved', { kind: 'command', status: 'running', reopen: true, title: 'Build', detail: 'npm run build' }],
     [true, 't1', { status: 'completed', result: 'Found 3 files', durationMs: 1200 }],
-    [true, 't2', { status: 'cancelled', result: '原生端报告停止；Hub 未确认用户停止（native_stop_unconfirmed）。' }],
+    [true, 't2', { status: 'cancelled', result: msg('原生端报告停止；Hub 未确认用户停止（native_stop_unconfirmed）。', 'Native runtime reported stop; user stop was not confirmed by Hub (native_stop_unconfirmed).') }],
   ]);
 });
 
@@ -283,5 +284,5 @@ test('a turn Claude starts itself neither ends ours nor runs tools; a crash leav
   q.crash();
   await tick();
   assert.deepEqual(background.at(-1), { threadId: id, id: 't1', task: { status: 'unknown',
-    result: '接收端确认原生进程已退出（process_exited）；后台结果未知。' } });
+    result: msg('接收端确认原生进程已退出（process_exited）；后台结果未知。', 'Receiver observed native process exit (process_exited); background result is unknown.') } });
 });

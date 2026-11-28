@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Shell;
 
@@ -159,14 +160,14 @@ public partial class GroupRailDetails : UserControl
     {
         if (sender is not ContextMenu { PlacementTarget: FrameworkElement target } menu || !TryBranch(target, out var shell, out var group, out var item)) return;
         menu.Items.Clear();
-        menu.Items.Add(MenuItemFor("重命名", "Edit", () => shell.RenameRailBranch(group, item)));
-        menu.Items.Add(MenuItemFor("在新窗口打开", "PopOut", () => shell.OpenRailBranchWindow(group, item)));
-        menu.Items.Add(MenuItemFor("分叉（新会话并引用这里的记录）", "Branch", () => shell.ForkRailBranch(group, item)));
-        var delete = MenuItemFor("删除这个会话", "Trash", () => shell.DeleteRailBranch(group, item, Confirm));
+        menu.Items.Add(MenuItemFor(Loc.T("Background.0051"), "Edit", () => shell.RenameRailBranch(group, item)));
+        menu.Items.Add(MenuItemFor(Loc.T("Chat.0574"), "PopOut", () => shell.OpenRailBranchWindow(group, item)));
+        menu.Items.Add(MenuItemFor(Loc.T("Shell.0204"), "Branch", () => shell.ForkRailBranch(group, item)));
+        var delete = MenuItemFor(Loc.T("Shell.0205"), "Trash", () => shell.DeleteRailBranch(group, item, Confirm));
         delete.SetResourceReference(Control.ForegroundProperty, "Brush.Danger");
         menu.Items.Add(delete);
         menu.Items.Add(new Separator());
-        menu.Items.Add(MenuItemFor("管理会话分支", "Settings", () =>
+        menu.Items.Add(MenuItemFor(Loc.T("Chat.0707"), "Settings", () =>
             _ = shell.WithRailBranchesAsync(group, branches =>
             {
                 Chat.ConversationBranchesWindow.Open(branches, group.Name, Window.GetWindow(this));

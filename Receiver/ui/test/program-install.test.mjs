@@ -58,7 +58,7 @@ test('install a verified previous download, rediscover it after restart and pass
   } });
   const request = { integration, sourceId: 'npm', execute: true, autoInstall: true, requestId: randomUUID() };
   await writeFile(archive, 'changed');
-  await assert.rejects(actions.harnessProgramDownload(request), /校验值/);
+  await assert.rejects(actions.harnessProgramDownload(request), /校验值|checksum|integrity/i);
   assert.equal(actions.programDownloadProgress(request.requestId).download.state, 'failed');
   assert.deepEqual(await actions.candidates(integration), []);
   await writeFile(archive, bytes);

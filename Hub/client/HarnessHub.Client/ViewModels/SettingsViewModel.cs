@@ -1,12 +1,14 @@
 using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 
 namespace HarnessHub.Client.ViewModels;
 
-/// <summary>Local presentation preferences. Only the close-button choice is saved (by the host).</summary>
+/// <summary>Local presentation preferences. Close action, friend activity, and language are saved locally.</summary>
 public sealed class SettingsViewModel : ObservableObject
 {
     private ThemeChoice theme = ThemeChoice.System;
+    private LanguageChoice language = AppLocalization.Current.Choice;
     private bool isMaterialEnabled = true;
     private bool isSeeThroughGlass;
     private bool isReducedMotion;
@@ -16,6 +18,66 @@ public sealed class SettingsViewModel : ObservableObject
     private bool enterSends = true;
     private string materialStatus = string.Empty;
     private string seeThroughStatus = string.Empty;
+
+    public SettingsViewModel()
+    {
+        ObserveLanguage(nameof(CloseHint), nameof(SendHint), nameof(LanguageStatus));
+    }
+
+    public LanguageChoice Language
+    {
+        get => language;
+        set
+        {
+            if (SetProperty(ref language, value))
+            {
+                OnPropertyChanged(nameof(IsSystemLanguage));
+                OnPropertyChanged(nameof(IsChineseLanguage));
+                OnPropertyChanged(nameof(IsEnglishLanguage));
+                OnPropertyChanged(nameof(LanguageStatus));
+            }
+        }
+    }
+
+    public bool IsSystemLanguage
+    {
+        get => Language == LanguageChoice.System;
+        set
+        {
+            if (value)
+            {
+                Language = LanguageChoice.System;
+            }
+        }
+    }
+
+    public bool IsChineseLanguage
+    {
+        get => Language == LanguageChoice.ZhCn;
+        set
+        {
+            if (value)
+            {
+                Language = LanguageChoice.ZhCn;
+            }
+        }
+    }
+
+    public bool IsEnglishLanguage
+    {
+        get => Language == LanguageChoice.EnUs;
+        set
+        {
+            if (value)
+            {
+                Language = LanguageChoice.EnUs;
+            }
+        }
+    }
+
+    public string LanguageStatus => Language == LanguageChoice.System
+        ? Loc.F("Language.CurrentStatus", Loc.IsEnglish ? Loc.T("Language.EnUs") : Loc.T("Language.ZhCn"))
+        : string.Empty;
 
     public ThemeChoice Theme
     {
@@ -129,8 +191,8 @@ public sealed class SettingsViewModel : ObservableObject
     }
 
     public string CloseHint => CloseToTray
-        ? "窗口收进托盘，接入服务继续接收好友消息；从托盘菜单选“退出应用”才会停止。"
-        : "点关闭就退出应用，接入服务一起停止，好友这时发不进消息。";
+        ? Loc.T("Settings.0123")
+        : Loc.T("Settings.0124");
 
     /// <summary>Background glow keeps drifting; off by default because it costs CPU continuously.</summary>
     public bool IsAmbientMotion
@@ -162,7 +224,7 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
-    public string SendHint => EnterSends ? "Enter 发送 · Shift+Enter 换行" : "Ctrl+Enter 发送 · Enter 换行";
+    public string SendHint => EnterSends ? Loc.T("Settings.0125") : Loc.T("Settings.0126");
 
     /// <summary>Rows of the ⌄ branch quick list (default 10); the branch window always lists every branch.</summary>
     public int BranchQuickListLimit

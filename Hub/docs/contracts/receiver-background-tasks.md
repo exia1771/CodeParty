@@ -27,6 +27,7 @@ DTO：`shared/HarnessHub.Contracts/Receivers/BackgroundTaskDtos.cs`、`ReceiverW
 - `meta.entries.receiver_background_task_history = true` 允许 Receiver 在 `subagent` 项中上传 `operations`。桌面元数据仅向带 `X-HarnessHub-Background-Task-History: 1` 的客户端声明此字段，兼容旧桌面反序列化。
 - `meta.entries.receiver_background_task_details = true` 允许接入端随每条操作附带可选摘要、状态、耗时和退出码。桌面和接入端均用 `X-HarnessHub-Background-Task-Details: 1` 协商明细字段。旧桌面收到原有三字段结构。
 - `meta.entries.receiver_background_task_targets = true` 允许附带可选的文件目标与发送回执 ID。桌面和接入端用 `X-HarnessHub-Background-Task-Targets: 1` 协商这两个字段。未协商时沿用各自支持的原有操作结构。
+- `meta.entries.receiver_display_metadata = true` 允许在 `ReceiverBackgroundTask` 中附带可选 `title_key`、`latest_activity_key` 与 `result_key` 供多语言展示；仅向带 `X-HarnessHub-Receiver-Display-Metadata: 1` 的调用方返回这些字段。
 
 ## 3. 同步（沿用 receivers.work §3 通道）
 

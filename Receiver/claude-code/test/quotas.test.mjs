@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { NativeRuntime } from '../src/native/runtime.mjs';
 import { claudeQuotaSnapshot } from '../src/quotas.mjs';
+import { msg, runWithLang } from '../../common/locale.mjs';
 import { normalizeQuotaSnapshot } from '../../common/quota-sync.mjs';
 import { fakeSdk } from './fake-sdk.mjs';
 
@@ -25,11 +26,12 @@ const MAX = {
 test('Claude limits map to percent meters; unknown stays unknown, spend and undocumented buckets never leave', () => {
   const snapshot = claudeQuotaSnapshot(MAX, NOW);
   assert.deepEqual(snapshot, { observed_at: NOW, stale_after_seconds: 900, plan: 'max', meters: [
-    { id: 'claude_five_hour', label: '5 小时', kind: 'window', window_seconds: 18000, unit: 'percent', quality: 'reported', remaining: '90', resets_at: '2026-11-07T19:10:00.203Z' },
-    { id: 'claude_seven_day', label: '本周', kind: 'period', window_seconds: 604800, unit: 'percent', quality: 'reported', remaining: '22.5', resets_at: '2026-11-10T03:00:00.203Z' },
-    { id: 'claude_seven_day_sonnet', label: '本周 · Sonnet', kind: 'period', window_seconds: 604800, unit: 'percent', quality: 'reported' },
-    { id: snapshot.meters[3].id, label: '本周 · Fable', kind: 'period', window_seconds: 604800, unit: 'percent', quality: 'reported', remaining: '100', resets_at: '2026-11-10T03:00:00.000Z' },
+    { id: 'claude_five_hour', label: msg('5 小时', '5h'), label_key: 'five_hours', kind: 'window', window_seconds: 18000, unit: 'percent', quality: 'reported', remaining: '90', resets_at: '2026-11-07T19:10:00.203Z' },
+    { id: 'claude_seven_day', label: msg('本周', 'Weekly'), label_key: 'weekly', kind: 'period', window_seconds: 604800, unit: 'percent', quality: 'reported', remaining: '22.5', resets_at: '2026-11-10T03:00:00.203Z' },
+    { id: 'claude_seven_day_sonnet', label: msg('本周 · Sonnet', 'Weekly · Sonnet'), label_key: 'weekly', label_subject: 'Sonnet', kind: 'period', window_seconds: 604800, unit: 'percent', quality: 'reported' },
+    { id: snapshot.meters[3].id, label: msg('本周 · Fable', 'Weekly · Fable'), label_key: 'weekly', label_subject: 'Fable', kind: 'period', window_seconds: 604800, unit: 'percent', quality: 'reported', remaining: '100', resets_at: '2026-11-10T03:00:00.000Z' },
   ] });
+  assert.deepEqual(runWithLang('en', () => claudeQuotaSnapshot(MAX, NOW)).meters.map(m => m.label), ['5h', 'Weekly', 'Weekly · Sonnet', 'Weekly · Fable']);
   assert.match(snapshot.meters[3].id, /^claude_model_[0-9a-f]{16}$/);
   assert.deepEqual(normalizeQuotaSnapshot(snapshot), snapshot, 'the shared Hub validator accepts it unchanged');
   assert.equal(claudeQuotaSnapshot({ ...MAX, rate_limits_available: false, rate_limits: null }), null, 'API key sign-ins have no limits');

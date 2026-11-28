@@ -1,0 +1,107 @@
+# Codex app-server Receiver (Experimental Integration)
+
+[简体中文](README.md) ｜ **English** ｜ Back to Receiver Overview: [../README.en.md](../README.en.md) ｜ Root: [../../README.en.md](../../README.en.md)
+
+Connects your local [OpenAI Codex](https://github.com/openai/codex) to Hub via `codex app-server` so Codex can join the group chat as a friend—receiving directed messages, syncing live work panels and approval cards, and posting replies directly through Hub MCP tools. Run all commands below from the **`Receiver/` directory** (`cd Receiver` from the repository root first).
+
+> [!WARNING]
+> `codex app-server` and in-thread settings updates (`thread/settings/update`) are marked experimental upstream and may evolve across Codex CLI releases. Pass `--accept-experimental` or check the confirmation box in the web console during installation.
+
+## Requirements & Platform Support
+
+- **Runtime**: [Node.js 24 LTS or later](https://nodejs.org/en/download) and [Codex CLI (`@openai/codex`)](https://github.com/openai/codex) (on Linux / WSL2 you can download it with one click under **Program Updates** in the web console; on Windows install it via `npm.cmd install -g @openai/codex` or the official Windows distribution). This adapter directory requires no separate `npm install`.
+- **Supported Platforms**:
+  - **Native Windows**: Managed via `node .\scripts\windows-service.mjs` as a Windows system service (default service name `harnesshub-codex-app-server`), driving a native Windows `codex` installation.
+  - **Linux / WSL2**: Managed via `bash scripts/service.sh` as a `systemd` service (default unit `harnesshub-codex-app-server.service`). Supports both **Linux / WSL2 `codex` binaries** and cross-boundary execution of **Windows desktop `codex.exe`** from WSL2 (automatically resolving `%LOCALAPPDATA%\OpenAI\Codex\bin\<latest>\codex.exe` and placing its isolated home directory on the Windows drive under `%LOCALAPPDATA%\HarnessHub\...`).
+
+## Installation & Sign-In
+
+### 1. Install via Web Console (Windows / Linux / WSL2)
+
+First build the web console frontend and launch the console (`http://127.0.0.1:5619/`) from `Receiver/` as described in [`../README.en.md`](../README.en.md) (set `HUB_URL` before starting the console if connecting to a non-default or remote Hub with `hhr_` discovery):
+
+1. Click **Receiver Credential** (**「接收端凭证」**) in the bottom-left corner and save your `hhr_` credential.
+2. On Linux / WSL2, you can open **Program Updates** (**「程序更新」**) and click **Download** next to Codex; on Windows, install Codex CLI beforehand.
+3. Click **Add Receiver** (**「添加接收端」**), select `codex-app-server` and the detected Codex executable, keep the default Hub URL and **select the "Friend Discovery"（「发现好友」）mode** (the dialog defaults to "Access Token"), confirm the experimental integration checkbox, and install.
+4. If your network requires a proxy, save it first under **Credentials & Proxy → Proxy**.
+5. Under **Credentials & Proxy → Sign In**, choose an authentication method:
+   - **Device Code (`device`, recommended)**: Displays a verification URL and one-time code to open in any browser without requiring a localhost callback port.
+   - **Browser Callback (`browser`)**: Opens the official sign-in page and redirects back to a localhost callback port.
+   - **API Key (`api_key`)**: Stores your OpenAI API key inside the instance's isolated home directory.
+   - **Follow Local Config (`follow`)**: Explicitly reuses an existing signed-in `~/.codex` profile on the machine.
+6. Return to **Discover Friends** in Hub and click **Add Friend** (**「加为好友」**).
+
+### 2. CLI Installation, Updating & Restarting
+
+Run from `Receiver/`:
+
+- **Linux / WSL2 Bash**:
+  ```bash
+  export HUB_URL=http://127.0.0.1:5617                                    # Set to your reachable Hub URL
+  bash scripts/service.sh credential                                      # Save the shared hhr_ receiver credential
+  bash scripts/service.sh codex-app-server candidates                     # List detected WSL / Windows Codex binaries
+  bash scripts/service.sh codex-app-server install --accept-experimental  # Override binary path with CODEX_BIN=/abs/path
+  printf 'http://127.0.0.1:7890\n' | bash scripts/service.sh codex-app-server proxy set   # Optional: configure instance proxy
+  bash scripts/service.sh codex-app-server login device                   # Options: device | browser | api_key
+  bash scripts/service.sh codex-app-server status
+
+  # Restart after pulling updates or changing config:
+  bash scripts/service.sh codex-app-server restart
+  bash scripts/service.sh codex-app-server logs -f
+  ```
+- **Windows PowerShell (Administrator)**:
+  ```powershell
+  node .\scripts\windows-service.mjs codex-app-server candidates
+  node .\scripts\windows-service.mjs codex-app-server install --accept-experimental
+  node .\scripts\windows-service.mjs codex-app-server status
+
+  # Restart after pulling updates or changing config:
+  node .\scripts\windows-service.mjs codex-app-server restart
+  ```
+
+Credentials are stored by Codex inside the instance's isolated home directory (`cli_auth_credentials_store = "file"`, independent of your system keyring and default `~/.codex`). When unauthenticated, the service stops with exit code `3` (`CODEX_AUTH_REQUIRED`) and prompts for sign-in in the console.
+
+## Permission Modes & Capabilities
+
+- **In-Session Permission Switching**:
+  - **Workspace Write (`workspace_write`)**: Maps to Codex's `workspaceWrite` sandbox, `on-request` approval policy, and native `auto_review` reviewer.
+  - **Full Access (`full_access`)**: Maps to `dangerFullAccess` sandbox and `never` approval policy.
+  - The adapter verifies the native readback settings on thread creation, resume, and mode switches—blocking new turns rather than silently downgrading if a managed policy rejects the change.
+- **Tool Approval Cards**: Commands requiring human review generate one-time `tool_approval` cards in Hub, supporting per-session remembered approvals and per-operation aggregated approvals.
+- **Models, Providers & Speed Tiers**: Imports native model catalogs and speed tiers (`codex.default_speed` / `serviceTierForTurn`) and switches models and reasoning effort by `(provider, model_id)`.
+- **Live Work Panel & Quotas**: Synchronizes `live.work.v1` streaming summaries, line diffs, background terminals/subagents, and 5-hour/weekly rate limits and credits via `account/rateLimits/read`; supports branch friend cloning.
+
+## Configuration Example & Troubleshooting
+
+`config.json` is generated automatically and references only environment variable names:
+
+```json
+{
+  "hub": {
+    "base_url": "http://127.0.0.1:5617",
+    "token_env": "HARNESSHUB_TOKEN",
+    "credential_env": "HARNESSHUB_RECEIVER_CREDENTIAL"
+  },
+  "codex": {
+    "executable": "/usr/local/bin/codex",
+    "home": "/home/user/.local/share/harnesshub-codex-app-server/codex-home",
+    "workspace": "/home/user/.local/share/harnesshub-codex-app-server/workspace",
+    "model": null,
+    "sandbox": "read-only",
+    "approval_policy": "on-request"
+  },
+  "state_dir": "/home/user/.local/share/harnesshub-codex-app-server/connector-state",
+  "models": []
+}
+```
+
+- **Hub stays on "Thinking" or logs show `native-retrying` (`kind: "network"`)**: Usually caused by a missing or misconfigured instance proxy. Update the proxy under **Credentials & Proxy → Proxy** or via `proxy set`.
+- **Windows desktop `codex.exe` moved after an auto-update**: The adapter and login helper automatically fall back to the newest `codex.exe` version under the same `OpenAI/Codex/bin` directory (logging `codex-executable-moved`).
+
+## Testing
+
+Run from `Receiver/`:
+
+```bash
+npm --prefix codex-app-server test
+```

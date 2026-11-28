@@ -4,6 +4,7 @@ using HarnessHub.Contracts.Attachments;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Remote;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data;
 
@@ -24,7 +25,7 @@ internal static class StagedAttachmentUploader
         if (message.AttachmentCommitStarted && message.AttachmentUploadId is { } pendingCommitId)
         {
             // A response may have been lost after commit. Replay it directly even if the staged bytes were cleaned up.
-            message.SetAttachmentUploadStatus("正在确认发送结果…", null);
+            message.SetAttachmentUploadStatus(Loc.T("Ui.0112"), null);
             try { return await CommitAsync(remote, projectId, pendingCommitId, commit, options, message); }
             finally { message.SetAttachmentUploadStatus(null, null); }
         }
@@ -32,7 +33,7 @@ internal static class StagedAttachmentUploader
         if (limits?.StagedAttachmentsPerMessage is > 0 and var maxItems && files.Count > maxItems
             || limits?.StagedAttachmentBytes is > 0 and var maxBytes && files.Any(file => file.ByteSize > maxBytes)
             || limits?.StagedTotalBytes is > 0 and var maxTotal && files.Sum(file => file.ByteSize) > maxTotal)
-            throw new ComposerAttachmentException("附件超过当前服务的上传上限，请分批发送");
+            throw new ComposerAttachmentException(Loc.T("Ui.0113"));
 
         var begin = new BeginAttachmentUploadRequest
         {
@@ -51,7 +52,7 @@ internal static class StagedAttachmentUploader
 
         using var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
-        message.SetAttachmentUploadStatus($"上传附件 0/{files.Count}", cancellation);
+        message.SetAttachmentUploadStatus(Loc.F("Ui.0114", files.Count), cancellation);
         try
         {
             async Task<AttachmentUploadItemView[]> ReadUploadAsync()
@@ -93,18 +94,18 @@ internal static class StagedAttachmentUploader
                         staged = await ReadUploadAsync();
                     }
                 }
-                message.SetAttachmentUploadStatus($"上传附件 {staged.Count(item => item.State == "ready")}/{files.Count}", cancellation);
+                message.SetAttachmentUploadStatus(Loc.F("Ui.0115", staged.Count(item => item.State == "ready"), files.Count), cancellation);
             }
 
             token.ThrowIfCancellationRequested();
             message.AttachmentCommitStarted = true;
-            message.SetAttachmentUploadStatus("附件已上传，正在发送…", null);
+            message.SetAttachmentUploadStatus(Loc.T("Ui.0116"), null);
             return await CommitAsync(remote, projectId, uploadId, commit, options, message);
         }
         catch (Exception exception) when (token.IsCancellationRequested && !message.AttachmentCommitStarted &&
             exception is OperationCanceledException or HarnessHubBusinessException)
         {
-            message.SetAttachmentUploadStatus("正在取消上传…", null);
+            message.SetAttachmentUploadStatus(Loc.T("Ui.0117"), null);
             if (message.AttachmentUploadId is { } uploadId)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
@@ -163,5 +164,5 @@ internal static class StagedAttachmentUploader
             throw InvalidUploadResponse();
     }
 
-    private static ComposerAttachmentException InvalidUploadResponse() => new("服务返回的附件上传状态无效");
+    private static ComposerAttachmentException InvalidUploadResponse() => new(Loc.T("Ui.0118"));
 }

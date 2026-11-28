@@ -4,6 +4,8 @@
 // balance: GET /user/balance returns the same total_balance the API bills from. Each
 // currency becomes one balance meter; the shared QuotaSync owns timing, whole-snapshot
 // replacement, error fallback and the clear.
+import { msg } from '../../common/locale.mjs';
+
 const DEFAULT_BALANCE_URL = 'https://api.deepseek.com/user/balance';
 const REQUEST_TIMEOUT_MS = 10000;
 
@@ -47,7 +49,9 @@ export function balanceMeters(body) {
     seen.add(currency);
     meters.push({
       id: `balance_${currency.toLowerCase()}`,
-      label: infos.length > 1 ? `余额 · ${currency}` : '余额',
+      label: infos.length > 1 ? msg(`余额 · ${currency}`, `Balance · ${currency}`) : msg('余额', 'Balance'),
+      label_key: 'balance',
+      ...(infos.length > 1 ? { label_subject: currency } : {}),
       kind: 'balance',
       unit: 'currency',
       currency,

@@ -7,6 +7,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -77,8 +78,8 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
     public string? OverflowTip => overflowText is null
         ? null
         : workingCount > 0
-            ? $"另有 {overflowText[1..]} 位成员 · 共 {AllRows.Count} 位（{workingCount} 位正在执行）"
-            : $"另有 {overflowText[1..]} 位成员 · 共 {AllRows.Count} 位";
+            ? Loc.F("Chat.0069", overflowText[1..], AllRows.Count, workingCount)
+            : Loc.F("Chat.0070", overflowText[1..], AllRows.Count);
     public bool HasOverflow => overflowText is not null;
     public string AccessibleText => accessibleText;
 
@@ -223,17 +224,17 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
     {
         var membership = member.MembershipId!.Value;
         var (action, _) = TurnOf(member);
-        var state = action switch
+        var (state, statusKind) = action switch
         {
-            MemberTurnAction.Resume => "已暂停",
-            MemberTurnAction.Resuming => "继续已发送，等待回应",
-            MemberTurnAction.Stopping => "停止请求中",
-            _ => controls?.IsWaitingMember(membership) == true ? "等你决定" : "处理中"
+            MemberTurnAction.Resume => (Loc.T("Member.0063"), "paused"),
+            MemberTurnAction.Resuming => (Loc.T("Chat.0071"), "paused"),
+            MemberTurnAction.Stopping => (Loc.T("Member.0066"), "waiting"),
+            _ => controls?.IsWaitingMember(membership) == true ? (Loc.T("Member.0059"), "waiting") : (Loc.T("Member.0061"), "waiting")
         };
         var plan = member.AgentId is { } id ? group.Work.FindPlan(id) : null;
         var step = plan is { HasPlan: true, Current: { } current } ? current : null;
         row.Set(member, member.Name, state, false, step is null ? null : $"Step {step.Index} of {step.Total}", step is null ? null : $"Step {step.Index}",
-            plan?.CurrentTask?.Title ?? step?.Text, null, null, null, string.Empty);
+            plan?.CurrentTask?.Title ?? step?.Text, null, null, null, string.Empty, statusKind);
     }
 
     private void Refresh()
@@ -403,7 +404,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             : running.HasCommand ? FirstLine(running.Command!)
             : running.ActivityTitle ?? running.Title;
         var elapsed = entry.Since is { } since ? WorkText.Duration(now - since) : string.Empty;
-        row.Set(member, member.Name, entry.Retrying ? "连不上服务，重试中" : "思考中", entry.Retrying,
+        row.Set(member, member.Name, entry.Retrying ? Loc.T("Member.0077") : Loc.T("Usage.0031"), entry.Retrying,
             stepBadge, step is null ? null : $"Step {step.Index}", step?.Text, running?.KindIcon, activity, running?.HasCommand == true ? running.Command : running?.Title, elapsed);
     }
 
@@ -453,12 +454,14 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     private MemberTurnAction turn;
     private DateTimeOffset? stoppedAt;
     private string? stepBadge, stepShort, stepText, activityIcon, activityText, activityDetail;
+    private string activeStatus = "thinking";
+    private bool recordIsLastKnown;
 
     public string Key { get; } = key;
     public MemberViewModel? Member => member;
     public bool HasMember => member is not null;
     public bool IsSwitchingModel => switchingModel;
-    public string ModelSwitchStatus => IsSwitchingModel ? "正在切换模型" : string.Empty;
+    public string ModelSwitchStatus => IsSwitchingModel ? Loc.T("Chat.0072") : string.Empty;
     public bool HasPendingModelSwitch => !string.IsNullOrEmpty(pendingModelSwitchTip);
     public string? PendingModelSwitchTip => pendingModelSwitchTip;
     public string? AvatarConnectionText => CombineConnectionText(member?.ConnectionText, pendingModelSwitchTip);
@@ -519,9 +522,9 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     /// </summary>
     public string Status => retrying ? "retrying"
         : idle ? (member?.IsUnavailable == true ? "unavailable" : member?.ConnectionDot == ConnectionState.Blocked ? "blocked" : "idle")
-        : record ? (state == "上次" ? "last" : "idle")
+        : record ? (recordIsLastKnown ? "last" : "idle")
         : stopped ? "stopped"
-        : state switch { "已暂停" or "继续已发送，等待回应" => "paused", "等你决定" or "停止请求中" or "处理中" => "waiting", _ => "thinking" };
+        : activeStatus;
 
     /// <summary>
     /// The stop / continue toggle at the pill's end (2026-11-07 user: “改成在药丸上加一个停止/继续这个切换按钮，方便好看”):
@@ -539,10 +542,10 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     public bool TurnEnabled => turnEnabled;
     public string TurnTip => turn switch
     {
-        MemberTurnAction.Stop => turnEnabled ? $"停止 {Name} 当前这一轮执行" : "接入端暂时无法停止这一轮",
-        MemberTurnAction.Stopping => "已请求停止，等待接入端确认",
-        MemberTurnAction.Resume => turnEnabled ? $"继续 {Name} 已暂停的会话" : "已暂停，当前暂不可继续",
-        MemberTurnAction.Resuming => "继续已发送，等待回应",
+        MemberTurnAction.Stop => turnEnabled ? Loc.F("Chat.0074", Name) : Loc.T("Chat.0075"),
+        MemberTurnAction.Stopping => Loc.T("Chat.0076"),
+        MemberTurnAction.Resume => turnEnabled ? Loc.F("Chat.0077", Name) : Loc.T("Chat.0078"),
+        MemberTurnAction.Resuming => Loc.T("Chat.0071"),
         _ => string.Empty
     };
 
@@ -573,7 +576,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     public string? StepText => stepText;
     public bool HasStep => stepBadge is not null;
     /// <summary>The step segment opens this friend's task list in place.</summary>
-    public string StepTip => StepBadge + (stepText is null ? string.Empty : "：" + stepText) + "\n点击查看任务清单";
+    public string StepTip => StepBadge + (stepText is null ? string.Empty : "：" + stepText) + Loc.T("Chat.0079");
     public string ActivityIcon => activityIcon ?? "Activity";
     /// <summary>The icon before the inline text: the running operation's kind (command, edit, read…), else the task list.</summary>
     public string InlineIcon => activityIcon ?? (activityText is null && stepText is not null ? "Tasks" : "Activity");
@@ -593,11 +596,11 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     public string AccessibleName => $"{Name} {StateText}"
         + (HasModelSpeed ? $"，{ModelSpeedName}" : string.Empty)
         + (HasStep ? $"，{StepBadge} {StepText}" : string.Empty)
-        + (HasActivity ? $"，正在运行 {ActivityText}" : string.Empty);
+        + (HasActivity ? Loc.F("Chat.0080", ActivityText) : string.Empty);
 
-    public string TipText => $"{Name} · {StateText}" + (HasElapsed ? $" · 已 {ElapsedText}" : string.Empty)
+    public string TipText => $"{Name} · {StateText}" + (HasElapsed ? Loc.F("Chat.0081", ElapsedText) : string.Empty)
         + (HasStep ? $"\n{StepBadge} {StepText}" : string.Empty) + (HasActivity ? $"\n{ActivityDetail ?? ActivityText}" : string.Empty)
-        + (HasMember ? "\n点击查看活动" : string.Empty);
+        + (HasMember ? Loc.T("Chat.0082") : string.Empty);
 
     internal void RefreshMember(MemberViewModel member)
     {
@@ -640,8 +643,8 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     internal void ShowRecord(MemberViewModel member, Overview.Work.WorkPlanViewModel plan, DateTimeOffset now)
     {
         var nextName = member.Name;
-        var nextState = plan.IsLastKnown ? "上次" : "空闲";
-        var nextBadge = !plan.HasPlan ? null : plan.Current is { } current ? $"Step {current.Index} of {current.Total}" : plan.IsAllDone ? "已完成" : plan.ProgressText;
+        var nextState = plan.IsLastKnown ? Loc.T("Chat.0073") : Loc.T("Usage.0030");
+        var nextBadge = !plan.HasPlan ? null : plan.Current is { } current ? $"Step {current.Index} of {current.Total}" : plan.IsAllDone ? Loc.T("Ui.0063") : plan.ProgressText;
         var nextShort = plan.HasPlan && plan.Current is { } shortCurrent ? $"Step {shortCurrent.Index}" : null;
         var nextStepText = plan.CurrentTask?.Title ?? plan.Current?.Text ?? plan.UnplannedActivity?.Items.FirstOrDefault()?.Title;
         var nextElapsed = Overview.Work.WorkText.Clock(plan.UpdatedAt, now);
@@ -653,6 +656,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         idle = false;
         stopped = true;
         record = true;
+        recordIsLastKnown = plan.IsLastKnown;
         stoppedAt = plan.UpdatedAt;
         this.member = member;
         name = nextName;
@@ -680,23 +684,26 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         stopped = true;
         record = false;
         stoppedAt = at;
-        state = "已停止";
+        state = Loc.T("Chat.0083");
         retrying = false;
         stepBadge = stepShort = stepText = activityDetail = null;
         activityIcon = "Check";
-        activityText = "结束于 " + at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        activityText = Loc.T("Chat.0084") + at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
         OnPropertyChanged(string.Empty);
     }
 
     internal void Set(MemberViewModel? member, string name, string state, bool retrying, string? stepBadge, string? stepShort, string? stepText,
-        string? activityIcon, string? activityText, string? activityDetail, string elapsed)
+        string? activityIcon, string? activityText, string? activityDetail, string elapsed, string status = "thinking")
     {
         var changed = idle || stopped || record || !ReferenceEquals(this.member, member) || this.name != name || this.state != state || this.retrying != retrying
+            || this.activeStatus != status
             || this.stepBadge != stepBadge || this.stepShort != stepShort || this.stepText != stepText || this.activityIcon != activityIcon
             || this.activityText != activityText || this.activityDetail != activityDetail;
         idle = false;
         stopped = false;
         record = false;
+        recordIsLastKnown = false;
+        activeStatus = status;
         stoppedAt = null;
         this.member = member;
         this.name = name;

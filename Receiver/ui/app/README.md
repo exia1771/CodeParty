@@ -1,8 +1,8 @@
 # 接收端管理页（前端源码 `Receiver/ui/app`）
 
-返回接收端总览：[../../README.md](../../README.md) ｜ 返回总入口：[../../../README.md](../../../README.md)
+**简体中文** ｜ [English](README.en.md) ｜ 返回接收端总览：[../../README.md](../../README.md) ｜ 返回总入口：[../../../README.md](../../../README.md)
 
-本目录是 `bash scripts/service.sh ui` 与 `node .\scripts\windows-service.mjs ui` 所提供本地管理页面的前端源码（基于 Vite + Preact + `@preact/signals` + TypeScript）。以下所有命令均在 **`Receiver/` 组件目录**下执行（从源码根目录先 `cd Receiver`）。
+本目录是 `bash scripts/service.sh ui` 与 `node .\scripts\windows-service.mjs ui` 所提供本地管理页面（**Code Party · Receiver Station**）的前端源码（基于 Vite + Preact + `@preact/signals` + TypeScript）。页面完整支持**简体中文**与 **English**（默认跟随浏览器首选语言，手动切换持久化到 `localStorage['receiver-ui-lang']`，并支持 `?lang=en` / `?lang=zh-CN` 预览而不改写已保存偏好）。以下所有命令均在 **`Receiver/` 目录**下执行（从仓库根目录先 `cd Receiver`）。
 
 ## 构建与测试
 
@@ -21,30 +21,31 @@
   node --test ui/test/server.test.mjs ui/test/service.test.mjs
   ```
 
-构建完成后无需重启已打开的管理页后台服务，直接刷新浏览器即可生效（`ui/server.mjs` 在每次请求时重新读取 `ui/dist/index.html`）。
+构建完成后无需重启已打开的管理页后台服务，直接刷新浏览器即可生效（`ui/server.mjs` 在每次请求时重新读取 `ui/dist/index.html`）。若修改了 `ui/server.mjs` 或 `scripts/` 后台脚本，则在运行 `ui` 的终端按 `Ctrl+C` 后重新执行启动命令。
 
 ## 独立演示服务（Mock Server）
 
-如需在不连接真实 `service.sh`、不触碰本机真实配置的前提下预览界面或调试交互，可在 `Receiver/` 目录下运行内置演示服务：
+如需在不连接真实系统服务、不触碰本机真实配置的前提下预览界面或调试中英文交互，可在 `Receiver/` 目录下运行内置演示服务（需先构建 `ui/dist/`）：
 
 ```bash
-node ui/app/scripts/mock-server.mjs                       # http://127.0.0.1:5629/（需已构建 ui/dist/）
-node ui/app/scripts/mock-server.mjs --empty --port 5630   # 预览首次使用的空状态引导页
+node ui/app/scripts/mock-server.mjs                                    # http://127.0.0.1:5629/
+node ui/app/scripts/mock-server.mjs --empty --port 5630                # 预览首次使用的空状态引导页
+node ui/app/scripts/mock-server.mjs --lang en                          # 指定初始演示语言（auto | zh-CN | en，或访问 ?lang=en）
 ```
 
-`scripts/mock-server.mjs` 使用模拟状态与演示动作（输出均标注“（演示）”），不会修改任何本机接收端实例。
+`scripts/mock-server.mjs` 使用纯内存模拟状态与演示动作，不会修改任何本机接收端实例。
 
 ## 目录结构
 
 | 位置 | 内容 |
 | --- | --- |
-| `src/store.ts` | 状态快照、当前选中实例与页签路由（`#/<目标>/<页签>`）、串行执行写操作并自动刷新、通知提示与确认弹窗。 |
+| `src/store.ts` | 状态快照、当前选中实例与页签路由（`#/<目标>/<页签>`）、串行写操作与自动刷新、通知提示、确认弹窗与语言偏好。 |
 | `src/drafts.ts` | 按「实例 × 编辑器」隔离保存未提交草稿，切换实例或页签不丢失，并在每次状态刷新时对账。 |
 | `src/lib/draft.ts` | 草稿与配置版本（CAS）对账纯函数：未修改时自动跟随外部刷新，有本地修改且外部版本变化时提示冲突。 |
 | `src/lib/settings.ts` / `extensions.ts` | 模型目录、费用单价、扩展定义与共享 MCP 本机绑定的表单 ↔ JSON 转换与前端校验。 |
 | `src/lib/logs.ts` | 解析 `journalctl -o short-iso` 与接收端结构化 JSON 日志行。 |
 | `src/tabs/` | 五个实例主工作区页签：概览、模型与费用、MCP 与 Skill、凭据与代理、日志。 |
-| `src/dialogs/` | 添加接收端、接收端凭证、程序更新、命令面板（`Ctrl+K`）、操作确认、最近操作与快捷键帮助（`?`）。 |
+| `src/dialogs/` | 添加接收端、接收端凭证、程序更新、Linux 管理员授权、命令面板（`Ctrl+K`）、操作确认、最近操作与快捷键帮助（`?`）。 |
 
 `src/lib/` 仅使用可擦除的 TypeScript 类型语法，便于 `ui/test/server.test.mjs` 直接由 Node.js 导入测试。
 
@@ -52,6 +53,6 @@ node ui/app/scripts/mock-server.mjs --empty --port 5630   # 预览首次使用�
 
 - **默认 Hub 地址与配对模式约束**：`AddReceiver.tsx` 仅在目标地址等于启动管理页时的默认 `HUB_URL`（未设置时为 `http://127.0.0.1:5617`）时开放 `hhr_`「发现好友」模式；在对话框中改为自定义地址将强制要求使用已有好友的「接入 Token」。
 - **严格 CSP 与本地资源**：启用 `script-src 'self'; style-src 'self'; font-src 'self'`，不使用内联脚本或内联样式标签；字体（Outfit）随包提供，不请求外部 CDN。
-- **凭据单向写入**：接收端凭证、接入 Token 与 API Key 仅通过带一次性令牌校验的本机 POST 请求传入后台脚本 `stdin`，页面与接口从不回显或持久化明文密钥。
-- **显式模态确认**：所有破坏性操作或状态变更均通过模态弹窗明确标注操作对象与影响范围。
+- **凭据单向写入**：接收端凭证、接入 Token、API Key 与单次 sudo 密码仅通过带一次性令牌校验的本机 POST 请求传入后台进程，页面与接口从不回显或持久化明文密钥。
+- **显式模态确认**：所有破坏性操作或服务状态变更均通过模态弹窗明确标注操作对象与影响范围。
 - **可访问性与降级**：毛玻璃效果仅用于侧栏、顶栏、弹窗与提示条；表格、代码/JSON 编辑器与日志区域采用不透明背景，并支持 `prefers-reduced-motion`、`prefers-reduced-transparency` 与高对比度模式降级。

@@ -5,6 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { msg } from '../common/locale.mjs';
 
 const scope = new AsyncLocalStorage();
 const helper = fileURLToPath(new URL('./sudo-askpass.mjs', import.meta.url));
@@ -30,9 +31,9 @@ export class SudoPrompts {
 
   answer(client, { id, password, cancel }) {
     const prompt = this.#pending.get(id);
-    if (!prompt || prompt.client !== client) throw Object.assign(new Error('授权请求已结束，请查看操作结果。'), { status: 409 });
+    if (!prompt || prompt.client !== client) throw Object.assign(new Error(msg('授权请求已结束，请查看操作结果。', 'Authorization request has ended; check the operation result.')), { status: 409 });
     if (cancel !== true && (typeof password !== 'string' || !password || Buffer.byteLength(password) > 4096 || /[\r\n\0]/.test(password)))
-      throw Object.assign(new Error('请输入有效的 Linux 登录密码。'), { status: 400 });
+      throw Object.assign(new Error(msg('请输入有效的 Linux 登录密码。', 'Enter a valid Linux login password.')), { status: 400 });
     if (cancel === true) prompt.cancel();
     else {
       this.#pending.delete(id);

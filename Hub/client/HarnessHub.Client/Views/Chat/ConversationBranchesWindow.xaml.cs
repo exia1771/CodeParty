@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -23,7 +24,7 @@ public partial class ConversationBranchesWindow : Window
         Model = model;
         DataContext = model;
         ConversationName.Text = conversationName;
-        Title = conversationName + " · 会话分支";
+        Title = conversationName + Loc.T("Branch.0198");
         if (owner is not null) { Owner = owner; ShowActivated = owner.ShowActivated; }
         // Deleting (one row or the selected ones) asks in a popup window over this one (2026-11-06 user rule).
         model.Confirm = request => Shell.ConfirmWindow.AskAsync(this, request);

@@ -2,6 +2,7 @@ using System.Globalization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Sessions;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Overview.Work;
 
@@ -21,7 +22,7 @@ public sealed class SessionTaskEntryViewModel
     public bool IsCompleted => Status == ReceiverWorkPlanStatuses.Completed;
     public bool IsInProgress => Status == ReceiverWorkPlanStatuses.InProgress;
     public string StatusLabel => WorkText.PlanStatusLabel(Status);
-    public string AccessibleName => $"第 {IndexText} 步，{StatusLabel}：{Text}";
+    public string AccessibleName => Loc.F("Work.0151", IndexText, StatusLabel, Text);
 }
 
 /// <summary>
@@ -74,17 +75,17 @@ public sealed class SessionTaskViewModel : ObservableObject
     public bool IsReplaced => Status == SessionTaskStatuses.Replaced;
     public bool IsInterrupted => Status == SessionTaskStatuses.Interrupted;
     public bool IsInferred => Origin == SessionTaskOrigins.Inferred;
-    public string OriginLabel => IsInferred ? "推断" : "声明";
-    public string OriginTip => IsInferred ? "Hub 根据任务清单的变化推断，不是 Harness 自己的声明" : "Harness 自己声明的任务";
+    public string OriginLabel => IsInferred ? Loc.T("Work.0152") : Loc.T("Work.0153");
+    public string OriginTip => IsInferred ? Loc.T("Work.0154") : Loc.T("Work.0155");
 
     public string StatusLabel => Status switch
     {
-        SessionTaskStatuses.Active => "进行中",
-        SessionTaskStatuses.Completed => "已完成",
-        SessionTaskStatuses.Abandoned => "已放弃",
-        SessionTaskStatuses.Replaced => "被替换",
-        SessionTaskStatuses.Interrupted => "会话结束",
-        _ => "未知"
+        SessionTaskStatuses.Active => Loc.T("Ui.0053"),
+        SessionTaskStatuses.Completed => Loc.T("Ui.0063"),
+        SessionTaskStatuses.Abandoned => Loc.T("Work.0156"),
+        SessionTaskStatuses.Replaced => Loc.T("Work.0157"),
+        SessionTaskStatuses.Interrupted => Loc.T("Work.0158"),
+        _ => Loc.T("Update.0057")
     };
 
     /// <summary>Glyph shown in the history row's status node; never colour alone.</summary>
@@ -101,20 +102,20 @@ public sealed class SessionTaskViewModel : ObservableObject
     public string? EndedText { get; }
     public string? DurationText { get; }
     public string FullStartedText => WorkText.FullTime(StartedAt);
-    public string TimeText => EndedText is null ? "开始于 " + StartedText : StartedText + " → " + EndedText;
+    public string TimeText => EndedText is null ? Loc.T("Background.0010") + StartedText : StartedText + " → " + EndedText;
 
     /// <summary>"3/5 步" from the task's last plan; empty when it never had one (not "0/0").</summary>
     public string StepsText => StepsTotal is { } total && StepsCompleted is { } done
-        ? $"{done.ToString(CultureInfo.InvariantCulture)}/{total.ToString(CultureInfo.InvariantCulture)} 步" : string.Empty;
+        ? Loc.F("Work.0159", done.ToString(CultureInfo.InvariantCulture), total.ToString(CultureInfo.InvariantCulture)) : string.Empty;
     public bool HasSteps => StepsText.Length > 0;
 
     public string TipText => Title + "\n" + StatusLabel + " · " + OriginTip
-        + "\n开始于 " + FullStartedText + (EndedAt is { } ended ? "\n结束于 " + WorkText.FullTime(ended) : string.Empty)
-        + (HasSteps ? "\n" + StepsText : string.Empty) + (IsPreviousSession ? "\n上一个原生会话" : string.Empty)
-        + (HasScope ? "\n范围：" + ScopeText : string.Empty);
+        + Loc.T("Work.0160") + FullStartedText + (EndedAt is { } ended ? Loc.T("Work.0123") + WorkText.FullTime(ended) : string.Empty)
+        + (HasSteps ? "\n" + StepsText : string.Empty) + (IsPreviousSession ? Loc.T("Work.0161") : string.Empty)
+        + (HasScope ? Loc.T("Work.0162") + ScopeText : string.Empty);
 
     public string AccessibleName => $"{Title}，{StatusLabel}，{OriginLabel}，{TimeText}"
-        + (HasSteps ? "，" + StepsText : string.Empty) + (IsPreviousSession ? "，上一个原生会话" : string.Empty);
+        + (HasSteps ? "，" + StepsText : string.Empty) + (IsPreviousSession ? Loc.T("Work.0163") : string.Empty);
 
     public bool IsExpanded
     {
@@ -125,7 +126,7 @@ public sealed class SessionTaskViewModel : ObservableObject
         }
     }
 
-    public string ToggleName => (IsExpanded ? "收起" : "展开") + "任务步骤：" + Title;
+    public string ToggleName => (IsExpanded ? Loc.T("Chat.0324") : Loc.T("Work.0164")) + Loc.T("Work.0165") + Title;
 }
 
 /// <summary>A friend's tasks in the viewed branch: the current one (if any) and the finished ones, newest first.</summary>

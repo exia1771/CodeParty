@@ -4,6 +4,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Contracts;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -212,7 +213,7 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
     GroupViewModel? IChatHost.SelectedGroup => SelectedGroup;
 
     public string Title => SelectedGroup.IsBranchView
-        ? $"{SelectedGroup.Name} · {SelectedGroup.Branches?.ActiveTitle ?? "会话分支"} · {ContractInfo.ProductName}"
+        ? $"{SelectedGroup.Name} · {SelectedGroup.Branches?.ActiveTitle ?? Loc.T("Chat.0066")} · {ContractInfo.ProductName}"
         : $"{SelectedGroup.Name} · {ContractInfo.ProductName}";
 
     public SettingsViewModel Settings => main.Settings;

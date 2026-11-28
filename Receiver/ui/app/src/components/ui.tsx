@@ -1,11 +1,18 @@
 import type { ButtonHTMLAttributes, ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { langMsg, t, type Lang } from '../i18n.ts';
 import { Icon } from './icons.tsx';
 import type { Tone } from '../types.ts';
 import type { Pair } from '../lib/extensions.ts';
 import { rowKey } from '../lib/settings.ts';
 
-export const TONE_LABEL: Record<Tone, string> = { ok: '工作中', wait: '等待中', warn: '注意', error: '需要处理', off: '已停止' };
+export const TONE_LABEL: Record<Tone, string> = {
+  get ok() { return t('工作中', 'Working'); },
+  get wait() { return t('等待中', 'Waiting'); },
+  get warn() { return t('注意', 'Attention'); },
+  get error() { return t('需要处理', 'Action Needed'); },
+  get off() { return t('已停止', 'Stopped'); },
+};
 
 /** The status orb. Its glow is the page's one loud element; the label keeps it readable without color. */
 export function Beacon({ tone, size = 'sm', label }: { tone: Tone; size?: 'sm' | 'lg'; label?: boolean }) {
@@ -107,10 +114,10 @@ export function PairsEditor({ pairs, onChange, nameLabel, valueLabel, namePlaceh
           <input class="input mono" value={pair.value} placeholder={valuePlaceholder} aria-label={valueLabel} spellcheck={false}
             onInput={event => update(pair.key, { value: (event.currentTarget as HTMLInputElement).value })}
             onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); onChange([...pairs, { key: rowKey(), name: '', value: '' }]); } }} />
-          <IconButton icon="x" label={`移除 ${pair.name || '这一行'}`} size="sm" onClick={() => onChange(pairs.filter(item => item.key !== pair.key))} />
+          <IconButton icon="x" label={t(`移除 ${pair.name || '这一行'}`, `Remove ${pair.name || 'row'}`)} size="sm" onClick={() => onChange(pairs.filter(item => item.key !== pair.key))} />
         </div>
       ))}
-      <Button icon="plus" size="sm" variant="plain" onClick={() => onChange([...pairs, { key: rowKey(), name: '', value: '' }])}>添加一行</Button>
+      <Button icon="plus" size="sm" variant="plain" onClick={() => onChange([...pairs, { key: rowKey(), name: '', value: '' }])}>{t('添加一行', 'Add row')}</Button>
     </div>
   );
 }
@@ -128,7 +135,7 @@ export function ListEditor({ values, onChange, placeholder, label }: { values: s
       {values.map((value, index) => (
         <span class="token" key={`${index}:${value}`}>
           <span class="mono">{value}</span>
-          <button type="button" aria-label={`移除 ${value}`} onClick={() => onChange(values.filter((_, i) => i !== index))}><Icon name="x" size={12} /></button>
+          <button type="button" aria-label={t(`移除 ${value}`, `Remove ${value}`)} onClick={() => onChange(values.filter((_, i) => i !== index))}><Icon name="x" size={12} /></button>
         </span>
       ))}
       <input class="list-editor-input mono" value={text} placeholder={values.length ? '' : placeholder} aria-label={label} spellcheck={false}
@@ -164,7 +171,7 @@ export function JsonEditor({ value, onChange, error, label, rows = 18 }: { value
           onChange(next);
           requestAnimationFrame(() => { area.selectionStart = area.selectionEnd = start + 2; });
         }} />
-      <div class="json-status">{error ? <><Icon name="alert" size={14} />{error}</> : <><Icon name="check" size={14} />格式正确，内容已同步到表格</>}</div>
+      <div class="json-status">{error ? <><Icon name="alert" size={14} />{error}</> : <><Icon name="check" size={14} />{t('格式正确，内容已同步到表格', 'Valid JSON; synced with table')}</>}</div>
     </div>
   );
 }
@@ -173,7 +180,7 @@ export function JsonEditor({ value, onChange, error, label, rows = 18 }: { value
  * Bottom bar for an editor: what changed, what blocks saving, and the save itself (Ctrl+S).
  * Rendered only while there is something to say.
  */
-export function SaveBar({ dirty, conflict, saving, problems, onSave, onDiscard, onReload, note, saveLabel = '保存' }: {
+export function SaveBar({ dirty, conflict, saving, problems, onSave, onDiscard, onReload, note, saveLabel }: {
   dirty: boolean; conflict: boolean; saving: boolean; problems: { where: string; message: string }[];
   onSave: () => void; onDiscard: () => void; onReload: () => void; note?: ComponentChildren; saveLabel?: string;
 }) {
@@ -190,8 +197,9 @@ export function SaveBar({ dirty, conflict, saving, problems, onSave, onDiscard, 
     return () => window.removeEventListener('keydown', key);
   }, [dirty, conflict, saving, problems.length, onSave]);
   if (!dirty && !conflict) return null;
+  const resolvedSaveLabel = saveLabel ?? t('保存', 'Save');
   return (
-    <div class={`savebar ${conflict ? 'is-conflict' : ''}`} role="region" aria-label="未保存的修改">
+    <div class={`savebar ${conflict ? 'is-conflict' : ''}`} role="region" aria-label={t('未保存的修改', 'Unsaved changes')}>
       {showProblems && problems.length > 0 && (
         <ul class="savebar-problems">
           {problems.map(problem => <li><strong>{problem.where}</strong>{problem.message}</li>)}
@@ -200,17 +208,17 @@ export function SaveBar({ dirty, conflict, saving, problems, onSave, onDiscard, 
       <div class="savebar-main">
         <div class="savebar-text">
           {conflict
-            ? <><Icon name="alert" /><span><strong>已保存的配置在别处更新了。</strong>你的草稿还在；重新载入后再改。</span></>
+            ? <><Icon name="alert" /><span><strong>{t('已保存的配置在别处更新了。', 'Saved configuration changed elsewhere.')}</strong>{t('你的草稿还在；重新载入后再改。', 'Your draft is preserved; reload before editing again.')}</span></>
             : problems.length
-              ? <button type="button" class="linkish" onClick={() => setShowProblems(!showProblems)}><Icon name="alert" />{problems.length} 处需要修正</button>
-              : <><span class="savebar-dot" />有未保存的修改{note && <span class="savebar-note">{note}</span>}</>}
+              ? <button type="button" class="linkish" onClick={() => setShowProblems(!showProblems)}><Icon name="alert" />{t(`${problems.length} 处需要修正`, `${problems.length} issue(s) to fix`)}</button>
+              : <><span class="savebar-dot" />{t('有未保存的修改', 'Unsaved changes')}{note && <span class="savebar-note">{note}</span>}</>}
         </div>
         <div class="savebar-actions">
           {conflict
-            ? <Button icon="restart" onClick={onReload} variant="primary">重新载入已保存配置</Button>
+            ? <Button icon="restart" onClick={onReload} variant="primary">{t('重新载入已保存配置', 'Reload saved configuration')}</Button>
             : <>
-                <Button variant="ghost" onClick={onDiscard}>放弃修改</Button>
-                <Button variant="primary" icon="check" busy={saving} disabled={problems.length > 0} onClick={onSave} kbd="Ctrl S">{saveLabel}</Button>
+                <Button variant="ghost" onClick={onDiscard}>{t('放弃修改', 'Discard')}</Button>
+                <Button variant="primary" icon="check" busy={saving} disabled={problems.length > 0} onClick={onSave} kbd="Ctrl S">{resolvedSaveLabel}</Button>
               </>}
         </div>
       </div>
@@ -249,7 +257,7 @@ export function Modal({ title, onClose, children, footer, size = 'md', icon, lab
       <div ref={ref} class={`modal modal-${size} ${danger ? 'modal-danger' : ''}`} role="dialog" aria-modal="true" aria-labelledby={id}>
         <header class="modal-head">
           <h2 id={id}>{icon && <Icon name={icon} />}{title}</h2>
-          <IconButton icon="x" label="关闭" onClick={onClose} />
+          <IconButton icon="x" label={t('关闭', 'Close')} onClick={onClose} />
         </header>
         <div class="modal-body">{children}</div>
         {footer && <footer class="modal-foot">{footer}</footer>}
@@ -258,14 +266,21 @@ export function Modal({ title, onClose, children, footer, size = 'md', icon, lab
   );
 }
 
-export function relativeTime(iso: string | null): string {
-  if (!iso) return '没有记录';
+export function relativeTime(iso: string | null, lang: Lang = 'zh-CN'): string {
+  if (!iso) return langMsg('没有记录', 'No record', lang);
   const seconds = Math.round((Date.now() - Date.parse(iso)) / 1000);
   if (Number.isNaN(seconds)) return iso;
-  if (seconds < 45) return '刚刚';
-  if (seconds < 3600) return `${Math.round(seconds / 60)} 分钟前`;
-  if (seconds < 86400) return `${Math.round(seconds / 3600)} 小时前`;
-  return `${Math.round(seconds / 86400)} 天前`;
+  if (seconds < 45) return langMsg('刚刚', 'Just now', lang);
+  if (seconds < 3600) {
+    const minutes = Math.round(seconds / 60);
+    return langMsg(`${minutes} 分钟前`, `${minutes}m ago`, lang);
+  }
+  if (seconds < 86400) {
+    const hours = Math.round(seconds / 3600);
+    return langMsg(`${hours} 小时前`, `${hours}h ago`, lang);
+  }
+  const days = Math.round(seconds / 86400);
+  return langMsg(`${days} 天前`, `${days}d ago`, lang);
 }
 
 export async function copyText(text: string) {

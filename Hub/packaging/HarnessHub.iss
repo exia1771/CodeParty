@@ -60,8 +60,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app
 
 [Run]
 #if SelfContained == "0"
-Filename: "{tmp}\windowsdesktop-runtime-10.0.10-win-x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "正在补装 .NET 10 Desktop Runtime..."; Flags: waituntilterminated; Check: NeedDesktopRuntime
-Filename: "{tmp}\aspnetcore-runtime-10.0.10-win-x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "正在补装 ASP.NET Core Runtime..."; Flags: waituntilterminated; Check: NeedAspNetRuntime
+Filename: "{tmp}\windowsdesktop-runtime-10.0.10-win-x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Installing the .NET 10 Desktop Runtime..."; Flags: waituntilterminated; Check: NeedDesktopRuntime
+Filename: "{tmp}\aspnetcore-runtime-10.0.10-win-x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Installing the ASP.NET Core Runtime..."; Flags: waituntilterminated; Check: NeedAspNetRuntime
 #endif
 Filename: "{app}\service\HarnessHub.Service.exe"; Parameters: "--data-dir ""{localappdata}\HarnessHub"" --backup-database ""{localappdata}\HarnessHub\backup-before-{#AppVersion}.db"""; StatusMsg: "Backing up the existing local database..."; Flags: runhidden waituntilterminated; Check: HasExistingDatabase
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent

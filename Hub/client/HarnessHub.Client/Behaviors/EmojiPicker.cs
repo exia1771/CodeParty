@@ -5,6 +5,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -37,11 +38,11 @@ public static class EmojiPicker
 
     internal static readonly Category[] Categories =
     [
-        new("笑脸", "😀", Split("😀 😃 😄 😁 😆 😅 🤣 😂 🙂 🙃 😉 😊 😇 🥰 😍 🤩 😘 😋 😛 😜 🤪 😝 🤗 🤭 🤫 🤔 🤐 😐 😑 😶 😏 😒 🙄 😬 😌 😔 😪 😴 😷 🤒 🤕 🤯 🥳 😎 🤓 🧐 😕 😟 🙁 😮 😯 😲 😳 🥺 😦 😧 😨 😰 😥 😢 😭 😱 😖 😣 😞 😓 😩 😫 🥱 😤 😡 😠 🤬 😈 💀 💩 🤡 👻 👽 🤖")),
-        new("手势", "👍", Split("👍 👎 👌 ✌️ 🤞 🤟 🤘 🤙 👈 👉 👆 👇 ☝️ ✋ 🤚 🖐️ 🖖 👋 🤝 🙏 👏 🙌 👐 🤲 💪 ✍️ 🫡 🙇 🙋 🤷 🤦 🙆 🙅")),
-        new("心情", "❤️", Split("❤️ 🧡 💛 💚 💙 💜 🖤 🤍 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 ✨ ⭐ 🌟 💫 🔥 💯 ✅ ❌ ⚠️ ❓ ❗ 💡 🎉 🎊 🎁 🏆 🥇 👀 💤 💢 💦")),
-        new("工作", "💻", Split("💻 🖥️ ⌨️ 🖱️ 📱 📝 📌 📎 📁 📂 📊 📈 📉 🗂️ 🔍 🔧 🔨 ⚙️ 🧪 🐛 🚀 📦 🔒 🔑 ⏰ ⌛ 📅 📣 💬 🧠 ☕ 🍵 🍕 🍔 🍰 🍺")),
-        new("自然", "🐱", Split("🐱 🐶 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🐔 🐧 🐦 🐤 🦄 🐝 🐟 🐳 🐬 🐙 🌸 🌹 🌻 🍀 🌈 ☀️ 🌙 ⛅ ❄️ 🌊 🍎 🍓 🍉"))
+        new(Loc.T("Chat.0002"), "😀", Split("😀 😃 😄 😁 😆 😅 🤣 😂 🙂 🙃 😉 😊 😇 🥰 😍 🤩 😘 😋 😛 😜 🤪 😝 🤗 🤭 🤫 🤔 🤐 😐 😑 😶 😏 😒 🙄 😬 😌 😔 😪 😴 😷 🤒 🤕 🤯 🥳 😎 🤓 🧐 😕 😟 🙁 😮 😯 😲 😳 🥺 😦 😧 😨 😰 😥 😢 😭 😱 😖 😣 😞 😓 😩 😫 🥱 😤 😡 😠 🤬 😈 💀 💩 🤡 👻 👽 🤖")),
+        new(Loc.T("Chat.0003"), "👍", Split("👍 👎 👌 ✌️ 🤞 🤟 🤘 🤙 👈 👉 👆 👇 ☝️ ✋ 🤚 🖐️ 🖖 👋 🤝 🙏 👏 🙌 👐 🤲 💪 ✍️ 🫡 🙇 🙋 🤷 🤦 🙆 🙅")),
+        new(Loc.T("Chat.0004"), "❤️", Split("❤️ 🧡 💛 💚 💙 💜 🖤 🤍 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 ✨ ⭐ 🌟 💫 🔥 💯 ✅ ❌ ⚠️ ❓ ❗ 💡 🎉 🎊 🎁 🏆 🥇 👀 💤 💢 💦")),
+        new(Loc.T("Chat.0005"), "💻", Split("💻 🖥️ ⌨️ 🖱️ 📱 📝 📌 📎 📁 📂 📊 📈 📉 🗂️ 🔍 🔧 🔨 ⚙️ 🧪 🐛 🚀 📦 🔒 🔑 ⏰ ⌛ 📅 📣 💬 🧠 ☕ 🍵 🍕 🍔 🍰 🍺")),
+        new(Loc.T("Chat.0006"), "🐱", Split("🐱 🐶 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🐔 🐧 🐦 🐤 🦄 🐝 🐟 🐳 🐬 🐙 🌸 🌹 🌻 🍀 🌈 ☀️ 🌙 ⛅ ❄️ 🌊 🍎 🍓 🍉"))
     ];
 
     private static string[] Split(string items) => items.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -91,7 +92,7 @@ public static class EmojiPicker
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
         var title = new TextBlock { FontSize = 12, Margin = new Thickness(4, 0, 0, 4) };
         title.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
-        var shown = Recent.Count > 0 ? new Category("最近", "🕘", Recent.ToArray()) : Categories[0];
+        var shown = Recent.Count > 0 ? new Category(Loc.T("Chat.0007"), "🕘", Recent.ToArray()) : Categories[0];
 
         void Show(Category category)
         {
@@ -102,7 +103,7 @@ public static class EmojiPicker
             foreach (var tab in tabs.Children.OfType<ToggleButton>()) tab.IsChecked = Equals(tab.Tag, category.Name);
         }
 
-        var categories = Recent.Count > 0 ? [new Category("最近", "🕘", Recent.ToArray()), .. Categories] : Categories;
+        var categories = Recent.Count > 0 ? [new Category(Loc.T("Chat.0007"), "🕘", Recent.ToArray()), .. Categories] : Categories;
         foreach (var category in categories)
         {
             var tab = new ToggleButton
@@ -112,7 +113,7 @@ public static class EmojiPicker
             };
             tab.SetResourceReference(FrameworkElement.StyleProperty, "IconButton");
             tab.SetResourceReference(Control.FontFamilyProperty, "Font.Ui");
-            AutomationProperties.SetName(tab, "表情分类：" + category.Name);
+            AutomationProperties.SetName(tab, Loc.T("Chat.0008") + category.Name);
             var current = category;
             tab.Click += (_, _) => Show(current);
             tabs.Children.Add(tab);
@@ -137,7 +138,7 @@ public static class EmojiPicker
         card.SetResourceReference(TextElement.FontFamilyProperty, "Font.Ui");
         card.SetResourceReference(Border.BackgroundProperty, "Brush.Surface.Card");
         card.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
-        AutomationProperties.SetName(card, "表情");
+        AutomationProperties.SetName(card, Loc.T("Chat.0009"));
         card.PreviewKeyDown += (_, args) =>
         {
             if (args.Key != Key.Escape) return;

@@ -6,6 +6,7 @@ using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -36,8 +37,8 @@ public sealed class AccessSetupViewModel : ObservableObject
         this.gateway = gateway;
         this.roles = roles;
         GenerateCommand = new RelayCommand(() => _ = GenerateAsync(), () => CanGenerate);
-        CopyTokenCommand = new RelayCommand(() => Copy(Token, "Token 已复制"), () => HasToken);
-        CopyPromptCommand = new RelayCommand(() => Copy(HarnessPromptText, "提示词已复制，直接粘贴给 Harness 即可"), () => HasToken);
+        CopyTokenCommand = new RelayCommand(() => Copy(Token, Loc.T("Ui.0145")), () => HasToken);
+        CopyPromptCommand = new RelayCommand(() => Copy(HarnessPromptText, Loc.T("Ui.0146")), () => HasToken);
         CloseCommand = new RelayCommand(Reset, () => !IsBusy);
     }
 
@@ -60,7 +61,7 @@ public sealed class AccessSetupViewModel : ObservableObject
 
     public string FriendName => friend?.Name ?? string.Empty;
 
-    public string ProjectName => string.IsNullOrWhiteSpace(projectName) ? "尚未绑定群" : projectName;
+    public string ProjectName => string.IsNullOrWhiteSpace(projectName) ? Loc.T("Ui.0147") : projectName;
 
     /// <summary>The friend's automatic receiver in the open chat; null when no chat with them is open (receivers report per chat).</summary>
     public ReceiverStatusViewModel? Receiver { get; private set; }
@@ -83,15 +84,15 @@ public sealed class AccessSetupViewModel : ObservableObject
         {
             if (activeConnector is null)
             {
-                return "还没有接入记录。生成时会为这个群创建接入端和一次性 Token。";
+                return Loc.T("Ui.0148");
             }
 
             if (activeConnector.ActiveTokenCount == 0)
             {
-                return "已经有接入记录，但还没有可用 Token；生成后即可连接。";
+                return Loc.T("Ui.0149");
             }
 
-            return "已经有可用凭据。重新生成会给这位好友再发一把钥匙，旧 Token 仍然可用。";
+            return Loc.T("Ui.0150");
         }
     }
 
@@ -190,7 +191,7 @@ public sealed class AccessSetupViewModel : ObservableObject
                 if (IsCurrent(key) && ReferenceEquals(friend, member))
                 {
                     rolePrompt = null;
-                    Error = $"没读到角色提示词，复制的提示词里不会带上它：{UiError.From(exception).Message}";
+                    Error = Loc.F("Ui.0151", UiError.From(exception).Message);
                 }
             }
 
@@ -274,7 +275,7 @@ public sealed class AccessSetupViewModel : ObservableObject
                 plaintext = issued.Data.Token;
             }
 
-            Token = plaintext ?? throw new InvalidOperationException("服务器没有返回 Token，请重试。");
+            Token = plaintext ?? throw new InvalidOperationException(Loc.T("Ui.0152"));
             await LoadAsync();
         }
         catch (Exception exception)

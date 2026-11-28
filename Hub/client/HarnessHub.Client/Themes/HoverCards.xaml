@@ -7,6 +7,7 @@
   未知字段沿用视图模型给出的文字（不显示为 0）。controls:HoverCard.Hint 设在 ToolTip 上，会继承到卡片末尾的提示行。
 -->
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
                     xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
@@ -96,9 +97,9 @@
             <StackPanel DataContext="{Binding PrimaryRun}" Visibility="{Binding Converter={StaticResource HoverCard.VisibleWhen}, FallbackValue=Collapsed}">
                 <TextBlock Text="{Binding TaskTitle}" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap" />
                 <TextBlock Text="{Binding ActivityLine}" Style="{DynamicResource Text.Caption}" Margin="0,2,0,8" />
-                <TextBlock Style="{DynamicResource Text.Caption}"><Run Text="上下文 " /><Run Text="{Binding ContextText, Mode=OneWay}" /><Run Text=" " /><Run Text="{Binding ContextPercentText, Mode=OneWay}" /></TextBlock>
+                <TextBlock Style="{DynamicResource Text.Caption}"><Run Text="{loc:T Ui.0134}" /><Run Text="{Binding ContextText, Mode=OneWay}" /><Run Text=" " /><Run Text="{Binding ContextPercentText, Mode=OneWay}" /></TextBlock>
                 <TextBlock Text="{Binding UsageLine}" Style="{DynamicResource Text.Caption}" />
-                <TextBlock Style="{DynamicResource Text.Caption}"><Run Text="费用 " /><Run Text="{Binding CostText, Mode=OneWay}" /></TextBlock>
+                <TextBlock Style="{DynamicResource Text.Caption}"><Run Text="{loc:T Ui.0135}" /><Run Text="{Binding CostText, Mode=OneWay}" /></TextBlock>
                 <TextBlock Text="{Binding SubAgentSummary}" Style="{DynamicResource Text.Caption}" />
                 <TextBlock Text="{Binding UpdatedText}" Style="{DynamicResource Text.Caption}" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,6,0,0" />
                 <TextBlock Text="{Binding (controls:HoverCard.Hint), RelativeSource={RelativeSource Self}}" FontSize="11.5" Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,2,0,0"
@@ -107,10 +108,10 @@
             <!-- 没有执行：用接收端自述的聊天运行信息（最近一轮） -->
             <StackPanel Visibility="{Binding HasRuns, Converter={StaticResource HoverCard.CollapsedWhen}, FallbackValue=Collapsed}">
                 <StackPanel DataContext="{Binding ChatRuntime}" Visibility="{Binding Converter={StaticResource HoverCard.VisibleWhen}, FallbackValue=Collapsed}">
-                    <TextBlock Text="聊天（最近一轮）" FontWeight="SemiBold" FontSize="13" />
-                    <TextBlock Style="{DynamicResource Text.Caption}" Margin="0,2,0,0"><Run Text="模型 " /><Run Text="{Binding ChatModelText, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Text="{loc:T Ui.0136}" FontWeight="SemiBold" FontSize="13" />
+                    <TextBlock Style="{DynamicResource Text.Caption}" Margin="0,2,0,0"><Run Text="{loc:T Ui.0137}" /><Run Text="{Binding ChatModelText, Mode=OneWay}" /></TextBlock>
                     <TextBlock Text="{Binding ChatReasoningText}" Style="{DynamicResource Text.Caption}" />
-                    <TextBlock Style="{DynamicResource Text.Caption}"><Run Text="上下文 " /><Run Text="{Binding ChatContextText, Mode=OneWay}" /><Run Text=" " /><Run Text="{Binding ContextPercentText, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{DynamicResource Text.Caption}"><Run Text="{loc:T Ui.0134}" /><Run Text="{Binding ChatContextText, Mode=OneWay}" /><Run Text=" " /><Run Text="{Binding ContextPercentText, Mode=OneWay}" /></TextBlock>
                     <TextBlock Text="{Binding TurnText}" Style="{DynamicResource Text.Caption}" />
                     <TextBlock Text="{Binding ThroughputLine}" Style="{DynamicResource Text.Caption}" TextWrapping="Wrap" AutomationProperties.Name="{Binding ThroughputAccessibleText}" />
                     <TextBlock Text="{Binding ChatTokenLine}" Style="{DynamicResource Text.Caption}" />
@@ -188,10 +189,10 @@
                 <TextBlock Text="{Binding ModelText}" FontSize="14" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                            Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center"
                            AutomationProperties.Name="{Binding ModelToolTip}" />
-                <Border Grid.Column="1" Margin="8,0,0,0" Padding="7,2" CornerRadius="6" MaxWidth="150" Background="{DynamicResource Brush.Hover}"
+                <Border Grid.Column="1" Margin="8,0,0,0" Padding="7,2" CornerRadius="6" MaxWidth="172" Background="{DynamicResource Brush.Hover}"
                         VerticalAlignment="Center" AutomationProperties.Name="{Binding ReasoningAccessibleText}">
                     <TextBlock Text="{Binding ReasoningBadgeText}" Tag="{Binding ReasoningIsMissing}" Style="{StaticResource RuntimeCard.BadgeText}"
-                               MaxWidth="136" />
+                               MaxWidth="158" />
                 </Border>
             </Grid>
 
@@ -213,7 +214,7 @@
             <!-- 次要数值：上下文 / 本次会话 Token / 本次会话费用；缺失是“—”而不是 0% 或 0 -->
             <Button x:Name="ContextCompositionToggle" behaviors:PopupToggle.Target="{Binding ElementName=ContextCompositionPopup}" Padding="0,2" Margin="0,0,0,5"
                     Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch"
-                    AutomationProperties.Name="展开或收起上下文构成" AutomationProperties.HelpText="Enter 查看系统、工具和消息占用">
+                    AutomationProperties.Name="{loc:T Ui.0138}" AutomationProperties.HelpText="{loc:T Ui.0139}">
                 <Button.Template>
                     <ControlTemplate TargetType="Button">
                         <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
@@ -221,7 +222,7 @@
                         </Border>
                     </ControlTemplate>
                 </Button.Template>
-                <controls:ContextBar Height="22" FirstLabel="系统 / 已用" FirstShare="{Binding ContextFirstShare}"
+                <controls:ContextBar Height="22" FirstLabel="{loc:T Ui.0140}" FirstShare="{Binding ContextFirstShare}"
                                      SecondShare="{Binding ContextSecondShare}" ThirdShare="{Binding ContextThirdShare}"
                                      FirstBrush="{DynamicResource Brush.Usage.CacheWrite}" SecondBrush="{DynamicResource Brush.Usage.CacheRead}"
                                      ThirdBrush="{DynamicResource Brush.Usage.Output}" TrackBrush="{DynamicResource Brush.Liquid.Track}"
@@ -231,21 +232,21 @@
             <!-- 2026-11-11 Exia：点上下文条弹出界面内小卡片，不再在头像卡里内联展开列表。 -->
             <Popup x:Name="ContextCompositionPopup" PlacementTarget="{Binding ElementName=ContextCompositionToggle}" Placement="Top"
                    StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
-                <controls:LiquidBorder CornerRadius="14" Padding="12,10" MaxWidth="192"
+                <controls:LiquidBorder CornerRadius="14" Padding="12,10" MaxWidth="220"
                                        Background="{DynamicResource Brush.Tip}" BorderBrush="{DynamicResource Brush.Liquid.Rim}" BorderThickness="1">
-                    <StackPanel DataContext="{Binding Context}" Width="166">
-                        <TextBlock Text="上下文构成" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
+                    <StackPanel DataContext="{Binding Context}" MinWidth="188">
+                        <TextBlock Text="{loc:T Ui.0141}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
                         <Grid Margin="0,6,0,0">
                             <!-- 数值列 Auto：宽度按最长数值量出来，避免被固定列宽截断。 -->
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                             <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                            <TextBlock Text="系统" FontSize="11.5" Foreground="{DynamicResource Brush.Usage.CacheWrite}" />
+                            <TextBlock Text="{loc:T Ui.0142}" FontSize="11.5" Foreground="{DynamicResource Brush.Usage.CacheWrite}" />
                             <TextBlock Grid.Column="1" Text="{Binding SystemAmount}" TextAlignment="Right" FontSize="11.5"
                                        Foreground="{DynamicResource Brush.Usage.CacheWrite}" AutomationProperties.Name="{Binding SystemText}" />
-                            <TextBlock Grid.Row="1" Text="工具" FontSize="11.5" Margin="0,2,0,0" Foreground="{DynamicResource Brush.Usage.CacheRead}" />
+                            <TextBlock Grid.Row="1" Text="{loc:T Ui.0010}" FontSize="11.5" Margin="0,2,0,0" Foreground="{DynamicResource Brush.Usage.CacheRead}" />
                             <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ToolsAmount}" TextAlignment="Right" FontSize="11.5" Margin="0,2,0,0"
                                        Foreground="{DynamicResource Brush.Usage.CacheRead}" AutomationProperties.Name="{Binding ToolsText}" />
-                            <TextBlock Grid.Row="2" Text="消息" FontSize="11.5" Margin="0,2,0,0" Foreground="{DynamicResource Brush.Usage.Output}" />
+                            <TextBlock Grid.Row="2" Text="{loc:T Ui.0011}" FontSize="11.5" Margin="0,2,0,0" Foreground="{DynamicResource Brush.Usage.Output}" />
                             <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding MessageAmount}" TextAlignment="Right" FontSize="11.5" Margin="0,2,0,0"
                                        Foreground="{DynamicResource Brush.Usage.Output}" AutomationProperties.Name="{Binding MessageText}" />
                         </Grid>
@@ -263,9 +264,9 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <TextBlock Text="上下文" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,1,12,0" VerticalAlignment="Top" />
+                    <TextBlock Text="{loc:T Ui.0143}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,1,12,0" VerticalAlignment="Top" />
                     <TextBlock Grid.Column="1" Text="{Binding ContextValue}" Tag="{Binding ContextIsMissing}" Style="{StaticResource RuntimeCard.Value}" />
-                    <TextBlock Grid.Row="1" Text="会话 Token" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,5,12,0" VerticalAlignment="Top" />
+                    <TextBlock Grid.Row="1" Text="{loc:T Ui.0144}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,5,12,0" VerticalAlignment="Top" />
                     <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SessionTokensValue}" Tag="{Binding SessionTokensIsMissing}"
                                Style="{StaticResource RuntimeCard.Value}" Margin="0,5,0,0"
                                AutomationProperties.HelpText="{Binding SessionTokensToolTip}" />

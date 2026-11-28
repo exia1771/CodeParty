@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -78,7 +79,7 @@ public sealed class OutgoingAttachment
         ? Task.FromResult(saved with { Path = saved.SnapshotPath })
         : ComposerAttachmentReader.RestageAsync(bytes!, Name, ComposerAttachmentReader.MaxThumbnailDpi);
 
-    private static ComposerAttachmentException InvalidSnapshot() => new("附件快照已变化或无法读取，请移除后重新添加");
+    private static ComposerAttachmentException InvalidSnapshot() => new(Loc.T("Chat.0114"));
 }
 
 /// <summary>
@@ -147,23 +148,23 @@ public sealed class ComposerAttachmentViewModel : ObservableObject
 
     public string DetailText => State switch
     {
-        ComposerAttachmentState.Reading => "读取中…",
-        ComposerAttachmentState.Failed => Error ?? "无法添加",
+        ComposerAttachmentState.Reading => Loc.T("Chat.0115"),
+        ComposerAttachmentState.Failed => Error ?? Loc.T("Chat.0116"),
         _ => payload is { Width: { } w, Height: { } h } ? $"{w} × {h} · {ComposerAttachmentReader.FormatSize(ByteSize)}" : ComposerAttachmentReader.FormatSize(ByteSize)
     };
 
     public string Tooltip => State switch
     {
-        ComposerAttachmentState.Failed => $"{Name}\n不能发送：{Error}\n按 Delete 或点 × 移除",
-        ComposerAttachmentState.Reading => $"{Name}\n读取中…",
-        _ => $"{Name} · {DetailText}\n点击用默认程序打开；Delete 移除"
+        ComposerAttachmentState.Failed => Loc.F("Chat.0117", Name, Error),
+        ComposerAttachmentState.Reading => Loc.F("Chat.0118", Name),
+        _ => Loc.F("Chat.0119", Name, DetailText)
     };
 
-    public string AccessibleName => (IsImage ? "待发送图片 " : "待发送文件 ") + Name + State switch
+    public string AccessibleName => (IsImage ? Loc.T("Chat.0120") : Loc.T("Chat.0121")) + Name + State switch
     {
-        ComposerAttachmentState.Reading => "，读取中",
-        ComposerAttachmentState.Failed => $"，不能发送：{Error}。按 Delete 移除",
-        _ => $"，{DetailText}。按 Enter 打开，Delete 移除"
+        ComposerAttachmentState.Reading => Loc.T("Chat.0122"),
+        ComposerAttachmentState.Failed => Loc.F("Chat.0123", Error),
+        _ => Loc.F("Chat.0124", DetailText)
     };
 
     public ICommand RemoveCommand { get; }
@@ -214,12 +215,16 @@ public sealed class ComposerAttachmentViewModel : ObservableObject
 /// </summary>
 public sealed class ComposerAttachmentsViewModel : ObservableObject
 {
+    private enum NoticeKind { None, OverLimitDrop, KeptAllOverLimit, Other }
+
     private string? notice;
+    private NoticeKind noticeKind;
     private int maxCount = ComposerAttachmentReader.LegacyMaxCount;
 
     public ComposerAttachmentsViewModel()
     {
         Items.CollectionChanged += OnItemsChanged;
+        ObserveLanguage(nameof(DropLimitText));
     }
 
     public ObservableCollection<ComposerAttachmentViewModel> Items { get; } = [];
@@ -235,7 +240,7 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
 
     /// <summary>Drop/paste hint bound by the view; follows <see cref="MaxCount"/>.</summary>
     public string DropLimitText =>
-        $"一条消息最多 {MaxCount} 个附件，每个不超过 {ComposerAttachmentReader.FormatSize(ComposerAttachmentReader.MaxBytes)}";
+        Loc.F("Chat.0125", MaxCount, ComposerAttachmentReader.FormatSize(ComposerAttachmentReader.MaxBytes));
 
     public bool IsReading => Items.Any(item => item.IsReading);
 
@@ -252,11 +257,19 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
         get => notice;
         set
         {
+            if (string.IsNullOrEmpty(value)) noticeKind = NoticeKind.None;
+            else if (noticeKind == NoticeKind.None) noticeKind = NoticeKind.Other;
             if (SetProperty(ref notice, value))
             {
                 OnPropertyChanged(nameof(HasNotice));
             }
         }
+    }
+
+    private void SetNotice(string? value, NoticeKind kind)
+    {
+        noticeKind = string.IsNullOrEmpty(value) ? NoticeKind.None : kind;
+        Notice = value;
     }
 
     public bool HasNotice => !string.IsNullOrEmpty(Notice);
@@ -281,22 +294,20 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSendable));
         if (Items.Count > maxCount)
         {
-            Notice = $"已保留全部附件。{DropLimitText}，请移除部分附件或分批发送。";
+            SetNotice(Loc.F("Chat.0126", DropLimitText), NoticeKind.KeptAllOverLimit);
         }
-        else if (!HasFailures && IsAttachmentLimitNotice(Notice))
+        else if (!HasFailures && IsAttachmentLimitNotice())
         {
             // A reconnect can raise the limit again. Both the "not added" and the "kept everything"
             // notices describe the old limit, so neither may survive once every chip is within it.
-            Notice = null;
+            SetNotice(null, NoticeKind.None);
         }
 
         CommandManager.InvalidateRequerySuggested();
     }
 
-    private static bool IsAttachmentLimitNotice(string? text) =>
-        text is not null
-        && (text.StartsWith("一条消息最多", StringComparison.Ordinal)
-            || text.StartsWith("已保留全部附件", StringComparison.Ordinal));
+    private bool IsAttachmentLimitNotice() =>
+        noticeKind is NoticeKind.OverLimitDrop or NoticeKind.KeptAllOverLimit;
 
     /// <summary>
     /// Adds files (paths from a drop, paste or picker). Folders and over-limit items are explained, not dropped silently.
@@ -367,7 +378,7 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
             _ = LoadAsync(item, attachment.RestoreAsync());
         }
         if (Items.Count > MaxCount)
-            Notice = $"已保留全部附件。{DropLimitText}，请移除部分附件或分批发送。";
+            SetNotice(Loc.F("Chat.0126", DropLimitText), NoticeKind.KeptAllOverLimit);
     }
 
     /// <summary>Hands the ready items to a new message and empties the composer; null when nothing can go yet.</summary>
@@ -380,22 +391,22 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
 
         var ready = Items.Where(item => item.IsReady).ToArray();
         Items.Clear();
-        Notice = null;
+        SetNotice(null, NoticeKind.None);
         return (ready.Select(item => item.ToOutgoing()).ToArray(), ready.Select(item => item.ToMessageAttachment()).ToArray());
     }
 
     /// <summary>Explains why Send is not available yet while attachments are involved.</summary>
     internal void ExplainBlockedSend()
     {
-        if (Items.Count > MaxCount) Notice = $"已保留全部附件。{DropLimitText}，请移除部分附件或分批发送。";
-        else if (IsReading) Notice = "附件还在读取，稍等再发送";
-        else if (HasFailures) Notice = "有附件不能发送，请先移除标红的那一项";
+        if (Items.Count > MaxCount) SetNotice(Loc.F("Chat.0126", DropLimitText), NoticeKind.KeptAllOverLimit);
+        else if (IsReading) SetNotice(Loc.T("Chat.0129"), NoticeKind.Other);
+        else if (HasFailures) SetNotice(Loc.T("Chat.0130"), NoticeKind.Other);
     }
 
     private bool HasRoom()
     {
         if (Items.Count < MaxCount) return true;
-        Notice = $"{DropLimitText}，其余没有添加";
+        SetNotice(Loc.F("Chat.0131", DropLimitText), NoticeKind.OverLimitDrop);
         return false;
     }
 
@@ -411,7 +422,7 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
         }
         catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException or ArgumentException)
         {
-            item.Fail("无法读取");
+            item.Fail(Loc.T("Chat.0132"));
         }
 
         RaiseState();
@@ -429,7 +440,7 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
         OnPropertyChanged(nameof(HasFailures));
         OnPropertyChanged(nameof(HasReady));
         OnPropertyChanged(nameof(IsSendable));
-        if (IsSendable && Notice is { } text && !text.StartsWith("一条消息最多", StringComparison.Ordinal)) Notice = null;
+        if (IsSendable && Notice is not null && noticeKind != NoticeKind.OverLimitDrop) SetNotice(null, NoticeKind.None);
         CommandManager.InvalidateRequerySuggested();
     }
 

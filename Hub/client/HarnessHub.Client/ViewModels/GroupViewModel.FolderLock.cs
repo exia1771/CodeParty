@@ -2,6 +2,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -13,8 +14,8 @@ public sealed partial class GroupViewModel
     private ConversationBranchesViewModel? folderLockBranches;
     private Guid? timelineFolderBranchId;
     private (Guid? BranchId, string? Path) lastViewedWorkspace;
-    private const string FolderHistoryLock = "已有聊天记录，文件夹已锁定。只有还没有任何消息的新会话才能更换文件夹。";
-    private const string FolderHistoryLoading = "正在读取聊天记录，确认没有记录后才能更换文件夹。";
+    private static string FolderHistoryLock => Loc.T("Conn.0049");
+    private static string FolderHistoryLoading => Loc.T("Shell.0022");
 
     /// <summary>
     /// ProjectView.message_count from the service (all branches' public messages and cards); null from older services,
@@ -41,7 +42,7 @@ public sealed partial class GroupViewModel
 
     /// <summary>Why the folder cannot change; null when it can (task conversations and demo groups have their own reasons).</summary>
     public string? FolderLockReason => IsTaskConversation
-        ? "任务会话的文件夹由所属群决定，不能在这里更改。"
+        ? Loc.T("Shell.0023")
         : HasChatHistory
             ? FolderHistoryLock
             : IsHistoryLoading && ServiceMessageCount is null

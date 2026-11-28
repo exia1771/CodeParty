@@ -6,6 +6,7 @@ import { access, lstat, readFile } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { extensionConfigVersion, loadExtensionDefinitions, saveExtensions } from './extensions.mjs';
+import { msg } from './locale.mjs';
 
 const PENDING_ENDPOINT = '/api/v1/receiver-skill-requests';
 const REPORT_ENDPOINT = '/api/v1/receiver-skill-requests/report';
@@ -41,19 +42,21 @@ const fileExists = async file => {
 
 const failure = error => {
   switch (error?.code) {
-    case 'EXTENSIONS_CONFLICT': return '扩展配置冲突';
-    case 'EXTENSIONS_INVALID': return '扩展定义无效';
-    case 'EXTENSIONS_SAVE_FAILED': return '扩展配置写入失败';
-    default: return '扩展配置写入失败';
+    case 'EXTENSIONS_CONFLICT': return msg('扩展配置冲突', 'Extension settings conflict');
+    case 'EXTENSIONS_INVALID': return msg('扩展定义无效', 'Invalid extension definition');
+    case 'EXTENSIONS_SAVE_FAILED': return msg('扩展配置写入失败', 'Failed to save extension settings');
+    default: return msg('扩展配置写入失败', 'Failed to save extension settings');
   }
 };
 
 const saveFailure = error => {
-  if (error?.code === 'EXTENSIONS_CONFLICT') return '扩展配置冲突';
+  if (error?.code === 'EXTENSIONS_CONFLICT') return msg('扩展配置冲突', 'Extension settings conflict');
   return failure(error);
 };
 
-const skillFailure = error => error?.code === 'EXTENSIONS_INVALID' ? '路径不可用' : 'SKILL.md 不存在';
+const skillFailure = error => error?.code === 'EXTENSIONS_INVALID'
+  ? msg('路径不可用', 'Path unavailable')
+  : msg('SKILL.md 不存在', 'SKILL.md not found');
 
 function validExisting(items, requestPath) {
   return items.find(item => item?.kind === 'skill' && samePath(item?.skill?.path, requestPath)) ?? null;
@@ -186,24 +189,24 @@ export class SkillRequestsControl {
 
   async #apply({ request, configFile, extensions, log }) {
     const requestPath = request?.path;
-    if (!text(requestPath, 4096)) return { status: 'failed', error: '路径不可用' };
-    if (!absolute(requestPath)) return { status: 'failed', error: '路径不是绝对路径' };
-    if (basenameOf(requestPath) !== 'SKILL.md') return { status: 'failed', error: '路径不是 SKILL.md' };
+    if (!text(requestPath, 4096)) return { status: 'failed', error: msg('路径不可用', 'Path unavailable') };
+    if (!absolute(requestPath)) return { status: 'failed', error: msg('路径不是绝对路径', 'Path is not absolute') };
+    if (basenameOf(requestPath) !== 'SKILL.md') return { status: 'failed', error: msg('路径不是 SKILL.md', 'Path is not SKILL.md') };
     try {
       const info = await lstat(requestPath);
-      if (!info.isFile() || info.isSymbolicLink()) return { status: 'failed', error: 'SKILL.md 不存在' };
+      if (!info.isFile() || info.isSymbolicLink()) return { status: 'failed', error: msg('SKILL.md 不存在', 'SKILL.md not found') };
       await access(requestPath, fsConstants.R_OK);
     } catch {
-      return { status: 'failed', error: 'SKILL.md 不存在' };
+      return { status: 'failed', error: msg('SKILL.md 不存在', 'SKILL.md not found') };
     }
 
     let read;
     try { read = await readConfig(configFile); }
-    catch { return { status: 'failed', error: '扩展配置不可用' }; }
+    catch { return { status: 'failed', error: msg('扩展配置不可用', 'Extension settings unavailable') }; }
 
     let expectedVersion;
     try { expectedVersion = extensionConfigVersion(read.items); }
-    catch { return { status: 'failed', error: '扩展配置无效' }; }
+    catch { return { status: 'failed', error: msg('扩展配置无效', 'Invalid extension settings') }; }
 
     const existing = validExisting(read.items, requestPath);
     if (existing) {
@@ -215,7 +218,7 @@ export class SkillRequestsControl {
     }
 
     const definition = definitionFor({ ...request, path: requestPath });
-    if (!validDefinition(read.items, definition)) return { status: 'failed', error: '扩展标识冲突' };
+    if (!validDefinition(read.items, definition)) return { status: 'failed', error: msg('扩展标识冲突', 'Extension ID conflict') };
 
     let loaded;
     try { [loaded] = await loadExtensionDefinitions([definition]); }
@@ -239,7 +242,7 @@ export class SkillRequestsControl {
         retry = await readConfig(configFile);
         expectedVersion = extensionConfigVersion(retry.items);
       } catch {
-        return { status: 'failed', error: '扩展配置冲突' };
+        return { status: 'failed', error: msg('扩展配置冲突', 'Extension settings conflict') };
       }
       const retryExisting = validExisting(retry.items, requestPath);
       if (retryExisting) {
@@ -249,7 +252,7 @@ export class SkillRequestsControl {
         catch (error) { warn(log, 'skill-request-catalog-update-failed', { requestId: request.request_id, code: error?.code ?? 'UNKNOWN' }); }
         return { status: 'saved' };
       }
-      if (!validDefinition(retry.items, definition)) return { status: 'failed', error: '扩展标识冲突' };
+      if (!validDefinition(retry.items, definition)) return { status: 'failed', error: msg('扩展标识冲突', 'Extension ID conflict') };
       try {
         saved = await this.save(configFile, [...retry.items, loaded], expectedVersion);
       } catch (retryError) {

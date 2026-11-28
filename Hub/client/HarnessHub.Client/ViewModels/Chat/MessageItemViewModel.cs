@@ -1,6 +1,7 @@
 using System.Windows.Input;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -88,8 +89,8 @@ public sealed class MessageItemViewModel : ChatItemViewModel
 
     /// <summary>"3 条回复" under the bubble; "2 条新回复" when only this session's replies are known.</summary>
     public string? ThreadSummary => ReplyCount is > 0 and var total
-        ? $"{total} 条回复"
-        : NewReplyCount > 0 ? $"{NewReplyCount} 条新回复" : null;
+        ? Loc.F("Chat.0318", total)
+        : NewReplyCount > 0 ? Loc.F("Chat.0319", NewReplyCount) : null;
 
     public bool HasThread => ThreadSummary is not null;
 
@@ -129,8 +130,8 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     /// <summary>The indented reply area shows when there are replies to unfold, or the thread is open.</summary>
     public bool ShowsThreadArea => ShowsThreadToggle || InlineThread is { IsLoading: true } or { Error: not null };
 
-    public string ThreadToggleText => IsThreadFolded && InlineThread?.HasFailedReplies == true ? "展开回复 · 发送失败"
-        : IsThreadExpanded ? "收起回复" : ThreadSummary ?? "展开回复";
+    public string ThreadToggleText => IsThreadFolded && InlineThread?.HasFailedReplies == true ? Loc.T("Chat.0320")
+        : IsThreadExpanded ? Loc.T("Chat.0321") : ThreadSummary ?? Loc.T("Chat.0322");
 
     private void OnInlineThreadChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
@@ -151,7 +152,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     /// <summary>"回复" in the menu: roots open their thread, stored replies are answered inside the same thread (no nesting).</summary>
     public bool ShowsReplyAction => SupportsReply || (IsReply && IsStored);
 
-    public string AuthorName => Author?.Name ?? "我";
+    public string AuthorName => Author?.Name ?? Loc.T("Shell.0003");
 
     public string? AuthorConnectorName { get; init; }
 
@@ -235,7 +236,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     /// <summary>"引用分支：「A」「B」" under the bubble; null without references.</summary>
     public string? ContextBranchText
     {
-        get => contextBranchText ?? (ContextBranchReferences.Count > 0 ? "引用分支：" + string.Join("、", ContextBranchReferences.Select(reference => $"「{reference.Title}」")) : null);
+        get => contextBranchText ?? (ContextBranchReferences.Count > 0 ? Loc.T("Branch.0135") + string.Join("、", ContextBranchReferences.Select(reference => $"「{reference.Title}」")) : null);
         set
         {
             if (contextBranchText == value) return;
@@ -263,7 +264,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
 
     public string? ExtensionMentionsText => extensionReferences.Count == 0
         ? null
-        : "扩展：" + string.Join(" · ", extensionReferences.Select(item => $"{item.KindLabel}「{item.DisplayName}」"));
+        : Loc.T("Chat.0323") + string.Join(" · ", extensionReferences.Select(item => $"{item.KindLabel}「{item.DisplayName}」"));
 
     /// <summary>The branch the user saw when composing (expected_branch_id); captured at the first delivery and reused by retries.</summary>
     public Guid? ExpectedBranchId { get; set; }
@@ -317,7 +318,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
         }
     }
 
-    public string CodeToggleText => IsCodeExpanded ? "收起" : $"展开全部 {CodeLineCount} 行";
+    public string CodeToggleText => IsCodeExpanded ? Loc.T("Chat.0324") : Loc.F("Chat.0325", CodeLineCount);
 
     public ICommand ToggleCodeCommand { get; }
 
@@ -404,8 +405,8 @@ public sealed class MessageItemViewModel : ChatItemViewModel
 
     public string? StatusText => SendState switch
     {
-        SendState.Pending => attachmentUploadStatus ?? "发送中",
-        SendState.Failed => SendError is { } error ? $"发送失败：{error}" : "发送失败，可以重试",
+        SendState.Pending => attachmentUploadStatus ?? Loc.T("Chat.0326"),
+        SendState.Failed => SendError is { } error ? Loc.F("Chat.0327", error) : Loc.T("Chat.0328"),
         _ => SteeringStatus
     };
 
@@ -413,7 +414,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     {
         get
         {
-            var author = AuthorConnectorName is { Length: > 0 } name ? $"{AuthorName}，接收端 {name}" : AuthorName;
+            var author = AuthorConnectorName is { Length: > 0 } name ? Loc.F("Chat.0329", AuthorName, name) : AuthorName;
             var text = StatusText is null
                 ? $"{author}，{TimeText}：{Body}"
                 : $"{author}，{TimeText}，{StatusText}：{Body}";
@@ -421,7 +422,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
             {
                 var images = Attachments.Count(attachment => attachment.IsImage);
                 var files = Attachments.Count - images;
-                text = $"{text}，附 {(images > 0 ? $"{images} 张图片" : string.Empty)}{(images > 0 && files > 0 ? "、" : string.Empty)}{(files > 0 ? $"{files} 个文件" : string.Empty)}";
+                text = Loc.F("Chat.0331", text, (images > 0 ? Loc.F("Chat.0330", images) : string.Empty), (images > 0 && files > 0 ? "、" : string.Empty), (files > 0 ? Loc.F("Background.0003", files) : string.Empty));
             }
 
             text = ThreadSummary is { } summary ? $"{text}，{summary}" : text;

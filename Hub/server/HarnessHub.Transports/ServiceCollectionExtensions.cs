@@ -50,6 +50,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IApplicationInfoQuery, ApplicationInfoQuery>();
         services.AddSingleton<UpdateCatalog>();
         services.AddSingleton<IPrincipalAccessor>(_ => new PrincipalAccessor(CreateAdministrator(options)));
+        services.AddSingleton<HarnessHub.Application.Localization.IRequestLanguageAccessor, HarnessHub.Application.Localization.RequestLanguageAccessor>();
         services.AddSingleton<IConnectorAuthenticator, ConnectorAuthenticator>();
         services.AddSingleton<IReceiverDiscoveryService, ReceiverDiscoveryService>();
         services.AddSingleton<IReceiverModelSettingsService, ReceiverModelSettingsService>();

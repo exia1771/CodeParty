@@ -5,6 +5,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -117,11 +118,11 @@ public sealed class ArchivedConversation(ProjectView project) : ObservableObject
 
     public bool IsDirect { get; } = project.ConversationKind == ConversationKinds.Direct;
 
-    public string KindText => IsDirect ? "私聊" : "群聊";
+    public string KindText => IsDirect ? Loc.T("Ui.0153") : Loc.T("Ui.0154");
 
     public string ArchivedText { get; } = project.ArchivedAt is { } at
-        ? $"{at.ToLocalTime().ToString("M月d日 HH:mm", CultureInfo.InvariantCulture)} 删除"
-        : "已删除";
+        ? Loc.F("Ui.0155", at.ToLocalTime().ToString(Loc.T("Usage.0048"), CultureInfo.InvariantCulture))
+        : Loc.T("Ui.0156");
 
     /// <summary>One key per listed item, so a retried restore replays instead of running twice.</summary>
     public string Key { get; } = Guid.NewGuid().ToString("N");

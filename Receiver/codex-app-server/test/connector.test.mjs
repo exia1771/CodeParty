@@ -11,6 +11,7 @@ import { actionIdOf } from '../../dsh-acp/src/prompts.mjs';
 import { NativeRuntime } from '../src/native/runtime.mjs';
 import { UsageLedger } from '../../common/usage-ledger.mjs';
 import { createLogger } from '../../common/log.mjs';
+import { currentLang, msg } from '../../common/locale.mjs';
 import { fileURLToPath } from 'node:url';
 
 const ids = Array.from({ length: 16 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
@@ -1725,7 +1726,7 @@ test('scoped approval binds the current nonzero session, persists its reset mark
   assert.deepEqual(created.payload.receiver_context, { receiver_instance_id: f.instance.instanceId,
     session_generation: 2, session_request_id: ids[11], native_session_ref: route.threadId });
   assert.equal(created.payload.approval_options[0].scope, 'native_session');
-  assert.match(created.payload.approval_options[0].description, /接收端重启.*重置原生上下文/);
+  assert.match(created.payload.approval_options[0].description, currentLang() === 'zh-CN' ? /接收端重启.*重置原生上下文/ : /receiver restart.*reset/i);
   for (const item of f.hub.commands.filter(item => item.operation === 'interactions.delivery')) {
     assert.deepEqual(item.payload.receiver_context, created.payload.receiver_context);
     assert.match(item.key, new RegExp(`^rcv:${f.instance.instanceId}:`));
@@ -1950,7 +1951,7 @@ test('long command approvals preserve the full redacted text through both Create
   assert.equal(new Set(actions.map(action => action.fingerprint)).size, 2);
   for (const action of actions) {
     assert.ok(action.summary.length <= 2000 && action.summary.isWellFormed());
-    assert.match(action.summary, /完整命令见参数摘要/);
+    assert.match(action.summary, currentLang() === 'zh-CN' ? /完整命令见参数摘要/ : /full command in parameters summary/i);
     assert.ok(!action.summary.includes('SYNTHETIC_APPROVAL_TOKEN'));
     assert.equal(action.parameters_summary, expected);
   }
@@ -1960,7 +1961,7 @@ test('commands above the parameter limit fit without hiding their middle', () =>
   const native = { options: { token: 'SYNTHETIC_APPROVAL_TOKEN' } };
   const command = 'x'.repeat(1899) + '😀' + 'y'.repeat(3980);
   const review = NativeRuntime.prototype._review.call(native, 1, 'command', { command, cwd: '/synthetic' });
-  const marker = '\n…（剩余命令见参数摘要）';
+  const marker = msg('\n…（剩余命令见参数摘要）', '\n… (remainder in parameters summary)');
   assert.ok(review.summary.endsWith(marker) && review.summary.length <= 2000 && review.parametersSummary.length <= 4000);
   assert.ok(review.summary.isWellFormed() && review.parametersSummary.isWellFormed());
   assert.equal(review.summary.slice(0, -marker.length) + review.parametersSummary, command);
@@ -2058,7 +2059,7 @@ for (const concurrent of [false, true]) test(`one operation aggregates ten disti
   const first = commands('interactions.create')[0].payload;
   assert.equal(first.operation_context.source_event_id, eventId);
   assert.equal(first.approval_options[0].scope, 'operation');
-  assert.match(first.approval_options[0].description, /不跨消息或会话/);
+  assert.match(first.approval_options[0].description, currentLang() === 'zh-CN' ? /不跨消息或会话/ : /never spans messages or sessions/i);
   assert.deepEqual(commands('interactions.approval_finish')[0].payload, { interaction_id: commands('interactions.approval_use')[0].payload.interaction_id,
     receiver_context: first.receiver_context, operation_context: first.operation_context, state: 'completed' });
   assert.equal(f.store.binding(projectId).sessionApproval, undefined);
@@ -2743,7 +2744,7 @@ for (const scenario of ['visible', 'hidden', 'revoked', 'disabled']) test(`live.
     await until(() => hub.work().some(post => post.body.snapshot.steps.some(step => step.items.some(item => item.kind === 'thought' && item.status === 'running'))));
     assert.equal(f.store.event(eventId).state, 'in_flight', 'Hub receives real activity before the turn completes');
     const liveItems = hub.work().at(-1).body.snapshot.steps.flatMap(step => step.items);
-    assert.ok(liveItems.some(item => item.title === '生成回复'));
+    assert.ok(liveItems.some(item => item.title === msg('生成回复', 'Generating reply')));
     assert.ok(!JSON.stringify(hub.work()).includes('SYNTHETIC_TOK'), 'split credential prefix is not published');
     if (scenario === 'revoked') {
       const route = f.instance.routes.get(projectId);
@@ -3582,4 +3583,92 @@ test('a pending Codex ledger entry survives restart and a replayed completion is
         'an acknowledged turn is a tombstone, never replayed');
     } finally { await restarted.stop(); }
   } finally { await f.instance.stop(); }
+});
+
+test('connector negotiates and emits cross-end display metadata only when Hub declares receiver_display_metadata', async t => {
+  const { HubClient } = await import('../../common/hub/http.mjs');
+  const seenHeaders = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    seenHeaders.push(init.headers);
+    return new Response(JSON.stringify({ contract_version: '1.0', entries: { receiver_display_metadata: true } }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  try {
+    const client = new HubClient({ baseUrl: 'http://127.0.0.1:1', token: 'hhr_test' });
+    await client.meta();
+    assert.equal(seenHeaders[0]['X-HarnessHub-Receiver-Display-Metadata'], '1');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  const legacy = await scopedApprovalSetup(t, 'native-session');
+  const legacyRoute = legacy.instance.routes.get(projectId);
+  await legacy.instance.approval({
+    threadId: legacyRoute.threadId, kind: 'command',
+    decisions: ['accept', 'acceptForSession', 'decline', 'cancel'],
+    review: { summary: 'synthetic command', fingerprint: 'a'.repeat(64) },
+    respond: () => true,
+  });
+  const legacyCard = legacy.hub.commands.find(item => item.operation === 'interactions.create');
+  assert.equal('title_harness' in legacyCard.payload.action, false);
+  assert.equal('approval_body' in legacyCard.payload.action, false);
+  assert.equal('description_key' in legacyCard.payload.approval_options[0], false);
+
+  const hub = workspaceHub();
+  const baseMeta = hub.meta.bind(hub);
+  hub.meta = async () => {
+    const result = await baseMeta();
+    result.entries.interaction_approval_scopes = true;
+    result.entries.receiver_display_metadata = true;
+    result.entries.receiver_work = true;
+    result.entries.receiver_background_tasks = true;
+    return result;
+  };
+  hub.workspace = { generation: 2, request_id: ids[11], requested_path: null, history_after_event_seq: 0, state: 'pending' };
+  const f = await workspaceSetup(t, { hub });
+  const command = f.hub.command.bind(f.hub), get = f.hub.get.bind(f.hub);
+  f.hub.command = async (...args) => {
+    const result = await command(...args);
+    return args[1] === 'interactions.create' ? { data: { interaction_id: cardId } } : result;
+  };
+  f.hub.get = async (url, query) => url.includes('/interactions/')
+    ? { state: 'answered', response: { decision: 'approve', approval_option_id: 'native-session' } } : get(url, query);
+
+  const route = f.instance.routes.get(projectId);
+  await f.instance.approval({
+    threadId: route.threadId, kind: 'command',
+    decisions: ['accept', 'acceptForSession', 'decline', 'cancel'],
+    review: { summary: 'npm test', fingerprint: 'a'.repeat(64) },
+    respond: () => true,
+  });
+  const genericCard = f.hub.commands.findLast(item => item.operation === 'interactions.create');
+  assert.equal(genericCard.payload.action.title_harness, 'Codex');
+  assert.deepEqual(genericCard.payload.action.approval_body, {
+    missing_description: true, approval_mode: 'native_session', harness_name: 'Codex',
+  });
+  assert.equal(genericCard.payload.approval_options[0].description_key, 'native_session_generic');
+  assert.equal(genericCard.payload.approval_options[0].description_detail, 'Codex');
+
+  await f.instance.approval({
+    threadId: route.threadId, kind: 'command',
+    decisions: ['accept', 'acceptForSession', 'decline', 'cancel'],
+    review: {
+      summary: 'git status', description: 'Check repo',
+      sessionScope: 'Bash(git status)', sessionScopeCommand: 'git status', fingerprint: 'b'.repeat(64),
+    },
+    respond: () => true,
+  });
+  const exactCard = f.hub.commands.findLast(item => item.operation === 'interactions.create');
+  assert.deepEqual(exactCard.payload.action.approval_body, {
+    approval_mode: 'native_session', harness_name: 'Codex',
+  });
+  assert.equal(exactCard.payload.approval_options[0].description_key, 'claude_exact_bash');
+  assert.equal(exactCard.payload.approval_options[0].description_detail, 'git status');
+
+  f.instance.applyApprovalState(route, { helperThreadId: 'helper-meta', status: 'pending', reason: 'awaiting_user' });
+  const task = route.work.snapshot().background_tasks.find(item => item.id === 'helper-meta');
+  assert.equal(task.title_key, 'background_subagent');
+  assert.equal(task.latest_activity_key, 'awaiting_user');
 });

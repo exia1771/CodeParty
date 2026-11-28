@@ -4,6 +4,7 @@ using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data;
 
@@ -62,7 +63,7 @@ public sealed partial class ProjectConnection
         group.CloneFriendProvider = gateway.SupportsFriendClones ? CreateCloneFriendViewModel : null;
         workPoller.ShownBranch = () => ShownBranchId;
         backgroundPoller.ShownBranch = () => ShownBranchId;
-        backgroundPoller.BranchTitle = () => branches.IsSupported ? branches.ActiveTitle : "当前会话";
+        backgroundPoller.BranchTitle = () => branches.IsSupported ? branches.ActiveTitle : Loc.T("Background.0001");
         group.Background.OpenChanged += OnBackgroundOpenChanged;
         if (group.IsDirect)
         {
@@ -154,7 +155,7 @@ public sealed partial class ProjectConnection
     {
         steeringReceipts = scoped.Where(member => member.Receiver is { Status: ReceiverStatuses.Live, SteeredInput: not null })
             .GroupBy(member => member.Receiver!.SteeredInput!.MessageId)
-            .ToDictionary(receipt => receipt.Key, receipt => "已送入运行中的回合 · " + string.Join("、", receipt.Select(member => member.Name)));
+            .ToDictionary(receipt => receipt.Key, receipt => Loc.T("Branch.0001") + string.Join("、", receipt.Select(member => member.Name)));
         if (steeringReceipts.Count > 0)
             foreach (var message in group.Items.OfType<MessageItemViewModel>().Concat(
                 group.InlineThreads.SelectMany(thread => thread.Replies.OfType<MessageItemViewModel>())))

@@ -21,10 +21,13 @@ export function normalizeQuotaSnapshot(value, now = Date.now()) {
     || value.stale_after_seconds < 60 || value.stale_after_seconds > 86400)) invalid();
   const ids = new Set();
   for (const meter of value.meters) {
-    keys(meter, ['id', 'label', 'kind', 'unit', 'currency', 'unit_label', 'remaining', 'limit', 'resets_at',
+    keys(meter, ['id', 'label', 'label_key', 'label_subject', 'kind', 'unit', 'currency', 'unit_label', 'remaining', 'limit', 'resets_at',
       'window_seconds', 'level', 'quality', 'observed_at']);
     if (typeof meter.id !== 'string' || !/^[a-z0-9][a-z0-9_.-]{0,63}$/.test(meter.id) || ids.has(meter.id)
-      || !text(meter.label, 24) || !['window', 'period', 'balance', 'credits', 'other'].includes(meter.kind)
+      || !text(meter.label, 24)
+      || (meter.label_key != null && !text(meter.label_key, 64))
+      || (meter.label_subject != null && !text(meter.label_subject, 64))
+      || !['window', 'period', 'balance', 'credits', 'other'].includes(meter.kind)
       || !['percent', 'currency', 'tokens', 'requests', 'credits'].includes(meter.unit)
       || !['reported', 'estimated'].includes(meter.quality)) invalid();
     ids.add(meter.id);
@@ -55,6 +58,7 @@ export class QuotaSync {
   constructor({ now = Date.now } = {}) {
     this.now = now;
     this.enabled = false;
+    this.displayMetadata = false;
     this.epoch = 0;
     this.revision = 0;
     this.lastAttempt = -Infinity;
@@ -69,12 +73,16 @@ export class QuotaSync {
     this.dirty = true;
     this.syncing = null;
   }
-  configure(enabled, hubInstanceId, instanceId) {
+  configure(enabled, hubInstanceId, instanceId, { displayMetadata = false } = {}) {
+    const nextDisplayMetadata = displayMetadata === true;
     if (enabled !== this.enabled || hubInstanceId !== this.hubInstanceId || instanceId !== this.instanceId) {
       this.epoch++;
       this.reset(hubInstanceId === this.hubInstanceId && instanceId === this.instanceId);
+    } else if (nextDisplayMetadata !== this.displayMetadata && enabled === true) {
+      this.dirty = true;
     }
     this.enabled = enabled === true;
+    this.displayMetadata = nextDisplayMetadata;
     this.hubInstanceId = hubInstanceId;
     this.instanceId = instanceId;
   }
@@ -86,7 +94,7 @@ export class QuotaSync {
     const interval = Math.max(30_000, (this.snapshot?.stale_after_seconds ?? 900) * 500);
     const periodic = now - this.lastPublished >= interval;
     if (now - this.lastAttempt < 30_000 || !this.dirty && !periodic) return false;
-    const epoch = this.epoch, revision = this.revision, instanceId = this.instanceId;
+    const epoch = this.epoch, revision = this.revision, instanceId = this.instanceId, displayMetadata = this.displayMetadata;
     const current = () => this.enabled && this.epoch === epoch;
     this.lastAttempt = now; // Failed HTTP calls are throttled too.
     const operation = (async () => {
@@ -98,20 +106,23 @@ export class QuotaSync {
           error: { code: errorCode(error), at: new Date(this.now()).toISOString() } };
       }
       if (!current()) throw fault();
+      const wireSnapshot = !displayMetadata && snapshot
+        ? { ...snapshot, meters: snapshot.meters.map(({ label_key: _k, label_subject: _s, ...rest }) => rest) }
+        : snapshot;
       this.snapshot = snapshot;
       this.lastRefresh = this.now();
       // A turn-end poll with unchanged values needn't renew the display's observation age.
-      if (!periodic && this.acknowledged === contents(snapshot)) {
+      if (!periodic && this.acknowledged === contents(wireSnapshot)) {
         if (revision === this.revision) this.dirty = false;
         return false;
       }
-      const result = await hub.post('/api/v1/receiver-quotas/sync', { receiver_instance_id: instanceId, snapshot });
+      const result = await hub.post('/api/v1/receiver-quotas/sync', { receiver_instance_id: instanceId, snapshot: wireSnapshot });
       if (!current() || !uuid(result?.connector_id) || this.connectorId && result.connector_id !== this.connectorId
         || !Object.hasOwn(result, 'accepted_observed_at')
         || (snapshot === null ? result.accepted_observed_at !== null : !timestamp(result.accepted_observed_at)
           || Date.parse(result.accepted_observed_at) < Date.parse(snapshot.observed_at))) throw fault();
       this.connectorId = result.connector_id;
-      this.acknowledged = contents(snapshot);
+      this.acknowledged = contents(wireSnapshot);
       this.lastPublished = this.now();
       if (revision === this.revision) this.dirty = false;
       return true;

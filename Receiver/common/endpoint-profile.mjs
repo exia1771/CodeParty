@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { isWsl, windowsDrivePath, workspacePath } from './workspace.mjs';
 import { listWorkspaceDirectories, RESOURCE_MAX_ENTRIES, resolveResourceExclusions, validResourcePath } from './workspace-resources.mjs';
 import { resolveMemoryRoot } from './local-collaboration-tools.mjs';
+import { msg } from './locale.mjs';
 
 const execFileAsync = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -198,13 +199,19 @@ async function existingRoot(candidate, options) {
 export function normalizeConfiguredBrowseRoots(value) {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value) || value.length > PROFILE_ROOTS_MAX) {
-    throw new Error('hub.browse_roots must be an array of at most 16 directory paths.');
+    throw new Error(msg(
+      'hub.browse_roots 必须是最多包含 16 个目录路径的数组。',
+      'hub.browse_roots must be an array of at most 16 directory paths.',
+    ));
   }
   const roots = value.map(item => typeof item === 'string' ? item.trim() : '');
   if (roots.some(item => !item || item.length > PROFILE_PATH_MAX || /[\u0000-\u001f\u007f]/u.test(item)
     || isWindowsDevicePath(item) || hasPrivateHarnessSegment(item)
     || (!path.isAbsolute(item) && !path.win32.isAbsolute(item)))) {
-    throw new Error('hub.browse_roots must contain absolute directory paths.');
+    throw new Error(msg(
+      'hub.browse_roots 只能包含绝对目录路径。',
+      'hub.browse_roots must contain absolute directory paths.',
+    ));
   }
   return roots;
 }

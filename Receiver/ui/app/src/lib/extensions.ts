@@ -1,6 +1,7 @@
 // Local Skill / MCP catalog and shared-MCP bindings as editable forms, and back.
 import type { ExtensionDefinition, Extensions, SharedMcp } from '../types.ts';
 import type { DraftKind } from './draft.ts';
+import { langMsg, type Lang } from './i18n.ts';
 import { rowKey } from './settings.ts';
 
 export interface Pair { key: string; name: string; value: string }
@@ -72,36 +73,36 @@ const ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const absolute = (value: string) => value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\');
 
 /** Problems per row key, so each row can point at its own mistakes. */
-export function extensionProblems(form: ExtensionsForm): Map<string, string[]> {
+export function extensionProblems(form: ExtensionsForm, lang: Lang = 'zh-CN'): Map<string, string[]> {
   const result = new Map<string, string[]>();
   const seen = new Set<string>();
   for (const row of form.rows) {
     const list: string[] = [];
     const id = row.extension_id.trim();
-    if (!ID.test(id)) list.push('ID 用字母或数字开头，只含字母、数字、. _ -');
-    else if (/^(harnesshub|hub)$/i.test(id) || /^shared-mcp-/i.test(id)) list.push('这个 ID 是保留名');
-    else if (seen.has(id)) list.push('ID 重复');
+    if (!ID.test(id)) list.push(langMsg('ID 用字母或数字开头，只含字母、数字、. _ -', 'ID must start with a letter or digit and only contain letters, digits, ., _, -', lang));
+    else if (/^(harnesshub|hub)$/i.test(id) || /^shared-mcp-/i.test(id)) list.push(langMsg('这个 ID 是保留名', 'This ID is reserved', lang));
+    else if (seen.has(id)) list.push(langMsg('ID 重复', 'Duplicate ID', lang));
     seen.add(id);
-    if (!row.display_name.trim()) list.push('名称不能为空');
+    if (!row.display_name.trim()) list.push(langMsg('名称不能为空', 'Name cannot be empty', lang));
     if (row.kind === 'skill') {
-      if (!absolute(row.skillPath.trim()) || !/(^|[\\/])SKILL\.md$/.test(row.skillPath.trim())) list.push('Skill 文件要写 SKILL.md 的绝对路径');
+      if (!absolute(row.skillPath.trim()) || !/(^|[\\/])SKILL\.md$/.test(row.skillPath.trim())) list.push(langMsg('Skill 文件要写 SKILL.md 的绝对路径', 'Skill file must be an absolute path ending in SKILL.md', lang));
     } else if (row.transport === 'http') {
       try {
         const url = new URL(row.url.trim());
-        if (!['http:', 'https:'].includes(url.protocol)) list.push('服务地址只能是 http(s)');
-        if (url.username || url.password || url.search || url.hash) list.push('服务地址不能带账号、查询串或 #');
-      } catch { list.push('服务地址不是有效网址'); }
-      if (row.bearer_token_env.trim() && !ENV.test(row.bearer_token_env.trim())) list.push('凭据变量名只能含字母、数字、_');
+        if (!['http:', 'https:'].includes(url.protocol)) list.push(langMsg('服务地址只能是 http(s)', 'Endpoint URL must use http or https', lang));
+        if (url.username || url.password || url.search || url.hash) list.push(langMsg('服务地址不能带账号、查询串或 #', 'Endpoint URL cannot contain credentials, query strings, or #', lang));
+      } catch { list.push(langMsg('服务地址不是有效网址', 'Endpoint URL is invalid', lang)); }
+      if (row.bearer_token_env.trim() && !ENV.test(row.bearer_token_env.trim())) list.push(langMsg('凭据变量名只能含字母、数字、_', 'Credential variable name must match [A-Za-z_][A-Za-z0-9_]*', lang));
       for (const pair of row.headers) {
         if (!pair.name.trim()) continue;
-        if (!HEADER.test(pair.name.trim())) list.push(`请求头名 ${pair.name} 无效`);
-        if (!ENV.test(pair.value.trim())) list.push(`请求头 ${pair.name} 要填环境变量名，不是值`);
+        if (!HEADER.test(pair.name.trim())) list.push(langMsg(`请求头名 ${pair.name} 无效`, `Invalid header name ${pair.name}`, lang));
+        if (!ENV.test(pair.value.trim())) list.push(langMsg(`请求头 ${pair.name} 要填环境变量名，不是值`, `Header ${pair.name} expects an env variable name, not a value`, lang));
       }
     } else {
-      if (!absolute(row.command.trim())) list.push('程序要写绝对路径');
+      if (!absolute(row.command.trim())) list.push(langMsg('程序要写绝对路径', 'Program path must be absolute', lang));
       for (const pair of row.env) {
         if (!pair.name.trim()) continue;
-        if (!ENV.test(pair.name.trim()) || !ENV.test(pair.value.trim())) list.push(`环境变量 ${pair.name} 两边都要是变量名`);
+        if (!ENV.test(pair.name.trim()) || !ENV.test(pair.value.trim())) list.push(langMsg(`环境变量 ${pair.name} 两边都要是变量名`, `Env mapping ${pair.name} must use variable names on both sides`, lang));
       }
     }
     if (list.length) result.set(row.key, list);
@@ -109,11 +110,11 @@ export function extensionProblems(form: ExtensionsForm): Map<string, string[]> {
   return result;
 }
 
-export function jsonToExtensionsForm(text: string): { form?: ExtensionsForm; error?: string } {
+export function jsonToExtensionsForm(text: string, lang: Lang = 'zh-CN'): { form?: ExtensionsForm; error?: string } {
   let value: unknown;
-  try { value = JSON.parse(text); } catch (error) { return { error: `JSON 格式有误：${(error as Error).message}` }; }
-  if (!Array.isArray(value)) return { error: '顶层应是数组：[{ "extension_id", "display_name", "kind", … }]' };
-  if (!value.every(item => item && typeof item === 'object' && ['mcp', 'skill'].includes(item.kind))) return { error: '每一项都要有 kind："skill" 或 "mcp"' };
+  try { value = JSON.parse(text); } catch (error) { return { error: langMsg(`JSON 格式有误：${(error as Error).message}`, `Invalid JSON: ${(error as Error).message}`, lang) }; }
+  if (!Array.isArray(value)) return { error: langMsg('顶层应是数组：[{ "extension_id", "display_name", "kind", … }]', 'Top-level value must be an array: [{ "extension_id", "display_name", "kind", … }]', lang) };
+  if (!value.every(item => item && typeof item === 'object' && ['mcp', 'skill'].includes(item.kind))) return { error: langMsg('每一项都要有 kind："skill" 或 "mcp"', 'Each entry must set kind: "skill" or "mcp"', lang) };
   return { form: { rows: (value as ExtensionDefinition[]).map(definitionToRow) } };
 }
 

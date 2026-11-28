@@ -1,3 +1,4 @@
+using HarnessHub.Client.Localization;
 namespace HarnessHub.Client.ViewModels;
 
 /// <summary>
@@ -11,7 +12,7 @@ public interface IChatHost
     Chat.ConversationSearchViewModel? Search => null;
 
     Task<MessageNavigationTarget> NavigateToMessageAsync(Guid messageId, CancellationToken cancellationToken) =>
-        Task.FromException<MessageNavigationTarget>(new InvalidOperationException("当前会话无法跳转"));
+        Task.FromException<MessageNavigationTarget>(new InvalidOperationException(Loc.T("Chat.0067")));
 
     /// <summary>True when the host renders the floating overview tiles toggle in the chat header.</summary>
     bool ShowsTilesToggle => false;

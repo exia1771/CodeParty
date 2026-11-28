@@ -14,6 +14,7 @@ using HarnessHub.Contracts.Interactions;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Remote;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data;
 
@@ -47,13 +48,13 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
             var result = await gateway.MessageSendAsync<CommandResult<SendMessageResult>?>(async (commands, remote, meta) =>
             {
                 if (extensionMentions.Count > 0 && !(meta?.Entries.MessageExtensionMentions ?? gateway.SupportsMessageExtensionMentions))
-                    throw new ComposerAttachmentException("当前连接的 Hub 不支持聊天 @ MCP/Skill 扩展引用；请移除扩展标签或升级 Hub 后再发送。");
+                    throw new ComposerAttachmentException(Loc.T("Conn.0008"));
                 if (outgoing.Count > 0)
                     message.UseAttachmentStaging ??= remote is not null && meta?.Entries.AttachmentStaging == true;
                 if (message.UseAttachmentStaging == true)
                 {
                     if (remote is null || meta?.Entries.AttachmentStaging == false)
-                        throw new ComposerAttachmentException("请重新连接支持逐件上传的服务以重试这条消息");
+                        throw new ComposerAttachmentException(Loc.T("Conn.0009"));
                     return await StagedAttachmentUploader.SendAsync(remote, meta?.Limits, projectId,
                         command with { ExpectedBranchId = command.BranchId }, options, message);
                 }
@@ -62,7 +63,7 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
                 // is refused before loading any bytes. Encode only one local snapshot at a time.
                 var requestLimit = meta?.Limits.CommandBodyBytes is > 0 and var limit ? limit : 64 * 1024 * 1024;
                 if (outgoing.Sum(file => ((file.ByteSize + 2) / 3) * 4) >= requestLimit)
-                    throw new ComposerAttachmentException("附件总量超过当前服务的一次发送上限，请分批发送");
+                    throw new ComposerAttachmentException(Loc.T("Conn.0010"));
                 return await Task.Run(() => commands.SendMessageAsync(projectId, command with
                 {
                     Attachments = outgoing.Count == 0 ? null : outgoing.Select(file => new MessageAttachmentInput
@@ -75,21 +76,21 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
                 }, options));
             });
             return result is null
-                ? new SendOutcome(SendState.Failed, Error: "已取消上传", RestoreDraft: true)
+                ? new SendOutcome(SendState.Failed, Error: Loc.T("Conn.0011"), RestoreDraft: true)
                 : new SendOutcome(SendState.Received, result.Data.MessageId);
         }
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.BranchConflict)
         {
-            return new SendOutcome(SendState.Failed, Error: "会话分支刚刚发生变化，这条没有发出", BranchConflict: true);
+            return new SendOutcome(SendState.Failed, Error: Loc.T("Conn.0012"), BranchConflict: true);
         }
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.VersionConflict && extensionMentions.Count > 0)
         {
-            return new SendOutcome(SendState.Failed, Error: "所选扩展已停用、删除或版本已更新，原文和标签已保留，请移除或重新 @ 选择后再发送。", RestoreDraft: true);
+            return new SendOutcome(SendState.Failed, Error: Loc.T("Conn.0013"), RestoreDraft: true);
         }
         catch (DesktopTransportException exception)
         {
             return new SendOutcome(SendState.Failed,
-                Error: "发送结果未确认：" + UiError.From(exception).Message + "；可重试这条消息");
+                Error: Loc.T("Conn.0014") + UiError.From(exception).Message + Loc.T("Conn.0015"));
         }
         catch (ComposerAttachmentException exception)
         {
@@ -704,7 +705,7 @@ public sealed partial class ProjectConnection : IDisposable
             if (!ReferenceEquals(edge, loadingEdge) || olderCursor != cursor)
                 throw new OperationCanceledException(cancellationToken);
             if (page.NextCursor is not null && (page.NextCursor == cursor || page.Items.All(message => IsShown(message.MessageId))))
-                throw new InvalidOperationException("历史分页未推进，请重试");
+                throw new InvalidOperationException(Loc.T("Conn.0005"));
 
             olderCursor = page.NextCursor;
             var older = page.Items
@@ -1269,7 +1270,7 @@ public sealed partial class ProjectConnection : IDisposable
         if (current.ReceiverContext != context || current.ApprovalSessionState != "current"
             || current.Response is not { Decision: InteractionDecisions.Approve, ApprovalOptionId: not null })
             throw new HarnessHubBusinessException(BusinessErrorCodes.ParticipationStale,
-                "这张卡片对应的原生会话已经改变，已刷新；没有重开其他会话。");
+                Loc.T("Conn.0016"));
 
         var page = await gateway.QueryAsync((queries, token) => queries.GetMembersAsync(projectId, token), Lifetime);
         var member = page.Members.SingleOrDefault(member => !member.Archived && member.AgentId == current.RequesterAgentId
@@ -1279,7 +1280,7 @@ public sealed partial class ProjectConnection : IDisposable
         {
             card.ApplyWorkspace(member);
             throw new HarnessHubBusinessException(BusinessErrorCodes.ParticipationStale,
-                "原生会话已经改变，请查看文件夹卡片；没有重开其他会话。");
+                Loc.T("Conn.0017"));
         }
 
         Lifetime.ThrowIfCancellationRequested();
@@ -1438,7 +1439,7 @@ public sealed partial class ProjectConnection : IDisposable
             if (thread.OlderCursor != cursor || !ReferenceEquals(thread.Replies.FirstOrDefault(), edge))
                 throw new OperationCanceledException(cancellationToken);
             if (page.NextCursor is not null && (page.NextCursor == cursor || Replies(page).All(reply => thread.IsShown(reply.MessageId))))
-                throw new InvalidOperationException("历史分页未推进，请重试");
+                throw new InvalidOperationException(Loc.T("Conn.0005"));
             thread.OlderCursor = page.NextCursor;
             var older = Replies(page).Where(reply => !thread.IsShown(reply.MessageId)).ToList();
             Tally(rootId).Seen.UnionWith(older.Select(reply => reply.MessageId));
@@ -1765,7 +1766,7 @@ public sealed partial class ProjectConnection : IDisposable
         var project = snapshot.Project;
         if (group.IsTaskConversation)
             group.ApplyReadOnly(project.TaskDirectoryUnavailable || project.TaskArchivedAt is not null,
-                project.TaskArchivedAt is not null ? "历史任务已归档，只能浏览。" : "任务目录已失效，只能浏览历史记录。");
+                project.TaskArchivedAt is not null ? Loc.T("Conn.0018") : Loc.T("Conn.0019"));
         group.ApplyDetails(project.Name, project.Repository, project.DefaultBranch, project.Version, project.ExecutionApproval, project.ReviewPolicy, project.NotifyUnmentionedMembers, project.AllowHarnessAcceptanceRequests, project.AvatarRef);
         group.SetUserCallName(project.UserCallName);
         ApplyBranchRuntime(snapshot, snapshotReadOrder);
@@ -1788,7 +1789,7 @@ public sealed partial class ProjectConnection : IDisposable
                     .OrderBy(run => run.StartedAt)
                     .Select(run =>
                     {
-                        var mapped = ContractMapping.ToRun(run, titles.GetValueOrDefault(run.TaskId, "历史任务"));
+                        var mapped = ContractMapping.ToRun(run, titles.GetValueOrDefault(run.TaskId, Loc.T("Conn.0020")));
                         mapped.Total = runTotals.GetValueOrDefault(run.RunId);
                         return mapped;
                     })

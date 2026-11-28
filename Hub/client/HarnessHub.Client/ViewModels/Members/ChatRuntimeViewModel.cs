@@ -2,6 +2,7 @@ using System.Globalization;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -28,7 +29,9 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
 
     internal bool IsHistorical { get; }
 
-    internal string SessionLabel => IsHistorical ? "上次会话" : "本次会话";
+    internal string SessionLabel => IsHistorical ? Loc.T("Member.0106") : Loc.T("Member.0107");
+
+    internal string? RawModelName => Name;
 
     private string? Name => Runtime.Model is { } model && (model.DisplayName ?? model.Id) is { } name
         ? HarnessHub.Client.Presentation.ModelLabel.Of(model.Provider, name)
@@ -36,41 +39,41 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
 
     /// <summary>"配置为 DeepSeek V4", "DeepSeek V4", "DeepSeek V4（未确认）" or "未提供".</summary>
     public string ChatModelText => Runtime.Model is not { } model || Name is not { } name
-        ? "未提供"
+        ? Loc.T("Usage.0051")
         : model.Basis switch
         {
-            ModelBasis.Configured => $"配置为 {name}",
-            ModelBasis.Unknown => $"{name}（未确认）",
+            ModelBasis.Configured => Loc.F("Member.0108", name),
+            ModelBasis.Unknown => Loc.F("Usage.0029", name),
             _ => name
         };
 
     /// <summary>The effort value alone: "配置为 high", "high", "不提供", "未提供".</summary>
     public string ChatReasoningValue => Runtime.Reasoning is not { } reasoning
-        ? "未提供"
+        ? Loc.T("Usage.0051")
         : reasoning.Basis switch
         {
-            ReasoningBasis.Unsupported => "不提供",
-            ReasoningBasis.NotApplicable => "不适用",
-            _ when reasoning.EffortRaw is null => "未提供",
-            ReasoningBasis.Configured => $"配置为 {reasoning.EffortRaw}",
-            ReasoningBasis.Unknown => $"{reasoning.EffortRaw}（未确认）",
+            ReasoningBasis.Unsupported => Loc.T("Usage.0026"),
+            ReasoningBasis.NotApplicable => Loc.T("Usage.0020"),
+            _ when reasoning.EffortRaw is null => Loc.T("Usage.0051"),
+            ReasoningBasis.Configured => Loc.F("Member.0108", reasoning.EffortRaw),
+            ReasoningBasis.Unknown => Loc.F("Usage.0029", reasoning.EffortRaw),
             _ => reasoning.EffortRaw
         };
 
     /// <summary>"思考级别：配置为 high".</summary>
-    public string ChatReasoningText => $"思考级别：{ChatReasoningValue}";
+    public string ChatReasoningText => Loc.F("Chat.0412", ChatReasoningValue);
 
     public bool HasContext => Runtime.Context is not null;
 
     /// <summary>"约 41k / 131k" when reported, "未提供" when the receiver sent no context.</summary>
-    public string ChatContextText => HasContext ? ContextText : "未提供";
+    public string ChatContextText => HasContext ? ContextText : Loc.T("Usage.0051");
 
-    public string ChatContextDetail => HasContext ? ContextDetail : "接收端没有上报上下文占用";
+    public string ChatContextDetail => HasContext ? ContextDetail : Loc.T("Member.0109");
 
     /// <summary>Wall-clock time of the latest turn, from sending it to the Harness to its end — not thinking time.</summary>
-    public string TurnDurationValue => Runtime.Turn is { } turn ? Duration(turn.DurationMs) : "未提供";
+    public string TurnDurationValue => Runtime.Turn is { } turn ? Duration(turn.DurationMs) : Loc.T("Usage.0051");
 
-    public string TurnText => $"回应用时 {TurnDurationValue}";
+    public string TurnText => Loc.F("Member.0110", TurnDurationValue);
 
     public bool HasOutputThroughput => Runtime.OutputThroughput is not null;
 
@@ -81,29 +84,29 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
     /// <summary>The timing basis in UI wording; never calls a wall-clock sample pure generation.</summary>
     public string ThroughputBasisText => Throughput?.TimingBasis switch
     {
-        ReceiverTimingBases.TurnWall => "整轮平均",
-        ReceiverTimingBases.TurnElapsed => "本轮采样平均",
-        ReceiverTimingBases.ApiElapsed => "API 平均",
-        ReceiverTimingBases.Decode => "纯解码",
-        _ => "口径未知"
+        ReceiverTimingBases.TurnWall => Loc.T("Member.0111"),
+        ReceiverTimingBases.TurnElapsed => Loc.T("Member.0112"),
+        ReceiverTimingBases.ApiElapsed => Loc.T("Member.0113"),
+        ReceiverTimingBases.Decode => Loc.T("Member.0114"),
+        _ => Loc.T("Member.0115")
     };
 
     public string ThroughputScopeText => Throughput?.Scope switch
     {
         ReceiverThroughputScopes.Turn => Throughput.TimingBasis == ReceiverTimingBases.TurnElapsed
-            ? "本轮截至最近用量快照" : "最近完成的一轮",
-        ReceiverThroughputScopes.Call => "最近一次模型调用",
-        ReceiverThroughputScopes.Session => "本次会话累计",
-        _ => "范围未知"
+            ? Loc.T("Member.0116") : Loc.T("Member.0117"),
+        ReceiverThroughputScopes.Call => Loc.T("Member.0118"),
+        ReceiverThroughputScopes.Session => Loc.T("Member.0119"),
+        _ => Loc.T("Member.0120")
     };
 
     public string ThroughputTokenBasisText => Throughput?.TokenBasis switch
     {
-        ReceiverTokenBases.VisibleOutput => "可见回复输出",
-        ReceiverTokenBases.OutputWithReasoning => "输出含推理",
-        ReceiverTokenBases.MainLoopOutput => "主循环输出（含推理，不含子代理）",
-        ReceiverTokenBases.ModelOutputTotal => "模型输出总量",
-        _ => "口径未知"
+        ReceiverTokenBases.VisibleOutput => Loc.T("Member.0121"),
+        ReceiverTokenBases.OutputWithReasoning => Loc.T("Member.0122"),
+        ReceiverTokenBases.MainLoopOutput => Loc.T("Member.0123"),
+        ReceiverTokenBases.ModelOutputTotal => Loc.T("Member.0124"),
+        _ => Loc.T("Member.0115")
     };
 
     /// <summary>
@@ -127,7 +130,7 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
                     : rate >= 10m
                         ? rate.ToString("0.0", CultureInfo.InvariantCulture)
                         : rate.ToString("0.00", CultureInfo.InvariantCulture);
-            return (estimated ? "约 " : string.Empty) + text + " tok/s";
+            return (estimated ? Loc.T("Usage.0252") : string.Empty) + text + " tok/s";
         }
     }
 
@@ -137,25 +140,25 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
         {
             if (Throughput is not { } sample)
             {
-                return (null, false, "未提供");
+                return (null, false, Loc.T("Usage.0051"));
             }
 
             if (sample.OutputTokens.Quality == MetricQuality.Unsupported ||
                 sample.ElapsedMs.Quality == MetricQuality.Unsupported)
             {
-                return (null, false, "不提供");
+                return (null, false, Loc.T("Usage.0026"));
             }
 
             if (sample.OutputTokens.Value is not { } tokens ||
                 sample.ElapsedMs.Value is not { } elapsed ||
                 elapsed <= 0)
             {
-                return (null, false, "无法计算");
+                return (null, false, Loc.T("Member.0125"));
             }
 
             if (sample.TokenBasis == ReceiverTokenBases.Unknown)
             {
-                return (null, false, "口径未知");
+                return (null, false, Loc.T("Member.0115"));
             }
 
             var estimated = sample.OutputTokens.Quality == MetricQuality.Estimated ||
@@ -165,8 +168,8 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
     }
 
     public string ThroughputLine => Throughput is null
-        ? "输出吞吐 未提供"
-        : $"输出吞吐 {ThroughputValueText} · {ThroughputBasisText}";
+        ? Loc.T("Member.0126")
+        : Loc.F("Member.0127", ThroughputValueText, ThroughputBasisText);
 
     /// <summary>The same sample's tokens / elapsed and its exact scope and token basis.</summary>
     public string ThroughputDetail
@@ -175,13 +178,13 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
         {
             if (Throughput is not { } sample)
             {
-                return "接收端没有上报输出吞吐样本；这不是 0。";
+                return Loc.T("Member.0128");
             }
 
             if (sample.OutputTokens.Quality == MetricQuality.Unsupported ||
                 sample.ElapsedMs.Quality == MetricQuality.Unsupported)
             {
-                return "原生端不提供可计算吞吐的 Token 或计时，所以不显示速度，也不算作 0。";
+                return Loc.T("Member.0129");
             }
 
             if (sample.OutputTokens.Value is not { } tokens ||
@@ -189,27 +192,27 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
                 elapsed <= 0)
             {
                 return sample.TokenBasis == ReceiverTokenBases.Unknown
-                    ? "Token 口径未知，不能计算速度。"
-                    : "缺少 Token 数或正耗时，不能计算速度。";
+                    ? Loc.T("Member.0130")
+                    : Loc.T("Member.0131");
             }
 
             if (sample.TokenBasis == ReceiverTokenBases.Unknown)
             {
-                return "Token 口径未知，不能计算速度。";
+                return Loc.T("Member.0130");
             }
 
-            return $"{MetricText.TokensFull(sample.OutputTokens)} 输出 Token / {Duration(elapsed)}；"
+            return Loc.F("Member.0132", MetricText.TokensFull(sample.OutputTokens), Duration(elapsed))
                 + $"{ThroughputScopeText}，{ThroughputTokenBasisText}。{ThroughputBasisNote}";
         }
     }
 
     public string ThroughputBasisNote => Throughput?.TimingBasis switch
     {
-        ReceiverTimingBases.TurnWall => "整轮墙钟可能含工具、审批与等待，不是纯生成速度。",
-        ReceiverTimingBases.TurnElapsed => "命令完成后刷新，截止最近 Token 用量上报；用量更新可能滞后，可能含工具、审批与等待，不是该命令的速度，也不是纯生成速度。",
-        ReceiverTimingBases.ApiElapsed => "API 平均可能含首字等待、重试与请求开销，不是纯解码速度。",
-        ReceiverTimingBases.Decode => "纯解码速度，耗时来自接收端声明的原生计时。",
-        _ => "计时口径未知。"
+        ReceiverTimingBases.TurnWall => Loc.T("Member.0133"),
+        ReceiverTimingBases.TurnElapsed => Loc.T("Member.0134"),
+        ReceiverTimingBases.ApiElapsed => Loc.T("Member.0135"),
+        ReceiverTimingBases.Decode => Loc.T("Member.0136"),
+        _ => Loc.T("Member.0137")
     };
 
     public string ThroughputAccessibleText => $"{ThroughputLine}。{ThroughputDetail}";
@@ -217,71 +220,71 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
     /// <summary>How the latest turn ended; not whether any work finished (§4.2 B).</summary>
     public string TurnOutcomeText => Runtime.Turn?.Outcome switch
     {
-        null => "未提供",
-        ReceiverTurnOutcomes.Completed => "正常结束",
-        ReceiverTurnOutcomes.MaxTokens => "达到输出上限",
-        ReceiverTurnOutcomes.Cancelled => "已取消",
-        ReceiverTurnOutcomes.Blocked => "受阻",
-        ReceiverTurnOutcomes.Error => "出错",
-        _ => "未确认"
+        null => Loc.T("Usage.0051"),
+        ReceiverTurnOutcomes.Completed => Loc.T("Member.0138"),
+        ReceiverTurnOutcomes.MaxTokens => Loc.T("Member.0139"),
+        ReceiverTurnOutcomes.Cancelled => Loc.T("Ui.0064"),
+        ReceiverTurnOutcomes.Blocked => Loc.T("Ui.0059"),
+        ReceiverTurnOutcomes.Error => Loc.T("Member.0140"),
+        _ => Loc.T("Chat.0400")
     };
 
     /// <summary>Context composition estimate (§4.2 A); null when the receiver sent none.</summary>
     public bool HasBreakdown => Runtime.Context?.Breakdown is not null;
 
     public string BreakdownText => Runtime.Context?.Breakdown is not { } breakdown
-        ? "未提供"
-        : $"系统 {MetricText.Tokens(breakdown.SystemTokens)} · 工具 {MetricText.Tokens(breakdown.ToolsTokens)} · 消息 {MetricText.Tokens(breakdown.MessageTokens)}";
+        ? Loc.T("Usage.0051")
+        : Loc.F("Member.0141", MetricText.Tokens(breakdown.SystemTokens), MetricText.Tokens(breakdown.ToolsTokens), MetricText.Tokens(breakdown.MessageTokens));
 
     public string BreakdownDetail => Runtime.Context?.Breakdown is { } breakdown
-        ? $"构成是启发式估计，三项不必等于已用 {MetricText.TokensFull(Runtime.Context!.UsedTokens)}，也不是账单。"
-        : "接收端没有上报上下文构成。";
+        ? Loc.F("Member.0142", MetricText.TokensFull(Runtime.Context!.UsedTokens))
+        : Loc.T("Member.0143");
 
     public bool HasTools => Runtime.Tools is not null;
 
     /// <summary>Per-turn tool counts (§4.2 D); unknown never reads as zero.</summary>
     public string ToolsCountLine => Runtime.Tools is not { } tools
-        ? "未提供"
-        : $"调用 {MetricText.Tokens(tools.Calls)} 次 · 失败 {MetricText.Tokens(tools.Failed)} 次 · 合计 {DurationValue(tools.TotalMs)}";
+        ? Loc.T("Usage.0051")
+        : Loc.F("Member.0144", MetricText.Tokens(tools.Calls), MetricText.Tokens(tools.Failed), DurationValue(tools.TotalMs));
 
     public string ToolsActiveText => Runtime.Tools?.Active is { } active
-        ? $"正在运行：{KindText(active.Kind)}"
-        : Runtime.Tools is null ? "未提供" : "当前没有工具在跑";
+        ? Loc.F("Member.0145", KindText(active.Kind))
+        : Runtime.Tools is null ? Loc.T("Usage.0051") : Loc.T("Member.0146");
 
     public string ToolsActiveDetail => Runtime.Tools?.Active is { } active
-        ? $"开始于 {active.Since.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)}"
+        ? Loc.F("Member.0147", active.Since.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture))
         : string.Empty;
 
     public string ToolsLastText => Runtime.Tools?.Last is { } last
         ? last.DurationMs is { } duration
-            ? $"最近：{KindText(last.Kind)} · {StatusText(last.Status)} · {Duration(duration)}"
-            : $"最近：{KindText(last.Kind)} · {StatusText(last.Status)}"
-        : Runtime.Tools is null ? "未提供" : "这一轮还没有工具";
+            ? Loc.F("Member.0148", KindText(last.Kind), StatusText(last.Status), Duration(duration))
+            : Loc.F("Member.0149", KindText(last.Kind), StatusText(last.Status))
+        : Runtime.Tools is null ? Loc.T("Usage.0051") : Loc.T("Member.0150");
 
     public string ToolsNote => Runtime.Tools is null
-        ? "接收端没有上报这一轮的工具活动。"
-        : "只报次数、粗分类、状态与耗时；不含工具名、参数、命令或结果。";
+        ? Loc.T("Member.0151")
+        : Loc.T("Member.0152");
 
     public bool IsUsageUnsupported => Runtime.Usage?.Coverage == "unsupported";
 
     /// <summary>Token use of the latest turn in one line; the native side not giving any is not the same as not reported.</summary>
     public string ChatTokenLine => Runtime.Usage is null
-        ? "Token 未提供"
-        : IsUsageUnsupported ? "Token 不提供" : $"输入 {InputText} · 输出 {OutputText}";
+        ? Loc.T("Member.0153")
+        : IsUsageUnsupported ? Loc.T("Member.0154") : Loc.F("Usage.0091", InputText, OutputText);
 
     public string ChatTokenNote => Runtime.Usage is null
-        ? "接收端没有上报这一轮的 Token。"
+        ? Loc.T("Member.0155")
         : IsUsageUnsupported
-            ? "原生端不提供每轮的 Token 用量，所以不显示，也不算作 0。"
-            : "这一轮聊天的用量，接收端自述；不计入执行记录的用量合计。";
+            ? Loc.T("Member.0156")
+            : Loc.T("Member.0157");
 
-    public string ChatInputText => Runtime.Usage is null ? "未提供" : InputFullText;
+    public string ChatInputText => Runtime.Usage is null ? Loc.T("Usage.0051") : InputFullText;
 
-    public string ChatOutputText => Runtime.Usage is null ? "未提供" : OutputFullText;
+    public string ChatOutputText => Runtime.Usage is null ? Loc.T("Usage.0051") : OutputFullText;
 
     public string ChatCachedInputText => Runtime.Usage is { } usage
         ? MetricText.TokensFull(usage.CachedInputTokens)
-        : "未提供";
+        : Loc.T("Usage.0051");
 
     public string ChatCacheWriteInputText => CacheWriteText(Runtime.Usage);
 
@@ -290,71 +293,71 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
     /// <summary>Session input count with its quality wording; a null block reads "未提供", never 0.</summary>
     public string SessionInputText => Runtime.SessionUsage is { } session
         ? MetricText.TokensFull(session.InputTokens)
-        : "未提供";
+        : Loc.T("Usage.0051");
 
     public string SessionOutputText => Runtime.SessionUsage is { } session
         ? MetricText.TokensFull(session.OutputTokens)
-        : "未提供";
+        : Loc.T("Usage.0051");
 
     public string SessionCachedInputText => Runtime.SessionUsage is { } session
         ? MetricText.TokensFull(session.CachedInputTokens)
-        : "未提供";
+        : Loc.T("Usage.0051");
 
     public string SessionCacheWriteInputText => CacheWriteText(Runtime.SessionUsage);
 
-    public string ChatCacheTokenLine => $"这一轮缓存读取 {ChatCachedInputText} · 写入 {ChatCacheWriteInputText}";
+    public string ChatCacheTokenLine => Loc.F("Member.0158", ChatCachedInputText, ChatCacheWriteInputText);
 
-    public string SessionCacheTokenLine => $"本次会话缓存读取 {SessionCachedInputText} · 写入 {SessionCacheWriteInputText}";
+    public string SessionCacheTokenLine => Loc.F("Member.0159", SessionCachedInputText, SessionCacheWriteInputText);
 
     public string ChatCostText => ReceiverCostText.Estimate(Runtime.CostEstimates?.LatestTurn);
 
     internal bool HasSessionCostEstimate => Runtime.CostEstimates?.Session is { Quality: "estimated", Amounts.Count: > 0 };
 
     public string SessionCostText => IsHistorical && !HasSessionCostEstimate
-        ? "未提供"
+        ? Loc.T("Usage.0051")
         : ReceiverCostText.Estimate(Runtime.CostEstimates?.Session);
 
-    public string ChatCostLine => $"这一轮费用 {ChatCostText}";
+    public string ChatCostLine => Loc.F("Member.0160", ChatCostText);
 
-    public string SessionCostLine => $"{SessionLabel}费用 {SessionCostText}";
+    public string SessionCostLine => Loc.F("Member.0161", SessionLabel, SessionCostText);
 
     public string ChatCostNote => EstimateNote(Runtime.CostEstimates?.LatestTurn, isSession: false);
 
     public string SessionCostNote => IsHistorical && !HasSessionCostEstimate
-        ? "上次会话未提供可用的费用估算。"
+        ? Loc.T("Member.0162")
         : EstimateNote(Runtime.CostEstimates?.Session, isSession: true);
 
     public string? ChatCostPriceSource => Runtime.CostEstimates?.LatestTurn is { ModelId: { } model, PricingVersion: not null }
-        ? $"按 {model} 当时保存的价格估算"
+        ? Loc.F("Member.0163", model)
         : null;
 
     public string? ChatCostPriceDetail => Runtime.CostEstimates?.LatestTurn?.PricingVersion is { } version
-        ? $"价格版本 {version}"
+        ? Loc.F("Member.0164", version)
         : null;
 
-    public string CostUpdatedText => IsStale ? $"{UpdatedText}，以下是最后一次估算" : UpdatedText;
+    public string CostUpdatedText => IsStale ? Loc.F("Member.0165", UpdatedText) : UpdatedText;
 
     public string ChatCostAccessibleText => $"{ChatCostLine}。{ChatCostNote} {SessionCostLine}。{SessionCostNote} {CostUpdatedText}";
 
     /// <summary>Cached input over input, one decimal; partial hits never round up to 100%.</summary>
     public string ChatCacheHitText => CacheHitPercent is { } hit
-        ? (hit.Approximate ? "约 " : string.Empty) + hit.Percent.ToString("0.0", CultureInfo.InvariantCulture) + "%"
+        ? (hit.Approximate ? Loc.T("Usage.0252") : string.Empty) + hit.Percent.ToString("0.0", CultureInfo.InvariantCulture) + "%"
         : Runtime.SessionUsage is null
-            ? "未提供"
-            : IsSessionUsageUnsupported ? "不提供" : "无法计算";
+            ? Loc.T("Usage.0051")
+            : IsSessionUsageUnsupported ? Loc.T("Usage.0026") : Loc.T("Member.0125");
 
-    public string CacheHitLabel => UsesTurnCacheHit ? "这一轮缓存命中" : $"{SessionLabel}缓存命中";
+    public string CacheHitLabel => UsesTurnCacheHit ? Loc.T("Member.0166") : Loc.F("Member.0167", SessionLabel);
 
-    public string CacheHitDetailLabel => UsesTurnCacheHit ? "缓存命中（这一轮）" : "缓存命中";
+    public string CacheHitDetailLabel => UsesTurnCacheHit ? Loc.T("Member.0168") : Loc.T("Member.0169");
 
     public string ChatCacheHitAccessibleText => $"{CacheHitLabel} {ChatCacheHitText}";
 
     public string ChatCacheHitNote => CacheHitPercent is not null
-        ? (UsesTurnCacheHit ? "会话累计不可用，显示这一轮的缓存命中。" : string.Empty)
-          + "缓存读取 / 输入，保留 1 位小数；部分命中不会四舍五入成 100%。"
+        ? (UsesTurnCacheHit ? Loc.T("Member.0170") : string.Empty)
+          + Loc.T("Member.0171")
         : Runtime.SessionUsage is null
-            ? "没有会话累计的 Token，算不出缓存命中。"
-            : IsSessionUsageUnsupported ? "会话累计的 Token 不提供，算不出缓存命中。" : "输入未知或为 0，不显示缓存命中比例。";
+            ? Loc.T("Member.0172")
+            : IsSessionUsageUnsupported ? Loc.T("Member.0173") : Loc.T("Member.0174");
 
     /// <summary>
     /// Prefer the native session ratio; when it is unavailable, show the latest turn with its explicit scope.
@@ -367,31 +370,31 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
 
     public string CacheHitBarTip => CacheHitPercent is { } hit
         ? (UsesTurnCacheHit
-              ? $"这一轮：缓存读取 {ChatCachedInputText} / 输入 {ChatInputText}，命中 {ChatCacheHitText}。会话累计不可用。"
-              : $"{(IsHistorical ? "上次原生会话" : "本次原生会话")}：缓存读取 {SessionCachedInputText} / 输入 {SessionInputText}，命中 {ChatCacheHitText}。")
-          + (hit.Approximate ? "计数为估算值。" : string.Empty)
+              ? Loc.F("Member.0175", ChatCachedInputText, ChatInputText, ChatCacheHitText)
+              : Loc.F("Member.0178", (IsHistorical ? Loc.T("Member.0176") : Loc.T("Member.0177")), SessionCachedInputText, SessionInputText, ChatCacheHitText))
+          + (hit.Approximate ? Loc.T("Member.0179") : string.Empty)
           + (UsesTurnCacheHit
-              ? "填充是命中，空轨是未命中；这是最近一轮，不是本次会话累计或上下文占用。"
-              : "填充是命中，空轨是未命中；不是最近一轮，也不是上下文占用。")
+              ? Loc.T("Member.0180")
+              : Loc.T("Member.0181"))
         : ChatCacheHitNote;
 
-    public string CacheHitBarAccessibleText => $"{CacheHitLabel}率 {ChatCacheHitText}。{CacheHitBarTip}";
+    public string CacheHitBarAccessibleText => Loc.F("Member.0182", CacheHitLabel, ChatCacheHitText, CacheHitBarTip);
 
     /// <summary>
     /// Session totals in one line for the chat tooltip: "本次会话 输入 39.4M · 输出 101.7k". The cache-hit ratio has its own
     /// compact bar and text right below (2026-11-08), so it is not repeated here.
     /// </summary>
     public string ChatSessionTokenLine => Runtime.SessionUsage is null
-        ? "本次会话 Token 未提供"
+        ? Loc.T("Member.0183")
         : IsSessionUsageUnsupported
-            ? "本次会话 Token 不提供"
-            : $"本次会话 输入 {SessionInputText} · 输出 {SessionOutputText}";
+            ? Loc.T("Member.0184")
+            : Loc.F("Member.0185", SessionInputText, SessionOutputText);
 
     public string ChatSessionTokenNote => Runtime.SessionUsage is null
-        ? $"接收端没有上报{SessionLabel}的 Token；这不是 0。"
+        ? Loc.F("Member.0186", SessionLabel)
         : IsSessionUsageUnsupported
-            ? "原生端不提供会话累计的 Token 用量，所以不显示，也不算作 0。"
-            : "这条路由的原生会话累计，接收端自述；和“这一轮”不能相加，也不计入执行记录的用量合计。";
+            ? Loc.T("Member.0187")
+            : Loc.T("Member.0188");
 
     /// <summary>One line under the name in chat, e.g. "DeepSeek V4（配置） · high（配置） · 上下文 约 41k / 131k"; null when nothing is known.</summary>
     public string? InlineText
@@ -411,17 +414,17 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
 
             if (Runtime.Context is { UsedTokens.Value: not null })
             {
-                parts.Add($"上下文 {ContextText}");
+                parts.Add(Loc.F("Member.0189", ContextText));
             }
 
             return parts.Count == 0 ? null : string.Join(" · ", parts);
         }
     }
 
-    public string ChatAccessibleText => string.Join("，", "聊天（最近一轮）", $"模型 {ChatModelText}", ChatReasoningText,
-        $"上下文 {ChatContextText}", TurnText, $"这一轮{TurnOutcomeText}", ChatTokenLine, ChatSessionTokenLine,
+    public string ChatAccessibleText => string.Join("，", Loc.T("Ui.0136"), Loc.F("Chat.0409", ChatModelText), ChatReasoningText,
+        Loc.F("Member.0189", ChatContextText), TurnText, Loc.F("Member.0190", TurnOutcomeText), ChatTokenLine, ChatSessionTokenLine,
         ThroughputLine, ChatCacheTokenLine, SessionCacheTokenLine, CacheHitBarAccessibleText, ChatCostAccessibleText,
-        $"工具 {ToolsCountLine}", ToolsLastText, UpdatedText);
+        Loc.F("Member.0191", ToolsCountLine), ToolsLastText, UpdatedText);
 
     public override string ToString() => ChatAccessibleText;
 
@@ -432,19 +435,19 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
 
     private static string CacheWriteText(ReceiverRuntimeUsage? usage) => usage?.CacheWriteInputTokens is { } counter
         ? MetricText.TokensFull(counter)
-        : usage?.Coverage == "unsupported" ? "不提供" : "未提供";
+        : usage?.Coverage == "unsupported" ? Loc.T("Usage.0026") : Loc.T("Usage.0051");
 
     private static string EstimateNote(ReceiverCostEstimate? estimate, bool isSession)
     {
         var scopeNote = isSession
-            ? "各回合按当时模型和价格累计；改价不重算历史，不同币种分别显示。"
-            : "按接收端配置的每百万 Token 单价估算，缓存不重复计费。";
+            ? Loc.T("Member.0192")
+            : Loc.T("Member.0193");
         var qualityNote = estimate switch
         {
-            null => "接收端未提供费用；这里的 0 表示未知。",
-            { Quality: "unknown" } => "缺少可用价格或计数；这里的 0 表示未知。",
-            { Completeness: "partial" } => "仅包含可估算部分，仍有未计入的用量或费用。",
-            _ => "这是估算费用，不是实际账单。"
+            null => Loc.T("Member.0194"),
+            { Quality: "unknown" } => Loc.T("Member.0195"),
+            { Completeness: "partial" } => Loc.T("Member.0196"),
+            _ => Loc.T("Member.0197")
         };
         return $"{qualityNote} {scopeNote}";
     }
@@ -478,40 +481,40 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
     /// <summary>Coarse tool kind in UI wording; the raw native name is never shown (§7).</summary>
     private static string KindText(string kind) => kind switch
     {
-        ReceiverToolKinds.Shell => "命令",
-        ReceiverToolKinds.FileRead => "读文件",
-        ReceiverToolKinds.FileWrite => "写文件",
-        ReceiverToolKinds.Search => "搜索",
-        ReceiverToolKinds.Network => "网络",
+        ReceiverToolKinds.Shell => Loc.T("Settings.0171"),
+        ReceiverToolKinds.FileRead => Loc.T("Member.0198"),
+        ReceiverToolKinds.FileWrite => Loc.T("Member.0199"),
+        ReceiverToolKinds.Search => Loc.T("Background.0048"),
+        ReceiverToolKinds.Network => Loc.T("Member.0200"),
         ReceiverToolKinds.Hub => "Hub",
-        ReceiverToolKinds.Delegate => "委派",
-        ReceiverToolKinds.Other => "其他",
-        _ => "未知工具"
+        ReceiverToolKinds.Delegate => Loc.T("Member.0201"),
+        ReceiverToolKinds.Other => Loc.T("Member.0202"),
+        _ => Loc.T("Member.0203")
     };
 
     private static string StatusText(string status) => status switch
     {
-        ReceiverToolStatuses.Completed => "完成",
-        ReceiverToolStatuses.Failed => "失败",
-        ReceiverToolStatuses.Cancelled => "已取消",
-        _ => "状态未知"
+        ReceiverToolStatuses.Completed => Loc.T("Background.0028"),
+        ReceiverToolStatuses.Failed => Loc.T("Ui.0061"),
+        ReceiverToolStatuses.Cancelled => Loc.T("Ui.0064"),
+        _ => Loc.T("Usage.0037")
     };
 
     private static string DurationValue(CounterValue counter) => counter.Value is { } milliseconds
-        ? (counter.Quality == MetricQuality.Estimated ? "约 " : string.Empty) + Duration(milliseconds)
+        ? (counter.Quality == MetricQuality.Estimated ? Loc.T("Usage.0252") : string.Empty) + Duration(milliseconds)
         : MetricText.Tokens(counter);
 
     private static string Duration(long milliseconds)
     {
         if (milliseconds < 1000)
         {
-            return "不到 1 秒";
+            return Loc.T("Member.0204");
         }
 
         var seconds = (long)Math.Round(milliseconds / 1000d);
         return seconds < 60
-            ? $"{seconds.ToString(CultureInfo.InvariantCulture)} 秒"
-            : $"{(seconds / 60).ToString(CultureInfo.InvariantCulture)} 分 {(seconds % 60).ToString(CultureInfo.InvariantCulture)} 秒";
+            ? Loc.F("Chat.0500", seconds.ToString(CultureInfo.InvariantCulture))
+            : Loc.F("Chat.0501", (seconds / 60).ToString(CultureInfo.InvariantCulture), (seconds % 60).ToString(CultureInfo.InvariantCulture));
     }
 
     private static RuntimeSnapshot ToSnapshot(ReceiverRuntime runtime, bool isLive)
@@ -552,7 +555,7 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
             ObservedAt = runtime.ObservedAt,
             // A report that is no longer live keeps its last values, shown as "上次更新于".
             IsStale = !isLive,
-            Source = "接收端自述"
+            Source = Loc.T("Member.0205")
         };
     }
 }

@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { packWebArtifact, validWebArtifactPath } from './web-artifacts.mjs';
+import { msg } from './locale.mjs';
 
 const WIDTH = 1280, HEIGHT = 720;
 const MAX_FRAME_BYTES = 768 * 1024;
@@ -394,7 +395,10 @@ async function initializeRenderer(preview, launchEngine, signal) {
     if (preview.kind === 'web-draft') {
       preview.frame = null;
       preview.renderedRevision = null;
-      preview.renderError = { code: 'BROWSER_PREVIEW_UNAVAILABLE', message: '隔离浏览器已经退出，草稿仍可共享已验证的源码。' };
+      preview.renderError = {
+        code: 'BROWSER_PREVIEW_UNAVAILABLE',
+        message: msg('隔离浏览器已经退出，草稿仍可共享已验证的源码。', 'The isolated browser exited; validated source remains shareable for the draft.'),
+      };
       preview.renderDisabled = true;
       void disposeRenderer(preview).catch(() => {});
     } else { void closePreview(preview).catch(() => {}); }
@@ -494,7 +498,10 @@ async function renderDraft(preview, signal) {
       preview.renderDisabled = true;
       preview.renderError = { code: error.code, message: error.message };
     } else {
-      preview.renderError = { code: 'BROWSER_PREVIEW_FRAME_FAILED', message: '当前网页未能完成真实渲染；已保留经过验证的源码。' };
+      preview.renderError = {
+        code: 'BROWSER_PREVIEW_FRAME_FAILED',
+        message: msg('当前网页未能完成真实渲染；已保留经过验证的源码。', 'Could not render a live frame for this page; validated source is preserved.'),
+      };
       preview.nextRenderAt = Date.now() + IDLE_INTERVAL_MS;
     }
     await disposeRenderer(preview);
@@ -578,7 +585,10 @@ async function openDraft(bridge, binding, request, { launchEngine, signal, draft
         cancelled(scopedSignal);
         // Source publication was confirmed. Keep it live and retry delivery rather than falsely
         // confirming that a rendered frame has reached the Hub.
-        preview.renderError = { code: error.code ?? 'BROWSER_PREVIEW_REPORT_FAILED', message: '真实画面已捕获，Hub 尚未确认接收。' };
+        preview.renderError = {
+          code: error.code ?? 'BROWSER_PREVIEW_REPORT_FAILED',
+          message: msg('真实画面已捕获，Hub 尚未确认接收。', 'Live frame captured; Hub has not confirmed receipt yet.'),
+        };
       }
     }
     cancelled(scopedSignal);

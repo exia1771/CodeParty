@@ -8,6 +8,7 @@ import { antigravityQuotaSnapshot, readAntigravityQuotaSnapshot, supportsQuotaCo
 import { NativeRuntime } from '../src/native/runtime.mjs';
 import { FakeAcpPeer } from './fake-peer.mjs';
 import { normalizeQuotaSnapshot, QuotaSync } from '../../common/quota-sync.mjs';
+import { msg, runWithLang } from '../../common/locale.mjs';
 
 const NOW = '2026-11-12T15:00:00.000Z';
 const envelope = (name, data) => ({ status: 'SUCCESS', num_turns: 0, command: { name, data } });
@@ -28,10 +29,12 @@ test('native groups/windows and AI credits map to contract meters without unrela
   const input = { ...usage(), response: 'not forwarded', account: 'not forwarded', usage: { input_tokens: 123 } };
   const result = antigravityQuotaSnapshot(input, credits(), NOW);
   assert.deepEqual(result.meters.map(m => [m.label, m.remaining, m.window_seconds]), [
-    ['Gemini · 本周', '37.5', 604800], ['Gemini · 5 小时', '0', 18000],
-    ['Claude/GPT · 本周', '100', 604800], ['Claude/GPT · 5 小时', undefined, 18000],
-    ['AI 积分', '0', undefined],
+    [msg('Gemini · 本周', 'Gemini · Weekly'), '37.5', 604800], [msg('Gemini · 5 小时', 'Gemini · 5h'), '0', 18000],
+    [msg('Claude/GPT · 本周', 'Claude/GPT · Weekly'), '100', 604800], [msg('Claude/GPT · 5 小时', 'Claude/GPT · 5h'), undefined, 18000],
+    [msg('AI 积分', 'AI Credits'), '0', undefined],
   ]);
+  const enResult = runWithLang('en', () => antigravityQuotaSnapshot(input, credits(), NOW));
+  assert.deepEqual(enResult.meters.map(m => m.label), ['Gemini · Weekly', 'Gemini · 5h', 'Claude/GPT · Weekly', 'Claude/GPT · 5h', 'AI Credits']);
   assert.equal(result.meters[0].resets_at, '2026-11-19T15:00:00.000Z');
   assert.equal(result.meters[0].kind, 'period');
   assert.equal(result.meters[1].kind, 'window');
@@ -50,7 +53,7 @@ test('unknown groups are anonymous, disabled buckets are omitted, IDs are stable
   const result = antigravityQuotaSnapshot(envelope('usage', { groups: [{ name: 'private@example.invalid', buckets }] }), credits('12.125'), NOW);
   assert.equal(result.meters.length, 16);
   assert.equal(result.meters.at(-1).remaining, '12.125');
-  assert.ok(result.meters.slice(0, -1).every(m => m.label === '模型额度 · 本周'));
+  assert.ok(result.meters.slice(0, -1).every(m => m.label === msg('模型额度 · 本周', 'Model quota · Weekly')));
   assert.equal(JSON.stringify(result).includes('private'), false);
   assert.deepEqual(normalizeQuotaSnapshot(result), result);
   assert.equal(antigravityQuotaSnapshot(envelope('usage', { groups: [] }), undefined, NOW).meters.length, 0);

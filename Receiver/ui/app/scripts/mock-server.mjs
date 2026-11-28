@@ -3,14 +3,25 @@
 // state and fake actions, so the page can be designed and screenshotted without systemd or a Hub.
 // Nothing here touches service.sh, real configuration or secrets.
 //
-//   npm --prefix ui/app run build && node ui/app/scripts/mock-server.mjs [--empty] [--port 5629]
+//   npm --prefix ui/app run build && node ui/app/scripts/mock-server.mjs [--empty] [--port 5629] [--lang auto|zh-CN|en]
+import { currentLang, msg, parseCliLangArgs, runWithLang } from '../../../common/locale.mjs';
 import { createServer } from '../../server.mjs';
 
-const argv = process.argv.slice(2);
-const port = Number(argv[argv.indexOf('--port') + 1]) || 5629;
-const empty = argv.includes('--empty');
+const parsedLang = parseCliLangArgs(process.argv.slice(2), process.env);
+if (parsedLang.invalid !== null) {
+  process.stderr.write(msg(
+    `--lang 参数无效（${parsedLang.invalid}），请使用 auto、zh-CN 或 en。\n`,
+    `Invalid --lang value (${parsedLang.invalid}); use auto, zh-CN, or en.\n`,
+  ));
+  process.exit(2);
+}
+const args = parsedLang.args;
+const portIndex = args.indexOf('--port');
+const port = (portIndex >= 0 ? Number(args[portIndex + 1]) : 0) || 5629;
+const empty = args.includes('--empty');
 const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
 const V = c => c.repeat(64);
+const pick = (lang, zh, en) => (lang === 'zh-CN' ? zh : en);
 
 const settings = (section, extra = {}) => ({
   section, model: null, reasoning_effort: null, version: V('a'),
@@ -26,81 +37,85 @@ const settings = (section, extra = {}) => ({
   ...extra,
 });
 
-const target = (over) => ({
+const target = (lang, over) => ({
   instance: null, active: 'active', mode: 'discovery', secrets: {}, extensionSecrets: [], needsMigration: false, login: null,
   proxy: null, proxyReady: true, experimental: null, executable: null, workspace: null, hubUrl: 'http://127.0.0.1:5617',
   settings: null, extensions: null, sharedMcp: { entries: [], bindings: {}, version: V('0') },
-  status: { tone: 'ok', text: '工作中' }, lastEventAt: ago(3), ...over,
+  status: { tone: 'ok', text: pick(lang, '工作中', 'Working') }, lastEventAt: ago(3), ...over,
 });
 
-const state = {
-  hub: { url: 'http://127.0.0.1:5617', reachable: true, discovery: true, version: '2026-11-05' },
-  credentialSaved: !empty, systemd: true,
-  terminalProxy: { url: 'http://127.0.0.1:7890', fill: 'http://127.0.0.1:7890' },
-  integrations: [
-    {
-      name: 'codex-app-server', description: 'Codex（app-server 原生接入）', secrets: [], login: ['device', 'browser', 'api_key'],
-      binVar: 'CODEX_BIN', experimental: 'Codex app-server 是实验性接口', native: ['models'], targets: empty ? [] : [
-        target({
-          target: 'codex-app-server', service: 'harnesshub-codex-connector', experimental: 'Codex app-server 是实验性接口',
-          login: { state: 'signed_in', summary: 'ChatGPT 账号' }, proxy: { url: 'http://127.0.0.1:7890', noProxy: '127.0.0.1,localhost,::1' },
-          executable: '/mnt/c/Users/demo/AppData/Local/Programs/Codex/codex.exe', workspace: '/home/demo/projects/code-party',
-          settings: settings('codex'), extensionSecrets: ['DOCS_MCP_TOKEN'], secrets: { DOCS_MCP_TOKEN: true },
-          extensions: { version: V('b'), exclusive: true, definitions: [
-            { extension_id: 'docs', display_name: '项目文档', kind: 'mcp', description: '团队文档检索', mcp: { transport: 'http', url: 'https://docs.example.invalid/mcp', bearer_token_env: 'DOCS_MCP_TOKEN', headers_env: {} } },
-            { extension_id: 'release-notes', display_name: '写发布说明', kind: 'skill', skill: { path: '/home/demo/skills/release-notes/SKILL.md' } },
-            { extension_id: 'sqlite', display_name: '本地 SQLite', kind: 'mcp', mcp: { transport: 'stdio', command: '/usr/local/bin/sqlite-mcp', args: ['--db', '/home/demo/data/app.db', '--read-only'], env: { SQLITE_KEY: 'LOCAL_SQLITE_KEY' } } },
-          ] },
-          sharedMcp: { version: V('c'), bindings: {}, entries: [
-            { mcp_id: '00000000-0000-4000-8000-000000000001', display_name: '团队 Issue 跟踪', description: 'Hub 共享', mcp: { transport: 'http', url: 'https://issues.example.invalid/mcp' } },
-            { mcp_id: '00000000-0000-4000-8000-000000000002', display_name: '浏览器自动化', description: '需要本机程序', mcp: { transport: 'stdio', command: 'browser-mcp' } },
-          ] },
-          lastEventAt: ago(2),
-        }),
-        target({
-          target: 'codex-app-server@review', service: 'harnesshub-codex-connector-review', instance: 'review', experimental: 'Codex app-server 是实验性接口',
-          login: { state: 'signed_out', summary: '' }, active: 'failed', settings: settings('codex', { models: [], prices: [] }),
-          extensions: { version: V('d'), exclusive: true, definitions: [] },
-          status: { tone: 'error', text: '还没有登录 Harness 自己的账号：点“登录”。', detail: 'codex login required' }, lastEventAt: ago(95),
-        }),
-      ],
-    },
-    {
-      name: 'dsh-acp', description: 'DSH（ACP 接入，DeepSeek）', secrets: ['DEEPSEEK_API_KEY'], login: [], binVar: null, experimental: null, native: ['follow', 'models'],
-      targets: empty ? [] : [
-        target({
-          target: 'dsh-acp', service: 'harnesshub-dsh-connector', secrets: { DEEPSEEK_API_KEY: true }, mode: 'token',
-          nativeFollow: { follow: null, invalid: false, version: V('f') },
-          workspace: '/home/demo/.local/share/harnesshub-dsh/workspace',
-          settings: settings('dsh', { models: [{ model_id: '["deepseek","deepseek-v4"]', reasoning_efforts: ['', 'high'] }], prices: [] }),
-          extensions: { version: V('e'), exclusive: false, definitions: [] },
-          status: { tone: 'warn', text: 'Harness 连不上自己的服务（模型接口），正在重试：检查“凭据与代理”里的代理端口是否正确' }, lastEventAt: ago(1),
-        }),
-        target({
-          target: 'dsh-acp@work', service: 'harnesshub-dsh-connector-work', instance: 'work', secrets: { DEEPSEEK_API_KEY: false },
-          nativeFollow: { follow: { home: '/home/demo/.dsh', profile: 'web' }, invalid: false, version: V('e') },
-          active: 'inactive', proxyReady: false, needsMigration: true, settings: settings('dsh', { models: [], prices: [] }),
-          status: { tone: 'off', text: '已停止' }, lastEventAt: ago(60 * 26),
-        }),
-      ],
-    },
-  ],
-};
+function buildState(lang) {
+  const codexExperimental = pick(lang, 'Codex app-server 是实验性接口', 'Codex app-server is an experimental integration');
+  return {
+    hub: { url: 'http://127.0.0.1:5617', reachable: true, discovery: true, version: '2026-11-05' },
+    credentialSaved: !empty, systemd: true,
+    terminalProxy: { url: 'http://127.0.0.1:7890', fill: 'http://127.0.0.1:7890' },
+    integrations: [
+      {
+        name: 'codex-app-server', description: pick(lang, 'Codex（app-server 原生接入）', 'Codex (app-server integration)'), secrets: [], login: ['device', 'browser', 'api_key'],
+        binVar: 'CODEX_BIN', experimental: codexExperimental, native: ['models'], targets: empty ? [] : [
+          target(lang, {
+            target: 'codex-app-server', service: 'harnesshub-codex-connector', experimental: codexExperimental,
+            login: { state: 'signed_in', summary: pick(lang, 'ChatGPT 账号', 'ChatGPT account') }, proxy: { url: 'http://127.0.0.1:7890', noProxy: '127.0.0.1,localhost,::1' },
+            executable: '/mnt/c/Users/demo/AppData/Local/Programs/Codex/codex.exe', workspace: '/home/demo/projects/code-party',
+            settings: settings('codex'), extensionSecrets: ['DOCS_MCP_TOKEN'], secrets: { DOCS_MCP_TOKEN: true },
+            extensions: { version: V('b'), exclusive: true, definitions: [
+              { extension_id: 'docs', display_name: pick(lang, '项目文档', 'Project Docs'), kind: 'mcp', description: pick(lang, '团队文档检索', 'Team docs search'), mcp: { transport: 'http', url: 'https://docs.example.invalid/mcp', bearer_token_env: 'DOCS_MCP_TOKEN', headers_env: {} } },
+              { extension_id: 'release-notes', display_name: pick(lang, '写发布说明', 'Release Notes'), kind: 'skill', skill: { path: '/home/demo/skills/release-notes/SKILL.md' } },
+              { extension_id: 'sqlite', display_name: pick(lang, '本地 SQLite', 'Local SQLite'), kind: 'mcp', mcp: { transport: 'stdio', command: '/usr/local/bin/sqlite-mcp', args: ['--db', '/home/demo/data/app.db', '--read-only'], env: { SQLITE_KEY: 'LOCAL_SQLITE_KEY' } } },
+            ] },
+            sharedMcp: { version: V('c'), bindings: {}, entries: [
+              { mcp_id: '00000000-0000-4000-8000-000000000001', display_name: pick(lang, '团队 Issue 跟踪', 'Team Issue Tracker'), description: pick(lang, 'Hub 共享', 'Shared from Hub'), mcp: { transport: 'http', url: 'https://issues.example.invalid/mcp' } },
+              { mcp_id: '00000000-0000-4000-8000-000000000002', display_name: pick(lang, '浏览器自动化', 'Browser Automation'), description: pick(lang, '需要本机程序', 'Requires local executable'), mcp: { transport: 'stdio', command: 'browser-mcp' } },
+            ] },
+            lastEventAt: ago(2),
+          }),
+          target(lang, {
+            target: 'codex-app-server@review', service: 'harnesshub-codex-connector-review', instance: 'review', experimental: codexExperimental,
+            login: { state: 'signed_out', summary: '' }, active: 'failed', settings: settings('codex', { models: [], prices: [] }),
+            extensions: { version: V('d'), exclusive: true, definitions: [] },
+            status: { tone: 'error', text: pick(lang, '还没有登录 Harness 自己的账号：点“登录”。', 'Not signed in to the Harness account yet: open Credentials & Proxy to sign in.'), detail: 'codex login required' }, lastEventAt: ago(95),
+          }),
+        ],
+      },
+      {
+        name: 'dsh-acp', description: pick(lang, 'DSH（ACP 接入，DeepSeek）', 'DSH (ACP integration, DeepSeek)'), secrets: ['DEEPSEEK_API_KEY'], login: [], binVar: null, experimental: null, native: ['follow', 'models'],
+        targets: empty ? [] : [
+          target(lang, {
+            target: 'dsh-acp', service: 'harnesshub-dsh-connector', secrets: { DEEPSEEK_API_KEY: true }, mode: 'token',
+            nativeFollow: { follow: null, invalid: false, version: V('f') },
+            workspace: '/home/demo/.local/share/harnesshub-dsh/workspace',
+            settings: settings('dsh', { models: [{ model_id: '["deepseek","deepseek-v4"]', reasoning_efforts: ['', 'high'] }], prices: [] }),
+            extensions: { version: V('e'), exclusive: false, definitions: [] },
+            status: { tone: 'warn', text: pick(lang, 'Harness 连不上自己的服务（模型接口），正在重试：检查“凭据与代理”里的代理端口是否正确', 'Harness cannot reach its model service, retrying: check the proxy port in Credentials & Proxy') }, lastEventAt: ago(1),
+          }),
+          target(lang, {
+            target: 'dsh-acp@work', service: 'harnesshub-dsh-connector-work', instance: 'work', secrets: { DEEPSEEK_API_KEY: false },
+            nativeFollow: { follow: { home: '/home/demo/.dsh', profile: 'web' }, invalid: false, version: V('e') },
+            active: 'inactive', proxyReady: false, needsMigration: true, settings: settings('dsh', { models: [], prices: [] }),
+            status: { tone: 'off', text: pick(lang, '已停止', 'Stopped') }, lastEventAt: ago(60 * 26),
+          }),
+        ],
+      },
+    ],
+  };
+}
 
-const LOG = [
-  ['connector-started', 'info', { hub: 'http://127.0.0.1:5617', mode: 'discovery' }],
-  ['experimental-integration', 'warn', { note: 'Codex app-server 是实验性接口' }],
-  ['discovery-accepted', 'info', { friend: 'Codex' }],
-  ['turn-started', 'info', { route: 'group:7f3a', branch: 'main' }],
-  ['native-retrying', 'warn', { kind: 'network', attempt: 2 }],
-  ['turn-done', 'info', { outcome: 'replied', tokens_in: 18233, tokens_out: 912 }],
-  ['session-settings-failed', 'error', { code: 'RUNTIME_SETTINGS_INVALID' }],
-  ['turn-done', 'info', { outcome: 'no_public_reply' }],
-];
 function logs() {
+  const lang = currentLang();
+  const entries = [
+    ['connector-started', 'info', { hub: 'http://127.0.0.1:5617', mode: 'discovery' }],
+    ['experimental-integration', 'warn', { note: msg('Codex app-server 是实验性接口', 'Codex app-server is an experimental integration', lang) }],
+    ['discovery-accepted', 'info', { friend: 'Codex' }],
+    ['turn-started', 'info', { route: 'group:7f3a', branch: 'main' }],
+    ['native-retrying', 'warn', { kind: 'network', attempt: 2 }],
+    ['turn-done', 'info', { outcome: 'replied', tokens_in: 18233, tokens_out: 912 }],
+    ['session-settings-failed', 'error', { code: 'RUNTIME_SETTINGS_INVALID' }],
+    ['turn-done', 'info', { outcome: 'no_public_reply' }],
+  ];
   const lines = [];
   for (let i = 0; i < 60; i++) {
-    const [event, level, fields] = LOG[i % LOG.length];
+    const [event, level, fields] = entries[i % entries.length];
     const ts = new Date(Date.now() - (60 - i) * 47000);
     const iso = ts.toISOString().replace(/\.\d+Z$/, '+0000');
     lines.push(`${iso} demo node[4242]: ${JSON.stringify({ ts: ts.toISOString(), level, event, ...fields })}`);
@@ -110,16 +125,32 @@ function logs() {
 }
 
 let loginPolls = 0;
-const ok = output => async () => ({ ok: true, output: `（演示）${output}` });
+const ok = (zh, en) => async () => ({ ok: true, output: msg(`（演示）${zh}`, `(Demo) ${en}`) });
 const actions = {
-  credential: ok('已保存接收端凭证。'), install: ok('已安装并启动。'), migrate: ok('已迁移。'), secret: ok('已保存并重启。'),
-  token: ok('已保存接入 Token 并重启。'), proxy: ok('已保存代理并重启。'), settings: ok('已保存模型设置；空闲时重启后生效。'),
-  extensions: ok('已保存扩展目录。'), sharedBindings: ok('已保存本机绑定。'),
-  action: async body => ({ ok: body.action !== 'restart' || body.target !== 'dsh-acp@work', output: `（演示）${body.action} ${body.target}` }),
-  candidates: async () => [{ path: '/home/demo/.local/bin/codex', label: 'WSL：/home/demo/.local/bin/codex' }, { path: '/mnt/c/Users/demo/codex.exe', label: 'Windows 桌面版：codex.exe' }],
-  login: async body => body.method === 'api_key' ? { ok: true, output: '（演示）已登录。' } : (loginPolls = 0, { ok: true, job: 'demo-job', output: '' }),
-  loginProgress: () => ({ done: ++loginPolls > 400, ok: true, output: '使用代理 http://127.0.0.1:7890\n请在浏览器打开 https://auth.example.invalid/device 并输入验证码：\n\n    WXYZ-7K4Q\n\n验证码 15 分钟内有效。' }),
-  loginCancel: () => ({ ok: true, output: '已取消登录。' }),
+  credential: ok('已保存接收端凭证。', 'Receiver credential saved.'),
+  install: ok('已安装并启动。', 'Installed and started.'),
+  migrate: ok('已迁移。', 'Migrated.'),
+  secret: ok('已保存并重启。', 'Saved and restarted.'),
+  token: ok('已保存接入 Token 并重启。', 'Saved access token and restarted.'),
+  proxy: ok('已保存代理并重启。', 'Saved proxy and restarted.'),
+  settings: ok('已保存模型设置；空闲时重启后生效。', 'Saved model settings; applied after an idle restart.'),
+  extensions: ok('已保存扩展目录。', 'Saved extensions catalog.'),
+  sharedBindings: ok('已保存本机绑定。', 'Saved local bindings.'),
+  action: async body => ({ ok: body.action !== 'restart' || body.target !== 'dsh-acp@work', output: msg(`（演示）${body.action} ${body.target}`, `(Demo) ${body.action} ${body.target}`) }),
+  candidates: async () => [
+    { path: '/home/demo/.local/bin/codex', label: msg('WSL：/home/demo/.local/bin/codex', 'WSL: /home/demo/.local/bin/codex') },
+    { path: '/mnt/c/Users/demo/codex.exe', label: msg('Windows 桌面版：codex.exe', 'Windows Desktop: codex.exe') },
+  ],
+  login: async body => body.method === 'api_key' ? { ok: true, output: msg('（演示）已登录。', '(Demo) Signed in.') } : (loginPolls = 0, { ok: true, job: 'demo-job', output: '' }),
+  loginProgress: () => ({
+    done: ++loginPolls > 400,
+    ok: true,
+    output: msg(
+      '使用代理 http://127.0.0.1:7890\n请在浏览器打开 https://auth.example.invalid/device 并输入验证码：\n\n    WXYZ-7K4Q\n\n验证码 15 分钟内有效。',
+      'Using proxy http://127.0.0.1:7890\nOpen https://auth.example.invalid/device in your browser and enter code:\n\n    WXYZ-7K4Q\n\nCode expires in 15 minutes.',
+    ),
+  }),
+  loginCancel: () => ({ ok: true, output: msg('已取消登录。', 'Sign-in cancelled.') }),
   logs: async () => logs(),
   nativeModels: async target => {
     await new Promise(resolve => setTimeout(resolve, 600));
@@ -141,11 +172,11 @@ const actions = {
       : { follow: null, invalid: false, version: V('f') },
     detected: { sources: [
       { home: '/home/demo/.dsh', profile: 'web', label: '~/.dsh / web', providers: ['opencode-go', 'openrouter'], credentials: 'ok' },
-      { home: '/home/demo/.dsh', profile: 'tui', label: '~/.dsh / tui', providers: [], credentials: 'ok', note: '这个 profile 没有自定义 provider，只共享已保存的 Key' },
+      { home: '/home/demo/.dsh', profile: 'tui', label: '~/.dsh / tui', providers: [], credentials: 'ok', note: msg('这个 profile 没有自定义 provider，只共享已保存的 Key', 'This profile has no custom providers and only shares saved keys') },
     ] } }),
-  nativeFollow: ok('已设为跟随本机配置。重启接收端后生效。'),
+  nativeFollow: ok('已设为跟随本机配置。重启接收端后生效。', 'Set to follow local setup. Restart the receiver to apply.'),
   stopLogins: () => {},
 };
 
-const { server } = createServer({ port, token: 'mock-token', actions, state: async () => state });
-server.listen(port, '127.0.0.1', () => process.stdout.write(`演示数据管理页：http://127.0.0.1:${port}/\n`));
+const { server } = createServer({ port, token: 'mock-token', lang: parsedLang.lang, actions, state: async () => buildState(currentLang()) });
+server.listen(port, '127.0.0.1', () => runWithLang(parsedLang.lang, () => process.stdout.write(msg(`演示数据管理页：http://127.0.0.1:${port}/\n`, `Mock Receiver console: http://127.0.0.1:${port}/\n`))));

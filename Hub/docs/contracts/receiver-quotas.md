@@ -94,6 +94,8 @@
 
 只有 `meta.entries.receiver_quotas = true` 时 Receiver 才调用；旧 Hub 不发布这个 gate 时 Receiver 不调用，界面与现在一致。
 
+当 `meta.entries.receiver_display_metadata = true` 时，`ReceiverQuotaMeter` 可额外携带可选 `label_key` 与 `label_subject` 供桌面按当前语言渲染系统额度名称；未携带 `X-HarnessHub-Receiver-Display-Metadata: 1` 的读取响应会省略这两个字段。
+
 - 认证：Connector Bearer Token，同[好友累计费用](friend-lifetime-costs.md)：实例 ID 必须持有当前活 ReceiverLease，好友 / Connector / Token 有效；身份从认证取，不接受调用方指定好友。不要求项目权限或当前路由，不映射 MCP，不开放远程管理。
 - 不消耗 report / renew 的 seq，也不延长租约。
 

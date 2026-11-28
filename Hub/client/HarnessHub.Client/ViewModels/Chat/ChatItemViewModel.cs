@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Windows.Input;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -54,7 +55,7 @@ public abstract class ChatItemViewModel : ObservableObject
     /// </summary>
     public bool IsCardExpanded => cardExpandedChoice ?? CardExpandedByDefault;
 
-    public string CardToggleText => IsCardExpanded ? "收起卡片" : "展开卡片";
+    public string CardToggleText => IsCardExpanded ? Loc.T("Chat.0107") : Loc.T("Chat.0108");
 
     public ICommand ToggleCardCommand => toggleCardCommand ??= new RelayCommand(ToggleCard);
 
@@ -112,7 +113,7 @@ public sealed class SystemEventViewModel(string glyph, string text, DateTimeOffs
 
     public string TimeText { get; } = createdAt.ToLocalTime().ToString("HH:mm");
 
-    public override string AccessibleText => $"群通知，{TimeText}：{Text}";
+    public override string AccessibleText => Loc.F("Chat.0109", TimeText, Text);
 }
 
 /// <summary>Top of the conversation: loads older history, or says the beginning was reached.</summary>
@@ -176,9 +177,9 @@ public sealed class HistoryEdgeViewModel : ChatItemViewModel
 
     public bool HasPaged { get; set; }
 
-    public string Text => IsLoading ? "正在加载更早的消息…"
-        : Error is not null ? $"{Error}，点此重试"
-        : HasMore ? "加载更早的消息" : "已经是最早的消息了";
+    public string Text => IsLoading ? Loc.T("Chat.0110")
+        : Error is not null ? Loc.F("Chat.0111", Error)
+        : HasMore ? Loc.T("Chat.0112") : Loc.T("Chat.0113");
 
     public System.Windows.Input.ICommand LoadCommand { get; }
 

@@ -2,6 +2,7 @@
      可用状态按当前查看的分支计算，以图标 + 文字表示，不只靠颜色。 -->
 <Window x:Class="HarnessHub.Client.Views.Decisions.DecisionProjectRulesWindow" Style="{StaticResource HubWindow}"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
         Title="{Binding Title}" Width="620" Height="600" MinWidth="460" MinHeight="380"
@@ -14,8 +15,8 @@
         <DockPanel>
             <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.HeaderBar}">
                 <DockPanel>
-                    <Button DockPanel.Dock="Right" Content="刷新" Style="{StaticResource GhostButton}" VerticalAlignment="Center" Command="{Binding RefreshCommand}"
-                            AutomationProperties.Name="刷新调度规则" />
+                    <Button DockPanel.Dock="Right" Content="{loc:T Common.Refresh}" Style="{StaticResource GhostButton}" VerticalAlignment="Center" Command="{Binding RefreshCommand}"
+                            AutomationProperties.Name="{loc:T Decision.0119}" />
                     <TextBlock Text="{Binding BranchNote}" Style="{StaticResource Secondary.Hint}" VerticalAlignment="Center" Margin="0,0,12,0" />
                 </DockPanel>
             </Border>
@@ -23,18 +24,18 @@
             <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
                 <DockPanel>
                     <Button x:Name="ImportPresetButton" DockPanel.Dock="Left" Style="{StaticResource CardSecondaryButton}" Command="{Binding ImportCommand}"
-                            AutomationProperties.Name="从预设导入调度规则">
+                            AutomationProperties.Name="{loc:T Decision.0037}">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE8B5;" FontSize="12" Margin="0,1,6,0" />
-                            <TextBlock Text="从预设导入…" />
+                            <TextBlock Text="{loc:T Decision.0120}" />
                         </StackPanel>
                     </Button>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Content="关闭" Click="OnClose" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="关闭调度规则窗口" />
-                        <Button x:Name="EditRulesButton" Style="{StaticResource CardPrimaryButton}" Command="{Binding EditCommand}" AutomationProperties.Name="编辑调度规则">
+                        <Button Content="{loc:T Common.Close}" Click="OnClose" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="{loc:T Decision.0121}" />
+                        <Button x:Name="EditRulesButton" Style="{StaticResource CardPrimaryButton}" Command="{Binding EditCommand}" AutomationProperties.Name="{loc:T Decision.0122}">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE70F;" FontSize="12" Margin="0,1,6,0" />
-                                <TextBlock Text="编辑规则" />
+                                <TextBlock Text="{loc:T Decision.0123}" />
                             </StackPanel>
                         </Button>
                     </StackPanel>
@@ -44,16 +45,16 @@
             <ScrollViewer Style="{StaticResource DialogScrollViewer}" HorizontalScrollBarVisibility="Disabled" Margin="22,14,22,16">
                 <StackPanel>
                     <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
-                               Text="主策划拆出子任务后调用 decision_route，Hub 按这里的规则推荐合适的好友；最终由主策划决定，并用普通 @消息 安排工作。没有启用 Provider 时也可以先编辑规则。" />
+                               Text="{loc:T Decision.0124}" />
                     <TextBlock x:Name="RulesSummary" Text="{Binding SummaryText}" Style="{StaticResource Text.Body}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True" />
                     <TextBlock x:Name="RulesNotice" Text="{Binding Notice}" Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Brush.Work.Done}" TextWrapping="Wrap" Margin="0,0,0,8"
                                Visibility="{Binding Notice, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
                     <TextBlock x:Name="ProjectRulesError" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" TextWrapping="Wrap" Margin="0,0,0,8"
                                Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
-                    <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
-                    <TextBlock Text="这个群聊还没有调度规则。点「编辑规则」添加，或「从预设导入…」复制一套预设。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
+                    <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                    <TextBlock Text="{loc:T Decision.0125}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
                                Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}" />
-                    <ItemsControl x:Name="ProjectRuleList" ItemsSource="{Binding Rules}" Focusable="False" AutomationProperties.Name="调度规则">
+                    <ItemsControl x:Name="ProjectRuleList" ItemsSource="{Binding Rules}" Focusable="False" AutomationProperties.Name="{loc:T Decision.0126}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="0,8" AutomationProperties.Name="{Binding AccessibleName}">

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { currentLang } from '../../common/locale.mjs';
 import { commandReview, knownDshInstallation } from '../src/command-review.mjs';
 
 const context = { installationVersion: '0.2.1-rc.2', agentInfo: { name: 'deepseek-harness-acp', version: '0.0.1' }, cwd: '/fixed/work' };
@@ -33,7 +34,8 @@ test('a native cwd change cannot make an omitted or relative workdir reviewable'
   for (const cwd of ['/fixed/work', '/changed/native/cwd']) for (const title of ['bash', 'pwsh']) {
     for (const workdir of [undefined, '.', 'sub', '../other'])
       assert.equal(commandReview({ ...context, cwd, update: { ...update, title, rawInput: { ...update.rawInput, workdir } } }), null);
-    assert.match(commandReview({ ...context, cwd, update: { ...update, title } }).scope, /原生声明工作目录：\/fixed\/work/);
+    assert.match(commandReview({ ...context, cwd, update: { ...update, title } }).scope,
+      currentLang() === 'zh-CN' ? /原生声明工作目录：\/fixed\/work/ : /declared working dir: \/fixed\/work/);
   }
 });
 

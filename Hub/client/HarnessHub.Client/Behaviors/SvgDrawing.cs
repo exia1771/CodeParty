@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Media;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -40,7 +41,7 @@ public static partial class SvgDrawing
         error = null;
         if (source.Length > MaxSourceLength)
         {
-            error = "SVG 源文过大";
+            error = Loc.T("Ui.0003");
             return null;
         }
         // The HTML parser has no loader, scripting or DTD processing; it only builds a DOM.
@@ -48,7 +49,7 @@ public static partial class SvgDrawing
         var root = document.All.FirstOrDefault(element => element.LocalName.Equals("svg", StringComparison.OrdinalIgnoreCase));
         if (root is null)
         {
-            error = "没有找到 svg 根元素";
+            error = Loc.T("Ui.0004");
             return null;
         }
         return FromElement(root, ink, out error);
@@ -69,7 +70,7 @@ public static partial class SvgDrawing
         }
         catch (Exception exception) when (exception is FormatException or ArgumentException or InvalidOperationException or OverflowException)
         {
-            error = "SVG 无法解析";
+            error = Loc.T("Chat.0029");
             return null;
         }
     }
@@ -98,7 +99,7 @@ public static partial class SvgDrawing
             pending.Push(root);
             while (pending.TryPop(out var element))
             {
-                if (++count > MaxElements) throw new SvgLimitException($"SVG 元素超过 {MaxElements} 个");
+                if (++count > MaxElements) throw new SvgLimitException(Loc.F("Ui.0005", MaxElements));
                 var name = element.LocalName.ToLowerInvariant();
                 if (name is "lineargradient" or "radialgradient" && Attr(element, "id") is { Length: > 0 } id) _gradients.TryAdd(id, element);
                 foreach (var child in element.Children) pending.Push(child);
@@ -115,7 +116,7 @@ public static partial class SvgDrawing
             else if (width is null) width = viewBox is { } box ? height!.Value * box.Width / box.Height : 300;
             else if (height is null) height = viewBox is { } box ? width.Value * box.Height / box.Width : 150;
             if (!(width > 0) || !(height > 0) || !double.IsFinite(width.Value) || !double.IsFinite(height.Value))
-                throw new SvgLimitException("SVG 尺寸无效");
+                throw new SvgLimitException(Loc.T("Ui.0006"));
 
             var matrix = viewBox is { } view ? ViewBoxMatrix(view, width.Value, height.Value, Attr(root, "preserveAspectRatio")) : Matrix.Identity;
             var scale = Math.Min(1, MaxCanvas / Math.Max(width.Value, height.Value));
@@ -165,7 +166,7 @@ public static partial class SvgDrawing
                 case "path":
                     var data = Attr(element, "d") ?? string.Empty;
                     _pathChars += data.Length;
-                    if (_pathChars > MaxPathChars) throw new SvgLimitException("SVG 路径数据过大");
+                    if (_pathChars > MaxPathChars) throw new SvgLimitException(Loc.T("Ui.0007"));
                     drawing = Shape(ParsePath(data, paint.FillRule), paint);
                     break;
                 case "rect":
@@ -241,7 +242,7 @@ public static partial class SvgDrawing
             if (text.Length == 0) return null;
             if (text.Length > 500) text = text[..500];
             _textChars += text.Length;
-            if (_textChars > MaxTextChars) throw new SvgLimitException("SVG 文字过多");
+            if (_textChars > MaxTextChars) throw new SvgLimitException(Loc.T("Ui.0008"));
             var x = FirstNumber(Attr(element, "x")) ?? 0;
             var y = FirstNumber(Attr(element, "y")) ?? 0;
             var size = Math.Clamp(paint.FontSize, 1, 512);

@@ -4,6 +4,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Background;
 
@@ -137,9 +138,9 @@ public sealed class BackgroundTaskOperationItem : ObservableObject
         HasSummary ? $"{CategoryLabel}：{Summary}" : CategoryLabel,
         StatusLabel,
         ExitCodeText,
-        HasDuration ? "用时 " + DurationText : null,
-        HasFiles ? $"{Files.Count} 个文件" : null,
-        HasMessageId ? "可查看原消息" : null,
+        HasDuration ? Loc.T("Background.0002") + DurationText : null,
+        HasFiles ? Loc.F("Background.0003", Files.Count) : null,
+        HasMessageId ? Loc.T("Background.0004") : null,
         HasRawTool ? Tool : null,
         FullTimeText
     }.Where(part => !string.IsNullOrEmpty(part)));
@@ -199,8 +200,6 @@ public sealed record BackgroundTaskRow
         var known = owner ?? new WorkOwner(view.AgentId, view.AgentName, view.AgentName.Length > 0 ? view.AgentName[..1] : "?",
             System.Windows.Media.Colors.CadetBlue, System.Windows.Media.Colors.SteelBlue, null, view.Live);
         var name = string.IsNullOrWhiteSpace(view.AgentName) ? known.Name : view.AgentName;
-        var ended = task.EndedAt is { } end ? BackgroundTaskText.FullTime(end)
-            : status == ReceiverWorkItemStatuses.Running ? "仍在运行" : "未记录结束时间";
         return new BackgroundTaskRow
         {
             Key = new BackgroundTaskKey(view.MembershipId, view.BranchId, view.SessionKey, task.Id),
@@ -209,14 +208,14 @@ public sealed record BackgroundTaskRow
             KindKey = kind,
             KindIcon = BackgroundTaskText.KindIcon(kind),
             KindLabel = BackgroundTaskText.KindLabel(kind),
-            Title = BackgroundTaskText.Title(kind, task.Title, task.Detail, task.AgentLabel),
+            Title = BackgroundTaskText.Title(kind, task.Title, task.Detail, task.AgentLabel, task.TitleKey),
             OwnerLine = BackgroundTaskText.OwnerLine(kind, name),
             StatusKey = status,
             StatusText = BackgroundTaskText.StatusLabel(status),
             StatusIcon = BackgroundTaskText.StatusIcon(status),
             ActivityText = BackgroundTaskText.Activity(task.ActivityCount),
             DetailLabel = BackgroundTaskText.DetailLabel(kind),
-            TimesText = $"{BackgroundTaskText.FullTime(task.StartedAt)} → {ended}"
+            TimesText = BackgroundTaskText.Times(task.StartedAt, task.EndedAt, status)
         };
     }
 }
@@ -266,6 +265,11 @@ public sealed class BackgroundTaskItemViewModel : ObservableObject
         CopyResultCommand = new RelayCommand(() => { if (Result is { } text) ClipboardText.TrySet(text); }, () => HasResult);
         RetryHistoryCommand = new RelayCommand(() => { if (IsSubagent && CanRetryHistory) this.onHistoryRequest?.Invoke(this, true); });
         Tick(DateTimeOffset.UtcNow);
+        ObserveLanguage<BackgroundTaskItemViewModel>(static self =>
+        {
+            self.Tick(self.lastTick, forceFinishedElapsed: true);
+            self.OnPropertyChanged(string.Empty);
+        });
     }
 
     public BackgroundTaskRow Row => row;
@@ -275,16 +279,16 @@ public sealed class BackgroundTaskItemViewModel : ObservableObject
     public WorkOwner Owner => row.Owner;
     public string KindKey => row.KindKey;
     public string KindIcon => row.KindIcon;
-    public string KindLabel => row.KindLabel;
+    public string KindLabel => BackgroundTaskText.KindLabel(KindKey);
     public bool IsSubagent => KindKey == ReceiverBackgroundTaskKinds.Subagent;
     public bool IsCommand => KindKey == ReceiverBackgroundTaskKinds.Command;
     /// <summary>Only unknown/other task kinds still expand their details inline; commands use their own window.</summary>
     public bool SupportsInlineDetails => !IsSubagent && !IsCommand;
-    public string Title => row.Title;
+    public string Title => BackgroundTaskText.Title(KindKey, Task.Title, Task.Detail, Task.AgentLabel, Task.TitleKey);
     public string WindowTitle => $"{Title} · {StatusText}";
-    public string OwnerLine => row.OwnerLine;
+    public string OwnerLine => BackgroundTaskText.OwnerLine(KindKey, Owner.Name);
     public string StatusKey => row.StatusKey;
-    public string StatusText => row.StatusText;
+    public string StatusText => BackgroundTaskText.StatusLabel(StatusKey);
     public string StatusIcon => row.StatusIcon;
 
     public bool IsLive => row.Source.Live;
@@ -292,32 +296,32 @@ public sealed class BackgroundTaskItemViewModel : ObservableObject
     public bool IsLastKnown => !IsLive;
     public bool IsLiveRunning => StatusKey == ReceiverWorkItemStatuses.Running;
     public bool IsUnconfirmed => StatusKey == BackgroundTaskText.Unconfirmed;
-    public string? StatusNote => IsUnconfirmed ? "状态未确认 · 上次记录为运行中" : null;
+    public string? StatusNote => IsUnconfirmed ? Loc.T("Background.0007") : null;
     public bool HasStatusNote => StatusNote is not null;
 
     public string? Model => string.IsNullOrWhiteSpace(Task.Model) ? null : Task.Model;
     public bool HasModel => Model is not null;
-    public string? ActivityText => row.ActivityText;
+    public string? ActivityText => BackgroundTaskText.Activity(Task.ActivityCount);
     public bool HasActivityCount => ActivityText is not null;
-    public string? LatestActivity => BackgroundTaskText.FirstLine(Task.LatestActivity);
+    public string? LatestActivity => BackgroundTaskText.LatestActivity(Task.LatestActivity, Task.LatestActivityKey);
     public bool HasLatestActivity => LatestActivity is not null;
     /// <summary>An activity row is optional for commands and explicit for helpers.</summary>
     public bool HasActivityLine => KindKey != ReceiverBackgroundTaskKinds.Command || HasActivityCount || HasLatestActivity;
     public bool HasActivityEmpty => HasActivityLine && !HasActivityCount && !HasLatestActivity;
-    public string ActivityEmptyText => "接收端未提供任务内活动";
+    public string ActivityEmptyText => Loc.T("Background.0008");
     /// <summary>Task update time (any field), deliberately not labelled as an activity occurrence.</summary>
-    public string UpdatedText => "任务更新于 " + BackgroundTaskText.ShortTime(Task.UpdatedAt, lastTick);
+    public string UpdatedText => Loc.T("Background.0009") + BackgroundTaskText.ShortTime(Task.UpdatedAt, lastTick);
 
-    public string DetailLabel => row.DetailLabel;
+    public string DetailLabel => BackgroundTaskText.DetailLabel(KindKey);
     public string? Detail => string.IsNullOrEmpty(Task.Detail) ? null : Task.Detail;
     public bool HasDetail => Detail is not null;
-    public string? Result => string.IsNullOrEmpty(Task.Result) ? null : Task.Result;
+    public string? Result => BackgroundTaskText.Result(Task.Result, Task.ResultKey);
     public bool HasResult => Result is not null;
     public bool ResultTruncated => HasResult && Task.ResultTruncated;
-    public string TimesText => row.TimesText;
-    public string StartedText => "开始于 " + BackgroundTaskText.ShortTime(Task.StartedAt, lastTick);
+    public string TimesText => BackgroundTaskText.Times(Task.StartedAt, Task.EndedAt, StatusKey);
+    public string StartedText => Loc.T("Background.0010") + BackgroundTaskText.ShortTime(Task.StartedAt, lastTick);
     public int? ExitCode => row.KindKey == ReceiverBackgroundTaskKinds.Command ? Task.ExitCode : null;
-    public string? ExitCodeText => ExitCode is { } code ? $"退出码 {code}" : null;
+    public string? ExitCodeText => ExitCode is { } code ? Loc.F("Background.0011", code) : null;
     public bool HasExitCode => ExitCode is not null;
     public bool IsExitFailure => ExitCode is { } code && code != 0;
     public string? AgentLabel => string.IsNullOrWhiteSpace(Task.AgentLabel) ? null : Task.AgentLabel;
@@ -344,10 +348,10 @@ public sealed class BackgroundTaskItemViewModel : ObservableObject
     }
 
     public string ToggleName => IsSubagent
-        ? "查看活动历史，" + AccessibleName
+        ? Loc.T("Background.0012") + AccessibleName
         : IsCommand
-            ? "查看命令详情，" + AccessibleName
-            : (IsExpanded ? "收起 " : "展开 ") + AccessibleName;
+            ? Loc.T("Background.0013") + AccessibleName
+            : (IsExpanded ? Loc.T("Background.0014") : Loc.T("Background.0015")) + AccessibleName;
 
     /// <summary>Brief highlight after a search hit revealed this card (the view skips it under reduced motion).</summary>
     public bool IsHighlighted { get => isHighlighted; set => SetProperty(ref isHighlighted, value); }
@@ -359,18 +363,18 @@ public sealed class BackgroundTaskItemViewModel : ObservableObject
     public BackgroundTaskHistoryState HistoryState => historyState;
     public bool IsHistoryLoading => historyState == BackgroundTaskHistoryState.Loading && Operations.Count == 0;
     public bool HasOperations => Operations.Count > 0;
-    public string HistoryHeading => HasOperations ? $"操作历史（{Operations.Count}）" : "操作历史";
+    public string HistoryHeading => HasOperations ? Loc.F("Background.0016", Operations.Count) : Loc.T("Background.0017");
     public bool IsHistoryStale => historyStale && HasOperations;
-    public string HistoryStaleText => "暂时无法刷新最新记录，显示上次读取的内容";
+    public string HistoryStaleText => Loc.T("Background.0018");
     public bool CanRetryHistory => historyState is BackgroundTaskHistoryState.Failed or BackgroundTaskHistoryState.NotFound || IsHistoryStale;
     public string? HistoryMessage => historyState switch
     {
-        BackgroundTaskHistoryState.Loading when !HasOperations => "正在读取操作历史…",
-        BackgroundTaskHistoryState.Unsupported => "当前 Hub 版本暂不支持查看操作历史",
-        BackgroundTaskHistoryState.NotReported => "接入端尚未上报操作历史",
-        BackgroundTaskHistoryState.Empty => "已上报，暂无操作记录",
-        BackgroundTaskHistoryState.NotFound when !HasOperations => "未找到该帮手的操作历史",
-        BackgroundTaskHistoryState.Failed when !HasOperations => "暂时无法读取操作历史",
+        BackgroundTaskHistoryState.Loading when !HasOperations => Loc.T("Background.0019"),
+        BackgroundTaskHistoryState.Unsupported => Loc.T("Background.0020"),
+        BackgroundTaskHistoryState.NotReported => Loc.T("Background.0021"),
+        BackgroundTaskHistoryState.Empty => Loc.T("Background.0022"),
+        BackgroundTaskHistoryState.NotFound when !HasOperations => Loc.T("Background.0023"),
+        BackgroundTaskHistoryState.Failed when !HasOperations => Loc.T("Background.0024"),
         _ => null
     };
     public bool HasHistoryMessage => HistoryMessage is not null;
@@ -513,7 +517,7 @@ public sealed class BackgroundTaskItemViewModel : ObservableObject
     public string AccessibleName => string.Join("，", new[]
     {
         Title, OwnerLine, HasStatusNote ? StatusNote : StatusText, StartedText, ActivityText,
-        HasActivityEmpty ? ActivityEmptyText : null, UpdatedText, IsLastKnown && !IsUnconfirmed ? "上次记录" : null
+        HasActivityEmpty ? ActivityEmptyText : null, UpdatedText, IsLastKnown && !IsUnconfirmed ? Loc.T("Background.0025") : null
     }.Where(part => !string.IsNullOrEmpty(part)));
 
     /// <summary>Replaces the data of the same task; returns false (and raises nothing) when nothing changed.</summary>
@@ -552,12 +556,12 @@ public sealed class BackgroundTaskItemViewModel : ObservableObject
         lastTick = now;
         if (IsLiveRunning)
         {
-            ElapsedText = "已运行 " + BackgroundTaskText.Clock(now - Task.StartedAt);
+            ElapsedText = Loc.T("Background.0026") + BackgroundTaskText.Clock(now - Task.StartedAt);
         }
         else if (forceFinishedElapsed || ElapsedText is null)
         {
-            ElapsedText = Task.DurationMs is { } ms ? "用时 " + BackgroundTaskText.Clock(TimeSpan.FromMilliseconds(ms))
-                : Task.EndedAt is { } ended ? "用时 " + BackgroundTaskText.Clock(ended - Task.StartedAt)
+            ElapsedText = Task.DurationMs is { } ms ? Loc.T("Background.0002") + BackgroundTaskText.Clock(TimeSpan.FromMilliseconds(ms))
+                : Task.EndedAt is { } ended ? Loc.T("Background.0002") + BackgroundTaskText.Clock(ended - Task.StartedAt)
                 : null;
         }
         if (!day) return;

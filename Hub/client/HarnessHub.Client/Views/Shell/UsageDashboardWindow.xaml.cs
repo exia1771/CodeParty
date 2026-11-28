@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Shell;
 
@@ -341,7 +342,7 @@ public partial class UsageDashboardWindow : Window
         AvgRunColumn.Visibility = vis;
         ThroughputColumn.Visibility = vis;
         ToggleExtraColumnsButton.Visibility = isNarrow ? Visibility.Visible : Visibility.Collapsed;
-        ToggleExtraColumnsButton.Content = forceShowExtraTableColumns ? "精简列" : "全部列";
+        ToggleExtraColumnsButton.Content = forceShowExtraTableColumns ? Loc.T("Usage.0340") : Loc.T("Usage.0327");
         StatusLegend.Visibility = isNarrow ? Visibility.Collapsed : Visibility.Visible;
     }
 }

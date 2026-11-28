@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using HarnessHub.Contracts;
 using Microsoft.Win32;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data.Updates;
 
@@ -73,8 +74,8 @@ public static class ClientVersionInfo
                     {
                         var unversioned = new SemVer(0, 0, 0, null, fallbackCommit);
                         var label = isInstalledProcess
-                            ? $"已安装版本（提交 {ShortCommit(fallbackCommit)}）"
-                            : $"便携版（未含版本号 · 提交 {ShortCommit(fallbackCommit)}）";
+                            ? Loc.F("Update.0025", ShortCommit(fallbackCommit))
+                            : Loc.F("Update.0026", ShortCommit(fallbackCommit));
                         return new ClientVersionSnapshot(unversioned, true, label, installedLocation, isInstalledProcess, fallbackCommit);
                     }
                 }
@@ -105,13 +106,13 @@ public static class ClientVersionInfo
         if (!string.IsNullOrWhiteSpace(rawCommit))
         {
             var label = isInstalledProcess
-                ? $"已安装版本（提交 {ShortCommit(rawCommit)}）"
-                : $"便携版（未含版本号 · 提交 {ShortCommit(rawCommit)}）";
+                ? Loc.F("Update.0025", ShortCommit(rawCommit))
+                : Loc.F("Update.0026", ShortCommit(rawCommit));
             return new ClientVersionSnapshot(new SemVer(0, 0, 0, null, rawCommit), isSelfContainedPublish, label, installedLocation, isInstalledProcess, rawCommit);
         }
 
         SemVer.TryParse(ContractInfo.ApplicationVersion, out var fallback);
-        return new ClientVersionSnapshot(fallback, false, isInstalledProcess ? "已安装版本" : "开发构建版本", installedLocation, isInstalledProcess, null);
+        return new ClientVersionSnapshot(fallback, false, isInstalledProcess ? Loc.T("Update.0027") : Loc.T("Update.0028"), installedLocation, isInstalledProcess, null);
     }
 
     private static bool IsRunningFromInstalledDirectory(string currentDirectory, string? installedExecutablePath)
@@ -128,15 +129,15 @@ public static class ClientVersionInfo
     {
         if (isInstalledProcess)
         {
-            return selfContained ? "已安装版本（独立运行时）" : "已安装版本";
+            return selfContained ? Loc.T("Update.0029") : Loc.T("Update.0027");
         }
 
         if (!hasHostExe)
         {
-            return "本地开发构建（未安装）";
+            return Loc.T("Update.0030");
         }
 
-        return selfContained ? "绿色版（独立运行时）" : "绿色版";
+        return selfContained ? Loc.T("Update.0031") : Loc.T("Update.0032");
     }
 
     private static string? NormalizeCommit(string? raw)

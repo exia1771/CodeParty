@@ -7,6 +7,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Data.Local;
 using HarnessHub.Client.Data.Updates;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
@@ -58,6 +59,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     private readonly ShellLayoutStore layoutStore;
     private readonly OverviewTileLayoutStore tileLayoutStore;
     private readonly LabPreferencesStore labStore;
+    private readonly LanguagePreferencesStore languageStore;
     private bool isCreateGroupOpen;
     private bool isFriendsOpen;
     private int rightTab;
@@ -141,9 +143,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         tileLayoutStore = new OverviewTileLayoutStore(avatars.DataDirectory);
         OverviewTileLayoutStore.Shared = tileLayoutStore;
         labStore = new LabPreferencesStore(avatars.DataDirectory);
+        languageStore = new LanguagePreferencesStore(avatars.DataDirectory);
+        var savedLanguage = languageStore.Current;
+        AppLocalization.Current.Apply(savedLanguage);
         isWorkspaceTileVisible = isMembersTileVisible = layoutStore.Current.RightPanelVisible;
         Search = new ConversationSearchViewModel(gateway, attachments);
-        Settings = new SettingsViewModel();
+        Settings = new SettingsViewModel { Language = savedLanguage };
+        Settings.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName == nameof(SettingsViewModel.Language))
+            {
+                AppLocalization.Current.Apply(Settings.Language);
+                _ = languageStore.SaveAsync(Settings.Language);
+            }
+        };
         InitializeRail();
 
         roles = new TeamRoleCatalog(gateway, ResolveTeamAsync);
@@ -405,7 +418,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
     public async Task<MessageNavigationTarget> NavigateToMessageAsync(Guid messageId, CancellationToken cancellationToken)
     {
-        var group = SelectedGroup ?? throw new InvalidOperationException("先选择一个会话");
+        var group = SelectedGroup ?? throw new InvalidOperationException(Loc.T("Shell.0070"));
         var target = await NavigateToMessageAsync(group, messageId, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (!ReferenceEquals(SelectedGroup, group)) throw new OperationCanceledException(cancellationToken);
@@ -417,7 +430,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (isShuttingDown || !live.TryGetValue(group, out var entry))
-            throw new InvalidOperationException("会话尚未就绪，请重试");
+            throw new InvalidOperationException(Loc.T("Shell.0071"));
         var active = entry.Connection;
         var result = await active.EnsureMessageVisibleAsync(messageId, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
@@ -515,7 +528,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     public bool CanPopOut => SelectedGroup is not null;
 
     /// <summary>Where the numbers come from, shown under the overview.</summary>
-    public string SourceLabel => "接入方上报";
+    public string SourceLabel => Loc.T("Ui.0042");
 
     public bool IsLoading
     {
@@ -652,7 +665,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         public bool Closed { get; set; }
     }
 
-    private const string DialogScopeChanged = "会话或服务器已切换，请重新打开此窗口。";
+    private static string DialogScopeChanged => Loc.T("Shell.0072");
 
     private DialogScope CaptureDialogScope(GroupViewModel? group = null, Guid? team = null,
         IReadOnlyList<MemberViewModel>? friends = null) =>
@@ -690,7 +703,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         RequireDialogScope(scope);
         if (team is { } existing) return existing;
         var created = await gateway.AdminAsync(admin => admin.CreateTeamAsync(
-            new CreateTeamCommand { Name = "我的团队" },
+            new CreateTeamCommand { Name = Loc.T("Shell.0073") },
             new CommandOptions { IdempotencyKey = "desktop-default-team-v1" }));
         RequireDialogScope(scope);
         return (scope.TeamId = created.Data.TeamId).Value;
@@ -825,7 +838,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         }
     }
 
-    public string RightPanelTitle => IsDirectChat ? "全景与文件资源" : "全景与群资源";
+    public string RightPanelTitle => IsDirectChat ? Loc.T("Shell.0074") : Loc.T("Shell.0075");
 
     public ICommand OpenWorkspaceCommand { get; }
 
@@ -1164,7 +1177,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     /// <summary>The friend profile's activity thought preference and clearing historical thoughts.</summary>
     public FriendThoughtsViewModel FriendThoughts { get; }
 
-    public string AddInSectionText => IsFriendsSection ? "发现好友" : "新建群";
+    public string AddInSectionText => IsFriendsSection ? Loc.T("Shell.0076") : Loc.T("Shell.0077");
 
     public ICommand AddInSectionCommand { get; }
 
@@ -1805,7 +1818,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
         if (teamId is not { } team)
         {
-            ServiceError = UiError.From(new InvalidOperationException("还没有团队，先创建一个群。"));
+            ServiceError = UiError.From(new InvalidOperationException(Loc.T("Shell.0078")));
             return;
         }
 
@@ -1814,7 +1827,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         var inGroup = group is { IsDirect: false } && group.Members.Any(member => member.AgentId == friend.AgentId);
         // Receivers report per conversation, so the open chat (group or direct) shows its own receiver state.
         var chatMember = group?.Members.FirstOrDefault(member => member.AgentId == friend.AgentId);
-        Access.SetContext(friend, inGroup ? group!.ProjectId : null, team, inGroup ? group!.Name : "先配置接入", chatMember?.Receiver);
+        Access.SetContext(friend, inGroup ? group!.ProjectId : null, team, inGroup ? group!.Name : Loc.T("Shell.0079"), chatMember?.Receiver);
         IsAccessOpen = true;
         await Access.LoadAsync();
     }
@@ -1909,12 +1922,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     private async Task<string?> SubmitEditFriendAsync()
     {
         if (FriendReceivers.IsSubmitting || FriendModelSettings.IsSubmitting)
-            return "请等待正在进行的接收端操作完成后再保存。";
+            return Loc.T("Shell.0080");
         var scope = editFriendScope ??= CaptureDialogScope();
         if (!IsDialogScopeCurrent(scope)) return DialogScopeChanged;
         if (EditFriend.AgentId == Guid.Empty || EditFriend.ExpectedVersion <= 0)
         {
-            return "这位好友没有可编辑的服务资料。";
+            return Loc.T("Shell.0081");
         }
 
         // The stored picture is ready before its reference is sent; once sent it is never cleaned up here.
@@ -1958,11 +1971,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             if (!IsDialogScopeCurrent(scope)) return DialogScopeChanged;
             if (teamFriends.FirstOrDefault(friend => friend.AgentId == EditFriend.AgentId) is not { } fresh)
             {
-                return "这位好友已不在团队里（可能已被归档）。";
+                return Loc.T("Shell.0082");
             }
 
             EditFriend.Refresh(fresh);
-            return "这位好友的资料刚在别处改过，已读取最新版本。你填的内容和选的头像还在，确认后再保存一次。";
+            return Loc.T("Shell.0083");
         }
         catch (Exception exception)
         {
@@ -2039,9 +2052,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
         DeleteConfirm.Start(
             group,
-            $"删除群聊「{group.Name}」？",
-            "群会从列表里消失，好友不能再读写这个群。消息和历史记录仍留在本机，可以在“全部设置 → 已删除”恢复。还有执行在进行时不能删除。",
-            "删除群聊",
+            Loc.F("Shell.0084", group.Name),
+            Loc.T("Shell.0085"),
+            Loc.T("Shell.0086"),
             () => DeleteGroupAsync(group));
         IsDeleteConfirmOpen = true;
     }
@@ -2060,11 +2073,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.VersionConflict)
         {
             await LoadProjectsAsync(select: null);
-            return "这个群刚在别处改过，已读取最新版本。确认后再删除一次。";
+            return Loc.T("Shell.0087");
         }
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.ActiveRunExists)
         {
-            return "这个群还有正在进行的执行。等它结束后再删除。";
+            return Loc.T("Shell.0088");
         }
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.NotFound)
         {
@@ -2095,10 +2108,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
         DeleteConfirm.Start(
             agentId,
-            $"删除好友「{friend.Name}」？",
-            "ta 会从好友列表和所有群里消失，接入凭据立即失效，和 ta 的私聊一并删除；以前的消息仍保留 ta 的名字。" +
-            "ta 的接收端如果还在运行，会重新出现在“发现好友”里，可以忽略。",
-            "删除好友",
+            Loc.F("Shell.0089", friend.Name),
+            Loc.T("Shell.0090") +
+            Loc.T("Shell.0091"),
+            Loc.T("Shell.0092"),
             () => DeleteFriendAsync(agentId));
         IsDeleteConfirmOpen = true;
     }
@@ -2122,7 +2135,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.VersionConflict)
         {
             await LoadFriendsAsync();
-            return "这位好友的资料刚在别处改过，已读取最新版本。确认后再删除一次。";
+            return Loc.T("Shell.0093");
         }
         catch (Exception exception)
         {
@@ -2285,13 +2298,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         if (!IsDialogScopeCurrent(scope)) return DialogScopeChanged;
         if (scope.Group is not { ProjectId: { } projectId, TeamId: not null } group)
         {
-            return "先选择一个群";
+            return Loc.T("Shell.0094");
         }
 
         var form = InviteFriends;
         if (form.Selections.Count == 0)
         {
-            return "先选择好友，并为每位好友指定一个参与接入端。";
+            return Loc.T("Shell.0095");
         }
 
         var check = await VerifyOutsideRootsBeforeSubmitAsync(
@@ -2911,10 +2924,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
             DirectNeedsAccess = live.Count == 0;
             DirectSetupText = live.Count == 0
-                ? $"{group.Name} 还没有接入端。消息会先保存在这里，ta 接入并选好接入端后才会收到。"
+                ? Loc.F("Shell.0096", group.Name)
                 : selected is not null
-                    ? $"{group.Name} 原来选定的接入端已撤销。选一个新的接入端，ta 才能继续收到私聊（只授权你选的这一个）："
-                    : $"选一个接入端，{group.Name} 才能收到这里的消息（只授权你选的这一个）：";
+                    ? Loc.F("Shell.0097", group.Name)
+                    : Loc.F("Shell.0098", group.Name);
             ShowsDirectSetup = true;
         }
         catch (Exception exception)
@@ -2948,7 +2961,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.ParticipationConflict)
         {
             // Never switch ends silently: the service keeps the existing one; show what is true now.
-            DirectError = "这个私聊已经有选定的接入端，没有更换。";
+            DirectError = Loc.T("Shell.0099");
             if (connection is not null)
             {
                 await connection.RefreshAsync();
@@ -3244,7 +3257,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         if (!IsDialogScopeCurrent(scope)) return DialogScopeChanged;
         if (CreateGroup.HasInvalidSelection)
         {
-            return "有好友没有可用的在线接收端，请先取消选择或等待接收端上线。";
+            return Loc.T("Shell.0100");
         }
 
         var check = await VerifyOutsideRootsBeforeSubmitAsync(
@@ -3359,7 +3372,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                     {
                         setConfirmation(null);
                         await refreshConnectorsAsync();
-                        return new OutsideRootSubmitCheck(false, null, "接收端的可浏览根目录已变更，已刷新列表，请重新确认。");
+                        return new OutsideRootSubmitCheck(false, null, Loc.T("Shell.0101"));
                     }
 
                     if (string.Equals(recheck.ErrorCode, "instance_changed", StringComparison.OrdinalIgnoreCase)
@@ -3369,7 +3382,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                     {
                         setConfirmation(null);
                         await refreshConnectorsAsync();
-                        return new OutsideRootSubmitCheck(false, null, "接收端实例已重启或更换，已刷新列表，请重新核对并确认。");
+                        return new OutsideRootSubmitCheck(false, null, Loc.T("Shell.0102"));
                     }
 
                     if (string.Equals(recheck.State, "ready", StringComparison.OrdinalIgnoreCase))
@@ -3379,14 +3392,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                         {
                             setConfirmation(null);
                             await refreshConnectorsAsync();
-                            return new OutsideRootSubmitCheck(false, null, "目标目录的解析结果已变化，已刷新列表，请重新核对并确认。");
+                            return new OutsideRootSubmitCheck(false, null, Loc.T("Shell.0103"));
                         }
 
                         if (confirmedItem is null && !recheck.InBrowseRoots)
                         {
                             setConfirmation(null);
                             await refreshConnectorsAsync();
-                            return new OutsideRootSubmitCheck(false, null, "目标目录已位于浏览根目录之外，请重新核对并确认。");
+                            return new OutsideRootSubmitCheck(false, null, Loc.T("Shell.0104"));
                         }
 
                         verifiedPaths[key] = canonical;
@@ -3437,7 +3450,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 {
                     setConfirmation(null);
                     await refreshConnectorsAsync();
-                    return new OutsideRootSubmitCheck(false, null, "接收端的可浏览根目录已变更，已刷新列表，请重新核对后再提交。");
+                    return new OutsideRootSubmitCheck(false, null, Loc.T("Shell.0105"));
                 }
 
                 if (string.Equals(view.State, "ready", StringComparison.OrdinalIgnoreCase))
@@ -3530,7 +3543,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         if (!IsDialogScopeCurrent(scope)) return DialogScopeChanged;
         if (scope.Group is not { ProjectId: { } projectId } group)
         {
-            return "先选择一个群";
+            return Loc.T("Shell.0094");
         }
 
         var form = GroupSettings;
@@ -3541,7 +3554,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         {
             form.Folder = group.Repository ?? string.Empty;
             form.RefreshFolderLock(group);
-            return locked + "（已恢复为原文件夹，其他修改可以再次保存）";
+            return locked + Loc.T("Shell.0106");
         }
         // A picked picture must be on the service before its reference is sent; once sent it is never cleaned up here.
         var avatarChange = form.AvatarChange;

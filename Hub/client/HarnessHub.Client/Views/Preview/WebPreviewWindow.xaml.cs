@@ -6,6 +6,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels.Preview;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Preview;
 
@@ -251,7 +252,7 @@ public partial class WebPreviewWindow : Window
         {
             if (!closed)
             {
-                model.ReportRuntimeInitializationFailure($"WebView2 预览初始化失败（{exception.GetType().Name}），已降级为只读源码查看。");
+                model.ReportRuntimeInitializationFailure(Loc.F("Preview.0191", exception.GetType().Name));
             }
         }
     }
@@ -305,7 +306,7 @@ public partial class WebPreviewWindow : Window
             DisposeWebView();
             if (!closed)
             {
-                model.ReportRuntimeInitializationFailure($"无法启动 WebView2 运行时（{exception.GetType().Name}），已自动切换为只读源码查看。");
+                model.ReportRuntimeInitializationFailure(Loc.F("Preview.0192", exception.GetType().Name));
             }
 
             return false;
@@ -394,7 +395,7 @@ public partial class WebPreviewWindow : Window
             {
                 if (closed) return;
                 DisposeWebView();
-                model.ReportRuntimeInitializationFailure("预览渲染进程已退出，已切换为只读源码查看；可点击刷新重试。");
+                model.ReportRuntimeInitializationFailure(Loc.T("Preview.0193"));
             });
         }
     }

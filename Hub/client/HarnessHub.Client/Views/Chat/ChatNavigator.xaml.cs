@@ -12,6 +12,7 @@ using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -290,7 +291,7 @@ public partial class ChatNavigator : UserControl
     {
         var root = new Grid { Width = BigCueSize, Height = BigCueSize + 6, Cursor = Cursors.Hand, Background = Brushes.Transparent, RenderTransformOrigin = new Point(0.5, 0.5) };
         AutomationProperties.SetName(root, cue.AccessibleName);
-        root.ToolTip = $"{cue.Friend.Name} 回复了消息";
+        root.ToolTip = Loc.F("Chat.0573", cue.Friend.Name);
         ToolTipService.SetPlacement(root, PlacementMode.Left);
         // Pointer toward the reply when it is off screen (above: flipped on top; below: at the bottom).
         var arrow = new Path { Data = Geometry.Parse("M0,0 L12,0 L6,6 Z"), Width = 12, Height = 6, HorizontalAlignment = HorizontalAlignment.Center, Visibility = Visibility.Collapsed };

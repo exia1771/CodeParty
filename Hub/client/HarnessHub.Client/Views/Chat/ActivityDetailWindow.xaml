@@ -3,6 +3,7 @@
      下面复用全景的会话工作面板（任务清单、执行历史、任务历史、改动文件），只看这位好友。DataContext = ActivityDetailViewModel。 -->
 <Window x:Class="HarnessHub.Client.Views.Chat.ActivityDetailWindow" Style="{StaticResource MemberPanelWindow}"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
         xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
@@ -14,12 +15,12 @@
                  “改成在药丸上加一个停止/继续这个切换按钮”）。都只是请求，接入端确认前显示“停止请求中…”/“继续已发送…”。 -->
             <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10" Background="Transparent" behaviors:WindowDrag.IsEnabled="True">
                 <Button x:Name="DetailClose" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28"
-                        Margin="6,0,0,0" VerticalAlignment="Center" Click="OnCloseClick" ToolTip="关闭" AutomationProperties.Name="关闭">
+                        Margin="6,0,0,0" VerticalAlignment="Center" Click="OnCloseClick" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}">
                     <controls:HubIcon Kind="Close" Width="12" Height="12" />
                 </Button>
                 <Button x:Name="DetailMinimize" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28"
                         VerticalAlignment="Center" Command="{x:Static SystemCommands.MinimizeWindowCommand}"
-                        AutomationProperties.Name="最小化" ToolTip="最小化" Content="&#xE921;"
+                        AutomationProperties.Name="{loc:T Ui.0123}" ToolTip="{loc:T Ui.0123}" Content="&#xE921;"
                         FontFamily="{DynamicResource Font.Icon}" FontSize="12" />
                 <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center">
                     <Button x:Name="StopButton" Style="{StaticResource CardSecondaryButton}" Padding="10,5" MinHeight="30" HorizontalAlignment="Right"
@@ -72,7 +73,7 @@
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
-                        <TextBlock Text="{Binding ElapsedText, StringFormat=' · 已 {0}'}" FontFamily="{StaticResource Font.Code}" FontSize="11.5" Margin="0,1,0,0"
+                        <TextBlock Text="{loc:F Chat.0081, Path=ElapsedText}" FontFamily="{StaticResource Font.Code}" FontSize="11.5" Margin="0,1,0,0"
                                    VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}"
                                    Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
                     </StackPanel>
@@ -89,7 +90,7 @@
                     </DockPanel>
                     <Border Margin="0,6,0,0" CornerRadius="7" Padding="7,5" Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
                         <TextBox x:Name="RunningCommand" Text="{Binding ActivityText, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource Font.Code}"
-                                 FontSize="11.5" MaxHeight="140" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" IsTabStop="True" AutomationProperties.Name="正在运行的操作" />
+                                 FontSize="11.5" MaxHeight="140" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" IsTabStop="True" AutomationProperties.Name="{loc:T Chat.0506}" />
                     </Border>
                 </StackPanel>
             </controls:LiquidBorder>

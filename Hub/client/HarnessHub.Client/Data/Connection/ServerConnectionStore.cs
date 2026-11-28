@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using HarnessHub.Remote;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data.Connection;
 
@@ -116,7 +117,7 @@ public sealed class ServerConnectionStore(string clientDirectory)
                 // A blob of another Windows user (or a damaged one) cannot prove this computer; never silently replace it,
                 // since a new key could no longer recover the tenant enrolled with the old one.
                 return TokenProtector.Unprotect(File.ReadAllText(path).Trim())
-                    ?? throw new InvalidOperationException("本机注册密钥无法读取（可能属于另一个 Windows 用户），不能注册租户。");
+                    ?? throw new InvalidOperationException(Loc.T("Conn.0078"));
             }
 
             var created = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))
@@ -134,12 +135,12 @@ public sealed class ServerConnectionStore(string clientDirectory)
                 // Another process created it first; use theirs.
                 File.Delete(temporary);
                 return TokenProtector.Unprotect(File.ReadAllText(path).Trim())
-                    ?? throw new InvalidOperationException("本机注册密钥无法读取，不能注册租户。");
+                    ?? throw new InvalidOperationException(Loc.T("Conn.0079"));
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            throw new InvalidOperationException("无法保存本机注册密钥：客户端目录不可写。", exception);
+            throw new InvalidOperationException(Loc.T("Conn.0080"), exception);
         }
     }
 
@@ -199,7 +200,7 @@ public sealed class ServerConnectionStore(string clientDirectory)
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or FormatException)
         {
             // Without a writable client directory the identity cannot persist, so an enrollment would not survive a restart.
-            throw new InvalidOperationException("无法保存本机设备身份：客户端目录不可写。", exception);
+            throw new InvalidOperationException(Loc.T("Conn.0081"), exception);
         }
     }
 
@@ -292,7 +293,7 @@ public sealed class ServerConnectionStore(string clientDirectory)
     }
 
     /// <summary>Shown when the saved proxy setting cannot be used; the connection is held, never made directly instead.</summary>
-    public const string ProxyProblemText = "代理设置无法识别或不可用，已暂停连接（不会改为直连）。请到 全部设置 → 代理 重新选择连接方式。";
+    public static string ProxyProblemText => Loc.T("Conn.0082");
 
     /// <summary>
     /// Only a file with neither proxy field present (written before the proxy option) reads as direct. Once either field

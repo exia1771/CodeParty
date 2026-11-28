@@ -1,6 +1,7 @@
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -52,14 +53,14 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     /// <summary>Back to the task list from a step's activity.</summary>
     public bool CanShowPlan => IsActivityMode && HasPlan;
 
-    public string Heading => IsPlanMode ? "任务清单" : Entry is { IsPlanStep: true } step ? step.StepText : "执行历史";
+    public string Heading => IsPlanMode ? Loc.T("Chat.0098") : Entry is { IsPlanStep: true } step ? step.StepText : Loc.T("Chat.0099");
     public string? SubHeading => IsPlanMode
         ? HasPlan ? Plan!.StepText : null
-        : Entry is { IsPlanStep: true } step ? step.Text : Entry is null ? null : "无计划活动";
-    public string EmptyText => IsPlanMode ? $"{Name} 还没有任务清单"
-        : Entry?.EmptyActivityText ?? $"{Name} 还没有活动记录";
+        : Entry is { IsPlanStep: true } step ? step.Text : Entry is null ? null : Loc.T("Chat.0100");
+    public string EmptyText => IsPlanMode ? Loc.F("Chat.0101", Name)
+        : Entry?.EmptyActivityText ?? Loc.F("Chat.0102", Name);
     public bool ShowsEmpty => IsPlanMode ? !HasPlan : !HasItems;
-    public string AccessibleName => $"{Name} 的{Heading}" + (SubHeading is { } sub ? "，" + sub : string.Empty);
+    public string AccessibleName => Loc.F("Chat.0103", Name, Heading) + (SubHeading is { } sub ? "，" + sub : string.Empty);
 
     public void ShowPlan()
     {

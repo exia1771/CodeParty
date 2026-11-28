@@ -5,6 +5,7 @@ using System.Windows.Media.Imaging;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.Views.Preview;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Preview;
 
@@ -53,8 +54,8 @@ public sealed class LiveWebDraftsViewModel : ObservableObject
     public ReadOnlyObservableCollection<LiveWebDraftCardViewModel> Cards { get; }
     public bool HasCards => cards.Count > 0;
     public bool HasAdditionalDrafts => additionalDraftCount > 0;
-    public string AdditionalDraftsText => $"另有 {additionalDraftCount} 个草稿，最多同时展示 {MaxVisibleCards} 个";
-    public string HeaderText => $"网页编辑中 · {cards.Count + additionalDraftCount}";
+    public string AdditionalDraftsText => Loc.F("Preview.0063", additionalDraftCount, MaxVisibleCards);
+    public string HeaderText => Loc.F("Preview.0064", cards.Count + additionalDraftCount);
     public bool IsExpanded
     {
         get => isExpanded;
@@ -63,7 +64,7 @@ public sealed class LiveWebDraftsViewModel : ObservableObject
             if (SetProperty(ref isExpanded, value)) OnPropertyChanged(nameof(ToggleExpandedText));
         }
     }
-    public string ToggleExpandedText => IsExpanded ? "收起" : "展开";
+    public string ToggleExpandedText => IsExpanded ? Loc.T("Chat.0324") : Loc.T("Work.0164");
     public ICommand ToggleExpandedCommand { get; }
 
     /// <returns>True when a new scope was installed, so the view can immediately refresh it.</returns>
@@ -260,11 +261,11 @@ public sealed class LiveWebDraftCardViewModel : ObservableObject
     public string AgentTitle => $"{Metadata.AgentName} · {Metadata.Title}";
     public string Entry => Metadata.Entry;
     public string HeaderTooltip => $"{AgentTitle}\n{Entry}";
-    public string UpdatedText => $"更新于 {Metadata.UpdatedAt.ToLocalTime():HH:mm:ss}";
-    public string StatusText => readUnavailable ? "暂时无法读取草稿"
-        : Metadata.Sequence > ReadSequence ? "正在同步最新草稿"
-        : frameFailed ? "编辑中 · 界面读取失败"
-        : frameImage is null ? "编辑中 · 等待渲染" : "编辑中";
+    public string UpdatedText => Loc.F("Preview.0065", Metadata.UpdatedAt.ToLocalTime());
+    public string StatusText => readUnavailable ? Loc.T("Preview.0066")
+        : Metadata.Sequence > ReadSequence ? Loc.T("Preview.0067")
+        : frameFailed ? Loc.T("Preview.0068")
+        : frameImage is null ? Loc.T("Preview.0069") : Loc.T("Preview.0070");
     public string AccessibleName => $"{AgentTitle}，{StatusText}，{UpdatedText}";
     public string ToggleGroup => $"web-draft-{PreviewId:N}";
     public BitmapSource? FrameImage => frameImage;
@@ -288,13 +289,13 @@ public sealed class LiveWebDraftCardViewModel : ObservableObject
     public bool ShowSource => showSource && !string.IsNullOrEmpty(sourceText);
     public bool ShowSourcePlaceholder => showSource && string.IsNullOrEmpty(sourceText);
     public bool ShowTruncatedNotice => showSource && sourceTruncated;
-    public string FramePlaceholder => readUnavailable ? "暂时无法读取网页草稿，等待好友的下一次更新。"
-        : frameFailed ? "这一版本的界面帧不可读，可以切换到源码查看。"
-        : Metadata.Width > 0 && Metadata.Sequence > ReadSequence ? "正在同步最新界面…"
-        : sourceText is not null ? "源码已同步，等待好友渲染界面。" : "等待好友上报渲染界面…";
-    public string SourcePlaceholder => readUnavailable ? "暂时无法读取源码。"
-        : Metadata.Sequence > ReadSequence ? "正在同步源码…"
-        : sourceText is null ? "好友暂未上报源码。" : "当前源码为空。";
+    public string FramePlaceholder => readUnavailable ? Loc.T("Preview.0071")
+        : frameFailed ? Loc.T("Preview.0072")
+        : Metadata.Width > 0 && Metadata.Sequence > ReadSequence ? Loc.T("Preview.0073")
+        : sourceText is not null ? Loc.T("Preview.0074") : Loc.T("Preview.0075");
+    public string SourcePlaceholder => readUnavailable ? Loc.T("Preview.0076")
+        : Metadata.Sequence > ReadSequence ? Loc.T("Preview.0077")
+        : sourceText is null ? Loc.T("Preview.0078") : Loc.T("Preview.0079");
 
     internal bool SameOwner(BrowserPreviewView view) => view.MembershipId == Metadata.MembershipId
         && view.AgentId == Metadata.AgentId;

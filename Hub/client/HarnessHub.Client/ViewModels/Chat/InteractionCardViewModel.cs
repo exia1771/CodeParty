@@ -8,6 +8,7 @@ using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Interactions;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -69,7 +70,7 @@ public sealed class InteractionOptionViewModel : ObservableObject
     public string SelectionOrderText => SelectionOrder > 0 ? SelectionOrder.ToString(CultureInfo.InvariantCulture) : string.Empty;
 
     public string AccessibleText => HasSelectionOrder
-        ? $"已选第 {SelectionOrder} 顺位：{ToString()}"
+        ? Loc.F("Chat.0196", SelectionOrder, ToString())
         : ToString();
 
     internal void SetSelectedQuietly(bool selected)
@@ -115,7 +116,7 @@ public sealed class InteractionStepViewModel : ObservableObject
     public string Kind => Step.Kind;
     public string Title => Step.Title;
     public bool Required => Step.Required;
-    public string RequirementText => Required ? "必填" : "可跳过";
+    public string RequirementText => Required ? Loc.T("Chat.0197") : Loc.T("Chat.0198");
     public string ChoiceGroup => $"{InteractionId:N}_{StepId}";
     public string? PlainBody => !string.IsNullOrWhiteSpace(Step.Body) && !IsMarkdownBody ? Step.Body : null;
     public string? MarkdownBody => !string.IsNullOrWhiteSpace(Step.Body) && IsMarkdownBody ? Step.Body : null;
@@ -129,7 +130,7 @@ public sealed class InteractionStepViewModel : ObservableObject
     public bool IsConfirm => Kind == InteractionKinds.Confirm;
     public bool IsChoice => IsSingleChoice || IsMultiChoice || IsOrderedMultiChoice;
     public bool ShowsTextInput => IsText || (IsChoice && Step.AllowText == true);
-    public string TextInputLabel => IsText ? "你的回答" : "附一句说明（可选）";
+    public string TextInputLabel => IsText ? Loc.T("Chat.0199") : Loc.T("Chat.0200");
     public IReadOnlyList<InteractionOptionViewModel> Options { get; }
     public ICommand SelectConfirmCommand { get; }
     public ICommand SelectDeclineCommand { get; }
@@ -202,13 +203,13 @@ public sealed class InteractionStepViewModel : ObservableObject
     public int MaxSelections => IsSingleChoice ? 1 : Step.MaxSelections ?? Math.Max(MinSelections, Options.Count);
     public string SelectionHint => Kind switch
     {
-        InteractionKinds.SingleChoice => "请你选 1 个",
-        InteractionKinds.MultiChoice => MinSelections == MaxSelections ? $"请你选 {MinSelections} 个" : $"请你选 {MinSelections}–{MaxSelections} 个",
+        InteractionKinds.SingleChoice => Loc.T("Chat.0201"),
+        InteractionKinds.MultiChoice => MinSelections == MaxSelections ? Loc.F("Chat.0202", MinSelections) : Loc.F("Chat.0203", MinSelections, MaxSelections),
         InteractionKinds.OrderedMultiChoice => MinSelections == MaxSelections
-            ? $"按选中顺序选 {MinSelections} 个（显示 1、2、3…）"
-            : $"按选中顺序选 {MinSelections}–{MaxSelections} 个（显示 1、2、3…）",
-        InteractionKinds.Confirm => "请你确认这一步",
-        _ => "请你输入回答"
+            ? Loc.F("Chat.0204", MinSelections)
+            : Loc.F("Chat.0205", MinSelections, MaxSelections),
+        InteractionKinds.Confirm => Loc.T("Chat.0206"),
+        _ => Loc.T("Chat.0207")
     };
 
     public bool HasAnswer => Kind switch
@@ -229,7 +230,7 @@ public sealed class InteractionStepViewModel : ObservableObject
 
     public bool IsSatisfied => Required ? IsValid : (!HasAnswer || IsValid);
 
-    public string PillAccessibleName => $"第 {Index} 步：{Title}，{RequirementText}，{(HasAnswer && IsValid ? "已填写" : "未完成")}";
+    public string PillAccessibleName => Loc.F("Chat.0210", Index, Title, RequirementText, (HasAnswer && IsValid ? Loc.T("Chat.0208") : Loc.T("Chat.0209")));
 
     internal IReadOnlyList<string> OrderedOptionIds => IsOrderedMultiChoice
         ? selectionOrder.Where(id => Options.Any(option => option.OptionId == id && option.IsSelected)).ToList()
@@ -308,21 +309,127 @@ public sealed class InteractionStepViewModel : ObservableObject
 }
 
 /// <summary>An explicit native scope choice. Merely displaying it never selects or submits it.</summary>
-public sealed class InteractionApprovalOptionViewModel
+public sealed class InteractionApprovalOptionViewModel : ObservableObject
 {
+    private const string OperationScopeZh = "允许接收端在处理本条请求时批准后续命令；处理结束、取消、撤销或授权到期即失效，不跨消息或会话。每个命令仍由 Hub 检查授权。";
+    private const string OperationScopeEn = "Allow the receiver to approve subsequent commands while handling this request; ends when done, cancelled, revoked, or expired, and never spans messages or sessions. Hub still authorizes each command.";
+    private const string NativeSessionZhPrefix = "仅此原生会话缓存的同类请求，由 ";
+    private const string NativeSessionZhSuffix = " 判断匹配范围；不是允许所有操作。新开会话或接收端重启会重置原生上下文，聊天历史保留。";
+    private const string NativeSessionEnPrefix = "Cached only for matching requests in this native session (";
+    private const string NativeSessionEnSuffix = " determines the match scope; does not allow all actions). Starting a new session or restarting the receiver resets native context while preserving chat history.";
+    private const string ClaudeExactBashZhPrefix = "本会话内再次运行完全相同的命令 Bash(";
+    private const string ClaudeExactBashZhSuffix = ") 时不再询问；它出现在复合命令（&&、;）里时，其余部分照常审批。这条规则不区分工作目录；命令有任何不同、新开会话或接收端重启都会重新询问。";
+    private const string ClaudeExactBashEnPrefix = "Skip future prompts in this session only for the exact command Bash(";
+    private const string ClaudeExactBashEnSuffix = "); inside compound commands (&&, ;), other parts still ask. Applies regardless of working directory; any command change, new session, or receiver restart will prompt again.";
+
+    private readonly string wireLabel;
+    private readonly string wireDescription;
+    private readonly string? descriptionKey;
+    private readonly string? descriptionDetail;
+
     public InteractionApprovalOptionViewModel(InteractionApprovalOption option, Action approve, Func<bool> canApprove)
     {
         OptionId = option.OptionId;
-        Label = option.Label;
-        Description = option.Description;
+        Scope = option.Scope;
+        wireLabel = option.Label;
+        wireDescription = option.Description;
+        descriptionKey = option.DescriptionKey;
+        descriptionDetail = option.DescriptionDetail;
         ApproveCommand = new RelayCommand(approve, canApprove);
+        ObserveLanguage();
     }
 
     public string OptionId { get; }
-    public string Label { get; }
-    public string Description { get; }
+    public string Scope { get; }
+    public string Label => LocalizeLabel(OptionId, Scope, wireLabel);
+    public string Description => LocalizeDescription(OptionId, Scope, wireDescription, descriptionKey, descriptionDetail);
     public ICommand ApproveCommand { get; }
-    public string AccessibleText => $"{Label}。{Description}";
+    public string AccessibleText => Loc.IsEnglish ? $"{Label}. {Description}" : $"{Label}。{Description}";
+
+    internal static string LocalizeLabel(string optionId, string scope, string label)
+    {
+        var trimmed = label?.Trim() ?? string.Empty;
+        if (optionId == "operation" && scope == "operation"
+            && (trimmed.Length == 0 || trimmed is "批准本次操作" or "Approve for this turn"))
+        {
+            return Loc.T("Chat.Approval.OperationLabel");
+        }
+
+        if (optionId == "native-session" && scope == "native_session"
+            && (trimmed.Length == 0 || trimmed is "本会话内记住批准" or "Remember in this session"))
+        {
+            return Loc.T("Chat.Approval.NativeSessionLabel");
+        }
+
+        return label ?? string.Empty;
+    }
+
+    internal static string LocalizeDescription(string optionId, string scope, string description,
+        string? descriptionKey = null, string? descriptionDetail = null)
+    {
+        if (!string.IsNullOrWhiteSpace(descriptionKey))
+        {
+            return descriptionKey.Trim() switch
+            {
+                "operation" when optionId == "operation" && scope == "operation" =>
+                    Loc.T("Chat.Approval.OperationDescription"),
+                "native_session_generic" when optionId == "native-session" && scope == "native_session"
+                    && !string.IsNullOrWhiteSpace(descriptionDetail) =>
+                    Loc.F("Chat.Approval.NativeSessionDescription", descriptionDetail.Trim()),
+                "claude_exact_bash" when optionId == "native-session" && scope == "native_session"
+                    && !string.IsNullOrWhiteSpace(descriptionDetail) =>
+                    Loc.F("Chat.Approval.ClaudeExactBashDescription", descriptionDetail),
+                // Scope/option mismatch, missing detail, or unknown key: keep the wire description verbatim.
+                _ => description ?? string.Empty
+            };
+        }
+
+        var trimmed = description?.Trim() ?? string.Empty;
+        if (optionId == "operation" && scope == "operation"
+            && (trimmed.Length == 0 || trimmed == OperationScopeZh || trimmed == OperationScopeEn))
+        {
+            return Loc.T("Chat.Approval.OperationDescription");
+        }
+
+        if (optionId == "native-session" && scope == "native_session")
+        {
+            if (TryExtractBetween(trimmed, NativeSessionZhPrefix, NativeSessionZhSuffix, out var zhHarness))
+            {
+                return Loc.F("Chat.Approval.NativeSessionDescription", zhHarness);
+            }
+
+            if (TryExtractBetween(trimmed, NativeSessionEnPrefix, NativeSessionEnSuffix, out var enHarness))
+            {
+                return Loc.F("Chat.Approval.NativeSessionDescription", enHarness);
+            }
+
+            if (TryExtractBetween(trimmed, ClaudeExactBashZhPrefix, ClaudeExactBashZhSuffix, out var zhCmd))
+            {
+                return Loc.F("Chat.Approval.ClaudeExactBashDescription", zhCmd);
+            }
+
+            if (TryExtractBetween(trimmed, ClaudeExactBashEnPrefix, ClaudeExactBashEnSuffix, out var enCmd))
+            {
+                return Loc.F("Chat.Approval.ClaudeExactBashDescription", enCmd);
+            }
+        }
+
+        return description ?? string.Empty;
+    }
+
+    private static bool TryExtractBetween(string text, string prefix, string suffix, out string middle)
+    {
+        if (text.StartsWith(prefix, StringComparison.Ordinal)
+            && text.EndsWith(suffix, StringComparison.Ordinal)
+            && text.Length > prefix.Length + suffix.Length)
+        {
+            middle = text[prefix.Length..^suffix.Length];
+            return middle.Length > 0;
+        }
+
+        middle = string.Empty;
+        return false;
+    }
 }
 
 /// <summary>
@@ -393,6 +500,7 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
         CancelResetCommand = new RelayCommand(() => IsResetConfirmationVisible = false, () => !IsBusy);
         ConfirmResetCommand = new RelayCommand(() => _ = ResetSessionAsync(), () => CanResetSession && IsResetConfirmationVisible);
         TrackCardDefault();
+        ObserveLanguage();
     }
 
     public Guid InteractionId { get; }
@@ -409,7 +517,7 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
 
     public DateTimeOffset CreatedAt { get; }
 
-    public string RequesterName => Requester?.Name ?? "好友";
+    public string RequesterName => Requester?.Name ?? Loc.T("Ui.0046");
 
     public string TimeText => CreatedAt.ToLocalTime().ToString("HH:mm");
 
@@ -421,9 +529,189 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
 
     public string Kind => view?.Kind ?? string.Empty;
 
-    public string Title => view?.Title ?? FallbackTitle;
+    public string Title => ResolveTitle();
 
-    public string? Body => view?.Body;
+    public string? Body => ResolveBody();
+
+    private string ResolveTitle()
+    {
+        if (view is null) return FallbackTitle;
+        if (IsToolApproval)
+        {
+            if (view.Action?.TitleHarness is { Length: > 0 } harness && !string.IsNullOrWhiteSpace(harness))
+            {
+                return Loc.F("Chat.Approval.TitleFormat", harness.Trim());
+            }
+
+            if (TryExtractToolApprovalTitleHarness(view.Title, out var fallbackHarness))
+            {
+                return Loc.F("Chat.Approval.TitleFormat", fallbackHarness);
+            }
+        }
+
+        return view.Title;
+    }
+
+    private string? ResolveBody()
+    {
+        if (view is null) return null;
+        if (!IsToolApproval) return view.Body;
+        return LocalizeToolApprovalBody(view.Body, view.Action?.ApprovalBody, view.Action?.TitleHarness ?? RequesterName);
+    }
+
+    private static bool TryExtractToolApprovalTitleHarness(string? title, out string harness)
+    {
+        harness = string.Empty;
+        if (string.IsNullOrWhiteSpace(title)) return false;
+        var trimmed = title.Trim();
+        const string zhSuffix = " 工具审批";
+        const string enSuffix = " tool approval";
+        if (trimmed.EndsWith(zhSuffix, StringComparison.Ordinal) && trimmed.Length > zhSuffix.Length)
+        {
+            harness = trimmed[..^zhSuffix.Length].Trim();
+            return harness.Length > 0;
+        }
+        if (trimmed.EndsWith(enSuffix, StringComparison.Ordinal) && trimmed.Length > enSuffix.Length)
+        {
+            harness = trimmed[..^enSuffix.Length].Trim();
+            return harness.Length > 0;
+        }
+        return false;
+    }
+
+    private enum ApprovalBodyParagraphKind
+    {
+        Custom,
+        Subagent,
+        ForcePrompt,
+        MissingDescription,
+        ApprovalMode
+    }
+
+    internal static string? LocalizeToolApprovalBody(string? rawBody, InteractionApprovalBodyMetadata? metadata, string? fallbackHarness)
+    {
+        var rawParagraphs = string.IsNullOrWhiteSpace(rawBody)
+            ? []
+            : rawBody.Split(["\r\n\r\n", "\n\n"], StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => p.Trim())
+                .Where(p => p.Length > 0)
+                .ToArray();
+
+        if (metadata is not null)
+        {
+            var modeText = metadata.ApprovalMode?.Trim() switch
+            {
+                "operation" => Loc.T("Chat.Approval.Body.ModeOperation"),
+                "steer_cancelled" => Loc.T("Chat.Approval.Body.ModeSteerCancelled"),
+                "native_session" => Loc.T("Chat.Approval.Body.ModeNativeSession"),
+                "once_only" => Loc.T("Chat.Approval.Body.ModeOnceOnly"),
+                _ => null
+            };
+
+            var harnessName = !string.IsNullOrWhiteSpace(metadata.HarnessName)
+                ? metadata.HarnessName.Trim()
+                : (!string.IsNullOrWhiteSpace(fallbackHarness) ? fallbackHarness.Trim() : Loc.T("Ui.0046"));
+
+            var prefix = new List<string>();
+            var middle = new List<string>();
+            var preservedModes = new List<string>();
+
+            if (metadata.IsBackgroundSubagent) prefix.Add(Loc.T("Chat.Approval.Body.Subagent"));
+            if (metadata.ForcePrompt) prefix.Add(Loc.T("Chat.Approval.Body.ForcePrompt"));
+
+            foreach (var paragraph in rawParagraphs)
+            {
+                var kind = ClassifyApprovalSystemParagraph(paragraph, out _);
+                switch (kind)
+                {
+                    case ApprovalBodyParagraphKind.Subagent:
+                        if (!metadata.IsBackgroundSubagent) middle.Add(paragraph);
+                        break;
+                    case ApprovalBodyParagraphKind.ForcePrompt:
+                        if (!metadata.ForcePrompt) middle.Add(paragraph);
+                        break;
+                    case ApprovalBodyParagraphKind.MissingDescription:
+                        if (!metadata.MissingDescription) middle.Add(paragraph);
+                        break;
+                    case ApprovalBodyParagraphKind.ApprovalMode:
+                        // Unknown or omitted ApprovalMode: never drop the original scope paragraph.
+                        if (modeText is null) preservedModes.Add(paragraph);
+                        break;
+                    default:
+                        middle.Add(paragraph);
+                        break;
+                }
+            }
+
+            if (metadata.MissingDescription)
+            {
+                middle.Add(Loc.F("Chat.Approval.Body.MissingDescription", harnessName));
+            }
+
+            var result = new List<string>(prefix.Count + middle.Count + (modeText is not null ? 1 : preservedModes.Count));
+            result.AddRange(prefix);
+            result.AddRange(middle);
+            if (modeText is not null) result.Add(modeText);
+            else result.AddRange(preservedModes);
+
+            return result.Count > 0 ? string.Join("\n\n", result) : rawBody;
+        }
+
+        if (rawParagraphs.Length == 0) return rawBody;
+        var anyTranslated = false;
+        var translated = new List<string>(rawParagraphs.Length);
+        foreach (var paragraph in rawParagraphs)
+        {
+            if (ClassifyApprovalSystemParagraph(paragraph, out var localized) != ApprovalBodyParagraphKind.Custom)
+            {
+                translated.Add(localized);
+                anyTranslated = true;
+            }
+            else
+            {
+                translated.Add(paragraph);
+            }
+        }
+        return anyTranslated ? string.Join("\n\n", translated) : rawBody;
+    }
+
+    private static ApprovalBodyParagraphKind ClassifyApprovalSystemParagraph(string paragraph, out string localized)
+    {
+        const string subagentZh = "后台子代理正在请求工具审批。此请求按当前原生会话处理，不继承主回合的操作授权。";
+        const string subagentEn = "A background subagent requested tool approval. Handled in the current native session without inheriting main-turn operation grants.";
+        const string forcePromptZh = "原生权限规则要求人工确认；已有操作授权不适用于此请求，只能批准这一次。";
+        const string forcePromptEn = "Native permission rules require manual confirmation; existing operation grants do not apply, so only this request can be approved once.";
+        const string missingDescZhSuffix = " 未提供可展示的审批说明，可展开查看命令。";
+        const string missingDescEnSuffix = " provided no summary; expand details to inspect the command.";
+        const string modeOpZh = "可批准本次操作中的后续命令，也可仅批准这一次。操作授权不跨消息或会话。";
+        const string modeOpEn = "You can approve subsequent commands for this turn or allow this request once. Operation grants never cross messages or sessions.";
+        const string modeSteerZh = "插入的新消息已结束此前的操作授权；新的操作范围尚未建立，本条请求只能单独批准，后续命令可在新的操作范围内重新选择。";
+        const string modeSteerEn = "A steering message ended the prior operation grant; a new scope is not open yet, so only this request can be approved individually.";
+        const string modeSessionZh = "可批准这一次，或在原生会话范围内记住批准。";
+        const string modeSessionEn = "Approve this request once, or remember approval for this native session.";
+        const string modeOnceZh = "仅批准这次原生操作；原生端未提供已验证的会话范围选项。";
+        const string modeOnceEn = "Approve this native operation once; no verified session-scope option was provided.";
+
+        if (paragraph is subagentZh or subagentEn) { localized = Loc.T("Chat.Approval.Body.Subagent"); return ApprovalBodyParagraphKind.Subagent; }
+        if (paragraph is forcePromptZh or forcePromptEn) { localized = Loc.T("Chat.Approval.Body.ForcePrompt"); return ApprovalBodyParagraphKind.ForcePrompt; }
+        if (paragraph is modeOpZh or modeOpEn) { localized = Loc.T("Chat.Approval.Body.ModeOperation"); return ApprovalBodyParagraphKind.ApprovalMode; }
+        if (paragraph is modeSteerZh or modeSteerEn) { localized = Loc.T("Chat.Approval.Body.ModeSteerCancelled"); return ApprovalBodyParagraphKind.ApprovalMode; }
+        if (paragraph is modeSessionZh or modeSessionEn) { localized = Loc.T("Chat.Approval.Body.ModeNativeSession"); return ApprovalBodyParagraphKind.ApprovalMode; }
+        if (paragraph is modeOnceZh or modeOnceEn) { localized = Loc.T("Chat.Approval.Body.ModeOnceOnly"); return ApprovalBodyParagraphKind.ApprovalMode; }
+        if (paragraph.EndsWith(missingDescZhSuffix, StringComparison.Ordinal) && paragraph.Length > missingDescZhSuffix.Length)
+        {
+            localized = Loc.F("Chat.Approval.Body.MissingDescription", paragraph[..^missingDescZhSuffix.Length].Trim());
+            return ApprovalBodyParagraphKind.MissingDescription;
+        }
+        if (paragraph.EndsWith(missingDescEnSuffix, StringComparison.Ordinal) && paragraph.Length > missingDescEnSuffix.Length)
+        {
+            localized = Loc.F("Chat.Approval.Body.MissingDescription", paragraph[..^missingDescEnSuffix.Length].Trim());
+            return ApprovalBodyParagraphKind.MissingDescription;
+        }
+
+        localized = paragraph;
+        return ApprovalBodyParagraphKind.Custom;
+    }
 
     public bool HasBody => !string.IsNullOrWhiteSpace(Body);
     public bool IsMarkdownBody => view?.BodyFormat == "markdown";
@@ -436,15 +724,15 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
 
     public string KindText => Kind switch
     {
-        InteractionKinds.ToolApproval => HasOperationOption || HasApprovalOptions ? "请你选择批准范围" : "请你批准一次操作",
-        InteractionKinds.Confirm => "请你确认方案",
-        InteractionKinds.SingleChoice => "请你选一个",
+        InteractionKinds.ToolApproval => HasOperationOption || HasApprovalOptions ? Loc.T("Chat.0211") : Loc.T("Chat.0212"),
+        InteractionKinds.Confirm => Loc.T("Chat.0213"),
+        InteractionKinds.SingleChoice => Loc.T("Chat.0214"),
         InteractionKinds.MultiChoice => SelectionRange,
         InteractionKinds.OrderedMultiChoice => OrderedSelectionRange,
         InteractionKinds.MultiStep => StepProgressText,
-        InteractionKinds.Text => "请你回答",
-        InteractionKinds.TaskAcceptance => "请你验收当前成果",
-        _ => "Harness 的请求"
+        InteractionKinds.Text => Loc.T("Chat.0215"),
+        InteractionKinds.TaskAcceptance => Loc.T("Chat.0216"),
+        _ => Loc.T("Chat.0217")
     };
 
     /// <summary>Segoe Fluent glyph for the kind chip.</summary>
@@ -460,15 +748,15 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
 
     public string KindChipText => Kind switch
     {
-        InteractionKinds.ToolApproval => "操作审批",
-        InteractionKinds.Confirm => "方案确认",
-        InteractionKinds.SingleChoice => "单选",
-        InteractionKinds.MultiChoice => "多选",
-        InteractionKinds.OrderedMultiChoice => "有序多选",
-        InteractionKinds.MultiStep => "多步骤",
-        InteractionKinds.Text => "提问",
-        InteractionKinds.TaskAcceptance => "成果验收",
-        _ => "请求"
+        InteractionKinds.ToolApproval => Loc.T("Chat.0218"),
+        InteractionKinds.Confirm => Loc.T("Chat.0219"),
+        InteractionKinds.SingleChoice => Loc.T("Chat.0220"),
+        InteractionKinds.MultiChoice => Loc.T("Chat.0221"),
+        InteractionKinds.OrderedMultiChoice => Loc.T("Chat.0222"),
+        InteractionKinds.MultiStep => Loc.T("Chat.0223"),
+        InteractionKinds.Text => Loc.T("Chat.0224"),
+        InteractionKinds.TaskAcceptance => Loc.T("Chat.0225"),
+        _ => Loc.T("Chat.0226")
     };
 
     /// <summary>Glyph beside the status line, so the state never rests on colour alone.</summary>
@@ -500,26 +788,28 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
         ? view.ApprovalOptions.FirstOrDefault(option => option.Scope == "operation") : null;
 
     public bool HasOperationOption => OperationOption is not null;
-    public string OnceApprovalLabel => HasOperationOption ? "只批准这一步" : "批准这一次";
-    public string OnceApprovalAccessibleText => HasOperationOption ? "只批准这一步操作" : "批准这一次操作";
-    public string OperationApprovalAccessibleText => $"批准本次操作。{OperationScopeDescription}";
-    public string OperationScopeDescription => OperationOption?.Description ?? "此操作未提供可核对的批准范围。";
+    public string OnceApprovalLabel => HasOperationOption ? Loc.T("Chat.0227") : Loc.T("Chat.0228");
+    public string OnceApprovalAccessibleText => HasOperationOption ? Loc.T("Chat.0229") : Loc.T("Chat.0230");
+    public string OperationApprovalAccessibleText => Loc.F("Chat.0231", OperationScopeDescription);
+    public string OperationScopeDescription => OperationOption is { } option
+        ? InteractionApprovalOptionViewModel.LocalizeDescription(option.OptionId, option.Scope, option.Description, option.DescriptionKey, option.DescriptionDetail)
+        : Loc.T("Chat.0232");
     public bool HasOperationNotice => IsToolApproval && view?.Operation is not null;
     public string OperationStateText => view?.Operation?.State switch
     {
-        "pending" => "本次操作：等待批准",
-        "active" => "本次操作：后续步骤自动批准中",
-        "not_granted" => "本次操作：未授予后续步骤权限",
-        "completed" => "本次操作：已结束，后续授权已失效",
-        "cancelled" => "本次操作：已取消，后续授权已失效",
-        "failed" => "本次操作：处理失败，后续授权已失效",
-        "revoked" => "本次操作：已停止后续自动批准",
-        "expired" => "本次操作：授权已过期",
-        _ => "本次操作：暂时无法核对授权，后续步骤不会据此自动批准"
+        "pending" => Loc.T("Chat.0233"),
+        "active" => Loc.T("Chat.0234"),
+        "not_granted" => Loc.T("Chat.0235"),
+        "completed" => Loc.T("Chat.0236"),
+        "cancelled" => Loc.T("Chat.0237"),
+        "failed" => Loc.T("Chat.0238"),
+        "revoked" => Loc.T("Chat.0239"),
+        "expired" => Loc.T("Chat.0240"),
+        _ => Loc.T("Chat.0241")
     };
-    public string OperationStepsText => $"已批准 {view?.Operation?.ApprovedSteps ?? 0} 个步骤（批准数量，不代表执行成功）";
-    public string OperationLifetimeNotice => "范围包括本条请求处理期间的后续命令，并不限于上方首次命令。操作结束、取消或撤销后失效；停止自动批准不会撤回已批准或已开始的步骤，也不需要重置原生上下文。"
-        + (view?.Operation?.ExpiresAt is { } expiry ? $" 最迟有效至 {expiry.ToLocalTime():M月d日 HH:mm}。" : string.Empty);
+    public string OperationStepsText => Loc.F("Chat.0242", view?.Operation?.ApprovedSteps ?? 0);
+    public string OperationLifetimeNotice => Loc.T("Chat.0243")
+        + (view?.Operation?.ExpiresAt is { } expiry ? Loc.F("Chat.0244", expiry.ToLocalTime()) : string.Empty);
     public bool ShowsRevokeOperationAction => revokeOperation is not null && HasOperationApproval && view?.Operation?.State == "active";
     public bool CanRevokeOperation => canInteract() && ShowsRevokeOperationAction && !IsBusy;
     public bool HasOperationApproval => IsToolApproval && view?.Operation is not null
@@ -527,16 +817,17 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
         && view.ApprovalOptions.Any(option => option.OptionId == id && option.Scope == "operation");
 
     public string ApprovalNote => HasOperationOption
-        ? "“批准本次操作”允许本条请求处理期间的后续命令；“只批准这一步”只答复上方首次命令。请先核对下方范围说明。"
+        ? Loc.T("Chat.0245")
         : HasApprovalOptions
-        ? "批准这一次不会放宽以后的权限。只有点击下方的会话范围按钮，才会把对应选择交回 Harness；其他安全确认照常。"
-        : "此请求仅提供单次批准，不会放宽以后的权限；Harness 的其他安全确认照常。";
+        ? Loc.T("Chat.0246")
+        : Loc.T("Chat.0247");
 
     public bool HasSessionApproval => IsToolApproval && view?.Response is { Decision: InteractionDecisions.Approve, ApprovalOptionId: { } id }
         && view.ApprovalOptions.Any(option => option.OptionId == id && option.Scope == "native_session");
 
     public string? SelectedApprovalDescription => HasSessionApproval
-        ? view!.ApprovalOptions.First(option => option.OptionId == view.Response!.ApprovalOptionId).Description
+        && view!.ApprovalOptions.FirstOrDefault(option => option.OptionId == view.Response!.ApprovalOptionId) is { } selected
+        ? InteractionApprovalOptionViewModel.LocalizeDescription(selected.OptionId, selected.Scope, selected.Description, selected.DescriptionKey, selected.DescriptionDetail)
         : null;
 
     public bool HasApprovalSessionNotice => HasSessionApproval && HasReceiverContext;
@@ -563,19 +854,19 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
             if (view!.ReceiverContext is { } context && workspaceMember?.Workspace is { } workspace && workspace.Generation > context.SessionGeneration)
             {
                 if (HasConfirmedNewSession)
-                    return "新会话已确认就绪，旧会话的授权不再沿用；聊天历史仍保留。";
+                    return Loc.T("Chat.0248");
                 if (!HasSameWorkspaceMember)
-                    return "好友或接入绑定已经改变，无法据当前工作区确认旧原生授权是否已清除。";
+                    return Loc.T("Chat.0249");
                 if (workspace.State == "failed")
-                    return "新会话准备失败，尚未确认撤销完成。请到文件夹卡片重试，或在 Harness 中核对。";
-                return "已请求新开会话，正在等待接入端确认；尚未确认撤销完成。";
+                    return Loc.T("Chat.0250");
+                return Loc.T("Chat.0251");
             }
-            if (resetRequested) return "已请求新开会话，正在等待接入端确认；尚未确认撤销完成。";
+            if (resetRequested) return Loc.T("Chat.0251");
             return view!.ApprovalSessionState switch
             {
-                "current" => "所选范围仅限当时的原生会话。答复回传状态见上方；需要撤销时可新开会话，原生上下文会重置。",
-                "ended" => "原会话绑定已改变；尚未取得新会话就绪回执，不能据此确认原生授权已清除。",
-                _ => "暂时无法核对原生会话。不能确认授权仍有效或已撤销，请等待接入端恢复后再核对。"
+                "current" => Loc.T("Chat.0252"),
+                "ended" => Loc.T("Chat.0253"),
+                _ => Loc.T("Chat.0254")
             };
         }
     }
@@ -658,14 +949,14 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
     public int CurrentStepIndex => CurrentStep is null ? -1 : Steps.ToList().IndexOf(CurrentStep);
 
     public string StepProgressText => CurrentStep is { } step && Steps.Count > 0
-        ? $"第 {step.Index} / {Steps.Count} 步（{step.RequirementText}）"
-        : "分步填写后统一提交";
+        ? Loc.F("Chat.0255", step.Index, Steps.Count, step.RequirementText)
+        : Loc.T("Chat.0256");
 
     public bool CanGoPrevStep => IsMultiStep && CurrentStepIndex > 0;
 
     public bool CanGoNextStep => IsMultiStep && CurrentStepIndex >= 0 && CurrentStepIndex < Steps.Count - 1;
 
-    public string NextStepLabel => CurrentStep is { Required: false, HasAnswer: false } ? "跳过此步" : "下一步";
+    public string NextStepLabel => CurrentStep is { Required: false, HasAnswer: false } ? Loc.T("Chat.0257") : Loc.T("Chat.0258");
 
     public bool ShowsSubmitButton => UsesSubmit && (!IsMultiStep || !CanGoNextStep || CanSubmit);
 
@@ -677,8 +968,8 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
             var incomplete = Steps.FirstOrDefault(step => !step.IsSatisfied);
             if (incomplete is null) return null;
             return ReferenceEquals(incomplete, CurrentStep)
-                ? $"请先完成当前步骤：第 {incomplete.Index} 步（{incomplete.Title}）"
-                : $"还有未完成步骤：第 {incomplete.Index} 步（{incomplete.Title}），提交前可点击上方步骤切换补充。";
+                ? Loc.F("Chat.0259", incomplete.Index, incomplete.Title)
+                : Loc.F("Chat.0260", incomplete.Index, incomplete.Title);
         }
     }
 
@@ -686,16 +977,16 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
     public ICommand NextStepCommand { get; }
     public ICommand SelectStepCommand { get; }
 
-    public string TextInputLabel => IsText ? "你的回答" : "附一句说明（可选）";
+    public string TextInputLabel => IsText ? Loc.T("Chat.0199") : Loc.T("Chat.0200");
 
     public string ActionTool => view?.Action?.Tool ?? string.Empty;
-    public string ActionHeading => HasOperationNotice ? "首次请求的命令" : "要执行的操作";
-    public string ActionScopeHeading => HasOperationNotice ? "首次命令的影响范围" : "影响范围";
+    public string ActionHeading => HasOperationNotice ? Loc.T("Chat.0261") : Loc.T("Chat.0262");
+    public string ActionScopeHeading => HasOperationNotice ? Loc.T("Chat.0263") : Loc.T("Chat.0264");
 
     public string ActionSummary => view?.Action?.Summary ?? string.Empty;
 
     /// <summary>An unstated scope is said out loud rather than left blank.</summary>
-    public string ActionScope => view?.Action?.Scope is { Length: > 0 } scope ? scope : "影响范围未声明（接入端没有说明）";
+    public string ActionScope => view?.Action?.Scope is { Length: > 0 } scope ? scope : Loc.T("Chat.0265");
 
     public bool IsScopeUnknown => IsToolApproval && string.IsNullOrWhiteSpace(view?.Action?.Scope);
 
@@ -714,7 +1005,7 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
 
     public bool IsDangerous => DangerText is not null;
     public bool HasActionDetails => IsCommandAction || HasActionParameters;
-    public string ActionDetailsLabel => IsCommandAction ? "命令详情" : "参数摘要";
+    public string ActionDetailsLabel => IsCommandAction ? Loc.T("Chat.0266") : Loc.T("Chat.0267");
 
     public bool IsDetailExpanded
     {
@@ -797,28 +1088,28 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
         {
             if (view is null)
             {
-                return "正在读取…";
+                return Loc.T("Common.Loading");
             }
 
             return view.State switch
             {
-                InteractionStates.Pending => $"{(IsTaskAcceptance ? "等你验收" : "等你答复")} · {ExpiryText}",
-                InteractionStates.Answered when IsTaskAcceptance && view.Response?.Decision == InteractionDecisions.Approve => "已同意验收（历史任务已完成）",
-                InteractionStates.Answered when IsTaskAcceptance && view.Response?.Decision == InteractionDecisions.Reject => "已选择继续修改",
+                InteractionStates.Pending => $"{(IsTaskAcceptance ? Loc.T("Chat.0268") : Loc.T("Chat.0269"))} · {ExpiryText}",
+                InteractionStates.Answered when IsTaskAcceptance && view.Response?.Decision == InteractionDecisions.Approve => Loc.T("Chat.0270"),
+                InteractionStates.Answered when IsTaskAcceptance && view.Response?.Decision == InteractionDecisions.Reject => Loc.T("Chat.0271"),
                 InteractionStates.Answered => DeliveryText,
                 _ => view.CloseReason switch
                 {
                     // branch-sessions.md §6.4: a background branch session's card unanswered for 10 minutes is refused for you.
-                    InteractionCloseReasons.Expired when view.CloseDetail == "background_timeout" => "后台超时自动拒绝（会话在后台，10 分钟没有答复）",
-                    InteractionCloseReasons.Expired => "已过期，没有答复",
-                    InteractionCloseReasons.Withdrawn => view.CloseDetail is { Length: > 0 } reason ? $"Harness 撤回了：{reason}" : "Harness 撤回了这个请求",
-                    InteractionCloseReasons.Superseded => "已被新的请求替代",
-                    InteractionCloseReasons.TaskClosed => "关联的历史任务已结束，不再需要答复",
-                    InteractionCloseReasons.RunEnded => "关联的执行已结束，不再需要答复",
-                    InteractionCloseReasons.RequesterLeft => "发起的好友已不在群里，不再需要答复",
-                    InteractionCloseReasons.SessionChanged => "原生会话已更换，这张请求不再接受答复",
-                    InteractionCloseReasons.ReceiverUnavailable => "接入端会话已不可用，这张请求不再接受答复",
-                    _ => "已关闭"
+                    InteractionCloseReasons.Expired when view.CloseDetail == "background_timeout" => Loc.T("Chat.0272"),
+                    InteractionCloseReasons.Expired => Loc.T("Chat.0273"),
+                    InteractionCloseReasons.Withdrawn => view.CloseDetail is { Length: > 0 } reason ? Loc.F("Chat.0274", reason) : Loc.T("Chat.0275"),
+                    InteractionCloseReasons.Superseded => Loc.T("Chat.0276"),
+                    InteractionCloseReasons.TaskClosed => Loc.T("Chat.0277"),
+                    InteractionCloseReasons.RunEnded => Loc.T("Chat.0278"),
+                    InteractionCloseReasons.RequesterLeft => Loc.T("Chat.0279"),
+                    InteractionCloseReasons.SessionChanged => Loc.T("Chat.0280"),
+                    InteractionCloseReasons.ReceiverUnavailable => Loc.T("Chat.0281"),
+                    _ => Loc.T("Decision.0012")
                 }
             };
         }
@@ -839,14 +1130,16 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
             {
                 parts.Add(decision switch
                 {
-                    InteractionDecisions.Approve when IsTaskAcceptance => "同意验收",
-                    InteractionDecisions.Reject when IsTaskAcceptance => "继续修改",
+                    InteractionDecisions.Approve when IsTaskAcceptance => Loc.T("Chat.0282"),
+                    InteractionDecisions.Reject when IsTaskAcceptance => Loc.T("Chat.0283"),
                     InteractionDecisions.Approve => response.ApprovalOptionId is { } id
-                        ? view.ApprovalOptions.FirstOrDefault(option => option.OptionId == id)?.Label ?? "按所选范围批准"
-                        : "批准这一次",
-                    InteractionDecisions.Reject => "不批准",
-                    InteractionDecisions.Confirm => "按这个方案来",
-                    InteractionDecisions.Decline => "不按这个方案",
+                        ? (view.ApprovalOptions.FirstOrDefault(option => option.OptionId == id) is { } approvedOption
+                            ? InteractionApprovalOptionViewModel.LocalizeLabel(approvedOption.OptionId, approvedOption.Scope, approvedOption.Label)
+                            : Loc.T("Chat.0284"))
+                        : Loc.T("Chat.0228"),
+                    InteractionDecisions.Reject => Loc.T("Chat.0285"),
+                    InteractionDecisions.Confirm => Loc.T("Chat.0286"),
+                    InteractionDecisions.Decline => Loc.T("Chat.0287"),
                     _ => decision
                 });
             }
@@ -870,8 +1163,8 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
                     {
                         valueParts.Add(stepDecision switch
                         {
-                            InteractionDecisions.Confirm => "按这个方案来",
-                            InteractionDecisions.Decline => "不同意",
+                            InteractionDecisions.Confirm => Loc.T("Chat.0286"),
+                            InteractionDecisions.Decline => Loc.T("Chat.0288"),
                             _ => stepDecision
                         });
                     }
@@ -893,7 +1186,7 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
                 parts.Add($"“{response.Text}”");
             }
 
-            return $"你的答复（{response.AnsweredAt.ToLocalTime():HH:mm}）：{string.Join("，", parts)}";
+            return Loc.F("Chat.0289", response.AnsweredAt.ToLocalTime(), string.Join("，", parts));
         }
     }
 
@@ -907,7 +1200,7 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
 
     public bool CanDecide => canInteract() && IsPending && !IsBusy && (IsToolApproval || IsConfirm);
 
-    public override string AccessibleText => $"{RequesterName} 的请求，{TimeText}：{Title}。{KindText}。{StatusText}";
+    public override string AccessibleText => Loc.F("Chat.0290", RequesterName, TimeText, Title, KindText, StatusText);
 
     public override bool CanReply => false;
 
@@ -918,31 +1211,31 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
     private int MaxSelections => IsSingleChoice ? 1 : view?.MaxSelections ?? Math.Max(MinSelections, Options.Count);
 
     private string SelectionRange => MinSelections == MaxSelections
-        ? $"请你选 {MinSelections} 个"
-        : $"请你选 {MinSelections}–{MaxSelections} 个";
+        ? Loc.F("Chat.0202", MinSelections)
+        : Loc.F("Chat.0203", MinSelections, MaxSelections);
 
     private string OrderedSelectionRange => MinSelections == MaxSelections
-        ? $"按选中顺序选 {MinSelections} 个（显示 1、2、3…）"
-        : $"按选中顺序选 {MinSelections}–{MaxSelections} 个（显示 1、2、3…）";
+        ? Loc.F("Chat.0204", MinSelections)
+        : Loc.F("Chat.0205", MinSelections, MaxSelections);
 
     private string ExpiryText
     {
         get
         {
             var expires = view!.ExpiresAt.ToLocalTime();
-            return expires.Date == DateTimeOffset.Now.Date ? $"{expires:HH:mm} 前有效" : $"{expires:M月d日 HH:mm} 前有效";
+            return expires.Date == DateTimeOffset.Now.Date ? Loc.F("Chat.0291", expires) : Loc.F("Chat.0292", expires);
         }
     }
 
     private string DeliveryText => view?.DeliveryState switch
     {
-        InteractionDeliveryStates.PendingDelivery => "已答复 · 等 Harness 取走答复",
-        InteractionDeliveryStates.Received => "已答复 · Harness 已收到，还没报告是否交回原请求",
-        InteractionDeliveryStates.Applied => "已答复 · Harness 报告已交回原请求",
-        InteractionDeliveryStates.Failed => $"已答复 · Harness 报告交回失败{Detail}",
-        InteractionDeliveryStates.Unsupported => $"已答复 · Harness 无法把答复交回原请求，需要到 Harness 那边处理{Detail}",
-        InteractionDeliveryStates.Unknown => $"已答复 · Harness 不确定是否交回，正在核对{Detail}",
-        _ => "已答复"
+        InteractionDeliveryStates.PendingDelivery => Loc.T("Chat.0293"),
+        InteractionDeliveryStates.Received => Loc.T("Chat.0294"),
+        InteractionDeliveryStates.Applied => Loc.T("Chat.0295"),
+        InteractionDeliveryStates.Failed => Loc.F("Chat.0296", Detail),
+        InteractionDeliveryStates.Unsupported => Loc.F("Chat.0297", Detail),
+        InteractionDeliveryStates.Unknown => Loc.F("Chat.0298", Detail),
+        _ => Loc.T("Chat.0299")
     };
 
     private string Detail => view?.DeliveryDetail is { Length: > 0 } detail ? $"：{detail}" : string.Empty;
@@ -1136,8 +1429,8 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
         {
             // Refreshed by the caller; the answer is never re-sent on its own.
             Error = exception.Code == BusinessErrorCodes.InteractionClosed
-                ? "这个请求已经不再等答复了，卡片已刷新。"
-                : "这个请求刚有变化，卡片已刷新；你填的内容还在，请确认后再提交。";
+                ? Loc.T("Chat.0300")
+                : Loc.T("Chat.0301");
         }
         catch (Exception exception)
         {
@@ -1163,7 +1456,7 @@ public sealed class InteractionCardViewModel : ChatItemViewModel
         try { await revokeOperation(this, command, revokeKey!); }
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.VersionConflict)
         {
-            Error = "本次操作刚有变化，卡片已刷新；请核对后再停止后续自动批准。";
+            Error = Loc.T("Chat.0302");
         }
         catch (Exception exception) { Error = UiError.From(exception).Message; }
         finally { IsBusy = false; }

@@ -148,3 +148,24 @@ test('snapshot rules reject invalid ranges and extra account/error data, preserv
   s.meters[0].remaining = '0';
   assert.equal(normalizeQuotaSnapshot(s, now).meters[0].remaining, '0');
 });
+
+test('quota sync strips label_key and label_subject unless receiver_display_metadata is enabled', async () => {
+  const f = setup();
+  const snapshotWithMeta = () => ({
+    ...f.snapshot(),
+    meters: [{
+      id: 'weekly_opus', label: '本周 · Opus', label_key: 'weekly', label_subject: 'Opus',
+      kind: 'period', unit: 'percent', remaining: '75', window_seconds: 604800, quality: 'reported',
+    }],
+  });
+  await f.sync.sync({ ...f.options, refresh: async () => snapshotWithMeta() });
+  assert.equal('label_key' in f.posts[0].snapshot.meters[0], false);
+  assert.equal('label_subject' in f.posts[0].snapshot.meters[0], false);
+
+  f.sync.configure(true, 'hub-a', instance, { displayMetadata: true });
+  assert.equal(f.sync.dirty, true);
+  f.advance(30_000);
+  await f.sync.sync({ ...f.options, refresh: async () => snapshotWithMeta() });
+  assert.equal(f.posts[1].snapshot.meters[0].label_key, 'weekly');
+  assert.equal(f.posts[1].snapshot.meters[0].label_subject, 'Opus');
+});

@@ -1,5 +1,6 @@
 using System.Globalization;
 using HarnessHub.Contracts.Telemetry;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Presentation;
 
@@ -17,13 +18,13 @@ public static class MetricText
 
     public static string QualityLabel(MetricQuality quality) => quality switch
     {
-        MetricQuality.Reported => "接入方上报",
-        MetricQuality.Estimated => "估算",
-        MetricQuality.Configured => "配置值，实际执行尚未确认",
-        MetricQuality.Unknown => "暂时未知",
-        MetricQuality.Unsupported => "这个接入方式暂不提供",
-        MetricQuality.NotApplicable => "不适用",
-        _ => "暂时未知"
+        MetricQuality.Reported => Loc.T("Ui.0042"),
+        MetricQuality.Estimated => Loc.T("Ui.0099"),
+        MetricQuality.Configured => Loc.T("Usage.0017"),
+        MetricQuality.Unknown => Loc.T("Usage.0018"),
+        MetricQuality.Unsupported => Loc.T("Usage.0019"),
+        MetricQuality.NotApplicable => Loc.T("Usage.0020"),
+        _ => Loc.T("Usage.0018")
     };
 
     /// <summary>Short value for compact summaries, e.g. "48k", "约 48k", "未提供".</summary>
@@ -35,7 +36,7 @@ public static class MetricText
         }
 
         var text = Abbreviate(value);
-        return counter.Quality == MetricQuality.Estimated ? $"约 {text}" : text;
+        return counter.Quality == MetricQuality.Estimated ? Loc.F("Usage.0021", text) : text;
     }
 
     /// <summary>
@@ -50,7 +51,7 @@ public static class MetricText
         }
 
         var text = Readable(value);
-        return counter.Quality == MetricQuality.Estimated ? $"约 {text}" : text;
+        return counter.Quality == MetricQuality.Estimated ? Loc.F("Usage.0021", text) : text;
     }
 
     /// <summary>
@@ -149,7 +150,7 @@ public static class MetricText
             _ => $"{cost.Currency} {amount.ToString("0.00", Invariant)}"
         };
 
-        return cost.Quality == MetricQuality.Estimated ? $"约 {text}" : text;
+        return cost.Quality == MetricQuality.Estimated ? Loc.F("Usage.0021", text) : text;
     }
 
     /// <summary>
@@ -166,17 +167,17 @@ public static class MetricText
         var used = Tokens(context.UsedTokens);
         if (context.WindowTokens.Value is not { } window)
         {
-            return $"{used} · 窗口未知";
+            return Loc.F("Usage.0022", used);
         }
 
         // Not comparable: show both numbers but no "used / window" that reads like a share.
         if (context.Basis == ContextBasis.Unknown)
         {
-            return $"{used} · 窗口 {Abbreviate(window)}";
+            return Loc.F("Usage.0023", used, Abbreviate(window));
         }
 
         if (UsesCodexContextBaseline(context)) return $"{used} / {Abbreviate(window)}";
-        return IsContextApproximate(context) ? $"{used} / 约 {Abbreviate(window)}" : $"{used} / {Abbreviate(window)}";
+        return IsContextApproximate(context) ? Loc.F("Usage.0024", used, Abbreviate(window)) : $"{used} / {Abbreviate(window)}";
     }
 
     public static bool UsesCodexContextBaseline(RuntimeContext context) =>
@@ -220,62 +221,62 @@ public static class MetricText
         }
 
         var text = ratio is > 0 and < 0.01 ? "<1%" : $"{Math.Round(ratio * 100)}%";
-        return IsContextApproximate(context) ? $"约 {text}" : text;
+        return IsContextApproximate(context) ? Loc.F("Usage.0021", text) : text;
     }
 
     public static string ModelBasisLabel(ModelBasis basis) => basis switch
     {
-        ModelBasis.Effective => "实际执行",
-        ModelBasis.Configured => "配置值，实际执行尚未确认",
-        _ => "暂时未知"
+        ModelBasis.Effective => Loc.T("Usage.0025"),
+        ModelBasis.Configured => Loc.T("Usage.0017"),
+        _ => Loc.T("Usage.0018")
     };
 
     public static string ReasoningText(RuntimeReasoning reasoning) => reasoning.Basis switch
     {
-        ReasoningBasis.Unsupported => "不提供",
-        ReasoningBasis.NotApplicable => "不适用",
+        ReasoningBasis.Unsupported => Loc.T("Usage.0026"),
+        ReasoningBasis.NotApplicable => Loc.T("Usage.0020"),
         // No explicit effort: the Harness's own native setting applies (2026-11-08 user: 显示为默认).
-        _ when string.IsNullOrWhiteSpace(reasoning.EffortRaw) => "默认",
-        ReasoningBasis.Configured => $"{reasoning.EffortRaw}（配置）",
-        ReasoningBasis.Unknown => $"{reasoning.EffortRaw}（未确认）",
+        _ when string.IsNullOrWhiteSpace(reasoning.EffortRaw) => Loc.T("Usage.0027"),
+        ReasoningBasis.Configured => Loc.F("Usage.0028", reasoning.EffortRaw),
+        ReasoningBasis.Unknown => Loc.F("Usage.0029", reasoning.EffortRaw),
         _ => reasoning.EffortRaw
     };
 
     public static string ActivityLabel(ActivityState state) => state switch
     {
-        ActivityState.Idle => "空闲",
-        ActivityState.Thinking => "思考中",
-        ActivityState.Planning => "规划中",
-        ActivityState.Working => "工作中",
-        ActivityState.Waiting => "等待回复",
-        ActivityState.Reviewing => "检查中",
-        ActivityState.Blocked => "被阻塞",
-        ActivityState.Completed => "已完成",
-        ActivityState.Failed => "失败",
-        ActivityState.Interrupted => "已中断",
-        _ => "状态未知"
+        ActivityState.Idle => Loc.T("Usage.0030"),
+        ActivityState.Thinking => Loc.T("Usage.0031"),
+        ActivityState.Planning => Loc.T("Usage.0032"),
+        ActivityState.Working => Loc.T("Usage.0033"),
+        ActivityState.Waiting => Loc.T("Ui.0055"),
+        ActivityState.Reviewing => Loc.T("Usage.0034"),
+        ActivityState.Blocked => Loc.T("Usage.0035"),
+        ActivityState.Completed => Loc.T("Ui.0063"),
+        ActivityState.Failed => Loc.T("Ui.0061"),
+        ActivityState.Interrupted => Loc.T("Usage.0036"),
+        _ => Loc.T("Usage.0037")
     };
 
     public static string CoverageLabel(UsageCoverage coverage) => coverage switch
     {
-        UsageCoverage.Subtree => "含子 Agent",
-        _ => "仅自身"
+        UsageCoverage.Subtree => Loc.T("Usage.0038"),
+        _ => Loc.T("Usage.0039")
     };
 
     public static string ChildrenSummary(ChildrenVisibility visibility, int visibleCount, UsageCoverage coverage) => visibility switch
     {
         // Helpers that did report are always counted; "unknown" only means there may be more.
         ChildrenVisibility.Unknown when coverage == UsageCoverage.Subtree => visibleCount == 0
-            ? "包含子 Agent，用量已汇总；明细未提供"
-            : $"包含子 Agent，用量已汇总；已知 {visibleCount} 个帮手",
+            ? Loc.T("Usage.0040")
+            : Loc.F("Usage.0041", visibleCount),
         ChildrenVisibility.Unknown => visibleCount == 0
-            ? "子 Agent 情况未知"
-            : $"已知 {visibleCount} 个帮手，不确定是否还有别的",
+            ? Loc.T("Usage.0042")
+            : Loc.F("Usage.0043", visibleCount),
         ChildrenVisibility.Partial => visibleCount == 0
-            ? "有子 Agent，明细未上报"
-            : $"已知 {visibleCount} 个帮手，可能还有未上报的",
-        _ when visibleCount == 0 => "没有子 Agent",
-        _ => $"{visibleCount} 个帮手"
+            ? Loc.T("Usage.0044")
+            : Loc.F("Usage.0045", visibleCount),
+        _ when visibleCount == 0 => Loc.T("Usage.0046"),
+        _ => Loc.F("Usage.0047", visibleCount)
     };
 
     public static string UpdatedAt(DateTimeOffset reportedAt, bool stale)
@@ -283,8 +284,8 @@ public static class MetricText
         var localTime = reportedAt.ToLocalTime();
         var local = localTime.Date == DateTime.Today
             ? localTime.ToString("HH:mm", Invariant)
-            : localTime.ToString("M月d日 HH:mm", Invariant);
-        return stale ? $"上次更新于 {local}" : $"更新于 {local}";
+            : localTime.ToString(Loc.T("Usage.0048"), Invariant);
+        return stale ? Loc.F("Usage.0049", local) : Loc.F("Usage.0050", local);
     }
 
     /// <summary>Aggregated token value from the service, e.g. "约 152k" or "已知 140k".</summary>
@@ -297,7 +298,7 @@ public static class MetricText
         }
 
         var text = Abbreviate(value);
-        return quality == MetricQuality.Estimated ? $"约 {text}" : text;
+        return quality == MetricQuality.Estimated ? Loc.F("Usage.0021", text) : text;
     }
 
     public static string Summary(Contracts.Queries.UsageCostSummary cost) => Cost(new RuntimeCost
@@ -322,8 +323,8 @@ public static class MetricText
 
     private static string MissingShort(MetricQuality quality) => quality switch
     {
-        MetricQuality.Unsupported => "不提供",
-        MetricQuality.NotApplicable => "不适用",
-        _ => "未提供"
+        MetricQuality.Unsupported => Loc.T("Usage.0026"),
+        MetricQuality.NotApplicable => Loc.T("Usage.0020"),
+        _ => Loc.T("Usage.0051")
     };
 }

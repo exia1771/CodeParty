@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { currentLang, runWithLang } from '../locale.mjs';
 import { OperationApproval } from '../operation-approval.mjs';
 
 const ids = Array.from({ length: 8 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
@@ -7,6 +8,19 @@ const receiverContext = { receiver_instance_id: ids[1], session_generation: 2, s
 const action = step => ({ tool: 'command', summary: `synthetic command ${step}`, scope: '/synthetic', parameters_summary: null,
   fingerprint: step.toString(16).padStart(64, '0') });
 const deferred = () => Promise.withResolvers();
+
+test('operation approval option text follows active language (zh-CN and en)', () => {
+  const { grant } = fixture();
+  const digest = action(1).fingerprint;
+  const zhOption = runWithLang('zh-CN', () => grant.option(digest));
+  const enOption = runWithLang('en', () => grant.option(digest));
+  assert.match(zhOption.label, /批准本次操作/);
+  assert.match(zhOption.description, /不跨消息或会话/);
+  assert.match(enOption.label, /Approve for this turn/);
+  assert.match(enOption.description, /never spans messages or sessions/i);
+  assert.equal(zhOption.option_id, enOption.option_id);
+  assert.equal(zhOption.scope, enOption.scope);
+});
 
 test('an expired operation verified by the Hub requests fresh approval without executing under the old grant', async () => {
   const { grant, options } = fixture({ response: () => { throw Object.assign(new Error('Synthetic expiry'), { status: 422, code: 'INVALID_TRANSITION' }); } });
@@ -98,7 +112,7 @@ test('operation and option identities bind the source attempt, receiver context 
     nextSource.option(action(1).fingerprint), otherContext.option(action(1).fingerprint)];
   assert.equal(new Set(choices.map(choice => choice.fingerprint)).size, 5);
   assert.ok(choices.every(choice => choice.option_id === 'operation' && choice.scope === 'operation'));
-  assert.match(choices[0].description, /不跨消息或会话/);
+  assert.match(choices[0].description, currentLang() === 'zh-CN' ? /不跨消息或会话/ : /never spans messages or sessions/);
   assert.throws(() => grant.option('invalid'), { code: 'INVALID_OPERATION_FINGERPRINT' });
   assert.throws(() => new OperationApproval({ ...options, sourceEventId: null }), { code: 'INVALID_OPERATION_CONTEXT' });
 });
@@ -266,4 +280,12 @@ test('missing grant or non-command action cannot expand an operation authorizati
     assert.equal(cancelled, 1);
     assert.equal(commands.length, 0);
   }
+});
+
+test('operation option emits description_key only when displayMetadata is enabled', () => {
+  const { grant } = fixture();
+  const legacy = grant.option('a'.repeat(32));
+  assert.equal('description_key' in legacy, false);
+  const meta = grant.option('a'.repeat(32), { displayMetadata: true });
+  assert.equal(meta.description_key, 'operation');
 });

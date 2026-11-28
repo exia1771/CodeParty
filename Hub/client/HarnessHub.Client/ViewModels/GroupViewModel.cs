@@ -12,6 +12,7 @@ using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Contracts.Collaboration;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -118,6 +119,15 @@ public sealed partial class GroupViewModel : ObservableObject
             RaiseFolderLock();
         };
         InitializeApprovalRuns();
+        ObserveLanguage<GroupViewModel>(static self =>
+        {
+            self.OnPropertyChanged(nameof(ComposerHint));
+            self.OnPropertyChanged(nameof(LastTimeText));
+            self.OnPropertyChanged(nameof(LastPreview));
+            self.OnPropertyChanged(nameof(RailTipSummary));
+            self.OnPropertyChanged(nameof(FolderDisplayPath));
+            self.RaiseFolderLock();
+        });
         // 回复 (2026-11-02): a stored message opens its thread inline under itself and the main composer answers into
         // that thread; a stored reply is answered inside the same thread (one level, no nesting). Demo messages keep the
         // old inline quote in the main timeline.
@@ -676,7 +686,7 @@ public sealed partial class GroupViewModel : ObservableObject
     }
 
 
-    public string MembersSectionTitle => IsDirect ? "私聊对象" : "群里的好友";
+    public string MembersSectionTitle => IsDirect ? Loc.T("Shell.0030") : Loc.T("Shell.0031");
 
     /// <summary>Members are updated in place; call after a refresh so summaries follow their state.</summary>
     public void RefreshMemberSummary()
@@ -693,19 +703,19 @@ public sealed partial class GroupViewModel : ObservableObject
     /// receiver report, when there is one, is the more current fact than the participation receipt.
     /// </summary>
     private static string DirectReach(MemberViewModel friend) => friend.ParticipationConnectorId is null
-        ? "还没选接入端，ta 暂时收不到"
+        ? Loc.T("Shell.0032")
         : friend.Receiver.HasReport
-            ? $"已选接入端 · {friend.Receiver.ShortLine}"
+            ? Loc.F("Shell.0033", friend.Receiver.ShortLine)
             : friend.ParticipationState switch
         {
-            "loaded" => "接入端已加载私聊",
-            "waiting" => "接入端待命",
-            "blocked" => "接入端受阻",
-            _ => "已选接入端 · 等接入端回执"
+            "loaded" => Loc.T("Shell.0034"),
+            "waiting" => Loc.T("Shell.0035"),
+            "blocked" => Loc.T("Shell.0036"),
+            _ => Loc.T("Shell.0037")
         };
 
     /// <summary>Placeholder in the composer; a direct chat names the friend.</summary>
-    public string ComposerHint => IsDirect ? $"和 {Name} 说点什么…" : "和大家说点什么…";
+    public string ComposerHint => IsDirect ? Loc.F("Shell.0038", Name) : Loc.T("Shell.0039");
 
     public string Topic
     {
@@ -757,17 +767,17 @@ public sealed partial class GroupViewModel : ObservableObject
         {
             if (IsDirect)
             {
-                return DirectFriend is { } friend ? DirectReach(friend) : "正在读取好友…";
+                return DirectFriend is { } friend ? DirectReach(friend) : Loc.T("Shell.0040");
             }
 
             var friends = OrdinaryFriends(Members);
             if (friends.Count == 0)
             {
-                return "还没有好友";
+                return Loc.T("Shell.0028");
             }
 
             var busy = friends.Count(member => member.IsBusy);
-            var own = busy == 0 ? $"{friends.Count} 位好友" : $"{friends.Count} 位好友 · {busy} 位在忙";
+            var own = busy == 0 ? Loc.F("Chat.0014", friends.Count) : Loc.F("Shell.0026", friends.Count, busy);
             return own;
         }
     }
@@ -883,7 +893,7 @@ public sealed partial class GroupViewModel : ObservableObject
 
     public string FolderDisplayName => FolderDisplayPath is { Length: > 0 } path
         ? System.IO.Path.GetFileName(path.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : path
-        : "接入端默认工作区";
+        : Loc.T("Shell.0041");
 
     /// <summary>A branch override takes precedence over the selected friend's base workspace.</summary>
     public string? ResourceFolder => ViewedWorkspacePath is { } configured
@@ -909,7 +919,7 @@ public sealed partial class GroupViewModel : ObservableObject
         return System.IO.Path.IsPathFullyQualified(path) && !WorkspaceIndex.IsPrivatePath(path) ? path : null;
     }
 
-    public string ResourcesTitle => IsDirect || IsTaskConversation ? "文件资源" : "群资源";
+    public string ResourcesTitle => IsDirect || IsTaskConversation ? Loc.T("Shell.0042") : Loc.T("Shell.0043");
 
     public bool ShowsArtifacts => false;
 
@@ -1011,7 +1021,7 @@ public sealed partial class GroupViewModel : ObservableObject
 
         ProjectVersion = version;
         Name = newName;
-        Topic = IsDirect ? "私聊" : FolderTopic(newRepository);
+        Topic = IsDirect ? Loc.T("Ui.0153") : FolderTopic(newRepository);
         repository = string.IsNullOrWhiteSpace(newRepository) ? null : newRepository;
         defaultBranch = string.IsNullOrWhiteSpace(newBranch) ? null : newBranch;
         ExecutionApproval = executionApproval ?? ExecutionApproval;
@@ -1034,7 +1044,7 @@ public sealed partial class GroupViewModel : ObservableObject
     /// <summary>Short line under the group name: the folder's name when there is one.</summary>
     public static string FolderTopic(string? folder) =>
         string.IsNullOrWhiteSpace(folder)
-            ? "群聊"
+            ? Loc.T("Ui.0154")
             : System.IO.Path.GetFileName(folder.TrimEnd('\\', '/')) is { Length: > 0 } leaf ? leaf : folder;
 
     public ObservableCollection<ChatItemViewModel> Items { get; } = [];
@@ -1129,7 +1139,7 @@ public sealed partial class GroupViewModel : ObservableObject
             return days switch
             {
                 <= 0 => local.ToString("HH:mm", CultureInfo.InvariantCulture),
-                1 => "昨天",
+                1 => Loc.T("Shell.0044"),
                 _ => local.ToString("M/d", CultureInfo.InvariantCulture)
             };
         }
@@ -1181,7 +1191,7 @@ public sealed partial class GroupViewModel : ObservableObject
     }
 
     public string? ReplyPreview => ReplyTarget is { } target
-        ? $"回复 {target.AuthorName}：{Shorten(target.Body, 40)}"
+        ? Loc.F("Shell.0045", target.AuthorName, Shorten(target.Body, 40))
         : null;
 
     public int UnreadCount
@@ -1277,8 +1287,8 @@ public sealed partial class GroupViewModel : ObservableObject
     /// <summary>Shown in 会话 unless removed there, and back again once anything newer is said.</summary>
     public bool IsListed => HiddenAt is not { } hidden || LastActivityAt > hidden;
 
-    public string AccessibleName => (IsDirect ? $"私聊，{Name}" : Name) + (IsPinned ? "，已置顶" : string.Empty) +
-                                    (HasUnread ? $"，{UnreadCount} 条未读" : string.Empty);
+    public string AccessibleName => (IsDirect ? Loc.F("Shell.0046", Name) : Name) + (IsPinned ? Loc.T("Shell.0047") : string.Empty) +
+                                    (HasUnread ? Loc.F("Shell.0048", UnreadCount) : string.Empty);
 
     public ICommand SendCommand { get; }
 
@@ -1382,7 +1392,7 @@ public sealed partial class GroupViewModel : ObservableObject
     internal Task<string?> RemoveMemberAsync(MemberViewModel member) =>
         CanRemoveMember(member) && member.AgentId is { } agentId && removeMember is { } remove
             ? remove(agentId)
-            : Task.FromResult<string?>("该成员已不在当前列表中，或此群聊暂时无法管理。");
+            : Task.FromResult<string?>(Loc.T("Shell.0049"));
 
     internal void RefreshMentionScope() => OnPropertyChanged(nameof(MentionMembers));
 
@@ -1492,17 +1502,17 @@ public sealed partial class GroupViewModel : ObservableObject
         var today = DateTime.Today;
         if (date == today)
         {
-            return "今天";
+            return Loc.T("Shell.0050");
         }
 
         if (date == today.AddDays(-1))
         {
-            return "昨天";
+            return Loc.T("Shell.0044");
         }
 
         return date.Year == today.Year
-            ? date.ToString("M月d日", CultureInfo.InvariantCulture)
-            : date.ToString("yyyy年M月d日", CultureInfo.InvariantCulture);
+            ? date.ToString(Loc.T("Shell.0051"), CultureInfo.InvariantCulture)
+            : date.ToString(Loc.T("Shell.0052"), CultureInfo.InvariantCulture);
     }
 
     internal static bool StartsGroup(ChatItemViewModel? previous, MessageItemViewModel message) =>
@@ -1518,6 +1528,7 @@ public sealed partial class GroupViewModel : ObservableObject
     private readonly HashSet<Guid> deletedBranchReferences = [];
     private RouteModelPickerViewModel? modelPicker;
     private string? branchNotice;
+    private bool branchNoticeIsLimit;
     private string? branchReferenceWarning;
 
     /// <summary>Branches of a service conversation; null for demo groups (the header button stays hidden).</summary>
@@ -1599,7 +1610,7 @@ public sealed partial class GroupViewModel : ObservableObject
         deletedBranchReferences.Add(branchId);
         var removed = BranchReferences.Where(reference => reference.BranchId == branchId).ToArray();
         foreach (var reference in removed) BranchReferences.Remove(reference);
-        if (removed.Length > 0) BranchNotice = "引用的会话已删除，已从输入框移除该引用。";
+        if (removed.Length > 0) BranchNotice = Loc.T("Shell.0053");
     }
 
     /// <summary>Model &amp; effort settings for direct chats (kept for route picker binding &amp; legacy direct fallback).</summary>
@@ -1645,7 +1656,7 @@ public sealed partial class GroupViewModel : ObservableObject
     public bool ShowsEmptyBranch => Branches is { IsSupported: true, HasNoBranches: false, BranchRevision: > 1 } && !IsHistoryLoading
         && !Items.Any(item => item is not HistoryEdgeViewModel and not DayDividerViewModel);
 
-    public string EmptyBranchText => $"「{Branches?.ActiveTitle ?? "这个分支"}」还没有消息，发出第一条就会启动这个会话。其他会话在会话名称下方的分支按钮里。";
+    public string EmptyBranchText => Loc.F("Shell.0055", Branches?.ActiveTitle ?? Loc.T("Shell.0054"));
 
     public ICommand RemoveBranchReferenceCommand { get; }
 
@@ -1655,7 +1666,14 @@ public sealed partial class GroupViewModel : ObservableObject
     public string? BranchNotice
     {
         get => branchNotice;
-        set { if (SetProperty(ref branchNotice, value)) OnPropertyChanged(nameof(HasBranchNotice)); }
+        set
+        {
+            if (SetProperty(ref branchNotice, value))
+            {
+                if (value is null) branchNoticeIsLimit = false;
+                OnPropertyChanged(nameof(HasBranchNotice));
+            }
+        }
     }
 
     public bool HasBranchNotice => BranchNotice is not null;
@@ -1675,29 +1693,30 @@ public sealed partial class GroupViewModel : ObservableObject
         if (Branches is not { } known || !known.IsSupported) return false;
         if (deletedBranchReferences.Contains(branchId) || known.IsListLoaded && known.TitleOf(branchId) is null)
         {
-            BranchNotice = "这个会话已删除或不可访问，无法引用。";
+            BranchNotice = Loc.T("Shell.0056");
             return false;
         }
         if (branchId == known.ViewedBranchId)
         {
-            BranchNotice = "正在这个会话里发送，不用引用它自己。";
+            BranchNotice = Loc.T("Shell.0057");
             return false;
         }
         if (BranchReferences.Any(item => item.BranchId == branchId)) return true;
         if (BranchReferences.Count >= known.ContextLimit)
         {
-            BranchNotice = $"一条消息最多引用 {known.ContextLimit} 个分支。";
+            branchNoticeIsLimit = true;
+            BranchNotice = Loc.F("Shell.0058", known.ContextLimit);
             return false;
         }
         BranchReferences.Add(new BranchReferenceViewModel(branchId, title));
-        if (BranchNotice is { } text && text.StartsWith("一条消息最多引用", StringComparison.Ordinal)) BranchNotice = null;
+        if (branchNoticeIsLimit) { branchNoticeIsLimit = false; BranchNotice = null; }
         return true;
     }
 
     public void RemoveBranchReference(BranchReferenceViewModel reference)
     {
         BranchReferences.Remove(reference);
-        if (BranchNotice is { } text && text.StartsWith("一条消息最多引用", StringComparison.Ordinal)) BranchNotice = null;
+        if (branchNoticeIsLimit) { branchNoticeIsLimit = false; BranchNotice = null; }
     }
 
     /// <summary>After the view moved, chips that now point at the shown branch (or a vanished one) are dropped with a note.</summary>
@@ -1708,8 +1727,8 @@ public sealed partial class GroupViewModel : ObservableObject
             || known.IsListLoaded && known.TitleOf(item.BranchId) is null).ToList();
         var stale = BranchReferences.Where(item => item.BranchId == known.ViewedBranchId || unavailable.Contains(item)).ToList();
         foreach (var item in stale) BranchReferences.Remove(item);
-        if (unavailable.Count > 0) BranchNotice = "引用的会话已删除或不可访问，已从输入框移除该引用。";
-        else if (stale.Count > 0) BranchNotice = "已换到另一个会话，输入框里指向它自己的引用已移除。";
+        if (unavailable.Count > 0) BranchNotice = Loc.T("Shell.0060");
+        else if (stale.Count > 0) BranchNotice = Loc.T("Shell.0061");
         RefreshBranchReferenceWarning();
     }
 
@@ -1725,7 +1744,7 @@ public sealed partial class GroupViewModel : ObservableObject
         var unsupported = recipients.Where(member => member.ParticipationConnectorId is not null && member.Receiver.HasReport && !member.Receiver.SupportsConversationBranches)
             .Select(member => member.Name).ToList();
         BranchReferenceWarning = unsupported.Count == 0 ? null
-            : $"{ConversationBranchesViewModel.Join(unsupported)} 的接收端不支持读取分支上下文，ta 只会看到这条消息本身。";
+            : Loc.F("Shell.0062", ConversationBranchesViewModel.Join(unsupported));
     }
 
     /// <summary>
@@ -1735,7 +1754,7 @@ public sealed partial class GroupViewModel : ObservableObject
     internal void RestoreAfterBranchConflict(MessageItemViewModel message)
     {
         RestoreSendToComposer(message);
-        BranchNotice = "这个会话分支刚刚发生了变化，刚才这条没有发出，内容已放回输入框；确认后再发送。";
+        BranchNotice = Loc.T("Shell.0063");
         ComposerFocusRequested?.Invoke();
         _ = Branches?.RefreshAsync();
     }
@@ -1749,7 +1768,7 @@ public sealed partial class GroupViewModel : ObservableObject
         }
 
         RestoreSendToComposer(message);
-        BranchNotice = "发送未确认，原文和附件已放回输入框，请核对后重试。";
+        BranchNotice = Loc.T("Shell.0064");
         ComposerFocusRequested?.Invoke();
     }
 
@@ -1758,7 +1777,7 @@ public sealed partial class GroupViewModel : ObservableObject
         RestoreSendToComposer(message);
         if (replyTarget is not null && ReplyTarget is null) ReplyTarget = replyTarget;
         Composer.Notice = string.IsNullOrWhiteSpace(message.SendError)
-            ? "已取消上传，原文和附件已放回输入框。"
+            ? Loc.T("Shell.0065")
             : message.SendError;
         ComposerFocusRequested?.Invoke();
     }
@@ -1990,11 +2009,11 @@ public sealed partial class GroupViewModel : ObservableObject
     {
         if (ExtensionReferences.Count == 0) return null;
         if (!SupportsUnifiedExtensions)
-            return "当前连接的 Hub 不支持聊天 @ MCP/Skill 扩展引用；请移除扩展标签或升级 Hub 后再发送。";
+            return Loc.T("Conn.0008");
         var stale = FindStaleExtensionReferences();
         if (stale.Count == 0) return null;
         var names = string.Join("、", stale.Select(item => item.DisplayName));
-        return $"已选扩展「{names}」已停用、删除或版本已更新；原文和标签已保留，请移除或重新 @ 选择后再发送。";
+        return Loc.F("Shell.0066", names);
     }
 
     private void UpdateExtensionSelectionNotice()
@@ -2050,7 +2069,7 @@ public sealed partial class GroupViewModel : ObservableObject
             Composer.Notice = null;
             return;
         }
-        RestorePendingThreadReply(pending, "未能打开该消息的话题，内容已放回输入框。");
+        RestorePendingThreadReply(pending, Loc.T("Shell.0067"));
     }
 
     private void RestorePendingThreadReply(string? notice)
@@ -2121,7 +2140,7 @@ public sealed partial class GroupViewModel : ObservableObject
                 BranchReferences.Clear();
                 ExtensionReferences.Clear();
                 Draft = string.Empty;
-                Composer.Notice = "正在打开话题，稍后自动发送…";
+                Composer.Notice = Loc.T("Shell.0068");
                 if (!ReferenceEquals(openingThreadTarget, pendingTarget)) _ = OpenReplyThreadAsync(opener, pendingTarget);
             }
             return;
@@ -2200,7 +2219,7 @@ public sealed partial class GroupViewModel : ObservableObject
         if (outcome.BranchConflict && message.MessageId is null)
         {
             if (onBranchConflict is not null) onBranchConflict(message);
-            else message.SendError = "会话已切换到另一个分支，这条没有发出；原文保留在这里，可以复制后在当前分支重新发送。";
+            else message.SendError = Loc.T("Shell.0069");
         }
         else if (!confirmed && outcome.RestoreDraft && onRestoreDraft is not null) onRestoreDraft(message);
         else if (message.MessageId is null && outcome.State == SendState.Failed

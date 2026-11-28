@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { NativeRuntime } from '../src/native/runtime.mjs';
+import { currentLang } from '../../common/locale.mjs';
 import { DEFAULT_INIT, fakeSdk, result } from './fake-sdk.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -89,7 +90,7 @@ test('auto native callbacks stay once-only and disclose verified manual fallback
   assert.equal(answer.behavior, 'allow');
   assert.equal(approvals[0].forcePrompt, true);
   assert.equal(approvals[0].decisions.includes('acceptForSession'), false);
-  assert.match(approvals[0].review.description, /手动模式/);
+  assert.match(approvals[0].review.description, currentLang() === 'zh-CN' ? /手动模式/ : /manual mode/i);
   assert.doesNotMatch(approvals[0].review.description, /native_fallback/);
   assert.equal(f.runtime.getNativePermissionStatus(id).actual, 'default');
   q.emit(result()); await main;

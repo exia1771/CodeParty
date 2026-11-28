@@ -5,6 +5,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -79,7 +80,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
     public bool HasRoots => Roots.Count > 0;
     public bool HasMultipleRoots => Roots.Count > 1;
     public bool ShowsRootPicker => HasMultipleRoots || (useAbsoluteMode && HasRoots);
-    public string RootsHeaderText => useAbsoluteMode ? "快捷位置" : $"根目录（已发布 {Roots.Count}/16）";
+    public string RootsHeaderText => useAbsoluteMode ? Loc.T("Ui.0194") : Loc.F("Ui.0195", Roots.Count);
     public ObservableCollection<ReceiverDirectoryEntry> Entries { get; } = [];
     public bool HasEntries => Entries.Count > 0;
 
@@ -89,10 +90,10 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
     public ICommand NavigateToAddressCommand { get; }
 
     public string AddressPlaceholder => isWindowsPath
-        ? @"输入或粘贴绝对路径（如 D:\Work\Repo 或 \\server\share），按 Enter 前往"
+        ? Loc.T("Ui.0196")
         : useAbsoluteMode
-            ? @"输入或粘贴绝对路径（如 /home/dev/repo 或 D:\Work\Repo），按 Enter 前往"
-            : "输入或粘贴绝对路径，例如 /home/dev/repo，按 Enter 前往";
+            ? Loc.T("Ui.0197")
+            : Loc.T("Ui.0198");
 
     public string AddressInput
     {
@@ -275,8 +276,8 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
                     Entries.Clear();
                     IsDirectoryLoaded = false;
                     OnPropertyChanged(nameof(HasEntries));
-                    Error = "请输入目录绝对路径，按 Enter 前往。";
-                    Status = "等待输入远程目录路径。";
+                    Error = Loc.T("Ui.0199");
+                    Status = Loc.T("Ui.0200");
                 });
                 return;
             }
@@ -288,8 +289,8 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
                 Entries.Clear();
                 IsDirectoryLoaded = false;
                 OnPropertyChanged(nameof(HasEntries));
-                Error = "该接收端尚未上报可浏览的根目录，请在文本框中手动填写路径。";
-                Status = "无法读取远程目录。";
+                Error = Loc.T("Ui.0201");
+                Status = Loc.T("Ui.0202");
             });
             return;
         }
@@ -311,7 +312,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
             IsDirectoryLoaded = false;
             Error = null;
             IsTruncated = false;
-            Status = "正在读取远程目录…";
+            Status = Loc.T("Ui.0203");
             SelectedEntry = null;
         });
 
@@ -345,7 +346,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
 
                 if (fallbackRoot is null)
                 {
-                    RunOnUi(() => ApplyLoadFailure("该接收端版本较旧且尚未上报可浏览的根目录，请在文本框中手动填写路径。"));
+                    RunOnUi(() => ApplyLoadFailure(Loc.T("Ui.0204")));
                     return;
                 }
 
@@ -373,7 +374,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         {
             if (IsCurrent())
             {
-                RunOnUi(() => ApplyLoadFailure("当前服务器暂不支持远程目录浏览，请手动填写目录路径。"));
+                RunOnUi(() => ApplyLoadFailure(Loc.T("Ui.0205")));
             }
         }
         catch (Exception exception)
@@ -410,7 +411,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         IsTruncated = false;
         OnPropertyChanged(nameof(HasEntries));
         Error = message;
-        Status = "读取未成功，可点击重试或返回上一级。";
+        Status = Loc.T("Ui.0206");
     }
 
     private void ApplyDirectoryResult(
@@ -429,7 +430,7 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
             IsDirectoryLoaded = false;
             IsTruncated = false;
             Error = DescribeErrorCode(errorCode);
-            Status = "读取未成功，可点击重试或返回上一级。";
+            Status = Loc.T("Ui.0206");
             OnPropertyChanged(nameof(HasEntries));
             return;
         }
@@ -457,10 +458,10 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         IsDirectoryLoaded = true;
         OnPropertyChanged(nameof(HasEntries));
         Status = Entries.Count == 0
-            ? "此目录下没有子目录，可直接选择当前目录。"
+            ? Loc.T("Ui.0207")
             : truncated
-                ? $"显示前 {Entries.Count} 个子目录（结果已截断）；双击进入子目录，或直接选择目录。"
-                : $"共 {Entries.Count} 个子目录；双击进入子目录，或直接选择目录。";
+                ? Loc.F("Ui.0208", Entries.Count)
+                : Loc.F("Ui.0209", Entries.Count);
     }
 
     public Task EnterEntryAsync(ReceiverDirectoryEntry entry)
@@ -534,17 +535,17 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         var candidate = CleanAddressInput(rawInput ?? addressInput);
         if (candidate.Length == 0)
         {
-            Error = "请输入目录绝对路径。";
+            Error = Loc.T("Ui.0210");
             return Task.CompletedTask;
         }
 
         if (!TryNormalizeAbsoluteAddress(candidate, isWindowsPath, out var normalized, allowWindowsDriveOnPosix: useAbsoluteMode))
         {
             Error = isWindowsPath
-                ? @"请输入有效的 Windows 绝对路径（例如 D:\Work\Repo 或 \\server\share）。"
+                ? Loc.T("Ui.0211")
                 : useAbsoluteMode
-                    ? @"请输入有效的绝对路径（例如 /home/dev/repo 或 D:\Work\Repo）。"
-                    : "请输入有效的绝对路径（以 / 开头，例如 /home/dev/repo）。";
+                    ? Loc.T("Ui.0212")
+                    : Loc.T("Ui.0213");
             return Task.CompletedTask;
         }
 
@@ -563,8 +564,8 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
         if (matchedRoot is null)
         {
             Error = HasRoots
-                ? "当前路径不在已发布的可浏览根目录范围内。"
-                : "该接收端尚未上报可浏览的根目录。";
+                ? Loc.T("Ui.0214")
+                : Loc.T("Ui.0215");
             return Task.CompletedTask;
         }
 
@@ -923,21 +924,21 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
 
     public static string DescribeVerifyError(string? code) => code switch
     {
-        "not_found" => "目录不存在，请检查路径后重试。",
-        "not_directory" => "目标路径不是目录，请填写目录绝对路径。",
-        "permission_denied" => "接收端无权访问该目录（缺少读取或遍历权限）。",
-        "unsupported_path_kind" => "路径格式与该接收端系统不匹配（例如 POSIX / WSL 接收端不支持未映射的 Windows / UNC 路径）。",
-        "private_directory" => "工作目录路径不能包含 .harness。",
-        "invalid_path" => "请填写有效的绝对目录路径（不能包含控制字符或 Windows 设备路径）。",
-        "offline" or "receiver_offline" => "接收端当前离线，暂无法核对该目录，请确认在线后重试。",
-        "verify_busy" => "该接收端正在核对另一个目录，请稍后重试。",
-        "verify_timeout" or "stale" => "等待接收端核对目录超时，请重试。",
-        "root_changed" => "接收端的可浏览根目录已变更，已刷新列表，请重新确认。",
-        "instance_changed" => "接收端实例已重启或更换，已刷新列表，请重新核对并确认。",
-        "invalid_receipt" => "接收端返回的目录核对结果无效，请重试。",
-        "directory_unavailable" or "verify_unavailable" => "接收端暂无法访问该目录，请检查后重试。",
-        "unsupported" => "该接收端暂不支持在线目录核对。",
-        _ => "未能完成目录核对，请检查路径或稍后重试。"
+        "not_found" => Loc.T("Ui.0216"),
+        "not_directory" => Loc.T("Ui.0217"),
+        "permission_denied" => Loc.T("Ui.0218"),
+        "unsupported_path_kind" => Loc.T("Ui.0219"),
+        "private_directory" => Loc.T("Ui.0220"),
+        "invalid_path" => Loc.T("Ui.0221"),
+        "offline" or "receiver_offline" => Loc.T("Ui.0222"),
+        "verify_busy" => Loc.T("Ui.0223"),
+        "verify_timeout" or "stale" => Loc.T("Ui.0224"),
+        "root_changed" => Loc.T("Shell.0101"),
+        "instance_changed" => Loc.T("Shell.0102"),
+        "invalid_receipt" => Loc.T("Ui.0225"),
+        "directory_unavailable" or "verify_unavailable" => Loc.T("Ui.0226"),
+        "unsupported" => Loc.T("Ui.0227"),
+        _ => Loc.T("Ui.0228")
     };
 
     private static string? MatchInitialRoot(IReadOnlyList<string> roots, string? initialPath, bool windows, out string initialRelative)
@@ -975,20 +976,20 @@ public sealed class RemoteDirectoryPickerViewModel : ObservableObject, IDisposab
 
     private static string DescribeErrorCode(string? code) => code switch
     {
-        "not_found" => "目录不存在，请检查路径后重试。",
-        "not_directory" => "目标路径不是目录，请填写目录绝对路径。",
-        "permission_denied" => "接收端无权访问该目录（缺少读取或遍历权限）。",
-        "private_directory" => "工作目录路径不能包含 .harness。",
-        "unsupported_path_kind" => "路径格式与该接收端系统不匹配。",
-        "offline" or "receiver_offline" => "接收端当前离线，暂无法访问目录，请确认在线后重试。",
-        "unavailable" or "browse_unavailable" => "该接收端暂不可浏览目录，请确认已上报浏览根目录后重试。",
-        "browse_busy" => "该接收端正在处理另一个目录浏览请求，请稍后重试。",
-        "timeout" or "browse_timeout" => "等待接收端返回目录列表超时，请重试。",
-        "root_changed" => "接收端的可浏览根目录已变更，请刷新建群窗口后重试。",
-        "forbidden" => "目录不在接收端允许浏览的根范围内。",
-        "invalid_path" => "目录路径无效，请返回上一级或重试。",
-        "invalid_receipt" => "接收端返回的目录结果无效，请重试。",
-        "unsupported" or "browse_unsupported" => "该接收端暂不支持远程目录浏览。",
-        _ => "未能读取远程目录，请重试或手动填写路径。"
+        "not_found" => Loc.T("Ui.0216"),
+        "not_directory" => Loc.T("Ui.0217"),
+        "permission_denied" => Loc.T("Ui.0218"),
+        "private_directory" => Loc.T("Ui.0220"),
+        "unsupported_path_kind" => Loc.T("Ui.0229"),
+        "offline" or "receiver_offline" => Loc.T("Ui.0230"),
+        "unavailable" or "browse_unavailable" => Loc.T("Ui.0231"),
+        "browse_busy" => Loc.T("Ui.0232"),
+        "timeout" or "browse_timeout" => Loc.T("Ui.0233"),
+        "root_changed" => Loc.T("Ui.0234"),
+        "forbidden" => Loc.T("Ui.0235"),
+        "invalid_path" => Loc.T("Ui.0236"),
+        "invalid_receipt" => Loc.T("Ui.0237"),
+        "unsupported" or "browse_unsupported" => Loc.T("Ui.0238"),
+        _ => Loc.T("Ui.0239")
     };
 }

@@ -9,6 +9,7 @@ using System.Windows.Media;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Resources;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -207,7 +208,7 @@ public static class MentionPicker
                 Style = (Style)Application.Current.FindResource("MentionList"),
                 Focusable = false
             };
-            System.Windows.Automation.AutomationProperties.SetName(list, "可以提及的好友、会话分支和文件");
+            System.Windows.Automation.AutomationProperties.SetName(list, Loc.T("Chat.0010"));
             list.PreviewMouseLeftButtonUp += (_, args) =>
             {
                 if (ItemsControl.ContainerFromElement(list, (DependencyObject)args.OriginalSource) is ListBoxItem item)
@@ -391,7 +392,7 @@ public static class MentionPicker
                 return;
             }
 
-            if (matches.Count == 0) notice ??= "当前目录没有匹配的文件或文件夹。";
+            if (matches.Count == 0) notice ??= Loc.T("Chat.0011");
             ShowMatches(matches, query, loading: false, notice);
         }
 
@@ -556,9 +557,9 @@ public static class MentionPicker
             var keep = list.SelectedItem as MentionCandidate;
             list.ItemsSource = matches.ToArray();
             list.SelectedItem = keep is not null && matches.Any(candidate => SameTarget(candidate, keep)) ? matches.First(candidate => SameTarget(candidate, keep)) : matches.FirstOrDefault();
-            hint.Text = loading ? "正在搜索文件与文件夹… · Esc 关闭"
+            hint.Text = loading ? Loc.T("Chat.0012")
                 : notice is null ? HintFor(matches, query)
-                : matches.Count == 0 ? $"{notice} · Esc 关闭" : $"{notice} · {HintFor(matches, query)}";
+                : matches.Count == 0 ? Loc.F("Chat.0013", notice) : $"{notice} · {HintFor(matches, query)}";
             var caret = textBox.GetRectFromCharacterIndex(Math.Max(anchor, 0));
             popup.PlacementRectangle = caret.IsEmpty ? Rect.Empty : new Rect(caret.Left, caret.Top - 4, 1, 1);
             if (!popup.IsOpen)
@@ -718,15 +719,15 @@ public static class MentionPicker
             var branchCount = matches.Count(candidate => candidate.IsBranch);
             var files = matches.Count - friends - mcpCount - skillCount - branchCount;
             var parts = new List<string>();
-            if (friends > 0) parts.Add($"{friends} 位好友");
-            if (mcpCount > 0) parts.Add($"{mcpCount} 个 MCP");
-            if (skillCount > 0) parts.Add($"{skillCount} 个 Skill");
-            if (branchCount > 0) parts.Add($"{branchCount} 个会话分支");
-            if (files > 0) parts.Add($"{files} 个资源");
+            if (friends > 0) parts.Add(Loc.F("Chat.0014", friends));
+            if (mcpCount > 0) parts.Add(Loc.F("Chat.0015", mcpCount));
+            if (skillCount > 0) parts.Add(Loc.F("Chat.0016", skillCount));
+            if (branchCount > 0) parts.Add(Loc.F("Chat.0017", branchCount));
+            if (files > 0) parts.Add(Loc.F("Chat.0018", files));
             var counts = string.Join(" · ", parts);
             var tip = query.Length == 0 && (GetRemoteSource(textBox) is not null || GetFolder(textBox) is { Length: > 0 })
-                ? "继续输入可搜索工作区文件 · " : string.Empty;
-            return $"{counts} · {tip}↑↓ 选择，Enter 提及，Esc 关闭";
+                ? Loc.T("Chat.0019") : string.Empty;
+            return Loc.F("Chat.0020", counts, tip);
         }
 
         private void Pick(MentionCandidate candidate)

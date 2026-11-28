@@ -14,6 +14,7 @@ import { saveBrowseRoots } from '../../common/browse-roots-cli.mjs';
 import { configuredBrowseRootsState, writeEndpointProfileSnapshot } from '../../common/endpoint-profile.mjs';
 import { validateSettings } from '../../common/runtime-settings.mjs';
 import { normalizeExtensions } from '../../common/extensions.mjs';
+import { currentLang, msg, runWithLang } from '../../common/locale.mjs';
 // The page's pure editor logic (TypeScript with erasable syntax only; node strips the types).
 import * as browseRootsUi from '../app/src/lib/browse-roots.ts';
 import * as draftUi from '../app/src/lib/draft.ts';
@@ -58,14 +59,18 @@ test('the journal summary keeps the last event and forgets failures before a new
 test('status lines tell the user what to do next', () => {
   const journal = event => ({ last: { event, at: 't' }, failure: null });
   assert.equal(describeStatus({ active: 'active', journal: journal('connector-started') }).tone, 'ok');
-  assert.match(describeStatus({ active: 'active', journal: journal('discovery-pending') }).text, /发现好友/);
+  assert.match(describeStatus({ active: 'active', journal: journal('discovery-pending') }, 'zh-CN').text, /发现好友/);
+  assert.match(describeStatus({ active: 'active', journal: journal('discovery-pending') }, 'en').text, /Discover Friends/);
   assert.equal(describeStatus({ active: 'active', journal: journal('discovery-retry') }).tone, 'warn');
-  const migrate = describeStatus({ active: 'failed', exitStatus: '5', journal: { last: null, failure: { code: 'CONFIG_INVALID', message: 'dsh.api_key_source "hub" is no longer supported' } } });
+  const migrate = describeStatus({ active: 'failed', exitStatus: '5', journal: { last: null, failure: { code: 'CONFIG_INVALID', message: 'dsh.api_key_source "hub" is no longer supported' } } }, 'zh-CN');
   assert.equal(migrate.tone, 'error');
   assert.match(migrate.text, /一键迁移/);
-  assert.match(describeStatus({ active: 'failed', exitStatus: '3', journal: { last: null, failure: null } }).text, /凭据/);
+  assert.match(describeStatus({ active: 'failed', exitStatus: '5', journal: { last: null, failure: { code: 'CONFIG_INVALID', message: 'dsh.api_key_source "hub" is no longer supported' } } }, 'en').text, /One-Click Migrate/);
+  assert.match(describeStatus({ active: 'failed', exitStatus: '3', journal: { last: null, failure: null } }, 'zh-CN').text, /凭据/);
+  assert.match(describeStatus({ active: 'failed', exitStatus: '3', journal: { last: null, failure: null } }, 'en').text, /Credential/);
   assert.equal(describeStatus({ active: 'inactive', exitStatus: '0', journal: { last: null, failure: null } }).tone, 'off');
-  assert.match(failureHint({ code: 'AUTH_REQUIRED', message: 'The Hub rejected the receiver credential (TOKEN_REVOKED)' }), /重新生成/);
+  assert.match(failureHint({ code: 'AUTH_REQUIRED', message: 'The Hub rejected the receiver credential (TOKEN_REVOKED)' }, false, 'zh-CN'), /重新生成/);
+  assert.match(failureHint({ code: 'AUTH_REQUIRED', message: 'The Hub rejected the receiver credential (TOKEN_REVOKED)' }, false, 'en'), /regenerate/);
 });
 
 test('authenticated Hub activity keeps a bounded journal from looking disconnected', () => {
@@ -287,9 +292,12 @@ test('describe carries sign-in methods, the executable variable and the experime
 });
 
 test('a Harness that is not signed in is told apart from a rejected Hub token', () => {
-  assert.match(failureHint({ code: 'CODEX_AUTH_REQUIRED', message: '' }), /登录/);
-  assert.match(failureHint({ code: 'AUTH_REQUIRED', message: '' }), /接入 Token/);
-  assert.match(failureHint({ code: 'DISCOVERY_CONFLICT', message: '' }), /删除这位好友/);
+  assert.match(runWithLang('zh-CN', () => failureHint({ code: 'CODEX_AUTH_REQUIRED', message: '' })), /登录/);
+  assert.match(runWithLang('en', () => failureHint({ code: 'CODEX_AUTH_REQUIRED', message: '' })), /sign in/i);
+  assert.match(runWithLang('zh-CN', () => failureHint({ code: 'AUTH_REQUIRED', message: '' })), /接入 Token/);
+  assert.match(runWithLang('en', () => failureHint({ code: 'AUTH_REQUIRED', message: '' })), /access token/i);
+  assert.match(runWithLang('zh-CN', () => failureHint({ code: 'DISCOVERY_CONFLICT', message: '' })), /删除这位好友/);
+  assert.match(runWithLang('en', () => failureHint({ code: 'DISCOVERY_CONFLICT', message: '' })), /delete the friend/i);
 });
 
 test('sign-in status and proxy are read without exposing secrets', () => {
@@ -432,18 +440,26 @@ test('settings form checks problems before saving and round-trips through raw JS
   const broken = { ...form,
     models: [...form.models, { ...form.models[0], key: 'k2', efforts: [] }],
     prices: [{ key: 'p', model_id: 'm', currency: 'us', amounts: { input_per_million: '-1', output_per_million: '1.1234567', cache_read_per_million: '', cache_write_per_million: '0' } }] };
-  const messages = settingsUi.settingsProblems(broken).map(item => item.message).join('\n');
+  const messages = settingsUi.settingsProblems(broken, 'zh-CN').map(item => item.message).join('\n');
   assert.match(messages, /重复/);
   assert.match(messages, /至少勾选一个级别/);
   assert.match(messages, /币种/);
   assert.match(messages, /输入单价/);
   assert.match(messages, /输出单价/);
+  const messagesEn = settingsUi.settingsProblems(broken, 'en').map(item => item.message).join('\n');
+  assert.match(messagesEn, /Duplicates row/);
+  assert.match(messagesEn, /at least one effort level/i);
+  assert.match(messagesEn, /Currency must be/);
+  assert.match(messagesEn, /Input/);
+  assert.match(messagesEn, /Output/);
   const json = settingsUi.settingsToJson(form);
   const parsed = settingsUi.jsonToSettingsForm(json, 'dsh');
   assert.deepEqual(settingsUi.formToSettings(parsed.form), settingsUi.formToSettings(form));
   assert.equal(validateSettings(settingsUi.formToSettings(parsed.form), 'dsh').reasoning_effort, '');
-  assert.match(settingsUi.jsonToSettingsForm('{', 'dsh').error, /JSON/);
-  assert.match(settingsUi.jsonToSettingsForm('{"model":null,"extra":1}', 'dsh').error, /extra/);
+  assert.match(settingsUi.jsonToSettingsForm('{', 'dsh', 'zh-CN').error, /JSON/);
+  assert.match(settingsUi.jsonToSettingsForm('{"model":null,"extra":1}', 'dsh', 'zh-CN').error, /extra/);
+  assert.match(settingsUi.jsonToSettingsForm('{', 'dsh', 'en').error, /JSON/);
+  assert.match(settingsUi.jsonToSettingsForm('{"model":null,"extra":1}', 'dsh', 'en').error, /extra/);
   assert.deepEqual(settingsUi.unpricedModels(form), ['["deepseek","v4"]']);
 });
 
@@ -457,17 +473,23 @@ test('settings editor preserves optional providers and permits same model under 
   assert.deepEqual(settingsUi.formToSettings(parsed.form).models, models);
   assert.deepEqual(validateSettings(settingsUi.formToSettings(parsed.form), 'codex').models.map(item => item.provider), [undefined, 'alpha', 'beta']);
   form.models[1].provider = 'alpha';
-  assert.match(settingsUi.settingsProblems(form).map(item => item.message).join(), /重复/);
+  assert.match(settingsUi.settingsProblems(form, 'zh-CN').map(item => item.message).join(), /重复/);
+  assert.match(settingsUi.settingsProblems(form, 'en').map(item => item.message).join(), /Duplicates row/);
   form.models[1].provider = 'x\n';
-  assert.match(settingsUi.settingsProblems(form).map(item => item.message).join(), /Provider/);
+  assert.match(settingsUi.settingsProblems(form, 'zh-CN').map(item => item.message).join(), /Provider/);
+  assert.match(settingsUi.settingsProblems(form, 'en').map(item => item.message).join(), /Provider/);
 });
 
 test('native settings failure is visible while the service is still active', () => {
   const journal = summarizeJournal('{"ts":"2026-10-31T00:00:00Z","event":"session-settings-failed","code":"RUNTIME_SETTINGS_INVALID"}');
-  const status = describeStatus({ active: 'active', sub: 'running', exitStatus: '0', journal, mode: 'discovery' });
-  assert.equal(status.tone, 'warn');
-  assert.match(status.text, /修正模型设置并重启/);
-  assert.match(status.text, /新开会话/);
+  const statusZh = describeStatus({ active: 'active', sub: 'running', exitStatus: '0', journal, mode: 'discovery' }, 'zh-CN');
+  assert.equal(statusZh.tone, 'warn');
+  assert.match(statusZh.text, /修正模型设置并重启/);
+  assert.match(statusZh.text, /新开会话/);
+  const statusEn = describeStatus({ active: 'active', sub: 'running', exitStatus: '0', journal, mode: 'discovery' }, 'en');
+  assert.equal(statusEn.tone, 'warn');
+  assert.match(statusEn.text, /fix model settings, restart/);
+  assert.match(statusEn.text, /New Session/);
 });
 
 test('extension editor keeps drafts on external updates and saves through the authenticated CLI without restart', async () => {
@@ -514,17 +536,23 @@ test('extension form validates rows like the server and round-trips stdio, skill
   assert.deepEqual(normalizeExtensions(extensionsUi.formToDefinitions(form)), normalizeExtensions(definitions));
   const parsed = extensionsUi.jsonToExtensionsForm(JSON.stringify(definitions));
   assert.deepEqual(extensionsUi.formToDefinitions(parsed.form), extensionsUi.formToDefinitions(form));
-  assert.match(extensionsUi.jsonToExtensionsForm('{}').error, /数组/);
+  assert.match(extensionsUi.jsonToExtensionsForm('{}', 'zh-CN').error, /数组/);
+  assert.match(extensionsUi.jsonToExtensionsForm('{}', 'en').error, /array/);
   const bad = { rows: [
     { ...form.rows[1], skillPath: 'relative/SKILL.md' },
     { ...extensionsUi.newExtensionRow('mcp'), extension_id: 'hub', display_name: 'X', url: 'https://u:p@example.invalid/mcp',
       headers: [{ key: 'h', name: 'X-Key', value: 'not a name' }] },
   ] };
-  const problems = [...extensionsUi.extensionProblems(bad).values()].flat().join('\n');
-  assert.match(problems, /SKILL\.md 的绝对路径/);
-  assert.match(problems, /保留名/);
-  assert.match(problems, /账号/);
-  assert.match(problems, /环境变量名/);
+  const problemsZh = [...extensionsUi.extensionProblems(bad, 'zh-CN').values()].flat().join('\n');
+  assert.match(problemsZh, /SKILL\.md 的绝对路径/);
+  assert.match(problemsZh, /保留名/);
+  assert.match(problemsZh, /账号/);
+  assert.match(problemsZh, /环境变量名/);
+  const problemsEn = [...extensionsUi.extensionProblems(bad, 'en').values()].flat().join('\n');
+  assert.match(problemsEn, /absolute path ending in SKILL\.md/);
+  assert.match(problemsEn, /reserved/);
+  assert.match(problemsEn, /credentials/);
+  assert.match(problemsEn, /env variable name/);
   const shared = { version: 'a'.repeat(64), bindings: { keep: '/opt/keep', gone: '/opt/old' }, entries: [
     { mcp_id: 'gone', display_name: 'Gone', mcp: { transport: 'stdio', command: null } },
     { mcp_id: 'new', display_name: 'New', mcp: { transport: 'stdio', command: null } },
@@ -599,9 +627,9 @@ test('an API key sign-in goes on stdin; a device sign-in runs as a job the page 
   started[0].child.emit('close', 0);
   assert.deepEqual({ done: actions.loginProgress(first.job).done, ok: actions.loginProgress(first.job).ok }, { done: true, ok: true });
 
-  const second = await actions.login({ target: 'codex-app-server@win', method: 'browser' });
+  const second = await runWithLang('zh-CN', () => actions.login({ target: 'codex-app-server@win', method: 'browser' }));
   assert.notEqual(second.job, first.job);
-  actions.loginCancel({ job: second.job });
+  runWithLang('zh-CN', () => actions.loginCancel({ job: second.job }));
   const cancelled = actions.loginProgress(second.job);
   assert.equal(cancelled.done, true);
   assert.equal(cancelled.ok, false);
@@ -619,11 +647,17 @@ test('a sign-in nobody finishes stops at the timeout', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'ui-codex-'));
   const child = fakeChild();
   const actions = createActions({ run: codexRecorder(dir).run, start: () => child, loginTimeoutMs: 30 });
-  const { job } = await actions.login({ target: 'codex-app-server@win', method: 'device' });
+  const { job } = await runWithLang('zh-CN', () => actions.login({ target: 'codex-app-server@win', method: 'device' }));
   await new Promise(resolve => setTimeout(resolve, 80));
   const progress = actions.loginProgress(job);
   assert.equal(progress.done, true);
   assert.match(progress.output, /超时/);
+
+  const enChild = fakeChild();
+  const enActions = createActions({ run: codexRecorder(dir).run, start: () => enChild, loginTimeoutMs: 30 });
+  const enLogin = await runWithLang('en', () => enActions.login({ target: 'codex-app-server@win', method: 'device' }));
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.match(enActions.loginProgress(enLogin.job).output, /timed out/i);
 });
 
 test('an authorization code goes to the running sign-in\'s stdin and is never echoed back', async () => {
@@ -664,11 +698,15 @@ test('a turn the Harness keeps retrying explains the long "thinking"', () => {
     '{"ts":"2","level":"warn","event":"native-retrying","kind":"network"}',
   ]);
   assert.deepEqual(retrying.last, { event: 'native-retrying', at: '2', kind: 'network' });
-  const status = describeStatus({ active: 'active', journal: retrying });
-  assert.equal(status.tone, 'warn');
-  assert.match(status.text, /代理/);
+  const statusZh = describeStatus({ active: 'active', journal: retrying }, 'zh-CN');
+  assert.equal(statusZh.tone, 'warn');
+  assert.match(statusZh.text, /代理/);
+  const statusEn = describeStatus({ active: 'active', journal: retrying }, 'en');
+  assert.equal(statusEn.tone, 'warn');
+  assert.match(statusEn.text, /proxy port/i);
   const done = journal(['{"ts":"3","level":"info","event":"turn-done","outcome":"no_public_reply","status":"completed"}']);
-  assert.deepEqual(describeStatus({ active: 'active', journal: done }), { tone: 'ok', text: '工作中（上一轮没有在 Hub 发言）' });
+  assert.deepEqual(describeStatus({ active: 'active', journal: done }, 'zh-CN'), { tone: 'ok', text: '工作中（上一轮没有在 Hub 发言）' });
+  assert.deepEqual(describeStatus({ active: 'active', journal: done }, 'en'), { tone: 'ok', text: 'Working (no public reply on last turn)' });
   const refused = journal(['{"ts":"4","level":"warn","event":"codex-request-unsupported","method":"mcpServer/elicitation/request"}']);
   assert.match(describeStatus({ active: 'active', journal: refused }).text, /mcpServer\/elicitation\/request/);
 });
@@ -738,7 +776,8 @@ test('browseRootsOf inspects configured roots, drop reasons and live published s
     targetKey: 'dsh-acp-nonblocking', active: 'active', mainPid: 9999, waitDiagnostics: false, inspect: slowInspect,
   });
   assert.equal(oldPidView.live?.isCurrent, false);
-  assert.match(browseRootsUi.browseRootsPublishedTitle(oldPidView, true), /上次对外发布/);
+  assert.match(browseRootsUi.browseRootsPublishedTitle(oldPidView, true, 'zh-CN'), /上次对外发布/);
+  assert.match(browseRootsUi.browseRootsPublishedTitle(oldPidView, true, 'en'), /Previously published/);
 
   // Once background diagnostics resolve, cached result is served without re-probing.
   releaseInspect();
@@ -792,4 +831,57 @@ test('browseRoots UI action validates inputs and forwards CAS save to service CL
   const formInvalid = browseRootsUi.validateBrowseRootsForm([{ key: '1', value: 'relative' }]);
   assert.equal(formInvalid.ok, false);
   assert.ok(formInvalid.rowErrors['1']);
+});
+
+test('createServer isolates X-UI-Lang and Accept-Language across concurrent HTTP requests', async () => {
+  const net = await import('node:net');
+  const probe = net.createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address();
+  await new Promise(resolve => probe.close(resolve));
+
+  const { server, token } = createServer({
+    port,
+    lang: 'zh-CN',
+    env: {},
+    state: async () => {
+      await new Promise(resolve => setTimeout(resolve, currentLang() === 'zh-CN' ? 20 : 5));
+      return { lang: currentLang(), status: msg('状态正常', 'Healthy') };
+    },
+    actions: {
+      action: async body => {
+        await new Promise(resolve => setTimeout(resolve, currentLang() === 'en' ? 20 : 5));
+        return { ok: true, lang: currentLang(), output: `${body.name}:${msg('已完成', 'Done')}` };
+      },
+    },
+  });
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { 'X-UI-Token': token };
+    const [zhState, enState, zhAcceptState, enAcceptAction, zhAction] = await Promise.all([
+      fetch(`${base}/api/state`, { headers: { ...headers, 'X-UI-Lang': 'zh-CN' } }).then(r => r.json()),
+      fetch(`${base}/api/state`, { headers: { ...headers, 'X-UI-Lang': 'en' } }).then(r => r.json()),
+      fetch(`${base}/api/state`, { headers: { ...headers, 'Accept-Language': 'zh-TW,zh;q=0.9' } }).then(r => r.json()),
+      fetch(`${base}/api/action`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json', 'Accept-Language': 'fr-FR,en;q=0.8' },
+        body: JSON.stringify({ name: 'start' }),
+      }).then(r => r.json()),
+      fetch(`${base}/api/action`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json', 'X-UI-Lang': 'zh-CN', 'Accept-Language': 'en-US' },
+        body: JSON.stringify({ name: 'stop' }),
+      }).then(r => r.json()),
+    ]);
+    assert.deepEqual(zhState, { lang: 'zh-CN', status: '状态正常' });
+    assert.deepEqual(enState, { lang: 'en', status: 'Healthy' });
+    assert.deepEqual(zhAcceptState, { lang: 'zh-CN', status: '状态正常' });
+    assert.deepEqual(enAcceptAction, { ok: true, lang: 'en', output: 'start:Done' });
+    assert.deepEqual(zhAction, { ok: true, lang: 'zh-CN', output: 'stop:已完成' });
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });

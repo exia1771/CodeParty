@@ -1,5 +1,6 @@
 <UserControl x:Class="HarnessHub.Client.Views.Chat.ModelPickerPopupView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
@@ -167,7 +168,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
                         <Grid Background="Transparent">
-                            <TextBlock x:Name="Placeholder" Text="搜索模型或提供商" VerticalAlignment="Center" Margin="2,0,0,0"
+                            <TextBlock x:Name="Placeholder" Text="{loc:T Chat.0723}" VerticalAlignment="Center" Margin="2,0,0,0"
                                        Foreground="{DynamicResource Brush.TextSubtle}" IsHitTestVisible="False" Visibility="Collapsed"
                                        TextTrimming="CharacterEllipsis" />
                             <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center" />
@@ -206,11 +207,11 @@
                         </Border>
                         <Button x:Name="MinimizeButton" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="8,0,0,0"
                                 VerticalAlignment="Center" Command="{x:Static SystemCommands.MinimizeWindowCommand}"
-                                Content="&#xE921;" FontFamily="{DynamicResource Font.Icon}" FontSize="12" ToolTip="最小化"
-                                AutomationProperties.Name="最小化" Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
+                                Content="&#xE921;" FontFamily="{DynamicResource Font.Icon}" FontSize="12" ToolTip="{loc:T Ui.0123}"
+                                AutomationProperties.Name="{loc:T Ui.0123}" Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
                         <Button x:Name="CloseButton" Style="{StaticResource IconButton}" Width="28" Height="28"
                                 IsEnabled="{Binding CanClose, FallbackValue=True}"
-                                VerticalAlignment="Center" Click="OnCloseClick" ToolTip="关闭" AutomationProperties.Name="关闭">
+                                VerticalAlignment="Center" Click="OnCloseClick" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}">
                             <controls:HubIcon Kind="Close" Width="12" Height="12" />
                         </Button>
                     </StackPanel>
@@ -237,7 +238,7 @@
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              ScrollViewer.VerticalScrollBarVisibility="Auto"
                              ScrollViewer.CanContentScroll="False"
-                             AutomationProperties.Name="选择好友">
+                             AutomationProperties.Name="{loc:T Chat.0724}">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Grid>
@@ -316,7 +317,7 @@
                               PreviewKeyDown="OnSplitterPreviewKeyDown"
                               KeyUp="OnSplitterKeyUp"
                               LostKeyboardFocus="OnSplitterLostKeyboardFocus"
-                              AutomationProperties.Name="调整左右栏宽度" />
+                              AutomationProperties.Name="{loc:T Chat.0725}" />
 
                 <!-- 右栏：搜索 + 回执状态 + 可滚动模型列表 + 思考级别滑轨 + 应用按钮 -->
                 <Grid Grid.Column="2">
@@ -351,10 +352,10 @@
                             <TextBox x:Name="SearchBox" Grid.Column="1" Style="{StaticResource SearchInputBox}"
                                      Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
                                      PreviewKeyDown="OnSearchBoxKeyDown"
-                                     AutomationProperties.Name="搜索模型或提供商" />
+                                     AutomationProperties.Name="{loc:T Chat.0723}" />
                             <Button x:Name="ClearSearchButton" Grid.Column="2" Style="{StaticResource IconButton}" Width="22" Height="22"
-                                    Margin="4,0,0,0" Command="{Binding ClearSearchCommand}" ToolTip="清除搜索"
-                                    AutomationProperties.Name="清除搜索"
+                                    Margin="4,0,0,0" Command="{Binding ClearSearchCommand}" ToolTip="{loc:T Chat.0726}"
+                                    AutomationProperties.Name="{loc:T Chat.0726}"
                                     Visibility="{Binding HasSearchQuery, Converter={StaticResource VisibleWhen}}">
                                 <controls:HubIcon Kind="Close" Width="11" Height="11" />
                             </Button>
@@ -366,7 +367,7 @@
                         <DockPanel>
                             <Button x:Name="RefreshCatalogButton" DockPanel.Dock="Right" Margin="6,0,0,0" Width="28" Height="28"
                                     Style="{StaticResource IconButton}" VerticalAlignment="Center"
-                                    Command="{Binding RefreshCatalogCommand}" AutomationProperties.Name="刷新模型目录"
+                                    Command="{Binding RefreshCatalogCommand}" AutomationProperties.Name="{loc:T Chat.0727}"
                                     ToolTip="{Binding RefreshCatalogToolTip}" ToolTipService.ShowOnDisabled="True">
                                 <controls:HubIcon x:Name="RefreshCatalogIcon" Kind="Refresh" Width="14" Height="14"
                                                   behaviors:WorkMotion.Spin="{Binding IsRefreshingCatalog}" />
@@ -465,7 +466,7 @@
                                                                             </Style.Triggers>
                                                                         </Style>
                                                                     </Border.Style>
-                                                                    <TextBlock Text="已生效" FontSize="10.5" FontWeight="Medium">
+                                                                    <TextBlock Text="{loc:T Chat.0399}" FontSize="10.5" FontWeight="Medium">
                                                                         <TextBlock.Style>
                                                                             <Style TargetType="TextBlock">
                                                                                 <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
@@ -512,7 +513,7 @@
                     <Border Grid.Row="3" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0" Padding="14,10,14,12">
                         <StackPanel>
                             <StackPanel x:Name="EffortHeaderRow" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,6">
-                                <TextBlock Text="思考级别" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                                <TextBlock Text="{loc:T Chat.0728}" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
                                            VerticalAlignment="Center" />
                                 <Button x:Name="ModelSpeedButton" Width="24" Height="24" Margin="4,-3,0,-3"
                                         VerticalAlignment="Center" Command="{Binding CycleSpeedCommand}"
@@ -554,7 +555,7 @@
                                 <Border x:Name="EffortTrackLine" Height="3" CornerRadius="1.5" Background="{DynamicResource Brush.Ring.Track}"
                                         VerticalAlignment="Top" Margin="16,9.5,16,0" IsHitTestVisible="False" />
                                 <ItemsControl x:Name="EffortStepsList" ItemsSource="{Binding EffortSteps}" Focusable="False"
-                                              AutomationProperties.Name="思考级别选项">
+                                              AutomationProperties.Name="{loc:T Chat.0729}">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
                                             <UniformGrid Rows="1" />
@@ -588,11 +589,11 @@
 
                             <DockPanel Margin="0,6,0,0" LastChildFill="False">
                                 <Button x:Name="ApplyButton" DockPanel.Dock="Right" Style="{StaticResource CardPrimaryButton}"
-                                        Content="{Binding ApplyButtonText, FallbackValue=应用}" Command="{Binding ApplyCommand}"
+                                        Content="{loc:Fallback Path=ApplyButtonText, FallbackKey=Chat.0359}" Command="{Binding ApplyCommand}"
                                         IsEnabled="{Binding CanApply, FallbackValue=False}"
                                         Padding="16,5" MinHeight="30" FontSize="12.5"
                                         ToolTip="{Binding ApplyButtonToolTip}" ToolTipService.ShowOnDisabled="True"
-                                        AutomationProperties.Name="{Binding ApplyButtonText, FallbackValue=应用}" />
+                                        AutomationProperties.Name="{loc:Fallback Path=ApplyButtonText, FallbackKey=Chat.0359}" />
                             </DockPanel>
                         </StackPanel>
                     </Border>

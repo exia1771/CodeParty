@@ -4,6 +4,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Overview.Work;
 
@@ -11,7 +12,7 @@ namespace HarnessHub.Client.ViewModels.Overview.Work;
 public sealed record WorkOwner(Guid AgentId, string Name, string Initial, Color StartColor, Color EndColor, ImageSource? Image, bool IsCurrent)
 {
     /// <summary>"上次" when the route has since changed receiver instance / generation or is no longer live.</summary>
-    public string StateText => IsCurrent ? string.Empty : "上次";
+    public string StateText => IsCurrent ? string.Empty : Loc.T("Chat.0073");
 }
 
 /// <summary>A git worktree a friend's session works in (receiver-reported; R2 2026-11-10).</summary>
@@ -47,19 +48,19 @@ public sealed class WorkFileGroupHeader(WorkWorktree? worktree, IReadOnlyList<Wo
         }
     }
 
-    public string ToggleText => IsExpanded ? "收起这一组改动文件" : "展开这一组改动文件";
+    public string ToggleText => IsExpanded ? Loc.T("Work.0106") : Loc.T("Work.0107");
     public ICommand ToggleCommand => toggleCommand ??= new RelayCommand(() => IsExpanded = !IsExpanded);
     private ICommand? toggleCommand;
     public event PropertyChangedEventHandler? PropertyChanged;
 
     /// <summary>With worktrees elsewhere, the group outside them is named so the two are not confused.</summary>
-    public string Title => Worktree?.Name ?? (anyWorktree ? "未提供 worktree" : "在这里工作");
+    public string Title => Worktree?.Name ?? (anyWorktree ? Loc.T("Work.0108") : Loc.T("Work.0109"));
     public string? BranchText => Worktree?.Branch is { Length: > 0 } branch ? branch : null;
     public string? PathText => Worktree is { } worktree ? (host is { Length: > 0 } ? $"{host} · " : string.Empty) + worktree.Path
-        : anyWorktree ? "接收端没有报告这些文件属于哪个 worktree" : null;
+        : anyWorktree ? Loc.T("Work.0110") : null;
     public string OwnerNames => string.Join("、", Owners.Select(owner => owner.Name));
-    public string AccessibleName => (Worktree is null ? Title : $"worktree {Title}" + (BranchText is { } branch ? $"，分支 {branch}" : string.Empty))
-        + $"，{OwnerNames} 在用" + (IsExpanded ? "，已展开" : "，已收起");
+    public string AccessibleName => (Worktree is null ? Title : $"worktree {Title}" + (BranchText is { } branch ? Loc.F("Work.0111", branch) : string.Empty))
+        + Loc.F("Work.0112", OwnerNames) + (IsExpanded ? Loc.T("Work.0113") : Loc.T("Work.0114"));
 
     public string StableKey => "group|" + host + "|" + (Worktree?.Path ?? string.Empty) + "|" + (BranchText ?? string.Empty)
         + "|" + string.Join(",", Owners.Select(owner => owner.AgentId.ToString("N")));
@@ -131,15 +132,15 @@ public sealed class WorkFileViewModel : HarnessHub.Client.Behaviors.IStableItem
     public string TimeText { get; }
     public string FullTimeText => WorkText.FullTime(UpdatedAt);
 
-    public string LinesSummary => LinesUnknown ? "行数未知"
-        : $"新增 {(AddedLines is { } added ? added.ToString(CultureInfo.InvariantCulture) : "未知")} 行，删除 {(RemovedLines is { } removed ? removed.ToString(CultureInfo.InvariantCulture) : "未知")} 行";
+    public string LinesSummary => LinesUnknown ? Loc.T("Work.0115")
+        : Loc.F("Work.0116", (AddedLines is { } added ? added.ToString(CultureInfo.InvariantCulture) : Loc.T("Update.0057")), (RemovedLines is { } removed ? removed.ToString(CultureInfo.InvariantCulture) : Loc.T("Update.0057")));
 
     /// <summary>Hover / keyboard-focus tip: full path, origin of a rename, counts, time and owner.</summary>
-    public string TipText => Path + (PreviousPath is { } previous ? "\n原路径 " + previous : string.Empty)
-        + $"\n{ChangeLabel} · {LinesSummary}\n{FullTimeText}" + (ShowOwner ? " · " + Owner.Name : string.Empty) + (IsLastKnown ? " · 上次记录" : string.Empty);
+    public string TipText => Path + (PreviousPath is { } previous ? Loc.T("Work.0117") + previous : string.Empty)
+        + $"\n{ChangeLabel} · {LinesSummary}\n{FullTimeText}" + (ShowOwner ? " · " + Owner.Name : string.Empty) + (IsLastKnown ? Loc.T("Work.0118") : string.Empty);
 
-    public string AccessibleName => $"{ChangeLabel} {Path}" + (PreviousPath is { } previous ? $"（原 {previous}）" : string.Empty)
-        + $"，{LinesSummary}，{FullTimeText}" + (ShowOwner ? $"，{Owner.Name}" : string.Empty) + (IsLastKnown ? "，上次记录" : string.Empty);
+    public string AccessibleName => $"{ChangeLabel} {Path}" + (PreviousPath is { } previous ? Loc.F("Work.0119", previous) : string.Empty)
+        + $"，{LinesSummary}，{FullTimeText}" + (ShowOwner ? $"，{Owner.Name}" : string.Empty) + (IsLastKnown ? Loc.T("Work.0120") : string.Empty);
 }
 
 /// <summary>One observed activity in a step's timeline. Running items tick their elapsed time.</summary>
@@ -157,6 +158,7 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
         OffsetText = WorkText.Offset(item.StartedAt - stepStart);
         Paths = item.Paths;
         durationText = ComputeDuration(now);
+        ObserveLanguage();
     }
 
     public string Id => item.Id;
@@ -164,10 +166,11 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
     public string Kind => item.Kind;
     public string KindLabel => WorkText.KindLabel(item.Kind);
     public string KindIcon => WorkText.KindIcon(item.Kind);
-    public string Title => string.IsNullOrWhiteSpace(item.Title) ? KindLabel : item.Title!;
-    public string? ActivityTitle => !string.IsNullOrWhiteSpace(item.Title) ? item.Title : HasCommand ? null : Paths.FirstOrDefault();
+    private string? ResolvedTitle => ResolveSystemOrLiveTitle(item);
+    public string Title => string.IsNullOrWhiteSpace(ResolvedTitle) ? KindLabel : ResolvedTitle!;
+    public string? ActivityTitle => !string.IsNullOrWhiteSpace(ResolvedTitle) ? ResolvedTitle : HasCommand ? null : Paths.FirstOrDefault();
     /// <summary>Small kind label before a native title; empty when the title is the kind label itself.</summary>
-    public string KindPrefix => string.IsNullOrWhiteSpace(item.Title) ? string.Empty : KindLabel + "  ";
+    public string KindPrefix => string.IsNullOrWhiteSpace(ResolvedTitle) ? string.Empty : KindLabel + "  ";
     public string Status => item.Status;
     public string StatusLabel => WorkText.ItemStatusLabel(item.Status);
     public string StatusIcon => WorkText.ItemStatusIcon(item.Status);
@@ -182,19 +185,77 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
     public bool HasText => !string.IsNullOrEmpty(item.Text);
     /// <summary>Thought with its text withheld (show_thoughts off): the entry and its time remain.</summary>
     public bool IsTextWithheld => IsThought && !HasText;
-    public string ThoughtPreview => HasText ? FirstLine(item.Text!) : "思考内容未提供";
+    public string ThoughtPreview => HasText ? FirstLine(item.Text!) : Loc.T("Work.0121");
     /// <summary>Single-line collapsed summary shared across every activity kind (command, tool, thought, edit, other).</summary>
     public string SummaryText
     {
         get
         {
             if (IsThought) return ThoughtPreview;
-            if (!string.IsNullOrWhiteSpace(item.Title)) return FirstLine(item.Title!);
+            if (!string.IsNullOrWhiteSpace(ResolvedTitle)) return FirstLine(ResolvedTitle!);
             if (HasCommand) return FirstLine(item.Command!);
             if (HasText) return FirstLine(item.Text!);
-            if (HasPaths) return Paths.Count == 1 ? Paths[0] : $"{Paths[0]} 等 {Paths.Count} 个文件";
+            if (HasPaths) return Paths.Count == 1 ? Paths[0] : Loc.F("Work.0122", Paths[0], Paths.Count);
             return KindLabel;
         }
+    }
+
+    /// <summary>
+    /// Resolves structured <see cref="ReceiverWorkItem.SystemLabel"/> metadata first when advertised by
+    /// newer Receivers, and falls back to exact matching of legacy Receiver <c>LiveActivity</c> default
+    /// titles scoped by <c>kind</c> and <c>live-</c> activity ID. Custom and unknown titles are preserved verbatim.
+    /// </summary>
+    internal static string? ResolveSystemOrLiveTitle(ReceiverWorkItem item)
+    {
+        if (!string.IsNullOrWhiteSpace(item.SystemLabel))
+        {
+            var localized = item.SystemLabel.Trim() switch
+            {
+                ReceiverWorkSystemLabels.Waiting => Loc.T("Work.Live.Waiting"),
+                ReceiverWorkSystemLabels.Thought => Loc.T("Work.Live.Thought"),
+                ReceiverWorkSystemLabels.Reply => Loc.T("Work.Live.Reply"),
+                ReceiverWorkSystemLabels.Plan => Loc.T("Work.Live.Plan"),
+                ReceiverWorkSystemLabels.ToolPreparation => Loc.T("Work.Live.ToolPreparation"),
+                _ => null
+            };
+            if (localized is not null)
+            {
+                return string.IsNullOrWhiteSpace(item.SystemDetail)
+                    ? localized
+                    : $"{localized} · {item.SystemDetail.Trim()}";
+            }
+
+            // Unknown future system_label: fall back to wire title verbatim.
+            return item.Title;
+        }
+
+        return ResolveLiveDefaultTitle(item.Id, item.Kind, item.Title);
+    }
+
+    internal static string? ResolveLiveDefaultTitle(string? id, string kind, string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return title;
+        var trimmed = title.Trim();
+        var isLiveActivity = !string.IsNullOrEmpty(id) && id.StartsWith("live-", StringComparison.Ordinal);
+        if (kind == ReceiverWorkItemKinds.Thought)
+        {
+            if (trimmed is "模型思考" or "Model thinking") return Loc.T("Work.Live.Thought");
+            return title;
+        }
+
+        if (kind == ReceiverWorkItemKinds.Tool && isLiveActivity)
+        {
+            return trimmed switch
+            {
+                "等待模型输出" or "Waiting for model output" => Loc.T("Work.Live.Waiting"),
+                "生成回复" or "Generating reply" => Loc.T("Work.Live.Reply"),
+                "生成计划" or "Generating plan" => Loc.T("Work.Live.Plan"),
+                "生成工具调用" or "Preparing tool call" => Loc.T("Work.Live.ToolPreparation"),
+                _ => title
+            };
+        }
+
+        return title;
     }
     /// <summary>Small kind label shown before the summary when the summary does not already equal the kind label.</summary>
     public string SummaryKindPrefix => IsThought || string.Equals(SummaryText, KindLabel, StringComparison.Ordinal)
@@ -208,12 +269,12 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
     public bool HasLines => IsEdit && (item.AddedLines is not null || item.RemovedLines is not null);
     public string AddedText => WorkText.AddedLines(item.AddedLines);
     public string RemovedText => WorkText.RemovedLines(item.RemovedLines);
-    public string? ExitCodeText => item.ExitCode is { } code ? "退出码 " + code.ToString(CultureInfo.InvariantCulture) : null;
+    public string? ExitCodeText => item.ExitCode is { } code ? Loc.T("Background.0045") + code.ToString(CultureInfo.InvariantCulture) : null;
     public bool HasExitCode => item.ExitCode is not null;
     public bool IsNonZeroExit => item.ExitCode is { } code && code != 0;
     public string OffsetText { get; }
     public string StartedText => WorkText.FullTime(item.StartedAt);
-    public string TimeTip => "开始于 " + StartedText + (item.EndedAt is { } ended ? "\n结束于 " + WorkText.FullTime(ended) : string.Empty);
+    public string TimeTip => Loc.T("Background.0010") + StartedText + (item.EndedAt is { } ended ? Loc.T("Work.0123") + WorkText.FullTime(ended) : string.Empty);
 
     public string DurationText
     {
@@ -235,9 +296,9 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
         }
     }
 
-    public string ToggleName => IsTextWithheld ? "思考内容未提供"
-        : IsThought ? (IsExpanded ? "收起思考内容" : "展开思考内容")
-        : IsExpanded ? $"收起{KindLabel}详情" : $"展开{KindLabel}详情";
+    public string ToggleName => IsTextWithheld ? Loc.T("Work.0121")
+        : IsThought ? (IsExpanded ? Loc.T("Work.0124") : Loc.T("Work.0125"))
+        : IsExpanded ? Loc.F("Work.0126", KindLabel) : Loc.F("Work.0127", KindLabel);
 
     string HarnessHub.Client.Behaviors.IStableItem.StableKey => item.Id;
 
@@ -259,6 +320,8 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
         && before.Status == Status
         && before.live == live
         && before.Title == Title
+        && before.item.SystemLabel == item.SystemLabel
+        && before.item.SystemDetail == item.SystemDetail
         && before.Command == Command
         && before.Text == Text
         && before.StartedAt == StartedAt
@@ -272,7 +335,7 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
         && before.Paths.SequenceEqual(Paths, StringComparer.Ordinal);
 
     public string AccessibleName => $"{KindLabel}：{Title}，{StatusLabel}" + (HasExitCode ? "，" + ExitCodeText : string.Empty)
-        + (DurationText == WorkText.Unknown ? string.Empty : "，用时 " + DurationText) + "，" + OffsetText;
+        + (DurationText == WorkText.Unknown ? string.Empty : Loc.T("Work.0128") + DurationText) + "，" + OffsetText;
 
     public void Tick(DateTimeOffset now)
     {
@@ -321,7 +384,7 @@ public sealed class WorkPlanEntryViewModel : HarnessHub.Client.Behaviors.IStable
         Owner = owner;
         SessionKey = sessionKey;
         Id = string.Empty; // The contract requires real plan entry IDs to be nonempty.
-        Text = "无计划活动";
+        Text = Loc.T("Chat.0100");
         Status = string.Empty;
         ItemsTruncated = activity.ItemsTruncated;
         StepStart = activity.Items.Select(item => (DateTimeOffset?)item.StartedAt).Min();
@@ -358,21 +421,21 @@ public sealed class WorkPlanEntryViewModel : HarnessHub.Client.Behaviors.IStable
     /// <summary>In progress when last seen, but the route is no longer current.</summary>
     public bool IsLastActive => IsInProgress && !Owner.IsCurrent;
     public bool IsPlanStep => Id.Length > 0;
-    public string StatusLabel => !IsPlanStep ? (Owner.IsCurrent ? "会话活动" : "上次记录")
-        : IsLastActive ? "上次进行到这里" : WorkText.PlanStatusLabel(Status);
+    public string StatusLabel => !IsPlanStep ? (Owner.IsCurrent ? Loc.T("Work.0129") : Loc.T("Background.0025"))
+        : IsLastActive ? Loc.T("Work.0130") : WorkText.PlanStatusLabel(Status);
     public string IndexText => Index.ToString(CultureInfo.InvariantCulture);
     public bool IsFirst => Index == 1;
     public bool IsLast => Index == Total;
-    public string StepText => IsPlanStep ? $"Step {Index} of {Total}" : "接收端观察";
-    public string TimelineName => IsPlanStep ? $"任务过程 {StepText}" : Text;
-    public string EmptyActivityText => IsPlanStep ? "这一步还没有活动记录" : "没有保留的活动记录";
+    public string StepText => IsPlanStep ? $"Step {Index} of {Total}" : Loc.T("Work.0131");
+    public string TimelineName => IsPlanStep ? Loc.F("Work.0132", StepText) : Text;
+    public string EmptyActivityText => IsPlanStep ? Loc.T("Work.0133") : Loc.T("Work.0134");
     public bool HasActivity => Items.Count > 0;
     public string ActivityText => Items.Count == 0 ? string.Empty : Items.Count.ToString(CultureInfo.InvariantCulture) + (ItemsTruncated ? "+" : string.Empty);
     public int RunningCount => Items.Count(item => item.IsRunning);
     public WorkItemViewModel? CurrentActivity { get; }
     public bool HasRunningActivity => CurrentActivity is not null;
     public string RunningActivityState => CurrentActivity is { } activity
-        ? $"{activity.KindLabel} · {activity.StatusLabel}" + (RunningCount > 1 ? $" · 另有 {RunningCount - 1} 项运行中" : string.Empty)
+        ? $"{activity.KindLabel} · {activity.StatusLabel}" + (RunningCount > 1 ? Loc.F("Chat.0093", RunningCount - 1) : string.Empty)
         : string.Empty;
 
     string HarnessHub.Client.Behaviors.IStableItem.StableKey => Id;
@@ -387,8 +450,8 @@ public sealed class WorkPlanEntryViewModel : HarnessHub.Client.Behaviors.IStable
         return IsActive ? WorkText.Duration(now - started) : WorkText.Unknown;
     }
 
-    public string AccessibleName => (IsPlanStep ? $"第 {Index} 步，共 {Total} 步，{StatusLabel}：{Text}" : Text)
-        + (Items.Count > 0 ? $"，{Items.Count} 项活动" : "，暂无活动记录") + (Owner.IsCurrent ? string.Empty : "，上次记录");
+    public string AccessibleName => (IsPlanStep ? Loc.F("Work.0135", Index, Total, StatusLabel, Text) : Text)
+        + (Items.Count > 0 ? Loc.F("Work.0136", Items.Count) : Loc.T("Work.0137")) + (Owner.IsCurrent ? string.Empty : Loc.T("Work.0120"));
 }
 
 /// <summary>A friend's latest plan: "Step N of M", progress and entries, under the session's current task and its history.</summary>
@@ -426,7 +489,7 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
     public IReadOnlyList<SessionTaskViewModel> History => Tasks.History;
     public bool HasHistory => Tasks.History.Count > 0;
     public string HistoryCountText => Tasks.History.Count.ToString(CultureInfo.InvariantCulture);
-    public string HistoryButtonName => $"任务历史，{Tasks.History.Count} 项";
+    public string HistoryButtonName => Loc.F("Work.0138", Tasks.History.Count);
     /// <summary>The harness published a plan; only plans have numbered steps and progress.</summary>
     public bool HasPlan => Total > 0;
     public IReadOnlyList<WorkPlanEntryViewModel> Entries { get; }
@@ -474,18 +537,18 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
     public string TotalText => Total.ToString(CultureInfo.InvariantCulture);
     public string StepText => $"Step {StepNumber} of {Total}";
     public string ProgressText => $"{CompletedCount}/{Total}";
-    public string Title => ShowOwner ? Owner.Name : "任务清单";
+    public string Title => ShowOwner ? Owner.Name : Loc.T("Chat.0098");
 
     /// <summary>One-line state under "Step N of M"; never claims progress the plan does not show.</summary>
-    public string StateText => !HasPlan ? "还没有任务清单"
-        : IsAllDone ? "全部完成"
-        : Current is { } current ? (IsLastKnown ? "上次进行到：" : "进行中：") + current.Text
-        : CompletedCount == 0 ? "尚未开始" : "等待下一步";
+    public string StateText => !HasPlan ? Loc.T("Work.0139")
+        : IsAllDone ? Loc.T("Work.0140")
+        : Current is { } current ? (IsLastKnown ? Loc.T("Work.0141") : Loc.T("Work.0142")) + current.Text
+        : CompletedCount == 0 ? Loc.T("Work.0143") : Loc.T("Work.0144");
 
-    public string AccessibleName => $"{(ShowOwner ? Owner.Name + " 的" : string.Empty)}任务清单"
-        + (CurrentTask is { } task ? $"，当前任务：{task.Title}（{task.OriginLabel}）" : string.Empty)
-        + (HasPlan ? $"，{StepText}，已完成 {CompletedCount} 项，{StateText}" : "，" + StateText)
-        + (HasUnplannedActivity ? "，有无计划活动" : string.Empty)
-        + (HasHistory ? $"，任务历史 {HistoryCountText} 项" : string.Empty)
-        + (IsLastKnown ? "，上次记录" : string.Empty);
+    public string AccessibleName => Loc.F("Work.0146", (ShowOwner ? Owner.Name + Loc.T("Work.0145") : string.Empty))
+        + (CurrentTask is { } task ? Loc.F("Work.0147", task.Title, task.OriginLabel) : string.Empty)
+        + (HasPlan ? Loc.F("Work.0148", StepText, CompletedCount, StateText) : "，" + StateText)
+        + (HasUnplannedActivity ? Loc.T("Work.0149") : string.Empty)
+        + (HasHistory ? Loc.F("Work.0150", HistoryCountText) : string.Empty)
+        + (IsLastKnown ? Loc.T("Work.0120") : string.Empty);
 }

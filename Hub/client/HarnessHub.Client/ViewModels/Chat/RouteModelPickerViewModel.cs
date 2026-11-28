@@ -7,6 +7,7 @@ using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -84,11 +85,11 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     public RouteModelSettingsView? Settings => view;
     public Guid? MembershipId => membershipId;
     public Guid? BranchId => branchId;
-    public string ScopeDescription => routeMemberName is null ? "只影响这个私聊的当前分支"
-        : $"只影响本群当前分支的「{routeMemberName}」，不影响私聊、其他群聊或其他分支";
-    public string MenuAccessibleName => routeMemberName is null ? "选择这个私聊当前分支的模型与思考级别" : $"选择本群「{routeMemberName}」当前分支的模型与思考级别";
-    public string ClearScopeDescription => routeMemberName is null ? "清除这个私聊当前分支的单独设置，重新跟随好友设置"
-        : $"清除本群当前分支「{routeMemberName}」的单独设置，重新跟随好友设置";
+    public string ScopeDescription => routeMemberName is null ? Loc.T("Chat.0420")
+        : Loc.F("Chat.0421", routeMemberName);
+    public string MenuAccessibleName => routeMemberName is null ? Loc.T("Chat.0422") : Loc.F("Chat.0423", routeMemberName);
+    public string ClearScopeDescription => routeMemberName is null ? Loc.T("Chat.0424")
+        : Loc.F("Chat.0425", routeMemberName);
 
     /// <summary>The direct chat has a friend with a membership: the pill is shown.</summary>
     public bool HasRoute => membershipId is not null;
@@ -112,12 +113,12 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     /// <summary>Why choosing is unavailable; shown in the menu and the tooltip.</summary>
     public string? DisabledReason => view switch
     {
-        null when IsLoading => "正在读取模型设置…",
-        null => Error is null ? "还没读取到模型设置" : null,
-        { ConnectorId: null } => "这位好友还没选接入端，暂时不能选择模型。",
-        { Supported: false } => "这个接入端不支持“仅此会话”的模型设置；可以在好友设置里调整全部会话。",
-        { Online: false } => "接入端离线，连接后才能切换模型。" + (view.Override is not null ? "可以先恢复为好友设置。" : string.Empty),
-        { Catalog: null } or { Catalog.Models.Count: 0 } => "接入端还没有提供可选模型。",
+        null when IsLoading => Loc.T("Chat.0426"),
+        null => Error is null ? Loc.T("Chat.0427") : null,
+        { ConnectorId: null } => Loc.T("Chat.0428"),
+        { Supported: false } => Loc.T("Chat.0429"),
+        { Online: false } => Loc.T("Chat.0430") + (view.Override is not null ? Loc.T("Chat.0431") : string.Empty),
+        { Catalog: null } or { Catalog.Models.Count: 0 } => Loc.T("Chat.0376"),
         _ => null
     };
 
@@ -146,13 +147,13 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
 
     /// <summary>"gpt-5 · 高" — the effective selection, or what is known while loading.</summary>
     public string PillText => view?.Effective is { } effective
-        ? effective.ModelId is { } model ? $"{ModelLabel.Of(effective.Provider, model)} · {EffortName(effective.ReasoningEffort)}" : "模型 · 原生默认"
-        : "模型";
+        ? effective.ModelId is { } model ? $"{ModelLabel.Of(effective.Provider, model)} · {EffortName(effective.ReasoningEffort)}" : Loc.T("Chat.0432")
+        : Loc.T("Chat.0433");
 
     // 2026-11-07 用户：模型名长了胶囊放不下，看不见思考级别和全名，拆开。胶囊分成“模型”和“思考级别”两段，各有菜单。
 
     /// <summary>The effective model id alone — the pill shows no provider (2026-11-07 user); tooltips and menus keep it.</summary>
-    public string ModelText => view?.Effective is { } effective ? effective.ModelId ?? "原生默认" : "模型";
+    public string ModelText => view?.Effective is { } effective ? effective.ModelId ?? Loc.T("Chat.0434") : Loc.T("Chat.0433");
 
     /// <summary>"provider · model" in full, for tooltips and the effort menu.</summary>
     public string ModelLabelText => view?.Effective is { ModelId: { } model } effective ? ModelLabel.Of(effective.Provider, model) : ModelText;
@@ -170,10 +171,10 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
 
     public bool CanPickEffort => CanPick && EffortChoices.Count > 0;
 
-    public string EffortAccessibleName => $"思考级别：{EffortText}，模型 {ModelLabelText}";
+    public string EffortAccessibleName => Loc.F("Chat.0435", EffortText, ModelLabelText);
 
-    public string EffortToolTipText => $"思考级别：{EffortText}（{ModelLabelText}）\n"
-        + (DisabledReason ?? (CanPickEffort ? "点开切换这个模型的思考级别" : "这个模型没有可选的思考级别"));
+    public string EffortToolTipText => Loc.F("Chat.0436", EffortText, ModelLabelText)
+        + (DisabledReason ?? (CanPickEffort ? Loc.T("Chat.0437") : Loc.T("Chat.0438")));
 
     /// <summary>Keeps the effective model and switches only its effort (an override for this conversation).</summary>
     public Task SelectEffortAsync(string effort) => view?.Effective is { ModelId: { } model } effective && effort != effective.ReasoningEffort
@@ -302,7 +303,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         get
         {
             if (!HasDraft) return string.Empty;
-            return $"预选：{DraftTargetSummary}（尚未提交）";
+            return Loc.F("Chat.0439", DraftTargetSummary);
         }
     }
 
@@ -313,13 +314,13 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
 
     /// <summary>Tooltip for the Apply button: why it is enabled or disabled.</summary>
     public string ApplyButtonToolTip => !HasDraft
-        ? "先调整设置，再点应用提交。"
+        ? Loc.T("Chat.0440")
         : CanApply
-            ? "把窗口里的预选应用到这位好友的当前分支。"
-            : !DraftConnectorCurrent ? "接入端已变化，请核对并重新选择模型。"
-                : !HasAvailableDraftSelection ? "所选模型或思考级别已不可用，请重新选择。"
-                    : !HasAvailableDraftSpeed ? "所选速度已不可用，请重新选择。"
-                        : DisabledReason ?? "当前不能提交，稍后再试。";
+            ? Loc.T("Chat.0441")
+            : !DraftConnectorCurrent ? Loc.T("Chat.0442")
+                : !HasAvailableDraftSelection ? Loc.T("Chat.0443")
+                    : !HasAvailableDraftSpeed ? Loc.T("Chat.0444")
+                        : DisabledReason ?? Loc.T("Chat.0445");
 
     /// <summary>Stages a model (and its chosen effort) into the draft without submitting.</summary>
     public void SetDraftModel(string? provider, string modelId, string? effort)
@@ -417,7 +418,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     internal async Task<RouteModelSaveResult> ApplyDraftAsync(RouteModelDraftSnapshot snapshot, bool waitForIdle)
     {
         if (!IsDraftCurrent(snapshot))
-            return new(null, CanApply ? "模型目录或会话设置已更新，请检查后重新应用。" : ApplyButtonToolTip);
+            return new(null, CanApply ? Loc.T("Chat.0386") : ApplyButtonToolTip);
 
         var result = await RequestAsync(snapshot.Provider, snapshot.ModelId, snapshot.ReasoningEffort,
             snapshot.ServiceTier, waitForIdle);
@@ -477,8 +478,8 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
 
     public string SourceText => view?.Effective.Source switch
     {
-        RouteModelSources.Override => "仅此会话",
-        RouteModelSources.Connector => "跟随好友设置",
+        RouteModelSources.Override => Loc.T("Chat.0446"),
+        RouteModelSources.Connector => Loc.T("Chat.0447"),
         RouteModelSources.NativeDefault => string.Empty,
         _ => string.Empty
     };
@@ -489,25 +490,25 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         get
         {
             if (Error is { } failure) return failure;
-            if (IsSubmitting) return SuppressSwitchProgress ? "正在保存切换请求…" : "切换中…";
-            if (view is null) return IsLoading ? "正在读取…" : "未读取";
-            var offline = view.Online ? string.Empty : "接入端离线；";
-            if (IsWaitingForIdle) return offline + "已安排切换，好友完全空闲后生效";
+            if (IsSubmitting) return SuppressSwitchProgress ? Loc.T("Chat.0448") : Loc.T("Chat.0449");
+            if (view is null) return IsLoading ? Loc.T("Common.Loading") : Loc.T("Chat.0389");
+            var offline = view.Online ? string.Empty : Loc.T("Chat.0349");
+            if (IsWaitingForIdle) return offline + Loc.T("Chat.0450");
             if (SessionInactive && EffectiveReceipt?.State != "failed")
-                return offline + (view.RouteRevision > 0 ? "已保存，将在会话启动时使用" : "会话尚未启动");
+                return offline + (view.RouteRevision > 0 ? Loc.T("Chat.0451") : Loc.T("Chat.0452"));
             if (EffectiveReceipt is not { } receipt)
                 return view.Effective.Source switch
                 {
-                    RouteModelSources.NativeDefault => offline + "接收端实际模型未知（未上报）",
-                    RouteModelSources.Override => offline + "切换中…",
-                    _ => offline + "同步中…"
+                    RouteModelSources.NativeDefault => offline + Loc.T("Chat.0353"),
+                    RouteModelSources.Override => offline + Loc.T("Chat.0449"),
+                    _ => offline + Loc.T("Chat.0453")
                 };
             return offline + receipt.State switch
             {
-                "applied" => "已生效",
-                "applying" or "pending" => "切换中…",
-                "failed" => "应用失败：" + FailureName(receipt.ErrorCode),
-                _ => "同步中…"
+                "applied" => Loc.T("Chat.0399"),
+                "applying" or "pending" => Loc.T("Chat.0449"),
+                "failed" => Loc.T("Chat.0454") + FailureName(receipt.ErrorCode),
+                _ => Loc.T("Chat.0453")
             };
         }
     }
@@ -537,7 +538,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         (EffectiveReceipt?.State == "deferred" || (HasQueuedSwitch || view is { ReceiverBusy: true, RouteRevision: > 0 })
             && EffectiveReceipt?.State is null or "pending");
     public string? PendingModelSwitchTip => !lifetime.IsCancellationRequested && IsWaitingForIdle
-        ? (view?.Online == false ? "接入端离线；" : string.Empty) + "已安排切换，好友完全空闲后生效"
+        ? (view?.Online == false ? Loc.T("Chat.0349") : string.Empty) + Loc.T("Chat.0450")
         : null;
     internal RouteModelReceipt? AppliedSelection => view?.AppliedReceipt is { State: "applied" } serverApplied
         ? serverApplied
@@ -568,7 +569,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         && (Error is not null || EffectiveReceipt?.State == "failed")
         ? StateText : null;
 
-    public string AccessibleName => $"模型与思考级别：{PillText}" + (SourceText.Length > 0 ? $"，{SourceText}" : string.Empty) + $"，{StateText}";
+    public string AccessibleName => Loc.F("Chat.0455", PillText) + (SourceText.Length > 0 ? $"，{SourceText}" : string.Empty) + $"，{StateText}";
 
     public string ToolTipText => $"{PillText}" + (SourceText.Length > 0 ? $"（{SourceText}）" : string.Empty) + $"\n{StateText}"
         + (DisabledReason is { } reason ? $"\n{reason}" : "\n" + ScopeDescription);
@@ -652,7 +653,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     private Task<string?> QueueRead(bool refreshCatalog)
     {
         if (!HasRoute || paused || lifetime.IsCancellationRequested)
-            return Task.FromResult<string?>(refreshCatalog ? "当前会话无法请求刷新。" : null);
+            return Task.FromResult<string?>(refreshCatalog ? Loc.T("Chat.0456") : null);
         var batch = pendingRead ??= new PendingRead(epoch);
         batch.RefreshCatalog |= refreshCatalog;
         if (!reading)
@@ -685,7 +686,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
             Apply(read);
             if (Error is not null && !IsSubmitting) Error = null;
         }
-        catch (OperationCanceledException) { refreshError = "模型目录刷新已取消。"; }
+        catch (OperationCanceledException) { refreshError = Loc.T("Chat.0457"); }
         catch (Exception exception)
         {
             if (batch.RefreshCatalog) refreshError = DescribeCatalogRefreshError(exception);
@@ -696,7 +697,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         {
             if (Current(owner) && serial == readSerial) IsLoading = false;
             if (ReferenceEquals(readCancellation, cancellation)) readCancellation = null;
-            batch.Completion.TrySetResult(cancellation.IsCancellationRequested ? "模型目录刷新已取消。" : refreshError);
+            batch.Completion.TrySetResult(cancellation.IsCancellationRequested ? Loc.T("Chat.0457") : refreshError);
             if (pendingRead is not null)
             {
                 // Give input/rendering a turn between batches, even for a fast service under continuous polling.
@@ -710,7 +711,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     {
         readSerial++;
         readCancellation?.Cancel();
-        pendingRead?.Completion.TrySetResult("模型目录刷新已取消。");
+        pendingRead?.Completion.TrySetResult(Loc.T("Chat.0457"));
         pendingRead = null;
         IsLoading = false;
     }
@@ -731,7 +732,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     private async Task<RouteModelSaveResult> RequestAsync(string? provider, string? modelId, string? effort, string? serviceTier, bool waitForIdle = false)
     {
         if (view is not { ConnectorId: { } connector } current || membershipId is not { } membership)
-            return new(null, "会话的接入端已变化，请刷新后重新选择。");
+            return new(null, Loc.T("Chat.0458"));
         var owner = epoch;
         var receiverGeneration = connectorGeneration;
         var branch = branchId;
@@ -761,13 +762,13 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
                 },
                 new CommandOptions { IdempotencyKey = key }));
             if (!Current(owner) || view?.ConnectorId != connector || connectorGeneration != receiverGeneration)
-                return new(null, "会话或接入端已变化，不将旧请求回执显示到当前会话。");
+                return new(null, Loc.T("Chat.0459"));
             if (result.Data.ProjectId != projectId || result.Data.MembershipId != membership
                 || branch is { } targetBranch && result.Data.BranchId is { } returnedBranch && targetBranch != returnedBranch
                 || result.Data.ConnectorId != connector || result.Data.RouteRevision != current.RouteRevision + 1)
             {
                 queuedSwitch = previousQueue;
-                const string failure = "没有收到匹配当前会话和设置版本的保存回执，请刷新后重试。";
+                var failure = Loc.T("Chat.0460");
                 Error = failure;
                 _ = RefreshAfterErrorAsync(owner, connector, receiverGeneration);
                 return new(null, failure);
@@ -784,7 +785,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         catch (Exception exception)
         {
             if (!Current(owner) || view?.ConnectorId != connector || connectorGeneration != receiverGeneration)
-                return new(null, "会话或接入端已变化，不将旧请求错误显示到当前会话。");
+                return new(null, Loc.T("Chat.0461"));
             if (exception is HarnessHubBusinessException { Code: not BusinessErrorCodes.StorageBusy }) attempt = null;
             queuedSwitch = previousQueue;
             var failure = Describe(exception);
@@ -889,11 +890,11 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
 
     private static string FailureName(string? code) => code switch
     {
-        "unsupported" => "原生会话不支持此设置",
-        "native_rejected" => "原生会话拒绝了选择",
-        "unconfirmed" => "未得到一致的原生回执",
-        "catalog_changed" => "可选模型已更新，请重新选择",
-        _ => "接收端暂不可用"
+        "unsupported" => Loc.T("Chat.0462"),
+        "native_rejected" => Loc.T("Chat.0463"),
+        "unconfirmed" => Loc.T("Chat.0464"),
+        "catalog_changed" => Loc.T("Chat.0465"),
+        _ => Loc.T("Chat.0466")
     };
 
     private static string DescribeCatalogRefreshError(Exception exception)
@@ -901,12 +902,12 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         if (exception is HarnessHubBusinessException business)
         {
             if (business.Code == BusinessErrorCodes.UnsupportedCapability)
-                return "请更新 Hub 服务端，再请求接收端刷新。";
+                return Loc.T("Chat.0467");
             return business.Details?.GetValueOrDefault("catalog_refresh") switch
             {
-                "offline" => "接收端离线，连接后可刷新模型目录。",
-                "timeout" => "接收端未返回模型目录，请确认接收端已更新并重启，然后重试。",
-                "config_invalid" => "接收端无法读取已保存的模型目录，请检查接收端配置。",
+                "offline" => Loc.T("Chat.0468"),
+                "timeout" => Loc.T("Chat.0469"),
+                "config_invalid" => Loc.T("Chat.0470"),
                 _ => Describe(business)
             };
         }
@@ -915,12 +916,12 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
 
     private static string Describe(Exception exception) => exception is HarnessHubBusinessException business ? business.Code switch
     {
-        BusinessErrorCodes.VersionConflict => "模型目录或设置刚刚变化，已刷新，请再选一次",
-        BusinessErrorCodes.UnsupportedCapability => "这个接入端不支持“仅此会话”的模型设置",
-        BusinessErrorCodes.ResourceBusy => "接入端离线或还没提供模型目录，连接后再试",
-        BusinessErrorCodes.ParticipationConflict => "好友的接入端刚刚变化，已刷新",
-        BusinessErrorCodes.ValidationError => "所选模型或级别已不在可选范围，已刷新",
-        BusinessErrorCodes.NotFound => "这位好友已不在这个会话",
+        BusinessErrorCodes.VersionConflict => Loc.T("Chat.0471"),
+        BusinessErrorCodes.UnsupportedCapability => Loc.T("Chat.0472"),
+        BusinessErrorCodes.ResourceBusy => Loc.T("Chat.0473"),
+        BusinessErrorCodes.ParticipationConflict => Loc.T("Chat.0474"),
+        BusinessErrorCodes.ValidationError => Loc.T("Chat.0475"),
+        BusinessErrorCodes.NotFound => Loc.T("Chat.0476"),
         _ => UiError.From(exception).Message
     } : UiError.From(exception).Message;
 

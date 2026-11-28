@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using HarnessHub.Client.Localization;
 using HarnessHub.Contracts.Updates;
 
 namespace HarnessHub.Client.Data.Updates;
@@ -50,17 +51,17 @@ public sealed class WindowsUpdateInstallerLauncher : IUpdateInstallerLauncher
         var expectedDir = Path.GetFullPath(updatesDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         if (!fullPackagePath.StartsWith(expectedDir, StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException("安装包路径不在受信任的客户端更新目录中。");
+            throw new InvalidOperationException(Loc.T("Update.Launcher.UntrustedPath"));
         }
 
         var portable = string.Equals(manifest.InstallKind, UpdateInstall.PortableKind, StringComparison.Ordinal);
         if (portable && manifest.RequiresElevation)
         {
-            throw new InvalidOperationException("便携更新不支持管理员提权。");
+            throw new InvalidOperationException(Loc.T("Update.Launcher.PortableNoElevation"));
         }
         if (!portable && !await UpdateStorage.IsPackageVerifiedAsync(fullPackagePath, manifest.SizeBytes, manifest.Sha256Hex, cancellationToken))
         {
-            throw new InvalidOperationException("安装包校验未通过或已被修改，请重新下载。");
+            throw new InvalidOperationException(Loc.T("Update.Launcher.PackageInvalid"));
         }
 
         var fallbackExe = portable ? Path.Combine(AppContext.BaseDirectory, PortableUpdateStage.ExecutableName) : ResolveCurrentExecutablePath();
@@ -146,7 +147,7 @@ public sealed class WindowsUpdateInstallerLauncher : IUpdateInstallerLauncher
         CancellationToken cancellationToken)
     {
         using var helper = Process.Start(startInfo)
-            ?? throw new InvalidOperationException("无法启动更新安装协调进程。");
+            ?? throw new InvalidOperationException(Loc.T("Update.Launcher.StartHelperFailed"));
 
         var deadline = DateTime.UtcNow + readyTimeout;
         while (DateTime.UtcNow < deadline)
@@ -163,7 +164,7 @@ public sealed class WindowsUpdateInstallerLauncher : IUpdateInstallerLauncher
                     return;
                 }
 
-                throw new InvalidOperationException($"更新安装协调进程未能就绪（退出码 {helper.ExitCode}），已保持当前客户端运行。");
+                throw new InvalidOperationException(Loc.F("Update.Launcher.HelperNotReady", helper.ExitCode));
             }
 
             await Task.Delay(50, cancellationToken);
@@ -181,7 +182,7 @@ public sealed class WindowsUpdateInstallerLauncher : IUpdateInstallerLauncher
             // Best-effort cleanup if the stalled helper cannot be terminated.
         }
 
-        throw new InvalidOperationException("等待更新安装协调进程就绪超时，已保持当前客户端运行。");
+        throw new InvalidOperationException(Loc.T("Update.Launcher.HelperTimeout"));
     }
 
     internal static string ResolveCurrentExecutablePath()
@@ -204,6 +205,8 @@ public sealed class WindowsUpdateInstallerLauncher : IUpdateInstallerLauncher
         return File.Exists(system) ? system : "powershell.exe";
     }
 
+    private static string PsEscape(string value) => value.Replace("'", "''", StringComparison.Ordinal);
+
     internal static string BuildUpdaterScript(bool portable = false) => """
 param(
     [Parameter(Mandatory = $true)]
@@ -212,7 +215,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-""" + (portable ? "\n" + PortableUpdateScript.Functions + "\n" : "\n") + """
+""" + (portable ? "\n" + PortableUpdateScript.Functions + "\n" : "\n") + $$"""
 if ($cfg.portable_directory) {
     $null = @(Get-PortableOperations (Get-PortableRoots))
 }
@@ -343,7 +346,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
 }
 if (-not $parentExited) {
     if ($cfg.portable_directory) { Remove-PortableStage }
-    Write-PendingState -Status 'failed' -ExitCode $null -ErrorMessage '等待客户端主进程退出超时，未启动安装程序，请关闭客户端后重试。'
+    Write-PendingState -Status 'failed' -ExitCode $null -ErrorMessage '{{PsEscape(Loc.T("Update.Script.ParentTimeout"))}}'
     exit 1
 }
 Start-Sleep -Milliseconds 300
@@ -351,7 +354,7 @@ Start-Sleep -Milliseconds 300
 $installerPath = [string]$cfg.installer_path
 if (-not (Test-InstallerPackage -Path $installerPath -ExpectedSize ([long]$cfg.expected_size_bytes) -ExpectedSha256 ([string]$cfg.expected_sha256))) {
     if ($cfg.portable_directory) { Remove-PortableStage }
-    Write-PendingState -Status 'failed' -ExitCode $null -ErrorMessage '启动安装程序前复核安装包大小或 SHA-256 失败，已中止安装。'
+    Write-PendingState -Status 'failed' -ExitCode $null -ErrorMessage '{{PsEscape(Loc.T("Update.Script.ReverifyFailed"))}}'
     Start-Client -ExePath ([string]$cfg.fallback_exe_path) -Args @('--open-updates')
     exit 1
 }
@@ -385,7 +388,7 @@ try {
             Start-Client -ExePath $targetExe -Args @()
         }
     } else {
-        Write-PendingState -Status 'failed' -ExitCode $exitCode -ErrorMessage "安装程序返回退出码 $exitCode"
+        Write-PendingState -Status 'failed' -ExitCode $exitCode -ErrorMessage ('{{PsEscape(Loc.T("Update.Script.ExitCodePrefix"))}}' + $exitCode)
         Start-Client -ExePath ([string]$cfg.fallback_exe_path) -Args @('--open-updates')
     }
 } catch {
@@ -397,7 +400,7 @@ try {
         $null
     }
     if ($null -ne $win32 -and $win32.NativeErrorCode -eq 1223) {
-        Write-PendingState -Status 'cancelled' -ExitCode $null -ErrorMessage '已取消管理员授权，未开始安装更新。'
+        Write-PendingState -Status 'cancelled' -ExitCode $null -ErrorMessage '{{PsEscape(Loc.T("Update.Script.ElevationCancelled"))}}'
     } else {
         Write-PendingState -Status 'failed' -ExitCode $null -ErrorMessage $_.Exception.Message
     }

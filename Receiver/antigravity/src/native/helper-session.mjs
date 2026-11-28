@@ -4,6 +4,7 @@ import { readFile, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { AcpPeer } from './peer.mjs';
 import { nativeCommand } from '../../../common/native-command.mjs';
+import { msg } from '../../../common/locale.mjs';
 import { antigravityEnvironment } from './environment.mjs';
 
 export const HELPER_NATIVE_VERSION = '1.5.13';
@@ -46,12 +47,12 @@ export async function runHelperSession({ launch, profile, profileFile, settingsF
   redact, isNativeAuthWarning,
   spawnProcess = spawn }) {
   signal.throwIfAborted();
-  if (await readFile(profileFile, 'utf8') !== helperProfile(profile)) throw helperError('只读帮手配置不可用。');
+  if (await readFile(profileFile, 'utf8') !== helperProfile(profile)) throw helperError(msg('只读帮手配置不可用。', 'Read-only helper profile is unavailable.'));
   const settings = JSON.parse(await readFile(settingsFile, 'utf8'));
   const expectedProvider = launch.env.GEMINI_API_KEY ? 'gemini' : undefined;
   if (!Object.entries(HELPER_SETTINGS).every(([key, value]) => settings?.[key] === value)
     || settings.modelProvider !== expectedProvider) {
-    throw helperError('只读帮手权限配置不可用。');
+    throw helperError(msg('只读帮手权限配置不可用。', 'Read-only helper permission settings are unavailable.'));
   }
   const workspace = await realpath(cwd);
   signal.throwIfAborted();
@@ -109,7 +110,7 @@ export async function runHelperSession({ launch, profile, profileFile, settingsF
     const init = await peer.request('initialize', { protocolVersion: 1,
       clientInfo: { name: 'harnesshub-antigravity-helper', version: '1' }, clientCapabilities: {} }, SETUP_TIMEOUT);
     if (init?.protocolVersion !== 1 || init.agentInfo?.version !== HELPER_NATIVE_VERSION) {
-      throw helperError('Antigravity 帮手 ACP 版本不兼容。');
+      throw helperError(msg('Antigravity 帮手 ACP 版本不兼容。', 'Antigravity helper ACP version is incompatible.'));
     }
     if (launch.env.GEMINI_API_KEY) {
       await peer.request('authenticate', { methodId: 'gemini-api-key',
@@ -119,9 +120,9 @@ export async function runHelperSession({ launch, profile, profileFile, settingsF
       _meta: { antigravity: { systemPrompt: { append: `Read project files using absolute paths under ${JSON.stringify(workspace)}.` } } },
     }, SETUP_TIMEOUT);
     sessionId = opened?.sessionId;
-    if (!sessionId) throw helperError('Antigravity 未返回帮手会话。');
+    if (!sessionId) throw helperError(msg('Antigravity 未返回帮手会话。', 'Antigravity did not return a helper session.'));
     const startupLog = await readFile(logFile, 'utf8');
-    if (/falling back to default/i.test(startupLog)) throw helperError('Antigravity 未加载只读帮手配置。');
+    if (/falling back to default/i.test(startupLog)) throw helperError(msg('Antigravity 未加载只读帮手配置。', 'Antigravity did not load the read-only helper profile.'));
     let confirmed;
     try {
       await peer.request('session/set_config_option', { sessionId, configId: 'model', value: input.model_id }, SETUP_TIMEOUT);
@@ -129,20 +130,21 @@ export async function runHelperSession({ launch, profile, profileFile, settingsF
         sessionId, configId: 'thought_level', value: input.thinking_level,
       }, SETUP_TIMEOUT);
     } catch {
-      throw helperError('Antigravity 拒绝了指定的模型 ID 或思考级别。');
+      throw helperError(msg('Antigravity 拒绝了指定的模型 ID 或思考级别。', 'Antigravity rejected the requested model ID or thinking level.'));
     }
     if (option(confirmed, 'model')?.currentValue !== input.model_id
       || option(confirmed, 'thought_level')?.currentValue !== input.thinking_level) {
-      throw helperError('Antigravity 未确认指定的模型 ID 和思考级别。');
+      throw helperError(msg('Antigravity 未确认指定的模型 ID 和思考级别。', 'Antigravity did not confirm the requested model ID and thinking level.'));
     }
     signal.throwIfAborted();
     const result = await peer.request('session/prompt', {
       sessionId, prompt: [{ type: 'text', text: input.prompt }],
     }, 0);
-    if (isNativeAuthWarning(text.slice(0, 4096))) throw helperError('Antigravity 帮手的登录已失效。');
+    if (isNativeAuthWarning(text.slice(0, 4096))) throw helperError(msg('Antigravity 帮手的登录已失效。', 'Antigravity helper sign-in has expired.'));
     if (result?.stopReason !== 'end_turn' || !text.trim()) {
-      throw helperError(permissionDenied ? '帮手的工具操作未获授权。只允许读取当前工作区内的文件。'
-        : 'Antigravity 帮手未返回完整结果。');
+      throw helperError(permissionDenied
+        ? msg('帮手的工具操作未获授权。只允许读取当前工作区内的文件。', 'Helper tool call was not authorized. Only reading files inside the active workspace is allowed.')
+        : msg('Antigravity 帮手未返回完整结果。', 'Antigravity helper did not return a complete result.'));
     }
     return { text: redact(text.trim()), clipped };
   } finally {

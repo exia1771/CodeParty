@@ -5,6 +5,7 @@ using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Branches;
 
@@ -90,29 +91,29 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
     private ReceiverStatusView? CurrentReceiver => BranchReceiverProjection.Receiver(Member, Session, now);
 
     private string? ActivityText => CurrentReceiver is { } current
-        ? ReceiverTurnFacts.IsPauseCurrent(current) ? "已暂停"
-            : ReceiverTurnFacts.IsConfirmedEnded(current) ? "本轮已结束"
+        ? ReceiverTurnFacts.IsPauseCurrent(current) ? Loc.T("Member.0063")
+            : ReceiverTurnFacts.IsConfirmedEnded(current) ? Loc.T("Branch.0004")
             : current.Activity switch
             {
-                ReceiverActivities.Responding => "正在思考",
-                ReceiverActivities.WaitingUser => "等你决定",
-                ReceiverActivities.Queued => "排队中",
-                ReceiverActivities.Blocked when current.Error?.Code == BranchSessionView.ModelUnavailableErrorCode => "模型不可用 · 请重新选择",
-                ReceiverActivities.Blocked => "接入受阻",
+                ReceiverActivities.Responding => Loc.T("Branch.0005"),
+                ReceiverActivities.WaitingUser => Loc.T("Member.0059"),
+                ReceiverActivities.Queued => Loc.T("Branch.0006"),
+                ReceiverActivities.Blocked when current.Error?.Code == BranchSessionView.ModelUnavailableErrorCode => Loc.T("Branch.0007"),
+                ReceiverActivities.Blocked => Loc.T("Branch.0008"),
                 // 2026-11-06: an idle session whose last native turn did not complete says so (the message outcome may
                 // still read "replied" — runtime.turn.outcome is the native turn's own end state).
                 ReceiverActivities.Idle => LastTurnText(current.Runtime?.Turn?.Outcome),
                 _ => null
             }
-        : Session?.ConnectorId is not null && IsOnline ? "运行状态未知" : null;
+        : Session?.ConnectorId is not null && IsOnline ? Loc.T("Branch.0009") : null;
 
     public bool IsOnline => Receiver is { Status: ReceiverStatuses.Live, ExpiresAt: { } expires } && expires > now;
 
     internal static string? LastTurnText(string? outcome) => outcome switch
     {
-        ReceiverTurnOutcomes.Cancelled => "空闲 · 上一轮被中断",
-        ReceiverTurnOutcomes.Error => "空闲 · 上一轮出错",
-        ReceiverTurnOutcomes.Blocked => "空闲 · 上一轮受阻",
+        ReceiverTurnOutcomes.Cancelled => Loc.T("Branch.0010"),
+        ReceiverTurnOutcomes.Error => Loc.T("Branch.0011"),
+        ReceiverTurnOutcomes.Blocked => Loc.T("Branch.0012"),
         _ => null
     };
 
@@ -177,26 +178,26 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
     {
         get
         {
-            if (!input.SessionsKnown) return "正在读取当前分支的会话状态，请稍候。";
-            if (input.UnsupportedHere) return $"这个好友的接入端不支持同时开启多个会话，只在主分支「{input.PrimaryTitle}」里回复。";
-            if (Session is null) return "这个好友在当前分支还没有开过会话；在这个分支发一条消息就会开启。";
-            if (!IsOnline) return "接入端离线，连接后才能重试恢复。";
+            if (!input.SessionsKnown) return Loc.T("Work.0018");
+            if (input.UnsupportedHere) return Loc.F("Branch.0013", input.PrimaryTitle);
+            if (Session is null) return Loc.T("Branch.0014");
+            if (!IsOnline) return Loc.T("Branch.0015");
             if (!HasCapability(ReceiverCapabilityKeys.WorkspaceSessions) || !IsBase && !HasCapability(ReceiverCapabilityKeys.BranchSessions))
-                return "这个接入端尚不支持在当前分支重试恢复。";
+                return Loc.T("Branch.0016");
             if (Session.ConnectorId is { } connector && connector != Member.ParticipationConnectorId)
-                return "接入端已更换；在这个分支发一条消息就会重新启动会话。";
-            if (IsRetrying) return "正在提交上一项会话请求，请稍候。";
-            if (Phase == BranchMemberPhase.Pending) return "上一次会话请求还在等待接入端确认。";
+                return Loc.T("Branch.0017");
+            if (IsRetrying) return Loc.T("Branch.0018");
+            if (Phase == BranchMemberPhase.Pending) return Loc.T("Work.0021");
             if (Phase == BranchMemberPhase.Closed) return null;
             if (Phase == BranchMemberPhase.Failed)
             {
                 if (IsBase && Member.ActiveRunCount > 0)
-                    return "好友正在执行工作，结束后再重试恢复。";
+                    return Loc.T("Branch.0019");
                 if (CurrentReceiver is { } failedReceiver && (failedReceiver.ActiveTurn is not null
                     || failedReceiver.Activity is ReceiverActivities.Responding or ReceiverActivities.WaitingUser
                     || failedReceiver.Queue is { InFlight: > 0 } or { WaitingUser: > 0 }
                     || failedReceiver.WaitingInteractionIds is { Count: > 0 }))
-                    return "好友正在处理消息或等待批准，结束后再重试恢复。";
+                    return Loc.T("Branch.0020");
                 return null;
             }
             return CurrentReceiver is
@@ -209,8 +210,8 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
             }
                 ? null
                 : CurrentReceiver is null
-                    ? "还没有收到这个分支的运行状态，稍后再试。"
-                    : "好友正在这个分支处理消息或等待批准，结束后再重试恢复。";
+                    ? Loc.T("Branch.0021")
+                    : Loc.T("Branch.0022");
         }
     }
 
@@ -223,18 +224,18 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
     {
         get
         {
-            if (!input.SessionsKnown) return "正在读取当前分支的会话状态，请稍候。";
-            if (input.UnsupportedHere) return $"这个好友的接入端不支持同时开启多个会话，只在主分支「{input.PrimaryTitle}」里回复。";
-            if (Session is null) return "这个好友在当前分支还没有开过会话；在这个分支发一条消息就会开启。";
-            if (!IsOnline) return "接入端离线，连接后才能重开会话。";
+            if (!input.SessionsKnown) return Loc.T("Work.0018");
+            if (input.UnsupportedHere) return Loc.F("Branch.0013", input.PrimaryTitle);
+            if (Session is null) return Loc.T("Branch.0014");
+            if (!IsOnline) return Loc.T("Work.0031");
             if (!HasCapability(ReceiverCapabilityKeys.WorkspaceSessions) || !IsBase && !HasCapability(ReceiverCapabilityKeys.BranchSessions))
-                return "这个接入端尚不支持在当前分支重开会话。";
+                return Loc.T("Branch.0023");
             if (Session.ConnectorId is { } connector && connector != Member.ParticipationConnectorId)
-                return "接入端已更换；在这个分支发一条消息就会重新启动会话。";
-            if (IsRetrying) return "正在提交上一项会话请求，请稍候。";
-            if (Phase == BranchMemberPhase.Pending) return "上一次会话请求还在等待接入端确认。";
+                return Loc.T("Branch.0017");
+            if (IsRetrying) return Loc.T("Branch.0018");
+            if (Phase == BranchMemberPhase.Pending) return Loc.T("Work.0021");
             if (Phase == BranchMemberPhase.Closed) return null;
-            if (Phase == BranchMemberPhase.Failed) return CanRetry ? null : "好友正在处理消息或等待批准，结束后再重开。";
+            if (Phase == BranchMemberPhase.Failed) return CanRetry ? null : Loc.T("Work.0034");
             return CurrentReceiver is
             {
                 ActiveTurn: null,
@@ -245,21 +246,28 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
             }
                 ? null
                 : CurrentReceiver is null
-                    ? "还没有收到这个分支的运行状态，稍后再试。"
-                    : "好友正在这个分支处理消息或等待批准，结束后再重开。";
+                    ? Loc.T("Branch.0021")
+                    : Loc.T("Branch.0024");
         }
     }
 
     public string StateText => Phase switch
     {
-        BranchMemberPhase.Unknown => "正在读取会话状态",
-        BranchMemberPhase.Unsupported => "接收端不支持同时开启多个会话",
+        BranchMemberPhase.Unknown => Loc.T("Work.0019"),
+        BranchMemberPhase.Unsupported => Loc.T("Branch.0025"),
         BranchMemberPhase.Closed => ClosedText(Session?.CloseReason),
-        BranchMemberPhase.Pending => IsOnline ? "启动中 · 等待接入端确认" : "离线 · 接入端重连后启动",
-        BranchMemberPhase.Failed => "没能启动：" + FailureText(Confirmed?.ErrorCode),
+        BranchMemberPhase.Pending => IsOnline ? Loc.T("Branch.0026") : Loc.T("Branch.0027"),
+        BranchMemberPhase.Failed => Loc.T("Branch.0028") + FailureText(Confirmed?.ErrorCode),
         BranchMemberPhase.Ready => (ActivityText ?? ReadyText()) + BackgroundSuffix(),
         _ => string.Empty
     };
+
+    private bool IsWaitingActivity => CurrentReceiver is { } current
+        && !ReceiverTurnFacts.IsPauseCurrent(current)
+        && !ReceiverTurnFacts.IsConfirmedEnded(current)
+        && current.Activity == ReceiverActivities.WaitingUser;
+
+    private bool IsUnknownActivity => CurrentReceiver is null && Session?.ConnectorId is not null && IsOnline;
 
     /// <summary>The reason line: why it did not resume, what a retry does, where an unsupported friend works.</summary>
     public string? DetailText
@@ -269,28 +277,28 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
             switch (Phase)
             {
                 case BranchMemberPhase.Unsupported:
-                    return $"ta 只在主分支「{input.PrimaryTitle}」里回复，在这里发的消息 ta 收不到。";
+                    return Loc.F("Branch.0029", input.PrimaryTitle);
                 case BranchMemberPhase.Failed:
                     return IsOnline
-                        ? "可在好友头像右键菜单点击“重试恢复”恢复此分支的原会话；其他好友和分支不受影响。失败期间的消息保留在历史，需要处理时请重新发送。"
-                        : "接入端离线，重连后可在好友头像右键菜单重试恢复。";
+                        ? Loc.T("Branch.0030")
+                        : Loc.T("Branch.0031");
                 case BranchMemberPhase.Ready:
                     if (CurrentReceiver?.Error is { } receiverError)
                         return ReceiverStatusViewModel.ErrorText(receiverError.Code);
-                    if (ActivityText == "等你决定")
+                    if (IsWaitingActivity)
                         return CurrentReceiver?.WaitingInteractionIds?.Count switch
                         {
-                            1 => "有一张卡片等你处理，处理后会自动继续。",
-                            int count when count > 1 => $"有 {count} 张卡片等你处理，处理后会自动继续。",
-                            _ => "接入端正在等你决定。"
+                            1 => Loc.T("Branch.0032"),
+                            int count when count > 1 => Loc.F("Branch.0033", count),
+                            _ => Loc.T("Branch.0034")
                         };
-                    if (ActivityText == "运行状态未知") return "会话已就绪，但尚未收到这个分支的有效运行状态。";
+                    if (IsUnknownActivity) return Loc.T("Branch.0035");
                     if (!isEmptyBranch && Confirmed is { NativeHistory: BranchNativeHistories.NotResumed } report)
-                        return "原因：" + ResumeReason(report.ResumeErrorCode) + (report.TranscriptSeeded == true ? "；已把这个分支的聊天记录作为背景交给新会话" : string.Empty);
+                        return Loc.T("Branch.0036") + ResumeReason(report.ResumeErrorCode) + (report.TranscriptSeeded == true ? Loc.T("Branch.0037") : string.Empty);
                     if (IsCaveat && Confirmed?.NativeHistory is null)
-                        return SupportsBranches ? "接收端没有说明是否恢复" : "接收端未支持分支，无法确认是否恢复了原会话";
-                    if (!IsOnline) return "接入端当前离线";
-                    if (Session is { Foreground: false }) return $"没有窗口显示这个会话，空闲 {input.IdleCloseMinutes} 分钟后断开，之后发消息会恢复。";
+                        return SupportsBranches ? Loc.T("Branch.0038") : Loc.T("Branch.0039");
+                    if (!IsOnline) return Loc.T("Branch.0040");
+                    if (Session is { Foreground: false }) return Loc.F("Branch.0041", input.IdleCloseMinutes);
                     return null;
                 default:
                     return null;
@@ -316,51 +324,51 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
     {
         if (Session is not { Foreground: false, IdleDeadlineAt: { } deadline }) return string.Empty;
         var minutes = Math.Max(0, (int)Math.Ceiling((deadline - now).TotalMinutes));
-        return minutes == 0 ? " · 后台即将断开" : $" · 后台剩余 {minutes} 分钟";
+        return minutes == 0 ? Loc.T("Branch.0042") : Loc.F("Branch.0043", minutes);
     }
 
     private static string ClosedText(string? reason) => reason switch
     {
-        null => "未开启 · 发消息即启动",
-        "idle" => "已空闲断开 · 发消息即恢复",
-        "hub_restart" => "Hub 重启后已断开 · 发消息即恢复",
-        "capability_lost" => "接收端不再支持多个会话，已断开",
-        "connector_changed" => "接入端已更换 · 发消息即重新启动",
-        _ => "已断开 · 发消息即恢复"
+        null => Loc.T("Branch.0044"),
+        "idle" => Loc.T("Branch.0045"),
+        "hub_restart" => Loc.T("Branch.0046"),
+        "capability_lost" => Loc.T("Branch.0047"),
+        "connector_changed" => Loc.T("Branch.0048"),
+        _ => Loc.T("Branch.0049")
     };
 
     private string ReadyText() => isEmptyBranch
-        ? Confirmed?.NativeHistory is BranchNativeHistories.New or BranchNativeHistories.NotResumed ? "已新开会话" : "运行中"
+        ? Confirmed?.NativeHistory is BranchNativeHistories.New or BranchNativeHistories.NotResumed ? Loc.T("Branch.0050") : Loc.T("Background.0027")
         : (Workspace?.SessionMode, Confirmed?.NativeHistory) switch
     {
-        (_, BranchNativeHistories.Resumed) => "已恢复这个分支的原会话",
-        (_, BranchNativeHistories.NotResumed) => "未能恢复原会话，已新开会话",
-        (BranchSessionModes.Fresh, BranchNativeHistories.New) => "已新开会话",
-        (BranchSessionModes.Fresh, null) => "已新开会话（接收端未回报分支）",
-        (BranchSessionModes.Resume, null) => "运行中 · 未确认是否恢复",
-        (null, _) => "运行中",
-        _ => "运行中"
+        (_, BranchNativeHistories.Resumed) => Loc.T("Branch.0051"),
+        (_, BranchNativeHistories.NotResumed) => Loc.T("Branch.0052"),
+        (BranchSessionModes.Fresh, BranchNativeHistories.New) => Loc.T("Branch.0050"),
+        (BranchSessionModes.Fresh, null) => Loc.T("Branch.0053"),
+        (BranchSessionModes.Resume, null) => Loc.T("Branch.0054"),
+        (null, _) => Loc.T("Background.0027"),
+        _ => Loc.T("Background.0027")
     };
 
     private static string ResumeReason(string? code) => code switch
     {
-        BranchResumeErrorCodes.NoNativeSession => "接收端没有保存这个分支的原生会话",
-        BranchResumeErrorCodes.NotFound => "原生会话已不存在",
-        BranchResumeErrorCodes.Unsupported => "原生端不支持恢复会话",
-        BranchResumeErrorCodes.WorkspaceChanged => "工作区已更换",
-        BranchResumeErrorCodes.NativeRejected => "原生端拒绝或无法确认恢复",
-        _ => "接收端未说明"
+        BranchResumeErrorCodes.NoNativeSession => Loc.T("Branch.0055"),
+        BranchResumeErrorCodes.NotFound => Loc.T("Branch.0056"),
+        BranchResumeErrorCodes.Unsupported => Loc.T("Branch.0057"),
+        BranchResumeErrorCodes.WorkspaceChanged => Loc.T("Branch.0058"),
+        BranchResumeErrorCodes.NativeRejected => Loc.T("Branch.0059"),
+        _ => Loc.T("Branch.0060")
     };
 
     private static string FailureText(string? code) => code switch
     {
-        "directory_unavailable" => "目录不存在或无法访问",
-        "invalid_path" => "接入端无法使用这个目录",
-        "state_conflict" => "工作区状态冲突",
-        "native_start_failed" => "原生会话启动失败",
-        "busy" => "接入端正忙",
-        "unsupported" => "接入端不支持这次会话操作",
-        _ => "接入端没有完成启动"
+        "directory_unavailable" => Loc.T("Branch.0061"),
+        "invalid_path" => Loc.T("Branch.0062"),
+        "state_conflict" => Loc.T("Branch.0063"),
+        "native_start_failed" => Loc.T("Branch.0064"),
+        "busy" => Loc.T("Branch.0065"),
+        "unsupported" => Loc.T("Work.0041"),
+        _ => Loc.T("Branch.0066")
     };
 
     internal void SetEmptyBranch(bool value)

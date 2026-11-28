@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createConnector } from '../src/connector.mjs';
+import { msg } from '../../common/locale.mjs';
 import { Store } from '../src/store.mjs';
 
 const projectId = '11111111-1111-4111-8111-111111111111';
@@ -169,7 +170,7 @@ test('quota sync publishes the DSH wallet balance at startup when the Hub offers
     assert.equal(requests[0].authorization, 'Bearer SYNTHETIC_KEY_VALUE');
     const snapshot = state.quotaPosts[0].snapshot;
     assert.equal(snapshot.meters.length, 1);
-    assert.deepEqual(snapshot.meters[0], { id: 'balance_cny', label: '余额', kind: 'balance', unit: 'currency',
+    assert.deepEqual(snapshot.meters[0], { id: 'balance_cny', label: msg('余额', 'Balance'), kind: 'balance', unit: 'currency',
       currency: 'CNY', remaining: '12.5', quality: 'reported' });
     assert.equal(snapshot.error, undefined);
     assert.equal(snapshot.stale_after_seconds, 900);

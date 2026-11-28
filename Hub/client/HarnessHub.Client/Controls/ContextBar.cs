@@ -3,6 +3,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Controls;
 
@@ -23,10 +24,14 @@ public sealed class ContextBar : FrameworkElement
     public string SecondDetail { get => (string)GetValue(SecondDetailProperty); set => SetValue(SecondDetailProperty, value); }
     public string ThirdDetail { get => (string)GetValue(ThirdDetailProperty); set => SetValue(ThirdDetailProperty, value); }
     public string TrackDetail { get => (string)GetValue(TrackDetailProperty); set => SetValue(TrackDetailProperty, value); }
-    public string FirstLabel { get; set; } = "已用";
-    public string SecondLabel { get; set; } = "工具";
-    public string ThirdLabel { get; set; } = "消息";
-    public string TrackLabel { get; set; } = "剩余";
+    public static readonly DependencyProperty FirstLabelProperty = DependencyProperty.Register(nameof(FirstLabel), typeof(string), typeof(ContextBar), new PropertyMetadata(null));
+    public static readonly DependencyProperty SecondLabelProperty = DependencyProperty.Register(nameof(SecondLabel), typeof(string), typeof(ContextBar), new PropertyMetadata(null));
+    public static readonly DependencyProperty ThirdLabelProperty = DependencyProperty.Register(nameof(ThirdLabel), typeof(string), typeof(ContextBar), new PropertyMetadata(null));
+    public static readonly DependencyProperty TrackLabelProperty = DependencyProperty.Register(nameof(TrackLabel), typeof(string), typeof(ContextBar), new PropertyMetadata(null));
+    public string FirstLabel { get => (string?)GetValue(FirstLabelProperty) ?? Loc.T("Ui.0009"); set => SetValue(FirstLabelProperty, value); }
+    public string SecondLabel { get => (string?)GetValue(SecondLabelProperty) ?? Loc.T("Ui.0010"); set => SetValue(SecondLabelProperty, value); }
+    public string ThirdLabel { get => (string?)GetValue(ThirdLabelProperty) ?? Loc.T("Ui.0011"); set => SetValue(ThirdLabelProperty, value); }
+    public string TrackLabel { get => (string?)GetValue(TrackLabelProperty) ?? Loc.T("Ui.0012"); set => SetValue(TrackLabelProperty, value); }
     public MetricValue DetailAt(double x)
     {
         if (!HasProportion || ActualWidth <= 0) return new(TrackLabel, "--");

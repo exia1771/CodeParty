@@ -10,6 +10,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -567,7 +568,7 @@ public static partial class RichText
             Focusable = true
         };
         // The path is long and not useful as a hover card; the file name stays in UIA.
-        System.Windows.Automation.AutomationProperties.SetHelpText(link, "点击用默认程序打开；右键可在资源管理器中显示或复制路径");
+        System.Windows.Automation.AutomationProperties.SetHelpText(link, Loc.T("Chat.0056"));
         if (brushKey is not null)
         {
             link.SetResourceReference(TextElement.ForegroundProperty, brushKey);
@@ -582,7 +583,7 @@ public static partial class RichText
         link.MouseLeave += (_, _) => link.TextDecorations = null;
         link.Click += (_, _) => WorkspaceIndex.OpenWithDefaultApp(fullPath);
         link.ContextMenu = FileContextMenu(fullPath);
-        System.Windows.Automation.AutomationProperties.SetName(link, $"文件 {Path.GetFileName(fullPath)}，可打开");
+        System.Windows.Automation.AutomationProperties.SetName(link, Loc.F("Chat.0057", Path.GetFileName(fullPath)));
         return link;
     }
 
@@ -590,9 +591,9 @@ public static partial class RichText
     public static ContextMenu FileContextMenu(string fullPath)
     {
         var menu = new ContextMenu();
-        menu.Items.Add(Item("打开", () => WorkspaceIndex.OpenWithDefaultApp(fullPath)));
-        menu.Items.Add(Item("在资源管理器中显示", () => WorkspaceIndex.RevealInExplorer(fullPath)));
-        menu.Items.Add(Item("复制路径", () => Presentation.ClipboardText.TrySet(fullPath)));
+        menu.Items.Add(Item(Loc.T("Chat.0058"), () => WorkspaceIndex.OpenWithDefaultApp(fullPath)));
+        menu.Items.Add(Item(Loc.T("Chat.0059"), () => WorkspaceIndex.RevealInExplorer(fullPath)));
+        menu.Items.Add(Item(Loc.T("Chat.0060"), () => Presentation.ClipboardText.TrySet(fullPath)));
         return menu;
 
         static MenuItem Item(string header, Action action)

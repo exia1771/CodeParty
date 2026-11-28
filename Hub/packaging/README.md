@@ -1,19 +1,19 @@
-# Windows delivery
+# Windows 发布、服务与更新包
 
-Linux and WSL server-only publication, systemd examples and runtime checks are documented in [linux/README.md](linux/README.md).
+**简体中文** ｜ [English](README.en.md) ｜ 返回 Hub 文档：[../README.md](../README.md) ｜ Linux / WSL2 服务端部署：[linux/README.md](linux/README.md)
 
-The package contains two independent applications:
+Windows 发布包包含两个生命周期相互独立的应用程序（以下脚本均在 `Hub/` 目录下执行）：
 
-- `HarnessHub.Host.exe`: the WPF desktop client. Closing it never stops the server.
-- `service/HarnessHub.Service.exe`: the tenant gateway. Each enrolled computer receives an independent durable database and a separate internal worker process for HTTP/MCP, administration and background maintenance. It has no WPF dependency.
+- `HarnessHub.Host.exe`：Windows 原生 WPF 桌面客户端。关闭客户端窗口不会停止服务端。
+- `service/HarnessHub.Service.exe`：多租户服务端网关（无 WPF 依赖）。每台注册接入的电脑都分配有独立的持久化数据库与内部工作进程，负责 HTTP/MCP、管理接口与后台维护。
 
-Publish with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-Package.ps1`. Add `-SelfContained` for an offline runtime bundle. `Build-Installer.ps1` requires Inno Setup 6 (`ISCC.exe`) and includes both components. The installer does not silently register or start a Windows service: service installation is an explicit administrator operation below. A desktop can also connect to an existing remote server.
+使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-Package.ps1` 构建发布目录；追加 `-SelfContained` 可生成自带运行时的离线包。`Build-Installer.ps1` 需要安装 Inno Setup 6（`ISCC.exe`），生成的安装程序同时包含桌面端与服务端，但**不会**静默注册或启动 Windows 系统服务（服务安装为下方的显式管理员操作）。桌面端也可直接连接已有的远程服务端。
 
-## In-app updates
+## 应用内更新（In-App Updates）
 
-The installed desktop checks `GET /updates/latest.json` and the portable desktop checks `GET /updates/portable/latest.json`. Both download their versioned package from `/updates/packages/...`. The service and gateway serve these files from an `updates/` directory beside their deployed executable. Update checks never start a tenant worker or require a credential.
+安装版桌面端检查 `GET /updates/latest.json`，便携版桌面端检查 `GET /updates/portable/latest.json`，两者均从 `/updates/packages/...` 下载对应版本的安装包。服务端网关从其部署可执行文件旁的 `updates/` 目录提供这些静态文件；检查更新不会唤醒租户工作进程，也无需携带凭据。
 
-Build a complete update source with one command:
+一条命令构建完整更新源：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-Update.ps1 `
@@ -22,21 +22,23 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-Update.p
   -MinimumSupportedVersion 1.0.0
 ```
 
-The script publishes the desktop and service with the same `-Version`, compiles the installer, writes the versioned package first, and atomically replaces `latest.json` in `artifacts/updates/<channel>` (outside the publish directory). Copy that whole directory beside the deployed `HarnessHub.Service.exe` (the installer layout is `<app>\service\updates`) when deploying. Re-running with the same version is idempotent only when the package bytes match; a different SHA-256 is rejected so an in-progress resumable download cannot attach to different bytes. `-MinimumSupportedVersion` is optional; omit it for a normal, non-forced update.
+脚本会以相同的 `-Version` 发布桌面端与服务端、编译安装程序，先写入带版本号的安装包，再在 `artifacts/updates/<channel>` 中原子替换 `latest.json`。部署时将该目录整体复制到已部署的 `HarnessHub.Service.exe` 同级目录（安装器布局下为 `<app>\service\updates`）。以相同版本号重复执行仅在包字节完全一致时幂等通过；若 SHA-256 不同会被拒绝，防止断点续传拼接到不一致的字节。`-MinimumSupportedVersion` 为可选项，普通非强制更新可省略。
 
-Use `scripts/Publish-PortableUpdate.ps1 -Version 1.0.2 -ReleaseNotesFile docs/releases/1.0.2.md` to publish the self-contained x64 desktop ZIP. Deploy `packages/HarnessHub-Portable-1.0.2-win-x64.zip` and then `portable/latest.json` under the same Hub update directory. Extract the ZIP into a folder writable by the current Windows user for the initial setup. Subsequent in-app ZIP updates replace the desktop files in that folder and restart the desktop under the current user. The service directory and application data are retained.
+便携版自包含 x64 桌面 ZIP 更新包使用 `scripts/Publish-PortableUpdate.ps1 -Version 1.0.2 -ReleaseNotesFile docs/releases/1.0.2.md` 构建。将生成的 `packages/HarnessHub-Portable-1.0.2-win-x64.zip` 与 `portable/latest.json` 部署到同一个 Hub `updates/` 目录下。首次使用时将 ZIP 解压到当前 Windows 用户可写的目录；后续应用内更新会自动替换该目录下的桌面程序文件并以当前用户身份重启客户端，保留 `service` 目录与应用数据。
 
-The manifest schema and compatibility rules are in [../docs/contracts/app-updates.md](../docs/contracts/app-updates.md).
+更新清单 Schema 与兼容性规则见 [../docs/contracts/app-updates.md](../docs/contracts/app-updates.md)。
 
-## Development
+## 本地开发运行
 
-`scripts/Start-Dev.ps1` builds the solution, starts or authenticates an existing independent local server, then opens the client. The two processes have independent lifetimes. `Start-Server.ps1` starts the server and `Stop-Server.ps1` gracefully stops a same-session development server. Console closure does not stop either application.
+- `scripts/Start-Dev.ps1`：编译解决方案，启动或复用本地后台服务端，并打开桌面客户端。两者进程生命周期独立。
+- `scripts/Start-DevServer.ps1`：在当前普通 PowerShell 终端前台直接运行服务端并输出实时日志（按 `Ctrl+C` 停止），普通用户即可运行，无需管理员提权（系统服务操作仍需管理员）。
+- `scripts/Start-Server.ps1` / `scripts/Stop-Server.ps1`：启停同一登录会话下的后台开发服务端；关闭控制台窗口不会终止服务端或客户端。
 
-Normal startup never creates demonstration friends or issues Connector tokens. The old root-level `-BootstrapDemo` option is rejected with an explanation: test data must be created within an explicitly enrolled test tenant.
+正常启动绝不自动创建演示好友或签发 Connector Token；旧版根级 `-BootstrapDemo` 参数会被直接拒绝，测试数据必须在显式注册的测试租户内创建。
 
-## Windows service
+## Windows 系统服务
 
-Run the following in an elevated Windows PowerShell after publishing to a stable directory accessible to LocalService:
+将服务端发布到 `LocalService` 可访问的稳定目录后，在**管理员 PowerShell** 中执行：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\service\Install-ServerService.ps1 `
@@ -45,41 +47,41 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\service\Install-Server
 Get-Service HarnessHub
 ```
 
-The service registration uses LocalService, delayed automatic start and restart recovery actions. The script grants its account access to the selected data directory. It protects a new directory and rejects an existing directory readable or writable by Everyone, Authenticated Users or the built-in Users group. It never moves an existing database. SCM stop (`Stop-Service HarnessHub`) requests graceful shutdown; `Start-Service HarnessHub` starts it again. Removing the registration with `Uninstall-ServerService.ps1` retains all data, credentials and program files.
+服务以 `LocalService` 账号注册，采用延迟自动启动与故障恢复策略。脚本会为服务账号授予所选数据目录的访问权限，锁定新建目录的 ACL，并拒绝任何对 `Everyone`、`Authenticated Users` 或内置 `Users` 组开放读写的既有目录，且绝不自动搬移旧数据库。通过 `Stop-Service HarnessHub` 可请求优雅停机，`Start-Service HarnessHub` 重新启动；使用 `Uninstall-ServerService.ps1` 移除服务注册时会完整保留所有数据、凭证与程序文件。
 
-The interactive default root directory remains `%LOCALAPPDATA%\HarnessHub`. Installed service mode requires an explicit root directory. The root contains a private `tenants.json` registry; each tenant has its own `tenants/<tenant-id>/` state, database, attachments, avatars and management credential. No friend configuration, conversations or sessions are shared between tenants, and cross-tenant synchronization is not implemented. An exclusive `server-instance.lock` prevents two new gateways from owning the same root, even on different ports.
+交互式运行的默认数据根目录为 `%LOCALAPPDATA%\HarnessHub`，而系统服务模式必须显式指定数据根目录。根目录包含私有的 `tenants.json` 注册表，每个租户在 `tenants/<tenant-id>/` 下拥有独立的状态、数据库、附件、头像与管理凭证；租户之间不共享任何好友配置或会话，也不提供跨租户同步。独占锁 `server-instance.lock` 防止两个网关进程同时占用同一数据根目录。
 
-An old monolithic `harnesshub.db` in the root is preserved unopened. Do not copy an old database into the gateway root expecting it to attach to a client. Existing-data migration requires a separately designed, explicit migration process and is not performed by these scripts. First stop and back up an old app before any deliberate migration; never run two versions against the same database.
+根目录下若存在旧版单体 `harnesshub.db`，网关会保持原样且不打开；请勿将旧数据库复制到网关根目录指望自动挂载。
 
-The gateway generates a 256-bit enrollment credential in `<server-root>\desktop-access-token`, created with access for the service identity, SYSTEM and Administrators only. It authorizes enrollment and bootstrap validation, never tenant business/history access. Configure the desktop under All Settings → Server using the gateway address and enrollment credential. The client sends its stable installation ID and privately stored enrollment proof, then saves its returned `hht.<tenant-id>.<secret>` credential and discards the root credential. Recovery of an existing public client ID requires the same private proof. Connector and receiver tokens use `hhc.<tenant-id>.<secret>` and remain subject to the worker's normal credential validation and business permissions. Development startup passes the root credential file path rather than putting secrets on a command line.
+网关在 `<server-root>\desktop-access-token` 生成 256 位注册凭证（仅服务账号、`SYSTEM` 与 `Administrators` 可读写），仅用于授权客户端注册与引导校验，不提供租户业务或历史数据访问权限。在桌面客户端 **「全部设置 → 连接服务」**（**All Settings → Server**）中填入网关地址与该凭证，客户端会提交其稳定安装 ID 与私有注册证明，换取并保存 `hht.<tenant-id>.<secret>` 租户凭证，随后丢弃根注册凭证。接收端发现凭证保持 `hhr_` 前缀，连接器凭证使用 `hhc.<tenant-id>.<secret>`。每个内部工作进程使用新生成的临时私有 HTTPS 证书，网关在转发凭据前严格锁定证书指纹，且绝不将私钥导出为磁盘 PFX 文件。
 
-Receiver discovery credentials retain their existing `hhr_` wrapper, and accepted receivers may retain their own opaque proposed access token. The gateway resolves full original credential digests against existing tenant databases read-only before starting a worker; an ambiguous opaque credential is rejected. Revoked, expired or archived connector credentials cannot trigger a cold worker startup. Each worker uses a newly generated private HTTPS certificate; the gateway pins its exact certificate fingerprint before transmitting worker or business credentials. The application never writes an exported PFX to disk. Linux uses an entirely ephemeral private key; Windows Schannel requires an OS-managed temporary user key container, removed when the certificate is normally disposed. The additional worker guard and client identity checks remain in place.
-
-## Server configuration
+## 服务端配置与数据库备份
 
 ```powershell
 .\service\HarnessHub.Service.exe --urls http://127.0.0.1:5617 --data-dir 'D:\Private\HarnessHub'
 ```
 
-`HARNESSHUB_SERVER_URL`, `HARNESSHUB_DATA_DIR` and `HARNESSHUB_DESKTOP_TOKEN_FILE` supply defaults for `--urls`, `--data-dir` and `--desktop-token-file`. `HARNESSHUB_ALLOWED_HOSTS`/`--allowed-hosts` accepts a semicolon-separated Host allowlist. The default listener is loopback only. A non-loopback listener requires HTTPS and a configured server certificate through standard Kestrel configuration in `appsettings.json` or `Kestrel__Certificates__Default__*` environment settings. No firewall rule is opened automatically.
+环境变量 `HARNESSHUB_SERVER_URL`、`HARNESSHUB_DATA_DIR`、`HARNESSHUB_DESKTOP_TOKEN_FILE`、`HARNESSHUB_ALLOWED_HOSTS` 与 `HARNESSHUB_LANG` 分别对应 `--urls`、`--data-dir`、`--desktop-token-file`、`--allowed-hosts`（分号分隔的 Host 白名单）与 `--lang auto|zh-CN|en`（控制台输出语言）。默认仅监听本机回环地址；监听非回环地址必须通过 `appsettings.json` 或 `Kestrel__Certificates__Default__*` 配置 HTTPS 与服务端证书，程序不会自动开启防火墙规则。
 
-Read-only SQLite backup is an explicit maintenance command. Select an actual tenant directory, or an old legacy directory when deliberately backing up legacy data:
+只读 SQLite 在线备份为显式维护命令（选择实际租户目录）：
 
 ```powershell
 .\service\HarnessHub.Service.exe --data-dir 'D:\Private\HarnessHub\tenants\<tenant-id>' --backup-database 'D:\Backups\tenant.db'
 ```
 
-The backup command uses SQLite Backup API and starts neither a listener nor a desktop window. Root-level demo bootstrap is not supported by the multi-tenant gateway.
-
-## Upgrades and verification
+## 更新与验证
 
 ```powershell
-# From the Hub source directory in an administrator PowerShell.
+# 在 Hub 源码目录下，使用管理员 PowerShell 更新并重启已安装的 HarnessHub 系统服务：
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Update-Server.ps1 -SystemService
+
+# 若运行的是当前用户下的后台开发服务，在普通 PowerShell 中执行（无需 UAC）：
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Update-Server.ps1
 ```
 
-Stop an installed service before replacing its program files. Back up its registry and each actual tenant directory, then restart after the upgrade. Tenant workers terminate with the gateway and are recreated on demand. The desktop installer backs up the legacy per-user database when it exists; it cannot infer a separately configured gateway root. Installing does not delete or migrate either store.
+手动替换已安装服务的程序文件前请先停止服务，并备份 `tenants.json` 与各租户目录。租户工作进程会随网关优雅退出并在下次请求时按需重建。
 
-`scripts/Test-Smoke.ps1` uses a temporary root and an ephemeral loopback port, validates bootstrap credentials, enrolls a disposable client, checks tenant desktop/MCP authentication, then requests graceful gateway stop and verifies port release. `-WithClient` additionally opens/closes a client and verifies the gateway keeps responding; close existing desktop instances first. `scripts/Test-TenantIsolation.py` exercises two real tenants and physical databases, malicious cross-tenant requests, native credentials, private worker guards, restart persistence and worker cleanup. Test runtime directories contain private credentials and must not be published; only their result reports are shareable. Windows SCM installation, reboot/recovery and clean-machine installation still require an explicit acceptance run.
+- `scripts/Test-Smoke.ps1`：使用临时数据目录与随机回环端口校验引导凭证、临时客户端注册、租户桌面/MCP 鉴权以及优雅停机与端口释放（加 `-WithClient` 可连同客户端开合一起验证，运行前需先关闭已打开的桌面端实例）。
+- `scripts/Test-TenantIsolation.py`：检验双租户物理数据库隔离、跨租户越权拦截、原生凭据、工作进程守卫、重启持久化与工作进程清理。测试运行目录包含临时私有凭据，切勿公开上传，仅可分享结果报告。
 
-Windows service integration follows [Microsoft's ASP.NET Core service guidance](https://learn.microsoft.com/en-us/aspnet/core/host-and-deploy/windows-service?view=aspnetcore-10.0) and locks [Microsoft.Extensions.Hosting.WindowsServices 10.0.13](https://www.nuget.org/packages/Microsoft.Extensions.Hosting.WindowsServices/10.0.13).
+Windows 服务集成遵循 [Microsoft ASP.NET Core Windows 服务指南](https://learn.microsoft.com/en-us/aspnet/core/host-and-deploy/windows-service?view=aspnetcore-10.0)，并锁定 [Microsoft.Extensions.Hosting.WindowsServices 10.0.13](https://www.nuget.org/packages/Microsoft.Extensions.Hosting.WindowsServices/10.0.13)。

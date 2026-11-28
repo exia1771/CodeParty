@@ -3,6 +3,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Controls;
 
@@ -68,12 +69,12 @@ public sealed class UsageBar : FrameworkElement
             && (rule == span.Kind.EndsWith("rule", StringComparison.Ordinal)));
         return segment.Kind switch
         {
-            "input" => new("其余输入", OtherInputDetail),
-            "input-rule" => new("输入", InputDetail),
-            "output" or "output-rule" => new("输出", OutputDetail),
-            "cache-read" => new("缓存读", CacheReadDetail),
-            "cache-write" => new("缓存写", CacheWriteDetail),
-            _ => new("总计", UnknownDetail)
+            "input" => new(Loc.T("Usage.0001"), OtherInputDetail),
+            "input-rule" => new(Loc.T("Usage.0002"), InputDetail),
+            "output" or "output-rule" => new(Loc.T("Usage.0003"), OutputDetail),
+            "cache-read" => new(Loc.T("Usage.0004"), CacheReadDetail),
+            "cache-write" => new(Loc.T("Usage.0005"), CacheWriteDetail),
+            _ => new(Loc.T("Usage.0006"), UnknownDetail)
         };
     }
 

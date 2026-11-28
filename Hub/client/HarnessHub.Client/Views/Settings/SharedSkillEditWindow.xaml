@@ -1,5 +1,6 @@
 <Window x:Class="HarnessHub.Client.Views.Settings.SharedSkillEditWindow" Style="{StaticResource HubWindow}"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
         Title="{Binding Title}" Width="620" Height="680" MinWidth="460" MinHeight="500"
@@ -15,13 +16,13 @@
                     <TextBlock Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" Margin="0,0,0,8"
                                Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
                     <DockPanel>
-                        <Button DockPanel.Dock="Left" Content="从本机文件夹导入…" Click="OnImportFolder" Style="{StaticResource CardSecondaryButton}"
-                                ToolTip="仅读取你显式选中的本地 Skill 文件夹（需含 SKILL.md），不扫描其他目录"
-                                AutomationProperties.Name="从本机文件夹导入 Skill" />
+                        <Button DockPanel.Dock="Left" Content="{loc:T Settings.0506}" Click="OnImportFolder" Style="{StaticResource CardSecondaryButton}"
+                                ToolTip="{loc:T Settings.0507}"
+                                AutomationProperties.Name="{loc:T Settings.0508}" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                            <Button Content="取消" Click="OnClose" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="取消编辑 Skill" />
+                            <Button Content="{loc:T Common.Cancel}" Click="OnClose" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="{loc:T Settings.0509}" />
                             <Button x:Name="SaveSkillButton" Content="{Binding SaveText}" Command="{Binding SaveCommand}" IsEnabled="{Binding CanSave}"
-                                    Style="{StaticResource CardPrimaryButton}" AutomationProperties.Name="保存共享 Skill" />
+                                    Style="{StaticResource CardPrimaryButton}" AutomationProperties.Name="{loc:T Settings.0510}" />
                         </StackPanel>
                     </DockPanel>
                 </StackPanel>
@@ -29,7 +30,7 @@
 
             <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="22,14,22,18">
                 <StackPanel>
-                    <TextBlock Text="正在读取 Skill 内容…" Style="{StaticResource Text.Caption}" Margin="0,0,0,10"
+                    <TextBlock Text="{loc:T Settings.0511}" Style="{StaticResource Text.Caption}" Margin="0,0,0,10"
                                Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
                     <Border Style="{StaticResource Secondary.CalloutInfo}" Margin="0,0,0,12"
                             Visibility="{Binding HasNotice, Converter={StaticResource VisibleWhen}}">
@@ -37,34 +38,34 @@
                     </Border>
                     <Border Style="{StaticResource Secondary.SectionPanel}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="名称" Style="{StaticResource Secondary.FieldLabel}" />
+                            <TextBlock Text="{loc:T Settings.0512}" Style="{StaticResource Secondary.FieldLabel}" />
                             <TextBox x:Name="SkillNameBox" Style="{StaticResource FormTextBox}" Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}"
-                                     MaxLength="200" AutomationProperties.Name="Skill 名称" />
+                                     MaxLength="200" AutomationProperties.Name="{loc:T Settings.0513}" />
 
-                            <TextBlock Text="说明（可选）" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
+                            <TextBlock Text="{loc:T Settings.0305}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
                             <TextBox x:Name="SkillDescriptionBox" Style="{StaticResource FormTextBox}" Text="{Binding Description, UpdateSourceTrigger=PropertyChanged}"
                                      MaxLength="1000" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="48" MaxHeight="90" VerticalScrollBarVisibility="Auto"
-                                     AutomationProperties.Name="Skill 说明" />
+                                     AutomationProperties.Name="{loc:T Settings.0306}" />
 
                             <DockPanel Margin="0,12,0,5">
                                 <TextBlock DockPanel.Dock="Right" Text="{Binding FilesSummary}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                                <TextBlock Text="SKILL.md 内容" Style="{StaticResource Secondary.FieldLabel}" Margin="0" VerticalAlignment="Center" />
+                                <TextBlock Text="{loc:T Settings.0514}" Style="{StaticResource Secondary.FieldLabel}" Margin="0" VerticalAlignment="Center" />
                             </DockPanel>
                             <TextBox x:Name="SkillContentBox" Style="{StaticResource FormTextBox}" FontFamily="{StaticResource Font.Code}" FontSize="12.5"
                                      Text="{Binding SkillMarkdown, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" AcceptsTab="True"
                                      TextWrapping="Wrap" MinHeight="220" MaxHeight="360" VerticalScrollBarVisibility="Auto"
-                                     AutomationProperties.Name="SKILL.md 正文" />
+                                     AutomationProperties.Name="{loc:T Settings.0515}" />
                         </StackPanel>
                     </Border>
 
                     <Border Style="{StaticResource Secondary.SectionPanel}" Visibility="{Binding HasExtraFiles, Converter={StaticResource VisibleWhen}}">
                         <StackPanel>
-                            <TextBlock Text="附带的相对资源文件" Style="{StaticResource Secondary.FieldLabel}" Margin="0,0,0,6" />
+                            <TextBlock Text="{loc:T Settings.0516}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,0,0,6" />
                             <ItemsControl ItemsSource="{Binding ExtraFiles}" Focusable="False">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <DockPanel Margin="0,3">
-                                            <Button DockPanel.Dock="Right" Content="移除" Style="{StaticResource GhostButton}" FontSize="11.5" Padding="6,2"
+                                            <Button DockPanel.Dock="Right" Content="{loc:T Ui.0131}" Style="{StaticResource GhostButton}" FontSize="11.5" Padding="6,2"
                                                     Command="{Binding DataContext.RemoveResourceCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                     CommandParameter="{Binding}" />
                                             <TextBlock DockPanel.Dock="Right" Text="{Binding SizeText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="8,0" />

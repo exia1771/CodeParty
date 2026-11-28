@@ -5,6 +5,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -36,6 +37,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
         }, () => teamId is not null && !loading);
         AddSkillCommand = new RelayCommand(OpenSkillEditor, () => teamId is not null && !loading);
         DismissErrorCommand = new RelayCommand(() => Error = null);
+        ObserveLanguage(nameof(SkillPrimaryActionText), nameof(RefreshText), nameof(LastRefreshedText));
     }
 
     public ObservableCollection<ExtensionCatalogSource> Sources { get; } = [];
@@ -60,7 +62,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
     public bool ShowsLegacySkillFallback => !SupportsUnifiedExtensions;
     public bool HasLegacySkillRequests => SkillRequests.Count > 0;
     public bool ShowsLegacySkillSection => HasLegacySkillRequests || ShowsLegacySkillFallback;
-    public string SkillPrimaryActionText => SupportsUnifiedExtensions ? "新建 / 导入 Skill" : "添加 Skill";
+    public string SkillPrimaryActionText => SupportsUnifiedExtensions ? Loc.T("Settings.0060") : Loc.T("Settings.0001");
     public int SkillDisplayCount => SupportsUnifiedExtensions ? SharedSkills.Count : SkillRequests.Count;
 
     public bool IsSharedEmpty => !loading && SharedMcps.Count == 0 && Error is null;
@@ -68,8 +70,8 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
     public bool IsSkillEmpty => !SupportsUnifiedExtensions && !loading && SkillRequests.Count == 0 && Error is null;
     public bool IsLoading => loading && Sources.Count == 0 && SharedMcps.Count == 0 && SharedSkills.Count == 0;
     public bool IsRefreshing => loading;
-    public string RefreshText => loading ? "刷新中…" : "刷新";
-    public string LastRefreshedText => lastRefreshed is { } value ? $"更新于 {value.ToLocalTime():HH:mm}" : "";
+    public string RefreshText => loading ? Loc.T("Settings.0003") : Loc.T("Common.Refresh");
+    public string LastRefreshedText => lastRefreshed is { } value ? Loc.F("Settings.0061", value.ToLocalTime()) : "";
     public bool HasRefreshed => hasRefreshed;
     public bool CanRefresh => opened && !loading;
     public bool IsEmpty => !loading && Sources.Count == 0 && Error is null;
@@ -165,7 +167,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
                     if (!Current(owner)) return;
                     readError = UiError.From(exception).Message;
                     view = previous?.View;
-                    failures.Add($"{connector.AgentName ?? "好友"}：{readError}");
+                    failures.Add($"{connector.AgentName ?? Loc.T("Ui.0046")}：{readError}");
                 }
                 var previousRequests = previous?.SkillRequests.Select(item => item.View).ToArray() ?? Array.Empty<ReceiverSkillRequestView>();
                 IReadOnlyList<ReceiverSkillRequestView> requests = previousRequests;
@@ -178,7 +180,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
                 {
                     if (!Current(owner)) return;
                 }
-                values.Add(new ExtensionCatalogSource(connector.ConnectorId, connector.AgentName ?? "好友",
+                values.Add(new ExtensionCatalogSource(connector.ConnectorId, connector.AgentName ?? Loc.T("Ui.0046"),
                     connector.HarnessName ?? connector.EntryType, view, sharedIds, requests, readError));
             }
             Sources.Clear();
@@ -194,7 +196,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
             }
             else
             {
-                Error = "部分接收端目录读取失败：" + string.Join("；", failures);
+                Error = Loc.T("Settings.0062") + string.Join("；", failures);
             }
             dataRevision++;
             CatalogChanged?.Invoke();
@@ -297,7 +299,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
     private void OnSkillSubmitted(ReceiverSkillRequestView value)
     {
         var source = Sources.FirstOrDefault(candidate => candidate.ConnectorId == value.ConnectorId);
-        var item = new ReceiverSkillRequestItem(value.ConnectorId, source?.Name ?? "好友", value);
+        var item = new ReceiverSkillRequestItem(value.ConnectorId, source?.Name ?? Loc.T("Ui.0046"), value);
         if (source is null)
         {
             SkillRequests.Insert(0, item);
@@ -365,7 +367,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
         catch (Exception exception)
         {
             var failure = UiError.From(exception);
-            item.Error = failure.IsVersionConflict ? "MCP 定义刚刚有更新，已刷新。" : failure.Message;
+            item.Error = failure.IsVersionConflict ? Loc.T("Settings.0063") : failure.Message;
             if (failure.IsVersionConflict) _ = RefreshAsync();
         }
         finally
@@ -414,7 +416,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
         catch (Exception exception)
         {
             var failure = UiError.From(exception);
-            item.Error = failure.IsVersionConflict ? "Skill 定义刚刚有更新，已刷新。" : failure.Message;
+            item.Error = failure.IsVersionConflict ? Loc.T("Settings.0064") : failure.Message;
             if (failure.IsVersionConflict) _ = RefreshAsync();
         }
         finally
@@ -466,11 +468,11 @@ public sealed class ExtensionCatalogSource(Guid connectorId, string name, string
     public bool IsStale => IsOffline || HasReadError;
     public double ContentOpacity => IsStale ? 0.55 : 1.0;
     public string Status => HasReadError
-        ? view?.Catalog is null ? "读取失败 · 没有可用的上次目录" : "读取失败 · 上次目录"
-        : view?.Catalog is null ? "尚未提供扩展目录"
-        : !view.Online ? "离线 · 上次目录"
-        : !view.Catalog.ExclusiveSelection ? "仅提供目录（无隔离注册）"
-        : $"{Entries.Count} 项本地扩展";
+        ? view?.Catalog is null ? Loc.T("Settings.0065") : Loc.T("Settings.0066")
+        : view?.Catalog is null ? Loc.T("Settings.0067")
+        : !view.Online ? Loc.T("Settings.0068")
+        : !view.Catalog.ExclusiveSelection ? Loc.T("Settings.0069")
+        : Loc.F("Settings.0070", Entries.Count);
     public string ReadErrorText => readError ?? "";
     internal void AddSkillRequest(ReceiverSkillRequestItem item)
     {
@@ -498,7 +500,7 @@ public sealed class SharedMcpItem : ObservableObject
     public SharedMcpView View { get; private set; }
     public string Name => View.DisplayName;
     public string? Description => View.Description;
-    public string Transport => View.Mcp.Transport == "http" ? "HTTP" : "本机程序";
+    public string Transport => View.Mcp.Transport == "http" ? "HTTP" : Loc.T("Settings.0071");
     public bool IsEnabled
     {
         get => View.IsEnabled;
@@ -510,9 +512,9 @@ public sealed class SharedMcpItem : ObservableObject
         }
     }
     public bool CanToggle => !busy && owner.SupportsUnifiedExtensions;
-    public string StatusText => View.IsEnabled ? "已启用 · 按需加载" : "已停用";
-    public string Availability => !View.IsEnabled ? "已停用（不进入 @ 候选与按需目录）"
-        : available == 0 ? "已启用 · 首次实际需求时由接收端按需准备" : $"已启用 · {available} 个接收端已同步目录";
+    public string StatusText => View.IsEnabled ? Loc.T("Settings.0072") : Loc.T("Settings.0073");
+    public string Availability => !View.IsEnabled ? Loc.T("Settings.0074")
+        : available == 0 ? Loc.T("Settings.0075") : Loc.F("Settings.0076", available);
     public int AvailableReceivers { get => available; set { if (SetProperty(ref available, value)) OnPropertyChanged(nameof(Availability)); } }
     public string DeleteKey { get; private set; } = "shared-mcp-delete-" + Guid.NewGuid().ToString("N");
     public bool IsBusy => busy;
@@ -551,7 +553,7 @@ public sealed class SharedSkillItem : ObservableObject
     public SharedSkillView View { get; private set; }
     public string Name => View.DisplayName;
     public string? Description => View.Description;
-    public string FileCountText => $"{View.FileCount} 文件 · {SharedSkillEditorViewModel.FormatBytes(View.TotalBytes)}";
+    public string FileCountText => Loc.F("Settings.0077", View.FileCount, SharedSkillEditorViewModel.FormatBytes(View.TotalBytes));
     public bool IsEnabled
     {
         get => View.Enabled;
@@ -563,8 +565,8 @@ public sealed class SharedSkillItem : ObservableObject
         }
     }
     public bool CanToggle => !busy && owner.SupportsUnifiedExtensions;
-    public string StatusText => View.Enabled ? $"已启用 · v{View.Version}" : $"已停用 · v{View.Version}";
-    public string AccessibleName => $"{Name}，{(View.Enabled ? "已启用" : "已停用")}，{FileCountText}";
+    public string StatusText => View.Enabled ? Loc.F("Settings.0078", View.Version) : Loc.F("Settings.0079", View.Version);
+    public string AccessibleName => $"{Name}，{(View.Enabled ? Loc.T("Settings.0080") : Loc.T("Settings.0073"))}，{FileCountText}";
     public string DeleteKey { get; private set; } = "shared-skill-delete-" + Guid.NewGuid().ToString("N");
     public bool IsBusy => busy;
     public bool IsConfirmingDelete => confirming;
@@ -594,7 +596,7 @@ public sealed class ReceiverSkillRequestItem(Guid connectorId, string receiverNa
     public string ReceiverName => receiverName;
     public string Path => view.Path;
     public string? Description => view.Description;
-    public string DisplayName => string.IsNullOrWhiteSpace(view.DisplayName) ? "未命名 Skill" : view.DisplayName!;
+    public string DisplayName => string.IsNullOrWhiteSpace(view.DisplayName) ? Loc.T("Settings.0081") : view.DisplayName!;
     public ReceiverSkillRequestView View => view;
     public string Status => view.Status;
     public bool IsPending => view.Status == ReceiverSkillRequestStatuses.Pending;
@@ -603,20 +605,20 @@ public sealed class ReceiverSkillRequestItem(Guid connectorId, string receiverNa
     public bool IsUnsupported => view.Status == ReceiverSkillRequestStatuses.Unsupported;
     public string StatusText => view.Status switch
     {
-        ReceiverSkillRequestStatuses.Pending => "已发送，待同步",
-        ReceiverSkillRequestStatuses.Saved => "接收端已保存",
-        ReceiverSkillRequestStatuses.Failed => "同步失败",
-        ReceiverSkillRequestStatuses.Unsupported => "接收端不支持",
-        _ => "状态未知"
+        ReceiverSkillRequestStatuses.Pending => Loc.T("Settings.0082"),
+        ReceiverSkillRequestStatuses.Saved => Loc.T("Settings.0083"),
+        ReceiverSkillRequestStatuses.Failed => Loc.T("Settings.0014"),
+        ReceiverSkillRequestStatuses.Unsupported => Loc.T("Settings.0015"),
+        _ => Loc.T("Usage.0037")
     };
     public string Detail => view.Status switch
     {
-        ReceiverSkillRequestStatuses.Pending => "已发送到 Hub，等待接收端上线后同步；尚未导入。",
-        ReceiverSkillRequestStatuses.Saved => "接收端报告已保存文件，等待它出现在扩展目录。",
-        ReceiverSkillRequestStatuses.Failed => string.IsNullOrWhiteSpace(view.Error) ? "接收端报告同步失败。" : $"接收端报告失败：{view.Error}",
-        ReceiverSkillRequestStatuses.Unsupported => string.IsNullOrWhiteSpace(view.Error) ? "接收端不支持在这个位置添加 Skill。" : $"接收端不支持：{view.Error}",
-        _ => $"接收端报告了未知状态：{view.Status}"
+        ReceiverSkillRequestStatuses.Pending => Loc.T("Settings.0084"),
+        ReceiverSkillRequestStatuses.Saved => Loc.T("Settings.0085"),
+        ReceiverSkillRequestStatuses.Failed => string.IsNullOrWhiteSpace(view.Error) ? Loc.T("Settings.0086") : Loc.F("Settings.0087", view.Error),
+        ReceiverSkillRequestStatuses.Unsupported => string.IsNullOrWhiteSpace(view.Error) ? Loc.T("Settings.0021") : Loc.F("Settings.0088", view.Error),
+        _ => Loc.F("Settings.0023", view.Status)
     };
-    public string AccessibleName => $"{DisplayName}，{StatusText}，接收端 {ReceiverName}";
-    public string CreatedText => $"发送于 {view.CreatedAt.ToLocalTime():MM-dd HH:mm}";
+    public string AccessibleName => Loc.F("Settings.0089", DisplayName, StatusText, ReceiverName);
+    public string CreatedText => Loc.F("Settings.0090", view.CreatedAt.ToLocalTime());
 }

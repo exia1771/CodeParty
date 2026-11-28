@@ -113,7 +113,8 @@ public sealed class MetaQuery : IMetaQuery
                 // acp-participation §16: images and files on messages.send.
                 MessageAttachments = true,
                 AttachmentStaging = true,
-                ReceiverMessageAttachments = true
+                ReceiverMessageAttachments = true,
+                ReceiverDisplayMetadata = true
             },
             Limits = new MetaLimits
             {

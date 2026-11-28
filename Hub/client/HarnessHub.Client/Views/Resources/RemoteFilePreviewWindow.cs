@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Resources;
 
@@ -15,7 +16,7 @@ public sealed class RemoteFilePreviewWindow : Window
 {
     public RemoteFilePreviewWindow(string path, byte[] bytes)
     {
-        Title = "远端文件预览";
+        Title = Loc.T("Preview.0194");
         Width = 860; Height = 640; MinWidth = 380; MinHeight = 300;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         // Same caption buttons as the other windows instead of the classic title bar (2026-11-08).
@@ -26,7 +27,7 @@ public sealed class RemoteFilePreviewWindow : Window
         var location = new TextBox { Text = path, IsReadOnly = true, BorderThickness = new Thickness(0),
             Background = Brushes.Transparent, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
         location.SetResourceReference(ForegroundProperty, "Brush.TextMuted");
-        System.Windows.Automation.AutomationProperties.SetName(location, "远端文件路径，可选中复制");
+        System.Windows.Automation.AutomationProperties.SetName(location, Loc.T("Preview.0195"));
         DockPanel.SetDock(location, Dock.Top); panel.Children.Add(location);
         panel.Children.Add(CreatePreview(bytes));
         Content = panel;
@@ -44,7 +45,7 @@ public sealed class RemoteFilePreviewWindow : Window
         if (TryImageSize(bytes, out var width, out var height))
         {
             if (width <= 0 || height <= 0 || width > 32_000 || height > 32_000 || (long)width * height > 16_000_000)
-                return Notice("图片尺寸过大，无法在此预览。可复制路径后在接收端查看。");
+                return Notice(Loc.T("Preview.0196"));
             try
             {
                 using var stream = new MemoryStream(bytes, writable: false);
@@ -56,19 +57,19 @@ public sealed class RemoteFilePreviewWindow : Window
                     VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             }
             catch (Exception exception) when (exception is IOException or NotSupportedException or ArgumentException or InvalidOperationException)
-            { return Notice("图片内容无效或当前系统无法解码。"); }
+            { return Notice(Loc.T("Preview.0197")); }
         }
         string text;
         try { text = new UTF8Encoding(false, true).GetString(bytes); }
-        catch (DecoderFallbackException) { return Notice("此文件是二进制或非 UTF-8 文本，无法在此预览。可复制路径后在接收端查看。"); }
+        catch (DecoderFallbackException) { return Notice(Loc.T("Preview.0198")); }
         if (text.Any(character => char.IsControl(character) && character is not '\r' and not '\n' and not '\t'))
-            return Notice("此文件是二进制，无法在此预览。可复制路径后在接收端查看。");
+            return Notice(Loc.T("Preview.0199"));
         var textbox = new TextBox { Text = text.TrimStart('\uFEFF'), IsReadOnly = true, AcceptsReturn = true,
             TextWrapping = TextWrapping.NoWrap, FontFamily = new FontFamily("Consolas"), FontSize = 14,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
         textbox.SetResourceReference(ForegroundProperty, "Brush.Text");
-        System.Windows.Automation.AutomationProperties.SetName(textbox, "远端文件只读正文");
+        System.Windows.Automation.AutomationProperties.SetName(textbox, Loc.T("Preview.0200"));
         return textbox;
     }
 

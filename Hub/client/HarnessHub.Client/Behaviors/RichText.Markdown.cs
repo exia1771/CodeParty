@@ -16,6 +16,7 @@ using Markdig.Syntax.Inlines;
 using Inline = System.Windows.Documents.Inline;
 using Block = System.Windows.Documents.Block;
 using WpfTable = System.Windows.Documents.Table;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -225,8 +226,8 @@ public static partial class RichText
             if (markdown.Document.Count <= markdown.VisibleBlocks) return;
             // Keep first layout bounded for long reports. Expanding is explicit and never
             // changes the source used by message-level copy or the persisted message body.
-            var button = MoreButton("展开后续正文");
-            System.Windows.Automation.AutomationProperties.SetName(button, "展开后续 Markdown 正文");
+            var button = MoreButton(Loc.T("Chat.0049"));
+            System.Windows.Automation.AutomationProperties.SetName(button, Loc.T("Chat.0054"));
             button.Click += (_, _) =>
             {
                 markdown.VisibleBlocks += 40;
@@ -301,7 +302,7 @@ public static partial class RichText
                     AddItems(0, visibleItems);
                     if (children.Length > visibleItems)
                     {
-                        var more = MoreButton("展开后续列表项");
+                        var more = MoreButton(Loc.T("Chat.0051"));
                         var tail = new ListItem();
                         tail.Blocks.Add(new BlockUIContainer(more));
                         items.ListItems.Add(tail);
@@ -369,7 +370,7 @@ public static partial class RichText
         result.RowGroups.Add(rows);
         if (sourceRows.Length <= visibleRows) return result;
         var section = new Section(result);
-        var more = MoreButton("展开后续表格行");
+        var more = MoreButton(Loc.T("Chat.0052"));
         var tail = new BlockUIContainer(more);
         section.Blocks.Add(tail);
         more.Click += (_, _) =>
@@ -397,7 +398,7 @@ public static partial class RichText
         string? error = null;
         if (IsSvgInfo(info) && TryAddSvgBlock(blocks, source, out error)) return;
         if (IsHtmlFenceInfo(info) && TryAddHtmlCardBlock(blocks, source, code.Span.Start, markdown)) return;
-        AddCode(blocks, source, code.Span.Start, markdown, info, IsSvgInfo(info) ? $"svg · 未能显示为图像（{error}）" : null);
+        AddCode(blocks, source, code.Span.Start, markdown, info, IsSvgInfo(info) ? Loc.F("Chat.0050", error) : null);
     }
 
     private static void RenderMarkdownInlines(ContainerInline? source, InlineCollection target,
@@ -432,10 +433,10 @@ public static partial class RichText
                     RenderMarkdownInlines(emphasis, span.Inlines, tokens, brush, allowLinks);
                     target.Add(span);
                     break;
-                case LinkInline media when allowLinks && MediaKind(media.Url) is { } mediaKind:
+                case LinkInline media when allowLinks && IsVideoMedia(media.Url) is { } mediaIsVideo:
                     var mediaUrl = media.Url!;
                     var mediaFile = tokens.TryGetValue("u:" + mediaUrl, out var mediaFiles) ? mediaFiles.FirstOrDefault().FullPath : null;
-                    target.Add(MediaCard(mediaUrl, mediaKind, mediaFile, MarkdownPlainText(media)));
+                    target.Add(MediaCard(mediaUrl, mediaIsVideo, mediaFile, MarkdownPlainText(media)));
                     break;
                 case LinkInline link:
                     var destination = link.Url ?? string.Empty;
@@ -453,7 +454,7 @@ public static partial class RichText
                             renderedLink = fileLink;
                         }
                     }
-                    if (link.IsImage) target.Add(new Run("[图片] "));
+                    if (link.IsImage) target.Add(new Run(Loc.T("Chat.0053")));
                     target.Add(renderedLink ?? label);
                     break;
                 case AutolinkInline auto:
@@ -505,7 +506,7 @@ public static partial class RichText
         };
         result.MouseEnter += (_, _) => result.TextDecorations = TextDecorations.Underline;
         result.MouseLeave += (_, _) => result.TextDecorations = null;
-        System.Windows.Automation.AutomationProperties.SetName(result, $"链接 {uri.AbsoluteUri}");
+        System.Windows.Automation.AutomationProperties.SetName(result, Loc.F("Chat.0055", uri.AbsoluteUri));
         return result;
     }
 }

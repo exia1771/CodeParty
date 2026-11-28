@@ -6,6 +6,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.Views.Preview;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Preview;
 
@@ -89,8 +90,8 @@ public sealed class WebPreviewViewModel : ObservableObject
     }
 
     public string WindowTitle => string.IsNullOrWhiteSpace(RevisionBadge)
-        ? $"{Title} - 网页预览"
-        : $"{Title} ({RevisionBadge}) - 网页预览";
+        ? Loc.F("Preview.0080", Title)
+        : Loc.F("Preview.0081", Title, RevisionBadge);
 
     public string? RevisionBadge
     {
@@ -214,13 +215,13 @@ public sealed class WebPreviewViewModel : ObservableObject
 
     public bool CanToggleInteractive => IsRuntimeAvailable && materialized is not null;
 
-    public string SecurityModeLabel => IsInteractiveMode ? "交互模式（本作品脚本）" : "静态隔离（禁脚本）";
+    public string SecurityModeLabel => IsInteractiveMode ? Loc.T("Preview.0082") : Loc.T("Preview.0083");
 
-    public string SecurityModeButtonText => IsInteractiveMode ? "交互模式" : "静态隔离";
+    public string SecurityModeButtonText => IsInteractiveMode ? Loc.T("Preview.0084") : Loc.T("Preview.0085");
 
     public string SecurityModeTooltip => IsInteractiveMode
-        ? "当前仅允许本作品运行本地脚本，外部网络请求与新窗口跳转仍受拦截。点击切回静态隔离。"
-        : "默认静态隔离：禁用脚本与外部网络请求。点击可针对当前作品切换为本地交互模式。";
+        ? Loc.T("Preview.0086")
+        : Loc.T("Preview.0087");
 
     public bool IsLoading
     {
@@ -311,7 +312,7 @@ public sealed class WebPreviewViewModel : ObservableObject
     public bool HasSafeBlockedExternalUri => WebPreviewRuntime.IsSafeExternalHttpUri(BlockedExternalUri, out _);
 
     public string BlockedExternalNoticeText => HasBlockedExternalUri
-        ? $"已拦截外部跳转：{BlockedExternalUri}"
+        ? Loc.F("Preview.0088", BlockedExternalUri)
         : string.Empty;
 
     public int BlockedNetworkCount
@@ -329,7 +330,7 @@ public sealed class WebPreviewViewModel : ObservableObject
 
     public bool HasBlockedNetworkRequests => BlockedNetworkCount > 0;
 
-    public string BlockedNetworkBadgeText => BlockedNetworkCount > 0 ? $"已拦截 {BlockedNetworkCount} 项外连" : string.Empty;
+    public string BlockedNetworkBadgeText => BlockedNetworkCount > 0 ? Loc.F("Preview.0089", BlockedNetworkCount) : string.Empty;
 
     public string? ActionFeedback
     {
@@ -427,11 +428,11 @@ public sealed class WebPreviewViewModel : ObservableObject
             _ => false
         };
 
-    public string SavePrimaryLabel => target.Kind == WebPreviewKind.SingleHtml ? "另存为" : "另存完整作品";
+    public string SavePrimaryLabel => target.Kind == WebPreviewKind.SingleHtml ? Loc.T("Ui.0014") : Loc.T("Preview.0090");
 
     public string SavePrimaryTooltip => target.Kind == WebPreviewKind.SingleHtml
-        ? "将当前 HTML 文件另存到本地"
-        : "将作品内的全部目录和文件完整保存到本地文件夹";
+        ? Loc.T("Preview.0091")
+        : Loc.T("Preview.0092");
 
     public string? EntryRelativePath => currentEntryRelativePath;
 
@@ -507,7 +508,7 @@ public sealed class WebPreviewViewModel : ObservableObject
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            ErrorMessage = $"无法准备预览内容：{exception.Message}";
+            ErrorMessage = Loc.F("Preview.0093", exception.Message);
         }
         finally
         {
@@ -564,7 +565,7 @@ public sealed class WebPreviewViewModel : ObservableObject
     {
         IsRuntimeAvailable = false;
         RuntimeFallbackNotice = string.IsNullOrWhiteSpace(reason)
-            ? "WebView2 运行时初始化失败，已切换为只读源码查看。"
+            ? Loc.T("Preview.0094")
             : reason;
         if (CanShowSourceSurface)
         {
@@ -611,15 +612,15 @@ public sealed class WebPreviewViewModel : ObservableObject
         }
         catch (WebArtifactException exception)
         {
-            ActionFeedback = $"保存失败：{exception.Message}";
+            ActionFeedback = Loc.F("Chat.0348", exception.Message);
             return null;
         }
 
         if (!string.IsNullOrWhiteSpace(saved))
         {
             ActionFeedback = target.Kind == WebPreviewKind.SingleHtml
-                ? $"已保存文件：{Path.GetFileName(saved)}"
-                : $"已保存完整作品：{saved}";
+                ? Loc.F("Preview.0095", Path.GetFileName(saved))
+                : Loc.F("Preview.0096", saved);
         }
 
         return saved;
@@ -651,7 +652,7 @@ public sealed class WebPreviewViewModel : ObservableObject
         RuntimeVersion = probe.Version;
         if (!probe.IsAvailable)
         {
-            RuntimeFallbackNotice = probe.UnavailableReason ?? "未检测到 WebView2 运行时，已切换为只读源码查看。";
+            RuntimeFallbackNotice = probe.UnavailableReason ?? Loc.T("Preview.0097");
             if (CanShowSourceSurface)
             {
                 activeTab = WebPreviewTab.Source;
@@ -667,7 +668,7 @@ public sealed class WebPreviewViewModel : ObservableObject
         token.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
-            throw new WebArtifactException("无法获取该 HTML 附件，请确认网络连接或稍后重试。");
+            throw new WebArtifactException(Loc.T("Preview.0098"));
         }
 
         resolvedPackageOrFilePath = path;
@@ -700,8 +701,8 @@ public sealed class WebPreviewViewModel : ObservableObject
         }
 
         var subtitle = string.IsNullOrWhiteSpace(transient.DisplayPath)
-            ? $"远端只读 · {transient.FileName} · {ComposerAttachmentReader.FormatSize(transient.Bytes.LongLength)}"
-            : $"远端只读 · {transient.DisplayPath} · {ComposerAttachmentReader.FormatSize(transient.Bytes.LongLength)}";
+            ? Loc.F("Preview.0099", transient.FileName, ComposerAttachmentReader.FormatSize(transient.Bytes.LongLength))
+            : Loc.F("Preview.0099", transient.DisplayPath, ComposerAttachmentReader.FormatSize(transient.Bytes.LongLength));
         ApplyMaterializedPreview(preview, subtitle);
     }
 
@@ -713,7 +714,7 @@ public sealed class WebPreviewViewModel : ObservableObject
         token.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
-            throw new WebArtifactException("无法获取该网页作品附件，请确认网络连接或稍后重试。");
+            throw new WebArtifactException(Loc.T("Preview.0100"));
         }
 
         resolvedPackageOrFilePath = path;
@@ -726,7 +727,7 @@ public sealed class WebPreviewViewModel : ObservableObject
         token.ThrowIfCancellationRequested();
 
         parsedArtifact = parsed;
-        var subtitle = $"{parsed.Files.Count} 个文件 · 入口 {parsed.Entry} · {ComposerAttachmentReader.FormatSize(parsed.TotalBytes)}";
+        var subtitle = Loc.F("Preview.0101", parsed.Files.Count, parsed.Entry, ComposerAttachmentReader.FormatSize(parsed.TotalBytes));
         ApplyMaterializedPreview(preview, subtitle);
     }
 
@@ -742,7 +743,7 @@ public sealed class WebPreviewViewModel : ObservableObject
 
         var subtitle = !string.IsNullOrWhiteSpace(directory.Subtitle)
             ? directory.Subtitle!
-            : $"{preview.Files.Count} 个文件 · 入口 {preview.EntryRelativePath}";
+            : Loc.F("Preview.0102", preview.Files.Count, preview.EntryRelativePath);
         ApplyMaterializedPreview(preview, subtitle);
     }
 
@@ -774,7 +775,7 @@ public sealed class WebPreviewViewModel : ObservableObject
         if (text is not null)
         {
             var lines = text.Length == 0 ? 0 : text.Count(ch => ch == '\n') + 1;
-            SourceSummaryText = $"{SelectedFile.RelativePath} · {lines} 行 · {SelectedFile.SizeText}";
+            SourceSummaryText = Loc.F("Chat.0317", SelectedFile.RelativePath, lines, SelectedFile.SizeText);
         }
         else
         {
@@ -787,8 +788,8 @@ public sealed class WebPreviewViewModel : ObservableObject
         if (!CanToggleInteractive) return;
         IsInteractiveMode = !IsInteractiveMode;
         ActionFeedback = IsInteractiveMode
-            ? "已切换为本地交互模式（仅允许当前作品脚本，外部网络仍受拦截）"
-            : "已恢复静态隔离模式（脚本与外连均已禁用）";
+            ? Loc.T("Preview.0103")
+            : Loc.T("Preview.0104");
         if (ShowWebViewSurface)
         {
             PreviewReloadRequested?.Invoke();
@@ -800,7 +801,7 @@ public sealed class WebPreviewViewModel : ObservableObject
         if (string.IsNullOrEmpty(SourceText)) return;
         if (ClipboardText.TrySet(SourceText))
         {
-            ActionFeedback = SelectedFile is null ? "已复制源码" : $"已复制 {SelectedFile.RelativePath}";
+            ActionFeedback = SelectedFile is null ? Loc.T("Chat.0312") : Loc.F("Chat.0313", SelectedFile.RelativePath);
         }
     }
 
@@ -820,7 +821,7 @@ public sealed class WebPreviewViewModel : ObservableObject
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
-            ActionFeedback = "无法打开默认浏览器";
+            ActionFeedback = Loc.T("Preview.0105");
         }
     }
 
@@ -829,7 +830,7 @@ public sealed class WebPreviewViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(BlockedExternalUri)) return;
         if (ClipboardText.TrySet(BlockedExternalUri))
         {
-            ActionFeedback = "已复制外部链接";
+            ActionFeedback = Loc.T("Preview.0106");
         }
     }
 

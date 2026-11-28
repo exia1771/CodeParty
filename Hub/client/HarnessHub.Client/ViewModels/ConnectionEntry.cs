@@ -1,5 +1,6 @@
 using System.Globalization;
 using HarnessHub.Contracts.Admin;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -7,9 +8,9 @@ namespace HarnessHub.Client.ViewModels;
 public sealed record ConnectionEntry(string FriendName, string HarnessText, string EntryType, DateTimeOffset? LastSeenAt, bool IsRevoked, int ActiveTokenCount)
 {
     public static ConnectionEntry From(ConnectorView connector) => new(
-        connector.AgentName ?? "未命名好友",
+        connector.AgentName ?? Loc.T("Conn.0083"),
         connector.HarnessName is null
-            ? "接入方未声明"
+            ? Loc.T("Conn.0084")
             : connector.HarnessVersion is null ? connector.HarnessName : $"{connector.HarnessName} {connector.HarnessVersion}",
         connector.EntryType,
         connector.LastSeenAt,
@@ -25,21 +26,21 @@ public sealed record ConnectionEntry(string FriendName, string HarnessText, stri
         {
             if (IsRevoked)
             {
-                return "接入已撤销";
+                return Loc.T("Conn.0085");
             }
 
             if (LastSeenAt is not { } seen)
             {
-                return ActiveTokenCount > 0 ? "已发凭据，还没连过 hub" : "还没有可用凭据";
+                return ActiveTokenCount > 0 ? Loc.T("Conn.0086") : Loc.T("Conn.0087");
             }
 
             var ago = DateTimeOffset.Now - seen;
             return ago switch
             {
-                { TotalMinutes: < 1 } => "刚刚连过",
-                { TotalHours: < 1 } => $"{(int)ago.TotalMinutes} 分钟前连过",
-                { TotalDays: < 1 } => $"{(int)ago.TotalHours} 小时前连过",
-                _ => $"{seen.ToLocalTime().ToString("M月d日 HH:mm", CultureInfo.InvariantCulture)} 连过"
+                { TotalMinutes: < 1 } => Loc.T("Conn.0088"),
+                { TotalHours: < 1 } => Loc.F("Conn.0089", (int)ago.TotalMinutes),
+                { TotalDays: < 1 } => Loc.F("Conn.0090", (int)ago.TotalHours),
+                _ => Loc.F("Conn.0091", seen.ToLocalTime().ToString(Loc.T("Usage.0048"), CultureInfo.InvariantCulture))
             };
         }
     }

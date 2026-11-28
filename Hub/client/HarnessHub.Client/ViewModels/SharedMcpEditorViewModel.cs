@@ -8,6 +8,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -64,7 +65,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     }
     public Guid? McpId => basis?.McpId;
     public Guid TeamId => teamId;
-    public string Title => basis is null ? "新增共享 MCP" : "编辑共享 MCP";
+    public string Title => basis is null ? Loc.T("Settings.0127") : Loc.T("Settings.0128");
     public string Name { get => name; set { if (SetProperty(ref name, value)) Changed(); } }
     public string Description { get => description; set { if (SetProperty(ref description, value)) Changed(); } }
     public string Url { get => url; set { if (SetProperty(ref url, value)) Changed(); } }
@@ -80,7 +81,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     public bool IsJsonMode => mode == McpEditorMode.Json;
     public bool CanEdit => !busy;
     public bool CanSave => !busy && (IsJsonMode ? JsonText.Trim().Length > 0 : !string.IsNullOrWhiteSpace(Name) && (IsStdio || !string.IsNullOrWhiteSpace(Url)));
-    public string SaveText => busy ? "正在保存…" : "保存";
+    public string SaveText => busy ? Loc.T("Settings.0119") : Loc.T("Common.Save");
     public string? Error { get => error; private set => SetProperty(ref error, value); }
     public bool ConfirmDiscard { get => discard; private set => SetProperty(ref discard, value); }
     public string JsonText
@@ -116,7 +117,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     }
     public bool HasJsonError => !string.IsNullOrWhiteSpace(JsonError);
     public string JsonErrorText => string.IsNullOrWhiteSpace(JsonError) ? ""
-        : JsonErrorLine is { } line ? $"第 {line} 行：{JsonError}" : JsonError;
+        : JsonErrorLine is { } line ? Loc.F("Settings.0129", line, JsonError) : JsonError;
     public string? JsonNotice
     {
         get => jsonNotice;
@@ -126,27 +127,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         }
     }
     public bool HasJsonNotice => !string.IsNullOrWhiteSpace(JsonNotice);
-    public string JsonHint => """
-        支持直接形状（保存时就是 CreateSharedMcpCommand 的 mcp 形状）：
-        {
-          "display_name": "示例 MCP",
-          "description": "可选",
-          "mcp": {
-            "transport": "http",
-            "url": "https://example.com/mcp",
-            "bearer_token_env": "EXAMPLE_TOKEN",
-            "headers_env": { "X-Api-Key": "EXAMPLE_API_KEY" }
-          }
-        }
-
-        也支持常见的 mcpServers 包装；一次只能粘贴 1 个：
-        {"mcpServers":{"示例":{"type":"http","url":"https://example.com/mcp"}}}
-
-        · url + type http / streamable-http => HTTP；command + args => 本机程序。
-        · command 必须是接收端上的绝对路径；npx/node 等相对命令会被拒绝，Hub 不会执行粘贴的命令。
-        · env、headers 与 headers_env 的值只能填接收端环境变量名（如 GITHUB_TOKEN），不能填字面值、Token 或凭据。
-        · 未识别的字段会报错并列出，不会被静默丢弃。
-        """;
+    public string JsonHint => Loc.T("Settings.McpJsonHint");
     public ICommand SaveCommand { get; }
     public ICommand DiscardCommand { get; }
     public ICommand KeepEditingCommand { get; }
@@ -187,7 +168,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         mode = McpEditorMode.Json;
         Error = null;
         ModeChanged();
-        JsonNotice = "已把当前表单写成 JSON；保存或切回表单前都会重新校验。";
+        JsonNotice = Loc.T("Settings.0130");
     }
     private void SwitchToForm()
     {
@@ -208,7 +189,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         catch (FormatException exception)
         {
             JsonError = exception.Message;
-            JsonErrorLine = GuessLine(exception.Message);
+            JsonErrorLine = GuessLine(exception);
             ReassertMode();
             return;
         }
@@ -244,7 +225,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         {
             JsonError = exception.Message;
             JsonErrorLine = exception.Line;
-            if (IsJsonMode) Error = "JSON 里有问题，尚未发送保存。";
+            if (IsJsonMode) Error = Loc.T("Settings.0131");
             return;
         }
         catch (FormatException exception)
@@ -252,8 +233,8 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
             if (IsJsonMode)
             {
                 JsonError = exception.Message;
-                JsonErrorLine = GuessLine(exception.Message);
-                Error = "JSON 里有问题，尚未发送保存。";
+                JsonErrorLine = GuessLine(exception);
+                Error = Loc.T("Settings.0131");
             }
             else Error = exception.Message;
             return;
@@ -283,18 +264,18 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
             {
                 var catalog = await gateway.AdminAsync(admin => admin.GetSharedMcpsAsync(teamId));
                 var latest = catalog.Entries.FirstOrDefault(item => item.McpId == basis?.McpId);
-                if (latest is not null) { basis = latest; Error = "内容已在别处更新。你的输入还在，再次保存会覆盖最新版本。"; }
-                else Error = "此 MCP 已删除。你的输入仍保留在这里。";
+                if (latest is not null) { basis = latest; Error = Loc.T("Settings.0132"); }
+                else Error = Loc.T("Settings.0133");
             }
-            catch { Error = "内容已在别处更新，暂时无法读取最新版本。你的输入仍保留。"; }
+            catch { Error = Loc.T("Settings.0134"); }
         }
         catch (Exception exception) { Error = UiError.From(exception).Message; }
         finally { busy = false; Changed(); }
     }
     private McpConfiguration Validate(DraftState draft)
     {
-        if (draft.Name.Trim().Length is < 1 or > 200) throw new FormatException("名字请填写 1–200 个字。");
-        if (draft.Description.Length > 1000) throw new FormatException("说明最多 1000 个字。");
+        if (draft.Name.Trim().Length is < 1 or > 200) throw new FieldFormatException(Loc.T("Settings.0135"), "display_name");
+        if (draft.Description.Length > 1000) throw new FieldFormatException(Loc.T("Settings.0041"), "description");
         return Configuration(draft);
     }
     private static McpConfiguration Configuration(DraftState draft)
@@ -302,14 +283,14 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         if (draft.Transport == "http")
         {
             if (!Uri.TryCreate(draft.Url.Trim(), UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https") || address.UserInfo.Length != 0)
-                throw new FormatException("请填写不含账户密码的 HTTP / HTTPS 地址。");
+                throw new FieldFormatException(Loc.T("Settings.0136"), "url");
             var token = string.IsNullOrWhiteSpace(draft.BearerTokenEnv) ? null : draft.BearerTokenEnv.Trim();
-            if (token is not null && !Variable(token)) throw new FormatException("凭据请填写接收端的环境变量名。");
+            if (token is not null && !Variable(token)) throw new FieldFormatException(Loc.T("Settings.0137"), "bearer_token_env");
             return new() { Transport = "http", Url = draft.Url.Trim(), BearerTokenEnv = token, HeadersEnv = Mappings(draft.HeadersText) };
         }
         var program = string.IsNullOrWhiteSpace(draft.Command) ? null : draft.Command.Trim();
         if (program is not null && !(program.StartsWith('/') || program.StartsWith("\\\\", StringComparison.Ordinal) || program.Length >= 3 && char.IsLetter(program[0]) && program[1] == ':' && program[2] is '/' or '\\'))
-            throw new FormatException($"命令“{program}”不是绝对路径。Hub 契约需要接收端上的绝对路径或接收端绑定；npx/node 等相对命令不受支持，Hub 不会执行粘贴的命令。");
+            throw new FieldFormatException(Loc.F("Settings.0138", program), "command");
         return new() { Transport = "stdio", Command = program, Args = SplitArgs(draft.ArgsText), Env = Mappings(draft.EnvText) };
     }
     private DraftState CaptureDraft() => new(name, description, transport, url, command, argsText, bearer, headersText, envText);
@@ -327,24 +308,24 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     private string Draft() => JsonSerializer.Serialize(new { name, description, transport, url, command, argsText, bearer, headersText, envText });
     private DraftState ParseJson(string text)
     {
-        if (string.IsNullOrWhiteSpace(text)) throw new JsonDraftException("请粘贴 JSON 内容。", null);
+        if (string.IsNullOrWhiteSpace(text)) throw new JsonDraftException(Loc.T("Settings.0139"), null);
         var bytes = System.Text.Encoding.UTF8.GetBytes(text);
         RejectDuplicateProperties(bytes);
         using var document = ParseDocument(bytes);
         var root = document.RootElement;
-        if (root.ValueKind != JsonValueKind.Object) throw new JsonDraftException("JSON 顶层必须是对象。", 1);
+        if (root.ValueKind != JsonValueKind.Object) throw new JsonDraftException(Loc.T("Settings.0140"), 1);
         return root.TryGetProperty("mcpServers", out var servers)
             ? ParseWrapper(root, servers, text)
             : ParseDirect(root, text);
     }
     private DraftState ParseDirect(JsonElement root, string text)
     {
-        RejectUnknown(root, DirectRootFields, "顶层", text);
+        RejectUnknown(root, DirectRootFields, Loc.T("Settings.0141"), text);
         if (!root.TryGetProperty("mcp", out var mcp) || mcp.ValueKind != JsonValueKind.Object)
-            throw new JsonDraftException("直接形状需要 mcp 对象。", FindPropertyLine(text, "mcp"));
+            throw new JsonDraftException(Loc.T("Settings.0142"), FindPropertyLine(text, "mcp"));
         RejectUnknown(mcp, DirectMcpFields, "mcp", text);
         var transport = RequiredString(mcp, "transport", "mcp.transport", text).Trim().ToLowerInvariant();
-        if (transport is not ("http" or "stdio")) throw new JsonDraftException("mcp.transport 只能是 http 或 stdio。", FindPropertyLine(text, "transport"));
+        if (transport is not ("http" or "stdio")) throw new JsonDraftException(Loc.T("Settings.0143"), FindPropertyLine(text, "transport"));
         var url = OptionalString(mcp, "url", "mcp.url", text);
         var command = OptionalString(mcp, "command", "mcp.command", text);
         var bearer = OptionalString(mcp, "bearer_token_env", "mcp.bearer_token_env", text);
@@ -365,36 +346,36 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     }
     private DraftState ParseWrapper(JsonElement root, JsonElement servers, string text)
     {
-        RejectUnknown(root, WrapperRootFields, "顶层", text);
+        RejectUnknown(root, WrapperRootFields, Loc.T("Settings.0141"), text);
         if (servers.ValueKind != JsonValueKind.Object)
-            throw new JsonDraftException("mcpServers 必须是对象。", FindPropertyLine(text, "mcpServers"));
+            throw new JsonDraftException(Loc.T("Settings.0144"), FindPropertyLine(text, "mcpServers"));
         var entries = servers.EnumerateObject().ToArray();
-        if (entries.Length == 0) throw new JsonDraftException("mcpServers 里没有 MCP。", FindPropertyLine(text, "mcpServers"));
-        if (entries.Length > 1) throw new JsonDraftException("一次只能添加 1 个 MCP，请只保留一个。", FindPropertyLine(text, "mcpServers"));
+        if (entries.Length == 0) throw new JsonDraftException(Loc.T("Settings.0145"), FindPropertyLine(text, "mcpServers"));
+        if (entries.Length > 1) throw new JsonDraftException(Loc.T("Settings.0146"), FindPropertyLine(text, "mcpServers"));
         var entry = entries[0];
         var scope = $"mcpServers.{entry.Name}";
         if (entry.Value.ValueKind != JsonValueKind.Object)
-            throw new JsonDraftException($"{scope} 必须是对象。", FindPropertyLine(text, entry.Name));
+            throw new JsonDraftException(Loc.F("Settings.0147", scope), FindPropertyLine(text, entry.Name));
         var server = entry.Value;
         RejectUnknown(server, WrapperServerFields, scope, text);
         var url = OptionalString(server, "url", $"{scope}.url", text).Trim();
         var command = OptionalString(server, "command", $"{scope}.command", text).Trim();
         var type = OptionalString(server, "type", $"{scope}.type", text).Trim().ToLowerInvariant();
         if (url.Length > 0 && command.Length > 0)
-            throw new JsonDraftException("同一个 MCP 不能同时有 url 和 command，请只保留一个。", FindPropertyLine(text, "url"));
+            throw new JsonDraftException(Loc.T("Settings.0148"), FindPropertyLine(text, "url"));
         if (url.Length == 0 && command.Length == 0)
-            throw new JsonDraftException("这个 MCP 需要 url（HTTP）或 command + args（本机程序）之一。", FindPropertyLine(text, entry.Name));
+            throw new JsonDraftException(Loc.T("Settings.0149"), FindPropertyLine(text, entry.Name));
         string transport;
         if (url.Length > 0)
         {
             if (type.Length > 0 && type is not ("http" or "streamable-http"))
-                throw new JsonDraftException($"type \"{type}\" 不受支持；HTTP MCP 请用 http 或 streamable-http。", FindPropertyLine(text, "type"));
+                throw new JsonDraftException(Loc.F("Settings.0150", type), FindPropertyLine(text, "type"));
             transport = "http";
         }
         else
         {
             if (type.Length > 0 && type != "stdio")
-                throw new JsonDraftException($"type \"{type}\" 与 command 不匹配；本机程序请用 stdio 或省略 type。", FindPropertyLine(text, "type"));
+                throw new JsonDraftException(Loc.F("Settings.0151", type), FindPropertyLine(text, "type"));
             transport = "stdio";
         }
         var rootName = OptionalString(root, "display_name", "display_name", text);
@@ -403,7 +384,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         var headers = ReadMap(server, "headers", $"{scope}.headers", text);
         var headersEnv = ReadMap(server, "headers_env", $"{scope}.headers_env", text);
         if (headers.Count > 0 && headersEnv.Count > 0)
-            throw new JsonDraftException("headers 与 headers_env 只能选一个。", FindPropertyLine(text, "headers"));
+            throw new JsonDraftException(Loc.T("Settings.0152"), FindPropertyLine(text, "headers"));
         var mergedHeaders = headersEnv.Count > 0 ? headersEnv : headers;
         var arguments = ReadArgs(server, "args", text);
         var bearer = OptionalString(server, "bearer_token_env", $"{scope}.bearer_token_env", text);
@@ -426,12 +407,12 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         if (transport == "http")
         {
             if (command.Length > 0 || arguments.Count > 0 || environment.Count > 0)
-                throw new JsonDraftException("HTTP MCP 不能包含 command、args 或 env；这些字段不会被静默丢弃。",
+                throw new JsonDraftException(Loc.T("Settings.0153"),
                     FindPropertyLine(text, command.Length > 0 ? "command" : arguments.Count > 0 ? "args" : "env"));
             return;
         }
         if (url.Length > 0 || bearer.Length > 0 || headers.Count > 0)
-            throw new JsonDraftException("本机程序 MCP 不能包含 url、bearer_token_env 或 headers；这些字段不会被静默丢弃。",
+            throw new JsonDraftException(Loc.T("Settings.0154"),
                 FindPropertyLine(text, url.Length > 0 ? "url" : bearer.Length > 0 ? "bearer_token_env" : "headers"));
     }
     private static void RejectUnknown(JsonElement element, string[] allowed, string scope, string text)
@@ -439,22 +420,22 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         var unknown = element.EnumerateObject().Select(property => property.Name)
             .Where(name => !allowed.Contains(name, StringComparer.Ordinal)).ToArray();
         if (unknown.Length == 0) return;
-        throw new JsonDraftException($"{scope} 有未识别的字段：{string.Join("、", unknown)}。不会静默忽略，请删除或改正。",
+        throw new JsonDraftException(Loc.F("Settings.0155", scope, string.Join("、", unknown)),
             FindPropertyLine(text, unknown[0]));
     }
     private static IReadOnlyList<string> ReadArgs(JsonElement element, string property, string text)
     {
         if (!element.TryGetProperty(property, out var value)) return [];
         if (value.ValueKind != JsonValueKind.Array)
-            throw new JsonDraftException($"{property} 必须是字符串数组。", FindPropertyLine(text, property));
+            throw new JsonDraftException(Loc.F("Settings.0156", property), FindPropertyLine(text, property));
         var result = new List<string>();
         foreach (var item in value.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.String)
-                throw new JsonDraftException($"{property} 里每一项都必须是字符串。", FindPropertyLine(text, property));
+                throw new JsonDraftException(Loc.F("Settings.0157", property), FindPropertyLine(text, property));
             var argument = item.GetString()!;
             if (argument.Length > 4096 || argument.Any(char.IsControl))
-                throw new JsonDraftException($"{property} 里每一项都必须是不含换行的短字符串。", FindPropertyLine(text, property));
+                throw new JsonDraftException(Loc.F("Settings.0158", property), FindPropertyLine(text, property));
             result.Add(argument);
         }
         return result;
@@ -463,19 +444,19 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     {
         if (!element.TryGetProperty(property, out var value)) return new Dictionary<string, string>(StringComparer.Ordinal);
         if (value.ValueKind != JsonValueKind.Object)
-            throw new JsonDraftException($"{field} 必须是对象（名称 -> 接收端变量名）。", FindPropertyLine(text, property));
+            throw new JsonDraftException(Loc.F("Settings.0159", field), FindPropertyLine(text, property));
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var item in value.EnumerateObject())
         {
             if (item.Name.Length == 0 || item.Name.Contains('=') || item.Name.Any(char.IsControl))
-                throw new JsonDraftException($"{field} 的名称不能包含 =、换行或控制字符。", FindPropertyLine(text, property));
+                throw new JsonDraftException(Loc.F("Settings.0160", field), FindPropertyLine(text, property));
             if (item.Value.ValueKind != JsonValueKind.String)
-                throw new JsonDraftException($"{field} 的值必须是接收端环境变量名。", FindPropertyLine(text, property));
+                throw new JsonDraftException(Loc.F("Settings.0161", field), FindPropertyLine(text, property));
             var reference = item.Value.GetString()!;
             if (!Variable(reference))
                 throw new JsonDraftException(property == "env"
-                    ? "env 只支持接收端环境变量名，不支持字面值/凭据。"
-                    : $"{field} 只支持接收端环境变量名，不支持字面值/凭据（包括 Authorization）。",
+                    ? Loc.T("Settings.0162")
+                    : Loc.F("Settings.0163", field),
                     FindPropertyLine(text, property));
             result[item.Name] = reference;
         }
@@ -484,16 +465,16 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     private static string RequiredString(JsonElement element, string property, string field, string text)
     {
         if (!element.TryGetProperty(property, out var value) || value.ValueKind != JsonValueKind.String)
-            throw new JsonDraftException($"{field} 必须是字符串。", FindPropertyLine(text, property));
+            throw new JsonDraftException(Loc.F("Settings.0164", field), FindPropertyLine(text, property));
         var result = value.GetString();
-        if (string.IsNullOrWhiteSpace(result)) throw new JsonDraftException($"{field} 不能为空。", FindPropertyLine(text, property));
+        if (string.IsNullOrWhiteSpace(result)) throw new JsonDraftException(Loc.F("Settings.0165", field), FindPropertyLine(text, property));
         return result!;
     }
     private static string OptionalString(JsonElement element, string property, string field, string text)
     {
         if (!element.TryGetProperty(property, out var value) || value.ValueKind == JsonValueKind.Null) return "";
         if (value.ValueKind != JsonValueKind.String)
-            throw new JsonDraftException($"{field} 必须是字符串。", FindPropertyLine(text, property));
+            throw new JsonDraftException(Loc.F("Settings.0164", field), FindPropertyLine(text, property));
         return value.GetString() ?? "";
     }
     private static JsonDocument ParseDocument(byte[] bytes)
@@ -508,7 +489,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         }
         catch (JsonException exception)
         {
-            throw new JsonDraftException($"JSON 语法错误：{exception.Message}",
+            throw new JsonDraftException(Loc.F("Settings.0166", exception.Message),
                 exception.LineNumber is { } line ? (int)line : null);
         }
     }
@@ -536,14 +517,14 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
                         if (objects.Count == 0) break;
                         var name = reader.GetString() ?? "";
                         if (!objects.Peek().Add(name))
-                            throw new JsonDraftException($"字段 \"{name}\" 重复了；请删掉重复的一项。", LineOf(bytes, reader.TokenStartIndex));
+                            throw new JsonDraftException(Loc.F("Settings.0167", name), LineOf(bytes, reader.TokenStartIndex));
                         break;
                 }
             }
         }
         catch (JsonException exception)
         {
-            throw new JsonDraftException($"JSON 语法错误：{exception.Message}",
+            throw new JsonDraftException(Loc.F("Settings.0166", exception.Message),
                 exception.LineNumber is { } line ? (int)line : null);
         }
     }
@@ -565,12 +546,8 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
             if (text[position] == '\n') line++;
         return line;
     }
-    private int? GuessLine(string message) => message.Contains("名字", StringComparison.Ordinal) ? FindPropertyLine(jsonText, "display_name")
-        : message.Contains("说明", StringComparison.Ordinal) ? FindPropertyLine(jsonText, "description")
-        : message.Contains("地址", StringComparison.Ordinal) ? FindPropertyLine(jsonText, "url")
-        : message.Contains("凭据", StringComparison.Ordinal) ? FindPropertyLine(jsonText, "bearer_token_env")
-        : message.Contains("命令", StringComparison.Ordinal) ? FindPropertyLine(jsonText, "command")
-        : message.Contains("变量映射", StringComparison.Ordinal) ? FindPropertyLine(jsonText, "env")
+    private int? GuessLine(FormatException exception) => exception is FieldFormatException field
+        ? FindPropertyLine(jsonText, field.PropertyName)
         : null;
     private static string BuildJson(DraftState draft)
     {
@@ -609,7 +586,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         {
             var split = line.IndexOf('=');
             if (split <= 0 || !Variable(line[(split + 1)..].Trim()) || !result.TryAdd(line[..split].Trim(), line[(split + 1)..].Trim()))
-                throw new FormatException("变量映射请每行填写：名称=接收端变量名，名称不能重复。");
+                throw new FieldFormatException(Loc.T("Settings.0173"), "env");
         }
         return result;
     }
@@ -656,6 +633,11 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
 
     private sealed record DraftState(string Name, string Description, string Transport, string Url, string Command,
         string ArgsText, string BearerTokenEnv, string HeadersText, string EnvText);
+
+    private sealed class FieldFormatException(string message, string propertyName) : FormatException(message)
+    {
+        public string PropertyName { get; } = propertyName;
+    }
 
     private sealed class JsonDraftException(string message, int? line) : Exception(message)
     {

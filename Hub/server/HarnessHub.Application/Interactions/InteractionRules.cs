@@ -122,13 +122,27 @@ public static class InteractionRules
             throw Fail.Validation("tool_approval requires action.", "action");
         }
 
+        var body = action.ApprovalBody is null
+            ? null
+            : new InteractionApprovalBodyMetadata
+            {
+                IsBackgroundSubagent = action.ApprovalBody.IsBackgroundSubagent,
+                ForcePrompt = action.ApprovalBody.ForcePrompt,
+                MissingDescription = action.ApprovalBody.MissingDescription,
+                ApprovalMode = ValidateBoundedIdentifier(action.ApprovalBody.ApprovalMode, "approval_body.approval_mode", 64),
+                HarnessName = CommandValidation.OptionalText(action.ApprovalBody.HarnessName, "approval_body.harness_name", 128)
+            };
+
         return new InteractionAction
         {
             Tool = CommandValidation.Text(action.Tool, "action.tool", 1, 200),
             Summary = CommandValidation.Text(action.Summary, "action.summary", 1, 2000),
             Scope = CommandValidation.OptionalText(action.Scope, "action.scope", 2000),
             ParametersSummary = CommandValidation.OptionalText(action.ParametersSummary, "action.parameters_summary", 4000),
-            Fingerprint = CommandValidation.VisibleAscii(action.Fingerprint, "action.fingerprint", MaxFingerprint)
+            Fingerprint = CommandValidation.VisibleAscii(action.Fingerprint, "action.fingerprint", MaxFingerprint),
+            TitleHarness = CommandValidation.OptionalText(action.TitleHarness, "title_harness", 128),
+            SummaryKey = ValidateBoundedIdentifier(action.SummaryKey, "summary_key", 64),
+            ApprovalBody = body
         };
     }
 
@@ -156,9 +170,22 @@ public static class InteractionRules
                 Label = CommandValidation.Text(option.Label, "approval_options.label", 1, MaxOptionLabel),
                 Description = CommandValidation.Text(option.Description, "approval_options.description", 1, MaxOptionDescription),
                 Scope = option.Scope,
-                Fingerprint = CommandValidation.VisibleAscii(option.Fingerprint, "approval_options.fingerprint", MaxFingerprint)
+                Fingerprint = CommandValidation.VisibleAscii(option.Fingerprint, "approval_options.fingerprint", MaxFingerprint),
+                DescriptionKey = ValidateBoundedIdentifier(option.DescriptionKey, "description_key", 64),
+                DescriptionDetail = CommandValidation.OptionalText(option.DescriptionDetail, "description_detail", 256)
             };
         }).ToArray();
+    }
+
+    private static string? ValidateBoundedIdentifier(string? value, string field, int maxLength)
+    {
+        if (value is null) return null;
+        if (value.Length is 0 || value.Length > maxLength ||
+            !value.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '.' or '-'))
+        {
+            throw Fail.Validation($"{field} must be a bounded identifier.", field);
+        }
+        return value;
     }
 
     public const int MaxSteps = 20;

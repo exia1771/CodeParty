@@ -1,5 +1,6 @@
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Updates;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data.Updates;
 
@@ -43,26 +44,26 @@ public static class UpdateManifestValidator
 
         if (manifest is null)
         {
-            error = "更新清单内容为空。";
+            error = Loc.T("Update.0047");
             return false;
         }
 
         if (manifest.SchemaVersion != SupportedSchemaVersion)
         {
-            error = $"更新清单格式不受支持（schema_version={manifest.SchemaVersion}）。";
+            error = Loc.F("Update.0048", manifest.SchemaVersion);
             return false;
         }
 
         var product = string.IsNullOrWhiteSpace(manifest.Product) ? ContractInfo.ProductName : manifest.Product.Trim();
         if (!ContractInfo.IsCompatibleProductName(product))
         {
-            error = $"更新清单产品名称不匹配（{product}）。";
+            error = Loc.F("Update.0049", product);
             return false;
         }
 
         if (!SemVer.TryParse(manifest.Version, out var version))
         {
-            error = "更新清单中的版本号不是有效的 SemVer 格式。";
+            error = Loc.T("Update.0050");
             return false;
         }
 
@@ -71,7 +72,7 @@ public static class UpdateManifestValidator
         {
             if (!SemVer.TryParse(manifest.MinimumSupportedVersion, out var parsedMin))
             {
-                error = "更新清单中的最低支持版本号格式无效。";
+                error = Loc.T("Update.0051");
                 return false;
             }
             minSupported = parsedMin;
@@ -80,32 +81,32 @@ public static class UpdateManifestValidator
         var package = manifest.Package;
         if (package is null)
         {
-            error = "更新清单缺少安装包信息。";
+            error = Loc.T("Update.0052");
             return false;
         }
 
         if (!TryValidateFileName(package.FileName, out var fileName))
         {
-            error = "更新包文件名不合法。";
+            error = Loc.T("Update.0053");
             return false;
         }
 
         if (!TryValidateDownloadPath(package.DownloadPath, serverBaseUrl, out var downloadPath)
             || !string.Equals(downloadPath, PackagesPathPrefix + fileName, StringComparison.Ordinal))
         {
-            error = "更新包下载地址必须是同一服务下的相对路径。";
+            error = Loc.T("Update.0054");
             return false;
         }
 
         if (!TryNormalizeSha256(package.Sha256, out var sha256))
         {
-            error = "更新清单缺少有效的 SHA-256 校验值。";
+            error = Loc.T("Update.0055");
             return false;
         }
 
         if (package.SizeBytes <= 0 || package.SizeBytes > MaxPackageBytes)
         {
-            error = "更新包文件大小无效或超出允许上限。";
+            error = Loc.T("Update.0056");
             return false;
         }
 
@@ -113,7 +114,7 @@ public static class UpdateManifestValidator
         var portable = install?.Kind == UpdateInstall.PortableKind;
         if (install is null || (!portable && install.Kind != UpdateInstall.InnoSetupKind))
         {
-            error = $"不支持的安装方式：{install?.Kind ?? "未知"}。";
+            error = Loc.F("Update.0058", install?.Kind ?? Loc.T("Update.0057"));
             return false;
         }
 
@@ -127,7 +128,7 @@ public static class UpdateManifestValidator
                 && TryParseSilentArguments(install.SilentArguments, out args);
         if (!validInstall)
         {
-            error = "更新包格式或安装参数无效。";
+            error = Loc.T("Update.0059");
             return false;
         }
 

@@ -6,6 +6,7 @@ using System.Xml.Linq;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Contracts.Admin;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data;
 
@@ -43,9 +44,9 @@ public sealed record ExchangeRateSnapshot(
             if (TryGetRatePerEur(code, out var r))
                 parts.Add($"1 EUR = {r.ToString("0.####", CultureInfo.InvariantCulture)} {code}");
         }
-        var cacheNote = FromCache ? "（本地缓存）" : string.Empty;
+        var cacheNote = FromCache ? Loc.T("Ui.0092") : string.Empty;
         var ratesPart = parts.Count > 0 ? $" · {string.Join(" / ", parts)}" : string.Empty;
-        return $"{Source} · 汇率日期 {RateDate:yyyy-MM-dd}{cacheNote}{ratesPart}";
+        return Loc.F("Ui.0093", Source, RateDate, cacheNote, ratesPart);
     }
 }
 
@@ -76,7 +77,7 @@ public interface IExchangeRateProvider
 public sealed class EcbExchangeRateProvider : IExchangeRateProvider
 {
     public const string OfficialDailyXmlUrl = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
-    public const string SourceName = "欧洲央行参考汇率 (ECB)";
+    public static string SourceName => Loc.T("Ui.0094");
     public const string CacheFileName = "ecb-exchange-rates.json";
 
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromHours(6);
@@ -280,7 +281,7 @@ public static class ExchangeRateConverter
                     Snapshot: snapshot,
                     NumberText: "0",
                     DisplayWithCurrencyText: $"{target} 0",
-                    TooltipText: $"零用量（本期明确记录 0 费用，显示币种 {target}）");
+                    TooltipText: Loc.F("Ui.0095", target));
             }
 
             return new CurrencyConversionResult(
@@ -294,7 +295,7 @@ public static class ExchangeRateConverter
                 Snapshot: snapshot,
                 NumberText: "—",
                 DisplayWithCurrencyText: "—",
-                TooltipText: "费用未知（未配置模型单价或缺少费用维度）");
+                TooltipText: Loc.T("Ui.0096"));
         }
 
         decimal totalTarget = 0m;
@@ -310,12 +311,12 @@ public static class ExchangeRateConverter
             if (cost.Completeness == "partial") anyOriginalPartial = true;
             var orig = cost.Currency.Trim().ToUpperInvariant();
             var formattedOrig = ReceiverCostText.CostValue(orig, cost.Amount);
-            var qTag = cost.Completeness == "partial" ? "部分" : cost.Quality == "reported" ? "上报" : "估算";
+            var qTag = cost.Completeness == "partial" ? Loc.T("Ui.0097") : cost.Quality == "reported" ? Loc.T("Ui.0098") : Loc.T("Ui.0099");
 
             if (!decimal.TryParse(cost.Amount, NumberStyles.Number, CultureInfo.InvariantCulture, out var rawAmount))
             {
                 missingRates.Add(orig);
-                originalLines.Add($"原币：{formattedOrig}（金额格式异常，未折算）");
+                originalLines.Add(Loc.F("Ui.0100", formattedOrig));
                 continue;
             }
 
@@ -323,7 +324,7 @@ public static class ExchangeRateConverter
             {
                 totalTarget += rawAmount;
                 convertedCount++;
-                originalLines.Add($"原币：{formattedOrig}（{qTag}，同目标币种）");
+                originalLines.Add(Loc.F("Ui.0101", formattedOrig, qTag));
                 continue;
             }
 
@@ -337,14 +338,14 @@ public static class ExchangeRateConverter
                 convertedCount++;
                 usedRate = true;
                 var crossRate = targetPerEur / origPerEur;
-                originalLines.Add($"原币：{formattedOrig}（{qTag}）→ {target} {FormatAmount(converted)}");
+                originalLines.Add(Loc.F("Ui.0102", formattedOrig, qTag, target, FormatAmount(converted)));
                 rateDetailLines.Add($"1 {orig} = {crossRate.ToString("0.####", CultureInfo.InvariantCulture)} {target}");
             }
             else
             {
                 if (!missingRates.Contains(orig, StringComparer.OrdinalIgnoreCase))
                     missingRates.Add(orig);
-                originalLines.Add($"原币：{formattedOrig}（{qTag}，缺少 {orig}→{target} 汇率）");
+                originalLines.Add(Loc.F("Ui.0103", formattedOrig, qTag, orig, target));
             }
         }
 
@@ -353,11 +354,11 @@ public static class ExchangeRateConverter
 
         if (convertedCount == 0)
         {
-            tipLines.Add($"无法折算为 {target}（缺少汇率：{string.Join("、", missingRates)}）");
+            tipLines.Add(Loc.F("Ui.0104", target, string.Join("、", missingRates)));
             tipLines.AddRange(originalLines);
             tipLines.Add(snapshot is not null
-                ? $"汇率日期：{snapshot.RateDate:yyyy-MM-dd} · 来源：{snapshot.Source}"
-                : "汇率来源：尚未获取到欧洲央行参考汇率快照");
+                ? Loc.F("Ui.0105", snapshot.RateDate, snapshot.Source)
+                : Loc.T("Ui.0106"));
             return new CurrencyConversionResult(
                 Amount: null,
                 TargetCurrency: target,
@@ -375,21 +376,21 @@ public static class ExchangeRateConverter
         var numText = FormatAmount(totalTarget);
         var isPartial = anyOriginalPartial || hasMissingRate;
         var headerSuffix = hasMissingRate
-            ? $"（部分折算：缺少 {string.Join("、", missingRates)} 汇率）"
-            : anyOriginalPartial ? "（部分数据）" : string.Empty;
-        tipLines.Add($"折算合计：{target} {numText}{headerSuffix}");
+            ? Loc.F("Ui.0107", string.Join("、", missingRates))
+            : anyOriginalPartial ? Loc.T("Ui.0108") : string.Empty;
+        tipLines.Add(Loc.F("Ui.0109", target, numText, headerSuffix));
         tipLines.AddRange(originalLines);
         if (usedRate && snapshot is not null)
         {
-            var cacheNote = snapshot.FromCache ? "（本地缓存）" : string.Empty;
+            var cacheNote = snapshot.FromCache ? Loc.T("Ui.0092") : string.Empty;
             var ratesStr = rateDetailLines.Count > 0 ? $" · {string.Join("，", rateDetailLines)}" : string.Empty;
-            tipLines.Add($"汇率日期：{snapshot.RateDate:yyyy-MM-dd} · 来源：{snapshot.Source}{cacheNote}{ratesStr}");
+            tipLines.Add(Loc.F("Ui.0110", snapshot.RateDate, snapshot.Source, cacheNote, ratesStr));
         }
         else if (hasMissingRate)
         {
             tipLines.Add(snapshot is not null
-                ? $"汇率日期：{snapshot.RateDate:yyyy-MM-dd} · 来源：{snapshot.Source}"
-                : "汇率来源：尚未获取到欧洲央行参考汇率快照");
+                ? Loc.F("Ui.0105", snapshot.RateDate, snapshot.Source)
+                : Loc.T("Ui.0106"));
         }
 
         return new CurrencyConversionResult(

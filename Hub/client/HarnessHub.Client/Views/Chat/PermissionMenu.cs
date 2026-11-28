@@ -7,6 +7,7 @@ using System.Windows.Media;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -35,15 +36,15 @@ public static class PermissionMenu
         "Observer", typeof(MenuObserver), typeof(PermissionMenu));
     private static readonly (string Mode, string Label)[] Modes =
     [
-        (ReceiverPermissionModes.WorkspaceWrite, "工作区可写"),
-        (ReceiverPermissionModes.FullAccess, "完全权限")
+        (ReceiverPermissionModes.WorkspaceWrite, Loc.T("Settings.0194")),
+        (ReceiverPermissionModes.FullAccess, Loc.T("Settings.0195"))
     ];
 
     public static ContextMenu BuildSessionMenu(BranchPermissionSettingsViewModel model, Scope? scope = null)
     {
         var menu = new ContextMenu();
         menu.SetResourceReference(Control.FontFamilyProperty, "Font.Ui");
-        AutomationProperties.SetName(menu, "会话共同权限");
+        AutomationProperties.SetName(menu, Loc.T("Settings.0243"));
         void Populate() => PopulateSession(menu, model, scope);
         Observe(menu, model, Populate, () => Fingerprint(model), scope);
         Populate();
@@ -167,7 +168,7 @@ public static class PermissionMenu
             mark.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Danger");
             warning.Child = mark;
             ToolTipService.SetShowOnDisabled(warning, true);
-            AutomationProperties.SetName(warning, "权限存在问题");
+            AutomationProperties.SetName(warning, Loc.T("Chat.0730"));
             AutomationProperties.SetHelpText(warning, problem);
             var header = new StackPanel { Orientation = Orientation.Horizontal, Tag = label };
             header.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
@@ -184,7 +185,7 @@ public static class PermissionMenu
             item.FontWeight = FontWeights.SemiBold;
             item.SetResourceReference(Control.ForegroundProperty, "Brush.AccentStrong");
         }
-        AutomationProperties.SetName(item, label + (selected ? "，当前设置" : string.Empty) + (state is null ? string.Empty : "，" + state));
+        AutomationProperties.SetName(item, label + (selected ? Loc.T("Chat.0731") : string.Empty) + (state is null ? string.Empty : "，" + state));
         var key = $"branch-permissions-{Guid.NewGuid():N}";
         var select = model.CaptureSelection(mode, key, () => scope?.IsCurrent() != false);
         item.Click += (_, _) =>

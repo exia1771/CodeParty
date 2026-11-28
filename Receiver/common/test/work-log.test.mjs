@@ -767,3 +767,92 @@ test('negotiated planless command releases a held branch on its current generati
   assert.deepEqual(snapshot.plan, []);
   assert.deepEqual(snapshot.unplanned_activity.items.map(item => [item.id, item.command]), [['command', 'echo fixed']]);
 });
+
+test('cross-end display metadata is emitted only when negotiated, clears on custom text, and survives persistence', () => {
+  const work = new WorkLog({ backgroundTasks: true, unplannedActivity: true });
+  work.ensureSession(workSessionKey('p', 's'), 's');
+  work.item('thought-1', { kind: 'thought', title: '模型思考', systemLabel: 'thought', status: 'completed' });
+  work.item('prep-1', { kind: 'tool_preparation', title: '生成工具调用 · Bash', systemLabel: 'tool_preparation', systemDetail: 'Bash', status: 'running' });
+  work.task('task-1', { kind: 'subagent', title: '后台子代理', titleKey: 'background_subagent',
+    latestActivity: '等待用户审批', latestActivityKey: 'awaiting_user', status: 'cancelled',
+    result: '已取消', resultKey: 'approval_cancelled' });
+
+  const legacy = work.snapshot();
+  for (const item of legacy.unplanned_activity.items) {
+    assert.equal('system_label' in item, false);
+    assert.equal('system_detail' in item, false);
+  }
+  assert.equal('title_key' in legacy.background_tasks[0], false);
+  assert.equal('latest_activity_key' in legacy.background_tasks[0], false);
+  assert.equal('result_key' in legacy.background_tasks[0], false);
+
+  const saved = work.persisted();
+  work.displayMetadata = true;
+  const optIn = work.snapshot();
+  assert.equal(optIn.unplanned_activity.items[0].system_label, 'thought');
+  assert.equal(optIn.unplanned_activity.items[1].system_label, 'tool_preparation');
+  assert.equal(optIn.unplanned_activity.items[1].system_detail, 'Bash');
+  assert.equal(optIn.background_tasks[0].title_key, 'background_subagent');
+  assert.equal(optIn.background_tasks[0].latest_activity_key, 'awaiting_user');
+  assert.equal(optIn.background_tasks[0].result_key, 'approval_cancelled');
+
+  const restored = new WorkLog({ backgroundTasks: true, unplannedActivity: true, displayMetadata: true });
+  restored.ensureSession(workSessionKey('p', 's'), 's');
+  assert.equal(restored.restore(saved), true);
+  assert.equal(restored.snapshot().unplanned_activity.items[1].system_detail, 'Bash');
+  assert.equal(restored.snapshot().background_tasks[0].latest_activity_key, 'awaiting_user');
+
+  // Plain text override without metadata key clears the stale system key.
+  restored.item('prep-1', { title: 'Custom title' });
+  restored.task('task-1', { latestActivity: 'Custom output' });
+  const updated = restored.snapshot();
+  assert.equal('system_label' in updated.unplanned_activity.items[1], false);
+  assert.equal('system_detail' in updated.unplanned_activity.items[1], false);
+  assert.equal('latest_activity_key' in updated.background_tasks[0], false);
+});
+
+test('system_detail reuses WorkLog redaction and single-line length constraints online and when persisted', () => {
+  const work = new WorkLog({
+    redact: secretRedactor([FAKE_SECRET]),
+    unplannedActivity: true,
+    displayMetadata: true,
+  });
+  work.ensureSession(workSessionKey('p', 's-redact'), 's-redact');
+  work.item('prep-secret', {
+    kind: 'tool_preparation',
+    title: `生成工具调用 · Bash ${FAKE_SECRET}`,
+    systemLabel: 'tool_preparation',
+    systemDetail: `Bash\n\u0001${FAKE_SECRET} ${'x'.repeat(140)}`,
+    status: 'running',
+  });
+  work.item('prep-control-only', {
+    kind: 'tool_preparation',
+    title: '生成工具调用',
+    systemLabel: 'tool_preparation',
+    systemDetail: '  \n\t\u0001  ',
+    status: 'running',
+  });
+
+  const live = work.snapshot().unplanned_activity.items;
+  assert.equal(live[0].system_label, 'tool_preparation');
+  assert.ok(!live[0].system_detail.includes(FAKE_SECRET));
+  assert.ok(live[0].system_detail.startsWith('Bash [REDACTED] '));
+  assert.ok(!/[\r\n\u0000-\u001f]/.test(live[0].system_detail));
+  assert.equal(live[0].system_detail.length, 128);
+  assert.equal('system_detail' in live[1], false);
+
+  const persisted = work.persisted();
+  const persistedItem = persisted.unplanned_activity.items[0];
+  assert.ok(!persistedItem.system_detail.includes(FAKE_SECRET));
+  assert.equal(persistedItem.system_detail, live[0].system_detail);
+  assert.equal('system_detail' in persisted.unplanned_activity.items[1], false);
+
+  const restored = new WorkLog({
+    redact: secretRedactor([FAKE_SECRET]),
+    unplannedActivity: true,
+    displayMetadata: true,
+  });
+  restored.ensureSession(workSessionKey('p', 's-redact'), 's-redact');
+  assert.equal(restored.restore(persisted), true);
+  assert.equal(restored.snapshot().unplanned_activity.items[0].system_detail, live[0].system_detail);
+});

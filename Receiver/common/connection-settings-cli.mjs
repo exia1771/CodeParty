@@ -4,6 +4,7 @@ import { access, open, readFile, rename, stat, unlink, writeFile } from 'node:fs
 import path from 'node:path';
 import { retainedAccessToken, validateConnectionUpdate } from './connection-settings.mjs';
 import { normalizeHubUrl } from './hub-auth-scope.mjs';
+import { msg, parseCliLangArgs, runWithLang } from './locale.mjs';
 import { programPathMismatch } from './program-providers.mjs';
 
 const programNames = { codex: ['codex', 'codex.exe'], dsh: ['dsh', 'dsh.mjs', 'dsh.cjs'], antigravity: ['agy'], claude: ['claude'] };
@@ -21,7 +22,7 @@ async function isProgram(file, section) {
 async function resolveProgram(section, value) {
   const names = programNames[section];
   if (!names || !path.isAbsolute(value) || /[\u0000-\u001f\u007f]/.test(value)) {
-    throw new Error('请输入 Harness 程序或所在目录的绝对路径。');
+    throw new Error(msg('请输入 Harness 程序或所在目录的绝对路径。', 'Enter an absolute path to the Harness program or its directory.'));
   }
   const file = path.resolve(value);
   for (const candidate of [file, ...names.map(name => path.join(file, name))]) {
@@ -31,7 +32,7 @@ async function resolveProgram(section, value) {
       return candidate;
     }
   }
-  throw new Error('指定位置没有找到可运行的 Harness 程序。');
+  throw new Error(msg('指定位置没有找到可运行的 Harness 程序。', 'No runnable Harness executable was found at that location.'));
 }
 
 async function savePrivate(file, data) {
@@ -45,7 +46,7 @@ async function savePrivate(file, data) {
 async function saveConnection(configFile, tokenFile, section, revision, tokenEnv, dataDir, input) {
   const lockFile = `${configFile}.settings.lock`;
   const lock = await open(lockFile, 'wx', 0o600).catch(error => {
-    if (error.code === 'EEXIST') throw new Error('配置正在保存，请重试。');
+    if (error.code === 'EEXIST') throw new Error(msg('配置正在保存，请重试。', 'Settings are being saved; try again.'));
     throw error;
   });
   try {
@@ -53,7 +54,10 @@ async function saveConnection(configFile, tokenFile, section, revision, tokenEnv
     const next = validateConnectionUpdate(current, section, revision, input);
     const executable = next.executable ? await resolveProgram(section, next.executable) : null;
     if (section === 'codex' && executable && Boolean(/\.exe$/i.test(current.codex?.executable ?? '')) !== /\.exe$/i.test(executable)) {
-      throw new Error('WSL 和 Windows 的 Codex 登录与配置目录不同。请为另一种运行方式添加实例。');
+      throw new Error(msg(
+        'WSL 和 Windows 的 Codex 登录与配置目录不同。请为另一种运行方式添加实例。',
+        'WSL and Windows use different Codex logins and config directories. Add a separate instance for the other runtime.',
+      ));
     }
     current.hub.base_url = next.hubUrl;
     current[section].executable = executable;
@@ -62,7 +66,7 @@ async function saveConnection(configFile, tokenFile, section, revision, tokenEnv
       current.state_dir = path.join(dataDir, `connector-state-${hubKey}`);
     }
     const effectiveTokenEnv = current.hub.token_env ?? tokenEnv;
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(effectiveTokenEnv)) throw new Error('配置中的 Token 变量无效。');
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(effectiveTokenEnv)) throw new Error(msg('配置中的 Token 变量无效。', 'Invalid Token environment variable name in configuration.'));
     const previousToken = await readFile(tokenFile).catch(error => {
       if (error.code !== 'ENOENT') throw error;
       return null;
@@ -82,32 +86,37 @@ async function saveConnection(configFile, tokenFile, section, revision, tokenEnv
       else if (updateToken) await unlink(tokenFile);
       throw error;
     }
-    process.stdout.write('连接设置已保存。重新启动接收端后生效。\n');
+    process.stdout.write(msg('连接设置已保存。重新启动接收端后生效。\n', 'Connection settings saved. Restart the receiver to apply.\n'));
   } finally {
     await lock.close();
     await unlink(lockFile).catch(() => {});
   }
 }
 
-try {
-  const [action, ...args] = process.argv.slice(2);
-  if (action === 'resolve') process.stdout.write(await resolveProgram(args[0], args[1]) + '\n');
-  else if (action === 'hub-url') {
-    const config = args[0] ? JSON.parse(await readFile(args[0], 'utf8')) : null;
-    process.stdout.write(normalizeHubUrl(config?.hub?.base_url ?? args[1]) + '\n');
+const parsed = parseCliLangArgs(process.argv.slice(2));
+await runWithLang(parsed.lang, async () => {
+  try {
+    if (parsed.invalid !== null) throw new Error(msg('未知的连接设置操作。', 'Unknown connection settings action.'));
+    const [action, ...args] = parsed.args;
+    if (action === 'resolve') process.stdout.write(await resolveProgram(args[0], args[1]) + '\n');
+    else if (action === 'hub-url') {
+      const config = args[0] ? JSON.parse(await readFile(args[0], 'utf8')) : null;
+      process.stdout.write(normalizeHubUrl(config?.hub?.base_url ?? args[1]) + '\n');
+    } else if (action === 'set') {
+      let pending = '';
+      process.stdin.setEncoding('utf8');
+      for await (const chunk of process.stdin) {
+        pending += chunk;
+        if (pending.length > 32768) throw new Error(msg('连接设置过长。', 'Connection settings payload is too large.'));
+      }
+      let input;
+      try { input = JSON.parse(pending); } catch { throw new Error(msg('连接设置格式无效。', 'Invalid connection settings JSON.')); }
+      await saveConnection(...args, input);
+    } else throw new Error(msg('未知的连接设置操作。', 'Unknown connection settings action.'));
+  } catch (error) {
+    process.stderr.write((error.code && error.code !== 'CONFIG_INVALID'
+      ? msg('无法读写连接配置。', 'Could not read or write connection settings.')
+      : error.message) + '\n');
+    process.exitCode = 1;
   }
-  else if (action === 'set') {
-    let pending = '';
-    process.stdin.setEncoding('utf8');
-    for await (const chunk of process.stdin) {
-      pending += chunk;
-      if (pending.length > 32768) throw new Error('连接设置过长。');
-    }
-    let input;
-    try { input = JSON.parse(pending); } catch { throw new Error('连接设置格式无效。'); }
-    await saveConnection(...args, input);
-  } else throw new Error('未知的连接设置操作。');
-} catch (error) {
-  process.stderr.write((error.code && error.code !== 'CONFIG_INVALID' ? '无法读写连接配置。' : error.message) + '\n');
-  process.exitCode = 1;
-}
+});

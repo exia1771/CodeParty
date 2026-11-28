@@ -1,8 +1,9 @@
 <Window x:Class="HarnessHub.Client.Views.Members.ConversationReceiverWindow" Style="{StaticResource HubWindow}"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
-        Title="会话接收端" Width="460" Height="360" MinWidth="360" MinHeight="260" ResizeMode="CanResize"
+        Title="{loc:T Member.0486}" Width="460" Height="360" MinWidth="360" MinHeight="260" ResizeMode="CanResize"
         behaviors:HubWindowChrome.TitleIcon="Desktop"
         WindowStartupLocation="CenterOwner" behaviors:HubWindowChrome.UseBackdrop="False"
         FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
@@ -16,14 +17,14 @@
 
             <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
                 <DockPanel>
-                    <Button Style="{StaticResource GhostButton}" Content="刷新" Command="{Binding ReloadCommand}"
-                            DockPanel.Dock="Left" AutomationProperties.Name="刷新接收端状态" />
+                    <Button Style="{StaticResource GhostButton}" Content="{loc:T Common.Refresh}" Command="{Binding ReloadCommand}"
+                            DockPanel.Dock="Left" AutomationProperties.Name="{loc:T Member.0487}" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Style="{StaticResource CardSecondaryButton}" Content="关闭" Click="OnCloseClick" Margin="0,0,8,0"
+                        <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Common.Close}" Click="OnCloseClick" Margin="0,0,8,0"
                                 IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}" />
-                        <Button x:Name="ApplyReceiverButton" Style="{StaticResource CardPrimaryButton}" Content="应用" Command="{Binding ApplyCommand}" IsDefault="True"
+                        <Button x:Name="ApplyReceiverButton" Style="{StaticResource CardPrimaryButton}" Content="{loc:T Chat.0359}" Command="{Binding ApplyCommand}" IsDefault="True"
                                 Visibility="{Binding IsLocked, Converter={StaticResource CollapsedWhen}}"
-                                AutomationProperties.Name="应用会话接收端设置" />
+                                AutomationProperties.Name="{loc:T Member.0488}" />
                     </StackPanel>
                 </DockPanel>
             </Border>
@@ -34,14 +35,14 @@
                             Visibility="{Binding IsLocked, Converter={StaticResource VisibleWhen}}">
                         <DockPanel>
                             <TextBlock DockPanel.Dock="Left" Text="&#xE72E;" FontFamily="{DynamicResource Font.Icon}" FontSize="13" Margin="0,2,8,0"
-                                       VerticalAlignment="Top" Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="已锁定" />
+                                       VerticalAlignment="Top" Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="{loc:T Member.0489}" />
                             <TextBlock Text="{Binding LockNotice}" Style="{StaticResource Secondary.Hint}" />
                         </DockPanel>
                     </Border>
 
                     <Border Style="{StaticResource Secondary.SectionPanel}">
                         <StackPanel>
-                            <TextBlock Text="当前接收端" Style="{StaticResource Secondary.FieldLabel}" />
+                            <TextBlock Text="{loc:T Member.0490}" Style="{StaticResource Secondary.FieldLabel}" />
                             <TextBlock x:Name="CurrentReceiverText" Text="{Binding Current}" Style="{StaticResource Text.Body}" TextWrapping="Wrap"
                                        Visibility="{Binding Current, Converter={StaticResource VisibleWhen}}" />
                             <TextBlock Text="{Binding MatchNote}" Style="{StaticResource Secondary.Hint}" Margin="0,4,0,0"
@@ -49,10 +50,10 @@
 
                             <StackPanel Visibility="{Binding IsLocked, Converter={StaticResource CollapsedWhen}}">
                                 <Border Style="{StaticResource Secondary.HairlineDivider}" Margin="0,12,0,12" />
-                                <TextBlock Text="更改接收端" Style="{StaticResource Secondary.FieldLabel}" />
+                                <TextBlock Text="{loc:T Member.0491}" Style="{StaticResource Secondary.FieldLabel}" />
                                 <ComboBox x:Name="ReceiverChoiceBox" Style="{StaticResource Secondary.ComboBox}"
                                           ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected}" DisplayMemberPath="Label"
-                                          MaxDropDownHeight="300" AutomationProperties.Name="会话接收端"
+                                          MaxDropDownHeight="300" AutomationProperties.Name="{loc:T Member.0486}"
                                           IsEnabled="{Binding CanEdit}" />
                             </StackPanel>
                         </StackPanel>

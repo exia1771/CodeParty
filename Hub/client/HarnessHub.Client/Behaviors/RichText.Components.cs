@@ -17,6 +17,7 @@ using Block = System.Windows.Documents.Block;
 using Inline = System.Windows.Documents.Inline;
 using HorizontalAlignment = System.Windows.HorizontalAlignment;
 using VerticalAlignment = System.Windows.VerticalAlignment;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -93,9 +94,9 @@ public static partial class RichText
     private static bool TryAddSvgBlock(BlockCollection blocks, string source, out string? error)
     {
         var (picture, failure) = LoadSvg(source, ink => (SvgDrawing.FromSource(source, ink, out var reason), reason));
-        error = failure ?? (picture is null ? "SVG 无法解析" : null);
+        error = failure ?? (picture is null ? Loc.T("Chat.0029") : null);
         if (picture is null) return false;
-        blocks.Add(CodeHeader("SVG", source, "复制 SVG 源码"));
+        blocks.Add(CodeHeader("SVG", source, Loc.T("Chat.0030")));
         blocks.Add(new BlockUIContainer(SvgView(picture, block: true)) { Margin = new Thickness(0, 0, 0, 7) });
         return true;
     }
@@ -140,7 +141,7 @@ public static partial class RichText
         };
         canvas.SetResourceReference(Border.BackgroundProperty, "Brush.Svg.Canvas");
         canvas.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
-        var name = picture.Title is { } title ? $"SVG 图像：{title}" : "SVG 图像";
+        var name = picture.Title is { } title ? Loc.F("Chat.0031", title) : Loc.T("Chat.0032");
         AutomationProperties.SetName(canvas, name);
         AutomationProperties.SetName(image, name);
         return canvas;
@@ -152,8 +153,7 @@ public static partial class RichText
     private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
         { ".mp3", ".wav", ".ogg", ".oga", ".m4a", ".flac", ".aac", ".opus", ".wma" };
 
-    /// <summary>"视频" / "音频" when the destination names a media file by extension, otherwise null.</summary>
-    internal static string? MediaKind(string? destination)
+    internal static bool? IsVideoMedia(string? destination)
     {
         if (string.IsNullOrWhiteSpace(destination) || destination.Any(char.IsControl)) return null;
         var path = destination;
@@ -166,8 +166,16 @@ public static partial class RichText
         string extension;
         try { extension = Path.GetExtension(DecodeDestination(path, true)); }
         catch (ArgumentException) { return null; }
-        return VideoExtensions.Contains(extension) ? "视频" : AudioExtensions.Contains(extension) ? "音频" : null;
+        return VideoExtensions.Contains(extension) ? true : AudioExtensions.Contains(extension) ? false : null;
     }
+
+    /// <summary>"视频" / "音频" when the destination names a media file by extension, otherwise null.</summary>
+    internal static string? MediaKind(string? destination) => IsVideoMedia(destination) switch
+    {
+        true => Loc.T("Chat.0033"),
+        false => Loc.T("Chat.0034"),
+        null => null
+    };
 
     private static string MediaName(string destination)
     {
@@ -176,7 +184,7 @@ public static partial class RichText
         path = DecodeDestination(path, true).TrimEnd('/', '\\');
         var slash = path.LastIndexOfAny(['/', '\\']);
         var name = slash >= 0 ? path[(slash + 1)..] : path;
-        return name.Length == 0 ? "未命名媒体" : name;
+        return name.Length == 0 ? Loc.T("Chat.0035") : name;
     }
 
     private static string? HtmlMediaSource(IElement element)
@@ -186,10 +194,10 @@ public static partial class RichText
     private static Inline HtmlMediaCard(IElement element, Dictionary<string, List<Token>> tokens)
     {
         var source = HtmlMediaSource(element);
-        var kind = element.LocalName == "video" ? "视频" : "音频";
+        var isVideo = element.LocalName == "video";
         var file = source is not null && tokens.TryGetValue("u:" + source, out var files) ? files.FirstOrDefault().FullPath : null;
         var title = element.GetAttribute("title") ?? element.GetAttribute("aria-label");
-        return MediaCard(source, kind, file, title);
+        return MediaCard(source, isVideo, file, title);
     }
 
     private static string MarkdownPlainText(ContainerInline container)
@@ -213,21 +221,22 @@ public static partial class RichText
     /// for a verified local file, or the browser for an http(s) address; nothing is decoded
     /// or streamed inside the app. An unresolved source keeps the button disabled.
     /// </summary>
-    private static Inline MediaCard(string? destination, string kind, string? fullPath, string? label)
+    private static Inline MediaCard(string? destination, bool isVideo, string? fullPath, string? label)
     {
+        var kind = isVideo ? Loc.T("Chat.0033") : Loc.T("Chat.0034");
         Uri? web = null;
         if (destination is not null && TryWebUri(destination, out var parsed) && parsed!.Scheme is "http" or "https") web = parsed;
-        var fileName = fullPath is not null ? Path.GetFileName(fullPath) : destination is not null ? MediaName(destination) : "未命名媒体";
+        var fileName = fullPath is not null ? Path.GetFileName(fullPath) : destination is not null ? MediaName(destination) : Loc.T("Chat.0035");
         var name = string.IsNullOrWhiteSpace(label) ? fileName : label.Trim();
         if (name.Length > 120) name = name[..120];
 
-        var icon = new HubIcon { Kind = kind == "视频" ? "Play" : "Activity", Width = 20, Height = 20, VerticalAlignment = VerticalAlignment.Center };
+        var icon = new HubIcon { Kind = isVideo ? "Play" : "Activity", Width = 20, Height = 20, VerticalAlignment = VerticalAlignment.Center };
         icon.SetResourceReference(Control.ForegroundProperty, "Brush.Accent");
         var title = new TextBlock { Text = name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 260 };
         title.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text");
         var detail = new TextBlock
         {
-            Text = web is not null ? $"{kind} · 网络地址" : name != fileName ? $"{kind} · {fileName}" : kind,
+            Text = web is not null ? Loc.F("Chat.0036", kind) : name != fileName ? $"{kind} · {fileName}" : kind,
             FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 260
         };
         detail.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
@@ -237,18 +246,18 @@ public static partial class RichText
 
         var play = new Button
         {
-            Content = "播放", Padding = new Thickness(10, 2, 10, 2), VerticalAlignment = VerticalAlignment.Center,
+            Content = Loc.T("Chat.0037"), Padding = new Thickness(10, 2, 10, 2), VerticalAlignment = VerticalAlignment.Center,
             IsEnabled = fullPath is not null || web is not null
         };
         if (fullPath is null && web is null)
         {
             // Only an unplayable card needs a reason; a resolved path is already the visible title.
-            play.ToolTip = "还没有找到这个文件，无法打开";
-            System.Windows.Automation.AutomationProperties.SetHelpText(play, "还没有找到这个文件，无法打开");
+            play.ToolTip = Loc.T("Chat.0038");
+            System.Windows.Automation.AutomationProperties.SetHelpText(play, Loc.T("Chat.0038"));
         }
         ToolTipService.SetShowOnDisabled(play, true);
         play.SetResourceReference(FrameworkElement.StyleProperty, "GhostButton");
-        AutomationProperties.SetName(play, $"播放 {name}");
+        AutomationProperties.SetName(play, Loc.F("Chat.0039", name));
         play.Click += (_, _) =>
         {
             if (fullPath is not null)
@@ -327,13 +336,13 @@ public static partial class RichText
             };
             label.Text = Math.Round(ratio * 100, MidpointRounding.AwayFromZero).ToString(CultureInfo.InvariantCulture) + "%";
             label.Margin = new Thickness(7, 0, 0, 0);
-            name = $"进度 {label.Text}";
+            name = Loc.F("Chat.0040", label.Text);
             AutomationProperties.SetName(bar, name);
             panel.Children.Add(bar);
         }
         else
         {
-            label.Text = "进度未知";
+            label.Text = Loc.T("Chat.0041");
             name = label.Text;
         }
         panel.Children.Add(label);
@@ -348,11 +357,11 @@ public static partial class RichText
     {
         var (key, label, glyph) = kind.ToUpperInvariant() switch
         {
-            "TIP" => ("Tip", "提示", "Sparkle"),
-            "IMPORTANT" => ("Important", "重要", "Flag"),
-            "WARNING" => ("Warning", "警告", "Shield"),
-            "CAUTION" => ("Caution", "当心", "Stop"),
-            _ => ("Note", "说明", "Chat")
+            "TIP" => ("Tip", Loc.T("Chat.0042"), "Sparkle"),
+            "IMPORTANT" => ("Important", Loc.T("Chat.0043"), "Flag"),
+            "WARNING" => ("Warning", Loc.T("Chat.0044"), "Shield"),
+            "CAUTION" => ("Caution", Loc.T("Chat.0045"), "Stop"),
+            _ => ("Note", Loc.T("Chat.0046"), "Chat")
         };
         var section = new Section { Margin = new Thickness(0, 4, 0, 8), Padding = new Thickness(10, 6, 10, 2), BorderThickness = new Thickness(3, 0, 0, 0) };
         section.SetResourceReference(Block.BorderBrushProperty, $"Brush.Callout.{key}");
@@ -419,7 +428,7 @@ public static partial class RichText
         var key = markdown.Html!.Keys[element];
         var summary = element.Children.FirstOrDefault(child => child.LocalName == "summary");
         var title = summary is null ? string.Empty : HtmlText(HtmlCodeText(summary)).Trim();
-        if (title.Length == 0) title = "详情";
+        if (title.Length == 0) title = Loc.T("Chat.0047");
         if (title.Length > 200) title = title[..200];
         var expanded = markdown.ExpandedDetails.TryGetValue(key, out var stored) ? stored : element.HasAttribute("open");
         var section = new Section { Margin = new Thickness(0, 2, 0, 8) };
@@ -440,7 +449,7 @@ public static partial class RichText
         };
         toggle.SetResourceReference(FrameworkElement.StyleProperty, "GhostButton");
         AutomationProperties.SetName(toggle, title);
-        AutomationProperties.SetHelpText(toggle, "展开或收起这段详情");
+        AutomationProperties.SetHelpText(toggle, Loc.T("Chat.0048"));
 
         var body = new Section { Padding = new Thickness(12, 2, 0, 0), Margin = new Thickness(9, 3, 0, 0), BorderThickness = new Thickness(2, 0, 0, 0) };
         body.SetResourceReference(Block.BorderBrushProperty, "Brush.Border");

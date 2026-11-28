@@ -12,6 +12,7 @@ using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Overview;
 
@@ -222,7 +223,7 @@ public partial class SessionWorkView : UserControl
         if (FlyoutRoot.DataContext is not WorkPlanEntryViewModel entry) return;
         FlyoutTimes.Text = entry.StartedAt is { } started
             ? WorkText.Clock(started, now) + (entry.CompletedAt is { } completed ? " → " + WorkText.Clock(completed, now) : " → …")
-            : "未开始";
+            : Loc.T("Work.0226");
         FlyoutElapsed.Text = entry.ElapsedText(now);
         foreach (var item in entry.Items) item.Tick(now);
     }
@@ -302,7 +303,7 @@ public partial class SessionWorkView : UserControl
                 WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
                 ContentTemplate = (DataTemplate)FindResource("UnplannedTimelineTemplate"),
                 Content = entry,
-                Title = entry.Owner.Name + " · 无计划活动"
+                Title = entry.Owner.Name + Loc.T("Work.0227")
             };
             window.SetResourceReference(BackgroundProperty, "Brush.Surface.ReadingSolid");
             window.SetResourceReference(ForegroundProperty, "Brush.Text");
@@ -320,7 +321,7 @@ public partial class SessionWorkView : UserControl
         else
         {
             activityWindow.Content = entry;
-            activityWindow.Title = entry.Owner.Name + " · 无计划活动";
+            activityWindow.Title = entry.Owner.Name + Loc.T("Work.0227");
             if (activityWindow.WindowState == WindowState.Minimized) activityWindow.WindowState = WindowState.Normal;
             activityWindow.Activate();
         }
@@ -424,7 +425,7 @@ public partial class SessionWorkView : UserControl
         var current = (ContentControl)grid.FindName("CurrentOnly");
         var history = (Border)grid.FindName("HistoryRow");
         toggle.IsChecked = compact;
-        var name = compact ? "展开全部步骤和活动" : "只看当前正在执行的";
+        var name = compact ? Loc.T("Work.0228") : Loc.T("Work.0195");
         toggle.ToolTip = name;
         AutomationProperties.SetName(toggle, name);
         // Content only while folded, so the expanded card has a single copy of every named element.

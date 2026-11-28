@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../api.ts';
 import { Button, Field, Modal } from '../components/ui.tsx';
+import { t } from '../i18n.ts';
 import { busy } from '../store.ts';
 import type { Result } from '../types.ts';
 
@@ -19,20 +20,23 @@ function PasswordDialog({ prompt, onAnswered }: { prompt: Prompt; onAnswered: ()
     try {
       const result = await api<Result>('/api/sudo-prompt', cancel ? { id: prompt.id, cancel: true } : { id: prompt.id, password });
       if (result.ok) onAnswered();
-      else setError(result.output || '授权请求已结束。');
+      else setError(result.output || t('授权请求已结束。', 'Authorization request has ended.'));
     } catch {
-      setError('未收到管理页回执，请查看当前授权状态。');
+      setError(t('未收到管理页回执，请查看当前授权状态。', 'Did not receive confirmation from console; check current authorization state.'));
     } finally { setSending(false); }
   };
   return (
-    <Modal title="需要 Linux 管理员授权" labelledBy="sudo-title" icon="key" size="sm" onClose={() => void answer(true)}
+    <Modal title={t('需要 Linux 管理员授权', 'Linux Administrator Authorization Required')} labelledBy="sudo-title" icon="key" size="sm" onClose={() => void answer(true)}
       footer={<>
-        <Button onClick={() => void answer(true)} disabled={sending}>取消授权</Button>
-        <Button variant="primary" type="submit" form="sudo-auth" busy={sending}>授权并继续</Button>
+        <Button onClick={() => void answer(true)} disabled={sending}>{t('取消授权', 'Cancel')}</Button>
+        <Button variant="primary" type="submit" form="sudo-auth" busy={sending}>{t('授权并继续', 'Authorize & Continue')}</Button>
       </>}>
       <form id="sudo-auth" onSubmit={event => { event.preventDefault(); void answer(); }}>
-        <p>接收端 <code>{prompt.target}</code> 正在执行 <code>{prompt.action}</code>。请输入运行管理页的 Linux 账号密码，交给本机 sudo 验证。</p>
-        <Field label="Linux 登录密码" error={error}>
+        <p>{t(
+          <>接收端 <code>{prompt.target}</code> 正在执行 <code>{prompt.action}</code>。请输入运行管理页的 Linux 账号密码，交给本机 sudo 验证。</>,
+          <>Receiver <code>{prompt.target}</code> is running <code>{prompt.action}</code>. Enter the Linux password for the user running this console for local sudo verification.</>,
+        )}</p>
+        <Field label={t('Linux 登录密码', 'Linux login password')} error={error}>
           <input class="input" ref={input} type="password" autoComplete="off" data-autofocus required />
         </Field>
       </form>

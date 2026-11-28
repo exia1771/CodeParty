@@ -5,6 +5,7 @@ using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Overview;
 
@@ -45,7 +46,7 @@ public sealed class ProjectOverviewViewModel
         ScopeText = scopeText;
         Members = members;
         IsDemo = true;
-        CostStateText = "演示 · 费用未知";
+        CostStateText = Loc.T("Work.0059");
         Input = FromSummary(usage.InputTokens);
         Output = FromSummary(usage.OutputTokens);
         CacheRead = OverviewMetric.Unknown;
@@ -98,25 +99,25 @@ public sealed class ProjectOverviewViewModel
     public string OtherInputText => barOtherComplete && barInput > 0
         ? MetricText.Readable(barInput - barRead - barWrite) : "--";
     public string CostDisplayText => HasCost ? string.Join("\n", CostLines) : "--";
-    public string TotalDetail => "输入 + 输出合计（缓存已含在输入里）：" + Total.FullText;
+    public string TotalDetail => Loc.T("Work.0060") + Total.FullText;
     /// <summary>Whether the usage bar may draw an input/output split.</summary>
     public bool HasProportion => !double.IsNaN(InputShare);
     /// <summary>Why the bar is empty or what it leaves out; null when the bar tells the whole story.</summary>
     public string? BarNote => HasProportion
         ? CacheNote
         : Input.Value is null && Output.Value is null
-            ? Input.MissingText == "不提供" && Output.MissingText == "不提供" ? "接入端不提供 Token 计数，不画比例"
-                : ObservedAt is null ? "尚未收到会话用量，不画比例" : "用量暂时未知，不画比例"
+            ? Input.IsUnsupported && Output.IsUnsupported ? Loc.T("Work.0061")
+                : ObservedAt is null ? Loc.T("Work.0062") : Loc.T("Work.0063")
             : Input.Partial || Output.Partial || Input.Value is null || Output.Value is null
-                ? "只有部分用量已上报，不画比例；数字是已知小计"
-                : "本次会话还没有用量";
+                ? Loc.T("Work.0064")
+                : Loc.T("Work.0065");
     private string? CacheNote
     {
         get
         {
-            var missing = new[] { (CacheReadShare, "缓存读"), (CacheWriteShare, "缓存写") }
+            var missing = new[] { (CacheReadShare, Loc.T("Usage.0004")), (CacheWriteShare, Loc.T("Usage.0005")) }
                 .Where(pair => double.IsNaN(pair.Item1)).Select(pair => pair.Item2).ToArray();
-            return missing.Length == 0 ? null : string.Join("、", missing) + "未完整上报，条中没有单独画出";
+            return missing.Length == 0 ? null : string.Join("、", missing) + Loc.T("Work.0066");
         }
     }
     /// <summary>estimated / partial / unknown, for the cost state icon and colour.</summary>
@@ -129,17 +130,17 @@ public sealed class ProjectOverviewViewModel
     public double CacheReadShare => hasBarRead && barInput > 0 ? (double)barRead / (double)barInput : double.NaN;
     public double CacheWriteShare => hasBarWrite && barInput > 0 ? (double)barWrite / (double)barInput : double.NaN;
     public IReadOnlyList<string> CostLines { get; private set; } = ["--"];
-    public string CostStateText { get; private set; } = "费用未知";
+    public string CostStateText { get; private set; } = Loc.T("Work.0067");
     public string CostFullText { get; private set; } = "--";
     public string UpdatedText => ObservedAt is { } at
-        ? (IsStale ? "上次更新于 " : "更新于 ") + at.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
-        : "尚未收到会话用量";
-    public string DetailText => $"{(IsDemo ? "演示数据；" : "接收端自述；")}{ScopeText}，{(IsDemo ? "演示用量" : "本次原生会话累计")}。输入 {Input.FullText}，输出 {Output.FullText}，缓存读取 {CacheRead.FullText}，缓存写入 {CacheWrite.FullText}。缓存已包含于输入，不重复加到总量。费用 {CostFullText}；按各回合当时模型和接收端配置价格累计，不同币种不换汇。缺少的计数或价格未计入已知小计。{UpdatedText}。" + (IsStale ? "包含过期的最后已知数据。" : string.Empty);
+        ? (IsStale ? Loc.T("Work.0068") : Loc.T("Member.0353")) + at.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+        : Loc.T("Work.0069");
+    public string DetailText => Loc.F("Work.0074", (IsDemo ? Loc.T("Work.0070") : Loc.T("Work.0071")), ScopeText, (IsDemo ? Loc.T("Work.0072") : Loc.T("Work.0073")), Input.FullText, Output.FullText, CacheRead.FullText, CacheWrite.FullText, CostFullText, UpdatedText) + (IsStale ? Loc.T("Work.0075") : string.Empty);
     public string AccessibleText => DetailText;
-    public string InputDetail => "输入总计（包含缓存读取和写入）：" + Input.FullText;
-    public string OutputDetail => "输出（已含推理输出）：" + Output.FullText;
-    public string CacheReadDetail => "缓存读取，是输入的子集：" + CacheRead.FullText;
-    public string CacheWriteDetail => "缓存写入，是输入的子集：" + CacheWrite.FullText;
+    public string InputDetail => Loc.T("Work.0076") + Input.FullText;
+    public string OutputDetail => Loc.T("Work.0077") + Output.FullText;
+    public string CacheReadDetail => Loc.T("Work.0078") + CacheRead.FullText;
+    public string CacheWriteDetail => Loc.T("Work.0079") + CacheWrite.FullText;
 
     private static bool Known(CounterValue? counter) => counter is { Value: >= 0, Quality: MetricQuality.Reported or MetricQuality.Estimated };
 
@@ -188,7 +189,7 @@ public sealed class ProjectOverviewViewModel
         HasCost = true;
         CostState = partial ? "partial" : "estimated";
         CostLines = sums.Select(pair => pair.Key + " " + Amount(pair.Value)).ToArray();
-        CostStateText = (IsDemo ? "演示 · " : string.Empty) + (partial ? "部分估算" : "估算费用") + (IsStale ? " · 上次" : string.Empty);
+        CostStateText = (IsDemo ? Loc.T("Work.0080") : string.Empty) + (partial ? Loc.T("Work.0081") : Loc.T("Work.0082")) + (IsStale ? Loc.T("Work.0083") : string.Empty);
         CostFullText = string.Join(" · ", CostLines);
     }
 
@@ -201,7 +202,7 @@ public sealed class ProjectOverviewViewModel
     private static OverviewMetric Combine(OverviewMetric input, OverviewMetric output)
     {
         if (input.Value is null && output.Value is null)
-            return input.MissingText == "不提供" && output.MissingText == "不提供" ? input : OverviewMetric.Unknown;
+            return input.IsUnsupported && output.IsUnsupported ? input : OverviewMetric.Unknown;
         return new(input.Value.GetValueOrDefault() + output.Value.GetValueOrDefault(), input.Estimated || output.Estimated,
             input.Partial || output.Partial || input.Value is null || output.Value is null, null);
     }
@@ -216,7 +217,7 @@ public sealed class ProjectOverviewViewModel
         var known = list.Where(counter => counter is { Value: >= 0, Quality: MetricQuality.Reported or MetricQuality.Estimated }).Select(counter => counter!).ToArray();
         if (known.Length == 0)
             return list.Length > 0 && list.All(counter => counter?.Quality == MetricQuality.Unsupported)
-                ? new(null, false, false, "不提供") : OverviewMetric.Unknown;
+                ? new(null, false, false, Loc.T("Usage.0026"), IsUnsupported: true) : OverviewMetric.Unknown;
         return new(known.Aggregate(BigInteger.Zero, (total, counter) => total + counter.Value!.Value),
             known.Any(counter => counter.Quality == MetricQuality.Estimated), known.Length < list.Length, null);
     }
@@ -224,9 +225,17 @@ public sealed class ProjectOverviewViewModel
 
 public sealed record MissingHarnessInfo(Guid AgentId, string Name, string Missing);
 
-public sealed record OverviewMetric(BigInteger? Value, bool Estimated, bool Partial, string? MissingText)
+public sealed record OverviewMetric(BigInteger? Value, bool Estimated, bool Partial, string? MissingText, bool IsUnsupported = false, string? MissingTextKey = null)
 {
-    public static OverviewMetric Unknown { get; } = new(null, false, false, "0（未知）");
+    private readonly string? missingText = MissingText;
+
+    public string? MissingText
+    {
+        get => MissingTextKey is not null ? Loc.T(MissingTextKey) : missingText;
+        init => missingText = value;
+    }
+
+    public static OverviewMetric Unknown { get; } = new(null, false, false, null, IsUnsupported: false, MissingTextKey: "Member.0001");
     public string FullText => Value is { } value ? MetricText.Readable(value) : "--";
     public string Text => Value is { } value ? Short(value) : "--";
     private static string Short(BigInteger value) => value < 1000 ? value.ToString(CultureInfo.InvariantCulture)

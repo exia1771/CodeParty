@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { msg } from '../../../common/locale.mjs';
 import { backgroundOperation, countTextLines } from '../../../common/work-log.mjs';
 import { collectSecretValues, secretRedactor } from '../../../common/secret-redaction.mjs';
 import { extensionFault, selectExtensions } from '../../../common/extensions.mjs';
@@ -72,10 +73,10 @@ const MAX_SESSION_COMMAND = 800;
 const PERMISSION_MODES = { workspace_write: 'auto', full_access: 'bypassPermissions' };
 const NATIVE_PERMISSION_MODES = new Set(['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk']);
 const AUTO_FALLBACK_TEXT = {
-  model_unsupported: '当前模型不支持自动审批',
-  auto_control_unavailable: '原生自动审批未能启用',
-  native_fallback: '原生会话已回到手动模式',
-  native_mode_changed: '原生会话已切换到其他权限模式',
+  get model_unsupported() { return msg('当前模型不支持自动审批', 'Current model does not support auto-approval'); },
+  get auto_control_unavailable() { return msg('原生自动审批未能启用', 'Native auto-approval could not be enabled'); },
+  get native_fallback() { return msg('原生会话已回到手动模式', 'Native session fell back to manual mode'); },
+  get native_mode_changed() { return msg('原生会话已切换到其他权限模式', 'Native session switched to another permission mode'); },
 };
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const METRIC_KINDS = { Bash: 'shell', BashOutput: 'shell', KillShell: 'shell', Edit: 'file_write', Write: 'file_write',
@@ -665,7 +666,7 @@ export class NativeRuntime extends EventEmitter {
     thread.query = null;
     // Background work lives in the Claude Code process: whatever was still running is lost with it.
     for (const [id, task] of thread.tasks) if (!task.ended)
-      this._emitTask(thread, id, { status: 'unknown', result: '接收端确认原生进程已退出（process_exited）；后台结果未知。' });
+      this._emitTask(thread, id, { status: 'unknown', result: msg('接收端确认原生进程已退出（process_exited）；后台结果未知。', 'Receiver observed native process exit (process_exited); background result is unknown.') });
     thread.tasks.clear();
     thread.taskTools.clear();
     thread.foreground.clear();
@@ -1118,7 +1119,7 @@ export class NativeRuntime extends EventEmitter {
       // The pump of a closed query no longer ends the turn (_died is skipped): never leave prompt() pending.
       if (thread.active && !thread.active.terminal) this._abandon(thread, thread.active, 'interrupted');
       for (const [id, task] of thread.tasks) if (!task.ended)
-        this._emitTask(thread, id, { status: 'unknown', result: '接收端已关闭原生会话（session_closed）；后台执行结果未知。' });
+        this._emitTask(thread, id, { status: 'unknown', result: msg('接收端已关闭原生会话（session_closed）；后台执行结果未知。', 'Receiver closed the native session (session_closed); background result is unknown.') });
       this.threads.delete(threadId);
       this.metadata.delete(threadId);
       return 0;
@@ -1417,10 +1418,10 @@ export class NativeRuntime extends EventEmitter {
     const known = thread.tasks.get(id);
     const denied = thread.helperApprovalReasons.get(known?.agentId ?? id);
     const recent = denied && performance.now() - denied.at <= BACKGROUND_REASON_TTL_MS ? denied.reason : null;
-    const reason = known?.stopReason ? `接收端发出停止请求（${known.stopReason}）。`
-      : '原生端报告停止；Hub 未确认用户停止（native_stop_unconfirmed）。'
-        + (recent ? ` 该子代理近期有未获批请求（${recent}）；是否导致停止未确认。` : '');
-    return reason + (nativeSummary ? ` 原生摘要（未经 Hub 验证）：${nativeSummary}` : '');
+    const reason = known?.stopReason ? msg(`接收端发出停止请求（${known.stopReason}）。`, `Receiver issued stop request (${known.stopReason}).`)
+      : msg('原生端报告停止；Hub 未确认用户停止（native_stop_unconfirmed）。', 'Native runtime reported stop; user stop was not confirmed by Hub (native_stop_unconfirmed).')
+        + (recent ? msg(` 该子代理近期有未获批请求（${recent}）；是否导致停止未确认。`, ` This subagent had a recent unapproved request (${recent}); whether that caused termination is unconfirmed.`) : '');
+    return reason + (nativeSummary ? msg(` 原生摘要（未经 Hub 验证）：${nativeSummary}`, ` Native summary (unverified by Hub): ${nativeSummary}`) : '');
   }
 
   /** A subagent's tool calls count as its activity; nothing of it reaches the route's own work or usage. */
@@ -1563,8 +1564,8 @@ export class NativeRuntime extends EventEmitter {
     return this._review(id, kind, name, input, thread.cwd, { suppressAlwaysAllowRule: suppressAlwaysAllowRule || forcePrompt }).then(review => new Promise(resolve => {
       if (thread.nativePermission?.requested === 'auto' && (thread.nativePermission.state === 'fallback'
         || thread.nativePermission.reason === 'auto_control_unavailable')) {
-        const cause = AUTO_FALLBACK_TEXT[thread.nativePermission.reason] ?? '原生自动审批尚未确认生效';
-        const note = `${cause}，本次需要人工确认。`;
+        const cause = AUTO_FALLBACK_TEXT[thread.nativePermission.reason] ?? msg('原生自动审批尚未确认生效', 'Native auto-approval has not taken effect');
+        const note = msg(`${cause}，本次需要人工确认。`, `${cause}; manual confirmation is required for this step.`);
         review.description = review.description ? `${review.description}\n${note}` : note;
       }
       const isCurrent = () => sessionCurrent() && (Boolean(helper) || thread.active === turn && !turn.terminal);
@@ -1631,7 +1632,7 @@ export class NativeRuntime extends EventEmitter {
     const reason = typeof input.description === 'string' ? redactApprovalPatterns(redact(input.description)).trim() : '';
     const safeReason = reason && reason !== command.trim() && !INLINE_APPROVAL_CREDENTIAL.test(reason) && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(reason);
     const description = safeReason && reason.length > 800 ? reason.slice(0, 799).toWellFormed() + '…' : reason;
-    const background = input.run_in_background === true ? '（后台运行）' : '';
+    const background = input.run_in_background === true ? msg('（后台运行）', ' (background)') : '';
     const exact = input.command.trim();
     // Exact rule only: no wildcard (a "*" makes a Claude rule a pattern), no multi-line or compound command
     // (Claude checks those part by part, so a whole-command rule would promise more than it does), no
@@ -1639,11 +1640,15 @@ export class NativeRuntime extends EventEmitter {
     const remember = !suppressAlwaysAllowRule && exact === input.command && exact.length <= MAX_SESSION_COMMAND
       && !/[*\r\n;&|`<>]|\$\(/.test(exact) && command === input.command;
     return {
-      summary: long ? `${command.slice(0, boundary)}\n…（${split ? '剩余命令' : '完整命令'}见参数摘要）` : command,
+      summary: long ? `${command.slice(0, boundary)}\n…${msg(`（${split ? '剩余命令' : '完整命令'}见参数摘要）`, ` (${split ? 'remainder' : 'full command'} in parameters summary)`)}` : command,
       ...(remember ? { sessionRule: { toolName: 'Bash', ruleContent: exact },
+        sessionScopeCommand: exact,
         // Probed 2026-11-07 (2.1.319): only the identical command matches; a compound command is approved part by part.
-        sessionScope: `本会话内再次运行完全相同的命令 Bash(${exact}) 时不再询问；它出现在复合命令（&&、;）里时，其余部分照常审批。这条规则不区分工作目录；命令有任何不同、新开会话或接收端重启都会重新询问。` } : {}),
-      ...(safeReason && description ? { description: description + background } : background ? { description: `后台运行的命令${background}` } : {}),
+        sessionScope: msg(
+          `本会话内再次运行完全相同的命令 Bash(${exact}) 时不再询问；它出现在复合命令（&&、;）里时，其余部分照常审批。这条规则不区分工作目录；命令有任何不同、新开会话或接收端重启都会重新询问。`,
+          `Skip future prompts in this session only for the exact command Bash(${exact}); inside compound commands (&&, ;), other parts still ask. Applies regardless of working directory; any command change, new session, or receiver restart will prompt again.`,
+        ) } : {}),
+      ...(safeReason && description ? { description: description + background } : background ? { description: msg(`后台运行的命令${background}`, `Background command${background}`) } : {}),
       scope,
       ...(long ? { parametersSummary: remainder } : {}),
       fingerprint: createHash('sha256').update(JSON.stringify({ id, kind, name, input })).digest('hex'),
@@ -1663,14 +1668,17 @@ export class NativeRuntime extends EventEmitter {
     if (name === 'Edit') {
       if (typeof value.old_string !== 'string' || typeof value.new_string !== 'string' || !value.old_string) return { unavailable: 'file_change' };
       const removed = lines(value.old_string), added = lines(value.new_string);
-      summary = `编辑 ${shown}（-${removed.length} +${added.length} 行${value.replace_all === true ? '，全部匹配处都替换' : ''}）`;
+      summary = msg(
+        `编辑 ${shown}（-${removed.length} +${added.length} 行${value.replace_all === true ? '，全部匹配处都替换' : ''}）`,
+        `Edit ${shown} (-${removed.length} +${added.length} lines${value.replace_all === true ? ', replace all' : ''})`,
+      );
       diff = [...removed.map(line => `-${line}`), ...added.map(line => `+${line}`)].join('\n');
     } else {
       if (typeof value.content !== 'string') return { unavailable: 'file_change' };
       // Overwriting shows only the new content: refused (user decision 2026-11-07), never a blind approval.
       if (await stat(path).then(() => true, () => false)) return { unavailable: 'file_overwrite' };
       const added = lines(value.content);
-      summary = `新建 ${shown}（+${added.length} 行）`;
+      summary = msg(`新建 ${shown}（+${added.length} 行）`, `Create ${shown} (+${added.length} lines)`);
       diff = added.map(line => `+${line}`).join('\n');
       newFile = path;
     }
@@ -1679,8 +1687,10 @@ export class NativeRuntime extends EventEmitter {
     if ([summary, diff, path].some(part => redact(part) !== part)) return { unavailable: 'inline_credentials' };
     if (diff.length > MAX_DIFF) return { unavailable: 'diff_too_long' };
     if (path.length > 1900 || summary.length > 2000) return { tooLong: 'scope' };
-    return { summary, scope: inside ? path : `${path}（工作目录外）`, ...(diff ? { parametersSummary: diff } : {}),
-      description: name === 'Edit' ? 'Claude 请求修改这个文件，展开参数摘要查看全部改动（- 删除，+ 新增）。' : 'Claude 请求新建这个文件，展开参数摘要查看全部内容。',
+    return { summary, scope: inside ? path : msg(`${path}（工作目录外）`, `${path} (outside workspace)`), ...(diff ? { parametersSummary: diff } : {}),
+      description: name === 'Edit'
+        ? msg('Claude 请求修改这个文件，展开参数摘要查看全部改动（- 删除，+ 新增）。', 'Claude requests editing this file; expand parameters summary to inspect all changes (- removed, + added).')
+        : msg('Claude 请求新建这个文件，展开参数摘要查看全部内容。', 'Claude requests creating this file; expand parameters summary to inspect full content.'),
       ...(newFile ? { newFile } : {}),
       fingerprint: createHash('sha256').update(JSON.stringify({ id, kind: 'file_change', name, input })).digest('hex') };
   }

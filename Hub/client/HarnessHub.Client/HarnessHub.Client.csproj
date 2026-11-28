@@ -20,6 +20,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Localization\Strings.zh-CN.json" WithCulture="false" LogicalName="HarnessHub.Client.Localization.Strings.zh-CN.json" />
+    <EmbeddedResource Include="Localization\Strings.en-US.json" WithCulture="false" LogicalName="HarnessHub.Client.Localization.Strings.en-US.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Include="ThirdPartyNotices.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

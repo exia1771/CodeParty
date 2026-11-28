@@ -3,6 +3,7 @@ using System.Windows;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Views.Resources;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Resources;
 
@@ -26,11 +27,11 @@ public sealed class RemoteResourceSource(ServiceGateway gateway, Guid projectId,
     public async Task<List<FileNodeViewModel>> ListAsync(string relativePath = "")
     {
         var result = await RequestAsync("list", relativePath);
-        Notice = result.Truncated ? "此目录项目较多，仅显示部分项目。" : null;
+        Notice = result.Truncated ? Loc.T("Ui.0258") : null;
         var nodes = (result.Entries ?? []).OrderByDescending(item => item.IsDirectory).ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
             .Select(item => new FileNodeViewModel(item.Name, DisplayPath(item.RelativePath), item.IsDirectory,
                 remoteList: _ => ListAsync(item.RelativePath), remoteOpen: _ => OpenAsync(item), isCurrent: () => IsCurrent)).ToList();
-        if (result.Truncated) nodes.Add(new FileNodeViewModel("仅显示部分项目，请在接收端查看完整目录", "", false, true,
+        if (result.Truncated) nodes.Add(new FileNodeViewModel(Loc.T("Ui.0259"), "", false, true,
             remoteList: _ => Task.FromResult(new List<FileNodeViewModel>())));
         return nodes;
     }
@@ -46,7 +47,7 @@ public sealed class RemoteResourceSource(ServiceGateway gateway, Guid projectId,
         if (path.StartsWith('/') || path.Contains(':') ||
             (separator >= 0 && directory.Split('/').Any(part => part is "" or "." or "..")))
         {
-            return ([], "请输入相对于工作区的路径。");
+            return ([], Loc.T("Ui.0260"));
         }
 
         var term = path[(separator + 1)..];
@@ -65,7 +66,7 @@ public sealed class RemoteResourceSource(ServiceGateway gateway, Guid projectId,
             .ThenBy(match => match.Entry.Name, StringComparer.OrdinalIgnoreCase)
             .Select(match => match.Entry.RelativePath + (match.Entry.IsDirectory ? "/" : ""))
             .ToArray();
-        return (paths, result.Truncated ? "此目录项目较多，仅搜索了接入端返回的部分项目。" : null);
+        return (paths, result.Truncated ? Loc.T("Ui.0261") : null);
     }
 
     private async Task OpenAsync(ReceiverResourceEntry entry)
@@ -77,11 +78,11 @@ public sealed class RemoteResourceSource(ServiceGateway gateway, Guid projectId,
             return;
         }
         var result = await RequestAsync("read", entry.RelativePath);
-        if (result.ContentBase64 is not { Length: <= 1_398_104 } encoded) throw new IOException("接入端没有返回可预览的文件内容。");
+        if (result.ContentBase64 is not { Length: <= 1_398_104 } encoded) throw new IOException(Loc.T("Ui.0262"));
         byte[] bytes;
         try { bytes = Convert.FromBase64String(encoded); }
-        catch (FormatException) { throw new IOException("接入端返回的文件内容无效。"); }
-        if (bytes.Length > 1_048_576) throw new IOException("文件超过 1 MiB，无法在此预览。");
+        catch (FormatException) { throw new IOException(Loc.T("Ui.0263")); }
+        if (bytes.Length > 1_048_576) throw new IOException(Loc.T("Ui.0264"));
         cancellation.Token.ThrowIfCancellationRequested();
         if (previewPaths.TryGetValue(entry.RelativePath, out existing))
         {
@@ -130,18 +131,18 @@ public sealed class RemoteResourceSource(ServiceGateway gateway, Guid projectId,
         ReceiverResourceResult result;
         try { result = await gateway.ResourceAsync(projectId, target with { Operation = operation, RelativePath = relativePath }, token); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (OperationCanceledException) { throw new IOException("接入端读取超时，请稍后刷新重试。"); }
-        catch (TimeoutException) { throw new IOException("接入端读取超时，请稍后刷新重试。"); }
+        catch (OperationCanceledException) { throw new IOException(Loc.T("Ui.0265")); }
+        catch (TimeoutException) { throw new IOException(Loc.T("Ui.0265")); }
         catch (Exception exception) { throw new IOException(UiError.From(exception).Message); }
         token.ThrowIfCancellationRequested();
         if (result.State != "ready") throw new IOException(result.ErrorCode switch
         {
-            "unsupported" => "此接入端尚不支持远端文件浏览。",
-            "stale" => "会话或工作区已变化，请刷新后重试。",
-            "forbidden" => "此路径不可公开浏览。",
-            "invalid_path" => "文件或目录已不存在，或路径不可访问。",
-            "too_large" => "文件超过 1 MiB，无法在此预览。",
-            _ => "接入端离线或读取超时，请稍后刷新重试。"
+            "unsupported" => Loc.T("Work.0025"),
+            "stale" => Loc.T("Ui.0266"),
+            "forbidden" => Loc.T("Ui.0267"),
+            "invalid_path" => Loc.T("Ui.0268"),
+            "too_large" => Loc.T("Ui.0264"),
+            _ => Loc.T("Ui.0269")
         });
         return result;
     }

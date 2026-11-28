@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createConnector } from '../../common/connector.mjs';
 import { Store } from '../../common/store.mjs';
 import { WorkLog, WorkStore, workSessionKey } from '../../common/work-log.mjs';
+import { msg } from '../../common/locale.mjs';
 import { ModelSettingsControl } from '../../common/model-settings-control.mjs';
 import { ANTIGRAVITY_HARNESS } from '../src/harness.mjs';
 import { NativeRuntime } from '../src/native/runtime.mjs';
@@ -580,7 +581,7 @@ test('directed message runs one Antigravity ACP turn with one-time approval card
 
   const card = hub.commands.find(item => item.operation === 'interactions.create');
   assert.ok(card);
-  assert.equal(card.payload.title, 'Antigravity 工具审批');
+  assert.equal(card.payload.title, msg('Antigravity 工具审批', 'Antigravity tool approval'));
   assert.match(card.payload.native_ref, /^antigravity:[a-f0-9]{64}$/);
   assert.equal(card.payload.action.summary, 'npm test');
   // nativeSessionApproval is false, so no native_session approval option may be offered

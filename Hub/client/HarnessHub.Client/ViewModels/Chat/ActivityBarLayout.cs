@@ -3,6 +3,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -44,6 +45,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
             WatchTurnControls(group.TurnControls);
         }
         Sync();
+        ObserveLanguage(nameof(OverflowHeading));
     }
 
     public GroupViewModel? Group => group;
@@ -72,7 +74,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
     public bool HasOverflow => false;
     public string? OverflowText => null;
     public string? OverflowTip => null;
-    public string OverflowHeading => $"全部成员（{AllMemberRows.Count}）";
+    public string OverflowHeading => Loc.F("Chat.0068", AllMemberRows.Count);
     public bool HasRows => Rows.Count > 0;
 
     /// <summary>The available horizontal budget in DIPs; each window reports its own, never the shared model.</summary>

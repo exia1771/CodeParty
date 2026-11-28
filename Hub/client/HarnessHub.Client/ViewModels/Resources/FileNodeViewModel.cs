@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Resources;
 
@@ -13,8 +14,9 @@ namespace HarnessHub.Client.ViewModels.Resources;
 /// </summary>
 public sealed class FileNodeViewModel : ObservableObject
 {
-    private static readonly FileNodeViewModel[] Placeholder = [new FileNodeViewModel("正在读取…", string.Empty, isDirectory: false, isPlaceholder: true)];
+    private static readonly FileNodeViewModel[] Placeholder = [new FileNodeViewModel(string.Empty, string.Empty, isDirectory: false, isPlaceholder: true)];
 
+    private readonly string name;
     private bool isExpanded;
     private bool isLoaded;
     private bool isLoading;
@@ -28,7 +30,7 @@ public sealed class FileNodeViewModel : ObservableObject
     public FileNodeViewModel(string name, string fullPath, bool isDirectory, bool isPlaceholder = false,
         Func<string, Task<List<FileNodeViewModel>>>? remoteList = null, Func<string, Task>? remoteOpen = null, Func<bool>? isCurrent = null)
     {
-        Name = name;
+        this.name = name;
         FullPath = fullPath;
         IsDirectory = isDirectory;
         IsPlaceholder = isPlaceholder;
@@ -43,14 +45,15 @@ public sealed class FileNodeViewModel : ObservableObject
         OpenCommand = new RelayCommand(Open, () => !IsPlaceholder && !isOpening && (isCurrent?.Invoke() ?? true));
         RevealCommand = new RelayCommand(() => WorkspaceIndex.RevealInExplorer(FullPath), () => !IsPlaceholder && !IsRemote);
         CopyPathCommand = new RelayCommand(() => Presentation.ClipboardText.TrySet(FullPath), () => !IsPlaceholder);
+        ObserveLanguage(nameof(Name), nameof(OpenLabel));
     }
 
-    public string Name { get; }
+    public string Name => IsPlaceholder ? Loc.T("Common.Loading") : name;
 
     public string FullPath { get; }
     public bool IsRemote => remoteList is not null;
     public string? DragPath => IsRemote ? null : FullPath;
-    public string OpenLabel => IsRemote && !IsDirectory ? "只读预览" : "打开";
+    public string OpenLabel => IsRemote && !IsDirectory ? Loc.T("Ui.0249") : Loc.T("Chat.0058");
 
     public bool IsDirectory { get; }
 
@@ -62,8 +65,8 @@ public sealed class FileNodeViewModel : ObservableObject
     public string Glyph => IsPlaceholder ? "" : IsDirectory ? (IsExpanded ? "" : "") : GlyphFor(Name);
 
     public string AccessibleName => IsPlaceholder ? Name : IsRemote
-        ? IsDirectory ? $"远端文件夹 {Name}，展开浏览" : $"远端文件 {Name}，双击或按 Enter 只读预览"
-        : IsDirectory ? $"文件夹 {Name}" : $"文件 {Name}，双击或按 Enter 打开";
+        ? IsDirectory ? Loc.F("Ui.0250", Name) : Loc.F("Ui.0251", Name)
+        : IsDirectory ? Loc.F("Ui.0252", Name) : Loc.F("Ui.0253", Name);
 
     public string? Error
     {
@@ -131,7 +134,7 @@ public sealed class FileNodeViewModel : ObservableObject
         catch (OperationCanceledException) { }
         catch (Exception exception) when (IsRemote || exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            if (isCurrent?.Invoke() ?? true) Error = IsRemote ? exception.Message : "文件夹不存在或无法访问，请检查路径后刷新";
+            if (isCurrent?.Invoke() ?? true) Error = IsRemote ? exception.Message : Loc.T("Ui.0254");
         }
     }
 
@@ -164,7 +167,7 @@ public sealed class FileNodeViewModel : ObservableObject
         isLoading = true;
         Error = null;
         Children.Clear();
-        Children.Add(new FileNodeViewModel("正在读取…", string.Empty, isDirectory: false, isPlaceholder: true));
+        Children.Add(new FileNodeViewModel(Loc.T("Common.Loading"), string.Empty, isDirectory: false, isPlaceholder: true));
         List<FileNodeViewModel> children;
         try
         {
@@ -176,7 +179,7 @@ public sealed class FileNodeViewModel : ObservableObject
         {
             if (!(isCurrent?.Invoke() ?? true)) return;
             Children.Clear();
-            Error = IsRemote ? exception.Message : "文件夹不存在或无法访问，收起后重新展开可重试";
+            Error = IsRemote ? exception.Message : Loc.T("Ui.0255");
             Children.Add(new FileNodeViewModel(Error, string.Empty, isDirectory: false, isPlaceholder: true));
             return;
         }
@@ -194,7 +197,7 @@ public sealed class FileNodeViewModel : ObservableObject
 
         if (children.Count == 0)
         {
-            Children.Add(new FileNodeViewModel("空文件夹", string.Empty, isDirectory: false, isPlaceholder: true));
+            Children.Add(new FileNodeViewModel(Loc.T("Ui.0256"), string.Empty, isDirectory: false, isPlaceholder: true));
         }
     }
 
@@ -216,12 +219,12 @@ public sealed class FileNodeViewModel : ObservableObject
                 return;
             }
 
-            Error = "打不开这个文件，可能已被移走";
+            Error = Loc.T("Ui.0257");
             return;
         }
         if (!WorkspaceIndex.OpenWithDefaultApp(FullPath))
         {
-            Error = "打不开这个文件，可能已被移走";
+            Error = Loc.T("Ui.0257");
         }
     }
 

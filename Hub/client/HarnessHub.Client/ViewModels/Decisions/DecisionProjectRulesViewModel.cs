@@ -4,6 +4,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Decisions;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Decisions;
 
@@ -42,7 +43,7 @@ public sealed class DecisionProjectRulesViewModel : ObservableObject
 
     public Guid ProjectId => projectId;
     public string GroupName { get; }
-    public string Title => $"Decision 调度规则 · {GroupName}";
+    public string Title => Loc.F("Decision.0029", GroupName);
     public ObservableCollection<DecisionRuleRow> Rules { get; } = [];
     public ICommand EditCommand { get; }
     public ICommand ImportCommand { get; }
@@ -58,9 +59,9 @@ public sealed class DecisionProjectRulesViewModel : ObservableObject
     public string SummaryText => view is null
         ? string.Empty
         : HasInvalid
-            ? $"{Rules.Count} 条规则，{InvalidCount} 条暂不可用（不会被推荐，保留以便好友重新加入后恢复）"
-            : $"{Rules.Count} 条规则";
-    public string BranchNote => "可用状态按当前查看的分支计算；“可用”只表示可以被推荐，不代表好友在线或空闲。";
+            ? Loc.F("Decision.0030", Rules.Count, InvalidCount)
+            : Loc.F("Decision.0025", Rules.Count);
+    public string BranchNote => Loc.T("Decision.0031");
 
     public string? Error
     {
@@ -88,7 +89,7 @@ public sealed class DecisionProjectRulesViewModel : ObservableObject
         if (loading) return;
         if (branchId() is not { } branch)
         {
-            Error = "这个会话的分支信息还没有加载完成，请稍后刷新。";
+            Error = Loc.T("Decision.0032");
             return;
         }
 
@@ -147,18 +148,18 @@ public sealed class DecisionProjectRulesViewModel : ObservableObject
         var version = current.Version;
         var branch = current.BranchId;
         editor = new DecisionRuleSetEditorViewModel(
-            $"编辑调度规则 · {GroupName}",
+            Loc.F("Decision.0033", GroupName),
             hasName: false,
             null,
             current.Rules,
             current.Candidates,
-            "可选择当前分支里的好友（不含已归档好友）。当前分支的临时好友也可以选，切换到其他分支时会显示“不在当前分支”，不会改绑。",
+            Loc.T("Decision.0034"),
             async (_, rules, key) =>
             {
                 var command = new SaveDecisionProjectRulesCommand { BranchId = branch, ExpectedVersion = version, Rules = rules };
                 var result = await gateway.AdminAsync(admin => admin.SaveDecisionProjectRulesAsync(projectId, command, new CommandOptions { IdempotencyKey = key }));
                 Apply(result.Data, allowSameVersion: true);
-                Notice = "规则已保存。";
+                Notice = Loc.T("Decision.0035");
             });
         editor.WindowClosed += () => editor = null;
         EditorRequested?.Invoke(editor);
@@ -172,7 +173,7 @@ public sealed class DecisionProjectRulesViewModel : ObservableObject
             importer = new DecisionImportViewModel(gateway, team, projectId, () => view?.BranchId, () => Version, result =>
             {
                 Apply(result.Rules, allowSameVersion: true);
-                Notice = $"已导入 {result.ImportedCount} 条，跳过 {result.SkippedCount} 条。";
+                Notice = Loc.F("Decision.0036", result.ImportedCount, result.SkippedCount);
             }, () => view?.Candidates, isInGroup);
             importer.WindowClosed += () => importer = null;
         }
@@ -230,7 +231,7 @@ public sealed class DecisionImportViewModel : ObservableObject
         ImportCommand = new RelayCommand(() => _ = ImportAsync(), () => CanImport);
     }
 
-    public string Title => "从预设导入调度规则";
+    public string Title => Loc.T("Decision.0037");
     public ObservableCollection<DecisionPresetSummary> Presets { get; } = [];
     public ObservableCollection<DecisionRuleRow> PreviewRules { get; } = [];
     public ICommand ImportCommand { get; }
@@ -241,7 +242,7 @@ public sealed class DecisionImportViewModel : ObservableObject
     public bool HasNoPresets => !loading && Presets.Count == 0 && Error is null;
     public bool IsDone => done;
     public bool CanImport => !busy && !loading && !done && selected is not null && (!replace || replaceConfirmed);
-    public string ImportText => busy ? "导入中…" : replace ? "替换并导入" : "导入";
+    public string ImportText => busy ? Loc.T("Decision.0038") : replace ? Loc.T("Decision.0039") : Loc.T("Decision.0040");
 
     public DecisionPresetSummary? SelectedPreset
     {
@@ -257,14 +258,14 @@ public sealed class DecisionImportViewModel : ObservableObject
     }
 
     public string PreviewText => selected is null
-        ? "请选择一个预设。"
+        ? Loc.T("Decision.0041")
         : preview is not null && preview.PresetId == selected.PresetId
             ? previewUnavailableCount > 0
-                ? $"「{selected.Name}」共 {preview.Rules.Count} 条规则，其中 {previewUnavailableCount} 条的好友在当前群聊或分支不可用；导入后仍会保留并标明不可用。"
-                : $"「{selected.Name}」共 {preview.Rules.Count} 条规则，全部在当前群聊可用。"
+                ? Loc.F("Decision.0042", selected.Name, preview.Rules.Count, previewUnavailableCount)
+                : Loc.F("Decision.0043", selected.Name, preview.Rules.Count)
             : selected.InvalidRuleCount > 0
-                ? $"「{selected.Name}」共 {selected.RuleCount} 条规则，其中 {selected.InvalidRuleCount} 条的好友在团队里已不可用；导入后仍会保留并标明不可用。"
-                : $"「{selected.Name}」共 {selected.RuleCount} 条规则。";
+                ? Loc.F("Decision.0044", selected.Name, selected.RuleCount, selected.InvalidRuleCount)
+                : Loc.F("Decision.0045", selected.Name, selected.RuleCount);
 
     public bool IsMerge
     {
@@ -394,15 +395,15 @@ public sealed class DecisionImportViewModel : ObservableObject
             var value = await gateway.AdminAsync(admin => admin.ImportDecisionPresetAsync(projectId, command, new CommandOptions { IdempotencyKey = key }));
             imported(value.Data);
             Result = value.Data.SkippedCount > 0 && !replace
-                ? $"已导入 {value.Data.ImportedCount} 条，跳过 {value.Data.SkippedCount} 条（这些任务类型群聊里已有设置，保留原来的推荐）。"
-                : $"已导入 {value.Data.ImportedCount} 条，跳过 {value.Data.SkippedCount} 条。";
+                ? Loc.F("Decision.0046", value.Data.ImportedCount, value.Data.SkippedCount)
+                : Loc.F("Decision.0036", value.Data.ImportedCount, value.Data.SkippedCount);
             done = true;
         }
         catch (Exception exception)
         {
             var failure = UiError.From(exception);
             Error = failure.IsVersionConflict
-                ? "预设或群聊规则刚刚有更新，没有导入。请关闭后刷新查看最新内容，再重新导入。"
+                ? Loc.T("Decision.0047")
                 : failure.Message;
             if (!failure.Retryable) importKey = NewKey();
         }

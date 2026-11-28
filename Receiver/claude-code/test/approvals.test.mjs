@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { NativeRuntime } from '../src/native/runtime.mjs';
+import { msg, runWithLang } from '../../common/locale.mjs';
 import { fakeSdk, result } from './fake-sdk.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -42,9 +43,9 @@ test('Edit and new-file Write get a file_change card with the whole change; over
     const cards = seen.map(approval => [approval.kind, approval.review?.summary ?? null, approval.review?.scope ?? null,
       approval.review?.parametersSummary ?? null, approval.reviewUnavailable ?? null, approval.decisions.includes('acceptForSession')]);
     assert.deepEqual(cards, [
-      ['file_change', `编辑 ${path.join('src', 'app.ts')}（-1 +2 行）`, path.join(workspace, 'src/app.ts'), '-const port = 3000;\n+const port = Number(process.env.PORT\n+  ?? 3000);', null, false],
-      ['file_change', '编辑 /etc/hosts（-1 +1 行，全部匹配处都替换）', '/etc/hosts（工作目录外）', '-a\n+b', null, false],
-      ['file_change', `新建 ${path.join('src', 'new.ts')}（+1 行）`, path.join(workspace, 'src/new.ts'), '+export {};', null, false],
+      ['file_change', msg(`编辑 ${path.join('src', 'app.ts')}（-1 +2 行）`, `Edit ${path.join('src', 'app.ts')} (-1 +2 lines)`), path.join(workspace, 'src/app.ts'), '-const port = 3000;\n+const port = Number(process.env.PORT\n+  ?? 3000);', null, false],
+      ['file_change', msg('编辑 /etc/hosts（-1 +1 行，全部匹配处都替换）', 'Edit /etc/hosts (-1 +1 lines, replace all)'), msg('/etc/hosts（工作目录外）', '/etc/hosts (outside workspace)'), '-a\n+b', null, false],
+      ['file_change', msg(`新建 ${path.join('src', 'new.ts')}（+1 行）`, `Create ${path.join('src', 'new.ts')} (+1 lines)`), path.join(workspace, 'src/new.ts'), '+export {};', null, false],
       ['file_change', null, null, null, 'file_overwrite', false],
       ['file_change', null, null, null, 'inline_credentials', false],
       ['file_change', null, null, null, 'diff_too_long', false],
@@ -94,8 +95,10 @@ test('session scope: an exact Bash rule held by this Claude process, offered onl
     ['Bash', { command: 'echo $(id) > out' }],
   ], approval => (approval.decisions.includes('acceptForSession') ? 'acceptForSession' : 'accept'));
   assert.deepEqual(seen.map(approval => approval.decisions.includes('acceptForSession')), [true, false, false, false, false, false, false, false]);
-  assert.equal(seen[0].review.sessionScope,
-    '本会话内再次运行完全相同的命令 Bash(npm test) 时不再询问；它出现在复合命令（&&、;）里时，其余部分照常审批。这条规则不区分工作目录；命令有任何不同、新开会话或接收端重启都会重新询问。');
+  assert.equal(seen[0].review.sessionScope, msg(
+    '本会话内再次运行完全相同的命令 Bash(npm test) 时不再询问；它出现在复合命令（&&、;）里时，其余部分照常审批。这条规则不区分工作目录；命令有任何不同、新开会话或接收端重启都会重新询问。',
+    'Skip future prompts in this session only for the exact command Bash(npm test); inside compound commands (&&, ;), other parts still ask. Applies regardless of working directory; any command change, new session, or receiver restart will prompt again.',
+  ));
   assert.deepEqual(answers[0], { behavior: 'allow', updatedInput: { command: 'npm test' }, decisionClassification: 'user_temporary',
     updatedPermissions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'npm test' }], behavior: 'allow', destination: 'session' }] });
   assert.deepEqual(answers[1], { behavior: 'allow', updatedInput: { command: 'ls *.md' } }, 'a one-time answer carries no rule');

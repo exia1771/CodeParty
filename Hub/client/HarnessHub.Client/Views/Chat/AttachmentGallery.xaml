@@ -6,29 +6,30 @@
      右键菜单支持独立窗打开、另存为/另存完整作品、在资源管理器中显示、复制路径。 -->
 <UserControl x:Class="HarnessHub.Client.Views.Chat.AttachmentGallery"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              x:Name="Root" Focusable="False">
     <UserControl.Resources>
         <ContextMenu x:Key="AttachmentMenu" x:Shared="False">
-            <MenuItem Header="打开" Command="{Binding OpenCommand}" />
-            <MenuItem Header="另存为…" Command="{Binding SaveAsCommand}" />
-            <MenuItem Header="在资源管理器中显示" Command="{Binding RevealCommand}" />
-            <MenuItem Header="复制路径" Command="{Binding CopyPathCommand}" />
+            <MenuItem Header="{loc:T Chat.0058}" Command="{Binding OpenCommand}" />
+            <MenuItem Header="{loc:T Chat.0533}" Command="{Binding SaveAsCommand}" />
+            <MenuItem Header="{loc:T Chat.0059}" Command="{Binding RevealCommand}" />
+            <MenuItem Header="{loc:T Chat.0060}" Command="{Binding CopyPathCommand}" />
         </ContextMenu>
 
         <ContextMenu x:Key="WebAttachmentMenu" x:Shared="False">
-            <MenuItem Header="在独立窗口中放大预览" Command="{Binding PreviewCommand}" />
-            <MenuItem Header="在独立窗口中查看源码" Command="{Binding ViewSourceCommand}" />
-            <MenuItem Header="在默认浏览器中打开" Command="{Binding OpenExternalCommand}"
+            <MenuItem Header="{loc:T Chat.0534}" Command="{Binding PreviewCommand}" />
+            <MenuItem Header="{loc:T Chat.0535}" Command="{Binding ViewSourceCommand}" />
+            <MenuItem Header="{loc:T Chat.0536}" Command="{Binding OpenExternalCommand}"
                       Visibility="{Binding CanOpenExternal, Converter={StaticResource VisibleWhen}}" />
-            <MenuItem Header="另存完整作品…" Command="{Binding SaveArtifactFolderCommand}"
+            <MenuItem Header="{loc:T Chat.0537}" Command="{Binding SaveArtifactFolderCommand}"
                       Visibility="{Binding IsWebArtifact, Converter={StaticResource VisibleWhen}}" />
-            <MenuItem Header="另存为…" Command="{Binding SaveAsCommand}"
+            <MenuItem Header="{loc:T Chat.0533}" Command="{Binding SaveAsCommand}"
                       Visibility="{Binding CanOpenExternal, Converter={StaticResource VisibleWhen}}" />
-            <MenuItem Header="在资源管理器中显示" Command="{Binding RevealCommand}" />
-            <MenuItem Header="复制路径" Command="{Binding CopyPathCommand}" />
+            <MenuItem Header="{loc:T Chat.0059}" Command="{Binding RevealCommand}" />
+            <MenuItem Header="{loc:T Chat.0060}" Command="{Binding CopyPathCommand}" />
         </ContextMenu>
 
         <Style x:Key="TileButton" TargetType="Button">
@@ -243,16 +244,16 @@
         <!-- 图片网格 -->
         <DockPanel x:Name="ImageArea" Margin="0,6,0,0" Visibility="Collapsed">
             <StackPanel x:Name="Pager" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,0,0" Visibility="Collapsed">
-                <Button x:Name="PrevButton" Style="{StaticResource PagerButton}" Click="OnPrevious" AutomationProperties.Name="上一批图片">
+                <Button x:Name="PrevButton" Style="{StaticResource PagerButton}" Click="OnPrevious" AutomationProperties.Name="{loc:T Chat.0538}">
                     <controls:HubIcon Kind="ChevronLeft" Width="11" Height="11" />
                 </Button>
                 <TextBlock x:Name="PageText" FontSize="11.5" FontFamily="{StaticResource Font.Code}" Margin="2,0" VerticalAlignment="Center"
                            Foreground="{DynamicResource Brush.TextMuted}" />
-                <Button x:Name="NextButton" Style="{StaticResource PagerButton}" Click="OnNext" AutomationProperties.Name="下一批图片">
+                <Button x:Name="NextButton" Style="{StaticResource PagerButton}" Click="OnNext" AutomationProperties.Name="{loc:T Chat.0539}">
                     <controls:HubIcon Kind="ChevronRight" Width="11" Height="11" />
                 </Button>
             </StackPanel>
-            <ItemsControl x:Name="ImageTiles" Focusable="False" AutomationProperties.Name="图片">
+            <ItemsControl x:Name="ImageTiles" Focusable="False" AutomationProperties.Name="{loc:T Chat.0540}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                         <StackPanel Orientation="Horizontal" />
@@ -275,7 +276,7 @@
         </DockPanel>
 
         <!-- HTML / .hhweb 内嵌渲染预览卡片（默认显示隔离渲染界面，右上角切换界面/源码，支持下载/另存作品与独立窗口放大） -->
-        <ItemsControl x:Name="WebCards" Margin="0,6,0,0" Focusable="False" Visibility="Collapsed" AutomationProperties.Name="网页作品">
+        <ItemsControl x:Name="WebCards" Margin="0,6,0,0" Focusable="False" Visibility="Collapsed" AutomationProperties.Name="{loc:T Chat.0303}">
             <ItemsControl.ItemTemplate>
                 <DataTemplate>
                     <Border x:Name="WebCardFrame" Margin="0,0,0,8" CornerRadius="10" MinWidth="320" MaxWidth="520"
@@ -299,9 +300,9 @@
                                                 Background="{DynamicResource Brush.Surface.Sunken}"
                                                 BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
                                             <StackPanel Orientation="Horizontal">
-                                                <Button x:Name="WebCardPreviewTabButton" Content="界面"
+                                                <Button x:Name="WebCardPreviewTabButton" Content="{loc:T Chat.0541}"
                                                         Command="{Binding ShowInlinePreviewCommand}"
-                                                        ToolTip="显示隔离渲染界面" AutomationProperties.Name="切换为界面">
+                                                        ToolTip="{loc:T Chat.0542}" AutomationProperties.Name="{loc:T Chat.0543}">
                                                     <Button.Style>
                                                         <Style TargetType="Button" BasedOn="{StaticResource WebCardSegmentButton}">
                                                             <Style.Triggers>
@@ -315,9 +316,9 @@
                                                         </Style>
                                                     </Button.Style>
                                                 </Button>
-                                                <Button x:Name="WebCardSourceTabButton" Content="源码"
+                                                <Button x:Name="WebCardSourceTabButton" Content="{loc:T Chat.0544}"
                                                         Command="{Binding ShowInlineSourceCommand}"
-                                                        ToolTip="查看只读源码" AutomationProperties.Name="切换为源码">
+                                                        ToolTip="{loc:T Chat.0545}" AutomationProperties.Name="{loc:T Chat.0546}">
                                                     <Button.Style>
                                                         <Style TargetType="Button" BasedOn="{StaticResource WebCardSegmentButton}">
                                                             <Style.Triggers>
@@ -336,22 +337,22 @@
 
                                         <!-- 下载 / 另存完整作品（.hhweb 不暴露原始打包文件） -->
                                         <Button x:Name="WebSaveArtifactButton" Style="{StaticResource WebCardHeaderIconButton}" Margin="0,0,2,0"
-                                                Click="OnWebSaveArtifactClick" ToolTip="另存完整作品到本地文件夹"
-                                                AutomationProperties.Name="另存完整作品"
+                                                Click="OnWebSaveArtifactClick" ToolTip="{loc:T Chat.0547}"
+                                                AutomationProperties.Name="{loc:T Preview.0090}"
                                                 Visibility="{Binding IsWebArtifact, Converter={StaticResource VisibleWhen}}">
                                             <controls:HubIcon Kind="Download" Width="13.5" Height="13.5" />
                                         </Button>
                                         <Button x:Name="WebSaveAsButton" Style="{StaticResource WebCardHeaderIconButton}" Margin="0,0,2,0"
-                                                Click="OnWebSaveAsClick" ToolTip="下载 / 另存 HTML 文件"
-                                                AutomationProperties.Name="另存为"
+                                                Click="OnWebSaveAsClick" ToolTip="{loc:T Chat.0548}"
+                                                AutomationProperties.Name="{loc:T Ui.0014}"
                                                 Visibility="{Binding CanOpenExternal, Converter={StaticResource VisibleWhen}}">
                                             <controls:HubIcon Kind="Download" Width="13.5" Height="13.5" />
                                         </Button>
 
                                         <!-- 独立窗口放大 / 交互预览 -->
                                         <Button x:Name="WebPopOutButton" Style="{StaticResource WebCardHeaderIconButton}"
-                                                Click="OnWebPopOutClick" ToolTip="在独立窗口中放大与交互预览"
-                                                AutomationProperties.Name="独立窗口放大">
+                                                Click="OnWebPopOutClick" ToolTip="{loc:T Chat.0549}"
+                                                AutomationProperties.Name="{loc:T Chat.0550}">
                                             <controls:HubIcon Kind="PopOut" Width="13.5" Height="13.5" />
                                         </Button>
                                     </StackPanel>
@@ -381,7 +382,7 @@
                                         <Border DockPanel.Dock="Bottom" Height="24" Padding="10,0"
                                                 BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0">
                                             <DockPanel>
-                                                <TextBlock DockPanel.Dock="Right" Text="静态隔离 · 点击独立窗交互" FontSize="10.5"
+                                                <TextBlock DockPanel.Dock="Right" Text="{loc:T Chat.0551}" FontSize="10.5"
                                                            Margin="8,0,0,0" VerticalAlignment="Center"
                                                            Foreground="{DynamicResource Brush.TextSubtle}" />
                                                 <TextBlock x:Name="WebCardSubtitleText" Text="{Binding WebCardSubtitle}" FontSize="11"
@@ -390,7 +391,7 @@
                                             </DockPanel>
                                         </Border>
                                         <Button x:Name="WebCardCanvasButton" Style="{StaticResource WebCardCanvasButtonStyle}"
-                                                Click="OnWebCanvasPreviewClick" ToolTip="点击在独立窗口中放大或切换交互模式"
+                                                Click="OnWebCanvasPreviewClick" ToolTip="{loc:T Chat.0552}"
                                                 AutomationProperties.Name="{Binding AccessibleName}">
                                             <Border Background="#FFFFFF" ClipToBounds="True">
                                                 <Image x:Name="WebCardPreviewImage" Source="{Binding InlinePreviewImage}"
@@ -408,7 +409,7 @@
                                             <controls:HubIcon Kind="Refresh" Width="18" Height="18" HorizontalAlignment="Center" Margin="0,0,0,8"
                                                               Foreground="{DynamicResource Brush.AccentStrong}"
                                                               behaviors:WorkMotion.Spin="{Binding IsInlinePreviewLoading}" />
-                                            <TextBlock Text="正在生成隔离网页预览…" FontSize="12" HorizontalAlignment="Center"
+                                            <TextBlock Text="{loc:T Chat.0553}" FontSize="12" HorizontalAlignment="Center"
                                                        Foreground="{DynamicResource Brush.TextMuted}" />
                                             <TextBlock Text="{Binding WebCardSubtitle}" FontSize="11" Margin="0,4,0,0" HorizontalAlignment="Center"
                                                        Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis" MaxWidth="340" />
@@ -425,11 +426,11 @@
                                                        Foreground="{DynamicResource Brush.TextSubtle}"
                                                        Visibility="{Binding HasInlinePreviewNotice, Converter={StaticResource CollapsedWhen}}" />
                                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0">
-                                                <Button Style="{StaticResource WebCardMiniButton}" Content="重试渲染" Margin="0,0,6,0"
+                                                <Button Style="{StaticResource WebCardMiniButton}" Content="{loc:T Chat.0554}" Margin="0,0,6,0"
                                                         Command="{Binding RetryInlinePreviewCommand}" />
-                                                <Button Style="{StaticResource WebCardMiniButton}" Content="查看源码" Margin="0,0,6,0"
+                                                <Button Style="{StaticResource WebCardMiniButton}" Content="{loc:T Chat.0555}" Margin="0,0,6,0"
                                                         Command="{Binding ShowInlineSourceCommand}" />
-                                                <Button Style="{StaticResource WebCardMiniButton}" Content="独立窗口打开"
+                                                <Button Style="{StaticResource WebCardMiniButton}" Content="{loc:T Chat.0556}"
                                                         Click="OnWebCanvasPreviewClick" />
                                             </StackPanel>
                                         </StackPanel>
@@ -458,7 +459,7 @@
                                                  Background="Transparent" BorderThickness="0"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                                  ScrollViewer.VerticalScrollBarVisibility="Disabled"
-                                                 AutomationProperties.Name="选择作品文件">
+                                                 AutomationProperties.Name="{loc:T Chat.0557}">
                                             <ListBox.ItemsPanel>
                                                 <ItemsPanelTemplate>
                                                     <StackPanel Orientation="Horizontal" />
@@ -481,11 +482,11 @@
                                                            Foreground="{DynamicResource Brush.TextSubtle}"
                                                            Visibility="{Binding HasInlineCopyFeedback, Converter={StaticResource VisibleWhen}}" />
                                                 <Button x:Name="WebCardCopySourceButton" Style="{StaticResource WebCardMiniButton}"
-                                                        Command="{Binding CopyInlineSourceCommand}" ToolTip="复制当前文件源码"
-                                                        AutomationProperties.Name="复制源码">
+                                                        Command="{Binding CopyInlineSourceCommand}" ToolTip="{loc:T Chat.0558}"
+                                                        AutomationProperties.Name="{loc:T Chat.0559}">
                                                     <StackPanel Orientation="Horizontal">
                                                         <controls:HubIcon Kind="Copy" Width="11" Height="11" Margin="0,0,4,0" />
-                                                        <TextBlock Text="复制" VerticalAlignment="Center" />
+                                                        <TextBlock Text="{loc:T Chat.0024}" VerticalAlignment="Center" />
                                                     </StackPanel>
                                                 </Button>
                                             </StackPanel>
@@ -497,7 +498,7 @@
 
                                     <!-- 源码内容 / 加载 / 二进制提示 -->
                                     <Grid>
-                                        <TextBlock Text="正在读取源码…" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                        <TextBlock Text="{loc:T Chat.0560}" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource Brush.TextMuted}"
                                                    Visibility="{Binding IsInlineSourceLoading, Converter={StaticResource VisibleWhen}}" />
                                         <TextBlock x:Name="WebCardSourceNoticeText" Text="{Binding InlineSourceNotice}" FontSize="12"
@@ -512,7 +513,7 @@
                                                  CaretBrush="{DynamicResource Brush.Text}"
                                                  HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
                                                  Visibility="{Binding HasInlineSourceNotice, Converter={StaticResource CollapsedWhen}}"
-                                                 AutomationProperties.Name="内嵌只读源码" />
+                                                 AutomationProperties.Name="{loc:T Chat.0561}" />
                                     </Grid>
                                 </DockPanel>
                             </Grid>
@@ -526,7 +527,7 @@
         <Border x:Name="FileArea" Margin="0,6,0,0" CornerRadius="10" Padding="2" MaxWidth="420" HorizontalAlignment="Left"
                 Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Visibility="Collapsed">
             <ScrollViewer MaxHeight="168" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                <ItemsControl x:Name="FileRows" Focusable="False" AutomationProperties.Name="文件">
+                <ItemsControl x:Name="FileRows" Focusable="False" AutomationProperties.Name="{loc:T Background.0052}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
                             <Button Style="{StaticResource FileRowButton}" Command="{Binding OpenCommand}" AutomationProperties.Name="{Binding AccessibleName}"

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { msg } from '../../common/locale.mjs';
 
 const fault = () => Object.assign(new Error('QUOTA_UNAVAILABLE'), { code: 'unavailable' });
 const plans = new Set(['free', 'go', 'plus', 'pro', 'prolite', 'promax', 'team', 'self_serve_business_prolite',
@@ -22,7 +23,8 @@ export function codexQuotaSnapshot(response, now = new Date().toISOString()) {
   for (const [key, bucket] of buckets) {
     if (!bucket || typeof bucket !== 'object') throw fault();
     const prefix = key === 'codex' ? 'codex' : `bucket_${createHash('sha256').update(key).digest('hex').slice(0, 20)}`;
-    const extra = buckets.length > 1 && key !== 'codex' ? ` · ${meters.length + 1}` : '';
+    const subject = buckets.length > 1 && key !== 'codex' ? String(meters.length + 1) : null;
+    const extra = subject ? ` · ${subject}` : '';
     for (const slot of ['primary', 'secondary']) {
       const window = bucket[slot];
       if (window == null) continue;
@@ -30,8 +32,16 @@ export function codexQuotaSnapshot(response, now = new Date().toISOString()) {
       const seconds = Number.isSafeInteger(window.windowDurationMins) && window.windowDurationMins > 0
         && window.windowDurationMins <= 527040 ? window.windowDurationMins * 60 : null;
       const resets = timestamp(window.resetsAt);
-      const label = seconds === 18000 ? '5 小时' : seconds === 604800 ? '本周' : slot === 'primary' ? '主要额度' : '次要额度';
+      const label = seconds === 18000 ? msg('5 小时', '5h')
+        : seconds === 604800 ? msg('本周', 'Weekly')
+        : slot === 'primary' ? msg('主要额度', 'Primary quota')
+        : msg('次要额度', 'Secondary quota');
+      const labelKey = seconds === 18000 ? 'five_hours'
+        : seconds === 604800 ? 'weekly'
+        : slot === 'primary' ? 'primary_quota'
+        : 'secondary_quota';
       meters.push({ id: `${prefix}_${slot}`, label: label + extra,
+        label_key: labelKey, ...(subject ? { label_subject: subject } : {}),
         kind: seconds !== null && seconds >= 86400 ? 'period' : 'window', unit: 'percent',
         remaining: (100 - window.usedPercent).toFixed(12).replace(/\.?0+$/, '') || '0', quality: 'reported',
         ...(seconds !== null ? { window_seconds: seconds } : {}), ...(resets ? { resets_at: resets } : {}) });
@@ -40,8 +50,10 @@ export function codexQuotaSnapshot(response, now = new Date().toISOString()) {
     if (credits && credits.unlimited === false) {
       const balance = decimal(credits.balance);
       // `hasCredits=false` does not prove a zero balance; unknown stays unknown.
-      meters.push({ id: `${prefix}_credits`, label: '积分' + extra, kind: 'credits', unit: 'credits',
-        unit_label: '积分', remaining: balance, quality: 'reported' });
+      meters.push({ id: `${prefix}_credits`, label: msg('积分', 'Credits') + extra,
+        label_key: 'credits', ...(subject ? { label_subject: subject } : {}),
+        kind: 'credits', unit: 'credits',
+        unit_label: msg('积分', 'credits'), remaining: balance, quality: 'reported' });
     }
   }
   // The Hub limit is 16. Keep the native order deterministically, without fabricating totals.

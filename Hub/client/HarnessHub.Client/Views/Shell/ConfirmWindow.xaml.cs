@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Threading;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Shell;
 
@@ -62,7 +63,7 @@ public partial class ConfirmWindow : Window
     private void OnModelChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName != nameof(DeleteConfirmViewModel.IsBusy)) return;
-        ConfirmButtonText.Text = model.IsBusy ? request.BusyText : request.ConfirmText;
+        ConfirmButtonText.Text = model.IsBusy ? (request.BusyText ?? Loc.T("Ui.0157")) : request.ConfirmText;
     }
 
     private void OnCancel(object sender, RoutedEventArgs args)

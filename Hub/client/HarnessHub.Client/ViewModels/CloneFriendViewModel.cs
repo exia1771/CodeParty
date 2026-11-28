@@ -9,6 +9,7 @@ using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -27,7 +28,7 @@ public sealed record CloneModelChoice(string? Provider, string? ModelId, IReadOn
     public bool IsNativeDefault => string.IsNullOrWhiteSpace(ModelId);
 
     public string DisplayLabel => IsNativeDefault
-        ? "沿用接入端默认模型"
+        ? Loc.T("Member.0005")
         : string.IsNullOrWhiteSpace(Provider) ? ModelId! : $"{Provider} / {ModelId}";
 
     public string Subtitle => SourceTag is { Length: > 0 } ? $"{DisplayLabel} · {SourceTag}" : DisplayLabel;
@@ -93,7 +94,7 @@ public sealed class CloneFriendViewModel : ObservableObject
 
     public string SourceName => preview?.SourceName ?? sourceMember.Name;
     public string BranchTitle { get; }
-    public string HeaderSubtitle => $"基于「{SourceName}」当前分支有效配置创建独立临时好友（仅在「{BranchTitle}」可见）";
+    public string HeaderSubtitle => Loc.F("Member.0006", SourceName, BranchTitle);
 
     public bool IsLoading
     {
@@ -122,7 +123,7 @@ public sealed class CloneFriendViewModel : ObservableObject
         }
     }
 
-    public string CreateButtonText => IsCreating ? "正在创建并启动…" : "创建并加入当前分支";
+    public string CreateButtonText => IsCreating ? Loc.T("Member.0007") : Loc.T("Member.0008");
 
     public string? Error
     {
@@ -160,8 +161,8 @@ public sealed class CloneFriendViewModel : ObservableObject
 
     public bool PromptOverrideAllowed => preview?.PromptOverrideAllowed ?? true;
     public string PromptHint => PromptOverrideAllowed
-        ? "已预填源好友的补充提示词/偏好；留空可清除个人补充提示，沿用上方角色基础提示。"
-        : "当前角色/服务端限制个人提示覆盖，创建后将主要沿用角色基础提示。";
+        ? Loc.T("Member.0009")
+        : Loc.T("Member.0010");
 
     public IReadOnlyList<CloneRoleChoice> Roles
     {
@@ -237,7 +238,7 @@ public sealed class CloneFriendViewModel : ObservableObject
 
     public string PermissionsSummary => preview is { Permissions.Count: > 0 }
         ? string.Join(" · ", preview.Permissions)
-        : "无特殊执行权限";
+        : Loc.T("Member.0011");
 
     public bool ShowThoughts => preview?.ShowThoughts ?? sourceMember.ShowThoughts;
     public IReadOnlyList<string> Warnings => preview?.Warnings ?? [];
@@ -249,9 +250,9 @@ public sealed class CloneFriendViewModel : ObservableObject
         get
         {
             var parts = new List<string>();
-            if (!string.IsNullOrWhiteSpace(RolePromptText)) parts.Add($"角色：{RolePromptText!.Trim()}");
-            if (!string.IsNullOrWhiteSpace(Prompt)) parts.Add($"个人补充：{Prompt.Trim()}");
-            return parts.Count > 0 ? string.Join(Environment.NewLine + Environment.NewLine, parts) : "（未设置角色或个人提示词）";
+            if (!string.IsNullOrWhiteSpace(RolePromptText)) parts.Add(Loc.F("Member.0012", RolePromptText!.Trim()));
+            if (!string.IsNullOrWhiteSpace(Prompt)) parts.Add(Loc.F("Member.0013", Prompt.Trim()));
+            return parts.Count > 0 ? string.Join(Environment.NewLine + Environment.NewLine, parts) : Loc.T("Member.0014");
         }
     }
 
@@ -268,7 +269,7 @@ public sealed class CloneFriendViewModel : ObservableObject
         if (sourceMember.MembershipId is not { } membershipId)
         {
             IsLoading = false;
-            Error = "该好友当前没有有效的群成员身份，无法克隆。";
+            Error = Loc.T("Member.0015");
             return;
         }
 
@@ -346,9 +347,9 @@ public sealed class CloneFriendViewModel : ObservableObject
                 && (item.Provider is null || loaded.Model.Provider is null || string.Equals(item.Provider, loaded.Model.Provider, StringComparison.Ordinal)));
             var sourceLabel = loaded.Model.Source switch
             {
-                RouteModelSources.Override => "分支已选",
-                RouteModelSources.Connector => "好友默认",
-                _ => "当前有效"
+                RouteModelSources.Override => Loc.T("Member.0016"),
+                RouteModelSources.Connector => Loc.T("Member.0017"),
+                _ => Loc.T("Member.0018")
             };
             if (matchIndex >= 0)
             {
@@ -364,7 +365,7 @@ public sealed class CloneFriendViewModel : ObservableObject
         }
         if (loaded.Model is null && !modelChoices.Any(item => item.IsNativeDefault))
         {
-            modelChoices.Insert(0, new CloneModelChoice(null, null, [], [], "默认配置"));
+            modelChoices.Insert(0, new CloneModelChoice(null, null, [], [], Loc.T("Member.0019")));
         }
 
         Models = modelChoices;
@@ -420,9 +421,9 @@ public sealed class CloneFriendViewModel : ObservableObject
 
     private static string FormatSpeed(string tier) => tier switch
     {
-        ModelServiceTiers.Fast => "Fast（快速）",
-        ModelServiceTiers.Ultrafast => "Ultrafast（极速）",
-        ModelServiceTiers.Standard => "Standard（标准）",
+        ModelServiceTiers.Fast => Loc.T("Member.0020"),
+        ModelServiceTiers.Ultrafast => Loc.T("Member.0021"),
+        ModelServiceTiers.Standard => Loc.T("Member.0022"),
         _ => tier
     };
 
@@ -495,9 +496,9 @@ public sealed class CloneFriendViewModel : ObservableObject
     private static string DescribeCloneError(Exception exception) => exception switch
     {
         HarnessHubBusinessException { Code: BusinessErrorCodes.BranchConflict } =>
-            "当前会话分支刚有变化，请点击“刷新预览”或重新打开弹窗后再试。",
+            Loc.T("Member.0023"),
         HarnessHubBusinessException { Code: BusinessErrorCodes.NotFound } =>
-            "这个分支或好友已不存在，无法克隆。",
+            Loc.T("Member.0024"),
         HarnessHubBusinessException business => business.Message,
         _ => UiError.From(exception).Message
     };

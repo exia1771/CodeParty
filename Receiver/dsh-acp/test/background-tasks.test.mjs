@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AcpWorkAdapter } from '../src/work-activity.mjs';
+import { msg } from '../../common/locale.mjs';
 import { WorkLog } from '../../common/work-log.mjs';
 import { secretRedactor } from '../../common/secret-redaction.mjs';
 import { parseBackgroundJob, parseSubagentOperation } from '../src/background-jobs.mjs';
@@ -68,7 +69,7 @@ test('subagent start: description, prompt, model and preset; before any plan; su
   const task = h.byId('sub-7f3a');
   assert.deepEqual([task.kind, task.title, task.detail, task.model, task.agent_label, task.status],
     ['subagent', 'Inspect parser code', 'FAKE-PROMPT look at the parser [REDACTED]', 'fake-flash', 'explorer', 'running']);
-  assert.deepEqual([task.activity_count, task.latest_activity], [1, '子任务已启动']);
+  assert.deepEqual([task.activity_count, task.latest_activity], [1, msg('子任务已启动', 'Subagent started')]);
   assert.equal(h.work.snapshot().plan.length, 0);
   // The tool call itself stays an ordinary (unattributed, no plan) work item: no step.
   assert.deepEqual(h.work.snapshot().steps, []);
@@ -121,7 +122,7 @@ test('background bash, a promoted foreground command and job_output / job_kill /
     ['job-1', 'command', 'Build and test', 'npm run build\nnpm test', 'running'],
     ['job-2', 'command', 'Start-Sleep 600', 'Start-Sleep 600', 'running'],
   ]);
-  assert.deepEqual([h.byId('job-1').activity_count, h.byId('job-1').latest_activity], [1, '后台命令已启动']);
+  assert.deepEqual([h.byId('job-1').activity_count, h.byId('job-1').latest_activity], [1, msg('后台命令已启动', 'Background command started')]);
   h.advance(2000);
   let result = h.call('o1', 'job_output', { job_id: 'job-1', wait: false }, `FAKE line 1\nFAKE line 2 ${FAKE_TOKEN}\n[status: running]`);
   assert.equal(result.urgent, false);
@@ -146,7 +147,7 @@ test('background bash, a promoted foreground command and job_output / job_kill /
   assert.equal(h.byId('job-unknown'), undefined);
   h.call('k1', 'job_kill', { job_id: 'job-2' }, 'killed job-2');
   assert.equal(h.byId('job-2').status, 'cancelled');
-  assert.deepEqual([h.byId('job-2').activity_count, h.byId('job-2').latest_activity], [2, '任务已请求停止']);
+  assert.deepEqual([h.byId('job-2').activity_count, h.byId('job-2').latest_activity], [2, msg('任务已请求停止', 'Task stop requested')]);
   // A later kill of a finished job keeps its first end.
   h.call('k2', 'job_kill', { job_id: 'job-1' }, 'killed job-1');
   assert.equal(h.byId('job-1').status, 'completed');
@@ -308,11 +309,11 @@ test('native subagent activations finish by exact child ID and can reopen for fu
   assert.equal(h.adapter.applyBackgroundJob({ ...start, runId: 'run-2' }).changed, true);
   assert.equal(h.byId('sub-1').status, 'running');
   assert.equal(h.byId('sub-1').activity_count, 3, 'a valid new activation records one state activity');
-  assert.equal(h.byId('sub-1').latest_activity, '任务状态：running');
+  assert.equal(h.byId('sub-1').latest_activity, msg('任务状态：running', 'Task status: running'));
   assert.equal(h.adapter.applyBackgroundJob({ ...start, runId: undefined, status: 'completed' }).changed, false,
     'an older restore snapshot cannot finish a newly started activation');
   assert.equal(h.byId('sub-1').activity_count, 3, 'a stale restore snapshot cannot fabricate activity');
-  assert.equal(h.byId('sub-1').latest_activity, '任务状态：running');
+  assert.equal(h.byId('sub-1').latest_activity, msg('任务状态：running', 'Task status: running'));
   assert.equal(h.adapter.applyBackgroundJob({ ...start, runId: 'run-2', status: 'killed' }).urgent, true);
   assert.equal(h.byId('sub-1').status, 'cancelled');
   assert.equal(h.byId('sub-2').status, 'running');

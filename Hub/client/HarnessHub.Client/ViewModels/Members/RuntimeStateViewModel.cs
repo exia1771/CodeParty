@@ -1,6 +1,7 @@
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Contracts.Telemetry;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -21,14 +22,14 @@ public abstract class RuntimeStateViewModel : ObservableObject
 
     public string ModelName => (Snapshot.Model.DisplayName ?? Snapshot.Model.Id) is { } name
         ? HarnessHub.Client.Presentation.ModelLabel.Of(Snapshot.Model.Provider, name)
-        : "模型未知";
+        : Loc.T("Usage.0124");
 
     public string ModelBasisText => MetricText.ModelBasisLabel(Snapshot.Model.Basis);
 
     public bool IsModelConfiguredOnly => Snapshot.Model.Basis != ModelBasis.Effective;
 
     public string? ConfiguredModelNote => Snapshot.ConfiguredModelName is { } configured && configured != ModelName
-        ? $"配置为 {configured}"
+        ? Loc.F("Member.0108", configured)
         : null;
 
     public string ReasoningText => MetricText.ReasoningText(Snapshot.Reasoning);
@@ -36,14 +37,14 @@ public abstract class RuntimeStateViewModel : ObservableObject
     /// <summary>Model name with its basis, so a configured or unconfirmed value never reads as effective.</summary>
     public string ModelLabel => Snapshot.Model.Basis switch
     {
-        ModelBasis.Configured => $"{ModelName}（配置）",
-        ModelBasis.Unknown => $"{ModelName}（未确认）",
+        ModelBasis.Configured => Loc.F("Usage.0028", ModelName),
+        ModelBasis.Unknown => Loc.F("Usage.0029", ModelName),
         _ => ModelName
     };
 
     public string ModelSummary => Snapshot.Reasoning.Basis is ReasoningBasis.Unsupported or ReasoningBasis.NotApplicable
         || Snapshot.Reasoning.EffortRaw is null
-        ? $"{ModelLabel} · 思考级别{ReasoningText}"
+        ? Loc.F("Member.0472", ModelLabel, ReasoningText)
         : $"{ModelLabel} · {ReasoningText}";
 
     public string ActivityText => MetricText.ActivityLabel(Snapshot.Activity.State);
@@ -56,7 +57,7 @@ public abstract class RuntimeStateViewModel : ObservableObject
         get
         {
             var line = ActivitySummary is null ? ActivityText : $"{ActivityText} · {ActivitySummary}";
-            return Snapshot.IsUnavailable ? $"暂时联系不上 · 最后上报：{line}" : line;
+            return Snapshot.IsUnavailable ? Loc.F("Member.0473", line) : line;
         }
     }
 
@@ -79,7 +80,7 @@ public abstract class RuntimeStateViewModel : ObservableObject
         ? (MetricText.IsContextApproximate(Snapshot.Context) ? "≈" : string.Empty) + (ratio is > 0 and < 0.01 ? "<1%" : $"{Math.Round(ratio * 100)}%")
         : "?";
 
-    public string ContextAccessibleText => HasContextRatio ? $"上下文占用 {ContextText}，{ContextPercentText}" : $"上下文 {ContextText}";
+    public string ContextAccessibleText => HasContextRatio ? Loc.F("Member.0474", ContextText, ContextPercentText) : Loc.F("Member.0189", ContextText);
 
     public bool IsContextOverWindow => Snapshot.Context.UsedTokens.Value is { } used
         && Snapshot.Context.WindowTokens.Value is { } window && used > window;
@@ -90,34 +91,34 @@ public abstract class RuntimeStateViewModel : ObservableObject
         {
             var parts = new List<string>
             {
-                $"已用 {MetricText.TokensFull(Snapshot.Context.UsedTokens)}",
+                Loc.F("Member.0475", MetricText.TokensFull(Snapshot.Context.UsedTokens)),
                 Snapshot.Context.WindowTokens.Value is null
-                    ? "窗口未知，不显示比例"
-                    : $"窗口 {MetricText.TokensFull(new CounterValue { Value = Snapshot.Context.WindowTokens.Value, Quality = Snapshot.Context.WindowTokens.Quality })}"
+                    ? Loc.T("Member.0476")
+                    : Loc.F("Member.0477", MetricText.TokensFull(new CounterValue { Value = Snapshot.Context.WindowTokens.Value, Quality = Snapshot.Context.WindowTokens.Quality }))
             };
             if (Snapshot.Context.WindowTokens.Quality == MetricQuality.Configured)
             {
-                parts.Add("窗口为配置值，未确认");
+                parts.Add(Loc.T("Member.0478"));
             }
             else if (Snapshot.Context.WindowTokens.Quality == MetricQuality.Estimated ||
                      Snapshot.Context.Basis == ContextBasis.EstimatedWindow && !MetricText.UsesCodexContextBaseline(Snapshot.Context))
             {
-                parts.Add("窗口为估算值");
+                parts.Add(Loc.T("Member.0479"));
             }
 
             if (MetricText.UsesCodexContextBaseline(Snapshot.Context) && HasContextRatio)
             {
-                parts.Add("比例按 Codex 状态栏口径扣除 12k token 基线");
+                parts.Add(Loc.T("Member.0480"));
             }
 
             if (Snapshot.Context.Basis == ContextBasis.Unknown && Snapshot.Context.WindowTokens.Value is not null)
             {
-                parts.Add("占用和窗口口径不同，不显示比例");
+                parts.Add(Loc.T("Member.0481"));
             }
 
             if (Snapshot.Context.CompactionCount is { } compactions)
             {
-                parts.Add($"压缩 {compactions} 次");
+                parts.Add(Loc.F("Member.0482", compactions));
             }
 
             return string.Join(" · ", parts);
@@ -140,7 +141,7 @@ public abstract class RuntimeStateViewModel : ObservableObject
 
     public string UsageCoverageText => MetricText.CoverageLabel(Snapshot.Usage.Coverage);
 
-    public string UsageLine => $"输入 {InputText} · 输出 {OutputText}";
+    public string UsageLine => Loc.F("Usage.0091", InputText, OutputText);
 
     public bool IsTokenDetailExpanded
     {
@@ -158,18 +159,18 @@ public abstract class RuntimeStateViewModel : ObservableObject
 
     public string? CostCompletenessText => Snapshot.CostCompleteness switch
     {
-        CostCompleteness.Partial => "已知小计 · 有部分子 Agent 尚未上报",
-        CostCompleteness.Complete => "该范围已上报完整（不代表平台核实账单）",
+        CostCompleteness.Partial => Loc.T("Member.0483"),
+        CostCompleteness.Complete => Loc.T("Member.0484"),
         _ => null
     };
 
-    public string SourceText => Snapshot.Source ?? "接入方未声明来源";
+    public string SourceText => Snapshot.Source ?? Loc.T("Member.0485");
 
     public bool IsStale => Snapshot.IsStale;
 
     public bool IsUnavailable => Snapshot.IsUnavailable;
 
-    public string UpdatedText => Snapshot.ObservedAt is { } observedAt ? MetricText.UpdatedAt(observedAt, Snapshot.IsStale) : "尚未上报";
+    public string UpdatedText => Snapshot.ObservedAt is { } observedAt ? MetricText.UpdatedAt(observedAt, Snapshot.IsStale) : Loc.T("Member.0282");
 }
 
 public enum CostCompleteness

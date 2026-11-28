@@ -141,6 +141,9 @@ internal static class ReceiverWorkRules
             if (task.ActivityCount is < 0) throw Fail.Validation("activity_count must be null or nonnegative.", field + ".activity_count");
             if (task.ExitCode is not null && task.Kind != ReceiverBackgroundTaskKinds.Command)
                 throw Fail.Validation("exit_code is allowed only on kind=command.", field + ".exit_code");
+            if (task.TitleKey is not null) ValidateKeyIdentifier(task.TitleKey, field + ".title_key");
+            if (task.LatestActivityKey is not null) ValidateKeyIdentifier(task.LatestActivityKey, field + ".latest_activity_key");
+            if (task.ResultKey is not null) ValidateKeyIdentifier(task.ResultKey, field + ".result_key");
             if (task.Operations is { } operations)
                 ValidateTaskOperations(task.Kind, operations, field + ".operations");
         }
@@ -240,6 +243,15 @@ internal static class ReceiverWorkRules
             Single(item.Paths[index], $"{field}.paths[{index}]", 1, ReceiverWorkLimits.MaxPathLength);
         Lines(item.AddedLines, field + ".added_lines");
         Lines(item.RemovedLines, field + ".removed_lines");
+        if (item.SystemLabel is not null) ValidateKeyIdentifier(item.SystemLabel, field + ".system_label");
+        if (item.SystemDetail is not null)
+            Single(item.SystemDetail, field + ".system_detail", 1, 128);
+    }
+
+    private static void ValidateKeyIdentifier(string value, string field)
+    {
+        if (value.Length is 0 or > 64 || !value.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '.' or '-'))
+            throw Fail.Validation($"{field} must be a bounded identifier.", field);
     }
 
     private static void Lines(int? value, string field)

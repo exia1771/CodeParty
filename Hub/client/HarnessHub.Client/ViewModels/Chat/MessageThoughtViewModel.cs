@@ -3,6 +3,7 @@ using System.Windows.Input;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -42,7 +43,7 @@ public sealed class MessageThoughtViewModel : ObservableObject
     public ICommand CopyCommand { get; }
 
     /// <summary>Menu wording for the message's context menu.</summary>
-    public string MenuText => IsExpanded ? "收起思考过程" : "展开思考过程";
+    public string MenuText => IsExpanded ? Loc.T("Chat.0332") : Loc.T("Chat.0333");
 
     public bool IsExpanded
     {
@@ -99,16 +100,16 @@ public sealed class MessageThoughtViewModel : ObservableObject
     }
 
     /// <summary>Shown in the fold while there is no text: loading or why it failed.</summary>
-    public string? PlaceholderText => IsLoading ? "正在读取思考过程…" : Error;
+    public string? PlaceholderText => IsLoading ? Loc.T("Chat.0334") : Error;
 
-    public string SizeText => $"约 {Presentation.MetricText.Readable(charCount)} 字";
+    public string SizeText => Loc.F("Chat.0335", Presentation.MetricText.Readable(charCount));
 
     /// <summary>"思考过程 · 约 1,234 字 · 已截断".</summary>
-    public string ToggleText => truncated ? $"思考过程 · {SizeText} · 已截断" : $"思考过程 · {SizeText}";
+    public string ToggleText => truncated ? Loc.F("Chat.0336", SizeText) : Loc.F("Chat.0337", SizeText);
 
     public string Chevron => IsExpanded ? "" : "";
 
-    public string AccessibleName => $"思考过程，{SizeText}{(truncated ? "，已截断" : string.Empty)}，{(IsExpanded ? "已展开" : "已收起")}";
+    public string AccessibleName => Loc.F("Chat.0339", SizeText, (truncated ? Loc.T("Chat.0338") : string.Empty), (IsExpanded ? Loc.T("Settings.0100") : Loc.T("Settings.0101")));
 
     /// <summary>A newer summary (the receiver re-submitted the same turn): drop a stale text so it is read again.</summary>
     public void Apply(MessageThoughtSummary summary)
@@ -181,8 +182,8 @@ public sealed class MessageThoughtViewModel : ObservableObject
             {
                 // Only fixed wording: a failure must never echo the thinking text.
                 Error = exception is HarnessHubBusinessException { Code: BusinessErrorCodes.NotFound }
-                    ? "这段思考过程已被清除"
-                    : "读取失败，收起后再展开可以重试";
+                    ? Loc.T("Chat.0340")
+                    : Loc.T("Chat.0341");
             }
         }
         finally

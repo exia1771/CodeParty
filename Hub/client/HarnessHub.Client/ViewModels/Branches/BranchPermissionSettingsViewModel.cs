@@ -5,6 +5,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Branches;
 
@@ -52,7 +53,7 @@ public sealed partial class BranchPermissionSettingsViewModel : ObservableObject
     {
         var problems = new List<string>();
         if (writeErrorMode == mode && writeError is not null) problems.Add(ErrorText!);
-        if (readError is not null) problems.Add("暂时读不到最新权限状态：" + readError);
+        if (readError is not null) problems.Add(Loc.T("Settings.0219") + readError);
         else if (!IsReading && DisabledReason is { } disabled) problems.Add(disabled);
         if (UsesReceiverPermissions)
             problems.AddRange(ReceiverProblems(mode));
@@ -70,35 +71,35 @@ public sealed partial class BranchPermissionSettingsViewModel : ObservableObject
 
     private static string ProblemReason(string? code) => code switch
     {
-        "no_connector" => "未选择接入端",
-        "receiver_offline" => "接入端离线",
-        "capability_unreported" => "接入端尚未报告权限能力",
-        "session_permissions_unsupported" => "接入端不支持会话权限",
-        "live_permissions_unsupported" => "接入端不支持原位切换权限，下次开启生效",
-        "unsupported" => "接入端不支持原位切换权限",
-        "session_not_ready" => "会话尚未就绪",
-        "session_closed" => "会话已关闭，下次开启生效",
-        "session_not_opened" => "会话尚未开启，下次开启生效",
-        "permission_unconfirmed" or "native_unconfirmed" or "unconfirmed" => "接入端尚未确认权限",
-        "native_rejected" => "接入端拒绝应用权限",
-        "busy" => "接入端正忙",
-        "state_conflict" => "会话状态已变化",
-        _ => "暂时无法应用权限"
+        "no_connector" => Loc.T("Settings.0210"),
+        "receiver_offline" => Loc.T("Settings.0220"),
+        "capability_unreported" => Loc.T("Settings.0211"),
+        "session_permissions_unsupported" => Loc.T("Settings.0221"),
+        "live_permissions_unsupported" => Loc.T("Settings.0222"),
+        "unsupported" => Loc.T("Settings.0213"),
+        "session_not_ready" => Loc.T("Settings.0223"),
+        "session_closed" => Loc.T("Settings.0224"),
+        "session_not_opened" => Loc.T("Settings.0225"),
+        "permission_unconfirmed" or "native_unconfirmed" or "unconfirmed" => Loc.T("Settings.0226"),
+        "native_rejected" => Loc.T("Settings.0227"),
+        "busy" => Loc.T("Branch.0065"),
+        "state_conflict" => Loc.T("Settings.0228"),
+        _ => Loc.T("Settings.0229")
     };
     internal bool IsPolling => timer.IsEnabled;
     public string? Error => writeError ?? readError;
     public string? ReadError => readError;
-    public string? ErrorText => writeError is not null ? (writeOutcomeUnknown ? "上次保存结果未确认：" : "上次保存失败：") + writeError
-        : readError is null ? null : "暂时读不到最新权限状态：" + readError;
+    public string? ErrorText => writeError is not null ? (writeOutcomeUnknown ? Loc.T("Settings.0230") : Loc.T("Settings.0231")) + writeError
+        : readError is null ? null : Loc.T("Settings.0219") + readError;
     public bool CanEdit => group.CanManageConversation && !isSubmitting && !lifetime.IsCancellationRequested
         && (gateway.SupportsBranchPermissionSettings && Settings is not null
             || UsesReceiverPermissions && ReceiverSnapshotReady && ReceiverTargets().Any(target => target.Problem is null));
-    public string? DisabledReason => !group.CanManageConversation ? "没有管理此会话的权限"
-        : !gateway.HasPermissionMetadata ? "尚未读取到服务权限能力，请检查服务连接"
-        : UsesReceiverPermissions ? !ReceiverSnapshotReady ? "还没读取到会话权限状态"
-            : ReceiverTargets().Any(target => target.Problem is null) ? null : "当前没有可切换权限的好友，具体原因见下方"
-        : !gateway.SupportsBranchPermissionSettings ? "当前服务不支持权限切换，请升级服务"
-        : Settings is null ? "还没读取到会话权限设置" : null;
+    public string? DisabledReason => !group.CanManageConversation ? Loc.T("Settings.0216")
+        : !gateway.HasPermissionMetadata ? Loc.T("Settings.0232")
+        : UsesReceiverPermissions ? !ReceiverSnapshotReady ? Loc.T("Settings.0233")
+            : ReceiverTargets().Any(target => target.Problem is null) ? null : Loc.T("Settings.0234")
+        : !gateway.SupportsBranchPermissionSettings ? Loc.T("Settings.0235")
+        : Settings is null ? Loc.T("Settings.0236") : null;
 
     public void OpenMenu()
     {
@@ -156,7 +157,7 @@ public sealed partial class BranchPermissionSettingsViewModel : ObservableObject
         {
             var result = await gateway.AdminAsync(admin => admin.GetBranchPermissionSettingsAsync(projectId, branch, lifetime.Token));
             if (serial != readSerial || BranchId != branch || gateway.Generation != generation || lifetime.IsCancellationRequested) return;
-            if (result.BranchId != branch) throw new InvalidOperationException("权限设置属于另一个会话分支");
+            if (result.BranchId != branch) throw new InvalidOperationException(Loc.T("Settings.0237"));
             if (settings is null || settingsConnectionGeneration != generation || settings.BranchId != branch || result.Version >= settings.Version)
             {
                 settings = result;
@@ -170,7 +171,7 @@ public sealed partial class BranchPermissionSettingsViewModel : ObservableObject
             if (serial == readSerial && BranchId == branch && gateway.Generation == generation && !lifetime.IsCancellationRequested)
             {
                 if (exception is NotSupportedException) settings = null;
-                readError = exception is NotSupportedException ? "当前服务不支持会话权限设置" : UiError.From(exception).Message;
+                readError = exception is NotSupportedException ? Loc.T("Settings.0238") : UiError.From(exception).Message;
             }
         }
         finally
@@ -188,8 +189,8 @@ public sealed partial class BranchPermissionSettingsViewModel : ObservableObject
     {
         if (lifetime.IsCancellationRequested) return;
         if (isSubmitting) return;
-        if (BranchId != branch) { WriteError("当前会话已变化，请重新打开权限菜单。", membership, permissionMode: mode); return; }
-        if (!CanEdit) { WriteError(DisabledReason ?? "权限设置正在保存", membership, permissionMode: mode); return; }
+        if (BranchId != branch) { WriteError(Loc.T("Settings.0239"), membership, permissionMode: mode); return; }
+        if (!CanEdit) { WriteError(DisabledReason ?? Loc.T("Settings.0215"), membership, permissionMode: mode); return; }
         if (mode is not null && mode is not (ReceiverPermissionModes.WorkspaceWrite or ReceiverPermissionModes.FullAccess)) return;
         if (membership is null && mode is null) return;
         var generation = gateway.Generation;
@@ -197,7 +198,7 @@ public sealed partial class BranchPermissionSettingsViewModel : ObservableObject
         // An unknown-outcome retry keeps its original key/revision. Other old choices must be reopened.
         if (Settings?.Version != expectedVersion && attempt?.Intent != intent)
         {
-            WriteError("权限设置已变化，请重新打开菜单。", membership, permissionMode: mode);
+            WriteError(Loc.T("Settings.0240"), membership, permissionMode: mode);
             return;
         }
         if (attempt is not { } prior || prior.Intent != intent) attempt = (intent, idempotencyKey);
@@ -220,7 +221,7 @@ public sealed partial class BranchPermissionSettingsViewModel : ObservableObject
                     new SetBranchPermissionDefaultCommand { BranchId = branch, PermissionMode = mode!, ExpectedVersion = expectedVersion, ResetMemberOverrides = true },
                     new CommandOptions { IdempotencyKey = requestKey }, lifetime.Token));
             if (BranchId != branch || gateway.Generation != generation || lifetime.IsCancellationRequested) return;
-            if (result.Data.BranchId != branch) throw new InvalidOperationException("权限设置属于另一个会话分支");
+            if (result.Data.BranchId != branch) throw new InvalidOperationException(Loc.T("Settings.0237"));
             if (settings is null || settingsConnectionGeneration != generation || settings.BranchId != branch || result.Data.Version >= settings.Version)
             {
                 settings = result.Data;
@@ -267,8 +268,8 @@ public sealed partial class BranchPermissionSettingsViewModel : ObservableObject
         writeErrorMode = permissionMode ?? Settings?.DefaultPermissionMode;
         writeOutcomeUnknown = outcomeUnknown;
         var name = membership is { } member ? Settings?.Members.FirstOrDefault(item => item.MembershipId == member)?.AgentName : null;
-        var outcome = outcomeUnknown ? "的上次保存结果未确认：" : "保存失败：";
-        publishedError = (name is null ? "会话共同权限" : name + " 的权限") + outcome + message;
+        var outcome = outcomeUnknown ? Loc.T("Settings.0241") : Loc.T("Settings.0242");
+        publishedError = (name is null ? Loc.T("Settings.0243") : name + Loc.T("Settings.0244")) + outcome + message;
         group.BranchNotice = publishedError;
         Changed();
     }

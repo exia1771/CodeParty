@@ -289,3 +289,24 @@ test('CLI lists platform providers and refuses arbitrary download options; offic
     [['download', '--integration', 'codex-app-server', '--source', 'official', '--execute', '--package', 'unrelated'], 'INVALID_ARGUMENT'],
   ]) await assert.rejects(run(...args), error => JSON.parse(error.stdout).code === code);
 });
+
+test('download provider labels and mismatch errors follow explicit language option', async () => {
+  const zhProviders = listProgramProviders(['antigravity'], { platform: 'win32', lang: 'zh-CN' });
+  const enProviders = listProgramProviders(['antigravity'], { platform: 'win32', lang: 'en' });
+  assert.notEqual(zhProviders[0].downloads[0].label, enProviders[0].downloads[0].label);
+  assert.equal(enProviders[0].downloads[0].label, 'Official downloads');
+
+  const cli = fileURLToPath(new URL('../../scripts/harness-updates-cli.mjs', import.meta.url));
+  const runLang = async lang => {
+    try {
+      await exec(process.execPath, [cli, '--lang', lang, 'unknown-cmd'], { windowsHide: true, timeout: 10_000 });
+      assert.fail('expected CLI error');
+    } catch (error) {
+      return JSON.parse(error.stdout);
+    }
+  };
+  const zhOut = await runLang('zh-CN');
+  const enOut = await runLang('en');
+  assert.match(zhOut.message, /未知命令/);
+  assert.match(enOut.message, /Unknown command/);
+});

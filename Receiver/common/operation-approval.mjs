@@ -1,6 +1,7 @@
 // A Hub grant belongs to one delivered source event's current processing attempt.
 // Native decisions, turn ownership and safe action projection remain adapter work.
 import { createHash, randomUUID } from 'node:crypto';
+import { msg } from './locale.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FINGERPRINT = /^[a-f0-9]{32,64}$/;
@@ -33,10 +34,14 @@ export class OperationApproval {
     this.queue = Promise.resolve();
   }
 
-  option(firstFingerprint) {
+  option(firstFingerprint, { displayMetadata = false } = {}) {
     if (!FINGERPRINT.test(firstFingerprint)) throw fault('INVALID_OPERATION_FINGERPRINT');
-    return { option_id: 'operation', label: '批准本次操作', scope: 'operation',
-      description: '允许接收端在处理本条请求时批准后续命令；处理结束、取消、撤销或授权到期即失效，不跨消息或会话。每个命令仍由 Hub 检查授权。',
+    return { option_id: 'operation', label: msg('批准本次操作', 'Approve for this turn'), scope: 'operation',
+      description: msg(
+        '允许接收端在处理本条请求时批准后续命令；处理结束、取消、撤销或授权到期即失效，不跨消息或会话。每个命令仍由 Hub 检查授权。',
+        'Allow the receiver to approve subsequent commands while handling this request; ends when done, cancelled, revoked, or expired, and never spans messages or sessions. Hub still authorizes each command.',
+      ),
+      ...(displayMetadata === true ? { description_key: 'operation' } : {}),
       fingerprint: hash({ receiver_context: this.receiverContext, operation_context: this.context,
         tool: 'command', first_fingerprint: firstFingerprint }) };
   }

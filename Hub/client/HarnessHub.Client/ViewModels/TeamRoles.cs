@@ -3,14 +3,23 @@ using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Admin;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
 /// <summary>A team role as the pickers and the Harness prompt need it. The empty key is 无角色.</summary>
 public sealed record RoleOption(string Key, string DisplayName, string Prompt, IReadOnlyList<string> Permissions)
 {
+    private readonly string displayName = DisplayName;
+
+    public string DisplayName
+    {
+        get => IsNoRole ? Loc.T("Ui.0090") : displayName;
+        init => displayName = value;
+    }
+
     /// <summary>The first choice everywhere: no role, no prompt, no role permissions.</summary>
-    public static RoleOption NoRole { get; } = new(string.Empty, "无", string.Empty, []);
+    public static RoleOption NoRole { get; } = new(string.Empty, string.Empty, string.Empty, []);
 
     public bool IsNoRole => Key.Length == 0;
 
@@ -97,7 +106,7 @@ public sealed class RoleChoice : ObservableObject
 
     public string GroupName => owner.GroupName;
 
-    public string AccessibleName => $"角色：{DisplayName}";
+    public string AccessibleName => Loc.F("Member.0012", DisplayName);
 
     public bool IsSelected
     {

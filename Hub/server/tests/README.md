@@ -1,5 +1,7 @@
 # 服务端测试
 
+**简体中文** ｜ [English](README.en.md) ｜ 返回 Hub 文档：[../../README.md](../../README.md)
+
 当前包含真实 SQLite 文件与 HTTP TestServer 的服务端测试，不使用 EF Core InMemory。
 
 ## 覆盖范围

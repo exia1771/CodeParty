@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
+import { msg } from '../../../common/locale.mjs';
 import { nativeCommand } from '../../../common/native-command.mjs';
 import { access, mkdir, writeFile } from 'node:fs/promises';
 import path, { isAbsolute, posix, win32 } from 'node:path';
@@ -2064,7 +2065,7 @@ export class NativeRuntime extends EventEmitter {
     const safeReason = reason !== command.trim() && !INLINE_APPROVAL_CREDENTIAL.test(reason) && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(reason);
     const description = safeReason && reason.length > 800 ? reason.slice(0, 799).toWellFormed() + '…' : reason;
     return {
-      summary: long ? `${command.slice(0, boundary)}\n…（${split ? '剩余命令' : '完整命令'}见参数摘要）` : command,
+      summary: long ? `${command.slice(0, boundary)}\n…${msg(`（${split ? '剩余命令' : '完整命令'}见参数摘要）`, ` (${split ? 'remainder' : 'full command'} in parameters summary)`)}` : command,
       ...(safeReason && description ? { description } : {}),
       scope,
       ...(long ? { parametersSummary: remainder } : {}),

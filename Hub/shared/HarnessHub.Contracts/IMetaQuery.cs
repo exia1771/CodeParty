@@ -323,6 +323,11 @@ public sealed record MetaEntriesView
     [JsonPropertyName("receiver_message_attachments")]
     public bool ReceiverMessageAttachments { get; init; }
 
+    /// <summary>Opt-in structured system display metadata for cross-end Hub localization.</summary>
+    [JsonPropertyName("receiver_display_metadata")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReceiverDisplayMetadata { get; init; }
+
 }
 
 public sealed record MetaView

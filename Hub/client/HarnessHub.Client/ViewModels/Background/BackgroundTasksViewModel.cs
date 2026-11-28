@@ -4,6 +4,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Background;
 
@@ -57,7 +58,7 @@ public sealed class BackgroundTasksViewModel : ObservableObject
     private List<BackgroundTaskItemViewModel> ordered = [];
     private IReadOnlyList<BackgroundTaskView> source = [];
     private BackgroundTaskFilter filter;
-    private string branchTitle = "当前会话";
+    private string branchTitle = Loc.T("Background.0001");
     private bool isLoading = true;
     private bool loadFailed;
     private bool isStale;
@@ -68,6 +69,11 @@ public sealed class BackgroundTasksViewModel : ObservableObject
     private bool? supportsHistory;
     private Func<BackgroundTaskKey, CancellationToken, Task<BackgroundTaskHistoryView>>? historyLoader;
     private Action<Action>? historyUiMarshaller;
+
+    public BackgroundTasksViewModel()
+    {
+        ObserveLanguage();
+    }
 
     /// <summary>Cards of the current filter, in service order (live running first, then newest started).</summary>
     public ObservableCollection<BackgroundTaskItemViewModel> Visible { get; } = [];
@@ -97,7 +103,7 @@ public sealed class BackgroundTasksViewModel : ObservableObject
     }
 
     /// <summary>Header button tooltip / automation name, e.g. "后台任务（2 个运行中）".</summary>
-    public string ButtonTip => RunningCount > 0 ? $"后台任务（{RunningCount} 个运行中）" : "后台任务";
+    public string ButtonTip => RunningCount > 0 ? Loc.F("Background.0061", RunningCount) : Loc.T("Background.0032");
 
     /// <summary>Some header flyout is open; the poller reads faster while it is.</summary>
     public bool IsOpen => openViewers.Count > 0;
@@ -189,7 +195,7 @@ public sealed class BackgroundTasksViewModel : ObservableObject
 
     public string BranchTitle => branchTitle;
 
-    public string Subtitle => $"「{branchTitle}」· 只显示这个会话";
+    public string Subtitle => Loc.F("Background.0062", branchTitle);
 
     public BackgroundTaskFilter Filter
     {
@@ -214,13 +220,13 @@ public sealed class BackgroundTasksViewModel : ObservableObject
     /// <summary>Last-known "running" and unknown statuses among the finished group: shown honestly in the summary.</summary>
     public int UnconfirmedCount => ordered.Count(item => item.StatusKey is BackgroundTaskText.Unconfirmed or ReceiverWorkItemStatuses.Unknown);
 
-    public string AllSegmentText => $"全部 {TotalCount}";
-    public string RunningSegmentText => $"运行中 {RunningCount}";
-    public string FinishedSegmentText => $"已结束 {FinishedCount}";
+    public string AllSegmentText => Loc.F("Background.0063", TotalCount);
+    public string RunningSegmentText => Loc.F("Background.0064", RunningCount);
+    public string FinishedSegmentText => Loc.F("Background.0065", FinishedCount);
 
-    public string SummaryText => !hasData ? (loadFailed ? "暂时读不到后台任务" : "正在读取…")
-        : ordered.Count == 0 ? "还没有记录"
-        : $"{RunningCount} 个运行中 · {FinishedCount} 个已结束" + (UnconfirmedCount > 0 ? $"（{UnconfirmedCount} 个状态未确认）" : string.Empty);
+    public string SummaryText => !hasData ? (loadFailed ? Loc.T("Background.0066") : Loc.T("Common.Loading"))
+        : ordered.Count == 0 ? Loc.T("Background.0067")
+        : Loc.F("Background.0068", RunningCount, FinishedCount) + (UnconfirmedCount > 0 ? Loc.F("Background.0069", UnconfirmedCount) : string.Empty);
 
     // ---- States ---------------------------------------------------------------------------------------
 
@@ -233,7 +239,7 @@ public sealed class BackgroundTasksViewModel : ObservableObject
     /// <summary>The latest read failed but older data is shown.</summary>
     public bool IsStale => isStale && hasData;
 
-    public string StaleText => "暂时读不到最新状态，显示的是上次读取的内容";
+    public string StaleText => Loc.T("Background.0070");
 
     public bool HasData => hasData;
 
@@ -242,7 +248,7 @@ public sealed class BackgroundTasksViewModel : ObservableObject
     /// <summary>The branch has tasks but none matches the filter.</summary>
     public bool IsFilteredEmpty => hasData && ordered.Count > 0 && Visible.Count == 0;
 
-    public string FilteredEmptyText => filter == BackgroundTaskFilter.Running ? "现在没有运行中的后台任务" : "还没有已结束的后台任务";
+    public string FilteredEmptyText => filter == BackgroundTaskFilter.Running ? Loc.T("Background.0071") : Loc.T("Background.0072");
 
     // ---- Poller entry points (UI thread) ----------------------------------------------------------------
 
@@ -304,7 +310,7 @@ public sealed class BackgroundTasksViewModel : ObservableObject
 
     public void SetTitle(string title)
     {
-        title = string.IsNullOrWhiteSpace(title) ? "当前会话" : title;
+        title = string.IsNullOrWhiteSpace(title) ? Loc.T("Background.0001") : title;
         if (branchTitle == title) return;
         branchTitle = title;
         OnPropertyChanged(nameof(BranchTitle));

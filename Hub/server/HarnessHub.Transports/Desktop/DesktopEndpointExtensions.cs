@@ -50,15 +50,30 @@ public static class DesktopEndpointExtensions
     // Desktop responses can nest these DTOs inside snapshots, search results, threads, command results and message receipts.
     // Suppress optional capability fields by DTO type so every nested envelope uses the same compatibility rules.
     private static readonly JsonSerializerOptions LegacyReceiverGroupWorkflowResponses =
-        CreateSuppressedOptions(omitReceiverGroupWorkflows: true, omitUnifiedExtensions: false);
+        CreateSuppressedOptions(omitReceiverGroupWorkflows: true, omitUnifiedExtensions: false, omitReceiverDisplayMetadata: true);
 
     private static readonly JsonSerializerOptions LegacyUnifiedExtensionsResponses =
-        CreateSuppressedOptions(omitReceiverGroupWorkflows: false, omitUnifiedExtensions: true);
+        CreateSuppressedOptions(omitReceiverGroupWorkflows: false, omitUnifiedExtensions: true, omitReceiverDisplayMetadata: true);
 
     private static readonly JsonSerializerOptions LegacyReceiverWorkflowAndUnifiedResponses =
-        CreateSuppressedOptions(omitReceiverGroupWorkflows: true, omitUnifiedExtensions: true);
+        CreateSuppressedOptions(omitReceiverGroupWorkflows: true, omitUnifiedExtensions: true, omitReceiverDisplayMetadata: true);
 
-    private static JsonSerializerOptions CreateSuppressedOptions(bool omitReceiverGroupWorkflows, bool omitUnifiedExtensions) =>
+    private static readonly JsonSerializerOptions LegacyDisplayMetadataResponses =
+        CreateSuppressedOptions(omitReceiverGroupWorkflows: false, omitUnifiedExtensions: false, omitReceiverDisplayMetadata: true);
+
+    private static readonly JsonSerializerOptions WorkflowsDisplayMetadataEnabledResponses =
+        CreateSuppressedOptions(omitReceiverGroupWorkflows: true, omitUnifiedExtensions: false, omitReceiverDisplayMetadata: false);
+
+    private static readonly JsonSerializerOptions UnifiedDisplayMetadataEnabledResponses =
+        CreateSuppressedOptions(omitReceiverGroupWorkflows: false, omitUnifiedExtensions: true, omitReceiverDisplayMetadata: false);
+
+    private static readonly JsonSerializerOptions BothDisplayMetadataEnabledResponses =
+        CreateSuppressedOptions(omitReceiverGroupWorkflows: true, omitUnifiedExtensions: true, omitReceiverDisplayMetadata: false);
+
+    private static JsonSerializerOptions CreateSuppressedOptions(
+        bool omitReceiverGroupWorkflows,
+        bool omitUnifiedExtensions,
+        bool omitReceiverDisplayMetadata) =>
         new(HarnessJson.Options)
         {
             TypeInfoResolver = new DefaultJsonTypeInfoResolver
@@ -69,6 +84,7 @@ public static class DesktopEndpointExtensions
                     {
                         if (omitReceiverGroupWorkflows) OmitFields(info, ReceiverGroupWorkflowFields);
                         if (omitUnifiedExtensions) OmitFields(info, UnifiedExtensionFields);
+                        if (omitReceiverDisplayMetadata) ApiResults.OmitReceiverDisplayMetadata(info);
                     }
                 }
             }
@@ -86,16 +102,24 @@ public static class DesktopEndpointExtensions
     private static bool SupportsUnifiedExtensions(HttpContext context) =>
         context.Request.Headers[DesktopProtocol.UnifiedExtensionsHeader] == DesktopProtocol.Version;
 
+    private static bool SupportsReceiverDisplayMetadata(HttpContext context) =>
+        context.Request.Headers[DesktopProtocol.ReceiverDisplayMetadataHeader] == DesktopProtocol.Version;
+
     private static JsonSerializerOptions ResponseOptions(HttpContext context)
     {
         var workflows = context.Request.Headers[DesktopProtocol.ReceiverGroupWorkflowsHeader] == DesktopProtocol.Version;
         var unified = SupportsUnifiedExtensions(context);
-        return (workflows, unified) switch
+        var displayMetadata = SupportsReceiverDisplayMetadata(context);
+        return (workflows, unified, displayMetadata) switch
         {
-            (true, true) => HarnessJson.Options,
-            (false, true) => LegacyReceiverGroupWorkflowResponses,
-            (true, false) => LegacyUnifiedExtensionsResponses,
-            (false, false) => LegacyReceiverWorkflowAndUnifiedResponses
+            (true, true, true) => HarnessJson.Options,
+            (false, true, true) => WorkflowsDisplayMetadataEnabledResponses,
+            (true, false, true) => UnifiedDisplayMetadataEnabledResponses,
+            (false, false, true) => BothDisplayMetadataEnabledResponses,
+            (true, true, false) => LegacyDisplayMetadataResponses,
+            (false, true, false) => LegacyReceiverGroupWorkflowResponses,
+            (true, false, false) => LegacyUnifiedExtensionsResponses,
+            (false, false, false) => LegacyReceiverWorkflowAndUnifiedResponses
         };
     }
 
@@ -207,6 +231,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { UnifiedExtensions = false, MessageExtensionMentions = false } };
         if (context.Request.Headers[DesktopProtocol.ToolHelpHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ToolHelp = false } };
+        if (!SupportsReceiverDisplayMetadata(context))
+            meta = meta with { Entries = meta.Entries with { ReceiverDisplayMetadata = false } };
         if (context.Request.Headers[DesktopProtocol.ReceiverDirectoryV2Header] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverDirectoryAbsolute = false, ReceiverEndpointWait = false } };
         if (!SupportsConversationFeatures(context))
@@ -473,6 +499,8 @@ internal sealed class DesktopAuthenticationFilter : IEndpointFilter
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
     {
         var context = invocation.HttpContext;
+        using var languageScope = Application.Localization.RequestLanguageContext.BeginScope(
+            Contracts.Localization.HarnessLanguage.ParseAcceptLanguage(context.Request.Headers.AcceptLanguage.ToString()));
         context.Response.Headers["X-Request-Id"] = ApiResults.RequestId(context);
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
         context.Response.Headers.CacheControl = "no-store";

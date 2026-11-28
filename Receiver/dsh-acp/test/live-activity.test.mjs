@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WorkLog } from '../../common/work-log.mjs';
 import { secretRedactor } from '../../common/secret-redaction.mjs';
+import { msg } from '../../common/locale.mjs';
 import { LiveWorkActivity, parseLiveActivity, supportsLiveActivity } from '../src/live-activity.mjs';
 
 const token = '00000000-0000-4000-8000-000000000001';
@@ -32,7 +33,7 @@ test('live generation updates before commit, preserves reasoning once, and separ
   live.apply(end(6));
   assert.ok(items(work).every(i => i.status === 'completed'));
   assert.equal(items(work).filter(i => i.kind === 'thought').length, 1);
-  assert.ok(items(work).some(i => i.kind === 'tool' && i.title === '生成回复'));
+  assert.ok(items(work).some(i => i.kind === 'tool' && i.title === msg('生成回复', 'Generating reply')));
   assert.ok(items(work).some(i => i.kind === 'tool' && i.title.includes('bash')));
   assert.ok(!items(work).some(i => i.kind === 'command' || i.command));
 });

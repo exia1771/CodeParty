@@ -2,22 +2,36 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { parseQueryLang, resolveBrowserLang, resolveEffectiveLang } from '../app/src/lib/i18n.ts';
 
 const app = fileURLToPath(new URL('../app/src/', import.meta.url));
 const read = file => readFile(app + file, 'utf8');
 
-test('Receiver console presents Code Party as the shared product brand', async () => {
+test('Receiver console presents Code Party as the shared product brand and supports zh-CN / en UI switching', async () => {
   const index = await readFile(new URL('../app/index.html', import.meta.url), 'utf8');
   const sidebar = await read('components/Sidebar.tsx');
   assert.match(index, /<title>Code Party · 接收端驿站<\/title>/);
-  assert.match(sidebar, /<strong>接收端驿站<\/strong>\s*<span>Code Party<\/span>/);
+  assert.match(sidebar, /<strong>\{t\('接收端驿站', 'Receiver Station'\)\}<\/strong>\s*<span>Code Party<\/span>/);
+  assert.match(sidebar, /value="auto".*跟随系统.*value="zh-CN">简体中文.*value="en">English/s);
   const deployedIndex = await readFile(new URL('../dist/index.html', import.meta.url), 'utf8');
   assert.match(deployedIndex, /<title>Code Party · 接收端驿站<\/title>/);
   const scriptPath = deployedIndex.match(/<script[^>]+src="(\/assets\/[^"/]+\.js)"/i)?.[1];
   assert.ok(scriptPath, 'deployed HTML must load its built JavaScript asset');
   const deployedScript = await readFile(new URL(`../dist${scriptPath}`, import.meta.url), 'utf8');
   assert.match(deployedScript, /接收端驿站/);
+  assert.match(deployedScript, /Receiver Station/);
   assert.match(deployedScript, /Code Party/);
+
+  assert.equal(resolveBrowserLang(['zh-CN', 'en-US']), 'zh-CN');
+  assert.equal(resolveBrowserLang(['zh-TW']), 'zh-CN');
+  assert.equal(resolveBrowserLang(['en-US', 'zh-CN']), 'en');
+  assert.equal(resolveBrowserLang(['ja-JP']), 'en');
+  assert.equal(resolveBrowserLang([]), 'en');
+  assert.equal(resolveEffectiveLang('auto', ['zh-HK']), 'zh-CN');
+  assert.equal(resolveEffectiveLang('auto', ['fr-FR']), 'en');
+  assert.equal(resolveEffectiveLang('en', ['zh-CN']), 'en');
+  assert.equal(resolveEffectiveLang('zh-CN', ['en-US']), 'zh-CN');
+  assert.equal(resolveEffectiveLang('auto', ['zh-CN'], parseQueryLang('?lang=en')), 'en');
 });
 
 test('adding a receiver starts on the pairing Token path, not discovery', async () => {
@@ -25,7 +39,8 @@ test('adding a receiver starts on the pairing Token path, not discovery', async 
   assert.match(source, /useState<'discovery' \| 'token'>\('token'\)/);
   assert.doesNotMatch(source, /credentialSaved \? 'discovery'/);
   assert.match(source, /好友编辑 → 接收端/);
-  assert.match(source, /label: '发现好友'/);
+  assert.match(source, /Edit Friend → Receiver/);
+  assert.match(source, /discovery.*发现好友.*Friend Discovery/);
 });
 
 test('the key card wraps by its own width and keeps the save action on a new row', async () => {
@@ -44,6 +59,7 @@ test('program updates is a global sidebar entry, not a per-instance tab', async 
   assert.match(store, /openUpdates/);
   const sidebar = await read('components/Sidebar.tsx');
   assert.match(sidebar, /程序更新/);
+  assert.match(sidebar, /Program Updates/);
   assert.match(sidebar, /openUpdates/);
   const app = await read('App.tsx');
   assert.match(app, /globalPage\.value === 'updates'/);
@@ -78,9 +94,9 @@ test('program updates is a global sidebar entry, not a per-instance tab', async 
   assert.match(page, /waitForFresh\(refresh, check/);
   assert.match(page, /if \(!jobStarted\) \{\s+const clearError/);
   assert.match(page, /operation\.value = null;\s+releaseSiteBusy\(\);[\s\S]*?void refresh\(\);/);
-  assert.match(page, /disabled=\{checkLocked\(\)\}>检查更新/);
+  assert.match(page, /disabled=\{checkLocked\(\)\}>\{t\('检查更新'/);
   assert.match(page, /activeProgramWrites\(\)/);
-  assert.match(page, /checkFailureMessage\(result\.results\)/);
+  assert.match(page, /checkFailureMessage\(result\.results/);
   assert.match(page, /jobsForProgram\(row, allJobs\(\)\)/);
   assert.match(page, /harness-program-proxy/);
   assert.match(page, /type="text" class="input mono" value=\{url\}/);

@@ -1,4 +1,5 @@
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Overview;
 
@@ -25,9 +26,9 @@ public sealed class MemberSessionAction
         RetryResumeReason = retryResumeReason;
     }
 
-    public const string Title = "重开原生会话（仅此好友·当前分支）";
+    public static string Title => Loc.T("Work.0043");
 
-    public const string RetryResumeTitle = "重试恢复";
+    public static string RetryResumeTitle => Loc.T("Work.0044");
 
     public bool CanRestart { get; }
 
@@ -45,25 +46,25 @@ public sealed class MemberSessionAction
     public static MemberSessionAction For(GroupViewModel? group, MemberViewModel member)
     {
         if (group is null || member.AgentId is null)
-            return Unavailable("演示好友没有原生会话", "演示数据不能重开原生会话。", "演示数据不能重试恢复原生会话。");
+            return Unavailable(Loc.T("Work.0045"), Loc.T("Work.0046"), Loc.T("Work.0047"));
         if (group.IsTaskConversation)
-            return Unavailable("历史任务会话", "历史任务会话（旧功能）的上下文不能在这里重开。", "历史任务会话（旧功能）的上下文不能在这里重试恢复。");
+            return Unavailable(Loc.T("Work.0048"), Loc.T("Work.0049"), Loc.T("Work.0050"));
         if (group.WorkspaceSessions is not { } sessions)
-            return Unavailable("还没有连接接入端", "接入端连接后才能重开原生会话。", "接入端连接后才能重试恢复。");
+            return Unavailable(Loc.T("Work.0051"), Loc.T("Work.0052"), Loc.T("Work.0053"));
         var entry = sessions.Members.FirstOrDefault(item => member.MembershipId is { } id && item.MembershipId == id);
         if (entry is null)
-            return Unavailable("没有自动参与的接入端", "这个好友没有开启自动参与，没有可以重开的原生会话。", "这个好友没有开启自动参与，没有可以重试恢复的原生会话。");
+            return Unavailable(Loc.T("Work.0054"), Loc.T("Work.0055"), Loc.T("Work.0056"));
         // 2026-11-08: the target is the session of the branch this window shows (an extra branch has its own session);
         // the base session is only used when the friend's base session is in this branch or branches are unsupported.
         var restartTarget = sessions.ResolveRestart(entry);
         var retryTarget = sessions.ResolveRetryResume(entry);
         if (sessions.IsBusy)
-            return new(sessions, entry, false, false, restartTarget.StatusText, "正在提交上一项会话请求，请稍候。", "正在提交上一项会话请求，请稍候。");
+            return new(sessions, entry, false, false, restartTarget.StatusText, Loc.T("Branch.0018"), Loc.T("Branch.0018"));
 
         var canRestart = restartTarget.Blocked is null;
-        var restartReason = restartTarget.Blocked ?? "聊天记录与分支不变；只为这位好友在当前分支开始新的原生会话。";
+        var restartReason = restartTarget.Blocked ?? Loc.T("Work.0057");
         var canRetry = retryTarget.Blocked is null;
-        var retryReason = retryTarget.Blocked ?? "尝试恢复这位好友在当前分支的原原生会话。";
+        var retryReason = retryTarget.Blocked ?? Loc.T("Work.0058");
         return new(sessions, entry, canRestart, canRetry, restartTarget.StatusText, restartReason, retryReason);
     }
 

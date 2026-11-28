@@ -5,6 +5,7 @@ import { Sidebar } from './components/Sidebar.tsx';
 import { Button } from './components/ui.tsx';
 import { Dialogs } from './dialogs/Dialogs.tsx';
 import { SudoAuthorization } from './dialogs/SudoAuthorization.tsx';
+import { t } from './i18n.ts';
 import {
   confirmRequest, current, dialog, dismiss, globalPage, offline, refresh, select, selectTab, state, tab, targets, toasts, within,
 } from './store.ts';
@@ -25,7 +26,7 @@ function Toasts() {
             <strong>{toast.title}</strong>
             {toast.output && <pre>{toast.output}</pre>}
           </div>
-          <button type="button" class="toast-close" aria-label="关闭" onClick={() => dismiss(toast.id)}><Icon name="x" size={14} /></button>
+          <button type="button" class="toast-close" aria-label={t('关闭', 'Close')} onClick={() => dismiss(toast.id)}><Icon name="x" size={14} /></button>
         </div>
       ))}
     </div>
@@ -36,16 +37,32 @@ function Toasts() {
 function Welcome() {
   const credentialSaved = state.value?.credentialSaved;
   const steps = [
-    { done: Boolean(credentialSaved), title: '保存接收端凭证', text: '在 Hub 生成，hhr_ 开头；本机所有接收端共用。', action: () => { dialog.value = 'credential'; }, label: '粘贴凭证' },
-    { done: false, title: '添加接收端', text: '选一种 Harness，填模型 Key 或之后用官方账号登录。', action: () => { dialog.value = 'add'; }, label: '添加接收端' },
-    { done: false, title: '在 Hub 加为好友', text: '到 Hub 的「发现好友」里点“加为好友”，它就上线了。' },
+    {
+      done: Boolean(credentialSaved),
+      title: t('保存接收端凭证', 'Save Receiver Credential'),
+      text: t('在 Hub 生成，hhr_ 开头；本机所有接收端共用。', 'Generated on Hub (starts with hhr_); shared by all receivers on this machine.'),
+      action: () => { dialog.value = 'credential'; },
+      label: t('粘贴凭证', 'Paste Credential'),
+    },
+    {
+      done: false,
+      title: t('添加接收端', 'Add Receiver'),
+      text: t('选一种 Harness，填模型 Key 或之后用官方账号登录。', 'Pick a Harness, enter model API keys or sign in with your official account.'),
+      action: () => { dialog.value = 'add'; },
+      label: t('添加接收端', 'Add Receiver'),
+    },
+    {
+      done: false,
+      title: t('在 Hub 加为好友', 'Add as Friend on Hub'),
+      text: t('到 Hub 的「发现好友」里点“加为好友”，它就上线了。', 'Go to Discover Friends on Hub and click Add Friend to bring it online.'),
+    },
   ];
   const next = steps.findIndex(step => !step.done);
   return (
     <div class="welcome">
       <div class="welcome-mark" aria-hidden="true"><span /><span /><span /></div>
-      <h1>点亮第一座驿站</h1>
-      <p class="muted">每个接收端把 Hub 里的消息送到一个本机 Harness，再把回复带回来。三步接上：</p>
+      <h1>{t('点亮第一座驿站', 'Light Up Your First Station')}</h1>
+      <p class="muted">{t('每个接收端把 Hub 里的消息送到一个本机 Harness，再把回复带回来。三步接上：', 'Each receiver delivers Hub messages to a local Harness and returns its replies. Get connected in three steps:')}</p>
       <ol class="welcome-steps">
         {steps.map((step, index) => (
           <li class={step.done ? 'is-done' : index === next ? 'is-next' : ''}>
@@ -62,7 +79,7 @@ function Welcome() {
 function Main() {
   const here = current.value;
   if (!state.value) {
-    return <div class="loading"><span class="spinner" />正在读取本机接收端…</div>;
+    return <div class="loading"><span class="spinner" />{t('正在读取本机接收端…', 'Loading local receivers…')}</div>;
   }
   if (globalPage.value === 'updates') return <GlobalUpdates />;
   if (!here) return <Welcome />;
@@ -132,12 +149,15 @@ export function App() {
       <Sidebar />
       <main class="main">
         {offline.value && (
-          <div class="banner banner-error" role="alert"><Icon name="alert" />{offline.value}<Button size="sm" onClick={() => refresh()}>重试</Button></div>
+          <div class="banner banner-error" role="alert"><Icon name="alert" />{offline.value}<Button size="sm" onClick={() => refresh()}>{t('重试', 'Retry')}</Button></div>
         )}
         {state.value && state.value.manager !== 'windows' && systemd === false && (
           <div class="banner banner-warn" role="alert">
             <Icon name="alert" />
-            <span>systemd 系统服务不可用。WSL 需要在 <code>/etc/wsl.conf</code> 里设 <code>[boot] systemd=true</code>，再在 Windows 上执行 <code>wsl --shutdown</code> 后重新打开。</span>
+            <span>{t(
+              <>systemd 系统服务不可用。WSL 需要在 <code>/etc/wsl.conf</code> 里设 <code>[boot] systemd=true</code>，再在 Windows 上执行 <code>wsl --shutdown</code> 后重新打开。</>,
+              <>systemd is unavailable. On WSL, set <code>[boot] systemd=true</code> in <code>/etc/wsl.conf</code>, then run <code>wsl --shutdown</code> on Windows and reopen WSL.</>,
+            )}</span>
           </div>
         )}
         <Main />

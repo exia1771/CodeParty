@@ -2,6 +2,7 @@
 // synthetic UI checks cover "already latest", "execution disabled", "do not restart while a job
 // is still active" and positive stop evidence without a browser.
 import type { HarnessActiveJob, HarnessUpdateInstall, HarnessUpdateJob, Target } from '../types.ts';
+import { langMsg, type Lang } from './i18n.ts';
 
 export interface InstallGroup {
   install: HarnessUpdateInstall;
@@ -90,11 +91,13 @@ export interface UpdateCheckFailure {
   error?: { code?: string; message?: string | null } | null;
 }
 
-export function checkFailureMessage(results: UpdateCheckFailure[] | undefined): string {
+export function checkFailureMessage(results: UpdateCheckFailure[] | undefined, lang: Lang = 'zh-CN'): string {
+  const colon = lang === 'zh-CN' ? '：' : ': ';
   return (results ?? []).filter(item => !item.ok).map(item => {
-    const name = item.target || item.harness || item.install_id || '未知程序';
-    const reason = item.error?.code ? `${item.error.code}：${item.error.message || '检查失败。'}` : item.error?.message || '检查失败。';
-    return `${name}：${reason}`;
+    const name = item.target || item.harness || item.install_id || langMsg('未知程序', 'Unknown program', lang);
+    const fallback = langMsg('检查失败。', 'Check failed.', lang);
+    const reason = item.error?.code ? `${item.error.code}${colon}${item.error.message || fallback}` : item.error?.message || fallback;
+    return `${name}${colon}${reason}`;
   }).join('\n');
 }
 
@@ -152,24 +155,24 @@ export interface InstallStatus {
 }
 
 /** Display-only state. "latest" requires both versions to be known and compared. */
-export function installStatus(install: HarnessUpdateInstall | null | undefined): InstallStatus {
-  if (!install) return { kind: 'unchecked', text: '尚未检查' };
+export function installStatus(install: HarnessUpdateInstall | null | undefined, lang: Lang = 'zh-CN'): InstallStatus {
+  if (!install) return { kind: 'unchecked', text: langMsg('尚未检查', 'Not checked yet', lang) };
   if (install.update?.state === 'restoring' || install.active_job?.restoration?.state === 'restoring'
       || install.active_job?.restoration?.state === 'pending')
-    return { kind: 'restoring', text: '正在恢复接收端' };
-  if (install.update?.state === 'updating' || jobInProgress(install.active_job)) return { kind: 'updating', text: '更新进行中' };
-  if (install.running?.maintenance) return { kind: 'maintenance', text: '维护状态尚未结束' };
-  if (install.error_code) return { kind: 'unknown', text: `未知：${install.error_code}` };
+    return { kind: 'restoring', text: langMsg('正在恢复接收端', 'Restoring receivers', lang) };
+  if (install.update?.state === 'updating' || jobInProgress(install.active_job)) return { kind: 'updating', text: langMsg('更新进行中', 'Updating', lang) };
+  if (install.running?.maintenance) return { kind: 'maintenance', text: langMsg('维护状态尚未结束', 'Maintenance active', lang) };
+  if (install.error_code) return { kind: 'unknown', text: langMsg(`未知：${install.error_code}`, `Unknown: ${install.error_code}`, lang) };
   const update = install.update;
-  if (!update?.supported) return { kind: 'readonly', text: '只读来源' };
+  if (!update?.supported) return { kind: 'readonly', text: langMsg('只读来源', 'Read-only source', lang) };
   if (update.available === true) {
     return update.state === 'blocked'
-      ? { kind: 'blocked', text: '有更新，等待相关接收端空闲' }
-      : { kind: 'available', text: '有可用更新' };
+      ? { kind: 'blocked', text: langMsg('有更新，等待相关接收端空闲', 'Update ready, waiting for idle receivers', lang) }
+      : { kind: 'available', text: langMsg('有可用更新', 'Update available', lang) };
   }
   if (install.installed_version && install.candidate_version) {
-    return { kind: 'latest', text: '已是最新' };
+    return { kind: 'latest', text: langMsg('已是最新', 'Up to date', lang) };
   }
-  if (install.candidate_checked_at) return { kind: 'unknown', text: '版本未知' };
-  return { kind: 'unchecked', text: '尚未检查' };
+  if (install.candidate_checked_at) return { kind: 'unknown', text: langMsg('版本未知', 'Unknown version', lang) };
+  return { kind: 'unchecked', text: langMsg('尚未检查', 'Not checked yet', lang) };
 }

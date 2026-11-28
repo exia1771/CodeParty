@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using HarnessHub.Contracts.Interactions;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -10,12 +11,12 @@ public sealed class ApprovalRunViewModel : ChatItemViewModel
     public ObservableCollection<InteractionCardViewModel> Cards { get; } = [];
     public IEnumerable<InteractionCardViewModel> VisibleCards => IsCardExpanded ? Cards : [];
     protected override bool CardExpandedByDefault => false;
-    public string Title => $"{string.Join("、", Cards.Select(card => card.RequesterName).Distinct())} · {Cards.Count} 次工具审批";
+    public string Title => Loc.F("Chat.0104", string.Join("、", Cards.Select(card => card.RequesterName).Distinct()), Cards.Count);
     public string TimeText => Cards.Count == 0 ? string.Empty : $"{Cards[0].TimeText}–{Cards[^1].TimeText}";
     public IEnumerable<MemberViewModel> Participants => Cards.Select(card => card.Requester).OfType<MemberViewModel>()
         .DistinctBy(member => member.AgentId?.ToString() ?? member.Name).Take(3);
-    public string Summary => $"已批准 {Cards.Count(card => card.IsApproved)} · 已拒绝 {Cards.Count(card => card.IsRejected)} · 已过期 / 关闭 {Cards.Count(card => card.IsClosed)}";
-    public override string AccessibleText => $"审批记录，{Title}，{TimeText}。{Summary}。{CardToggleText}";
+    public string Summary => Loc.F("Chat.0105", Cards.Count(card => card.IsApproved), Cards.Count(card => card.IsRejected), Cards.Count(card => card.IsClosed));
+    public override string AccessibleText => Loc.F("Chat.0106", Title, TimeText, Summary, CardToggleText);
 
     public ApprovalRunViewModel()
     {

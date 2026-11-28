@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using HarnessHub.Client.ViewModels;
 using Microsoft.Win32;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Shell;
 
@@ -24,8 +25,8 @@ public partial class EditFriendDialog : UserControl
 
         var dialog = new OpenFileDialog
         {
-            Title = "选择头像图片",
-            Filter = "图片（PNG、JPEG）|*.png;*.jpg;*.jpeg|所有文件|*.*",
+            Title = Loc.T("Member.0601"),
+            Filter = Loc.T("Member.0610"),
             Multiselect = false,
             CheckFileExists = true
         };

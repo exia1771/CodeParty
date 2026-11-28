@@ -15,6 +15,7 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.Views.Overview;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -55,7 +56,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         nameof(MemberRows), typeof(IEnumerable), typeof(ActivityOverflowView), new PropertyMetadata(null));
 
     public static readonly DependencyProperty HeadingTextProperty = DependencyProperty.Register(
-        nameof(HeadingText), typeof(string), typeof(ActivityOverflowView), new PropertyMetadata("全部成员"));
+        nameof(HeadingText), typeof(string), typeof(ActivityOverflowView), new PropertyMetadata(Loc.T("Chat.0522")));
 
     public static readonly DependencyProperty MemberProfileCommandProperty = DependencyProperty.Register(
         nameof(MemberProfileCommand), typeof(ICommand), typeof(ActivityOverflowView), new PropertyMetadata(null));
@@ -110,9 +111,15 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         BackgroundTasksView.SubagentRequested += OnSubagentRequested;
         BackgroundTasksView.CommandRequested += OnCommandRequested;
         DataContextChanged += (_, _) => SyncContext();
-        Loaded += (_, _) => { SyncContext(); SyncBackgroundAttachment(); };
+        Loaded += (_, _) =>
+        {
+            AppLocalization.Current.LanguageChanged += OnLanguageChanged;
+            SyncContext();
+            SyncBackgroundAttachment();
+        };
         Unloaded += (_, _) =>
         {
+            AppLocalization.Current.LanguageChanged -= OnLanguageChanged;
             CancelPendingProfile();
             ShowMembers(restoreFocus: false, animate: false);
             if (!hostBackgroundAttached) DetachBackgroundViewer();
@@ -120,6 +127,8 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         };
         IsVisibleChanged += (_, _) => OnViewVisibilityChanged();
     }
+
+    private void OnLanguageChanged(object? sender, EventArgs args) => SyncContext();
 
     public IChatHost? Host
     {
@@ -203,8 +212,8 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     {
         KeyboardNavigation.SetTabNavigation(OverflowRoot, KeyboardNavigationMode.Continue);
         KeyboardNavigation.SetDirectionalNavigation(OverflowRoot, KeyboardNavigationMode.Continue);
-        OverflowClose.ToolTip = "隐藏全部成员磁贴";
-        System.Windows.Automation.AutomationProperties.SetName(OverflowClose, "隐藏全部成员磁贴");
+        OverflowClose.ToolTip = Loc.T("Chat.0527");
+        System.Windows.Automation.AutomationProperties.SetName(OverflowClose, Loc.T("Chat.0527"));
     }
 
     public ICommand ProfileClickCommand => profileClickCommand ??= new Mvvm.RelayCommand(QueueProfile,
@@ -694,7 +703,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         }
 
         var count = rows?.Count ?? group?.Members.Count ?? 0;
-        var heading = count > 0 || layout is null ? $"全部成员（{count}）" : layout.OverflowHeading;
+        var heading = count > 0 || layout is null ? Loc.F("Chat.0068", count) : layout.OverflowHeading;
         if (HeadingText != heading)
         {
             HeadingText = heading;
@@ -852,10 +861,10 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             || EffectiveGroup is not { } group || !group.CanRemoveMember(member)) return;
 
         CancelPendingProfile();
-        var effect = member.IsClone ? "这个克隆的会话会关闭。" : "该好友将失去对此群聊的接入权限。";
+        var effect = member.IsClone ? Loc.T("Chat.0528") : Loc.T("Chat.0529");
         await Shell.ConfirmWindow.AskAsync(Window.GetWindow(this), new ConfirmRequest(
-            "移出群聊", $"将「{member.Name}」移出「{group.Name}」？{effect}", "移出",
-            () => group.RemoveMemberAsync(member), "正在移出…"));
+            Loc.T("Chat.0519"), Loc.F("Chat.0530", member.Name, group.Name, effect), Loc.T("Chat.0531"),
+            () => group.RemoveMemberAsync(member), Loc.T("Chat.0532")));
     }
 
     private void OnRowDetailClick(object sender, RoutedEventArgs args)

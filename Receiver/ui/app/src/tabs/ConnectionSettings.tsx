@@ -4,6 +4,7 @@ import { Button, Field, Notice } from '../components/ui.tsx';
 import { draftFor, markDirty } from '../drafts.ts';
 import { beginSave, canSave, editDraft, endSave, reloadDraft, type Draft } from '../lib/draft.ts';
 import { busy, run } from '../store.ts';
+import { t } from '../i18n.ts';
 import type { Integration, Target } from '../types.ts';
 
 interface ConnectionForm { hubUrl: string; executable: string }
@@ -62,7 +63,7 @@ export function ConnectionSettings({ integration, target }: { integration: Integ
     const request = connectionRequest(current, credential);
     if (!request || busy.value) return;
     draftSignal.value = beginSave(current);
-    const result = await run(`保存 ${target.target} 的连接设置`, '/api/connection', {
+    const result = await run(t(`保存 ${target.target} 的连接设置`, `Save connection settings for ${target.target}`), '/api/connection', {
       target: target.target,
       ...request,
     });
@@ -73,8 +74,8 @@ export function ConnectionSettings({ integration, target }: { integration: Integ
 
   return (
     <form class="form-stack" noValidate onSubmit={event => { event.preventDefault(); void save(); }}>
-      {draft.conflict && <Notice tone="warn" title="连接配置已更新">
-        重新载入当前配置后再保存。<Button size="sm" onClick={reload}>重新载入</Button>
+      {draft.conflict && <Notice tone="warn" title={t('连接配置已更新', 'Connection settings updated elsewhere')}>
+        {t('重新载入当前配置后再保存。', 'Reload the saved settings before saving.')}<Button size="sm" onClick={reload}>{t('重新载入', 'Reload')}</Button>
       </Notice>}
       <HubAddressField value={draft.form.hubUrl} disabled={disabled} onChange={hubUrl => {
         if (hubAddress(hubUrl) !== destination) setCredential(null);
@@ -83,14 +84,14 @@ export function ConnectionSettings({ integration, target }: { integration: Integ
       <HarnessProgramField key={target.target} integration={integration} value={draft.form.executable}
         optional={!draft.latest.executable} disabled={disabled}
         onChange={executable => update({ ...draftSignal.value.form, executable })} />
-      {changedHub && <Field label="目标 Hub 的接入 Token" hint="更换 Hub 时需要目标 Hub 为此接收端签发的 Token。">
+      {changedHub && <Field label={t('目标 Hub 的接入 Token', 'Access token for target Hub')} hint={t('更换 Hub 时需要目标 Hub 为此接收端签发的 Token。', 'Changing Hub requires an access token issued by the target Hub for this receiver.')}>
         <input class="input" type="password" autocomplete="off" spellcheck={false} disabled={disabled}
           value={credential?.hubUrl === destination ? credential.value : ''}
           onInput={event => destination && setCredential({ hubUrl: destination, value: event.currentTarget.value })} />
       </Field>}
       <div class="row-actions">
-        <Button type="submit" variant="primary" icon="check" disabled={!canSubmit} busy={draft.saving}>保存连接设置</Button>
-        {draft.dirty && !disabled && <Button size="sm" variant="ghost" onClick={reload}>取消更改</Button>}
+        <Button type="submit" variant="primary" icon="check" disabled={!canSubmit} busy={draft.saving}>{t('保存连接设置', 'Save Connection Settings')}</Button>
+        {draft.dirty && !disabled && <Button size="sm" variant="ghost" onClick={reload}>{t('取消更改', 'Discard')}</Button>}
       </div>
     </form>
   );

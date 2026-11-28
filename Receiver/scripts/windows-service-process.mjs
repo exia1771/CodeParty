@@ -7,6 +7,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { msg } from '../common/locale.mjs';
 import { collectSecretValues, secretRedactor } from '../common/secret-redaction.mjs';
 import { failure, manager, privateDirectory, readJson, receiverEnvironment, writeJson } from './windows-service-config.mjs';
 
@@ -172,7 +173,7 @@ async function scm(instance, action) {
     return stdout.trim();
   } catch (error) {
     const detail = error.stderr?.split(/\\r?\\n/).find(line => line.trim()) || error.code;
-    throw failure('SERVICE_CONTROL_FAILED', serviceName(instance) + ' 系统服务操作失败，请在管理员 PowerShell 中管理实例。' + (detail ? ' ' + detail : ''));
+    throw failure('SERVICE_CONTROL_FAILED', serviceName(instance) + msg(' 系统服务操作失败，请在管理员 PowerShell 中管理实例。', ' system service operation failed; manage this instance from an elevated PowerShell prompt.') + (detail ? ' ' + detail : ''));
   }
 }
 
@@ -186,7 +187,7 @@ async function retireLegacy(instance) {
       if (!await controlRequest(instance, 'status')) return;
       await delay(150);
     }
-    throw failure('PROCESS_EXIT', '旧版接收端仍在运行，请等它停止后重新安装。');
+    throw failure('PROCESS_EXIT', msg('旧版接收端仍在运行，请等它停止后重新安装。', 'Legacy receiver is still running; wait for it to stop before reinstalling.'));
   }
 }
 
@@ -203,7 +204,7 @@ async function serviceAccess(instance, grant) {
   for (const [directory, rights] of access) {
     const args = grant ? ['/grant:r', sid + ':' + rights] : ['/remove:g', sid];
     try { await run(sys('icacls.exe'), [directory, ...args], { windowsHide: true }); }
-    catch { throw failure('SERVICE_ACCESS_FAILED', '无法设置系统服务对目录的访问权限：' + directory); }
+    catch { throw failure('SERVICE_ACCESS_FAILED', msg('无法设置系统服务对目录的访问权限：', 'Unable to set system service directory permissions: ') + directory); }
   }
 }
 

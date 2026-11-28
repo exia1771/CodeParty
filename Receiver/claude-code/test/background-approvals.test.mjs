@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { NativeRuntime } from '../src/native/runtime.mjs';
+import { currentLang } from '../../common/locale.mjs';
 import { fakeSdk, result, system } from './fake-sdk.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -120,8 +121,8 @@ test('background stop diagnostics distinguish receiver denial, native report and
   await tick();
   const denied = f.tasks.find(state => state.id === 'synthetic-helper' && state.task.status === 'cancelled');
   assert.match(denied.task.result, /approval_timeout/);
-  assert.match(denied.task.result, /是否导致停止未确认/);
-  assert.match(denied.task.result, /未经 Hub 验证/);
+  assert.match(denied.task.result, currentLang() === 'zh-CN' ? /是否导致停止未确认/ : /whether that caused termination is unconfirmed/i);
+  assert.match(denied.task.result, currentLang() === 'zh-CN' ? /未经 Hub 验证/ : /unverified by Hub/i);
   const native = f.tasks.find(state => state.id === 'synthetic-native-task' && state.task.status === 'cancelled');
   assert.match(native.task.result, /native_stop_unconfirmed/);
   f.q.crash(); await tick();

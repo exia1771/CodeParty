@@ -8,6 +8,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Data.Local;
 using HarnessHub.Client.Data.Updates;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.Views;
@@ -52,6 +53,7 @@ public partial class App : System.Windows.Application
         try
         {
             clientDirectory = ClientDataPaths.Prepare();
+            AppLocalization.Current.Apply(LanguagePreferencesStore.LoadFrom(clientDirectory));
             server = new ServerConnection(new ServerConnectionStore(clientDirectory), Dispatcher);
             uiState = new UiStateStore(Path.Combine(clientDirectory, "data"));
             var viewModel = new MainWindowViewModel(
@@ -97,8 +99,8 @@ public partial class App : System.Windows.Application
         catch (Exception exception)
         {
             MessageBox.Show(
-                $"客户端启动失败。\n{exception.Message}",
-                $"{ContractInfo.ProductName} · 启动失败",
+                Loc.F("Host.0001", exception.Message),
+                Loc.F("Host.0002", ContractInfo.ProductName),
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
             Shutdown(1);
@@ -155,7 +157,7 @@ public partial class App : System.Windows.Application
         if (trayIcon is null || Windows.OfType<Window>().Any(window => window.IsActive)) return;
         var preview = message.Body.ReplaceLineEndings(" ").Trim();
         if (preview.Length > 80) preview = preview[..80] + "…";
-        trayIcon.NotifyMention($"{message.AuthorName} 在「{group.Name}」提及你", preview, () =>
+        trayIcon.NotifyMention(Loc.F("Host.0003", message.AuthorName, group.Name), preview, () =>
         {
             RevealMainWindow(restoreLastChat: false);
             if (MainWindow?.DataContext is MainWindowViewModel model && model.SelectedGroup != group) model.SelectedGroup = group;

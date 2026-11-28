@@ -6,6 +6,7 @@ using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Members;
 
@@ -22,7 +23,7 @@ public static class MemberMenu
         menu.Items.Clear();
         menu.Items.Add(new MenuItem
         {
-            Header = "查看详情", Command = openDetail, CommandParameter = member,
+            Header = Loc.T("Member.0564"), Command = openDetail, CommandParameter = member,
             Icon = new HubIcon { Kind = "Person", Width = 14, Height = 14 }
         });
 
@@ -42,7 +43,7 @@ public static class MemberMenu
             Icon = new HubIcon { Kind = "Refresh", Width = 14, Height = 14 }
         };
         ToolTipService.SetShowOnDisabled(retryResume, true);
-        AutomationProperties.SetName(retryResume, $"重试恢复 {member.Name} 的会话");
+        AutomationProperties.SetName(retryResume, Loc.F("Member.0565", member.Name));
         AutomationProperties.SetHelpText(retryResume, action.RetryResumeReason ?? string.Empty);
         retryResume.Click += (_, _) =>
         {
@@ -65,7 +66,7 @@ public static class MemberMenu
         };
         menu.Items.Add(restart);
         menu.Items.Add(new Separator());
-        menu.Items.Add(InfoItem("会话状态：" + action.StatusText));
+        menu.Items.Add(InfoItem(Loc.T("Member.0566") + action.StatusText));
         if (!action.CanRetryResume && action.RetryResumeReason is { Length: > 0 } retryReason)
             menu.Items.Add(InfoItem(retryReason));
         else if (!action.CanRestart && action.Reason is { Length: > 0 } reason)
@@ -75,8 +76,8 @@ public static class MemberMenu
     internal static void AddCloneAction(ContextMenu menu, GroupViewModel? group, MemberViewModel member)
     {
         if (group is null || !group.CanCloneMember(member)) return;
-        var item = new System.Windows.Controls.MenuItem { Header = "克隆" };
-        System.Windows.Automation.AutomationProperties.SetName(item, $"克隆 {member.Name}");
+        var item = new System.Windows.Controls.MenuItem { Header = Loc.T("Member.0567") };
+        System.Windows.Automation.AutomationProperties.SetName(item, Loc.F("Member.0568", member.Name));
         item.Click += (_, _) =>
         {
             var owner = menu.PlacementTarget is System.Windows.DependencyObject target
@@ -90,7 +91,7 @@ public static class MemberMenu
     internal static void AddModelPicker(ContextMenu menu, GroupViewModel group, MemberViewModel member, Action? open = null)
     {
         if (group.GetMemberModelPicker(member) is not { } picker) return;
-        var entry = new MenuItem { Header = "模型与思考级别" };
+        var entry = new MenuItem { Header = Loc.T("Chat.0345") };
         AutomationProperties.SetName(entry, picker.MenuAccessibleName);
         entry.Click += (_, _) =>
         {
@@ -108,12 +109,12 @@ public static class MemberMenu
         var locked = group.ReceiversLocked;
         var entry = new MenuItem
         {
-            Header = locked ? "会话接收端（已锁定）" : "会话接收端",
+            Header = locked ? Loc.T("Member.0569") : Loc.T("Member.0486"),
             Icon = new HubIcon { Kind = "Link", Width = 14, Height = 14 }
         };
         AutomationProperties.SetName(entry, locked
-            ? $"查看 {member.Name} 的会话接收端（已锁定）"
-            : $"设置 {member.Name} 的会话接收端");
+            ? Loc.F("Member.0570", member.Name)
+            : Loc.F("Member.0571", member.Name));
         entry.Click += (_, _) =>
         {
             if (menu.PlacementTarget is FrameworkElement target && Window.GetWindow(target) is { } owner

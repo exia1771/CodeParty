@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -12,19 +13,19 @@ public static partial class DangerousCommand
 
     private static readonly (Regex Pattern, string Reason)[] Rules =
     [
-        (Rm(), "删除文件（rm）"),
-        (WinDelete(), "删除文件"),
-        (RemoveItem(), "删除文件（Remove-Item）"),
-        (GitReset(), "丢弃未提交的改动（git reset --hard）"),
-        (GitClean(), "删除未跟踪的文件（git clean）"),
-        (GitForcePush(), "强制推送，可能覆盖远端历史"),
-        (GitBranchDelete(), "强制删除分支"),
-        (Disk(), "格式化或直接写磁盘"),
-        (Chmod(), "大范围修改权限"),
-        (PipeToShell(), "下载后直接执行脚本"),
-        (Power(), "关机或重启"),
-        (SqlDrop(), "删除数据库对象或清空表"),
-        (Kill(), "强制结束进程"),
+        (Rm(), Loc.T("Chat.0182")),
+        (WinDelete(), Loc.T("Chat.0183")),
+        (RemoveItem(), Loc.T("Chat.0184")),
+        (GitReset(), Loc.T("Chat.0185")),
+        (GitClean(), Loc.T("Chat.0186")),
+        (GitForcePush(), Loc.T("Chat.0187")),
+        (GitBranchDelete(), Loc.T("Chat.0188")),
+        (Disk(), Loc.T("Chat.0189")),
+        (Chmod(), Loc.T("Chat.0190")),
+        (PipeToShell(), Loc.T("Chat.0191")),
+        (Power(), Loc.T("Chat.0192")),
+        (SqlDrop(), Loc.T("Chat.0193")),
+        (Kill(), Loc.T("Chat.0194")),
     ];
 
     public static IReadOnlyList<Hit> Find(string? command)
@@ -46,7 +47,7 @@ public static partial class DangerousCommand
     public static string? Describe(string? command)
     {
         var reasons = Find(command).Select(hit => hit.Reason).Distinct().ToArray();
-        return reasons.Length == 0 ? null : "包含危险操作：" + string.Join("、", reasons);
+        return reasons.Length == 0 ? null : Loc.T("Chat.0195") + string.Join("、", reasons);
     }
 
     [GeneratedRegex(@"(?<![\w-])rm(\s+-[a-zA-Z]+)*(?=\s)", RegexOptions.CultureInvariant)]

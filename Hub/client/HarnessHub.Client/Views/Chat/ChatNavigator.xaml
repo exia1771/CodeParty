@@ -7,9 +7,10 @@
        呼吸缩放 + 左右轻摇；点击跳到那条消息并收起提示。减少动态效果时静止。 -->
 <UserControl x:Class="HarnessHub.Client.Views.Chat.ChatNavigator"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
-             x:Name="Root" Focusable="False" AutomationProperties.Name="聊天导航">
+             x:Name="Root" Focusable="False" AutomationProperties.Name="{loc:T Chat.0572}">
     <UserControl.Resources>
         <Style x:Key="MessageMarkerButton" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />

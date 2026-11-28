@@ -2,6 +2,7 @@
 // Only Claude's displayable thinking text may cross, and only while thoughts are shown; reply
 // text, partial tool arguments (input_json_delta) and tool output are never inspected.
 import { StreamingText } from '../../../common/live-activity.mjs';
+import { msg } from '../../../common/locale.mjs';
 
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 200
@@ -10,7 +11,11 @@ const validName = value => validId(value) && value.length <= 120;
 const BLOCK_KINDS = { thinking: 'thought', redacted_thinking: 'thought', text: 'reply',
   tool_use: 'tool_preparation', server_tool_use: 'tool_preparation', mcp_tool_use: 'tool_preparation' };
 const displayKinds = new Set(['waiting', 'thought', 'reply', 'plan', 'tool_preparation']);
-const titles = { thought: '模型思考', reply: '生成回复', tool_preparation: '生成工具调用' };
+const titles = {
+  get thought() { return msg('模型思考', 'Model thinking'); },
+  get reply() { return msg('生成回复', 'Generating reply'); },
+  get tool_preparation() { return msg('生成工具调用', 'Preparing tool call'); },
+};
 
 /** A tool name for display: Hub / MCP tools as server.tool, built-in names as they are. */
 export const toolDisplayName = name => (validName(name) ? (name.startsWith('mcp__') ? name.slice(5).replace('__', '.') : name) : null);
@@ -38,15 +43,18 @@ export class ClaudeLiveActivity {
       ...(entry ? { activity_id: entry.id } : {}), ...extra });
   }
 
-  #entry(id, kind, { create = true, title = null } = {}) {
+  #entry(id, kind, { create = true, title = null, systemLabel = null, systemDetail = null } = {}) {
     if (this.#closed || !validId(id) || !kind) return null;
     let entry = this.#items.get(id);
     if (entry) return entry.closed || entry.kind !== kind ? null : entry;
     if (!create || this.#items.size >= this.maxItems) return null;
     entry = { id, kind, closed: false, text: kind === 'thought' ? new StreamingText() : null };
     this.#items.set(id, entry);
+    const resolvedSystemLabel = systemLabel ?? (displayKinds.has(kind) && titles[kind] ? kind : null);
     this.#send('start', entry, { kind, ...(!displayKinds.has(kind) ? { work_item_id: id } : {}),
-      ...(title ?? titles[kind] ? { title: title ?? titles[kind] } : {}) });
+      ...(title ?? titles[kind] ? { title: title ?? titles[kind] } : {}),
+      ...(resolvedSystemLabel ? { system_label: resolvedSystemLabel } : {}),
+      ...(systemDetail ? { system_detail: systemDetail } : {}) });
     return entry;
   }
 
@@ -96,7 +104,10 @@ export class ClaudeLiveActivity {
       // Distinct from the execution activity (the tool_use id itself): a kind change is never allowed.
       const id = tool && validId(block.id) && block.id.length <= 190 ? `prepare:${block.id}` : `${this.#message}:${event.index}`;
       const name = tool ? toolDisplayName(block.name) : null;
-      const entry = this.#entry(id, kind, { title: name ? `${titles.tool_preparation} · ${name}` : null });
+      const entry = this.#entry(id, kind, {
+        title: name ? `${titles.tool_preparation} · ${name}` : null,
+        ...(tool && name ? { systemLabel: kind, systemDetail: name } : {}),
+      });
       if (!entry) return false;
       this.#blocks.set(event.index, entry);
       return true;

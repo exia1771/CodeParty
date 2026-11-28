@@ -170,3 +170,17 @@ test('rapid native updates share WorkSync throttling and do not manufacture time
   const before = work.revision; now += 1000; sync.poll();
   assert.equal(work.revision, before);
 });
+
+test('live activity propagates system_label and system_detail only for unlinked items when displayMetadata is on', () => {
+  const { work, emit } = fixture();
+  emit('start', { activity_id: 'prep', kind: 'tool_preparation', title: '生成工具调用 · Read',
+    system_label: 'tool_preparation', system_detail: 'Read' });
+  work.item('exec-1', { kind: 'command', command: 'echo ok', status: 'running' });
+  emit('start', { activity_id: 'exec', kind: 'command', work_item_id: 'exec-1',
+    system_label: 'tool_preparation', system_detail: 'Ignored' });
+  assert.equal('system_label' in items(work)[0], false);
+  work.displayMetadata = true;
+  assert.equal(items(work)[0].system_label, 'tool_preparation');
+  assert.equal(items(work)[0].system_detail, 'Read');
+  assert.equal('system_label' in items(work)[1], false);
+});

@@ -10,6 +10,7 @@ using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -161,7 +162,7 @@ public partial class ActivityFlyoutView : UserControl
             || row.TransformToAncestor(scroll).Transform(new Point(0, 0)).Y >= scroll.ViewportHeight - 4);
         if (unseen == 0) return;
         newCount += unseen;
-        NewActivityButton.Content = $"有 {newCount} 条新活动 · 回到最新";
+        NewActivityButton.Content = Loc.F("Chat.0516", newCount);
         NewActivityButton.Visibility = Visibility.Visible;
     }
 

@@ -3,6 +3,7 @@
      「测试」用当前草稿做一次真实判定，不保存、不启用。没有默认按钮：Enter 不保存；Esc 关闭，有未保存修改时先确认。 -->
 <Window x:Class="HarnessHub.Client.Views.Decisions.DecisionProviderEditWindow" Style="{StaticResource HubWindow}"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
         Title="{Binding Title}" Width="600" Height="720" MinWidth="460" MinHeight="480"
@@ -32,20 +33,20 @@
                     </TextBlock>
                     <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,10" Visibility="{Binding ConfirmDiscard, Converter={StaticResource VisibleWhen}}">
                         <DockPanel>
-                            <Button DockPanel.Dock="Right" Content="放弃修改" Command="{Binding DiscardCommand}" Style="{StaticResource DangerGhostButton}" AutomationProperties.Name="放弃 Provider 修改并关闭" />
-                            <Button DockPanel.Dock="Right" Content="继续编辑" Command="{Binding KeepEditingCommand}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,6,0" />
-                            <TextBlock Text="放弃未保存的修改？" VerticalAlignment="Center" TextWrapping="Wrap" />
+                            <Button DockPanel.Dock="Right" Content="{loc:T Decision.0127}" Command="{Binding DiscardCommand}" Style="{StaticResource DangerGhostButton}" AutomationProperties.Name="{loc:T Decision.0128}" />
+                            <Button DockPanel.Dock="Right" Content="{loc:T Decision.0129}" Command="{Binding KeepEditingCommand}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,6,0" />
+                            <TextBlock Text="{loc:T Decision.0130}" VerticalAlignment="Center" TextWrapping="Wrap" />
                         </DockPanel>
                     </Border>
                     <DockPanel>
-                        <Button x:Name="TestProviderButton" DockPanel.Dock="Left" Content="测试" Command="{Binding TestCommand}" Style="{StaticResource CardSecondaryButton}" MinWidth="80"
-                                AutomationProperties.Name="用当前草稿测试 Provider" AutomationProperties.HelpText="用当前填写的内容做一次真实的最小判定，不保存、不启用" />
-                        <TextBlock DockPanel.Dock="Left" Text="正在测试…" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="10,0,0,0"
+                        <Button x:Name="TestProviderButton" DockPanel.Dock="Left" Content="{loc:T Decision.0131}" Command="{Binding TestCommand}" Style="{StaticResource CardSecondaryButton}" MinWidth="80"
+                                AutomationProperties.Name="{loc:T Decision.0132}" AutomationProperties.HelpText="{loc:T Decision.0133}" />
+                        <TextBlock DockPanel.Dock="Left" Text="{loc:T Decision.0134}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="10,0,0,0"
                                    Visibility="{Binding IsTesting, Converter={StaticResource VisibleWhen}}" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                            <Button Content="取消" Click="OnCancel" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="取消 Provider 编辑" />
+                            <Button Content="{loc:T Common.Cancel}" Click="OnCancel" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="{loc:T Decision.0135}" />
                             <Button x:Name="SaveProviderButton" Content="{Binding SaveText}" Command="{Binding SaveCommand}" Style="{StaticResource CardPrimaryButton}" MinWidth="88"
-                                    AutomationProperties.Name="保存 Provider" />
+                                    AutomationProperties.Name="{loc:T Decision.0136}" />
                         </StackPanel>
                     </DockPanel>
                 </StackPanel>
@@ -57,26 +58,26 @@
                         <TextBlock Text="{Binding UnknownTypeText}" TextWrapping="Wrap" />
                     </Border>
 
-                    <TextBlock Text="类型" Style="{StaticResource Secondary.FieldLabel}" />
+                    <TextBlock Text="{loc:T Decision.0137}" Style="{StaticResource Secondary.FieldLabel}" />
                     <ComboBox x:Name="ProviderTypePicker" Style="{StaticResource Secondary.ComboBox}" Margin="0,4,0,0" HorizontalAlignment="Left" MinWidth="260"
                               ItemsSource="{Binding Types}" SelectedItem="{Binding SelectedType}" DisplayMemberPath="DisplayName"
-                              Visibility="{Binding CanChooseType, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="Provider 类型"
-                              AutomationProperties.HelpText="新建时选择；保存后不能改成其他类型" />
+                              Visibility="{Binding CanChooseType, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="{loc:T Decision.0138}"
+                              AutomationProperties.HelpText="{loc:T Decision.0139}" />
                     <StackPanel Orientation="Horizontal" Margin="0,4,0,0" Visibility="{Binding CanChooseType, Converter={StaticResource CollapsedWhen}}">
                         <TextBlock x:Name="ProviderTypeName" Text="{Binding TypeName}" Style="{StaticResource Text.Body}" VerticalAlignment="Center" />
                     </StackPanel>
                     <Border Style="{StaticResource Secondary.CalloutInfo}" Margin="0,10,0,0" Visibility="{Binding IsExperimental, Converter={StaticResource VisibleWhen}}">
                         <TextBlock x:Name="ProviderExperimentalNotice" TextWrapping="Wrap"
-                                   Text="实验性：上游接口为预览版，字段与可用性可能变化。" />
+                                   Text="{loc:T Decision.0140}" />
                     </Border>
                     <TextBlock Text="{Binding TypeDescription}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
                                Visibility="{Binding HasTypeDescription, Converter={StaticResource VisibleWhen}}" />
 
-                    <TextBlock Text="名称 *" Style="{StaticResource Secondary.FieldLabel}" Margin="0,16,0,0" />
+                    <TextBlock Text="{loc:T Decision.0141}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,16,0,0" />
                     <TextBox x:Name="ProviderNameBox" Style="{StaticResource FormTextBox}" Margin="0,4,0,0" MaxLength="80" IsEnabled="{Binding CanEdit}"
-                             Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Provider 名称（必填）" />
+                             Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Decision.0142}" />
 
-                    <ItemsControl x:Name="ProviderFields" ItemsSource="{Binding Fields}" Focusable="False" IsEnabled="{Binding CanEdit}" AutomationProperties.Name="Provider 配置项">
+                    <ItemsControl x:Name="ProviderFields" ItemsSource="{Binding Fields}" Focusable="False" IsEnabled="{Binding CanEdit}" AutomationProperties.Name="{loc:T Decision.0143}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <StackPanel Margin="0,16,0,0">
@@ -91,14 +92,14 @@
                                               AutomationProperties.Name="{Binding AccessibleLabel}" AutomationProperties.HelpText="{Binding Description}" />
                                     <StackPanel Visibility="{Binding IsSecret, Converter={StaticResource VisibleWhen}}">
                                         <DockPanel Margin="0,4,0,0">
-                                            <Button DockPanel.Dock="Right" Content="清除" Style="{StaticResource GhostButton}" Margin="8,0,0,0" Command="{Binding ClearSecretCommand}"
+                                            <Button DockPanel.Dock="Right" Content="{loc:T Chat.0581}" Style="{StaticResource GhostButton}" Margin="8,0,0,0" Command="{Binding ClearSecretCommand}"
                                                     Visibility="{Binding HasStoredSecret, Converter={StaticResource VisibleWhen}}"
-                                                    AutomationProperties.Name="{Binding AccessibleLabel, StringFormat=保存时清除已设置的{0}}" />
-                                            <Button DockPanel.Dock="Right" Content="撤销清除" Style="{StaticResource GhostButton}" Margin="8,0,0,0" Command="{Binding UndoClearCommand}"
+                                                    AutomationProperties.Name="{loc:F Decision.0144, Path=AccessibleLabel}" />
+                                            <Button DockPanel.Dock="Right" Content="{loc:T Decision.0145}" Style="{StaticResource GhostButton}" Margin="8,0,0,0" Command="{Binding UndoClearCommand}"
                                                     Visibility="{Binding IsClearing, Converter={StaticResource VisibleWhen}}" />
                                             <PasswordBox Style="{StaticResource FormPasswordBox}" PasswordChanged="OnSecretChanged" Loaded="OnSecretBoxLoaded" Unloaded="OnSecretBoxUnloaded"
                                                          AutomationProperties.Name="{Binding AccessibleLabel}"
-                                                         AutomationProperties.HelpText="密钥不会显示；留空表示保留已设置的值，输入新值表示替换" />
+                                                         AutomationProperties.HelpText="{loc:T Decision.0146}" />
                                         </DockPanel>
                                         <StackPanel Orientation="Horizontal" Margin="2,4,0,0">
                                             <TextBlock Style="{StaticResource Text.Icon}" FontSize="11" Margin="0,1,6,0" Text="&#xE72E;" />
@@ -112,28 +113,28 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
-                    <TextBlock Text="网络" Style="{StaticResource Secondary.FieldLabel}" Margin="0,18,0,0" />
-                    <Border Style="{StaticResource SettingsSegmentGroup}" Width="300" HorizontalAlignment="Left" Margin="0,6,0,0" IsEnabled="{Binding CanEdit}">
+                    <TextBlock Text="{loc:T Member.0200}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,18,0,0" />
+                    <Border Style="{StaticResource SettingsSegmentGroup}" MinWidth="330" HorizontalAlignment="Left" Margin="0,6,0,0" IsEnabled="{Binding CanEdit}">
                         <UniformGrid Columns="2">
-                            <RadioButton x:Name="ProviderInheritProxy" Style="{StaticResource SettingsSegment}" GroupName="ProviderProxyMode" Content="跟随服务端代理"
-                                         IsChecked="{Binding IsInheritProxy}" AutomationProperties.Name="跟随服务端代理"
-                                         AutomationProperties.HelpText="使用 全部设置 → 代理 → 服务端 的设置" />
-                            <RadioButton x:Name="ProviderDirectProxy" Style="{StaticResource SettingsSegment}" GroupName="ProviderProxyMode" Content="直连"
-                                         IsChecked="{Binding IsDirectProxy}" AutomationProperties.Name="直连，不经过服务端代理" />
+                            <RadioButton x:Name="ProviderInheritProxy" Style="{StaticResource SettingsSegment}" GroupName="ProviderProxyMode" Content="{loc:T Decision.0091}"
+                                         IsChecked="{Binding IsInheritProxy}" AutomationProperties.Name="{loc:T Decision.0091}"
+                                         AutomationProperties.HelpText="{loc:T Decision.0147}" />
+                            <RadioButton x:Name="ProviderDirectProxy" Style="{StaticResource SettingsSegment}" GroupName="ProviderProxyMode" Content="{loc:T Conn.0092}"
+                                         IsChecked="{Binding IsDirectProxy}" AutomationProperties.Name="{loc:T Decision.0148}" />
                         </UniformGrid>
                     </Border>
-                    <TextBlock Text="超时（秒，1–60）" Style="{StaticResource Secondary.FieldLabel}" Margin="0,14,0,0" />
+                    <TextBlock Text="{loc:T Decision.0149}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,14,0,0" />
                     <TextBox x:Name="ProviderTimeoutBox" Style="{StaticResource FormTextBox}" Width="120" HorizontalAlignment="Left" Margin="0,4,0,0" MaxLength="6" IsEnabled="{Binding CanEdit}"
-                             Text="{Binding TimeoutText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="请求超时秒数" />
+                             Text="{Binding TimeoutText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{loc:T Decision.0150}" />
 
                     <Border Style="{StaticResource Secondary.CalloutInfo}" Margin="0,18,0,0">
                         <StackPanel>
                             <TextBlock Text="{Binding DataNotice}" TextWrapping="Wrap" />
                             <TextBlock Margin="0,6,0,0" Visibility="{Binding HasDataTerms, Converter={StaticResource VisibleWhen}}">
-                                <Hyperlink NavigateUri="{Binding DataTermsUrl}" RequestNavigate="OnLink" AutomationProperties.Name="打开 Provider 数据使用条款">数据使用条款</Hyperlink>
+                                <Hyperlink NavigateUri="{Binding DataTermsUrl}" RequestNavigate="OnLink" AutomationProperties.Name="{loc:T Decision.0151}"><Run Text="{loc:T Decision.0153}" /></Hyperlink>
                             </TextBlock>
                             <TextBlock Margin="0,4,0,0" Visibility="{Binding HasDocumentation, Converter={StaticResource VisibleWhen}}">
-                                <Hyperlink NavigateUri="{Binding DocumentationUrl}" RequestNavigate="OnLink" AutomationProperties.Name="打开 Provider 官方文档">官方文档</Hyperlink>
+                                <Hyperlink NavigateUri="{Binding DocumentationUrl}" RequestNavigate="OnLink" AutomationProperties.Name="{loc:T Decision.0152}"><Run Text="{loc:T Decision.0154}" /></Hyperlink>
                             </TextBlock>
                         </StackPanel>
                     </Border>

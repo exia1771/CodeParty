@@ -1,5 +1,6 @@
 using System.Globalization;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -20,7 +21,7 @@ public sealed class RunRecordViewModel(
 {
     public int AttemptNumber { get; } = attemptNumber;
 
-    public string Title => $"第 {AttemptNumber} 次 · {RunnerName}";
+    public string Title => Loc.F("Chat.0477", AttemptNumber, RunnerName);
 
     public string RunnerName { get; } = runnerName;
 
@@ -35,27 +36,27 @@ public sealed class RunRecordViewModel(
         {
             if (startedAt is not { } start)
             {
-                return "还没开始";
+                return Loc.T("Chat.0478");
             }
 
             var from = Format(start);
             return endedAt is { } end
                 ? $"{from} – {Format(end)}（{Duration(end - start)}）"
-                : $"{from} 开始，进行中";
+                : Loc.F("Chat.0479", from);
         }
     }
 
     /// <summary>"Codex CLI 0.9" / "接入方未声明"; the harness is whatever the reporting connector declared.</summary>
-    public string HarnessText { get; } = harnessText ?? "接入方未声明";
+    public string HarnessText { get; } = harnessText ?? Loc.T("Conn.0084");
 
     /// <summary>The service marked the last report as final (the run has ended).</summary>
     public bool IsFinal { get; } = isFinal;
 
     public string ReportText => run is null
-        ? "运行报告读取失败"
+        ? Loc.T("Chat.0480")
         : run.Snapshot.ObservedAt is null
-            ? "没有收到运行报告"
-            : IsFinal ? $"最终报告 · {run.UpdatedText}" : run.UpdatedText;
+            ? Loc.T("Chat.0481")
+            : IsFinal ? Loc.F("Chat.0482", run.UpdatedText) : run.UpdatedText;
 
     public string? ModelSummary => run?.Snapshot.ObservedAt is null ? null : run.ModelSummary;
 
@@ -76,26 +77,26 @@ public sealed class RunRecordViewModel(
         var local = at.ToLocalTime();
         return local.Date == DateTime.Today
             ? local.ToString("HH:mm", CultureInfo.InvariantCulture)
-            : local.ToString("M月d日 HH:mm", CultureInfo.InvariantCulture);
+            : local.ToString(Loc.T("Usage.0048"), CultureInfo.InvariantCulture);
     }
 
     private static string Duration(TimeSpan span) => span.TotalMinutes switch
     {
-        < 1 => "不到 1 分钟",
-        < 60 => $"{(int)span.TotalMinutes} 分钟",
-        _ => $"{(int)span.TotalHours} 小时 {span.Minutes} 分钟"
+        < 1 => Loc.T("Chat.0483"),
+        < 60 => Loc.F("Ui.0184", (int)span.TotalMinutes),
+        _ => Loc.F("Chat.0484", (int)span.TotalHours, span.Minutes)
     };
 
     private static string StateLabel(string state) => state switch
     {
-        "accepted" => "已领取，还没开始",
-        "running" => "进行中",
-        "cancel_requested" => "已请求取消，等确认停止",
-        "succeeded" => "已完成",
-        "failed" => "失败",
-        "canceled" => "已取消",
-        "interrupted" => "中断",
-        "unknown" => "状态未知",
+        "accepted" => Loc.T("Chat.0485"),
+        "running" => Loc.T("Ui.0053"),
+        "cancel_requested" => Loc.T("Chat.0486"),
+        "succeeded" => Loc.T("Ui.0063"),
+        "failed" => Loc.T("Ui.0061"),
+        "canceled" => Loc.T("Ui.0064"),
+        "interrupted" => Loc.T("Chat.0487"),
+        "unknown" => Loc.T("Usage.0037"),
         _ => state
     };
 }

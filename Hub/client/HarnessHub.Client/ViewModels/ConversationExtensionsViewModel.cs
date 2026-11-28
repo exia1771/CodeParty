@@ -6,6 +6,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -43,20 +44,20 @@ public sealed class ConversationExtensionsViewModel : ObservableObject
     public bool CanApply => CanEdit && (selectedMember?.CanRequest == true || IsSelectionStale && selectedMember?.CanReplaceStaleSelection == true)
         && snapshot?.ReceiverInstanceId is not null && IsReadOnly?.Invoke() != true;
     public string? Error { get => error; private set => SetProperty(ref error, value); }
-    public string EmptyText => !loading && snapshot?.Catalog is not null && Entries.Count == 0 ? "此接收端尚无可导入扩展。" : "";
-    public string Status => selectedMember is null ? "暂无自动参与的好友。"
-        : IsReadOnly?.Invoke() == true ? "此会话当前只读，暂不能更换扩展。"
-        : loading ? "正在读取扩展…"
-        : snapshot?.Catalog is null ? "接收端尚未提供扩展目录。"
-        : snapshot.Online == false ? "接收端离线，显示上次目录。"
-        : !snapshot.Catalog.ExclusiveSelection ? "此接收端尚不能保证仅加载选中的 MCP / Skill。"
-        : selectedMember.Member.Workspace is { State: "pending", Extensions: not null } ? "等待新会话确认，尚未生效。"
-        : selectedMember.Member.Workspace is { State: "failed" } ? "新会话准备失败，可刷新后重试。"
-        : IsSelectionStale ? "所选扩展已变更，请应用并新开会话。"
-        : !selectedMember.CanRequest ? "好友正在处理消息或等待批准，空闲后再应用。"
+    public string EmptyText => !loading && snapshot?.Catalog is not null && Entries.Count == 0 ? Loc.T("Settings.0047") : "";
+    public string Status => selectedMember is null ? Loc.T("Settings.0048")
+        : IsReadOnly?.Invoke() == true ? Loc.T("Settings.0049")
+        : loading ? Loc.T("Settings.0050")
+        : snapshot?.Catalog is null ? Loc.T("Settings.0051")
+        : snapshot.Online == false ? Loc.T("Settings.0052")
+        : !snapshot.Catalog.ExclusiveSelection ? Loc.T("Settings.0053")
+        : selectedMember.Member.Workspace is { State: "pending", Extensions: not null } ? Loc.T("Settings.0054")
+        : selectedMember.Member.Workspace is { State: "failed" } ? Loc.T("Settings.0055")
+        : IsSelectionStale ? Loc.T("Settings.0056")
+        : !selectedMember.CanRequest ? Loc.T("Settings.0057")
         : ActualSelection is { } applied
-            ? $"已生效：{applied.ExtensionIds.Count} 项扩展 · Hub 通信始终保留"
-            : "尚未应用会话扩展选择 · Hub 通信始终保留";
+            ? Loc.F("Settings.0058", applied.ExtensionIds.Count)
+            : Loc.T("Settings.0059");
     private ReceiverExtensionReport? ActualSelection => IsSelectionStale ? null : ConfirmedSelection;
     private ReceiverExtensionReport? ConfirmedSelection => selectedMember?.Member.Workspace is { State: "ready", Applied: { Extensions: { State: "applied" } applied } receipt } workspace
         && receipt.Generation == workspace.Generation && receipt.RequestId == workspace.RequestId

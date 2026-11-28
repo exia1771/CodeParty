@@ -4,6 +4,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Decisions;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Decisions;
 
@@ -70,8 +71,8 @@ public sealed class DecisionProvidersViewModel : ObservableObject
     public bool IsEmpty => IsSupported && !loading && catalog is not null && Items.Count == 0;
     public bool HasActive => catalog?.ActiveProviderId is not null;
     public string ActiveSummary => catalog?.ActiveProviderId is { } id && Items.FirstOrDefault(item => item.ProviderId == id) is { } active
-        ? $"当前启用：{active.Name}"
-        : "未启用";
+        ? Loc.F("Decision.0063", active.Name)
+        : Loc.T("Decision.0064");
     public bool IsSwitching => switching;
 
     public string? Error
@@ -202,7 +203,7 @@ public sealed class DecisionProvidersViewModel : ObservableObject
         catch (Exception exception)
         {
             var failure = UiError.From(exception);
-            Error = failure.IsVersionConflict ? "Provider 列表刚刚有更新，已刷新，请再确认一次。" : failure.Message;
+            Error = failure.IsVersionConflict ? Loc.T("Decision.0065") : failure.Message;
             switching = false;
             if (failure.IsVersionConflict) await RefreshAsync();
         }
@@ -273,8 +274,8 @@ public sealed class DecisionProviderItem : ObservableObject
     public string TypeName => type?.DisplayName ?? View.TypeKey;
     public bool IsExperimental => type?.Experimental == true;
     public string ProxyText => DecisionText.ProxyModeLabel(View.ProxyMode);
-    public string StatusText => active ? "已启用" : "未启用";
-    public string AccessibleName => $"{Name}，{TypeName}{(IsExperimental ? "，实验性" : "")}，{StatusText}";
+    public string StatusText => active ? Loc.T("Settings.0080") : Loc.T("Decision.0064");
+    public string AccessibleName => $"{Name}，{TypeName}{(IsExperimental ? Loc.T("Decision.0066") : "")}，{StatusText}";
     public ICommand EditCommand { get; }
 
     /// <summary>The toggle shows the server state; changing it asks the service to switch and then re-reads the result.</summary>

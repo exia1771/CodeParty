@@ -5,6 +5,7 @@
      好友详情在本窗口里弹出，不再跳到主窗口（2026-11-08 用户：点右下角头像会自动隐藏这个会话窗口）。 -->
 <Window x:Class="HarnessHub.Client.Views.Chat.ChatWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:chat="clr-namespace:HarnessHub.Client.Views.Chat"
         xmlns:overview="clr-namespace:HarnessHub.Client.Views.Overview"
@@ -84,34 +85,34 @@
             <!-- 2026-11-24：三张磁贴直接浮在聊天区域上方（标题栏之下），不挤占聊天宽度，空白区域穿透到聊天。 -->
             <chat:ChatView x:Name="Chat" Grid.ColumnSpan="3" WindowChrome.IsHitTestVisibleInChrome="True" />
             <GridSplitter x:Name="OverviewSplitter" Grid.Column="1" Panel.ZIndex="2" Style="{StaticResource PaneSplitter}"
-                          Visibility="Collapsed" IsEnabled="False" AutomationProperties.Name="调整侧栏宽度" />
+                          Visibility="Collapsed" IsEnabled="False" AutomationProperties.Name="{loc:T Chat.0712}" />
             <overview:OverviewPanel x:Name="OverviewPane" Grid.Column="0" Grid.ColumnSpan="3" Panel.ZIndex="3"
                                     Background="{x:Null}" WindowChrome.IsHitTestVisibleInChrome="True" />
         </Grid>
 
         <!-- 窗口按钮：与主窗口相同，常驻右上角、在浮层之上；伸到这个角的面板标题用 CaptionArea.Inset 让位 -->
         <StackPanel x:Name="CaptionButtons" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top"
-                    WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="窗口操作">
+                    WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="{loc:T Ui.0122}">
             <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xE921;" Click="OnMinimizeClick"
-                    ToolTip="最小化" AutomationProperties.Name="最小化" />
+                    ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}" />
             <Button x:Name="MaximizeButton" Click="OnMaximizeClick">
                 <Button.Style>
                     <Style TargetType="Button" BasedOn="{StaticResource CaptionButton}">
                         <Setter Property="Content" Value="&#xE922;" />
-                        <Setter Property="ToolTip" Value="最大化" />
-                        <Setter Property="AutomationProperties.Name" Value="最大化" />
+                        <Setter Property="ToolTip" Value="{loc:T Ui.0124}" />
+                        <Setter Property="AutomationProperties.Name" Value="{loc:T Ui.0124}" />
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized">
                                 <Setter Property="Content" Value="&#xE923;" />
-                                <Setter Property="ToolTip" Value="向下还原" />
-                                <Setter Property="AutomationProperties.Name" Value="向下还原" />
+                                <Setter Property="ToolTip" Value="{loc:T Ui.0125}" />
+                                <Setter Property="AutomationProperties.Name" Value="{loc:T Ui.0125}" />
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
                 </Button.Style>
             </Button>
             <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Content="&#xE8BB;" Click="OnCloseClick"
-                    ToolTip="关闭" AutomationProperties.Name="关闭" />
+                    ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}" />
         </StackPanel>
 
         <!-- 外缘交给 WindowChrome 做缩放。聊天区整片标了 IsHitTestVisibleInChrome，会盖住缩放边，所以四条边都要留出透明条

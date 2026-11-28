@@ -8,6 +8,7 @@ using System.Windows.Media.Imaging;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.Views.Preview;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -161,7 +162,7 @@ public sealed class MessageAttachmentViewModel : ObservableObject
 
     public string Detail => Width is { } w && Height is { } h ? $"{w} × {h} · {SizeText}" : SizeText;
 
-    public string WebKindBadgeText => IsWebArtifact ? "网页作品" : "HTML";
+    public string WebKindBadgeText => IsWebArtifact ? Loc.T("Chat.0303") : "HTML";
 
     public string WebKindIconKind => IsWebArtifact ? "Globe" : "Code";
 
@@ -252,12 +253,12 @@ public sealed class MessageAttachmentViewModel : ObservableObject
             {
                 if (webMetadataInvalid)
                 {
-                    return $"作品包校验异常 · {SizeText}";
+                    return Loc.F("Chat.0304", SizeText);
                 }
 
                 var parts = new List<string>(4);
                 if (!string.IsNullOrWhiteSpace(webRevisionShort)) parts.Add($"v{webRevisionShort}");
-                if (webFileCount is > 0) parts.Add($"{webFileCount} 个文件");
+                if (webFileCount is > 0) parts.Add(Loc.F("Background.0003", webFileCount));
                 if (!string.IsNullOrWhiteSpace(webEntry)) parts.Add(webEntry!);
                 parts.Add(SizeText);
                 return string.Join(" · ", parts);
@@ -268,23 +269,23 @@ public sealed class MessageAttachmentViewModel : ObservableObject
                 return $"{Name} · {SizeText}";
             }
 
-            return $"单文件网页 · {SizeText}";
+            return Loc.F("Chat.0305", SizeText);
         }
     }
 
     public string Tooltip => !HasContentSource
         ? $"{Name} · {Detail}"
         : IsWebPreviewable
-            ? $"{WebCardTitle} · {WebCardSubtitle}\n默认在卡片内显示静态隔离界面；右上角可切换「界面 / 源码」、下载或独立窗口放大"
-            : $"{Name} · {Detail}\n{FullPath}\n点击用默认程序打开；右键可另存为、在资源管理器中显示或复制路径";
+            ? Loc.F("Chat.0306", WebCardTitle, WebCardSubtitle)
+            : Loc.F("Chat.0307", Name, Detail, FullPath);
 
     public string AccessibleName => IsImage
-        ? $"图片 {Name}，{Detail}，可打开"
+        ? Loc.F("Chat.0308", Name, Detail)
         : IsWebArtifact
-            ? $"网页作品 {WebCardTitle}，{WebCardSubtitle}，可预览"
+            ? Loc.F("Chat.0309", WebCardTitle, WebCardSubtitle)
             : IsHtml
-                ? $"HTML 网页 {WebCardTitle}，{WebCardSubtitle}，可预览"
-                : $"文件 {Name}，{Detail}，可打开";
+                ? Loc.F("Chat.0310", WebCardTitle, WebCardSubtitle)
+                : Loc.F("Chat.0311", Name, Detail);
 
     /// <summary>
     /// The image's display width/height: source dimensions scaled to fit the message budget, never
@@ -636,7 +637,7 @@ public sealed class MessageAttachmentViewModel : ObservableObject
         if (string.IsNullOrEmpty(inlineSourceText)) return;
         if (Presentation.ClipboardText.TrySet(inlineSourceText))
         {
-            inlineCopyFeedback = selectedInlineSourceFile is null ? "已复制源码" : $"已复制 {selectedInlineSourceFile.RelativePath}";
+            inlineCopyFeedback = selectedInlineSourceFile is null ? Loc.T("Chat.0312") : Loc.F("Chat.0313", selectedInlineSourceFile.RelativePath);
             OnPropertyChanged(nameof(InlineCopyFeedback));
             OnPropertyChanged(nameof(HasInlineCopyFeedback));
         }
@@ -683,7 +684,7 @@ public sealed class MessageAttachmentViewModel : ObservableObject
                 token.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
                 {
-                    throw new WebArtifactException("无法获取该网页附件，请确认网络连接或稍后重试。");
+                    throw new WebArtifactException(Loc.T("Chat.0314"));
                 }
 
                 prepared = await Task.Run(() =>
@@ -755,7 +756,7 @@ public sealed class MessageAttachmentViewModel : ObservableObject
                 else if (snapshot.RuntimeUnavailable)
                 {
                     inlineRuntimeUnavailable = true;
-                    inlinePreviewNotice = snapshot.ErrorMessage ?? "未检测到 WebView2 运行时，已自动切换为只读源码查看。";
+                    inlinePreviewNotice = snapshot.ErrorMessage ?? Loc.T("Chat.0315");
                     isInlineSourceMode = true;
                     LoadSelectedInlineSource();
                     NotifyInlineModeChanged();
@@ -763,7 +764,7 @@ public sealed class MessageAttachmentViewModel : ObservableObject
                 }
                 else
                 {
-                    inlinePreviewNotice = snapshot.ErrorMessage ?? "无法生成网页内嵌预览，可切换查看源码或在独立窗口打开。";
+                    inlinePreviewNotice = snapshot.ErrorMessage ?? Loc.T("Chat.0316");
                     NotifyInlinePreviewChanged();
                 }
             });
@@ -820,7 +821,7 @@ public sealed class MessageAttachmentViewModel : ObservableObject
         if (text is not null)
         {
             var lines = text.Length == 0 ? 0 : text.Count(ch => ch == '\n') + 1;
-            inlineSourceSummary = $"{selectedInlineSourceFile.RelativePath} · {lines} 行 · {selectedInlineSourceFile.SizeText}";
+            inlineSourceSummary = Loc.F("Chat.0317", selectedInlineSourceFile.RelativePath, lines, selectedInlineSourceFile.SizeText);
         }
         else
         {

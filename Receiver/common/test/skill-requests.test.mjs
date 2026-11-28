@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ExtensionControl } from '../extension-control.mjs';
+import { msg, runWithLang } from '../locale.mjs';
 import { SkillRequestsControl } from '../skill-requests.mjs';
 import { extensionConfigVersion, loadExtensionDefinitions } from '../extensions.mjs';
 import { sharedExtensionId } from '../shared-mcp.mjs';
@@ -137,7 +138,7 @@ test('a missing SKILL.md is reported failed and leaves config unchanged', async 
 
   assert.equal(fake.posts.length, 1);
   assert.equal(fake.posts[0].body.status, 'failed');
-  assert.equal(fake.posts[0].body.error, 'SKILL.md 不存在');
+  assert.equal(fake.posts[0].body.error, msg('SKILL.md 不存在', 'SKILL.md not found'));
   assert.equal(fake.posts[0].body.error.includes(fixture.root), false);
   assert.equal(await readFile(fixture.configFile, 'utf8'), before);
   assert.equal(extensions.definitions.length, 1);
@@ -156,7 +157,7 @@ test('a parent directory without the SKILL.md file is failed, not saved', async 
 
   assert.equal(fake.posts.length, 1);
   assert.equal(fake.posts[0].body.status, 'failed');
-  assert.equal(fake.posts[0].body.error, 'SKILL.md 不存在');
+  assert.equal(fake.posts[0].body.error, msg('SKILL.md 不存在', 'SKILL.md not found'));
   assert.equal(await readFile(fixture.configFile, 'utf8'), before);
   assert.equal(extensions.definitions.length, 1);
 });
@@ -173,7 +174,7 @@ test('a path whose basename is not SKILL.md is reported failed without touching 
 
   assert.equal(fake.posts.length, 1);
   assert.equal(fake.posts[0].body.status, 'failed');
-  assert.equal(fake.posts[0].body.error, '路径不是 SKILL.md');
+  assert.equal(fake.posts[0].body.error, msg('路径不是 SKILL.md', 'Path is not SKILL.md'));
   assert.equal(await readFile(fixture.configFile, 'utf8'), before);
 });
 
@@ -321,4 +322,19 @@ test('addLocalDefinition keeps shared MCP definitions and publishes the new cata
   assert.deepEqual(changed.at(-1), control.definitions);
   assert.equal(extensionConfigVersion(control.localDefinitions),
     extensionConfigVersion(await loadExtensionDefinitions([fixedExtension, definition])));
+});
+
+test('skill request failure messages follow active language (zh-CN and en)', async t => {
+  const fixture = await workspace(t, { skill: false });
+  const fake = fakeHub([request({ request_id: 'missing-zh', path: path.join(fixture.root, 'missing-zh', 'SKILL.md') })]);
+  const extensions = new ExtensionControl([]);
+  extensions.configure(true, ids.hub, true);
+  const control = new SkillRequestsControl();
+  control.configure(true, fixture.configFile);
+  await runWithLang('zh-CN', () => control.sync(syncOptions(fake.hub, control, extensions)));
+  assert.equal(fake.posts[0].body.error, 'SKILL.md 不存在');
+
+  const fakeEn = fakeHub([request({ request_id: 'missing-en', path: path.join(fixture.root, 'missing-en', 'SKILL.md') })]);
+  await runWithLang('en', () => control.sync(syncOptions(fakeEn.hub, control, extensions)));
+  assert.equal(fakeEn.posts[0].body.error, 'SKILL.md not found');
 });

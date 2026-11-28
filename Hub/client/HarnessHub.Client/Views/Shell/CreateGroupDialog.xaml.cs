@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using HarnessHub.Client.ViewModels;
 using Microsoft.Win32;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Shell;
 
@@ -22,7 +23,7 @@ public partial class CreateGroupDialog : UserControl
             return;
         }
 
-        var dialog = new OpenFolderDialog { Title = "选择本机默认文件夹", Multiselect = false };
+        var dialog = new OpenFolderDialog { Title = Loc.T("Shell.0168"), Multiselect = false };
         if (!string.IsNullOrWhiteSpace(form.Folder) && Directory.Exists(form.Folder))
         {
             dialog.InitialDirectory = form.Folder;
@@ -43,7 +44,7 @@ public partial class CreateGroupDialog : UserControl
 
         if (connector.IsLocalWindows)
         {
-            var dialog = new OpenFolderDialog { Title = $"选择 {choice.Friend.Name} 的本机目录", Multiselect = false };
+            var dialog = new OpenFolderDialog { Title = Loc.F("Shell.0173", choice.Friend.Name), Multiselect = false };
             if (!string.IsNullOrWhiteSpace(choice.WorkspacePath) && Directory.Exists(choice.WorkspacePath))
             {
                 dialog.InitialDirectory = choice.WorkspacePath;

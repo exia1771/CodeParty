@@ -5,6 +5,7 @@ import { readFile, writeFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { normalizeHubUrl } from './hub-auth-scope.mjs';
+import { msg } from './locale.mjs';
 import { HubClient } from './hub/http.mjs';
 import { loadActionOutputs, settleActionOutputs, loadBranchContext, loadMessage, loadProposal, loadInteraction, loadExecutionApproval, loadMessageImages, MESSAGE_IMAGE_REASONS } from './hub/messages.mjs';
 import { branchesEnabled, branchReceipt, branchSessionsOf, codexResumeError, confirmedWorkspaceReceipt, lostSessionReceipt,
@@ -90,25 +91,39 @@ const ERROR_CODES = new Set(['TIMEOUT', 'CLEANUP_FAILED', 'PROTOCOL_MISMATCH', '
   'MEMORY_INVALID', 'MEMORY_UNAVAILABLE', 'MEMORY_CORRUPT', 'MEMORY_CONFLICT', 'MEMORY_LIMIT', 'MEMORY_BUSY', 'MEMORY_SENSITIVE_CONTENT']);
 const safeCode = error => ERROR_CODES.has(error?.code) ? error.code : 'UNKNOWN';
 // Fixed receiver diagnostics only: no tool arguments, source text or native errors enter activity reasons.
-const APPROVAL_REASON_TEXT = Object.freeze({
-  permission_mode_changed: '会话权限策略已切换，旧审批已取消',
-  awaiting_user: '后台子代理正在等待用户审批工具操作', approved: '后台子代理工具操作已获批准',
-  permission_denied: '后台子代理工具操作未获批准', user_rejected: '用户拒绝了后台子代理的这次工具操作',
-  approval_timeout: '后台子代理工具审批已超时，本次操作未执行', approval_closed: '后台子代理工具审批卡已关闭',
-  review_unavailable: '无法提供可核实的工具审查内容，本次操作未执行',
-  review_too_long: '工具审查内容超出审批卡限制，本次操作未执行',
-  new_file_exists: '批准的新建文件目标已存在，本次操作未覆盖文件',
-  no_active_action: '后台子代理当前没有可用于公开消息或附件的回合，等待接收端唤醒后汇报',
-  approval_validation_failed: '工具审批未通过服务端校验，本次操作未执行',
-  approval_failed: '工具审批通道失败，本次操作未执行', approval_cancelled: '接收端已取消这次工具审批',
-  native_request_aborted: '原生端撤销了这次工具审批请求', native_request_expired: '原生工具审批请求已失效',
-  turn_ended: '主回合已结束，这次主线程审批已失效', session_unavailable: '原生会话当前不可用于审批',
-  session_changed: '原生会话身份或代次已变化，旧审批已取消', session_closed: '原生会话已关闭，旧审批已取消',
-  session_suspended: '原生会话已挂起，旧审批已取消', receiver_stopped: '接收端已停止，旧审批已取消',
-  process_exited: '原生会话进程已退出，旧审批已取消', lease_expired: '接收端租约已失效，旧审批已取消',
-  permission_revoked: '原生工具权限已撤销，旧审批已取消', operation_changed: '主回合操作范围已变化，旧审批已取消',
-  user_stop: '已收到用户停止指令，工具审批已取消',
+const APPROVAL_REASON_PAIRS = Object.freeze({
+  permission_mode_changed: ['会话权限策略已切换，旧审批已取消', 'Session permission policy changed; previous approval was cancelled.'],
+  awaiting_user: ['后台子代理正在等待用户审批工具操作', 'Background subagent is waiting for tool approval.'],
+  approved: ['后台子代理工具操作已获批准', 'Background subagent tool operation was approved.'],
+  permission_denied: ['后台子代理工具操作未获批准', 'Background subagent tool operation was denied.'],
+  user_rejected: ['用户拒绝了后台子代理的这次工具操作', 'User rejected this background subagent tool operation.'],
+  approval_timeout: ['后台子代理工具审批已超时，本次操作未执行', 'Background subagent tool approval timed out; action was not executed.'],
+  approval_closed: ['后台子代理工具审批卡已关闭', 'Background subagent tool approval card was closed.'],
+  review_unavailable: ['无法提供可核实的工具审查内容，本次操作未执行', 'Could not provide verifiable tool review details; action was not executed.'],
+  review_too_long: ['工具审查内容超出审批卡限制，本次操作未执行', 'Tool review exceeds approval card limits; action was not executed.'],
+  new_file_exists: ['批准的新建文件目标已存在，本次操作未覆盖文件', 'Approved target file already exists; existing file was not overwritten.'],
+  no_active_action: ['后台子代理当前没有可用于公开消息或附件的回合，等待接收端唤醒后汇报', 'Background subagent has no active turn to post public messages or attachments; waiting for receiver wakeup to report.'],
+  approval_validation_failed: ['工具审批未通过服务端校验，本次操作未执行', 'Tool approval failed Hub server validation; action was not executed.'],
+  approval_failed: ['工具审批通道失败，本次操作未执行', 'Tool approval channel failed; action was not executed.'],
+  approval_cancelled: ['接收端已取消这次工具审批', 'Receiver cancelled this tool approval.'],
+  native_request_aborted: ['原生端撤销了这次工具审批请求', 'Native runtime aborted this tool approval request.'],
+  native_request_expired: ['原生工具审批请求已失效', 'Native tool approval request expired.'],
+  turn_ended: ['主回合已结束，这次主线程审批已失效', 'Main turn ended; this main-thread approval expired.'],
+  session_unavailable: ['原生会话当前不可用于审批', 'Native session is unavailable for approval.'],
+  session_changed: ['原生会话身份或代次已变化，旧审批已取消', 'Native session identity or generation changed; previous approval was cancelled.'],
+  session_closed: ['原生会话已关闭，旧审批已取消', 'Native session closed; previous approval was cancelled.'],
+  session_suspended: ['原生会话已挂起，旧审批已取消', 'Native session suspended; previous approval was cancelled.'],
+  receiver_stopped: ['接收端已停止，旧审批已取消', 'Receiver stopped; previous approval was cancelled.'],
+  process_exited: ['原生会话进程已退出，旧审批已取消', 'Native session process exited; previous approval was cancelled.'],
+  lease_expired: ['接收端租约已失效，旧审批已取消', 'Receiver lease expired; previous approval was cancelled.'],
+  permission_revoked: ['原生工具权限已撤销，旧审批已取消', 'Native tool permission was revoked; previous approval was cancelled.'],
+  operation_changed: ['主回合操作范围已变化，旧审批已取消', 'Main turn operation scope changed; previous approval was cancelled.'],
+  user_stop: ['已收到用户停止指令，工具审批已取消', 'User stop received; tool approval was cancelled.'],
 });
+const approvalReasonText = (code) => {
+  const pair = APPROVAL_REASON_PAIRS[code];
+  return pair ? msg(pair[0], pair[1]) : null;
+};
 const APPROVAL_FIELDS = new Set(['action', 'action.tool', 'action.summary', 'action.scope', 'action.parameters_summary', 'action.fingerprint',
   'receiver_context', 'operation_context', 'native_ref', 'approval_options']);
 const OPEN_STAGES = new Set(['model_catalog', 'extensions_prepare', 'thread_resume', 'thread_start', 'settings_update',
@@ -244,6 +259,7 @@ export class Connector {
     this.backgroundTaskDetails = false;
     this.backgroundTaskTargets = false;
     this.unplannedActivity = false;
+    this.displayMetadata = false;
     // Desktop work panel (receiver-work): only while the Hub declares receiver_work.
     this.runtime.on('work', data => {
       const route = [...this.routes.values()].find(item => item.threadId === data.threadId);
@@ -406,6 +422,7 @@ export class Connector {
     this.configureEndpointProfile(meta);
     this.worktreeReports = this.workspaceReports && meta.entries?.receiver_worktrees === true;
     this.fileWorktrees = meta.entries?.receiver_work_file_worktrees === true;
+    this.displayMetadata = meta.entries?.receiver_display_metadata === true;
     this.taskConversations = this.workspaceReports && meta.entries?.task_conversations === true && meta.entries?.delegation_retired !== true;
     this.interactionEntries = meta.entries ?? {};
     this.configureToolHelp(meta);
@@ -564,6 +581,7 @@ export class Connector {
     this.configureEndpointProfile(meta);
     this.worktreeReports = this.workspaceReports && meta.entries?.receiver_worktrees === true;
     this.fileWorktrees = meta.entries?.receiver_work_file_worktrees === true;
+    this.displayMetadata = meta.entries?.receiver_display_metadata === true;
     this.taskConversations = this.workspaceReports && meta.entries?.task_conversations === true && meta.entries?.delegation_retired !== true;
     this.interactionEntries = meta.entries ?? {};
     this.configureToolHelp(meta);
@@ -575,7 +593,7 @@ export class Connector {
     this.operationApprovals = this.approvalScopes && meta.entries?.interaction_operation_approvals === true;
     this.configureModelSettings(meta);
     this.costSync.configure(meta.entries?.receiver_lifetime_costs === true, meta.hub_instance_id ?? null, this.instanceId);
-    this.quotaSync.configure(meta.entries?.receiver_quotas === true, meta.hub_instance_id ?? null, this.instanceId);
+    this.quotaSync.configure(meta.entries?.receiver_quotas === true, meta.hub_instance_id ?? null, this.instanceId, { displayMetadata: this.displayMetadata });
     this.extensions.configure(meta.entries?.receiver_extensions === true, meta.hub_instance_id ?? null,
       this.nativeReady && this.runtime.extensionsSupported?.() === true, meta.entries?.receiver_shared_mcp === true,
       meta.entries?.unified_extensions === true);
@@ -1871,13 +1889,15 @@ export class Connector {
         route.work.backgroundTaskHistory === this.backgroundTaskHistory &&
         route.work.backgroundTaskDetails === this.backgroundTaskDetails &&
         route.work.backgroundTaskTargets === this.backgroundTaskTargets &&
-        route.work.unplannedActivity === this.unplannedActivity && route.work.fileWorktrees === this.fileWorktrees)) continue;
+        route.work.unplannedActivity === this.unplannedActivity && route.work.fileWorktrees === this.fileWorktrees &&
+        route.work.displayMetadata === this.displayMetadata)) continue;
       route.work.backgroundTasks = this.backgroundTasks;
       route.work.backgroundTaskHistory = this.backgroundTaskHistory;
       route.work.backgroundTaskDetails = this.backgroundTaskDetails;
       route.work.backgroundTaskTargets = this.backgroundTaskTargets;
       route.work.unplannedActivity = this.unplannedActivity;
       route.work.fileWorktrees = this.fileWorktrees;
+      route.work.displayMetadata = this.displayMetadata;
       this.workSync.changed(route, { urgent: true });
     }
     if (!this.workSync.enabled) {
@@ -1921,7 +1941,7 @@ export class Connector {
       route.work = new WorkLog({ redact: value => this.redactWork(value), backgroundTasks: this.backgroundTasks,
         backgroundTaskHistory: this.backgroundTaskHistory, backgroundTaskDetails: this.backgroundTaskDetails,
         backgroundTaskTargets: this.backgroundTaskTargets,
-        unplannedActivity: this.unplannedActivity, fileWorktrees: this.fileWorktrees });
+        unplannedActivity: this.unplannedActivity, fileWorktrees: this.fileWorktrees, displayMetadata: this.displayMetadata });
       const work = route.work;
       work.onFile = ({ path: filePath, root }, update) => {
         const threadId = route.threadId;
@@ -1947,6 +1967,8 @@ export class Connector {
     route.work.backgroundTaskDetails = this.backgroundTaskDetails;
     route.work.backgroundTaskTargets = this.backgroundTaskTargets;
     route.work.unplannedActivity = this.unplannedActivity;
+    route.work.fileWorktrees = this.fileWorktrees;
+    route.work.displayMetadata = this.displayMetadata;
     route.work.ensureSession(key, route.threadId);
     const restored = created ? this.workStore.adopt(storeKey, route.work) : false;
     if (created) this.runtime.attachWork?.(route.threadId, route.work, options => {
@@ -2032,13 +2054,14 @@ export class Connector {
   /** Session-bound helper permission activity, including requests made while the main turn is idle. */
   applyApprovalState(route, data) {
     if (!this.workSync.enabled || !this.backgroundTasks || typeof data.helperThreadId !== 'string' || !data.helperThreadId) return;
-    const message = APPROVAL_REASON_TEXT[data.reason] ?? (data.status === 'pending'
-      ? APPROVAL_REASON_TEXT.awaiting_user : data.status === 'approved'
-        ? APPROVAL_REASON_TEXT.approved : APPROVAL_REASON_TEXT.approval_cancelled);
+    const reasonKey = Object.hasOwn(APPROVAL_REASON_PAIRS, data.reason) ? data.reason
+      : data.status === 'pending' ? 'awaiting_user' : data.status === 'approved' ? 'approved' : 'approval_cancelled';
+    const message = approvalReasonText(reasonKey);
     const known = route.work?.taskInfo(data.helperThreadId);
     this.applyBackground(route, { id: data.helperThreadId, task: { kind: 'subagent',
-      ...(!known ? { title: '后台子代理' } : {}), latestActivity: message, activity: true,
-      ...(['rejected', 'cancelled'].includes(data.status) ? { result: message } : {}) } });
+      ...(!known ? { title: msg('后台子代理', 'Background subagent'), titleKey: 'background_subagent' } : {}),
+      latestActivity: message, latestActivityKey: reasonKey, activity: true,
+      ...(['rejected', 'cancelled'].includes(data.status) ? { result: message, resultKey: reasonKey } : {}) } });
     this.workSync.changed(route, { urgent: true });
   }
 
@@ -4688,7 +4711,7 @@ export class Connector {
     // DSH's ordinary native tool calls carry no reviewable command. The descriptor opts in to a
     // one-time card with a synthetic, stable fingerprint instead of silently refusing the request.
     if (!request.review && this.harness.allowUnreviewedApproval === true && request.decisions?.includes('accept') !== false) {
-      request.review = { summary: request.description || `${this.harness.name} 原生工具请求`, scope: null, parametersSummary: null,
+      request.review = { summary: request.description || msg(`${this.harness.name} 原生工具请求`, `${this.harness.name} native tool request`), scope: null, parametersSummary: null,
         fingerprint: createHash('sha256').update(JSON.stringify({ threadId: request.threadId, turnId: request.turnId ?? null,
           nativeRef: request.nativeRef ?? null, kind: request.kind ?? null })).digest('hex') };
     }
@@ -4714,7 +4737,7 @@ export class Connector {
     const action = { tool: request.kind === 'command' ? 'command' : 'file_change', summary: request.review.summary,
       scope: request.review.scope ?? null, parameters_summary: request.review.parametersSummary ?? null, fingerprint };
     const operationOption = operation && request.kind === 'command' && request.decisions?.includes('accept')
-      ? grant.option(fingerprint)
+      ? grant.option(fingerprint, { displayMetadata: this.displayMetadata })
       : null;
     const use = () => grant.use({ action, isCurrent: stillCurrent,
       approve: () => request.respond('accept'), cancel: () => cancelRequest(), declineValidation: () => decline('approval_validation_failed'),
@@ -4724,17 +4747,42 @@ export class Connector {
       await use();
       return;
     }
+    const sessionScopeText = typeof request.review.sessionScope === 'string' && request.review.sessionScope.length > 0 && request.review.sessionScope.length <= 1000
+      ? request.review.sessionScope
+      : null;
+    const sessionScopeCommand = typeof request.review.sessionScopeCommand === 'string' && request.review.sessionScopeCommand.length > 0 && request.review.sessionScopeCommand.length <= 256
+      ? request.review.sessionScopeCommand
+      : null;
     const sessionOption = !request.forcePrompt && this.harness.nativeSessionApproval !== false && receiverContext && request.kind === 'command'
       && request.decisions?.includes('acceptForSession')
-      ? { option_id: 'native-session', label: '本会话内记住批准', scope: 'native_session',
+      ? { option_id: 'native-session', label: msg('本会话内记住批准', 'Remember in this session'), scope: 'native_session',
         // A runtime that can state the exact native rule says so; otherwise the harness decides the match.
-        description: typeof request.review.sessionScope === 'string' && request.review.sessionScope.length > 0 && request.review.sessionScope.length <= 1000
-          ? request.review.sessionScope
-          : `仅此原生会话缓存的同类请求，由 ${this.harness.name} 判断匹配范围；不是允许所有操作。新开会话或接收端重启会重置原生上下文，聊天历史保留。`,
+        description: sessionScopeText ?? msg(
+          `仅此原生会话缓存的同类请求，由 ${this.harness.name} 判断匹配范围；不是允许所有操作。新开会话或接收端重启会重置原生上下文，聊天历史保留。`,
+          `Cached only for matching requests in this native session (${this.harness.name} determines the match scope; does not allow all actions). Starting a new session or a receiver restart resets native context while preserving chat history.`,
+        ),
+        ...(this.displayMetadata
+          ? (sessionScopeCommand
+              ? { description_key: 'claude_exact_bash', description_detail: sessionScopeCommand }
+              : sessionScopeText ? {} : { description_key: 'native_session_generic', description_detail: this.harness.name })
+          : {}),
         fingerprint: createHash('sha256').update(JSON.stringify({ fingerprint, receiverContext, decision: 'acceptForSession' })).digest('hex') }
       : null;
     const contextFields = receiverContext ? { receiver_context: receiverContext } : {};
     const approvalOptions = [operationOption, sessionOption].filter(Boolean);
+    const cardAction = this.displayMetadata ? {
+      ...action,
+      title_harness: this.harness.name,
+      approval_body: {
+        ...(typeof request.helperThreadId === 'string' && request.helperThreadId ? { is_background_subagent: true } : {}),
+        ...(request.forcePrompt ? { force_prompt: true } : {}),
+        ...(!request.review.description ? { missing_description: true } : {}),
+        approval_mode: operationOption ? 'operation'
+          : route.steerCancelledOperation ? 'steer_cancelled'
+            : sessionOption ? 'native_session' : 'once_only',
+        harness_name: this.harness.name,
+      },
+    } : action;
     const key = suffix => receiverContext ? `rcv:${this.instanceId}:${suffix}` : suffix;
     let cancelled = false;
     let cancellationReason = null;
@@ -4745,18 +4793,19 @@ export class Connector {
     let answered = false;
     try {
       const result = await this.hub.command(id, 'interactions.create', {
-        kind: 'tool_approval', title: `${this.harness.name} 工具审批`,
+        kind: 'tool_approval', title: msg(`${this.harness.name} 工具审批`, `${this.harness.name} tool approval`),
         body: [typeof request.helperThreadId === 'string' && request.helperThreadId
-          ? '后台子代理正在请求工具审批。此请求按当前原生会话处理，不继承主回合的操作授权。' : null,
-          request.forcePrompt ? '原生权限规则要求人工确认；已有操作授权不适用于此请求，只能批准这一次。' : null,
-          request.review.description || `${this.harness.name} 未提供可展示的审批说明，可展开查看命令。`,
-          operationOption ? '可批准本次操作中的后续命令，也可仅批准这一次。操作授权不跨消息或会话。'
-            : route.steerCancelledOperation ? '插入的新消息已结束此前的操作授权；新的操作范围尚未建立，本条请求只能单独批准，后续命令可在新的操作范围内重新选择。'
-              : sessionOption ? '可批准这一次，或在原生会话范围内记住批准。' : '仅批准这次原生操作；原生端未提供已验证的会话范围选项。'].filter(Boolean).join('\n\n'),
+          ? msg('后台子代理正在请求工具审批。此请求按当前原生会话处理，不继承主回合的操作授权。', 'A background subagent requested tool approval. Handled in the current native session without inheriting main-turn operation grants.') : null,
+          request.forcePrompt ? msg('原生权限规则要求人工确认；已有操作授权不适用于此请求，只能批准这一次。', 'Native permission rules require manual confirmation; existing operation grants do not apply, so only this request can be approved once.') : null,
+          request.review.description || msg(`${this.harness.name} 未提供可展示的审批说明，可展开查看命令。`, `${this.harness.name} provided no summary; expand details to inspect the command.`),
+          operationOption ? msg('可批准本次操作中的后续命令，也可仅批准这一次。操作授权不跨消息或会话。', 'You can approve subsequent commands for this turn or allow this request once. Operation grants never cross messages or sessions.')
+            : route.steerCancelledOperation ? msg('插入的新消息已结束此前的操作授权；新的操作范围尚未建立，本条请求只能单独批准，后续命令可在新的操作范围内重新选择。', 'A steering message ended the prior operation grant; a new scope is not open yet, so only this request can be approved individually.')
+              : sessionOption ? msg('可批准这一次，或在原生会话范围内记住批准。', 'Approve this request once, or remember approval for this native session.')
+                : msg('仅批准这次原生操作；原生端未提供已验证的会话范围选项。', 'Approve this native operation once; no verified session-scope option was provided.')].filter(Boolean).join('\n\n'),
         ...contextFields, ...(operationOption ? { operation_context: grant.context } : {}),
         ...(approvalOptions.length ? { approval_options: approvalOptions } : {}),
         membership_id: route.binding.membershipId, native_ref: `${this.harness.kind}:${fingerprint}`, expires_in_seconds: 600,
-        action,
+        action: cardAction,
       }, receiverContext ? key(this.harness.approvalKeyPrefix ? `${this.harness.approvalKeyPrefix}-${fingerprint}` : `approval:${fingerprint}`)
         : `${this.harness.kind}-perm-${this.instanceId}-${fingerprint}`);
       cardId = (result.data ?? result).interaction_id;
@@ -4824,7 +4873,7 @@ export class Connector {
           const view = await this.hub.get(`/api/v1/projects/${id}/interactions/${cardId}`);
           if (view.state === 'pending') await this.hub.command(id, 'interactions.withdraw',
             { interaction_id: cardId, expected_version: view.version,
-              reason: APPROVAL_REASON_TEXT[cancellationReason ?? invalidReason()] ?? 'Native request no longer pending.', ...contextFields }, key(`${this.harness.kind}-withdraw-${cardId}`));
+              reason: approvalReasonText(cancellationReason ?? invalidReason()) ?? msg('原生请求已不再等待处理。', 'Native request no longer pending.'), ...contextFields }, key(`${this.harness.kind}-withdraw-${cardId}`));
         } catch { /* closed/revoked cards cannot authorize anything */ }
       }
       if (this.current(route)) await this.report(route).catch(() => {});

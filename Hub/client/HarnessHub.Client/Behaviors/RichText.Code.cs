@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Threading;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -17,7 +18,7 @@ public static partial class RichText
         string? info = null, string? label = null)
     {
         var lines = source.Split('\n');
-        blocks.Add(CodeHeader(label ?? CodeHighlighter.Label(info), source, "复制代码"));
+        blocks.Add(CodeHeader(label ?? CodeHighlighter.Label(info), source, Loc.T("Chat.0021")));
         var paragraph = new Paragraph { Margin = new Thickness(0, 0, 0, 7), Padding = new Thickness(8, 6, 8, 8), FontSize = 13, LineHeight = 19 };
         paragraph.SetResourceReference(TextElement.FontFamilyProperty, "Font.Code");
         paragraph.SetResourceReference(TextElement.ForegroundProperty, "Brush.Text");
@@ -35,7 +36,7 @@ public static partial class RichText
         button.SetResourceReference(FrameworkElement.StyleProperty, "GhostButton");
         void UpdateButton()
         {
-            var text = markdown.ExpandedCode.Contains(key) ? "收起代码" : $"展开全部 {lines.Length} 行代码";
+            var text = markdown.ExpandedCode.Contains(key) ? Loc.T("Chat.0022") : Loc.F("Chat.0023", lines.Length);
             button.Content = text;
             AutomationProperties.SetName(button, text);
         }
@@ -81,22 +82,22 @@ public static partial class RichText
         };
         title.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
         title.SetResourceReference(TextBlock.FontFamilyProperty, "Font.Code");
-        var copy = new Button { Content = "复制", Padding = new Thickness(8, 1, 8, 1), FontSize = 12 };
+        var copy = new Button { Content = Loc.T("Chat.0024"), Padding = new Thickness(8, 1, 8, 1), FontSize = 12 };
         copy.SetResourceReference(FrameworkElement.StyleProperty, "GhostButton");
         AutomationProperties.SetName(copy, automationName);
-        AutomationProperties.SetHelpText(copy, "复制整段源码");
+        AutomationProperties.SetHelpText(copy, Loc.T("Chat.0025"));
         DispatcherTimer? reset = null;
         copy.Click += (_, _) =>
         {
             var copied = Presentation.ClipboardText.TrySet(source);
-            copy.Content = copied ? "已复制" : "复制失败";
-            AutomationProperties.SetHelpText(copy, copied ? "已复制到剪贴板" : Presentation.ClipboardText.BusyMessage);
+            copy.Content = copied ? Loc.T("Chat.0026") : Loc.T("Chat.0027");
+            AutomationProperties.SetHelpText(copy, copied ? Loc.T("Chat.0028") : Presentation.ClipboardText.BusyMessage);
             reset?.Stop();
             reset = new DispatcherTimer(TimeSpan.FromSeconds(1.6), DispatcherPriority.Background, (_, _) =>
             {
                 reset?.Stop();
-                copy.Content = "复制";
-                AutomationProperties.SetHelpText(copy, "复制整段源码");
+                copy.Content = Loc.T("Chat.0024");
+                AutomationProperties.SetHelpText(copy, Loc.T("Chat.0025"));
             }, copy.Dispatcher);
         };
         DockPanel.SetDock(copy, Dock.Right);

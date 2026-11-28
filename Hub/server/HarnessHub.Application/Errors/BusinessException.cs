@@ -1,3 +1,4 @@
+using HarnessHub.Application.Localization;
 using HarnessHub.Contracts.Errors;
 
 namespace HarnessHub.Application.Errors;
@@ -14,7 +15,7 @@ public sealed class BusinessException : HarnessHubBusinessException
         IReadOnlyDictionary<string, object?>? details = null,
         bool? retryable = null,
         Exception? innerException = null)
-        : base(code, message, details, retryable, innerException)
+        : base(code, ServerText.LocalizeError(message), details, retryable, innerException)
     {
     }
 }
@@ -22,7 +23,7 @@ public sealed class BusinessException : HarnessHubBusinessException
 public static class Fail
 {
     public static BusinessException NotFound(string entity) =>
-        new(BusinessErrorCodes.NotFound, $"{entity} does not exist in this project.");
+        new(BusinessErrorCodes.NotFound, ServerText.NotFound(entity));
 
     public static BusinessException Forbidden(string message) =>
         new(BusinessErrorCodes.Forbidden, message);

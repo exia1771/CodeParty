@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using HarnessHub.Contracts;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data.Updates;
 
@@ -35,7 +36,7 @@ internal sealed record PortableUpdateStage(string DirectoryPath, IReadOnlyList<P
     {
         executablePath = Path.GetFullPath(executablePath);
         if (!Path.GetFileName(executablePath).Equals(ExecutableName, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("找不到当前便携客户端的启动程序。");
+            throw new InvalidOperationException(Loc.T("Update.0033"));
 
         var installDirectory = Path.GetDirectoryName(executablePath)!;
         for (var path = installDirectory; path is not null; path = Path.GetDirectoryName(path))
@@ -48,7 +49,7 @@ internal sealed record PortableUpdateStage(string DirectoryPath, IReadOnlyList<P
         if (package.Length != manifest.SizeBytes || !string.Equals(
             Convert.ToHexStringLower(await SHA256.HashDataAsync(package, cancellationToken)),
             manifest.Sha256Hex, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("便携更新包校验未通过，请重新下载。");
+            throw new InvalidDataException(Loc.T("Update.0034"));
         package.Position = 0;
 
         var transactionDirectory = Path.Combine(installDirectory, TransactionPrefix + Guid.NewGuid().ToString("N"));
@@ -87,7 +88,7 @@ internal sealed record PortableUpdateStage(string DirectoryPath, IReadOnlyList<P
         catch (UnauthorizedAccessException exception)
         {
             Discard(transactionDirectory);
-            throw new InvalidOperationException("当前便携客户端目录不可写，请将客户端放到有写入权限的目录后重试。", exception);
+            throw new InvalidOperationException(Loc.T("Update.0035"), exception);
         }
         catch
         {
@@ -110,7 +111,7 @@ internal sealed record PortableUpdateStage(string DirectoryPath, IReadOnlyList<P
     private static List<(ZipArchiveEntry Entry, string RelativePath)> ReadEntries(ZipArchive archive)
     {
         if (archive.Entries.Count > MaxEntries)
-            throw new InvalidDataException("便携更新包的文件过多。");
+            throw new InvalidDataException(Loc.T("Update.0036"));
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var entries = new List<(ZipArchiveEntry Entry, string RelativePath)>();
@@ -122,26 +123,26 @@ internal sealed record PortableUpdateStage(string DirectoryPath, IReadOnlyList<P
             var parts = path.Split('/');
             if (path.Length > 180 || parts.Length > 2 || parts.Any(part => !IsSafePathPart(part)) ||
                 !names.Add(path) || !IsOrdinaryEntry(entry, isDirectory))
-                throw new InvalidDataException("便携更新包含有无效、重复或链接路径。");
+                throw new InvalidDataException(Loc.T("Update.0037"));
 
             if (isDirectory)
             {
                 if (parts.Length != 1 || !IsLocale(parts[0]) || entry.Length != 0)
-                    throw new InvalidDataException("便携更新包包含无效的目录。");
+                    throw new InvalidDataException(Loc.T("Update.0038"));
                 continue;
             }
 
             if (!IsProductFile(parts))
-                throw new InvalidDataException("便携更新包包含客户端发布范围之外的文件。");
+                throw new InvalidDataException(Loc.T("Update.0039"));
             if (entry.Length < 0 || entry.Length > UpdateManifestValidator.MaxPackageBytes ||
                 (totalBytes += entry.Length) > 4 * UpdateManifestValidator.MaxPackageBytes ||
                 path.Equals(BuildInfoFile, StringComparison.OrdinalIgnoreCase) && entry.Length > MaxBuildInfoBytes)
-                throw new InvalidDataException("便携更新包的解压体积超出限制。");
+                throw new InvalidDataException(Loc.T("Update.0040"));
             entries.Add((entry, path));
             files.Add(path);
         }
         if (!RequiredFiles.IsSubsetOf(files))
-            throw new InvalidDataException("便携更新包缺少客户端启动或运行所需的文件。");
+            throw new InvalidDataException(Loc.T("Update.0041"));
         return entries;
     }
 
@@ -193,13 +194,13 @@ internal sealed record PortableUpdateStage(string DirectoryPath, IReadOnlyList<P
             while ((count = await source.ReadAsync(buffer.AsMemory(), cancellationToken)) != 0)
             {
                 copied += count;
-                if (copied > entry.Length) throw new InvalidDataException("便携更新包的解压大小与清单不符。");
+                if (copied > entry.Length) throw new InvalidDataException(Loc.T("Update.0042"));
                 sha256.AppendData(buffer, 0, count);
                 await target.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
             }
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
-        if (copied != entry.Length) throw new InvalidDataException("便携更新包的解压大小与清单不符。");
+        if (copied != entry.Length) throw new InvalidDataException(Loc.T("Update.0042"));
         return new PortableUpdateFile(relativePath, copied, Convert.ToHexStringLower(sha256.GetHashAndReset()));
     }
 
@@ -213,7 +214,7 @@ internal sealed record PortableUpdateStage(string DirectoryPath, IReadOnlyList<P
             !MetadataIs(info, "version", manifest.Version.CoreAndPreRelease) ||
             !MetadataIs(info, "update_mode", "portable") || !MetadataIs(info, "runtime", "win-x64") ||
             !info.TryGetProperty("self_contained", out var selfContained) || selfContained.ValueKind != JsonValueKind.True)
-            throw new InvalidDataException("便携更新包的产品、版本或运行时信息与清单不符。");
+            throw new InvalidDataException(Loc.T("Update.0043"));
     }
 
     private static bool MetadataIs(JsonElement info, string key, string expected) =>
@@ -231,13 +232,13 @@ internal sealed record PortableUpdateStage(string DirectoryPath, IReadOnlyList<P
     {
         if (TryGetAttributes(path) is not { } attributes)
         {
-            if (required) throw new InvalidOperationException("找不到当前便携客户端所在目录或启动程序。");
+            if (required) throw new InvalidOperationException(Loc.T("Update.0044"));
             return false;
         }
         if (attributes.HasFlag(FileAttributes.ReparsePoint) || attributes.HasFlag(FileAttributes.Directory) != isDirectory)
-            throw new InvalidOperationException("便携安装目录中存在路径冲突或链接，无法安全更换文件。");
+            throw new InvalidOperationException(Loc.T("Update.0045"));
         if (!isDirectory && attributes.HasFlag(FileAttributes.ReadOnly))
-            throw new InvalidOperationException("便携安装目录中有只读的客户端文件，无法更换。");
+            throw new InvalidOperationException(Loc.T("Update.0046"));
         return true;
     }
 }

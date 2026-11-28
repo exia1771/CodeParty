@@ -4,6 +4,7 @@ using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Client.Views.Shell;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -36,21 +37,21 @@ public partial class ChatView
         var group = ObservedGroup;
         var canManage = group is { ProjectId: not null, CanManageConversation: true };
 
-        var popOut = Item("在新窗口打开", "PopOut", group is not null && MessageHistory.PopOutCommand?.CanExecute(group) == true,
+        var popOut = Item(Loc.T("Chat.0574"), "PopOut", group is not null && MessageHistory.PopOutCommand?.CanExecute(group) == true,
             () => MessageHistory.PopOutCommand?.Execute(group));
         ChatMenu.Items.Add(popOut);
 
         var branchId = group?.Branches is { IsSupported: true, ViewedBranchId: { } viewed } ? viewed : (Guid?)null;
-        var clear = Item("清除聊天记录", "Trash", canManage && branchId is not null, () => _ = ClearHistoryAsync(group!, branchId!.Value));
+        var clear = Item(Loc.T("Chat.0575"), "Trash", canManage && branchId is not null, () => _ = ClearHistoryAsync(group!, branchId!.Value));
         clear.SetResourceReference(Control.ForegroundProperty, "Brush.Danger");
-        if (branchId is null) clear.ToolTip = "这个会话不支持清除聊天记录";
+        if (branchId is null) clear.ToolTip = Loc.T("Chat.0576");
         ToolTipService.SetShowOnDisabled(clear, true);
         ChatMenu.Items.Add(clear);
 
         var friends = group?.Members.Where(member => MemberSessionAction.For(group, member).CanRestart).ToArray() ?? [];
-        var reopen = Item("清除所有好友的上下文", "Refresh", canManage && friends.Length > 0 && branchId is not null, () => _ = ReopenAllAsync(group!, branchId!.Value));
+        var reopen = Item(Loc.T("Chat.0577"), "Refresh", canManage && friends.Length > 0 && branchId is not null, () => _ = ReopenAllAsync(group!, branchId!.Value));
         reopen.SetResourceReference(Control.ForegroundProperty, "Brush.Danger");
-        if (friends.Length == 0) reopen.ToolTip = "这个会话里没有可以重开的好友会话";
+        if (friends.Length == 0) reopen.ToolTip = Loc.T("Chat.0578");
         ToolTipService.SetShowOnDisabled(reopen, true);
         ChatMenu.Items.Add(reopen);
 
@@ -73,10 +74,10 @@ public partial class ChatView
     private async Task ClearHistoryAsync(GroupViewModel group, Guid branchId)
     {
         if (group.Branches is not { } branches) return;
-        var title = branches.TitleOf(branchId) is { } branch ? $"「{branch}」" : "这个会话";
+        var title = branches.TitleOf(branchId) is { } branch ? $"「{branch}」" : Loc.T("Chat.0579");
         await ConfirmWindow.AskAsync(Window.GetWindow(this), new ViewModels.ConfirmRequest(
-            "清除聊天记录", $"清除{title}的全部聊天记录？清除后好友和搜索都看不到这些记录，这个操作不能撤销。", "清除",
-            () => branches.ClearHistoryAsync(branchId), "正在清除…"));
+            Loc.T("Chat.0575"), Loc.F("Chat.0580", title), Loc.T("Chat.0581"),
+            () => branches.ClearHistoryAsync(branchId), Loc.T("Chat.0582")));
     }
 
     /// <summary>Restarts every friend's native session in the viewed branch with a fresh context (C5 batch command).</summary>
@@ -85,7 +86,7 @@ public partial class ChatView
         if (group.Branches is not { } branches) return;
         var count = group.Members.Count(member => MemberSessionAction.For(group, member).CanRestart);
         await ConfirmWindow.AskAsync(Window.GetWindow(this), new ViewModels.ConfirmRequest(
-            "清除所有好友的上下文", $"为这个会话里的 {count} 位好友重开原生会话？他们会从空白上下文开始，聊天记录保留。", "全部重开",
-            () => branches.ReopenAllSessionsAsync(branchId), "正在重开…"));
+            Loc.T("Chat.0577"), Loc.F("Chat.0583", count), Loc.T("Chat.0584"),
+            () => branches.ReopenAllSessionsAsync(branchId), Loc.T("Chat.0585")));
     }
 }

@@ -8,6 +8,7 @@ using System.Windows.Media;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Controls;
 
@@ -105,7 +106,7 @@ public sealed class SelectableMessage : RichTextBox
             (_, args) => { args.CanExecute = !Selection.IsEmpty; args.Handled = true; }));
         // The selection menu is built on open (P9); without a selection the containing item's
         // message menu opens instead. Ctrl+A still selects all.
-        System.Windows.Automation.AutomationProperties.SetHelpText(this, "拖选文字后按 Ctrl+C 复制；文件链接可点击打开");
+        System.Windows.Automation.AutomationProperties.SetHelpText(this, Loc.T("Chat.0061"));
     }
 
     internal InlineCollection Inlines => SingleParagraph().Inlines;
@@ -593,20 +594,20 @@ public sealed class SelectableMessage : RichTextBox
     private ContextMenu SelectionMenu()
     {
         var menu = new ContextMenu();
-        menu.Items.Add(new MenuItem { Header = "复制选中文字", Command = ApplicationCommands.Copy, CommandTarget = this });
+        menu.Items.Add(new MenuItem { Header = Loc.T("Chat.0062"), Command = ApplicationCommands.Copy, CommandTarget = this });
         var message = DataContext as MessageItemViewModel;
         var group = OwningGroup();
         if (message is { ShowsReplyAction: true } && group?.ReplyCommand is { } reply)
         {
-            menu.Items.Add(new MenuItem { Header = "回复", Command = reply, CommandParameter = message });
+            menu.Items.Add(new MenuItem { Header = Loc.T("Chat.0063"), Command = reply, CommandParameter = message });
         }
 
         if (group?.CopyCommand is { } copy)
         {
-            menu.Items.Add(new MenuItem { Header = "复制全部", Command = copy, CommandParameter = message });
+            menu.Items.Add(new MenuItem { Header = Loc.T("Chat.0064"), Command = copy, CommandParameter = message });
         }
 
-        var copySource = new MenuItem { Header = "复制 Markdown 源文" };
+        var copySource = new MenuItem { Header = Loc.T("Chat.0065") };
         copySource.Click += (_, _) => Presentation.ClipboardText.TrySet(RichText.GetText(this) ?? Text ?? string.Empty);
         menu.Items.Add(copySource);
         return menu;

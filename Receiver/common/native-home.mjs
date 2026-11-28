@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { msg, parseCliLangArgs, runWithLang } from './locale.mjs';
 import { followOf, normalizeFollow } from './native-harness.mjs';
 
 const run = promisify(execFile);
@@ -15,8 +16,10 @@ const isPath = value => typeof value === 'string' && path.isAbsolute(value) && !
 const canonical = value => isPath(value) ? realpath(value).catch(() => null) : null;
 
 function invalidHome(section) {
-  return Object.assign(new Error(`The followed ${section} configuration must be an existing local directory separate from the receiver home.`),
-    { code: 'CONFIG_INVALID' });
+  return Object.assign(new Error(msg(
+    `所跟随的 ${section} 配置目录必须是已存在且与接收端目录隔离的本机目录。`,
+    `The followed ${section} configuration must be an existing local directory separate from the receiver home.`,
+  )), { code: 'CONFIG_INVALID' });
 }
 
 async function localHome(value, receiverHome) {
@@ -75,14 +78,21 @@ export async function detectNativeHomeSources(raw, section, env = process.env) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [action, file] = process.argv.slice(2);
-  try {
-    const raw = JSON.parse(await readFile(file, 'utf8'));
-    if (action === 'followed') {
-      process.exitCode = followOf(raw) ? 0 : 1;
-    } else throw new Error('Unknown native profile operation.');
-  } catch {
-    process.stderr.write('无法读取或保存接收端的原生配置目录。\n');
-    process.exitCode = 1;
-  }
+  const parsed = parseCliLangArgs(process.argv.slice(2));
+  const [action, file] = parsed.args;
+  await runWithLang(parsed.lang, async () => {
+    try {
+      if (parsed.invalid !== null) throw new Error('Unknown native profile operation.');
+      const raw = JSON.parse(await readFile(file, 'utf8'));
+      if (action === 'followed') {
+        process.exitCode = followOf(raw) ? 0 : 1;
+      } else throw new Error('Unknown native profile operation.');
+    } catch {
+      process.stderr.write(msg(
+        '无法读取或保存接收端的原生配置目录。\n',
+        'Could not read or save the receiver native configuration directory.\n',
+      ));
+      process.exitCode = 1;
+    }
+  });
 }

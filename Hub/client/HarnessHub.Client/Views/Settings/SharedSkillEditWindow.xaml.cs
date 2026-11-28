@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Input;
 using HarnessHub.Client.ViewModels;
 using Microsoft.Win32;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Settings;
 
@@ -36,7 +37,7 @@ public partial class SharedSkillEditWindow : Window
     {
         var dialog = new OpenFolderDialog
         {
-            Title = "选择包含 SKILL.md 的本地文件夹",
+            Title = Loc.T("Settings.0517"),
             Multiselect = false
         };
         if (dialog.ShowDialog(this) == true && !string.IsNullOrWhiteSpace(dialog.FolderName))

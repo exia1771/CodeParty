@@ -11,6 +11,7 @@ using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -128,10 +129,10 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
     public bool IsFolderLocked => FolderLockReason is not null;
 
     public string ChangeFolderHint => FolderLockReason ?? (conversation?.ViewedWorkspaceBranch is not null
-        ? "当前会话还没有聊天记录。好友会在此会话使用所选文件夹。"
+        ? Loc.T("Work.0001")
         : conversation is { IsDirect: true }
-        ? "还没有聊天记录，可以随时更换文件夹；更换后好友会在新文件夹里开新会话。"
-        : "还没有聊天记录，可以随时更换文件夹；更换后群内好友会在新文件夹里开新会话。");
+        ? Loc.T("Work.0002")
+        : Loc.T("Work.0003"));
 
     public bool IsBusy
     {
@@ -173,7 +174,7 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
 
     public string? LocalFolder => FolderWorkspace?.State == "ready" ? ReceiverWorkspacePaths.LocalPath(FolderReport) : null;
 
-    public string StatusText => SelectedMember?.StatusText ?? "尚未选择自动参与的接入端";
+    public string StatusText => SelectedMember?.StatusText ?? Loc.T("Work.0004");
 
     public string? FolderWorkspaceStatusText => SummarizeFolderWorkspace().Text;
 
@@ -196,7 +197,7 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
             {
                 if (!string.IsNullOrWhiteSpace(branchRequestedPath))
                 {
-                    pending.Add((member.Name, $"{member.Name}：已请求 {branchRequestedPath}，等待接入端确认"));
+                    pending.Add((member.Name, Loc.F("Work.0005", member.Name, branchRequestedPath)));
                 }
                 continue;
             }
@@ -211,34 +212,34 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
                     && !string.IsNullOrWhiteSpace(confirmed.ActualPath)
                     && !WorkspacePathsEquivalent(workspace.RequestedPath, confirmed.ActualPath))
                 {
-                    mismatched.Add($"{member.Name}：实际 {confirmed.ActualPath}（请求 {workspace.RequestedPath}）");
+                    mismatched.Add(Loc.F("Work.0006", member.Name, confirmed.ActualPath, workspace.RequestedPath));
                 }
             }
             else if (workspace.State == "pending"
                 || (!string.IsNullOrWhiteSpace(workspace.RequestedPath) && confirmed?.State != "ready"))
             {
-                var target = string.IsNullOrWhiteSpace(workspace.RequestedPath) ? "工作区" : workspace.RequestedPath;
-                pending.Add((member.Name, $"{member.Name}：已请求 {target}，等待接入端确认"));
+                var target = string.IsNullOrWhiteSpace(workspace.RequestedPath) ? Loc.T("Work.0007") : workspace.RequestedPath;
+                pending.Add((member.Name, Loc.F("Work.0005", member.Name, target)));
             }
         }
 
         if (failed.Count > 0)
         {
-            var summary = failed.Count == 1 ? $"工作区切换失败：{failed[0]}" : $"{failed.Count} 位好友工作区切换失败";
+            var summary = failed.Count == 1 ? Loc.F("Work.0008", failed[0]) : Loc.F("Work.0009", failed.Count);
             return (summary, "fail", string.Join("\n", failed));
         }
 
         if (mismatched.Count > 0)
         {
-            var summary = mismatched.Count == 1 ? $"实际目录与所选不一致（{mismatched[0]}）" : $"{mismatched.Count} 位好友实际目录与所选不一致";
+            var summary = mismatched.Count == 1 ? Loc.F("Work.0010", mismatched[0]) : Loc.F("Work.0011", mismatched.Count);
             return (summary, "fail", string.Join("\n", mismatched));
         }
 
         if (pending.Count > 0)
         {
             var summary = pending.Count == 1
-                ? $"{pending[0].Name} 的工作区已请求，等待接入端确认"
-                : $"{pending.Count} 位好友的工作区已请求，等待接入端确认";
+                ? Loc.F("Work.0012", pending[0].Name)
+                : Loc.F("Work.0013", pending.Count);
             return (summary, "pending", string.Join("\n", pending.Select(item => item.Detail)));
         }
 
@@ -282,16 +283,16 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
     }
 
     public string? BrowseNotice => RemoteResources is { } source
-        ? source.Unavailable ?? "正在浏览接入端的实际目录；文件只读预览，可复制远端路径。"
-        : FolderReport is { State: "ready" } && LocalFolder is null ? "接入端当前没有可用的远端文件浏览连接。" : null;
+        ? source.Unavailable ?? Loc.T("Work.0014")
+        : FolderReport is { State: "ready" } && LocalFolder is null ? Loc.T("Work.0015") : null;
 
     public void CloseRemoteResources() => RemoteResources?.Dispose();
     public void SuspendRemoteResources() { resourcesSuspended = true; RemoteResources?.Suspend(); }
     public void ResumeRemoteResources() { resourcesSuspended = false; RemoteResources?.Resume(); }
 
     public string ActionHint => conversation is { IsDirect: false } && Members.Count > 1 && Members.Any(member => !member.CanRequest)
-        ? "更换群文件夹需要所有好友的接入端就绪且空闲。"
-        : SelectedMember?.ActionHint ?? "选择文件夹后，接入端会在这里确认实际工作区。";
+        ? Loc.T("Work.0016")
+        : SelectedMember?.ActionHint ?? Loc.T("Work.0017");
 
     public ICommand RestartCommand => restartCommand ??= new RelayCommand(() => _ = RequestAsync(change: false), CanRequest);
     private ICommand? restartCommand;
@@ -439,12 +440,12 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
             return new(null, null, null, true, member.CanRequest ? null : BaseBlocked(member), member.StatusText);
         var row = branches.Members.FirstOrDefault(item => item.MembershipId == member.MembershipId);
         if (row is null || row.Phase == BranchMemberPhase.Unknown)
-            return new(viewed, null, null, false, "正在读取当前分支的会话状态，请稍候。", "正在读取会话状态");
+            return new(viewed, null, null, false, Loc.T("Work.0018"), Loc.T("Work.0019"));
         if (row.IsBase && row.BranchId == viewed)
         {
             // The friend's base session lives in this branch: the member row is the same session, fence it by its identity.
             if (member.Workspace is not { } workspace || workspace.BranchId is { } bound && bound != viewed)
-                return new(viewed, null, null, true, "好友的会话刚刚变更，请刷新后再试。", member.StatusText);
+                return new(viewed, null, null, true, Loc.T("Work.0020"), member.StatusText);
             return new(viewed, workspace.Generation, workspace.RequestId is { } id && id != Guid.Empty ? id : null, true,
                 member.CanRequest ? null : BaseBlocked(member), member.StatusText);
         }
@@ -472,7 +473,7 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
                     failedWorkspace.RequestId is { } rid && rid != Guid.Empty ? rid : null,
                     true, null, member.StatusText);
             }
-            return new(viewed, null, null, false, "正在读取当前分支的会话状态，请稍候。", "正在读取会话状态");
+            return new(viewed, null, null, false, Loc.T("Work.0018"), Loc.T("Work.0019"));
         }
         if (row.IsBase && row.BranchId == viewed)
         {
@@ -482,7 +483,7 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
                     row.RetryResumeBlockedReason, row.StateText);
             }
             if (member.Workspace is not { } workspace || workspace.BranchId is { } bound && bound != viewed)
-                return new(viewed, null, null, true, "好友的会话刚刚变更，请刷新后再试。", member.StatusText);
+                return new(viewed, null, null, true, Loc.T("Work.0020"), member.StatusText);
             return new(viewed, workspace.Generation, workspace.RequestId is { } id && id != Guid.Empty ? id : null, true,
                 member.CanRequest ? null : BaseBlocked(member), member.StatusText);
         }
@@ -492,11 +493,11 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
     }
 
     private static string BaseBlocked(WorkspaceMemberViewModel member) =>
-        member.Workspace?.State == "pending" ? "上一次会话请求还在等待接入端确认。" : member.ActionHint;
+        member.Workspace?.State == "pending" ? Loc.T("Work.0021") : member.ActionHint;
 
     /// <summary>What the friend's restarted or retried session is doing, for the line under the avatars.</summary>
     public string FeedbackText => Error ?? (IsBusy && busyIsRetryResume
-        ? $"正在为 {SelectedMember?.Name ?? "好友"} 提交重试恢复请求…"
+        ? Loc.F("Work.0022", SelectedMember?.Name ?? Loc.T("Ui.0046"))
         : SelectedMember is { } member && feedbackBranch is { } branch
         && conversation?.Branches?.Members.FirstOrDefault(item => item.MembershipId == member.MembershipId) is { } row && row.BranchId == branch
             ? row.StateText
@@ -582,7 +583,7 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
         {
             if (exception is HarnessHubBusinessException { Code: not BusinessErrorCodes.StorageBusy }) attempt = null;
             var message = exception is HarnessHubBusinessException { Code: BusinessErrorCodes.ParticipationStale }
-                ? "好友的会话刚刚变更，已刷新，请再试一次。"
+                ? Loc.T("Work.0023")
                 : UiError.From(exception).Message;
             if (SelectedMember == member)
             {
@@ -660,9 +661,9 @@ public sealed class WorkspaceMemberViewModel : ObservableObject
         && Workspace is { } workspace ? new ReceiverResourceQuery { MembershipId = MembershipId, ConnectorId = connector,
             ReceiverInstanceId = instance, Generation = workspace.Generation, WorkspaceRequestId = workspace.RequestId, Operation = "list" } : null;
     public string? ResourceUnavailable => member.Receiver is not { Status: ReceiverStatuses.Live } receiver || receiver.ExpiresAt is null || receiver.ExpiresAt <= DateTimeOffset.UtcNow
-        ? "接入端离线，连接后可刷新远端文件。"
+        ? Loc.T("Work.0024")
         : receiver.Capabilities?.GetValueOrDefault(ReceiverCapabilityKeys.WorkspaceResources)?.State != ReceiverCapabilityStates.Supported
-            ? "此接入端尚不支持远端文件浏览。" : null;
+            ? Loc.T("Work.0025") : null;
 
     public ReceiverWorkspaceReport? ConfirmedReport => Confirmed(Workspace);
 
@@ -703,28 +704,28 @@ public sealed class WorkspaceMemberViewModel : ObservableObject
 
     public string StatusText => Workspace?.State switch
     {
-        "pending" => "已请求工作区，等待接入端确认",
+        "pending" => Loc.T("Work.0026"),
         "ready" when ConfirmedReport is { State: "ready" } applied =>
             !string.IsNullOrWhiteSpace(Workspace.RequestedPath)
             && !string.IsNullOrWhiteSpace(applied.ActualPath)
             && !ConversationWorkspaceViewModel.WorkspacePathsEquivalent(Workspace.RequestedPath, applied.ActualPath)
-                ? $"实际目录与所选不一致（当前：{applied.ActualPath}）"
+                ? Loc.F("Work.0027", applied.ActualPath)
                 : member.Receiver?.Status == ReceiverStatuses.Live
-                    ? "会话已就绪"
-                    : "上次确认的工作区（接入端当前离线）",
+                    ? Loc.T("Work.0028")
+                    : Loc.T("Work.0029"),
         "failed" => FailureText(ConfirmedReport?.ErrorCode),
-        _ => "等待接入端报告工作区"
+        _ => Loc.T("Work.0030")
     };
 
     public string ActionHint => member.Receiver is not { Status: ReceiverStatuses.Live } receiver || receiver.ExpiresAt <= DateTimeOffset.UtcNow
-        ? "接入端离线，连接后才能重开会话。"
+        ? Loc.T("Work.0031")
         : receiver.Capabilities?.GetValueOrDefault(ReceiverCapabilityKeys.WorkspaceSessions)?.State != ReceiverCapabilityStates.Supported
-            ? "这个接入端尚不支持工作区绑定与会话重开。"
+            ? Loc.T("Work.0032")
             : RecoverableFailure
-                ? "恢复会开始新上下文，失败期间的消息可在历史查看，需要处理时请重新发送。"
+                ? Loc.T("Work.0033")
                 : !QueueEmpty || receiver.Activity != ReceiverActivities.Idle
-                    ? "好友正在处理消息或等待批准，结束后再重开。"
-                    : "更换文件夹会新开会话；聊天记录和文件保留。";
+                    ? Loc.T("Work.0034")
+                    : Loc.T("Work.0035");
 
     public void Update(MemberView value)
     {
@@ -751,12 +752,12 @@ public sealed class WorkspaceMemberViewModel : ObservableObject
 
     internal static string FailureText(string? code) => code switch
     {
-        "directory_unavailable" => "目录不存在或无法访问，请检查路径后重试",
-        "invalid_path" => "接入端无法使用这个目录路径",
-        "state_conflict" => "工作区状态发生冲突，请检查后重试",
-        "native_start_failed" => "原生会话启动失败，可以重试",
-        "busy" => "接入端正在忙，空闲后再重试",
-        "unsupported" => "接入端不支持这次会话操作",
-        _ => "会话准备失败，请检查接入端后重试"
+        "directory_unavailable" => Loc.T("Work.0036"),
+        "invalid_path" => Loc.T("Work.0037"),
+        "state_conflict" => Loc.T("Work.0038"),
+        "native_start_failed" => Loc.T("Work.0039"),
+        "busy" => Loc.T("Work.0040"),
+        "unsupported" => Loc.T("Work.0041"),
+        _ => Loc.T("Work.0042")
     };
 }

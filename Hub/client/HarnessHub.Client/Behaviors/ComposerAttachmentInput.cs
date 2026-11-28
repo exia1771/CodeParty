@@ -8,6 +8,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -238,7 +239,7 @@ public static class ComposerAttachmentInput
         }
         catch (Exception exception) when (exception is ExternalException or COMException or IOException or NotSupportedException or ArgumentException or InvalidOperationException)
         {
-            target.Notice = "剪贴板或拖入的内容无法读取";
+            target.Notice = Loc.T("Ui.0002");
         }
 
         return 0;

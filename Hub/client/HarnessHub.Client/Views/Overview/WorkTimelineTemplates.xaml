@@ -1,5 +1,6 @@
 <!-- 会话工作时间线的一项：全景的步骤浮层 / 执行历史、执行详情窗口和输入框上方药丸的活动浮层共用（2026-11-07 从 SessionWorkView 提出）。 -->
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:sys="clr-namespace:System;assembly=System.Runtime"
                     xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
@@ -46,12 +47,12 @@
                     <DockPanel>
                         <TextBlock DockPanel.Dock="Left" Text="$" FontFamily="{StaticResource Font.Code}" FontSize="{DynamicResource WorkTimeline.Font.Body}" Margin="0,0,7,0" Foreground="{DynamicResource Brush.AccentStrong}" />
                         <TextBox x:Name="CommandText" Text="{Binding Command, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource Font.Code}" FontSize="{DynamicResource WorkTimeline.Font.Code}"
-                                 IsTabStop="True" AutomationProperties.Name="命令" />
+                                 IsTabStop="True" AutomationProperties.Name="{loc:T Settings.0171}" />
                     </DockPanel>
                 </Border>
                 <!-- 思考/文本详情：可选中复制 -->
                 <TextBox x:Name="ThoughtText" Text="{Binding Text, Mode=OneWay}" Style="{StaticResource SelectableText}" FontSize="{DynamicResource WorkTimeline.Font.Body}"
-                         Margin="0,6,0,0" Foreground="{DynamicResource Brush.TextMuted}" IsTabStop="True" AutomationProperties.Name="思考内容"
+                         Margin="0,6,0,0" Foreground="{DynamicResource Brush.TextMuted}" IsTabStop="True" AutomationProperties.Name="{loc:T Work.0229}"
                          Visibility="{Binding HasText, Converter={StaticResource VisibleWhen}}" />
                 <!-- 涉及的文件 -->
                 <ItemsControl x:Name="PathsList" ItemsSource="{Binding Paths}" Margin="0,6,0,0" Focusable="False" Visibility="{Binding HasPaths, Converter={StaticResource VisibleWhen}}">

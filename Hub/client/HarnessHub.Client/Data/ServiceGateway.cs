@@ -4,6 +4,7 @@ using HarnessHub.Contracts;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Remote;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data;
 
@@ -150,7 +151,7 @@ public sealed class ServiceGateway
     {
         var set = Capture();
         return Observe(set, Task.Run(() => set.Resources is null
-            ? throw new InvalidOperationException("此版本尚未连接远端文件浏览服务。")
+            ? throw new InvalidOperationException(Loc.T("Ui.0111"))
             : set.Resources.BrowseAsync(projectId, query, cancellationToken), cancellationToken));
     }
 

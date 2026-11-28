@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using HarnessHub.Client.Data.Connection;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data;
 
@@ -138,7 +139,7 @@ public sealed partial class AvatarStore
             }
             catch (Exception exception) when (exception is not AvatarImportException)
             {
-                throw new AvatarImportException("头像没能上传到服务，请确认已连接服务后再试。");
+                throw new AvatarImportException(Loc.T("Ui.0022"));
             }
         }
 
@@ -254,22 +255,22 @@ public sealed partial class AvatarStore
             info = new FileInfo(sourcePath);
             if (!info.Exists)
             {
-                throw new AvatarImportException("找不到这张图片，可能已被移动或删除。");
+                throw new AvatarImportException(Loc.T("Ui.0023"));
             }
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            throw new AvatarImportException("这个文件路径无法读取。");
+            throw new AvatarImportException(Loc.T("Ui.0024"));
         }
 
         if (info.Length > MaxFileBytes)
         {
-            throw new AvatarImportException("图片超过 10 MB，请换一张小一点的。");
+            throw new AvatarImportException(Loc.T("Ui.0025"));
         }
 
         if (info.Length == 0)
         {
-            throw new AvatarImportException("这个文件是空的。");
+            throw new AvatarImportException(Loc.T("Ui.0026"));
         }
 
         byte[] bytes;
@@ -279,7 +280,7 @@ public sealed partial class AvatarStore
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            throw new AvatarImportException("读不了这张图片：文件可能正被占用，或没有读取权限。");
+            throw new AvatarImportException(Loc.T("Ui.0027"));
         }
 
         // The extension is not trusted; only PNG and JPEG signatures are accepted.
@@ -287,7 +288,7 @@ public sealed partial class AvatarStore
         var isJpeg = bytes.Length > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
         if (!isPng && !isJpeg)
         {
-            throw new AvatarImportException("只支持 PNG 或 JPEG 图片。");
+            throw new AvatarImportException(Loc.T("Ui.0028"));
         }
 
         return bytes;
@@ -311,7 +312,7 @@ public sealed partial class AvatarStore
 
             if (width <= 0 || height <= 0 || (long)width * height > MaxSourcePixels)
             {
-                throw new AvatarImportException("图片尺寸太大或无效，请换一张。");
+                throw new AvatarImportException(Loc.T("Ui.0029"));
             }
 
             // Let the decoder scale down so the shorter side lands on the target size (JPEG does this cheaply).
@@ -344,7 +345,7 @@ public sealed partial class AvatarStore
         }
         catch (Exception exception) when (IsDecodeOrIoFailure(exception) || exception is OverflowException)
         {
-            throw new AvatarImportException("这张图片无法解码，可能已损坏。");
+            throw new AvatarImportException(Loc.T("Ui.0030"));
         }
     }
 
@@ -443,7 +444,7 @@ public sealed partial class AvatarStore
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            throw new AvatarImportException("头像没能保存到本机数据目录，请检查磁盘空间或权限。");
+            throw new AvatarImportException(Loc.T("Ui.0031"));
         }
     }
 }

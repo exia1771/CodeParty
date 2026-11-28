@@ -2,6 +2,7 @@
 // supplies its own versioned program-management.mjs and registers that module;
 // the generic manager needs no new list of Harness names or official packages.
 import { realpath } from 'node:fs/promises';
+import { msg, normalizeLang } from './locale.mjs';
 import codex from '../codex-app-server/program-management.mjs';
 import dsh from '../dsh-acp/program-management.mjs';
 import claude from '../claude-code/program-management.mjs';
@@ -98,7 +99,25 @@ export function programProviderForHarness(harness) { return byHarness.get(harnes
 
 // npm entry points can be named simply bin.js, and a PATH launcher may be a symlink.
 // Leave unrecognized local wrappers available for explicit configuration.
-export async function programPathMismatch(harness, file) {
+const EN_DOWNLOAD_LABELS = {
+  npm: 'NPM package',
+  'agent-sdk': 'NPM SDK package',
+  cli: 'Official CLI setup',
+  'codex-app-server:official': 'Official releases',
+  'dsh-acp:official': 'Official releases',
+  'claude-code:official': 'Official setup guide',
+  'antigravity:official': 'Official downloads',
+};
+
+function localizedDownload(integration, source, lang) {
+  const copy = { ...source };
+  if (normalizeLang(lang) === 'en') {
+    copy.label = EN_DOWNLOAD_LABELS[`${integration}:${source.id}`] ?? EN_DOWNLOAD_LABELS[source.id] ?? copy.label;
+  }
+  return copy;
+}
+
+export async function programPathMismatch(harness, file, { lang = null } = {}) {
   const expected = byHarness.get(harness);
   if (!expected) return null;
   const resolved = await realpath(file).catch(() => file);
@@ -109,7 +128,13 @@ export async function programPathMismatch(harness, file) {
       command === (provider.harness === 'antigravity' ? 'agy' : provider.harness) ||
       provider.downloads.some(source => source.package_name && normalized.includes('/node_modules/' + source.package_name + '/'))
     ));
-    if (owner) return `所选路径属于 ${owner.display_name}，请为 ${expected.integration} 选择 ${expected.display_name} 的程序路径。`;
+    if (owner) {
+      return msg(
+        `所选路径属于 ${owner.display_name}，请为 ${expected.integration} 选择 ${expected.display_name} 的程序路径。`,
+        `The selected path belongs to ${owner.display_name}; choose the ${expected.display_name} program path for ${expected.integration}.`,
+        lang,
+      );
+    }
   }
   return null;
 }
@@ -133,12 +158,13 @@ export async function resolveProgramExecutable(integration, config, options) {
 }
 
 /** UI passes its actual describe().integrations; an empty/unknown set offers nothing. */
-export function listProgramProviders(integrationNames, { platform = process.platform } = {}) {
+export function listProgramProviders(integrationNames, { platform = process.platform, lang = null } = {}) {
   if (!Array.isArray(integrationNames)) return [];
   const allowed = new Set(integrationNames);
   return providers.filter(provider => allowed.has(provider.integration) && provider.platforms.includes(platform))
     .map(({ integration, harness, display_name, downloads, update_sources }) => ({ integration, harness, display_name,
-      downloads: downloads.map(source => ({ ...source })), update_sources: update_sources.map(source => ({ ...source })) }));
+      downloads: downloads.map(source => localizedDownload(integration, source, lang)),
+      update_sources: update_sources.map(source => ({ ...source })) }));
 }
 
 export function officialNpmUpdatePackage(harness, packageName) {

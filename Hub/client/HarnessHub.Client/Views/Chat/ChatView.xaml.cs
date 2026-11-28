@@ -14,6 +14,7 @@ using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.Views.Overview;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -132,29 +133,29 @@ public partial class ChatView : UserControl
         menu.SetResourceReference(Control.BackgroundProperty, "Brush.Surface.Card");
         menu.SetResourceReference(Control.BorderBrushProperty, "Brush.Border");
         menu.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
-        System.Windows.Automation.AutomationProperties.SetName(menu, "快速切换会话分支");
+        System.Windows.Automation.AutomationProperties.SetName(menu, Loc.T("Chat.0703"));
         // Most recently active first (the list order); the last activity on the right; at most QuickListLimit rows, the rest in 管理.
         var quick = branches.QuickListBranches;
         foreach (var item in quick)
         {
             var entry = new MenuItem { Header = BranchMenuHeader(item, branches.HasUnsupportedMembers), IsChecked = item.IsViewed, Tag = item,
                 InputGestureText = item.LastActiveShortText };
-            System.Windows.Automation.AutomationProperties.SetName(entry, (item.IsViewed ? "正在查看，" : string.Empty) + item.AccessibleName);
+            System.Windows.Automation.AutomationProperties.SetName(entry, (item.IsViewed ? Loc.T("Chat.0704") : string.Empty) + item.AccessibleName);
             entry.Click += (_, _) =>
             {
                 if (!item.IsViewed && branches.RequestSwitchCommand.CanExecute(item)) branches.RequestSwitchCommand.Execute(item);
             };
             menu.Items.Add(entry);
         }
-        if (branches.Branches.Count == 0) menu.Items.Add(new MenuItem { Header = "还没有读到会话分支", IsEnabled = false });
+        if (branches.Branches.Count == 0) menu.Items.Add(new MenuItem { Header = Loc.T("Chat.0705"), IsEnabled = false });
         if (branches.Branches.Count > quick.Count)
         {
-            var more = new MenuItem { Header = $"更多会话分支（共 {branches.Branches.Count} 个）" };
+            var more = new MenuItem { Header = Loc.F("Chat.0706", branches.Branches.Count) };
             more.Click += (_, _) => OpenBranches();
             menu.Items.Add(more);
         }
         menu.Items.Add(new Separator());
-        var manage = new MenuItem { Header = "管理会话分支" };
+        var manage = new MenuItem { Header = Loc.T("Chat.0707") };
         manage.Click += (_, _) => OpenBranches();
         menu.Items.Add(manage);
         return menu;
@@ -169,7 +170,7 @@ public partial class ChatView : UserControl
             Text = item.Title, MaxWidth = 220, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
             FontWeight = item.IsViewed ? FontWeights.SemiBold : FontWeights.Normal
         };
-        var detail = " · " + item.SessionText + (item.IsActive && primaryMatters ? " · 主分支" : string.Empty) + (item.HasUnread ? " · " + item.UnreadText : string.Empty);
+        var detail = " · " + item.SessionText + (item.IsActive && primaryMatters ? Loc.T("Chat.0708") : string.Empty) + (item.HasUnread ? " · " + item.UnreadText : string.Empty);
         var status = new TextBlock { Text = detail, FontSize = 12, Margin = new Thickness(2, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         status.SetResourceReference(TextBlock.ForegroundProperty, item.HasUnread ? "Brush.AccentStrong" : "Brush.TextMuted");
         panel.Children.Add(title);
@@ -221,7 +222,7 @@ public partial class ChatView : UserControl
     {
         var anyVisible = (DataContext as IChatHost)?.IsTilesVisible == true;
         PanelToggleButton.IsChecked = anyVisible;
-        var label = anyVisible ? "隐藏全部磁贴" : "显示全部磁贴";
+        var label = anyVisible ? Loc.T("Chat.0709") : Loc.T("Chat.0710");
         PanelToggleButton.ToolTip = label;
         System.Windows.Automation.AutomationProperties.SetName(PanelToggleButton, label);
     }
@@ -925,14 +926,14 @@ public partial class ChatView : UserControl
     public Task JumpToMessageAsync(GroupViewModel expectedGroup, Guid messageId, CancellationToken cancellationToken = default)
     {
         if (DataContext is not IChatHost owner || !ReferenceEquals(owner.SelectedGroup, expectedGroup))
-            throw new InvalidOperationException("已切换会话，无法定位原消息");
+            throw new InvalidOperationException(Loc.T("Chat.0711"));
         return OnJumpRequestedAsync(messageId, cancellationToken);
     }
 
     private async Task OnJumpRequestedAsync(Guid messageId, CancellationToken cancellationToken)
     {
         if (DataContext is not IChatHost owner || owner.SelectedGroup is not { } group)
-            throw new InvalidOperationException("先选择一个会话");
+            throw new InvalidOperationException(Loc.T("Shell.0070"));
         CancelComposerPosition();
         navigation?.Cancel();
         ConversationLocationHighlight.Clear(this);
@@ -983,7 +984,7 @@ public partial class ChatView : UserControl
                 }
                 await Task.Delay(16, token);
             }
-            throw new InvalidOperationException("无法定位此消息，请重试");
+            throw new InvalidOperationException(Loc.T("Chat.0001"));
         }
         finally { if (ReferenceEquals(navigation, source)) navigation = null; }
     }

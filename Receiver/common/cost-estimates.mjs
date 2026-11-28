@@ -1,5 +1,6 @@
 // Configured-price estimates only. No prompts, native frames, or billing credentials.
 import { createHash, randomUUID } from 'node:crypto';
+import { msg } from './locale.mjs';
 
 const SOURCE = 'receiver.configured_prices';
 const PRICE_FIELDS = ['input_per_million', 'output_per_million', 'cache_read_per_million', 'cache_write_per_million'];
@@ -7,7 +8,7 @@ const SCALE = 1000000000000n;
 const LIMIT = 1000000000000000000n * SCALE;
 const unknown = () => ({ amounts: [], quality: 'unknown', completeness: 'unknown', source: SOURCE });
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
-function invalid() { throw Object.assign(new Error('费用单价设置无效。'), { status: 400 }); }
+function invalid() { throw Object.assign(new Error(msg('费用单价设置无效。', 'Invalid pricing configuration.')), { status: 400 }); }
 
 export function normalizePrices(prices = []) {
   if (!Array.isArray(prices) || prices.length > 32) invalid();

@@ -2,6 +2,7 @@ using System.Globalization;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -29,37 +30,48 @@ public sealed record ReceiverCapabilityLine(string Label, string State, bool IsS
 /// </summary>
 public sealed class ReceiverStatusViewModel
 {
-    private static readonly (string Key, string Label)[] CapabilityLabels =
+    private static readonly (string Key, string LabelKey)[] CapabilityLabels =
     [
-        (ReceiverCapabilityKeys.Chat, "聊天"),
-        (ReceiverCapabilityKeys.HubPublish, "在群里发言"),
-        (ReceiverCapabilityKeys.Resume, "重启后接着聊"),
-        (ReceiverCapabilityKeys.Load, "重启后带历史恢复"),
-        (ReceiverCapabilityKeys.Close, "单独关闭会话"),
-        (ReceiverCapabilityKeys.Cancel, "取消正在进行的回应"),
-        (ReceiverCapabilityKeys.MultiSession, "同时进行多个会话"),
-        (ReceiverCapabilityKeys.NativePermission, "原生工具批准卡片"),
-        (ReceiverCapabilityKeys.StructuredQuestion, "原生提问卡片"),
-        (ReceiverCapabilityKeys.RichContent, "图片等非文字材料"),
-        (ReceiverCapabilityKeys.WorkspaceSessions, "工作区与新开会话"),
-        (ReceiverCapabilityKeys.WorkspaceResources, "接入端文件只读浏览"),
-        (ReceiverCapabilityKeys.TurnControls, "停止当前思考"),
-        (ReceiverCapabilityKeys.ConversationBranches, "会话分支（恢复各分支原会话、读取引用的分支）")
+        (ReceiverCapabilityKeys.Chat, "Member.0339"),
+        (ReceiverCapabilityKeys.HubPublish, "Ui.0083"),
+        (ReceiverCapabilityKeys.Resume, "Member.0398"),
+        (ReceiverCapabilityKeys.Load, "Member.0399"),
+        (ReceiverCapabilityKeys.Close, "Member.0400"),
+        (ReceiverCapabilityKeys.Cancel, "Member.0401"),
+        (ReceiverCapabilityKeys.MultiSession, "Member.0402"),
+        (ReceiverCapabilityKeys.NativePermission, "Member.0403"),
+        (ReceiverCapabilityKeys.StructuredQuestion, "Member.0404"),
+        (ReceiverCapabilityKeys.RichContent, "Member.0405"),
+        (ReceiverCapabilityKeys.WorkspaceSessions, "Member.0406"),
+        (ReceiverCapabilityKeys.WorkspaceResources, "Member.0407"),
+        (ReceiverCapabilityKeys.TurnControls, "Member.0408"),
+        (ReceiverCapabilityKeys.ConversationBranches, "Member.0409")
     ];
 
-    private ReceiverStatusViewModel(string headline, ReceiverTone tone)
+    private readonly string headline;
+    private readonly string? headlineKey;
+    private readonly string? reason;
+    private readonly string? reasonKey;
+
+    private ReceiverStatusViewModel(string headline, ReceiverTone tone, string? headlineKey = null, string? reasonKey = null)
     {
-        Headline = headline;
+        this.headline = headline;
+        this.headlineKey = headlineKey;
+        this.reasonKey = reasonKey;
         Tone = tone;
     }
 
     /// <summary>Main state in a few words, e.g. "待命" or "正在回应".</summary>
-    public string Headline { get; }
+    public string Headline => headlineKey is not null ? Loc.T(headlineKey) : headline;
 
     public ReceiverTone Tone { get; }
 
     /// <summary>Plain-language reason and what to do, for blocked / waiting / lost states.</summary>
-    public string? Reason { get; private init; }
+    public string? Reason
+    {
+        get => reasonKey is not null ? Loc.T(reasonKey) : reason;
+        private init => reason = value;
+    }
 
     /// <summary>Side note that does not replace the main state (unknown results, no public reply).</summary>
     public string? Note { get; private init; }
@@ -114,19 +126,13 @@ public sealed class ReceiverStatusViewModel
     public bool IsStarting { get; private init; }
 
     /// <summary>Short line for the member row, e.g. "自动接收 · 待命".</summary>
-    public string ShortLine => $"自动接收 · {Headline}";
+    public string ShortLine => Loc.F("Member.0410", Headline);
 
     public string AccessibleText => string.Join("，", new[] { ShortLine, Reason, Note, TimeText }.Where(part => !string.IsNullOrEmpty(part)));
 
-    public static ReceiverStatusViewModel NotEnabled { get; } = new("未开启", ReceiverTone.Quiet)
-    {
-        Reason = "这位好友在本群是手动接入：ta 能读群、发言，但不会自己醒来回应，需要你去 Harness 那边提醒。"
-    };
+    public static ReceiverStatusViewModel NotEnabled { get; } = new(string.Empty, ReceiverTone.Quiet, headlineKey: "Branch.0070", reasonKey: "Member.0411");
 
-    public static ReceiverStatusViewModel NoInformation { get; } = new("尚无信息", ReceiverTone.Quiet)
-    {
-        Reason = "已选定接入端，但还没有收到自动接收端的上报。Harness 那边启动支持自动接收的接收程序后，这里会显示真实状态。"
-    };
+    public static ReceiverStatusViewModel NoInformation { get; } = new(string.Empty, ReceiverTone.Quiet, headlineKey: "Member.0412", reasonKey: "Member.0413");
 
     /// <summary>Maps the service view; <paramref name="selected"/> is whether the member has a participation connector.</summary>
     public static ReceiverStatusViewModel From(ReceiverStatusView? view, bool selected, DateTimeOffset now)
@@ -173,60 +179,60 @@ public sealed class ReceiverStatusViewModel
     {
         if (view.Status == ReceiverStatuses.Stopped || view.Session == ReceiverSessionStates.Closed)
         {
-            return ("已停止", ReceiverTone.Quiet, "接收程序已停止或接入端已撤销；需要时在 Harness 那边重新启动。");
+            return (Loc.T("Chat.0083"), ReceiverTone.Quiet, Loc.T("Member.0414"));
         }
 
         if (view.Status == ReceiverStatuses.Expired)
         {
-            return ("失联", ReceiverTone.Lost, "接收程序超过有效期没有上报，可能已退出、断网或电脑睡眠。新消息会保留，恢复后它会接着收。");
+            return (Loc.T("Member.0212"), ReceiverTone.Lost, Loc.T("Member.0415"));
         }
 
-        if (ReceiverTurnFacts.IsPauseCurrent(view)) return ("已暂停", ReceiverTone.Ready, null);
+        if (ReceiverTurnFacts.IsPauseCurrent(view)) return (Loc.T("Member.0063"), ReceiverTone.Ready, null);
         if (ReceiverTurnFacts.IsConfirmedEnded(view))
-            return (view.TurnStop!.ResumeMessageId is not null ? "待命" : "本轮已结束", ReceiverTone.Ready, null);
+            return (view.TurnStop!.ResumeMessageId is not null ? Loc.T("Member.0327") : Loc.T("Branch.0004"), ReceiverTone.Ready, null);
 
         if (view.Activity == ReceiverActivities.WaitingUser)
         {
             var count = view.WaitingInteractionIds?.Count ?? 0;
-            return ("等你决定", ReceiverTone.Attention,
-                count > 1 ? $"ta 发了 {count} 张卡片在等你处理，处理后会自动继续。" : "ta 发了一张卡片在等你处理，处理后会自动继续。");
+            return (Loc.T("Member.0059"), ReceiverTone.Attention,
+                count > 1 ? Loc.F("Member.0416", count) : Loc.T("Member.0417"));
         }
 
         if (view.Error?.Code == ReceiverErrorCodes.ChainLimitReached)
         {
-            return ("等你决定", ReceiverTone.Attention, ErrorText(ReceiverErrorCodes.ChainLimitReached));
+            return (Loc.T("Member.0059"), ReceiverTone.Attention, ErrorText(ReceiverErrorCodes.ChainLimitReached));
         }
 
         // Not blocked: the turn is still running and the Harness retries it by itself.
         if (IsUpstreamRetry(view))
         {
-            return ("连不上服务", ReceiverTone.Attention, ErrorText(ReceiverErrorCodes.AgentUpstreamUnavailable));
+            return (Loc.T("Conn.0077"), ReceiverTone.Attention, ErrorText(ReceiverErrorCodes.AgentUpstreamUnavailable));
         }
 
         if (view.Error is { } error)
         {
-            return (error.Code == BranchSessionView.ModelUnavailableErrorCode ? "模型不可用" : "接入受阻",
+            return (error.Code == BranchSessionView.ModelUnavailableErrorCode ? Loc.T("Member.0418") : Loc.T("Branch.0008"),
                 ReceiverTone.Problem, ErrorText(error.Code));
         }
 
         if (view.Activity == ReceiverActivities.Blocked ||
             view.Session is ReceiverSessionStates.NeedsAuth or ReceiverSessionStates.NeedsNewSession or ReceiverSessionStates.Failed)
         {
-            return ("接入受阻", ReceiverTone.Problem, view.Session switch
+            return (Loc.T("Branch.0008"), ReceiverTone.Problem, view.Session switch
             {
                 ReceiverSessionStates.NeedsAuth => ErrorText(ReceiverErrorCodes.AuthRequired),
                 ReceiverSessionStates.NeedsNewSession => ErrorText(ReceiverErrorCodes.SessionResumeUnsupported),
-                _ => "Harness 会话暂时不可用，接收端没有说明原因。"
+                _ => Loc.T("Member.0419")
             });
         }
 
         return view.Activity switch
         {
-            BranchReceiverProjection.UnknownActivity => ("运行状态未知", ReceiverTone.Quiet, "尚未收到这个会话的有效运行状态。"),
-            ReceiverActivities.Responding => ("正在回应", ReceiverTone.Active, null),
-            ReceiverActivities.Queued => ("排队中", ReceiverTone.Active, QueueText(view.Queue)),
-            _ when view.Session == ReceiverSessionStates.Starting => ("连接中", ReceiverTone.Active, null),
-            _ => ("待命", ReceiverTone.Ready, null)
+            BranchReceiverProjection.UnknownActivity => (Loc.T("Branch.0009"), ReceiverTone.Quiet, Loc.T("Member.0420")),
+            ReceiverActivities.Responding => (Loc.T("Member.0216"), ReceiverTone.Active, null),
+            ReceiverActivities.Queued => (Loc.T("Branch.0006"), ReceiverTone.Active, QueueText(view.Queue)),
+            _ when view.Session == ReceiverSessionStates.Starting => (Loc.T("Member.0421"), ReceiverTone.Active, null),
+            _ => (Loc.T("Member.0327"), ReceiverTone.Ready, null)
         };
     }
 
@@ -234,7 +240,7 @@ public sealed class ReceiverStatusViewModel
         view.Activity == ReceiverActivities.Responding && view.Error?.Code == ReceiverErrorCodes.AgentUpstreamUnavailable;
 
     private static string? QueueText(ReceiverQueueCounts? queue) =>
-        queue is { Queued: > 0 } ? $"还有 {queue.Queued} 件事在排队，按顺序处理。" : null;
+        queue is { Queued: > 0 } ? Loc.F("Member.0422", queue.Queued) : null;
 
     private static string? NoteOf(ReceiverStatusView view)
     {
@@ -245,20 +251,20 @@ public sealed class ReceiverStatusViewModel
 
         if (view.Queue is { Unknown: > 0 } || view.LastOutcome?.Outcome == ReceiverOutcomes.Unknown)
         {
-            return "有结果未知的事项：接收端不确定上一轮是否完成，不会自动重做。";
+            return Loc.T("Member.0423");
         }
 
-        return view.LastOutcome?.Outcome == ReceiverOutcomes.NoPublicReply ? "上次已处理，没有公开回复。" : null;
+        return view.LastOutcome?.Outcome == ReceiverOutcomes.NoPublicReply ? Loc.T("Member.0424") : null;
     }
 
     private static string? TimeOf(ReceiverStatusView view, DateTimeOffset now)
     {
         if (view.Status == ReceiverStatuses.Stopped && view.StoppedAt is { } stoppedAt)
         {
-            return $"{Relative(stoppedAt, now)}停止";
+            return Loc.F("Member.0425", Relative(stoppedAt, now));
         }
 
-        return view.ReportedAt is { } reportedAt ? $"{Relative(reportedAt, now)}上报" : null;
+        return view.ReportedAt is { } reportedAt ? Loc.F("Member.0426", Relative(reportedAt, now)) : null;
     }
 
     private static string? ImplementationOf(ReceiverIdentity? identity)
@@ -269,11 +275,11 @@ public sealed class ReceiverStatusViewModel
         }
 
         var parts = new List<string> { $"{identity.Implementation} {identity.ImplementationVersion}" };
-        parts.Add(identity.ProfileId is null ? $"配置 v{identity.ProfileVersion}" : $"配置 {identity.ProfileId} v{identity.ProfileVersion}");
+        parts.Add(identity.ProfileId is null ? Loc.F("Member.0427", identity.ProfileVersion) : Loc.F("Member.0428", identity.ProfileId, identity.ProfileVersion));
         parts.Add(identity.AgentName is null && identity.AgentVersion is null
-            ? "Harness 版本未声明"
-            : $"Harness {identity.AgentName ?? "未命名"} {identity.AgentVersion ?? "（版本未声明）"}");
-        parts.Add(identity.ProtocolVersion is null ? "协议未协商" : $"协议 {identity.ProtocolVersion}");
+            ? Loc.T("Member.0429")
+            : $"Harness {identity.AgentName ?? Loc.T("Member.0430")} {identity.AgentVersion ?? Loc.T("Member.0431")}");
+        parts.Add(identity.ProtocolVersion is null ? Loc.T("Member.0432") : Loc.F("Member.0433", identity.ProtocolVersion));
         return string.Join(" · ", parts);
     }
 
@@ -290,7 +296,7 @@ public sealed class ReceiverStatusViewModel
             {
                 var capability = capabilities.GetValueOrDefault(item.Key);
                 var state = capability?.State ?? ReceiverCapabilityStates.Unverified;
-                return new ReceiverCapabilityLine(item.Label, StateText(state, capability?.Reason), state == ReceiverCapabilityStates.Supported);
+                return new ReceiverCapabilityLine(Loc.T(item.LabelKey), StateText(state, capability?.Reason), state == ReceiverCapabilityStates.Supported);
             })
             .ToList();
     }
@@ -299,20 +305,20 @@ public sealed class ReceiverStatusViewModel
     {
         var text = state switch
         {
-            ReceiverCapabilityStates.Supported => "支持",
-            ReceiverCapabilityStates.Limited => "受限",
-            ReceiverCapabilityStates.Unsupported => "不支持",
-            _ => "未验证"
+            ReceiverCapabilityStates.Supported => Loc.T("Member.0434"),
+            ReceiverCapabilityStates.Limited => Loc.T("Member.0435"),
+            ReceiverCapabilityStates.Unsupported => Loc.T("Member.0382"),
+            _ => Loc.T("Member.0436")
         };
 
         var why = reason switch
         {
-            ReceiverCapabilityReasons.NotDeclared => "Harness 未声明",
-            ReceiverCapabilityReasons.VersionUnsupported => "版本不支持",
-            ReceiverCapabilityReasons.NotImplemented => "接收端未实现",
-            ReceiverCapabilityReasons.PolicyDisabled => "本地策略关闭",
-            ReceiverCapabilityReasons.FailedCheck => "声明了但实测失败",
-            ReceiverCapabilityReasons.Untested => "尚未实测",
+            ReceiverCapabilityReasons.NotDeclared => Loc.T("Member.0437"),
+            ReceiverCapabilityReasons.VersionUnsupported => Loc.T("Member.0438"),
+            ReceiverCapabilityReasons.NotImplemented => Loc.T("Member.0439"),
+            ReceiverCapabilityReasons.PolicyDisabled => Loc.T("Member.0440"),
+            ReceiverCapabilityReasons.FailedCheck => Loc.T("Member.0441"),
+            ReceiverCapabilityReasons.Untested => Loc.T("Member.0442"),
             _ => null
         };
 
@@ -322,23 +328,23 @@ public sealed class ReceiverStatusViewModel
     /// <summary>Fixed receiver error codes in plain words with the next step; never raw protocol text.</summary>
     internal static string ErrorText(string code) => code switch
     {
-        BranchSessionView.ModelUnavailableErrorCode => "请从输入框的模型菜单选择可用模型，排队中的消息会自动继续处理。",
-        ReceiverErrorCodes.HubUnauthenticated => "接入凭据失效了：在接入设置里重新生成 Token，再交给接收程序。",
-        ReceiverErrorCodes.HubForbidden => "接收程序看不到这个群，或已不是这位好友的选定接入端。",
-        ReceiverErrorCodes.AgentStartFailed => "Harness 没能启动：请在 Harness 那边检查安装和配置。",
-        ReceiverErrorCodes.AgentExited => "Harness 进程意外退出了，接收程序会尝试重新启动。",
-        ReceiverErrorCodes.ProtocolViolation => "Harness 的输出不符合协议（比如混进了日志），需要在 Harness 那边修复。",
-        ReceiverErrorCodes.ProtocolVersionMismatch => "Harness 和接收程序的协议版本对不上，需要升级其中一方。",
-        ReceiverErrorCodes.AuthRequired => "Harness 需要登录：请到 Harness 那边登录一次。",
-        ReceiverErrorCodes.CapabilityMissing => "这件事需要的能力，当前 Harness 不支持。",
-        ReceiverErrorCodes.SessionResumeUnsupported => "原来的会话恢复不了，需要开新会话，之前聊过的上下文会变。",
-        ReceiverErrorCodes.PromptTimeout => "上一轮回应超时了。",
-        ReceiverErrorCodes.NativeRequestTimeout => "原生启动或控制请求超时，执行状态待确认。",
-        ReceiverErrorCodes.QueueFull => "待处理的事太多，新消息暂时进不了队列，稍后会再收。",
-        ReceiverErrorCodes.ChainLimitReached => "和其他好友的自动对话已经到上限，等你回一句后再继续。",
-        ReceiverErrorCodes.PublishUnsupported => "Harness 挂不上 Hub 的工具，没法自动在群里发言。",
-        ReceiverErrorCodes.AgentUpstreamUnavailable => "Harness 连不上它自己的服务（模型接口），正在自动重试：检查网络、代理设置或额度。",
-        _ => "接收程序内部出错了。"
+        BranchSessionView.ModelUnavailableErrorCode => Loc.T("Member.0443"),
+        ReceiverErrorCodes.HubUnauthenticated => Loc.T("Member.0444"),
+        ReceiverErrorCodes.HubForbidden => Loc.T("Member.0445"),
+        ReceiverErrorCodes.AgentStartFailed => Loc.T("Member.0446"),
+        ReceiverErrorCodes.AgentExited => Loc.T("Member.0447"),
+        ReceiverErrorCodes.ProtocolViolation => Loc.T("Member.0448"),
+        ReceiverErrorCodes.ProtocolVersionMismatch => Loc.T("Member.0449"),
+        ReceiverErrorCodes.AuthRequired => Loc.T("Member.0450"),
+        ReceiverErrorCodes.CapabilityMissing => Loc.T("Member.0451"),
+        ReceiverErrorCodes.SessionResumeUnsupported => Loc.T("Member.0452"),
+        ReceiverErrorCodes.PromptTimeout => Loc.T("Member.0453"),
+        ReceiverErrorCodes.NativeRequestTimeout => Loc.T("Member.0454"),
+        ReceiverErrorCodes.QueueFull => Loc.T("Member.0455"),
+        ReceiverErrorCodes.ChainLimitReached => Loc.T("Member.0456"),
+        ReceiverErrorCodes.PublishUnsupported => Loc.T("Member.0457"),
+        ReceiverErrorCodes.AgentUpstreamUnavailable => Loc.T("Member.0458"),
+        _ => Loc.T("Member.0459")
     };
 
     private static string Relative(DateTimeOffset at, DateTimeOffset now)
@@ -346,10 +352,10 @@ public sealed class ReceiverStatusViewModel
         var ago = now - at;
         return ago switch
         {
-            { TotalMinutes: < 1 } => "刚刚",
-            { TotalHours: < 1 } => $"{(int)ago.TotalMinutes} 分钟前",
-            { TotalDays: < 1 } => $"{(int)ago.TotalHours} 小时前",
-            _ => at.ToLocalTime().ToString("M月d日 HH:mm", CultureInfo.InvariantCulture) + " "
+            { TotalMinutes: < 1 } => Loc.T("Member.0331"),
+            { TotalHours: < 1 } => Loc.F("Member.0332", (int)ago.TotalMinutes),
+            { TotalDays: < 1 } => Loc.F("Member.0333", (int)ago.TotalHours),
+            _ => at.ToLocalTime().ToString(Loc.T("Usage.0048"), CultureInfo.InvariantCulture) + " "
         };
     }
 }

@@ -4,20 +4,24 @@ import { api, post } from '../api.ts';
 import { logout, switchToDiscovery } from '../actions.tsx';
 import { Icon } from '../components/icons.tsx';
 import { Button, copyText, Field, Notice, Section, Segmented } from '../components/ui.tsx';
+import { t } from '../i18n.ts';
 import { busy, notify, refresh, run, state } from '../store.ts';
 import type { Integration, Target } from '../types.ts';
 import { NativeFollow, supportsNativeConfigDirectory } from './NativeFollow.tsx';
 
 export const secretLabel = (name: string) => name === 'DEEPSEEK_API_KEY' ? 'DeepSeek API Key' : name;
 
-const LOGIN_METHOD: Record<string, { label: string; hint: string }> = {
-  device: { label: '设备码', hint: '在浏览器打开登录页、输入一次性验证码；WSL 里也能用（推荐）' },
-  browser: { label: '浏览器', hint: '打开官方登录页，登录后回调到本机端口' },
-  api_key: { label: 'API Key', hint: '交给 Harness 自己保存，不经过 Hub' },
-  google: { label: 'Google 账号', hint: '打开官方登录页登录 Google 账号，再把页面给出的授权码或跳转网址粘贴到这里' },
-  claudeai: { label: 'Claude 订阅', hint: '打开官方登录页登录 Claude 账号，再把页面给出的授权码粘贴到这里' },
-  console: { label: 'Anthropic Console', hint: '用 Console 账号（按 API 计费）登录，再把页面给出的授权码粘贴到这里' },
-};
+function loginMethodMeta(key: string): { label: string; hint: string } {
+  switch (key) {
+    case 'device': return { label: t('设备码', 'Device code'), hint: t('在浏览器打开登录页、输入一次性验证码；WSL 里也能用（推荐）', 'Open the sign-in page in any browser and enter a one-time code; works inside WSL (recommended)') };
+    case 'browser': return { label: t('浏览器', 'Browser'), hint: t('打开官方登录页，登录后回调到本机端口', 'Open the official sign-in page with local callback') };
+    case 'api_key': return { label: 'API Key', hint: t('交给 Harness 自己保存，不经过 Hub', 'Stored locally for the Harness; never sent to Hub') };
+    case 'google': return { label: t('Google 账号', 'Google Account'), hint: t('打开官方登录页登录 Google 账号，再把页面给出的授权码或跳转网址粘贴到这里', 'Sign in with Google on the official page, then paste the authorization code or redirect URL here') };
+    case 'claudeai': return { label: t('Claude 订阅', 'Claude Subscription'), hint: t('打开官方登录页登录 Claude 账号，再把页面给出的授权码粘贴到这里', 'Sign in to Claude on the official page, then paste the authorization code here') };
+    case 'console': return { label: 'Anthropic Console', hint: t('用 Console 账号（按 API 计费）登录，再把页面给出的授权码粘贴到这里', 'Sign in with a Console (API-billed) account, then paste the authorization code here') };
+    default: return { label: key, hint: '' };
+  }
+}
 // A sign-in that waits for the code its page shows (Claude Code prints "Paste code here if prompted";
 // Antigravity prints "Then paste the authorization code, or the full URL of the page you land on, and press Enter:").
 const PASTE_PROMPT = /paste (?:the )?(?:authorization )?code/i;
@@ -40,7 +44,7 @@ async function pollLogin(target: string, job: string) {
     if (loginJobs.value[target]?.job !== job) return;
     if (progress && typeof progress.output === 'string') setJob(target, { job, output: progress.output, done: progress.done !== false, ok: Boolean(progress.ok) });
     if (!progress || progress.done !== false) {
-      notify(Boolean(progress?.ok), `${target} 登录`, progress?.ok ? '登录完成，服务已重启。' : '登录没有完成，详情见登录面板。');
+      notify(Boolean(progress?.ok), t(`${target} 登录`, `${target} sign-in`), progress?.ok ? t('登录完成，服务已重启。', 'Sign-in finished; service restarted.') : t('登录没有完成，详情见登录面板。', 'Sign-in did not finish; check the sign-in panel for details.'));
       refresh();
       return;
     }
@@ -69,43 +73,47 @@ function Login({ integration, target }: { integration: Integration; target: Targ
   const running = job && !job.done;
   const output = job?.output ?? '';
   const code = output.match(CODE_PATTERN)?.[0];
-  const link = output.split('\n').filter(line => !line.startsWith('使用代理')).join('\n').match(URL_PATTERN)?.[0];
+  const link = output.split('\n').filter(line => !line.startsWith('使用代理') && !line.startsWith('Using proxy')).join('\n').match(URL_PATTERN)?.[0];
   const wantsCode = Boolean(running && PASTE_PROMPT.test(output) && codeSent !== job?.job);
+  const apiKeySignInLabel = t(`${target.target} 用 API Key 登录`, `Sign in ${target.target} with API Key`);
 
   const submitCode = async () => {
-    if (!job || !authCode.trim()) return notify(false, '授权码', '没有填写授权码。');
-    const result = await post('/api/login-code', { job: job.job, code: authCode.trim() }).catch(() => ({ ok: false, output: '页面连不上管理服务。' }));
-    if (!result.ok) return notify(false, `${target.target} 登录`, result.output);
+    if (!job || !authCode.trim()) return notify(false, t('授权码', 'Authorization Code'), t('没有填写授权码。', 'Enter the authorization code.'));
+    const result = await post('/api/login-code', { job: job.job, code: authCode.trim() }).catch(() => ({ ok: false, output: t('页面连不上管理服务。', 'Cannot reach the management service.') }));
+    if (!result.ok) return notify(false, t(`${target.target} 登录`, `${target.target} sign-in`), result.output);
     setAuthCode('');
     setCodeSent(job.job);
   };
 
   const begin = async () => {
     if (method === 'api_key') {
-      if (!key.trim()) return notify(false, '登录', '没有填写 API Key。');
-      const result = await run(`${target.target} 用 API Key 登录`, '/api/login', { target: target.target, method, key: key.trim() });
+      if (!key.trim()) return notify(false, t('登录', 'Sign In'), t('没有填写 API Key。', 'Enter an API Key.'));
+      const result = await run(apiKeySignInLabel, '/api/login', { target: target.target, method, key: key.trim() });
       if (result?.ok) setKey('');
       return;
     }
-    const result = await post('/api/login', { target: target.target, method }).catch(() => ({ ok: false, output: '页面连不上管理服务。', job: undefined }));
-    if (!result.ok || !result.job) return notify(false, `${target.target} 登录`, result.output);
-    setJob(target.target, { job: result.job, output: '正在启动登录…', done: false, ok: false });
+    const result = await post('/api/login', { target: target.target, method }).catch(() => ({ ok: false, output: t('页面连不上管理服务。', 'Cannot reach the management service.'), job: undefined }));
+    if (!result.ok || !result.job) return notify(false, t(`${target.target} 登录`, `${target.target} sign-in`), result.output);
+    setJob(target.target, { job: result.job, output: t('正在启动登录…', 'Starting sign-in…'), done: false, ok: false });
     pollLogin(target.target, result.job);
   };
 
   return (
-    <Section title="Harness 登录" icon="user"
-      description={`${target.target} 的登录进程${target.proxy ? '使用实例代理 ' + target.proxy.url : '未设置代理，将直接连接'}。可在本页「代理」中修改。浏览器授权页面使用浏览器自己的网络设置。`}
-      actions={signedIn && !running ? <Button size="sm" variant="ghost" icon="logout" onClick={() => logout(target)}>退出登录</Button> : null}>
+    <Section title={t('Harness 登录', 'Harness Sign-In')} icon="user"
+      description={t(
+        `${target.target} 的登录进程${target.proxy ? '使用实例代理 ' + target.proxy.url : '未设置代理，将直接连接'}。可在本页「代理」中修改。浏览器授权页面使用浏览器自己的网络设置。`,
+        `Sign-in for ${target.target} ${target.proxy ? 'uses instance proxy ' + target.proxy.url : 'has no proxy set and connects directly'}. Change it under Proxy on this tab. Your browser’s authorization tab uses your browser network settings.`,
+      )}
+      actions={signedIn && !running ? <Button size="sm" variant="ghost" icon="logout" onClick={() => logout(target)}>{t('退出登录', 'Sign Out')}</Button> : null}>
       {signedIn && !running ? (
-        <div class="signed-in"><Icon name="check" /><span>已登录{target.login?.summary ? `：${target.login.summary}` : ''}。要换账号先退出登录。</span></div>
+        <div class="signed-in"><Icon name="check" /><span>{t('已登录', 'Signed in')}{target.login?.summary ? `${t('：', ': ')}${target.login.summary}` : ''}{t('。要换账号先退出登录。', '. Sign out first to switch accounts.')}</span></div>
       ) : (
         <>
           {integration.login.length > 1 && (
-            <Segmented label="登录方式" value={method} onChange={setMethod}
-              options={integration.login.map(item => ({ value: item, label: LOGIN_METHOD[item]?.label ?? item }))} />
+            <Segmented label={t('登录方式', 'Sign-in method')} value={method} onChange={setMethod}
+              options={integration.login.map(item => ({ value: item, label: loginMethodMeta(item).label }))} />
           )}
-          <p class="field-hint">{LOGIN_METHOD[method]?.hint}</p>
+          <p class="field-hint">{loginMethodMeta(method).hint}</p>
           {method === 'api_key' && (
             <Field label="API Key">
               <input class="input" type="password" autocomplete="off" spellcheck={false} value={key}
@@ -114,29 +122,29 @@ function Login({ integration, target }: { integration: Integration; target: Targ
             </Field>
           )}
           <div class="row-actions">
-            <Button variant="primary" icon="user" disabled={Boolean(running)} busy={busy.value === `${target.target} 用 API Key 登录`} onClick={begin}>开始登录</Button>
-            {running && <Button variant="ghost" onClick={() => post('/api/login-cancel', { job: job.job }).catch(() => null)}>取消登录</Button>}
+            <Button variant="primary" icon="user" disabled={Boolean(running)} busy={busy.value === apiKeySignInLabel} onClick={begin}>{t('开始登录', 'Start Sign-In')}</Button>
+            {running && <Button variant="ghost" onClick={() => post('/api/login-cancel', { job: job.job }).catch(() => null)}>{t('取消登录', 'Cancel Sign-In')}</Button>}
           </div>
         </>
       )}
       {running && (code || link) && (
         <div class="device-code">
-          {code && <div class="device-code-value" aria-label="一次性验证码">{code}</div>}
+          {code && <div class="device-code-value" aria-label={t('一次性验证码', 'One-time verification code')}>{code}</div>}
           <div class="row-actions">
-            {link && <a class="btn btn-primary btn-md" href={link} target="_blank" rel="noopener noreferrer"><Icon name="external" size={17} /><span>打开登录页</span></a>}
-            {code && <Button icon="copy" onClick={async () => notify(await copyText(code), '复制验证码', code)}>复制验证码</Button>}
+            {link && <a class="btn btn-primary btn-md" href={link} target="_blank" rel="noopener noreferrer"><Icon name="external" size={17} /><span>{t('打开登录页', 'Open Sign-In Page')}</span></a>}
+            {code && <Button icon="copy" onClick={async () => notify(await copyText(code), t('复制验证码', 'Copy Code'), code)}>{t('复制验证码', 'Copy Code')}</Button>}
           </div>
         </div>
       )}
       {wantsCode && (
         <div class="row-actions">
-          <Field label="授权码">
+          <Field label={t('授权码', 'Authorization Code')}>
             <input class="input" type="password" autocomplete="off" spellcheck={false} value={authCode}
-              aria-label="登录页给出的授权码"
+              aria-label={t('登录页给出的授权码', 'Authorization code from the sign-in page')}
               onInput={event => setAuthCode((event.currentTarget as HTMLInputElement).value)}
               onKeyDown={event => { if (event.key === 'Enter') submitCode(); }} />
           </Field>
-          <Button variant="primary" icon="check" onClick={submitCode}>提交授权码</Button>
+          <Button variant="primary" icon="check" onClick={submitCode}>{t('提交授权码', 'Submit Code')}</Button>
         </div>
       )}
       {job && output.trim() && <LoginOutput output={output} />}
@@ -149,42 +157,46 @@ function Proxy({ target }: { target: Target }) {
   // Only the extra entries: service.sh adds loopback and the Hub host itself.
   const [noProxy, setNoProxy] = useState('');
   const suggest = state.value?.terminalProxy;
+  const setProxyLabel = t(`${target.target} 设置代理`, `Set proxy for ${target.target}`);
   const save = async () => {
-    if (!url.trim()) return notify(false, '设置代理', '没有填写代理地址。');
-    const result = await run(`${target.target} 设置代理`, '/api/proxy', { target: target.target, url: url.trim(), noProxy: noProxy.trim() });
+    if (!url.trim()) return notify(false, t('设置代理', 'Set Proxy'), t('没有填写代理地址。', 'Enter a proxy URL.'));
+    const result = await run(setProxyLabel, '/api/proxy', { target: target.target, url: url.trim(), noProxy: noProxy.trim() });
     if (result?.ok) setUrl('');
   };
   return (
-    <Section title="代理" icon="globe"
-      description="代理只给这个实例用（服务和登录都用），不沿用终端里的代理变量；本机地址和 Hub 自动不走代理。保存后重启服务。端口填错是最常见的问题：Hub 上会一直显示“思考中”。"
-      actions={target.proxy ? <Button size="sm" variant="ghost" onClick={() => run(`${target.target} 清除代理`, '/api/proxy', { target: target.target, clear: true })}>清除代理</Button> : null}>
-      <div class="kv-line"><span>当前</span><strong class="mono">{target.proxy ? target.proxy.url : '没有设置'}</strong></div>
-      {target.proxy && <div class="kv-line"><span>不走代理</span><span class="mono">{target.proxy.noProxy || '（默认）'}</span></div>}
+    <Section title={t('代理', 'Proxy')} icon="globe"
+      description={t(
+        '代理只给这个实例用（服务和登录都用），不沿用终端里的代理变量；本机地址和 Hub 自动不走代理。保存后重启服务。端口填错是最常见的问题：Hub 上会一直显示“思考中”。',
+        'Applies only to this instance (runtime and sign-in); ignores terminal proxy env vars. Loopback and Hub bypass automatically. Restarts on save. A wrong proxy port commonly shows as permanent “Thinking” on Hub.',
+      )}
+      actions={target.proxy ? <Button size="sm" variant="ghost" onClick={() => run(t(`${target.target} 清除代理`, `Clear proxy for ${target.target}`), '/api/proxy', { target: target.target, clear: true })}>{t('清除代理', 'Clear Proxy')}</Button> : null}>
+      <div class="kv-line"><span>{t('当前', 'Current')}</span><strong class="mono">{target.proxy ? target.proxy.url : t('没有设置', 'Not set')}</strong></div>
+      {target.proxy && <div class="kv-line"><span>{t('不走代理', 'Bypass')}</span><span class="mono">{target.proxy.noProxy || t('（默认）', '(default)')}</span></div>}
       {suggest && suggest.url !== target.proxy?.url && (
         <div class="suggest">
           <Icon name="sparkle" size={16} />
-          <span>运行这个页面的终端在用 <code>{suggest.url}</code></span>
-          {suggest.fill ? <Button size="sm" onClick={() => setUrl(suggest.fill!)}>填入</Button> : <span class="muted">（带账号，需手动填写）</span>}
+          <span>{t('运行这个页面的终端在用', 'Terminal proxy detected:')} <code>{suggest.url}</code></span>
+          {suggest.fill ? <Button size="sm" onClick={() => setUrl(suggest.fill!)}>{t('填入', 'Use')}</Button> : <span class="muted">{t('（带账号，需手动填写）', '(contains credentials; enter manually)')}</span>}
         </div>
       )}
       <div class="form-grid">
-        <Field label="代理地址" hint="http://主机:端口；也可 https、socks5、socks5h，可带 用户:密码@">
+        <Field label={t('代理地址', 'Proxy URL')} hint={t('http://主机:端口；也可 https、socks5、socks5h，可带 用户:密码@', 'http://host:port (also https, socks5, socks5h; optional user:pass@)')}>
           <input class="input mono" value={url} spellcheck={false} placeholder="http://127.0.0.1:7890"
             onInput={event => setUrl((event.currentTarget as HTMLInputElement).value)} onKeyDown={event => { if (event.key === 'Enter') save(); }} />
         </Field>
-        <Field label="额外不走代理（可选）" hint="逗号分隔">
+        <Field label={t('额外不走代理（可选）', 'Additional bypass hosts (optional)')} hint={t('逗号分隔', 'Comma-separated')}>
           <input class="input mono" value={noProxy} spellcheck={false} placeholder="example.internal,10.0.0.0/8"
             onInput={event => setNoProxy((event.currentTarget as HTMLInputElement).value)} onKeyDown={event => { if (event.key === 'Enter') save(); }} />
         </Field>
       </div>
-      <div class="row-actions"><Button variant="primary" onClick={save} busy={busy.value === `${target.target} 设置代理`}>保存代理并重启</Button></div>
+      <div class="row-actions"><Button variant="primary" onClick={save} busy={busy.value === setProxyLabel}>{t('保存代理并重启', 'Save Proxy & Restart')}</Button></div>
     </Section>
   );
 }
 
 function SecretRow({ target, name, saved }: { target: Target; name: string; saved: boolean }) {
   const [value, setValue] = useState('');
-  const label = `更换 ${name}`;
+  const label = t(`更换 ${name}`, `Update ${name}`);
   const save = async () => {
     if (!value.trim()) return;
     const result = await run(label, '/api/secret', { target: target.target, name, value: value.trim() });
@@ -194,12 +206,12 @@ function SecretRow({ target, name, saved }: { target: Target; name: string; save
     <div class="secret-row">
       <div class="secret-name">
         <span class={`dot ${saved ? 'dot-ok' : 'dot-bad'}`} />
-        <div><strong>{secretLabel(name)}</strong><span>{saved ? '已保存' : '未保存'}{(target.extensionSecrets ?? []).includes(name) ? '，扩展引用' : ''}</span></div>
+        <div><strong>{secretLabel(name)}</strong><span>{saved ? t('已保存', 'Saved') : t('未保存', 'Not saved')}{(target.extensionSecrets ?? []).includes(name) ? t('，扩展引用', ', referenced by extension') : ''}</span></div>
       </div>
-      <input class="input" type="password" autocomplete="off" spellcheck={false} value={value} aria-label={`${secretLabel(name)} 新的值`}
-        placeholder={saved ? '输入新值以更换' : '输入值'} onInput={event => setValue((event.currentTarget as HTMLInputElement).value)}
+      <input class="input" type="password" autocomplete="off" spellcheck={false} value={value} aria-label={t(`${secretLabel(name)} 新的值`, `New value for ${secretLabel(name)}`)}
+        placeholder={saved ? t('输入新值以更换', 'Enter new value to replace') : t('输入值', 'Enter value')} onInput={event => setValue((event.currentTarget as HTMLInputElement).value)}
         onKeyDown={event => { if (event.key === 'Enter') save(); }} />
-      <Button variant={value.trim() ? 'primary' : 'soft'} disabled={!value.trim()} busy={busy.value === label} onClick={save}>保存并重启</Button>
+      <Button variant={value.trim() ? 'primary' : 'soft'} disabled={!value.trim()} busy={busy.value === label} onClick={save}>{t('保存并重启', 'Save & Restart')}</Button>
     </div>
   );
 }
@@ -208,20 +220,22 @@ function Token({ target }: { target: Target }) {
   const [token, setToken] = useState('');
   const credentialSaved = state.value?.credentialSaved;
   const save = async () => {
-    if (!token.trim()) return notify(false, '使用接入 Token', '没有填写 Token。');
-    const result = await run(`${target.target} 使用接入 Token`, '/api/token', { target: target.target, token: token.trim() });
+    if (!token.trim()) return notify(false, t('使用接入 Token', 'Use Access Token'), t('没有填写 Token。', 'Enter a token.'));
+    const result = await run(t(`${target.target} 使用接入 Token`, `Set access token for ${target.target}`), '/api/token', { target: target.target, token: token.trim() });
     if (result?.ok) setToken('');
   };
   return (
-    <Section title="接入方式" icon="link"
-      description={target.mode === 'token' ? '现在是手动模式：用一位已有好友的接入 Token 连接 Hub。' : '现在用接收端凭证向 Hub 报到（发现好友）。也可以改用一位已有好友的接入 Token。'}
-      actions={target.mode === 'token' && credentialSaved ? <Button size="sm" variant="ghost" onClick={() => switchToDiscovery(target)}>改用发现好友</Button> : null}>
+    <Section title={t('接入方式', 'Connection Auth')} icon="link"
+      description={target.mode === 'token'
+        ? t('现在是手动模式：用一位已有好友的接入 Token 连接 Hub。', 'Manual mode: connecting to Hub using an existing friend’s access token.')
+        : t('现在用接收端凭证向 Hub 报到（发现好友）。也可以改用一位已有好友的接入 Token。', 'Currently registering via the receiver credential (Friend Discovery). You can also switch to an existing friend’s access token.')}
+      actions={target.mode === 'token' && credentialSaved ? <Button size="sm" variant="ghost" onClick={() => switchToDiscovery(target)}>{t('改用发现好友', 'Switch to Discovery')}</Button> : null}>
       <div class="inline-form labeled">
-        <Field label="接入 Token" hint="Hub 好友资料页 → 设置接入凭据 → 生成接入 Token">
+        <Field label={t('接入 Token', 'Access Token')} hint={t('Hub 好友资料页 → 设置接入凭据 → 生成接入 Token', 'Hub Friend Profile → Connection Credentials → Generate Access Token')}>
           <input class="input" type="password" autocomplete="off" spellcheck={false} value={token}
             onInput={event => setToken((event.currentTarget as HTMLInputElement).value)} onKeyDown={event => { if (event.key === 'Enter') save(); }} />
         </Field>
-        <Button variant={token.trim() ? 'primary' : 'soft'} disabled={!token.trim()} onClick={save}>保存并重启</Button>
+        <Button variant={token.trim() ? 'primary' : 'soft'} disabled={!token.trim()} onClick={save}>{t('保存并重启', 'Save & Restart')}</Button>
       </div>
     </Section>
   );
@@ -233,12 +247,12 @@ export function Access({ integration, target }: { integration: Integration; targ
   return (
     // Keyed per target so half-typed secrets never carry over to another instance's form.
     <div class="tab-body" key={target.target}>
-      {!target.proxyReady && <Notice tone="warn" title="服务定义是旧版">它还不读取代理设置；保存一次代理会顺带重写服务定义。</Notice>}
+      {!target.proxyReady && <Notice tone="warn" title={t('服务定义是旧版', 'Legacy service definition')}>{t('它还不读取代理设置；保存一次代理会顺带重写服务定义。', 'This service definition ignores proxy settings; saving any proxy updates the definition.')}</Notice>}
       {integration.native?.includes('follow') && <NativeFollow integration={integration} target={target} />}
       <div class="access-grid">
         {integration.login.length > 0 && !followsDirectory && <Login integration={integration} target={target} />}
         {names.length > 0 && (
-          <Section title="密钥" icon="key" description="只经标准输入交给 service.sh，存本机（0600），不显示、不回传 Hub。保存后重启服务。">
+          <Section title={t('密钥', 'Keys')} icon="key" description={t('只经标准输入交给 service.sh，存本机（0600），不显示、不回传 Hub。保存后重启服务。', 'Passed to service.sh on stdin only, stored locally (0600), and never displayed or sent to Hub. Restarts on save.')}>
             <div class="secret-list">{names.map(name => <SecretRow target={target} name={name} saved={target.secrets[name]} />)}</div>
           </Section>
         )}

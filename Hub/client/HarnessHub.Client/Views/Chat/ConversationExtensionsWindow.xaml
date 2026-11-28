@@ -1,9 +1,10 @@
 <Window x:Class="HarnessHub.Client.Views.Chat.ConversationExtensionsWindow" Style="{StaticResource HubWindow}"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
-        Title="会话扩展" Width="520" Height="570" MinWidth="380" MinHeight="380"
+        Title="{loc:T Chat.0637}" Width="520" Height="570" MinWidth="380" MinHeight="380"
         behaviors:HubWindowChrome.TitleIcon="Extensions"
         WindowStartupLocation="CenterOwner" behaviors:HubWindowChrome.UseBackdrop="False"
         FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
@@ -15,14 +16,14 @@
                 <DockPanel>
                     <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="32" Height="32"
                             VerticalAlignment="Top" Margin="12,0,0,0"
-                            ToolTip="刷新扩展" Command="{Binding RefreshCommand}" AutomationProperties.Name="刷新会话扩展">
+                            ToolTip="{loc:T Settings.0272}" Command="{Binding RefreshCommand}" AutomationProperties.Name="{loc:T Settings.0273}">
                         <controls:HubIcon Kind="Refresh" />
                     </Button>
                     <StackPanel>
                         <ComboBox Style="{StaticResource Secondary.ComboBox}"
                                   ItemsSource="{Binding Members}" SelectedItem="{Binding SelectedMember}" DisplayMemberPath="Name"
                                   Visibility="{Binding HasMemberChoices, Converter={StaticResource VisibleWhen}}"
-                                  AutomationProperties.Name="选择扩展所属好友" />
+                                  AutomationProperties.Name="{loc:T Settings.0274}" />
                         <TextBlock Text="{Binding Status}" Style="{StaticResource Secondary.PageLead}" Margin="0,8,0,0"
                                    behaviors:LiveRegion.IsLive="True" />
                     </StackPanel>
@@ -31,13 +32,13 @@
 
             <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
                 <StackPanel>
-                    <TextBlock Text="只影响这位好友的当前会话。应用会开始新上下文，聊天记录保留。" Style="{StaticResource Secondary.Hint}" />
+                    <TextBlock Text="{loc:T Settings.0275}" Style="{StaticResource Secondary.Hint}" />
                     <TextBlock Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" Margin="0,6,0,0"
                                Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
-                        <Button x:Name="ApplyExtensionsButton" Content="应用并重开" Style="{StaticResource CardPrimaryButton}"
+                        <Button x:Name="ApplyExtensionsButton" Content="{loc:T Settings.0276}" Style="{StaticResource CardPrimaryButton}"
                                 Command="{Binding ApplyCommand}" IsEnabled="{Binding CanApply}"
-                                AutomationProperties.Name="应用扩展并新开会话" />
+                                AutomationProperties.Name="{loc:T Settings.0277}" />
                     </StackPanel>
                 </StackPanel>
             </Border>
@@ -48,7 +49,7 @@
                         <Border Padding="16,12" Visibility="{Binding EmptyText, Converter={StaticResource VisibleWhen}}">
                             <TextBlock Text="{Binding EmptyText}" Style="{StaticResource Secondary.Hint}" />
                         </Border>
-                        <ItemsControl ItemsSource="{Binding Entries}" IsEnabled="{Binding CanEdit}" AutomationProperties.Name="可导入的会话扩展">
+                        <ItemsControl ItemsSource="{Binding Entries}" IsEnabled="{Binding CanEdit}" AutomationProperties.Name="{loc:T Settings.0278}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <Border Style="{StaticResource Secondary.FlatRow}" Padding="14,11">

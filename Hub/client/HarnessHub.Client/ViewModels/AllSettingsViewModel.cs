@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows.Input;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Decisions;
 
@@ -375,29 +376,29 @@ public sealed class SettingsNavFilter : ObservableObject
     public const string ExtensionsGroup = nameof(ExtensionsGroup);
     public const string DecisionGroup = nameof(DecisionGroup);
 
-    private sealed record Entry(SettingsCategory Category, string Title, string? Group, string[] Keywords);
+    private sealed record Entry(SettingsCategory Category, string TitleZh, string TitleEn, string? Group, string[] Keywords);
 
     private static readonly Entry[] Entries =
     [
-        new(SettingsCategory.Profile, "我", null, ["称呼", "名字", "昵称", "个人资料", "profile"]),
-        new(SettingsCategory.Appearance, "外观", null, ["主题", "浅色", "深色", "玻璃", "透视", "动态效果", "柔光", "好友状态", "theme"]),
-        new(SettingsCategory.Input, "聊天输入", null, ["Enter", "发送", "会话分支", "快速列表"]),
-        new(SettingsCategory.Roles, "角色管理", null, ["角色", "提示词", "role"]),
-        new(SettingsCategory.Deleted, "已删除", null, ["已删除的群", "恢复", "归档"]),
-        new(SettingsCategory.Extensions, "MCP", ExtensionsGroup, ["共享 MCP", "服务器", "server"]),
-        new(SettingsCategory.Skills, "Skill", ExtensionsGroup, ["技能"]),
-        new(SettingsCategory.DecisionProviders, "Provider", DecisionGroup, ["Google", "API Key", "密钥"]),
-        new(SettingsCategory.DecisionPresets, "预设", DecisionGroup, ["规则", "preset"]),
-        new(SettingsCategory.Proxy, "代理", null, ["HTTP", "直连", "proxy"]),
-        new(SettingsCategory.Server, "连接服务", null, ["服务器地址", "令牌", "token", "租户", "设备", "重新连接"]),
-        new(SettingsCategory.Lab, "实验室", null, ["实验", "实验性", "Decision API"]),
-        new(SettingsCategory.Update, "应用更新", null, ["版本", "更新", "安装", "update"])
+        new(SettingsCategory.Profile, "我", "Me", null, ["称呼", "名字", "昵称", "个人资料", "profile", "name", "display name"]),
+        new(SettingsCategory.Appearance, "外观", "Appearance", null, ["主题", "浅色", "深色", "玻璃", "透视", "动态效果", "柔光", "好友状态", "语言", "中文", "英文", "简体中文", "English", "theme", "light", "dark", "language", "locale", "glass", "motion", "activity"]),
+        new(SettingsCategory.Input, "聊天输入", "Chat Input", null, ["Enter", "发送", "会话分支", "快速列表", "send", "input", "branch", "quick list"]),
+        new(SettingsCategory.Roles, "角色管理", "Roles", null, ["角色", "提示词", "role", "prompt"]),
+        new(SettingsCategory.Deleted, "已删除", "Deleted", null, ["已删除的群", "恢复", "归档", "deleted", "restore", "archive"]),
+        new(SettingsCategory.Extensions, "MCP", "MCP", ExtensionsGroup, ["共享 MCP", "服务器", "server", "shared mcp", "extension"]),
+        new(SettingsCategory.Skills, "Skill", "Skill", ExtensionsGroup, ["技能", "skill", "extension"]),
+        new(SettingsCategory.DecisionProviders, "Provider", "Provider", DecisionGroup, ["Google", "API Key", "密钥", "provider", "key"]),
+        new(SettingsCategory.DecisionPresets, "预设", "Presets", DecisionGroup, ["规则", "preset", "rule"]),
+        new(SettingsCategory.Proxy, "代理", "Proxy", null, ["HTTP", "直连", "proxy", "direct"]),
+        new(SettingsCategory.Server, "连接服务", "Server", null, ["服务器地址", "令牌", "token", "租户", "设备", "重新连接", "server", "connection", "tenant", "reconnect"]),
+        new(SettingsCategory.Lab, "实验室", "Labs", null, ["实验", "实验性", "Decision API", "lab", "labs", "experimental"]),
+        new(SettingsCategory.Update, "应用更新", "App Updates", null, ["版本", "更新", "安装", "update", "updates", "version", "install"])
     ];
 
-    private static readonly Dictionary<string, string> GroupTitles = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, (string Zh, string En)> GroupTitles = new(StringComparer.Ordinal)
     {
-        [ExtensionsGroup] = "扩展",
-        [DecisionGroup] = "Decision API"
+        [ExtensionsGroup] = ("扩展", "Extensions"),
+        [DecisionGroup] = ("Decision API", "Decision API")
     };
 
     private readonly AllSettingsViewModel owner;
@@ -407,6 +408,7 @@ public sealed class SettingsNavFilter : ObservableObject
     {
         this.owner = owner;
         Compute();
+        ObserveLanguage<SettingsNavFilter>(static self => self.Refresh());
     }
 
     /// <summary>Visible navigation entry (page or group header) for <paramref name="key"/>.</summary>
@@ -430,11 +432,12 @@ public sealed class SettingsNavFilter : ObservableObject
         var count = 0;
         foreach (var entry in Entries)
         {
-            var groupTitle = entry.Group is { } group ? GroupTitles[group] : null;
+            var groupTitles = entry.Group is { } group ? GroupTitles[group] : ((string Zh, string En)?)null;
             var shown = owner.IsAvailable(entry.Category)
                         && (query.Length == 0
-                            || Matches(entry.Title, query)
-                            || (groupTitle is not null && Matches(groupTitle, query))
+                            || Matches(entry.TitleZh, query)
+                            || Matches(entry.TitleEn, query)
+                            || (groupTitles is { } gt && (Matches(gt.Zh, query) || Matches(gt.En, query)))
                             || entry.Keywords.Any(keyword => Matches(keyword, query)));
             result[entry.Category.ToString()] = shown;
             if (!shown) continue;
@@ -447,6 +450,6 @@ public sealed class SettingsNavFilter : ObservableObject
     }
 
     private static bool Matches(string text, string query) =>
-        CultureInfo.CurrentCulture.CompareInfo.IndexOf(text, query,
+        AppLocalization.Current.Culture.CompareInfo.IndexOf(text, query,
             CompareOptions.IgnoreCase | CompareOptions.IgnoreWidth | CompareOptions.IgnoreKanaType) >= 0;
 }

@@ -4,6 +4,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -69,6 +70,14 @@ public sealed class MemberViewModel : ObservableObject
         this.statusText = statusText;
         this.runs = runs;
         selectedRun = runs.FirstOrDefault();
+        ObserveLanguage<MemberViewModel>(static self =>
+        {
+            if (self.quotaSource is { } source)
+            {
+                self.quota = FriendQuotaViewModel.From(source, self.ParticipationConnectorId, self.quotaBuiltAt);
+            }
+            self.OnPropertyChanged(string.Empty);
+        });
     }
 
     /// <summary>
@@ -85,19 +94,19 @@ public sealed class MemberViewModel : ObservableObject
 
     /// <summary>Compact direct-chat header: the current route's receiver state, else known connection state.</summary>
     public string ChatStatusText => AgentId is not null && Receiver.HasReport
-        ? Receiver.IsPaused || Receiver.IsCurrentTurnEnded ? Receiver.Headline : Receiver.IsResponding ? "思考中" : Receiver.IsLive && Receiver.Tone == ReceiverTone.Ready ? "在线" : Receiver.Headline
+        ? Receiver.IsPaused || Receiver.IsCurrentTurnEnded ? Receiver.Headline : Receiver.IsResponding ? Loc.T("Usage.0031") : Receiver.IsLive && Receiver.Tone == ReceiverTone.Ready ? Loc.T("Member.0246") : Receiver.Headline
         : ConnectionDot switch
         {
-            ConnectionState.Ready => "已连上",
-            ConnectionState.Busy => "正在执行",
-            ConnectionState.WaitingUser => "等你决定",
-            ConnectionState.Blocked => "接入受阻",
-            _ => ConnectionText ?? "状态未知"
+            ConnectionState.Ready => Loc.T("Member.0228"),
+            ConnectionState.Busy => Loc.T("Chat.0090"),
+            ConnectionState.WaitingUser => Loc.T("Member.0059"),
+            ConnectionState.Blocked => Loc.T("Branch.0008"),
+            _ => ConnectionText ?? Loc.T("Usage.0037")
         };
 
     public string ChatStatusDetail => AgentId is not null && Receiver.HasReport
         ? Receiver.AccessibleText
-        : ConnectionAccessibleText ?? "尚无接入状态信息。";
+        : ConnectionAccessibleText ?? Loc.T("Member.0302");
 
     public ConnectionState? ChatStatusState => AgentId is null || !Receiver.HasReport
         ? ConnectionDot
@@ -242,10 +251,10 @@ public sealed class MemberViewModel : ObservableObject
 
     public string? CloneBadgeText => IsClone ? CloneStartState switch
     {
-        "pending" => "分支克隆 · 待启动",
-        "starting" => "分支克隆 · 启动中",
-        "failed" => "分支克隆 · 启动失败",
-        _ => "分支克隆"
+        "pending" => Loc.T("Member.0303"),
+        "starting" => Loc.T("Member.0304"),
+        "failed" => Loc.T("Member.0305"),
+        _ => Loc.T("Usage.0129")
     } : null;
 
     internal void UpdateCloneState(Guid? scopeBranch, Guid? sourceAgent, string? startState, string? startDetail)
@@ -359,18 +368,18 @@ public sealed class MemberViewModel : ObservableObject
     public string LifetimeCostText => ReceiverCostText.Estimate(lifetimeCost?.Estimate);
 
     public string LifetimeCostNote => lifetimeCost?.Estimate is { Quality: "estimated", Amounts.Count: > 0 }
-        ? "累计已记录估算，缺失用量未计入。覆盖全部群聊、私聊和接收端；重开会话、换目录或模型不清零，不同币种分别显示。"
-        : "尚无已知的累计费用，这里的 0 表示未知。收到的费用会按好友保留，缺失用量不补算。";
+        ? Loc.T("Member.0306")
+        : Loc.T("Member.0307");
 
     public string LifetimeCostUpdatedText => lifetimeCost?.UpdatedAt is { } at
-        ? $"累计更新于 {at.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}"
-        : "尚未收到累计费用";
+        ? Loc.F("Member.0308", at.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))
+        : Loc.T("Member.0309");
 
     public string? LifetimeCostFrozenNote => lifetimeCost?.IsFrozen == true
-        ? "好友已删除，累计费用已冻结。恢复同一好友会保留累计，新建好友重新累计。"
+        ? Loc.T("Member.0310")
         : null;
 
-    public string LifetimeCostAccessibleText => $"累计费用 {LifetimeCostText}。{LifetimeCostNote} {LifetimeCostUpdatedText} {LifetimeCostFrozenNote}";
+    public string LifetimeCostAccessibleText => Loc.F("Member.0311", LifetimeCostText, LifetimeCostNote, LifetimeCostUpdatedText, LifetimeCostFrozenNote);
 
     public void UpdateLifetimeCost(AgentLifetimeCostView? value)
     {
@@ -400,9 +409,9 @@ public sealed class MemberViewModel : ObservableObject
     /// <summary>The last accepted contract value, so team refreshes can pass it on to live group members.</summary>
     public AgentQuotaView? QuotaView => quotaSource;
 
-    public string QuotaAbsentText => "未上报（不算作 0）";
+    public string QuotaAbsentText => Loc.T("Member.0312");
 
-    public string QuotaAccessibleText => HasQuota ? quota!.AccessibleText : "剩余额度：" + QuotaAbsentText;
+    public string QuotaAccessibleText => HasQuota ? quota!.AccessibleText : Loc.T("Member.0313") + QuotaAbsentText;
 
     public void UpdateQuota(AgentQuotaView? value) => UpdateQuota(value, DateTimeOffset.UtcNow);
 
@@ -431,10 +440,10 @@ public sealed class MemberViewModel : ObservableObject
 
     /// <summary>Shown in the detail when there is neither a run nor a chat runtime: why nothing is shown (never as 0).</summary>
     public string ChatRuntimeAbsentText => !IsAutoParticipating
-        ? "手动接入，无运行信息上报（不算作 0）"
+        ? Loc.T("Member.0314")
         : Receiver.HasReport
-            ? "未上报运行信息（不算作 0）"
-            : "等待接收端首次上报";
+            ? Loc.T("Member.0315")
+            : Loc.T("Member.0316");
 
     /// <summary>The friend's 显示思考过程 switch as the service last reported it (default on).</summary>
     public bool ShowThoughts
@@ -458,21 +467,21 @@ public sealed class MemberViewModel : ObservableObject
         {
             if (!IsAutoParticipating)
             {
-                return "手动接入";
+                return Loc.T("Member.0317");
             }
 
             // The receiver line below says what is happening now; an old receipt state would contradict it.
             if (Receiver.HasReport)
             {
-                return "自动参与已启用";
+                return Loc.T("Member.0318");
             }
 
             return ParticipationState switch
             {
-                "loaded" => "自动参与已启用 · 已加载上下文",
-                "waiting" => "自动参与已启用 · 待命",
-                "blocked" => "自动参与已启用 · 受阻",
-                _ => "自动参与已启用 · 等待接入端回执"
+                "loaded" => Loc.T("Member.0319"),
+                "waiting" => Loc.T("Member.0320"),
+                "blocked" => Loc.T("Member.0321"),
+                _ => Loc.T("Member.0322")
             };
         }
     }
@@ -505,10 +514,10 @@ public sealed class MemberViewModel : ObservableObject
 
     public string PresenceText => Presence switch
     {
-        Presence.Working => "工作中",
-        Presence.Waiting => "等待回复",
-        Presence.Unavailable => "暂时联系不上",
-        _ => "空闲"
+        Presence.Working => Loc.T("Usage.0033"),
+        Presence.Waiting => Loc.T("Ui.0055"),
+        Presence.Unavailable => Loc.T("Member.0323"),
+        _ => Loc.T("Usage.0030")
     };
 
     /// <summary>Human status line, e.g. "正在实现 PhaseTransition".</summary>
@@ -527,8 +536,8 @@ public sealed class MemberViewModel : ObservableObject
     }
 
     public string HarnessText => HarnessName is null
-        ? "接入方未声明"
-        : HarnessVersion is null ? $"{HarnessName}（版本未声明）" : $"{HarnessName} {HarnessVersion}";
+        ? Loc.T("Conn.0084")
+        : HarnessVersion is null ? Loc.F("Member.0324", HarnessName) : $"{HarnessName} {HarnessVersion}";
 
     public string? Responsibilities
     {
@@ -567,7 +576,7 @@ public sealed class MemberViewModel : ObservableObject
 
     public RunViewModel? PrimaryRun => Runs.FirstOrDefault();
 
-    public string? OtherRunsText => Runs.Count > 1 ? $"另有 {Runs.Count - 1} 个执行在进行" : null;
+    public string? OtherRunsText => Runs.Count > 1 ? Loc.F("Member.0325", Runs.Count - 1) : null;
 
     public RunViewModel? SelectedRun
     {
@@ -619,15 +628,15 @@ public sealed class MemberViewModel : ObservableObject
 
             var state = ParticipationState switch
             {
-                "loaded" => "已加载上下文",
-                "waiting" => "待命",
-                "blocked" => "受阻",
-                _ => "等待回执"
+                "loaded" => Loc.T("Member.0326"),
+                "waiting" => Loc.T("Member.0327"),
+                "blocked" => Loc.T("Ui.0059"),
+                _ => Loc.T("Member.0328")
             };
 
             return ParticipationUpdatedAt is { } reportedAt
-                ? $"接入端{state} · {RelativeText(reportedAt)}回执"
-                : $"接入端{state}";
+                ? Loc.F("Member.0329", state, RelativeText(reportedAt))
+                : Loc.F("Member.0330", state);
         }
     }
 
@@ -636,10 +645,10 @@ public sealed class MemberViewModel : ObservableObject
         var ago = DateTimeOffset.Now - at;
         return ago switch
         {
-            { TotalMinutes: < 1 } => "刚刚",
-            { TotalHours: < 1 } => $"{(int)ago.TotalMinutes} 分钟前",
-            { TotalDays: < 1 } => $"{(int)ago.TotalHours} 小时前",
-            _ => at.ToLocalTime().ToString("M月d日 HH:mm", CultureInfo.InvariantCulture)
+            { TotalMinutes: < 1 } => Loc.T("Member.0331"),
+            { TotalHours: < 1 } => Loc.F("Member.0332", (int)ago.TotalMinutes),
+            { TotalDays: < 1 } => Loc.F("Member.0333", (int)ago.TotalHours),
+            _ => at.ToLocalTime().ToString(Loc.T("Usage.0048"), CultureInfo.InvariantCulture)
         };
     }
 
@@ -651,7 +660,7 @@ public sealed class MemberViewModel : ObservableObject
     {
         null => ChatRuntime?.InlineText,
         { Snapshot.Context.UsedTokens.Value: null } run => run.ModelSummary,
-        var run => $"{run.ModelSummary} · 上下文 {run.ContextText}"
+        var run => Loc.F("Member.0334", run.ModelSummary, run.ContextText)
     };
 
     /// <summary>Hover text for avatars: name, connection, plus what they are up to when busy.</summary>

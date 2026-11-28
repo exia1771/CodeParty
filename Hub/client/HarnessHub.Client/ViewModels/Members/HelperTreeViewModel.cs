@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Input;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -40,7 +41,7 @@ public sealed class HelperTreeViewModel
     /// <summary>Some helper has helpers of its own, so expand / collapse all is useful.</summary>
     public bool HasNested => roots.Any(root => root.Children.Count > 0);
 
-    public string CountText => TotalCount == roots.Count ? $"{TotalCount} 个帮手" : $"{roots.Count} 个帮手，连同下级共 {TotalCount} 个";
+    public string CountText => TotalCount == roots.Count ? Loc.F("Usage.0047", TotalCount) : Loc.F("Member.0272", roots.Count, TotalCount);
 
     public ICommand ToggleCommand { get; }
 
@@ -174,7 +175,7 @@ public sealed class HelperRow(SubAgentViewModel helper, int depth, string? paren
         }
     }
 
-    public string ToggleText => IsExpanded ? $"收起 {Helper.Children.Count} 个下级帮手" : $"展开 {Helper.Children.Count} 个下级帮手";
+    public string ToggleText => IsExpanded ? Loc.F("Member.0273", Helper.Children.Count) : Loc.F("Member.0274", Helper.Children.Count);
 
     /// <summary>Read by screen readers for the list item; follows the expanded state.</summary>
     public string AccessibleName => ToString();
@@ -182,8 +183,8 @@ public sealed class HelperRow(SubAgentViewModel helper, int depth, string? paren
     /// <summary>Read by screen readers for the list item.</summary>
     public override string ToString()
     {
-        var level = ParentName is null ? string.Empty : $"，{ParentName}的帮手";
-        var children = HasChildren ? (IsExpanded ? $"，已展开 {Helper.Children.Count} 个下级" : $"，有 {Helper.Children.Count} 个下级") : string.Empty;
+        var level = ParentName is null ? string.Empty : Loc.F("Member.0275", ParentName);
+        var children = HasChildren ? (IsExpanded ? Loc.F("Member.0276", Helper.Children.Count) : Loc.F("Member.0277", Helper.Children.Count)) : string.Empty;
         return $"{Helper.Name}{level}，{Helper.ActivityText}，{Helper.ModelSummary}{children}";
     }
 }

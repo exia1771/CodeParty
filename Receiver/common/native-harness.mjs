@@ -14,6 +14,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { msg, parseCliLangArgs, runWithLang } from './locale.mjs';
 
 export const nativeFault = (code, status = 400) => Object.assign(new Error(code), { code, status });
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
@@ -128,11 +129,19 @@ export function normalizeNativeModels(value) {
 }
 
 // ----- CLI for service.sh ---------------------------------------------------------------------
-const MESSAGES = {
-  NATIVE_FOLLOW_INVALID: '跟随设置无效：home 必须是绝对路径，profile 只能用小写字母、数字和 -。',
-  NATIVE_FOLLOW_VERSION: '请重新载入跟随设置后再保存。',
-  NATIVE_FOLLOW_BUSY: '配置正在被另一项保存占用，请稍后重新载入。',
-  NATIVE_FOLLOW_CONFLICT: '跟随设置已在别处更新，请重新载入后再修改。',
+const nativeMessage = (code) => {
+  switch (code) {
+    case 'NATIVE_FOLLOW_INVALID':
+      return msg('跟随设置无效：home 必须是绝对路径，profile 只能用小写字母、数字和 -。', 'Invalid follow settings: home must be an absolute path, and profile may use only lowercase letters, digits, and -.');
+    case 'NATIVE_FOLLOW_VERSION':
+      return msg('请重新载入跟随设置后再保存。', 'Reload follow settings before saving.');
+    case 'NATIVE_FOLLOW_BUSY':
+      return msg('配置正在被另一项保存占用，请稍后重新载入。', 'Configuration is busy with another save; reload shortly.');
+    case 'NATIVE_FOLLOW_CONFLICT':
+      return msg('跟随设置已在别处更新，请重新载入后再修改。', 'Follow settings changed elsewhere; reload before editing.');
+    default:
+      return msg(`原生配置操作失败（${code ?? 'ERROR'}）。`, `Native configuration action failed (${code ?? 'ERROR'}).`);
+  }
 };
 
 async function readStdin() {
@@ -146,24 +155,33 @@ async function readStdin() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [action, file, extra] = process.argv.slice(2);
-  try {
-    if (action === 'follow-show') {
-      const config = JSON.parse(await readFile(file, 'utf8'));
-      const follow = followOf(config);
-      process.stdout.write(JSON.stringify({ follow: follow ?? null, invalid: follow === undefined, version: followVersion(config) }) + '\n');
-    } else if (action === 'follow-set') {
-      let value;
-      try { value = JSON.parse(await readStdin()); } catch { throw nativeFault('NATIVE_FOLLOW_INVALID'); }
-      const saved = await saveFollow(file, value, extra);
-      process.stdout.write(saved ? `已设为跟随本机配置：${saved.home}${saved.profile ? `（profile ${saved.profile}）` : ''}。重启接收端后生效。\n` : '已停止跟随本机配置。重启接收端后生效。\n');
-    } else if (action === 'normalize-sources' || action === 'normalize-models') {
-      // Validates an adapter's stdout before it reaches the page.
-      const value = JSON.parse(await readStdin());
-      process.stdout.write(JSON.stringify(action === 'normalize-sources' ? { sources: normalizeSources(value) } : normalizeNativeModels(value)) + '\n');
-    } else throw nativeFault('NATIVE_ACTION_UNKNOWN');
-  } catch (error) {
-    process.stderr.write(`${MESSAGES[error.code] ?? `原生配置操作失败（${error.code ?? 'ERROR'}）。`}\n`);
-    process.exitCode = error.status === 409 ? 2 : 1;
-  }
+  const parsed = parseCliLangArgs(process.argv.slice(2));
+  const [action, file, extra] = parsed.args;
+  await runWithLang(parsed.lang, async () => {
+    try {
+      if (parsed.invalid !== null) throw nativeFault('NATIVE_ACTION_UNKNOWN');
+      if (action === 'follow-show') {
+        const config = JSON.parse(await readFile(file, 'utf8'));
+        const follow = followOf(config);
+        process.stdout.write(JSON.stringify({ follow: follow ?? null, invalid: follow === undefined, version: followVersion(config) }) + '\n');
+      } else if (action === 'follow-set') {
+        let value;
+        try { value = JSON.parse(await readStdin()); } catch { throw nativeFault('NATIVE_FOLLOW_INVALID'); }
+        const saved = await saveFollow(file, value, extra);
+        process.stdout.write(saved
+          ? msg(
+            `已设为跟随本机配置：${saved.home}${saved.profile ? `（profile ${saved.profile}）` : ''}。重启接收端后生效。\n`,
+            `Following local setup: ${saved.home}${saved.profile ? ` (profile ${saved.profile})` : ''}. Restart the receiver to apply.\n`,
+          )
+          : msg('已停止跟随本机配置。重启接收端后生效。\n', 'Stopped following local setup. Restart the receiver to apply.\n'));
+      } else if (action === 'normalize-sources' || action === 'normalize-models') {
+        // Validates an adapter's stdout before it reaches the page.
+        const value = JSON.parse(await readStdin());
+        process.stdout.write(JSON.stringify(action === 'normalize-sources' ? { sources: normalizeSources(value) } : normalizeNativeModels(value)) + '\n');
+      } else throw nativeFault('NATIVE_ACTION_UNKNOWN');
+    } catch (error) {
+      process.stderr.write(`${nativeMessage(error.code)}\n`);
+      process.exitCode = error.status === 409 ? 2 : 1;
+    }
+  });
 }

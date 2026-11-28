@@ -3,6 +3,7 @@ using System.Windows.Input;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Remote;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -36,6 +37,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
         TestCommand = new RelayCommand(() => _ = TestAsync(), () => !IsBusy);
         SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => !IsBusy);
         ReconnectCommand = new RelayCommand(() => _ = connection.ReconnectAsync(), () => !IsBusy && HasSavedToken && !HasProxyProblem);
+        ObserveLanguage(nameof(ProxySummaryText), nameof(TokenHint), nameof(TenantText), nameof(TenantNote));
     }
 
     public ServerConnection Connection => connection;
@@ -140,9 +142,9 @@ public sealed class ServerConnectionViewModel : ObservableObject
     /// <summary>The method shown on 连接服务 (the proxy itself is edited on 代理), including unsaved edits from 代理.</summary>
     public string ProxySummaryText => ProxyModeDraft switch
     {
-        DesktopProxyMode.Direct => "直连",
-        DesktopProxyMode.Http => ProxyAddressDraft.Trim() is { Length: > 0 } address ? $"HTTP 代理 · {address}" : "HTTP 代理（未填写地址）",
-        _ => "未选择（保存的代理设置无法识别）"
+        DesktopProxyMode.Direct => Loc.T("Conn.0092"),
+        DesktopProxyMode.Http => ProxyAddressDraft.Trim() is { Length: > 0 } address ? Loc.F("Conn.0093", address) : Loc.T("Conn.0094"),
+        _ => Loc.T("Conn.0095")
     };
 
     /// <summary>The proxy draft differs from what is saved: 连接服务 says so, because 保存并连接 also saves it.</summary>
@@ -171,17 +173,17 @@ public sealed class ServerConnectionViewModel : ObservableObject
     public bool HasProxyProblem => connection.Endpoint is { HasProxyProblem: true };
 
     public string TokenHint => HasSavedToken
-        ? "本机已注册租户，租户令牌加密保存在本机。留空表示继续使用它；粘贴另一枚本机租户令牌会替换。只改连接方式不会更换租户。"
-        : "第一次连接请粘贴服务的初始化令牌（服务数据目录里的 desktop-access-token）：保存时会为本机注册一个独立租户，之后只用本机的租户令牌。";
+        ? Loc.T("Conn.0096")
+        : Loc.T("Conn.0097");
 
     /// <summary>This computer's persistent identity; shown so the user can tell computers apart on the service.</summary>
     public string ClientIdText => connection.ClientId.ToString("D");
 
     public string TenantText => connection.TenantId is { } tenant
         ? connection.Endpoint?.TenantName is { Length: > 0 } name ? $"{name}（{tenant:D}）" : tenant.ToString("D")
-        : "尚未注册";
+        : Loc.T("Conn.0098");
 
-    public string TenantNote => "每台电脑是独立租户：好友、群和聊天记录都只属于本机的租户。换一台电脑会注册新的租户，暂不支持同步或切换到其他电脑的租户。";
+    public string TenantNote => Loc.T("Conn.0099");
 
     public bool IsBusy
     {
@@ -258,7 +260,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
     {
         if (ServerEndpoint.NormalizeUrl(UrlDraft) is not { } url)
         {
-            Error = "地址不可用：本机服务用 http://127.0.0.1:端口，其他机器用 https://主机名[:端口]，不要带路径、账号或参数。";
+            Error = Loc.T("Conn.0100");
             return null;
         }
 
@@ -272,10 +274,10 @@ public sealed class ServerConnectionViewModel : ObservableObject
                 proxy = new DesktopProxyOptions { Mode = DesktopProxyMode.Http, Address = address };
                 break;
             case DesktopProxyMode.Http:
-                Error = "代理地址不可用：请写成 http://主机:端口（端口必填，例如 http://127.0.0.1:7890），不要带账号密码、路径或参数。";
+                Error = Loc.T("Conn.0101");
                 return null;
             default:
-                Error = "请选择连接方式：直连或 HTTP 代理。";
+                Error = Loc.T("Conn.0102");
                 return null;
         }
 
@@ -287,7 +289,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
 
         if (token.Length == 0)
         {
-            Error = "请填写令牌：第一次用服务初始化令牌，之后是本机的租户令牌。";
+            Error = Loc.T("Conn.0103");
             return null;
         }
 
@@ -350,7 +352,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
         }
         catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException)
         {
-            Error = "无法保存连接设置：客户端设置目录不可写。";
+            Error = Loc.T("Conn.0104");
         }
         catch (Exception exception) when (exception is TenantEnrollmentMismatchException or HarnessHub.Contracts.Errors.HarnessHubBusinessException or InvalidOperationException or ArgumentException)
         {

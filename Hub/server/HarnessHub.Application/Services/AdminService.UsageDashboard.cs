@@ -94,15 +94,7 @@ public sealed partial class AdminService
         var allDays = BuildDays(entries, runRows);
 
         var lifetimeTotal = SumLifetime(lifetime.Values);
-        var notes = new List<string>
-        {
-            "Tokens come from completed Receiver turns; lifetime cost is estimated separately and is not filtered by date or model.",
-            "A task project's activity already covered by Run telemetry is not counted from the ledger."
-        };
-        if (unknownDatesExcluded > 0)
-            notes.Add($"{unknownDatesExcluded} completed turns have no native completion time and are outside the selected date range.");
-        if (entries.Count == 0)
-            notes.Add("No completed-turn usage matches this query; unknown is not zero.");
+        var notes = Localization.ServerText.UsageDashboardNotes(unknownDatesExcluded, entries.Count == 0);
 
         var view = all.ToView(teamId, query, generatedAt, lifetimeTotal);
         return view with { Friends = friends, ByModel = allModels, ByDay = allDays, Notes = notes };
@@ -412,15 +404,16 @@ public sealed partial class AdminService
         public UsageDashboardView ToView(Guid teamId, UsageDashboardQuery query, DateTimeOffset generatedAt,
             IReadOnlyList<UsageDashboardCostSummary> lifetime)
         {
+            var bases = Localization.ServerText.UsageDashboardBases();
             return new()
             {
                 TeamId = teamId,
                 From = query.From,
                 To = query.To,
                 GeneratedAt = generatedAt,
-                TokenBasis = "reported input + output; cached input and reasoning output are subsets and never added again",
-                DateBasis = "ledger: native turn completion time (UTC); run source: run started_at (UTC); null = unknown date",
-                CostBasis = "per-turn Receiver price estimate when available; lifetime estimates are separate",
+                TokenBasis = bases.TokenBasis,
+                DateBasis = bases.DateBasis,
+                CostBasis = bases.CostBasis,
                 InputTokens = input.ToView(),
                 OutputTokens = output.ToView(),
                 TotalTokens = Total(),

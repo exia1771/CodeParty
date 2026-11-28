@@ -4,6 +4,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Decisions;
 using HarnessHub.Remote;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Decisions;
 
@@ -32,11 +33,11 @@ public sealed class DecisionServerProxyViewModel : ObservableObject
     public ICommand SaveCommand { get; }
     public bool IsSupported => gateway.SupportsDecisionApi;
     public bool IsUnsupported => !IsSupported;
-    public string UnsupportedText => "当前 Hub 服务版本不支持服务端代理设置，请把服务升级到与客户端相同的版本。客户端代理不受影响。";
+    public string UnsupportedText => Loc.T("Decision.0079");
     public bool IsLoaded => saved is not null;
     public bool IsLoading => loading && saved is null;
     public bool CanSave => IsSupported && saved is not null && !busy && !loading && IsDirty;
-    public string SaveText => busy ? "保存中…" : "保存服务端代理";
+    public string SaveText => busy ? Loc.T("Settings.0177") : Loc.T("Decision.0080");
 
     public bool IsDirect
     {
@@ -172,7 +173,7 @@ public sealed class DecisionServerProxyViewModel : ObservableObject
         {
             if (!DesktopProxyOptions.TryNormalizeAddress(addressDraft, out address))
             {
-                Error = "代理地址不可用：请写成 http://主机:端口（端口必填），不要带账号密码、路径或参数。注意这是 Hub 服务所在机器能访问的地址。";
+                Error = Loc.T("Decision.0081");
                 return;
             }
         }
@@ -185,13 +186,13 @@ public sealed class DecisionServerProxyViewModel : ObservableObject
             var key = saveKey;
             var result = await gateway.AdminAsync(admin => admin.SetDecisionServerProxyAsync(command, new CommandOptions { IdempotencyKey = key }));
             Load(result.Data);
-            Notice = "已保存。之后的 Decision 请求使用新设置；正在进行的请求按原设置完成。";
+            Notice = Loc.T("Decision.0082");
             saveKey = NewKey();
         }
         catch (Exception exception)
         {
             var failure = UiError.From(exception);
-            Error = failure.IsVersionConflict ? "服务端代理刚刚被修改过（可能在另一台电脑或窗口）。你的输入还在，请重新打开本页确认后再保存。" : failure.Message;
+            Error = failure.IsVersionConflict ? Loc.T("Decision.0083") : failure.Message;
             if (!failure.Retryable) saveKey = NewKey();
         }
         finally

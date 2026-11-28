@@ -5,10 +5,14 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizePrices } from './cost-estimates.mjs';
+import { msg, parseCliLangArgs, runWithLang } from './locale.mjs';
 import { validServiceTier, validServiceTiers } from './native-harness.mjs';
 
 function invalid() {
-  throw Object.assign(new Error('模型或费用设置无效，请检查模型 ID、思考级别、速度档位、币种、单价及重复项。'), { status: 400 });
+  throw Object.assign(new Error(msg(
+    '模型或费用设置无效，请检查模型 ID、思考级别、速度档位、币种、单价及重复项。',
+    'Invalid model or pricing settings; check model IDs, reasoning efforts, speeds, currency, prices, and duplicates.',
+  )), { status: 400 });
 }
 
 export function normalizeModels(models) {
@@ -169,14 +173,14 @@ export async function saveSettings(file, section, values, expectedVersion) {
   try { lock = await open(lockFile, 'wx', 0o600); }
   catch (error) {
     if (error.code !== 'EEXIST') throw error;
-    throw Object.assign(new Error('模型设置正在保存，请稍后重新载入。'), { status: 409 });
+    throw Object.assign(new Error(msg('模型设置正在保存，请稍后重新载入。', 'Model settings are being saved; reload later.')), { status: 409 });
   }
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     const config = JSON.parse(await readFile(file, 'utf8'));
     if (!config[section] || typeof config[section] !== 'object' || Array.isArray(config[section])) invalid();
     if (expectedVersion !== undefined && settingsVersion(config, section) !== expectedVersion) {
-      throw Object.assign(new Error('模型设置已在别处更新，请重新载入已保存配置后再修改。'), { status: 409 });
+      throw Object.assign(new Error(msg('模型设置已在别处更新，请重新载入已保存配置后再修改。', 'Model settings changed elsewhere; reload saved configuration before editing.')), { status: 409 });
     }
     const { models, prices, ...defaults } = settings;
     Object.assign(config[section], defaults);
@@ -197,24 +201,36 @@ export async function saveSettings(file, section, values, expectedVersion) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [action, file, section, expectedVersion] = process.argv.slice(2);
-  try {
-    if (action === 'show') {
-      const config = JSON.parse(await readFile(file, 'utf8'));
-      process.stdout.write(JSON.stringify({ ...configuredSettings(config, section), version: settingsVersion(config, section) }) + '\n');
-    } else if (action === 'set') {
-      // Limit stdin and never print user-supplied values or the surrounding configuration.
-      let body = '';
-      process.stdin.setEncoding('utf8'); // Preserve multibyte characters split between pipe chunks.
-      for await (const chunk of process.stdin) {
-        body += chunk;
-        if (Buffer.byteLength(body) > 256 * 1024) invalid();
-      }
-      await saveSettings(file, section, JSON.parse(body), expectedVersion);
-      process.stdout.write('模型与费用设置已保存。在线接收端将在下次同步时向 Hub 上报模型目录。默认设置和价格在空闲重启后生效，历史估算保留当时的价格版本。\n');
-    } else invalid();
-  } catch (error) {
-    process.stderr.write(error.status === 409 ? `${error.message}\n` : '无法读取或保存模型设置，请检查模型设置格式与配置文件权限。\n');
-    process.exitCode = error.status === 409 ? 2 : 1;
-  }
+  const parsed = parseCliLangArgs(process.argv.slice(2));
+  const [action, file, section, expectedVersion] = parsed.args;
+  await runWithLang(parsed.lang, async () => {
+    try {
+      if (parsed.invalid !== null) invalid();
+      if (action === 'show') {
+        const config = JSON.parse(await readFile(file, 'utf8'));
+        process.stdout.write(JSON.stringify({ ...configuredSettings(config, section), version: settingsVersion(config, section) }) + '\n');
+      } else if (action === 'set') {
+        // Limit stdin and never print user-supplied values or the surrounding configuration.
+        let body = '';
+        process.stdin.setEncoding('utf8'); // Preserve multibyte characters split between pipe chunks.
+        for await (const chunk of process.stdin) {
+          body += chunk;
+          if (Buffer.byteLength(body) > 256 * 1024) invalid();
+        }
+        await saveSettings(file, section, JSON.parse(body), expectedVersion);
+        process.stdout.write(msg(
+          '模型与费用设置已保存。在线接收端将在下次同步时向 Hub 上报模型目录。默认设置和价格在空闲重启后生效，历史估算保留当时的价格版本。\n',
+          'Model and pricing settings saved. Online receivers will report the catalog on the next sync. Defaults and prices take effect after an idle restart; historical estimates keep their recorded rate version.\n',
+        ));
+      } else invalid();
+    } catch (error) {
+      process.stderr.write(error.status === 409
+        ? `${error.message}\n`
+        : msg(
+          '无法读取或保存模型设置，请检查模型设置格式与配置文件权限。\n',
+          'Could not read or save model settings; check configuration format and file permissions.\n',
+        ));
+      process.exitCode = error.status === 409 ? 2 : 1;
+    }
+  });
 }

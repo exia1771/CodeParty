@@ -1,5 +1,7 @@
 # 客户端测试
 
+**简体中文** ｜ [English](README.en.md) ｜ 返回 Hub 文档：[../../README.md](../../README.md)
+
 设置稳定性：`ChatChrome.Checks -- --flat-shell-only` 包含底部菜单移除/群编辑直接入口、提示字体、两种关闭偏好下6次关闭重开、120次连续打开、最小化恢复、12次快捷关闭方式和36次双向主题UIA选择；验证共享主题控件尺寸、各自单选同步、选中字对比度、全部设置无关闭项残留、主题缓存复用及资源数不增长。主题计时仅为合成调度耗时，不代表桌面帧率。
 
 卡片展开：`ChatScroll.Checks/CardExpansionChecks`使用实际ChatList/CardHeaderToggle，检查鼠标/焦点与UIA点击展开首3帧标题Y不变、历史收起保持位置、新消息不强制追底，以及主动回底后恢复正常跟随。

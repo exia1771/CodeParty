@@ -1,5 +1,6 @@
 <!-- 控件样式：只引用调色板里的语义键（DynamicResource），切换主题 / 材质时自动刷新。 -->
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
                     xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
@@ -778,15 +779,15 @@
                                                     Style="{StaticResource Secondary.CaptionTitle}" Content="{TemplateBinding Title}"
                                                     behaviors:HubWindowChrome.TitleIcon="{Binding (behaviors:HubWindowChrome.TitleIcon), RelativeSource={RelativeSource TemplatedParent}}" />
                                     <StackPanel x:Name="WindowCaptionButtons" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                            WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="窗口操作">
+                                            WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="{loc:T Ui.0122}">
                                     <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xE921;"
-                                            Command="{x:Static SystemCommands.MinimizeWindowCommand}" ToolTip="最小化" AutomationProperties.Name="最小化" />
+                                            Command="{x:Static SystemCommands.MinimizeWindowCommand}" ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}" />
                                     <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Content="&#xE922;"
-                                            Command="{x:Static SystemCommands.MaximizeWindowCommand}" ToolTip="最大化" AutomationProperties.Name="最大化" />
+                                            Command="{x:Static SystemCommands.MaximizeWindowCommand}" ToolTip="{loc:T Ui.0124}" AutomationProperties.Name="{loc:T Ui.0124}" />
                                     <Button x:Name="RestoreButton" Style="{StaticResource CaptionButton}" Content="&#xE923;" Visibility="Collapsed"
-                                            Command="{x:Static SystemCommands.RestoreWindowCommand}" ToolTip="向下还原" AutomationProperties.Name="向下还原" />
+                                            Command="{x:Static SystemCommands.RestoreWindowCommand}" ToolTip="{loc:T Ui.0125}" AutomationProperties.Name="{loc:T Ui.0125}" />
                                     <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Content="&#xE8BB;"
-                                            Command="{x:Static SystemCommands.CloseWindowCommand}" ToolTip="关闭" AutomationProperties.Name="关闭" />
+                                            Command="{x:Static SystemCommands.CloseWindowCommand}" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}" />
                                     </StackPanel>
                                     <Border x:Name="NativeCaptionSpace" Grid.Column="1" Width="138" Visibility="Collapsed" IsHitTestVisible="False" />
                                 </Grid>
@@ -1390,7 +1391,7 @@
         <Grid>
             <Border CornerRadius="5" Background="{DynamicResource Brush.Hover}" Padding="3"
                     Visibility="{Binding UsesSegments, Converter={StaticResource VisibleWhen}}">
-                <ItemsControl ItemsSource="{Binding Choices}" Focusable="False" AutomationProperties.Name="角色">
+                <ItemsControl ItemsSource="{Binding Choices}" Focusable="False" AutomationProperties.Name="{loc:T Ui.0126}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
                             <UniformGrid Rows="1" />
@@ -1406,7 +1407,7 @@
                 </ItemsControl>
             </Border>
             <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected}" DisplayMemberPath="DisplayName" MinHeight="34"
-                      AutomationProperties.Name="角色" Visibility="{Binding UsesComboBox, Converter={StaticResource VisibleWhen}}" />
+                      AutomationProperties.Name="{loc:T Ui.0126}" Visibility="{Binding UsesComboBox, Converter={StaticResource VisibleWhen}}" />
         </Grid>
     </DataTemplate>
 
@@ -1469,9 +1470,9 @@
     <DataTemplate x:Key="MentionItemTemplate">
         <StackPanel>
         <!-- “会话分支”与“扩展（MCP / Skill）”分组标题：只在各自第一条上出现 -->
-        <TextBlock x:Name="BranchGroupLabel" Text="会话分支 · 选中后作为引用附在消息上" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
-        <TextBlock x:Name="McpGroupLabel" Text="MCP · 按需挂载，不唤醒好友" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
-        <TextBlock x:Name="SkillGroupLabel" Text="Skill · 按需加载，不唤醒好友" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
+        <TextBlock x:Name="BranchGroupLabel" Text="{loc:T Ui.0127}" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
+        <TextBlock x:Name="McpGroupLabel" Text="{loc:T Ui.0128}" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
+        <TextBlock x:Name="SkillGroupLabel" Text="{loc:T Ui.0129}" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
         <StackPanel Orientation="Horizontal">
             <Border x:Name="BranchIcon" Width="40" Height="40" CornerRadius="12" Background="{DynamicResource Brush.AccentSoft}" Visibility="Collapsed">
                 <controls:HubIcon Kind="Branch" Width="22" Height="22" Foreground="{DynamicResource Brush.AccentStrong}" />
@@ -1601,8 +1602,8 @@
             <Border.ContextMenu>
                 <ContextMenu>
                     <MenuItem Header="{Binding OpenLabel}" Command="{Binding OpenCommand}" />
-                    <MenuItem Header="在资源管理器中显示" Command="{Binding RevealCommand}" />
-                    <MenuItem Header="复制路径" Command="{Binding CopyPathCommand}" />
+                    <MenuItem Header="{loc:T Chat.0059}" Command="{Binding RevealCommand}" />
+                    <MenuItem Header="{loc:T Chat.0060}" Command="{Binding CopyPathCommand}" />
                 </ContextMenu>
             </Border.ContextMenu>
             <StackPanel Orientation="Horizontal">
@@ -1645,9 +1646,9 @@
                 Command="{Binding OpenCommand}" AutomationProperties.Name="{Binding AccessibleName}">
             <Button.ContextMenu>
                 <ContextMenu>
-                    <MenuItem Header="打开" Command="{Binding OpenCommand}" />
-                    <MenuItem Header="在资源管理器中显示" Command="{Binding RevealCommand}" />
-                    <MenuItem Header="复制路径" Command="{Binding CopyPathCommand}" />
+                    <MenuItem Header="{loc:T Chat.0058}" Command="{Binding OpenCommand}" />
+                    <MenuItem Header="{loc:T Chat.0059}" Command="{Binding RevealCommand}" />
+                    <MenuItem Header="{loc:T Chat.0060}" Command="{Binding CopyPathCommand}" />
                 </ContextMenu>
             </Button.ContextMenu>
             <Grid>
@@ -1700,7 +1701,7 @@
                 <Setter TargetName="FileGlyph" Property="Text" Value="&#xEB9F;" />
             </DataTrigger>
             <DataTrigger Binding="{Binding ThumbnailFailed}" Value="True">
-                <Setter TargetName="FileDetail" Property="Text" Value="图片文件在这台电脑上找不到或读不出来" />
+                <Setter TargetName="FileDetail" Property="Text" Value="{loc:T Ui.0130}" />
             </DataTrigger>
             <!-- Width/height stay the aspect-correct display size; the ItemsControl share and the
                  bubble constrain a narrow window without cropping or stretching. -->
@@ -1740,9 +1741,9 @@
                     behaviors:ComposerAttachmentInput.RemoveKeys="True">
                 <Button.ContextMenu>
                     <ContextMenu FontFamily="{DynamicResource Font.Ui}" FontSize="13">
-                        <MenuItem Header="打开" Command="{Binding OpenCommand}" />
-                        <MenuItem Header="在资源管理器中显示" Command="{Binding RevealCommand}" />
-                        <MenuItem Header="移除" Command="{Binding RemoveCommand}" InputGestureText="Delete" />
+                        <MenuItem Header="{loc:T Chat.0058}" Command="{Binding OpenCommand}" />
+                        <MenuItem Header="{loc:T Chat.0059}" Command="{Binding RevealCommand}" />
+                        <MenuItem Header="{loc:T Ui.0131}" Command="{Binding RemoveCommand}" InputGestureText="Delete" />
                     </ContextMenu>
                 </Button.ContextMenu>
                 <Grid>
@@ -1760,7 +1761,7 @@
                             </Image>
                             <!-- 读取中：静态文字，不用转圈（减少动态效果下同样清楚） -->
                             <Border CornerRadius="7" Background="{DynamicResource Brush.Scrim}" Visibility="{Binding IsReading, Converter={StaticResource VisibleWhen}}">
-                                <TextBlock Text="读取中" FontSize="11" Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <TextBlock Text="{loc:T Ui.0132}" FontSize="11" Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                         </Grid>
                     </Border>
@@ -1784,8 +1785,8 @@
                     </Border>
                 </Grid>
             </Button>
-            <Button x:Name="RemoveButton" Command="{Binding RemoveCommand}" Focusable="False" Width="20" Height="20" Margin="0,-7,-7,0" ToolTip="移除"
-                    HorizontalAlignment="Right" VerticalAlignment="Top" Opacity="0" Cursor="Hand" AutomationProperties.Name="{Binding Name, StringFormat=移除 {0}}">
+            <Button x:Name="RemoveButton" Command="{Binding RemoveCommand}" Focusable="False" Width="20" Height="20" Margin="0,-7,-7,0" ToolTip="{loc:T Ui.0131}"
+                    HorizontalAlignment="Right" VerticalAlignment="Top" Opacity="0" Cursor="Hand" AutomationProperties.Name="{loc:F Ui.0133, Path=Name}">
                 <Button.Template>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Dot" CornerRadius="10" Background="{DynamicResource Brush.Text}" BorderBrush="{DynamicResource Brush.Surface.Card}" BorderThickness="1.5">

@@ -4,6 +4,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Errors;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -34,6 +35,7 @@ public sealed class UserProfileViewModel : ObservableObject
         this.gateway = gateway;
         this.resolveTeam = resolveTeam;
         SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => CanSave);
+        ObserveLanguage(nameof(SavedText), nameof(SaveText));
     }
 
     /// <summary>The Hub accepted a new call name (null = cleared): every conversation shows it at once.</summary>
@@ -53,14 +55,14 @@ public sealed class UserProfileViewModel : ObservableObject
 
     /// <summary>The name friends use now, as the Hub has it (null = not set).</summary>
     public string? SavedName => saved;
-    public string SavedText => saved is null ? "还没有设置，好友会叫你“用户”，写 @用户 提及你。" : $"好友现在叫你“{saved}”，写 @{saved} 提及你。";
+    public string SavedText => saved is null ? Loc.T("Ui.0240") : Loc.F("Ui.0241", saved, saved);
     public string? Error { get => error; private set { if (SetProperty(ref error, value)) OnPropertyChanged(nameof(HasError)); } }
     public bool HasError => error is not null;
     public string? Notice { get => notice; private set => SetProperty(ref notice, value); }
     public bool IsBusy { get => isBusy; private set { if (SetProperty(ref isBusy, value)) RaiseState(); } }
     public bool HasTeam { get => hasTeam; private set => SetProperty(ref hasTeam, value); }
     public bool CanSave => !IsBusy && HasTeam && teamId is not null && Validate(draft) is null && Normalize(draft) != saved;
-    public string SaveText => IsBusy ? "保存中…" : Normalize(draft) is null && saved is not null ? "清除称呼" : "保存";
+    public string SaveText => IsBusy ? Loc.T("Settings.0177") : Normalize(draft) is null && saved is not null ? Loc.T("Ui.0242") : Loc.T("Common.Save");
     public ICommand SaveCommand { get; }
 
     /// <summary>Reads the current call name each time the page opens.</summary>
@@ -108,14 +110,14 @@ public sealed class UserProfileViewModel : ObservableObject
                 new UpdateUserCallNameCommand { CallName = value }, new CommandOptions { IdempotencyKey = attempt.Value.Key }));
             attempt = null;
             Apply(result.Data.CallName, resetDraft: true);
-            Notice = saved is null ? "已清除，好友会叫你“用户”。" : "已保存，好友下一次回复时就会用这个称呼。";
+            Notice = saved is null ? Loc.T("Ui.0243") : Loc.T("Ui.0244");
             Saved?.Invoke(saved);
         }
         catch (Exception exception)
         {
             Error = exception is HarnessHubBusinessException { Code: BusinessErrorCodes.ValidationError } business
                 && business.Details?.GetValueOrDefault("field") is "call_name"
-                ? "这个称呼不能用：最多 24 个字，不能包含 @ 或换行。"
+                ? Loc.T("Ui.0245")
                 : UiError.From(exception).Message;
         }
         finally
@@ -149,9 +151,9 @@ public sealed class UserProfileViewModel : ObservableObject
     {
         var name = Normalize(value);
         if (name is null) return null;
-        if (name.Length > MaxLength) return $"最多 {MaxLength} 个字（现在 {name.Length} 个）。";
-        if (name.Contains('@')) return "称呼里不能有 @，好友会在前面自己加上。";
-        if (name.Any(char.IsControl)) return "称呼里不能有换行或控制字符。";
+        if (name.Length > MaxLength) return Loc.F("Ui.0246", MaxLength, name.Length);
+        if (name.Contains('@')) return Loc.T("Ui.0247");
+        if (name.Any(char.IsControl)) return Loc.T("Ui.0248");
         return null;
     }
 }

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { msg, runWithLang } from '../../common/locale.mjs';
 import { balanceMeters, fetchDeepSeekBalance, plainDecimal } from '../src/quotas.mjs';
 
 const response = (body, status = 200) => new Response(JSON.stringify(body), { status,
@@ -25,9 +26,11 @@ test('wallet balances map to one reported currency meter per currency', async ()
       { currency: 'CNY', total_balance: '99' },
     ] }) });
   assert.deepEqual(meters, [
-    { id: 'balance_cny', label: '余额 · CNY', kind: 'balance', unit: 'currency', currency: 'CNY', remaining: '12.5', quality: 'reported' },
-    { id: 'balance_usd', label: '余额 · USD', kind: 'balance', unit: 'currency', currency: 'USD', remaining: '3', quality: 'reported' },
+    { id: 'balance_cny', label: msg('余额 · CNY', 'Balance · CNY'), label_key: 'balance', label_subject: 'CNY', kind: 'balance', unit: 'currency', currency: 'CNY', remaining: '12.5', quality: 'reported' },
+    { id: 'balance_usd', label: msg('余额 · USD', 'Balance · USD'), label_key: 'balance', label_subject: 'USD', kind: 'balance', unit: 'currency', currency: 'USD', remaining: '3', quality: 'reported' },
   ]);
+  const enSingle = runWithLang('en', () => balanceMeters({ is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '12.50' }] }));
+  assert.equal(enSingle[0].label, 'Balance');
 });
 
 test('an unusable wallet list is a refresh failure, never an empty "no quota"', () => {

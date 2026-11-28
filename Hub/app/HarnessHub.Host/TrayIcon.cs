@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using System.Windows.Threading;
 using HarnessHub.Contracts;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Host;
 
@@ -131,15 +132,15 @@ internal sealed class TrayIcon : NativeWindow, IDisposable
     /// notification runs <paramref name="click"/> for that exact conversation.
     /// </summary>
     public void NotifyMention(string title, string text, Action click) =>
-        Enqueue(new Balloon(Limit(title, 63), Limit(string.IsNullOrWhiteSpace(text) ? "点击查看" : text, 255), 6000, click));
+        Enqueue(new Balloon(Limit(title, 63), Limit(string.IsNullOrWhiteSpace(text) ? Loc.T("Host.0004") : text, 255), 6000, click));
 
     /// <summary>Explain the first close-to-tray so the disappearing window is not surprising.</summary>
     public void NotifyHiddenOnce()
     {
         if (closeHintShown) return;
         closeHintShown = true;
-        Enqueue(new Balloon($"{ContractInfo.ProductName} 还在运行",
-            "窗口已收进托盘，接入服务继续接收好友消息。右键托盘图标可以退出应用。", 3500, null));
+        Enqueue(new Balloon(Loc.F("Host.0005", ContractInfo.ProductName),
+            Loc.T("Host.0006"), 3500, null));
     }
 
     private void Enqueue(Balloon balloon)
@@ -237,8 +238,8 @@ internal sealed class TrayIcon : NativeWindow, IDisposable
         menuOpen = true;
         try
         {
-            if (!AppendMenuW(menu, 0, MenuOpen, $"打开 {ContractInfo.ProductName}") ||
-                !AppendMenuW(menu, MfSeparator, 0, null) || !AppendMenuW(menu, 0, MenuExit, "退出应用")) return;
+            if (!AppendMenuW(menu, 0, MenuOpen, Loc.F("Host.0007", ContractInfo.ProductName)) ||
+                !AppendMenuW(menu, MfSeparator, 0, null) || !AppendMenuW(menu, 0, MenuExit, Loc.T("Host.0008"))) return;
 
             GetCursorPos(out var point);
             var identifier = new NotifyIconIdentifier { Size = (uint)Marshal.SizeOf<NotifyIconIdentifier>(), Window = Handle, Id = IconId, Guid = Guid.Empty };

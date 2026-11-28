@@ -2,17 +2,17 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { api } from '../api.ts';
 import { Icon } from '../components/icons.tsx';
 import { Button, copyText, Kbd, Switch } from '../components/ui.tsx';
+import { t } from '../i18n.ts';
 import { matchesFilter, parseLogs } from '../lib/logs.ts';
 import { lastRefresh, notify, within } from '../store.ts';
 import type { Target } from '../types.ts';
 
-const LEVELS = [
-  { id: 'error', label: '错误' },
-  { id: 'warn', label: '警告' },
-  { id: 'info', label: '信息' },
-];
-
 export function Logs({ target }: { target: Target }) {
+  const levelsMeta = [
+    { id: 'error', label: t('错误', 'Error') },
+    { id: 'warn', label: t('警告', 'Warn') },
+    { id: 'info', label: t('信息', 'Info') },
+  ];
   const [text, setText] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [levels, setLevels] = useState(new Set(['error', 'warn', 'info']));
@@ -21,8 +21,9 @@ export function Logs({ target }: { target: Target }) {
   const filterRef = useRef<HTMLInputElement>(null);
 
   const load = async () => {
-    const next = await api<string | { output?: string }>(`/api/logs?target=${encodeURIComponent(target.target)}`).catch(() => ({ output: '读取失败。' }));
-    setText(typeof next === 'string' ? next : next.output ?? '读取失败。');
+    const failed = t('读取失败。', 'Read failed.');
+    const next = await api<string | { output?: string }>(`/api/logs?target=${encodeURIComponent(target.target)}`).catch(() => ({ output: failed }));
+    setText(typeof next === 'string' ? next : next.output ?? failed);
   };
   // Reload whenever the page refreshes its state (every few seconds while visible).
   useEffect(() => { load(); }, [target.target, lastRefresh.value]);
@@ -53,13 +54,13 @@ export function Logs({ target }: { target: Target }) {
       <div class="log-toolbar">
         <div class="log-search">
           <Icon name="search" size={16} />
-          <input ref={filterRef} class="input" value={filter} placeholder="筛选日志" aria-label="筛选日志" spellcheck={false}
+          <input ref={filterRef} class="input" value={filter} placeholder={t('筛选日志', 'Filter logs')} aria-label={t('筛选日志', 'Filter logs')} spellcheck={false}
             onInput={event => setFilter((event.currentTarget as HTMLInputElement).value)}
             onKeyDown={event => { if (event.key === 'Escape') { setFilter(''); (event.currentTarget as HTMLInputElement).blur(); } }} />
           {!filter && <Kbd>/</Kbd>}
         </div>
-        <div class="log-levels" role="group" aria-label="级别">
-          {LEVELS.map(level => {
+        <div class="log-levels" role="group" aria-label={t('级别', 'Levels')}>
+          {levelsMeta.map(level => {
             const on = levels.has(level.id);
             const count = level.id === 'error' ? counts.error : level.id === 'warn' ? counts.warn : null;
             return (
@@ -72,19 +73,19 @@ export function Logs({ target }: { target: Target }) {
           })}
         </div>
         <span class="spacer" />
-        <Switch checked={follow} onChange={setFollow} label="跟随最新" />
-        <Button size="sm" variant="ghost" icon="copy" onClick={async () => notify(await copyText(shown.map(line => `${line.time} ${line.text}`).join('\n')), '复制日志', `${shown.length} 行`)}>复制</Button>
-        <Button size="sm" variant="ghost" icon="restart" onClick={load}>刷新</Button>
+        <Switch checked={follow} onChange={setFollow} label={t('跟随最新', 'Follow')} />
+        <Button size="sm" variant="ghost" icon="copy" onClick={async () => notify(await copyText(shown.map(line => `${line.time} ${line.text}`).join('\n')), t('复制日志', 'Copy Logs'), t(`${shown.length} 行`, `${shown.length} line(s)`))}>{t('复制', 'Copy')}</Button>
+        <Button size="sm" variant="ghost" icon="restart" onClick={load}>{t('刷新', 'Refresh')}</Button>
       </div>
-      <div ref={box} class="log-view" tabIndex={0} aria-label={`${target.target} 日志`}
+      <div ref={box} class="log-view" tabIndex={0} aria-label={t(`${target.target} 日志`, `${target.target} logs`)}
         onScroll={event => {
           const node = event.currentTarget as HTMLDivElement;
           const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
           if (follow && !atBottom) setFollow(false);
         }}>
-        {text === null && <p class="log-empty">正在读取…</p>}
-        {text !== null && lines.length === 0 && <p class="log-empty">还没有日志。</p>}
-        {text !== null && lines.length > 0 && shown.length === 0 && <p class="log-empty">没有符合筛选的日志。</p>}
+        {text === null && <p class="log-empty">{t('正在读取…', 'Loading…')}</p>}
+        {text !== null && lines.length === 0 && <p class="log-empty">{t('还没有日志。', 'No logs yet.')}</p>}
+        {text !== null && lines.length > 0 && shown.length === 0 && <p class="log-empty">{t('没有符合筛选的日志。', 'No logs match the current filter.')}</p>}
         {shown.map(line => (
           <div class={`log-line log-${line.level}`} key={line.id}>
             <span class="log-time">{line.time}</span>
@@ -96,7 +97,7 @@ export function Logs({ target }: { target: Target }) {
         ))}
       </div>
       {!follow && (
-        <button type="button" class="log-jump" onClick={() => setFollow(true)}><Icon name="arrowDown" size={15} />回到最新</button>
+        <button type="button" class="log-jump" onClick={() => setFollow(true)}><Icon name="arrowDown" size={15} />{t('回到最新', 'Jump to latest')}</button>
       )}
     </div>
   );

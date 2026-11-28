@@ -1,16 +1,31 @@
-# Linux and WSL server
+# Linux 与 WSL2 独立服务端部署
 
-Only `HarnessHub.Service` runs on Linux. It is a gateway to isolated per-computer tenants; each tenant has durable friend configuration, chats, groups and sessions in a private directory and independent worker process. The WPF client remains a Windows application and connects through its server configuration. No cross-tenant synchronization is implemented.
+**简体中文** ｜ [English](README.en.md) ｜ 返回 Hub 文档：[../../README.md](../../README.md) ｜ Windows 部署与更新包：[../README.md](../README.md)
 
-## Build on Windows
+在 Linux 与 WSL2 上仅运行服务端网关 `HarnessHub.Service`。它负责管理按电脑物理隔离的多租户环境：每台注册客户端在私有目录中拥有独立的好友配置、群聊、会话与内部工作进程。WPF 桌面客户端仍运行在 Windows 上，通过「全部设置 → 连接服务」接入此服务端；不同租户之间不进行跨设备聊天同步。
+
+## 方式一：直接在 Linux / WSL2 源码目录构建并运行
+
+如果 Linux / WSL2 机器上已安装 .NET SDK 10.0.103+，可直接在 `Hub/` 目录下使用内置脚本编译并以前台方式启动（或热更新已有的同目录开发服务）：
+
+```bash
+cd Hub
+bash scripts/update-server.sh
+```
+
+默认数据目录为 `~/.local/state/harnesshub`，默认监听 `http://127.0.0.1:5617`（可通过环境变量 `HARNESSHUB_DATA_DIR` 与 `HARNESSHUB_SERVER_URL` 自定义）。按 `Ctrl+C` 或向该进程发送 `SIGTERM` 即可优雅停止网关及其所属租户工作进程。
+
+## 方式二：在 Windows 上交叉发布 Linux 独立包
+
+无需在目标 Linux 机器安装 .NET SDK，可在 Windows 的 `Hub/` 目录下执行：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-LinuxServer.ps1
 ```
 
-The script uses the repository's Windows .NET SDK and publishes only `app/HarnessHub.Service/HarnessHub.Service.csproj` for `linux-x64`. Its default output is `artifacts/publish/linux-x64-service-self-contained`, including the Linux apphost, managed/native dependencies and the systemd example. It does not build WPF or require a Linux SDK. `-FrameworkDependent` produces a smaller package requiring the .NET 10 ASP.NET Core runtime on Linux. Other CPU architectures and musl-based distributions are not covered by this package.
+脚本仅针对 `linux-x64` 发布 `app/HarnessHub.Service/HarnessHub.Service.csproj`，默认输出到 `artifacts/publish/linux-x64-service-self-contained`（含 Linux 可执行宿主、托管/原生依赖以及 `systemd` 单元示例；追加 `-FrameworkDependent` 可生成依赖目标机 .NET 10 ASP.NET Core 运行时的精简包，暂不覆盖其他 CPU 架构或 musl 发行版）。
 
-Copy the complete directory to a Linux-native filesystem, then make the apphost executable:
+将整个发布目录复制到 **Linux 原生文件系统**（不要放在 `/mnt/c` 或 `/mnt/d` 等 Windows 挂载盘上），并赋予可执行权限：
 
 ```sh
 chmod 0755 /path/to/server/HarnessHub.Service
@@ -18,17 +33,12 @@ umask 077
 /path/to/server/HarnessHub.Service --data-dir "$HOME/.local/state/harnesshub" --urls http://127.0.0.1:5617
 ```
 
-Keep state on the Linux filesystem, not a Windows-mounted `/mnt/c` or `/mnt/d` directory. Newly created state directories use mode `0700`; the generated desktop administrator token uses mode `0600`. Existing token files readable or writable by other users are rejected. The server uses an exclusive instance lock to prevent two new server processes from owning one state directory. Paths are Linux paths and case-sensitive.
+- **权限与进程锁**：新建状态目录权限为 `0700`，生成的 `desktop-access-token` 权限为 `0600`（若已有令牌文件对其他用户开放读写将被拒绝）。独占实例锁保证同一状态目录不会被两个网关进程同时接管。
+- **租户隔离与证书**：数据根目录仅保存注册凭证与租户注册表，所有业务数据位于 `tenants/<tenant-id>/`（绝不读取或自动迁移旧版根目录 `harnesshub.db`）。内部工作进程使用临时自签名 HTTPS 证书，网关在内存中严格锁定证书指纹并通过继承环境变量传递临时密钥，不落盘存储私钥。
 
-The gateway handles SIGTERM through the .NET host lifetime and gracefully terminates its owned tenant workers. An inherited stdin pipe also stops workers after an abrupt gateway death. Stop an interactive gateway with Ctrl+C, or send SIGTERM to that exact process. The `--stop` named-event helper is Windows-only. Neither closing the Windows client nor closing a separate configuration window controls the service lifecycle.
+## systemd 系统服务部署（可选）
 
-The root stores only its private enrollment credential and tenant registry. Each client enrolls with a stable installation ID plus a private proof and receives a dedicated tenant credential. All business data lives under `tenants/<tenant-id>/`; the gateway never opens a legacy `harnesshub.db` in its root. Do not move an old database into the root expecting automatic enrollment or migration. Existing-data migration is not implemented and must be an explicit future operation.
-
-Internal workers use ephemeral self-signed HTTPS certificates whose exact fingerprints are pinned by the gateway, including during readiness checks. Private keys travel only through the inherited process environment and are consumed before configuration snapshots; they are not persisted. Native connector/discovery credentials are checked by full-token digest against already-existing tenant databases read-only before a worker starts, including opaque receiver-proposed tokens. The worker revalidates all normal credential and business permissions.
-
-## Optional systemd deployment
-
-`harnesshub-server.service` is an example, not an automatically installed service. Its name deliberately differs from the `HarnessHub.Service` apphost so Windows publication does not overwrite it on a case-insensitive filesystem. Review paths and network configuration before deliberately installing it as an administrator. Place the published application in `/opt/harnesshub-server`, with files readable and the apphost executable by the service identity. Then an operator may install and enable the example:
+同目录提供的 `harnesshub-server.service` 是 `systemd` 单元示例（不会自动安装）。在确认路径与网络配置无误后，可将发布好的服务端置于 `/opt/harnesshub-server`，再由管理员安装并启用服务：
 
 ```sh
 sudo install -m 0644 harnesshub-server.service /etc/systemd/system/harnesshub-server.service
@@ -37,31 +47,29 @@ sudo systemctl enable --now harnesshub-server.service
 sudo systemctl status harnesshub-server.service
 ```
 
-The unit uses `Type=simple`, a dynamic unprivileged user, a systemd-owned private state directory, a restrictive umask, and restart-on-failure. No application-specific systemd notification package is required. systemd sends SIGTERM and waits up to 30 seconds during a stop. `sudo systemctl stop harnesshub-server` and `sudo systemctl restart harnesshub-server` deliberately control the service; the desktop does not.
+该单元采用 `Type=simple`、动态非特权用户（`DynamicUser=yes`）、由 `systemd` 托管的私有状态目录（`StateDirectory=harnesshub`，对应 `/var/lib/harnesshub`）、严格 `umask` 以及故障自动重启。停止时 `systemd` 发送 `SIGTERM` 并等待最多 30 秒完成优雅停机。桌面客户端不控制服务端生命周期，启停请使用 `sudo systemctl stop/restart harnesshub-server`。
+
+后续从源码目录一键发布并重启已安装的 `harnesshub-server.service`：
 
 ```bash
-# From the Hub source directory, publish the current source and restart the installed unit.
+# 在 Hub/ 目录下执行，按提示完成 sudo 授权
 bash scripts/update-server.sh --system-service
 ```
 
-`StateDirectory=harnesshub` manages `/var/lib/harnesshub` (backed by systemd's private state directory when `DynamicUser=yes`). The desktop credential remains private to the service identity and administrators. An administrator must securely provide it to an authorized client. Do not put credentials in the unit, environment files, command line, logs or shared chat.
+管理员需从服务端状态目录安全读取 `desktop-access-token` 并填入已授权的 Windows 客户端；切勿将凭据写入 unit 文件、环境变量文件、命令行参数或公开群聊。非回环地址连接必须通过标准 Kestrel 配置启用 HTTPS 与证书（服务端直接拒绝非回环明文 HTTP）。
 
-For remote connections, configure HTTPS and a certificate using standard Kestrel configuration. Non-loopback HTTP is refused. The default loopback listener opens no external firewall access.
+## WSL2 与远程连接注意
 
-## WSL
+- **公网固定域名接入**：如需通过 Cloudflare Tunnel 从外网（例如公司电脑）安全连接家中 WSL2 的 Hub，请参考同目录的 [CLOUDFLARE.md](CLOUDFLARE.md) 与 [cloudflared.example.yml](cloudflared.example.yml)。
+- **WSL2 原生路径与生命周期**：请将程序与状态目录放在 WSL 发行版原生路径（如 `/home/<user>/.local/state/harnesshub`）。当 WSL2 的 localhost 转发可用时，同机 Windows 客户端可直接连接 `http://127.0.0.1:5617`。注意 WSL 实例会随 WSL 或宿主 Windows 关机/休眠而停止。
 
-For public access through a fixed Cloudflare Tunnel domain and the Windows client's application-only HTTP proxy setting, see [CLOUDFLARE.md](CLOUDFLARE.md) and [cloudflared.example.yml](cloudflared.example.yml).
+## 运行时验证
 
-Run the Linux apphost inside the intended distribution, using a native directory such as `/home/<user>/apps/harnesshub-server` and native state such as `/home/<user>/.local/state/harnesshub`. WSL's default localhost forwarding may allow the Windows client to use the Linux loopback address; confirm connectivity in the actual WSL networking mode. Other machines require an explicitly configured secure network route and HTTPS.
+在 Linux / WSL2 下可执行以下隔离测试（使用临时状态目录与动态回环端口，不占用 5617 端口或真实用户目录）：
 
-Use the distribution's own systemd only when it is already enabled. Enabling systemd, editing WSL configuration, shutting down a distribution, installing a system service or changing firewall rules are separate administrator operations. These scripts do none of them automatically. WSL instances stop when WSL/the machine shuts down; systemd inside WSL does not keep the Windows host awake.
+```bash
+python3 scripts/Test-LinuxServer.py /path/to/publish-directory
+python3 scripts/Test-TenantIsolation.py --executable /path/to/HarnessHub.Service --output-dir /tmp/hub-isolation-test
+```
 
-## Runtime validation
-
-`scripts/Test-LinuxServer.py <publish-directory>` runs an isolated Linux test with a temporary native state directory and a dynamically selected loopback port. It verifies startup/readiness, desktop authentication, token/state permissions, instance-lock exclusivity, restart using the same token, and graceful SIGTERM shutdown. It never uses port 5617 or an existing user state directory. `--windows-loopback-probe` additionally checks Windows-to-WSL localhost forwarding through the existing Windows curl executable. Python is a test tool only and is not needed to run the service.
-
-`scripts/Test-TenantIsolation.py --executable /native/path/HarnessHub.Service --output-dir /private/test-results` also runs the complete two-tenant isolation and persistence suite on Linux. Keep its private runtime directories out of shared artifacts; publish only `result.json`.
-
-The systemd unit is supplied for review. Syntax checks and interactive-process smoke tests do not establish successful installation, boot activation or recovery of a real systemd service.
-
-References: [.NET publishing](https://learn.microsoft.com/en-us/dotnet/core/deploying/), [systemd state directories and dynamic users](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).
+参考资料：[.NET 发布指南](https://learn.microsoft.com/en-us/dotnet/core/deploying/)、[systemd 状态目录与动态用户文档](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)。

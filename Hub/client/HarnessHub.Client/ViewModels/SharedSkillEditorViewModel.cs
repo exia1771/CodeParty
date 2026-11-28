@@ -6,6 +6,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -57,12 +58,12 @@ public sealed class SharedSkillEditorViewModel : ObservableObject
     public Guid TeamId { get; }
     public Guid? SkillId => existing?.SkillId;
     public bool IsEditing => existing is not null;
-    public string Title => IsEditing ? $"编辑 Skill · {existing!.DisplayName}" : "新建 / 导入 Skill";
+    public string Title => IsEditing ? Loc.F("Settings.0174", existing!.DisplayName) : Loc.T("Settings.0060");
     public ObservableCollection<SharedSkillResourceItem> ExtraFiles { get; } = [];
     public bool HasExtraFiles => ExtraFiles.Count > 0;
     public string FilesSummary => ExtraFiles.Count == 0
-        ? "仅包含 SKILL.md"
-        : $"SKILL.md + {ExtraFiles.Count} 个相对资源文件";
+        ? Loc.T("Settings.0175")
+        : Loc.F("Settings.0176", ExtraFiles.Count);
 
     public string DisplayName
     {
@@ -85,7 +86,7 @@ public sealed class SharedSkillEditorViewModel : ObservableObject
     public bool IsLoading { get => loading; private set { if (SetProperty(ref loading, value)) Changed(); } }
     public bool IsSaving { get => saving; private set { if (SetProperty(ref saving, value)) Changed(); } }
     public bool CanSave => !loading && !saving && !string.IsNullOrWhiteSpace(DisplayName) && !string.IsNullOrWhiteSpace(SkillMarkdown);
-    public string SaveText => saving ? "保存中…" : "保存";
+    public string SaveText => saving ? Loc.T("Settings.0177") : Loc.T("Common.Save");
 
     public string? Error
     {
@@ -162,11 +163,11 @@ public sealed class SharedSkillEditorViewModel : ObservableObject
     {
         if (segment.Length == 0 || segment is "." or ".." || segment.EndsWith(' ') || segment.EndsWith('.')
             || segment.IndexOfAny(InvalidWindowsSegmentChars) >= 0 || segment.Any(char.IsControl))
-            throw new InvalidOperationException($"路径包含不可跨平台移植的字符或文件名：{relative}");
+            throw new InvalidOperationException(Loc.F("Settings.0178", relative));
         var dotIndex = segment.IndexOf('.');
         var stem = dotIndex >= 0 ? segment[..dotIndex] : segment;
         if (WindowsReservedDeviceNames.Contains(stem))
-            throw new InvalidOperationException($"路径包含 Windows 保留设备名：{relative}");
+            throw new InvalidOperationException(Loc.F("Settings.0179", relative));
     }
 
     /// <summary>Explicitly imports a user-selected local directory containing SKILL.md.</summary>
@@ -179,19 +180,19 @@ public sealed class SharedSkillEditorViewModel : ObservableObject
             var root = Path.GetFullPath(folderPath);
             if (!Directory.Exists(root))
             {
-                Error = "所选文件夹不存在。";
+                Error = Loc.T("Settings.0180");
                 return;
             }
             var rootInfo = new DirectoryInfo(root);
             if ((rootInfo.Attributes & FileAttributes.ReparsePoint) != 0)
             {
-                Error = "不支持导入符号链接目录。";
+                Error = Loc.T("Settings.0181");
                 return;
             }
             var skillFile = Path.Combine(root, "SKILL.md");
             if (!File.Exists(skillFile))
             {
-                Error = "所选文件夹根目录必须包含 SKILL.md。";
+                Error = Loc.T("Settings.0182");
                 return;
             }
 
@@ -207,26 +208,26 @@ public sealed class SharedSkillEditorViewModel : ObservableObject
                 foreach (var entry in current.EnumerateFileSystemInfos().OrderBy(item => item.Name, StringComparer.Ordinal))
                 {
                     if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                        throw new InvalidOperationException($"不支持包含符号链接：{prefix}{entry.Name}");
+                        throw new InvalidOperationException(Loc.F("Settings.0183", prefix, entry.Name));
                     var relative = string.IsNullOrEmpty(prefix) ? entry.Name : $"{prefix}/{entry.Name}";
                     ValidatePortableSegment(entry.Name, relative);
                     if (entry is DirectoryInfo sub)
                     {
                         if (directorySpellings.TryGetValue(relative, out var existingDir) && !string.Equals(existingDir, relative, StringComparison.Ordinal))
-                            throw new InvalidOperationException($"存在目录名大小写冲突：{relative} 与 {existingDir}");
+                            throw new InvalidOperationException(Loc.F("Settings.0184", relative, existingDir));
                         directorySpellings[relative] = relative;
                         Walk(sub, relative);
                         continue;
                     }
                     if (entry is not FileInfo file) continue;
                     if (++fileCount > MaxFiles)
-                        throw new InvalidOperationException($"Skill 文件数量超过上限（最多 {MaxFiles} 个）。");
+                        throw new InvalidOperationException(Loc.F("Settings.0185", MaxFiles));
                     if (!seen.Add(relative))
-                        throw new InvalidOperationException($"存在重复或大小写冲突的路径：{relative}");
+                        throw new InvalidOperationException(Loc.F("Settings.0186", relative));
                     var bytes = File.ReadAllBytes(file.FullName);
                     totalBytes += bytes.Length;
                     if (totalBytes > MaxTotalBytes)
-                        throw new InvalidOperationException($"Skill 总大小超过上限（最多 {MaxTotalBytes / (1024 * 1024)} MiB）。");
+                        throw new InvalidOperationException(Loc.F("Settings.0187", MaxTotalBytes / (1024 * 1024)));
                     if (string.Equals(relative, "SKILL.md", StringComparison.Ordinal))
                         importedMd = Encoding.UTF8.GetString(bytes);
                     else
@@ -237,7 +238,7 @@ public sealed class SharedSkillEditorViewModel : ObservableObject
             Walk(rootInfo, string.Empty);
             if (importedMd is null)
             {
-                Error = "根目录缺少 SKILL.md（文件名区分大小写）。";
+                Error = Loc.T("Settings.0188");
                 return;
             }
 
@@ -247,7 +248,7 @@ public sealed class SharedSkillEditorViewModel : ObservableObject
             ExtraFiles.Clear();
             foreach (var item in resources) ExtraFiles.Add(item);
             ResetIdempotency();
-            Notice = $"已从所选目录读取 {fileCount} 个文件（共 {FormatBytes(totalBytes)}），点击「保存」后才会上传到 Hub。";
+            Notice = Loc.F("Settings.0189", fileCount, FormatBytes(totalBytes));
             OnPropertyChanged(nameof(DisplayName));
             OnPropertyChanged(nameof(SkillMarkdown));
             OnPropertyChanged(nameof(HasExtraFiles));

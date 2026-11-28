@@ -11,6 +11,7 @@ using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Branches;
 
@@ -180,9 +181,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     public ConversationBranchItemViewModel? ActiveBranch => Branches.FirstOrDefault(item => item.IsActive);
 
     /// <summary>Title of the branch this window shows; "当前会话" until the list was read once.</summary>
-    public string ActiveTitle => ViewedBranch?.Title ?? "当前会话";
+    public string ActiveTitle => ViewedBranch?.Title ?? Loc.T("Background.0001");
 
-    public string PrimaryTitle => ActiveBranch?.Title ?? "主分支";
+    public string PrimaryTitle => ActiveBranch?.Title ?? Loc.T("Branch.0069");
 
     public bool IsGroupConversation => !group.IsDirect && !group.IsTaskConversation;
 
@@ -193,19 +194,19 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     public bool IsSessionOpen => ViewedSession is { OpenCount: > 0 };
 
     /// <summary>"思考中 · 2 位好友" / "空闲 · 3 位好友已开启" / "后台空闲 · 剩余 12 分钟" / "未开启"; generic before the list arrived.</summary>
-    public string SessionStateText => ViewedSession?.Text ?? (sessions is null ? "正在读取会话状态" : "未开启");
+    public string SessionStateText => ViewedSession?.Text ?? (sessions is null ? Loc.T("Work.0019") : Loc.T("Branch.0070"));
 
     /// <summary>run / background / off: the header dot; the text always says the same, so state never depends on color alone.</summary>
     public string SessionTone => ViewedSession?.Tone ?? "off";
 
     /// <summary>Small tag in the header pill: "未开启" until the first message starts the shown branch, "后台" in a hidden window.</summary>
     public string? HeaderTag => sessions is null || HasNoParticipants ? null
-        : ViewedSession is not { OpenCount: > 0 } ? "未开启"
-        : ViewedSession.Tone == "background" ? "后台" : null;
+        : ViewedSession is not { OpenCount: > 0 } ? Loc.T("Branch.0070")
+        : ViewedSession.Tone == "background" ? Loc.T("Branch.0071") : null;
 
     private bool HasNoParticipants => lastMembers.All(member => member.Archived || member.ParticipationConnectorId is null);
 
-    public string ButtonName => $"会话分支：「{ActiveTitle}」，{SessionStateText}" + (IsPinned ? "，独立窗口" : string.Empty)
+    public string ButtonName => Loc.F("Branch.0072", ActiveTitle, SessionStateText) + (IsPinned ? Loc.T("Branch.0073") : string.Empty)
         + (OtherUnreadCount > 0 ? $"，{OtherUnreadText}" : string.Empty);
 
     /// <summary>
@@ -214,18 +215,18 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     /// </summary>
     public int OtherUnreadCount => Branches.Where(item => item.BranchId != ViewedBranchId).Sum(item => item.UnreadCount);
 
-    public string OtherUnreadText => $"其他会话有 {OtherUnreadCount} 条新消息";
+    public string OtherUnreadText => Loc.F("Branch.0074", OtherUnreadCount);
 
     public bool HasOtherUnread => OtherUnreadCount > 0;
 
-    public string ButtonTip => $"会话分支 · 「{ActiveTitle}」（{SessionStateText}）\n每个会话各自运行；点开可新建、查看、在新窗口打开或改名";
+    public string ButtonTip => Loc.F("Branch.0075", ActiveTitle, SessionStateText);
 
     /// <summary>One line under the branch window title: what viewing and sending do.</summary>
     public string FollowText => HasNoParticipants
-        ? "这个会话没有自动参与的好友：每个分支只是一段独立的聊天记录。"
+        ? Loc.T("Branch.0076")
         : IsPinned
-            ? "这个窗口固定显示一个会话。每个会话各自运行；在任意会话里发消息就会启动它。"
-            : "每个会话各自运行，查看不会打断其他会话；在任意会话里发消息就会启动它。";
+            ? Loc.T("Branch.0077")
+            : Loc.T("Branch.0078");
 
     /// <summary>Above the composer: the shown branch has not started yet, and / or some friend will not hear it.</summary>
     public string? SendHint
@@ -235,9 +236,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             if (sessions is null || HasNoParticipants) return null;
             var parts = new List<string>();
             if (UnsupportedHereNames is { Count: > 0 } names)
-                parts.Add($"{Join(names)} 的接收端不支持同时开启多个会话，只在「{PrimaryTitle}」里回复，这里的消息 ta 收不到。");
+                parts.Add(Loc.F("Branch.0079", Join(names), PrimaryTitle));
             if (ViewedSession is not { OpenCount: > 0 } && Members.Any(member => member.Phase != BranchMemberPhase.Unsupported))
-                parts.Insert(0, "这个会话还没开启，发出第一条消息就会启动。");
+                parts.Insert(0, Loc.T("Branch.0080"));
             return parts.Count == 0 ? null : string.Join(" ", parts);
         }
     }
@@ -259,7 +260,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         && lastMembers.Any(member => !member.Archived && list.UnsupportedMembershipIds.Contains(member.MembershipId));
 
     public string UnsupportedNote => HasUnsupportedMembers
-        ? $"{Join(UnsupportedNames())} 的接收端不支持同时开启多个会话，只在主分支「{PrimaryTitle}」里回复；需要时可以把别的会话设为主分支。"
+        ? Loc.F("Branch.0081", Join(UnsupportedNames()), PrimaryTitle)
         : string.Empty;
 
     private IReadOnlyList<string> UnsupportedNames() => sessions is { } list
@@ -292,7 +293,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     }
 
     /// <summary>Why the conversation cannot be managed right now (archived, read-only); null when it can.</summary>
-    public string? BlockedReason => group.CanManageConversation ? null : group.ReadOnlyReason ?? "这个会话现在只能浏览，不能新建或修改会话分支。";
+    public string? BlockedReason => group.CanManageConversation ? null : group.ReadOnlyReason ?? Loc.T("Branch.0082");
 
     public bool HasBlockedReason => BlockedReason is not null;
 
@@ -324,11 +325,11 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     public int SelectedCount => Branches.Count(item => item.IsSelected);
 
-    public string SelectionText => SelectedCount == 0 ? "选择要删除的会话" : $"已选 {SelectedCount} 个会话";
+    public string SelectionText => SelectedCount == 0 ? Loc.T("Branch.0083") : Loc.F("Branch.0084", SelectedCount);
 
-    public string DeleteSelectedText => SelectedCount > 0 ? $"删除所选（{SelectedCount}）" : "删除所选";
+    public string DeleteSelectedText => SelectedCount > 0 ? Loc.F("Branch.0085", SelectedCount) : Loc.T("Branch.0086");
 
-    public string SelectAllText => Branches.Where(item => item.IsSelectable).All(item => item.IsSelected) && Branches.Any(item => item.IsSelectable) ? "全不选" : "全选";
+    public string SelectAllText => Branches.Where(item => item.IsSelectable).All(item => item.IsSelected) && Branches.Any(item => item.IsSelectable) ? Loc.T("Branch.0087") : Loc.T("Branch.0088");
 
     private void RefreshSelectable()
     {
@@ -372,7 +373,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     /// <summary>"warn" when some friend failed / could not resume, "pending" while any is pending, else "ok".</summary>
     public string ProgressTone { get; private set; } = "ok";
 
-    public string MembersHeading => $"好友会话 · 「{ActiveTitle}」";
+    public string MembersHeading => Loc.F("Branch.0089", ActiveTitle);
 
     /// <summary>Most @branch references on one message (meta context_branches_per_message, fixed at 3 in this contract version).</summary>
     public int ContextLimit => ConversationBranchLimits.ContextBranchesPerMessage;
@@ -429,11 +430,11 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     {
         get
         {
-            if (IsNotifySaving) return "正在保存群消息参与设置…";
-            if (ViewedBranch is null) return "正在读取会话设置…";
+            if (IsNotifySaving) return Loc.T("Branch.0090");
+            if (ViewedBranch is null) return Loc.T("Branch.0091");
             var enabled = ViewedNotifyUnmentioned;
-            return (enabled ? "群消息参与已开启" : "群消息参与已关闭")
-                + (CanEditNotify ? (enabled ? " · 点击关闭" : " · 点击开启") : string.Empty);
+            return (enabled ? Loc.T("Branch.0092") : Loc.T("Branch.0093"))
+                + (CanEditNotify ? (enabled ? Loc.T("Branch.0094") : Loc.T("Branch.0095")) : string.Empty);
         }
     }
 
@@ -472,7 +473,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             if (exception is HarnessHubBusinessException { Code: not BusinessErrorCodes.StorageBusy }) attempt = null;
             if (ViewedBranchId == item.BranchId)
                 NotifyError = exception is HarnessHubBusinessException { Code: BusinessErrorCodes.VersionConflict or BusinessErrorCodes.BranchConflict }
-                    ? "这个会话刚刚被修改，已刷新；请再切换一次。"
+                    ? Loc.T("Branch.0096")
                     : DescribeError(exception);
             _ = RefreshAsync();
         }
@@ -552,20 +553,20 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     /// <summary>Closed sessions accept the next-open preference; open sessions require their own current native report.</summary>
     public string? PermissionModeUnavailableReason(Guid branchId, MemberView member)
     {
-        if (!IsSupported || ViewedBranchId != branchId) return "当前会话已变化，请重新打开权限菜单。";
-        if (!SupportsPermissionMode(member)) return "接入端不支持原位切换权限";
+        if (!IsSupported || ViewedBranchId != branchId) return Loc.T("Settings.0239");
+        if (!SupportsPermissionMode(member)) return Loc.T("Settings.0213");
         if (member.Receiver is not { Status: ReceiverStatuses.Live, ReceiverInstanceId: { } instance, ExpiresAt: { } expires } || expires <= DateTimeOffset.UtcNow
-            || member.ParticipationConnectorId is not { } connector) return "接入端离线";
-        if (!group.CanManageConversation) return "没有管理此会话的权限";
+            || member.ParticipationConnectorId is not { } connector) return Loc.T("Settings.0220");
+        if (!group.CanManageConversation) return Loc.T("Settings.0216");
         var session = sessions?.Items.FirstOrDefault(item => item.BranchId == branchId && item.MembershipId == member.MembershipId);
-        if (session is null || member.Workspace is not { } workspace) return "会话还没有开启";
+        if (session is null || member.Workspace is not { } workspace) return Loc.T("Branch.0097");
         if (workspace.BranchId != branchId || workspace.Generation != session.Workspace.Generation || workspace.RequestId != session.Workspace.RequestId)
-            return "当前会话已变化，请重新打开权限菜单。";
+            return Loc.T("Settings.0239");
         if (session.State == "closed") return null;
         if (session.State != "open" || session.ConnectorId != connector || session.ReceiverInstanceId != instance || session.ReportedAt is null
             || session.Session != ReceiverSessionStates.Ready || session.Queue is null
             || session.Workspace.Applied is not { State: "ready" } receipt || receipt.Generation != workspace.Generation || receipt.RequestId != workspace.RequestId)
-            return "等待接入端确认当前会话";
+            return Loc.T("Branch.0098");
         return null;
     }
 
@@ -599,7 +600,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             }
             return lifetime.IsCancellationRequested ? null : exception is HarnessHubBusinessException
                 { Code: BusinessErrorCodes.ParticipationConflict or BusinessErrorCodes.ParticipationStale }
-                ? "好友的接入端刚刚变化，请重新打开权限菜单再试一次。" : DescribeError(exception);
+                ? Loc.T("Branch.0099") : DescribeError(exception);
         }
     }
 
@@ -897,8 +898,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             () => gateway.AdminAsync(admin => admin.CreateConversationBranchAsync(projectId,
                 new CreateConversationBranchCommand { ExpectedBranchRevision = revision, ExpectedActiveBranchId = active, CreateOnly = true },
                 new CommandOptions { IdempotencyKey = key })),
-            view => $"已新建「{view.Branches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal)?.Title ?? "新会话"}」。"
-                + (active == Guid.Empty ? "发出第一条消息时启动。" : "点击“查看”或“新窗口”进入，发出第一条消息时启动。"));
+            view => Loc.F("Branch.0101", view.Branches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal)?.Title ?? Loc.T("Branch.0100"))
+                + (active == Guid.Empty ? Loc.T("Branch.0102") : Loc.T("Branch.0103")));
     }
 
     /// <summary>
@@ -915,9 +916,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         var key = KeyFor($"fork:{source.BranchId:N}:{revision}");
         await RunBranchCommandAsync(
             () => gateway.AdminAsync(admin => admin.CreateConversationBranchAsync(projectId,
-                new CreateConversationBranchCommand { ExpectedBranchRevision = revision, ExpectedActiveBranchId = active, CreateOnly = true, Title = $"{title} · 分叉" },
+                new CreateConversationBranchCommand { ExpectedBranchRevision = revision, ExpectedActiveBranchId = active, CreateOnly = true, Title = Loc.F("Branch.0104", title) },
                 new CommandOptions { IdempotencyKey = key })),
-            view => $"已从「{source.Title}」分叉出新会话。");
+            view => Loc.F("Branch.0105", source.Title));
         var created = Branches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal);
         if (created is null) return null;
         View(created);
@@ -948,7 +949,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             () => gateway.AdminAsync(admin => admin.SwitchConversationBranchAsync(projectId,
                 new SwitchConversationBranchCommand { ExpectedBranchRevision = revision, ExpectedActiveBranchId = active, BranchId = target.BranchId },
                 new CommandOptions { IdempotencyKey = key })),
-            _ => $"已把「{target.Title}」设为主分支；{Join(UnsupportedNames())} 会切到这里，确认后才算完成。");
+            _ => Loc.F("Branch.0106", target.Title, Join(UnsupportedNames())));
         _ = RefreshSessionsAsync();
     }
 
@@ -962,13 +963,13 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         var targets = requested.Where(CanDelete).ToList();
         if (targets.Count == 0 || Confirm is not { } confirm) return;
         var messages = targets.Sum(item => item.MessageCount);
-        var names = string.Join("、", targets.Take(5).Select(item => $"「{item.Title}」")) + (targets.Count > 5 ? $" 等 {targets.Count} 个会话" : string.Empty);
+        var names = string.Join("、", targets.Take(5).Select(item => $"「{item.Title}」")) + (targets.Count > 5 ? Loc.F("Branch.0107", targets.Count) : string.Empty);
         var request = new ConfirmRequest(
-            targets.Count == 1 ? "删除会话" : $"删除 {targets.Count} 个会话",
-            (targets.Count == 1 ? $"{names}及其 {messages} 条聊天记录会被删除。" : $"{names}，共 {messages} 条聊天记录会被删除。")
-                + "删除后不再出现在会话列表和搜索中，引用它们的旧消息会显示“已删除的会话”。"
-                + (Branches.Count == 1 ? "删除后会话列表将为空，可手动新建会话。" : ""),
-            targets.Count == 1 ? "删除" : $"删除 {targets.Count} 个",
+            targets.Count == 1 ? Loc.T("Branch.0108") : Loc.F("Branch.0109", targets.Count),
+            (targets.Count == 1 ? Loc.F("Branch.0110", names, messages) : Loc.F("Branch.0111", names, messages))
+                + Loc.T("Branch.0112")
+                + (Branches.Count == 1 ? Loc.T("Branch.0113") : ""),
+            targets.Count == 1 ? Loc.T("Common.Delete") : Loc.F("Branch.0114", targets.Count),
             () => DeleteConfirmedAsync(targets));
         Error = null;
         Notice = null;
@@ -989,14 +990,14 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
                 if (lifetime.IsCancellationRequested) return null;
                 if (error is not null)
                 {
-                    if (deleted.Count > 0) Notice = $"已删除 {Join(deleted.Select(title => $"「{title}」").ToList())}";
-                    return (deleted.Count > 0 ? $"已删除 {deleted.Count} 个；" : string.Empty) + $"「{target.Title}」没有删除：{error}";
+                    if (deleted.Count > 0) Notice = Loc.F("Branch.0115", Join(deleted.Select(title => $"「{title}」").ToList()));
+                    return (deleted.Count > 0 ? Loc.F("Branch.0116", deleted.Count) : string.Empty) + Loc.F("Branch.0117", target.Title, error);
                 }
                 remaining.Remove(target);
                 target.IsSelected = false;
                 deleted.Add(target.Title);
             }
-            Notice = deleted.Count == 1 ? $"已删除「{deleted[0]}」" : $"已删除 {deleted.Count} 个会话";
+            Notice = deleted.Count == 1 ? Loc.F("Branch.0118", deleted[0]) : Loc.F("Branch.0119", deleted.Count);
             return null;
         }
         finally
@@ -1008,7 +1009,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     private async Task<string?> DeleteOneAsync(ConversationBranchItemViewModel target)
     {
-        if (!IsDeletable(target) || activeBranchId is not { } active) return "它刚变成主分支、正被查看或已不存在";
+        if (!IsDeletable(target) || activeBranchId is not { } active) return Loc.T("Branch.0120");
         var revision = branchRevision;
         var version = target.Version;
         var key = KeyFor($"delete:{active:N}:{target.BranchId:N}:{revision}:{version}");
@@ -1080,7 +1081,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             title = title.Trim();
             if (title.Length == 0 || title.Length > ConversationBranchLimits.TitleMaxLength || title.Any(char.IsControl))
             {
-                item.RenameError = $"标题需要 1–{ConversationBranchLimits.TitleMaxLength} 个字符，不能含换行等控制字符";
+                item.RenameError = Loc.F("Branch.0121", ConversationBranchLimits.TitleMaxLength);
                 return;
             }
             if (item.TitleIsCustom && title == item.Title) { item.EndEdit(); return; }
@@ -1099,7 +1100,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             attempt = null;
             if (result.Data.Version >= item.Version) item.Apply(result.Data with { IsActive = item.IsActive });
             item.EndEdit();
-            Notice = title is null ? $"已恢复自动标题「{item.Title}」" : $"已改名为「{item.Title}」";
+            Notice = title is null ? Loc.F("Branch.0122", item.Title) : Loc.F("Branch.0123", item.Title);
             RefreshViewProperties();
         }
         catch (Exception exception)
@@ -1107,7 +1108,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             if (lifetime.IsCancellationRequested) return;
             if (exception is HarnessHubBusinessException { Code: not BusinessErrorCodes.StorageBusy }) attempt = null;
             item.RenameError = exception is HarnessHubBusinessException { Code: BusinessErrorCodes.VersionConflict or BusinessErrorCodes.BranchConflict }
-                ? "这个分支刚被改过名，已刷新，请再改一次"
+                ? Loc.T("Branch.0124")
                 : DescribeError(exception);
             _ = RefreshAsync();
         }
@@ -1305,11 +1306,11 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     {
         if (!group.CanManageConversation) return null;
         var running = lastMembers.Where(member => IsEligible(member) && member.ActiveRunCount > 0).Select(member => member.Name).ToList();
-        if (running.Count > 0) return $"{Join(running)} 正在执行工作，结束后才能更换主分支。";
+        if (running.Count > 0) return Loc.F("Branch.0125", Join(running));
         var busy = lastMembers.Where(member => IsEligible(member) && IsMemberBusy(member)).Select(member => member.Name).ToList();
-        if (busy.Count > 0) return $"{Join(busy)} 正在回应、排队或等你决定，结束后才能更换主分支。";
+        if (busy.Count > 0) return Loc.F("Branch.0126", Join(busy));
         var waiting = lastMembers.Where(member => IsEligible(member) && IsOnline(member) && member.Workspace?.State == "pending").Select(member => member.Name).ToList();
-        if (waiting.Count > 0) return $"还在等 {Join(waiting)} 确认上一次会话请求，确认后才能更换主分支。";
+        if (waiting.Count > 0) return Loc.F("Branch.0127", Join(waiting));
         return null;
     }
 
@@ -1319,11 +1320,11 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     /// </summary>
     private string? PrimaryConflict(ConversationBranchItemViewModel target)
     {
-        if (sessions is not { } list) return "正在读取会话状态";
+        if (sessions is not { } list) return Loc.T("Work.0019");
         var names = list.Items.Where(item => item.BranchId == target.BranchId && !item.IsBase && item.State == "open"
                 && !list.UnsupportedMembershipIds.Contains(item.MembershipId))
             .Select(item => item.AgentName).Distinct().ToList();
-        return names.Count == 0 ? null : $"{Join(names)} 在「{target.Title}」里已有会话，等它空闲断开后才能设为主分支。";
+        return names.Count == 0 ? null : Loc.F("Branch.0128", Join(names), target.Title);
     }
 
     public string? PrimaryConflictText(ConversationBranchItemViewModel target) => HasUnsupportedMembers && !target.IsActive ? PrimaryConflict(target) : null;
@@ -1347,18 +1348,18 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             var caveats = tracked.Where(member => member.Phase == BranchMemberPhase.Ready && member.IsCaveat).ToList();
             if (failed.Count > 0)
             {
-                text = $"{Join(failed.Select(member => member.Name).ToList())} 没能启动，见下方";
+                text = Loc.F("Branch.0129", Join(failed.Select(member => member.Name).ToList()));
                 tone = "warn";
             }
             else if (pending.Count > 0)
             {
                 var offline = pending.Count(member => !member.IsOnline);
-                text = $"启动中（{ready}/{tracked.Count}）" + (offline > 0 ? $"，{offline} 位离线，重连后启动" : "，等待接入端确认");
+                text = Loc.F("Branch.0130", ready, tracked.Count) + (offline > 0 ? Loc.F("Branch.0131", offline) : Loc.T("Branch.0132"));
                 tone = "pending";
             }
             else
             {
-                text = $"已就绪：{ready} 位好友" + (caveats.Count > 0 ? $"，其中 {caveats.Count} 位没有恢复原会话（见下方）" : string.Empty);
+                text = Loc.F("Branch.0133", ready) + (caveats.Count > 0 ? Loc.F("Branch.0134", caveats.Count) : string.Empty);
                 tone = caveats.Count > 0 ? "warn" : "ok";
             }
         }
@@ -1391,7 +1392,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     public string? DescribeReferences(IReadOnlyList<Guid>? ids)
     {
         if (ids is not { Count: > 0 }) return null;
-        return "引用分支：" + string.Join("、", ids.Select(id => TitleOf(id) is { } title ? $"「{title}」" : deletedBranches.Contains(id) || listLoaded ? "已删除的会话" : "另一个分支"));
+        return Loc.T("Branch.0135") + string.Join("、", ids.Select(id => TitleOf(id) is { } title ? $"「{title}」" : deletedBranches.Contains(id) || listLoaded ? Loc.T("Branch.0136") : Loc.T("Branch.0137")));
     }
 
     /// <summary>Same branch as the timeline (or no branch information at all, i.e. an older Hub).</summary>
@@ -1402,7 +1403,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         0 => string.Empty,
         1 => names[0],
         2 => $"{names[0]}、{names[1]}",
-        _ => $"{names[0]}、{names[1]} 等 {names.Count} 位"
+        _ => Loc.F("Branch.0138", names[0], names[1], names.Count)
     };
 
     private string NameOf(HarnessHubBusinessException business)
@@ -1415,25 +1416,25 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             JsonElement { ValueKind: JsonValueKind.String } element when element.TryGetGuid(out var parsed) => parsed,
             _ => null
         };
-        return (id is { } membership ? lastMembers.FirstOrDefault(member => member.MembershipId == membership)?.Name : null) ?? "有好友";
+        return (id is { } membership ? lastMembers.FirstOrDefault(member => member.MembershipId == membership)?.Name : null) ?? Loc.T("Branch.0139");
     }
 
     private string DescribeError(Exception exception) => exception switch
     {
         HarnessHubBusinessException business => business.Code switch
         {
-            BusinessErrorCodes.BranchConflict => "会话列表刚刚发生变化，已刷新；请看清后再操作。",
-            BusinessErrorCodes.ResourceBusy => $"{NameOf(business)} 正在回应、排队或还有未确认的会话请求，等空闲后再更换主分支；没有打断任何回复。",
-            BusinessErrorCodes.ActiveRunExists => $"{NameOf(business)} 正在执行工作，结束后再更换主分支。",
-            BusinessErrorCodes.UnsupportedCapability => $"{NameOf(business)} 的接入端不支持工作区会话，暂时不能更换主分支。",
-            BusinessErrorCodes.InvalidTransition => "当前会话不能执行这项操作。",
-            BusinessErrorCodes.VersionConflict => "这个会话刚刚被修改，已刷新；请重新确认。",
+            BusinessErrorCodes.BranchConflict => Loc.T("Branch.0140"),
+            BusinessErrorCodes.ResourceBusy => Loc.F("Branch.0141", NameOf(business)),
+            BusinessErrorCodes.ActiveRunExists => Loc.F("Branch.0142", NameOf(business)),
+            BusinessErrorCodes.UnsupportedCapability => Loc.F("Branch.0143", NameOf(business)),
+            BusinessErrorCodes.InvalidTransition => Loc.T("Branch.0144"),
+            BusinessErrorCodes.VersionConflict => Loc.T("Branch.0145"),
             BusinessErrorCodes.ValidationError when business.Details?.GetValueOrDefault("field") is "branches" =>
-                $"这个会话已有 {ConversationBranchLimits.BranchesPerConversation} 个分支，达到上限。",
+                Loc.F("Branch.0146", ConversationBranchLimits.BranchesPerConversation),
             BusinessErrorCodes.ValidationError when business.Details?.GetValueOrDefault("field") is "title" =>
-                $"标题需要 1–{ConversationBranchLimits.TitleMaxLength} 个字符，不能含换行等控制字符。",
-            BusinessErrorCodes.NotFound => "分支或会话已不存在，已刷新。",
-            BusinessErrorCodes.ParticipationConflict or BusinessErrorCodes.ParticipationStale => "好友的接入端刚刚变化，已刷新；请再试一次。",
+                Loc.F("Branch.0147", ConversationBranchLimits.TitleMaxLength),
+            BusinessErrorCodes.NotFound => Loc.T("Branch.0148"),
+            BusinessErrorCodes.ParticipationConflict or BusinessErrorCodes.ParticipationStale => Loc.T("Branch.0149"),
             _ => UiError.From(exception).Message
         },
         _ => UiError.From(exception).Message
@@ -1498,7 +1499,7 @@ public sealed record BranchSessionSummary(int OpenCount, bool Foreground, DateTi
         var lastTurn = reported.Where(item => item.Activity == ReceiverActivities.Idle)
             .Select(item => BranchMemberStatusViewModel.LastTurnText(item.Runtime?.Turn?.Outcome)).FirstOrDefault(text => text is not null);
         return new BranchSessionSummary(open.Count, foreground, deadline, unsupported, isDirect, now, working, waiting, queued, reported.Count,
-            lastTurn?["空闲 · ".Length..], reported.Count - actionable.Count - modelUnavailable, modelUnavailable);
+            lastTurn?[Loc.T("Branch.0150").Length..], reported.Count - actionable.Count - modelUnavailable, modelUnavailable);
     }
 
     /// <summary>Some friend is in a turn or waits for the user here.</summary>
@@ -1515,29 +1516,29 @@ public sealed record BranchSessionSummary(int OpenCount, bool Foreground, DateTi
 
     public string TextAt(DateTimeOffset now)
     {
-        if (OpenCount == 0) return "未开启";
-        string Count(int count) => IsDirect ? string.Empty : $" · {count} 位好友";
-        var activity = Waiting > 0 ? "等你决定" + Count(Waiting)
-            : Working > 0 ? "思考中" + Count(Working)
-            : Queued > 0 ? "排队中" + Count(Queued)
+        if (OpenCount == 0) return Loc.T("Branch.0070");
+        string Count(int count) => IsDirect ? string.Empty : Loc.F("Branch.0151", count);
+        var activity = Waiting > 0 ? Loc.T("Member.0059") + Count(Waiting)
+            : Working > 0 ? Loc.T("Usage.0031") + Count(Working)
+            : Queued > 0 ? Loc.T("Branch.0006") + Count(Queued)
             : null;
         if (ModelUnavailable > 0)
         {
-            var modelIssue = $"模型不可用{Count(ModelUnavailable)} · 请重新选择";
-            var otherActivity = activity ?? (Blocked > 0 ? "接入受阻" + Count(Blocked) : null);
+            var modelIssue = Loc.F("Branch.0152", Count(ModelUnavailable));
+            var otherActivity = activity ?? (Blocked > 0 ? Loc.T("Branch.0008") + Count(Blocked) : null);
             activity = otherActivity is null ? modelIssue : $"{otherActivity} · {modelIssue}";
         }
         var note = LastTurnNote is null ? string.Empty : " · " + LastTurnNote;
         if (Foreground)
-            return activity ?? (Blocked > 0 ? "接入受阻" + Count(Blocked)
-                : Reported > 0 ? "空闲" + (note.Length > 0 ? note : IsDirect ? " · 会话已开启" : $" · {OpenCount} 位好友已开启") : "已开启" + Count(OpenCount));
-        if (activity is not null) return "后台" + activity;
-        var idle = Blocked > 0 ? "后台接入受阻" + Count(Blocked) : Reported > 0 ? "后台空闲" + note : "后台已开启";
+            return activity ?? (Blocked > 0 ? Loc.T("Branch.0008") + Count(Blocked)
+                : Reported > 0 ? Loc.T("Usage.0030") + (note.Length > 0 ? note : IsDirect ? Loc.T("Branch.0153") : Loc.F("Branch.0154", OpenCount)) : Loc.T("Branch.0155") + Count(OpenCount));
+        if (activity is not null) return Loc.T("Branch.0071") + activity;
+        var idle = Blocked > 0 ? Loc.T("Branch.0156") + Count(Blocked) : Reported > 0 ? Loc.T("Branch.0157") + note : Loc.T("Branch.0158");
         return RemainingMinutes(now) switch
         {
             null => idle,
-            0 => idle + " · 即将断开",
-            var minutes => $"{idle} · 剩余 {minutes} 分钟"
+            0 => idle + Loc.T("Branch.0159"),
+            var minutes => Loc.F("Branch.0160", idle, minutes)
         };
     }
 }
@@ -1553,7 +1554,11 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     private bool isViewed;
     private BranchSessionSummary? session;
 
-    public ConversationBranchItemViewModel(ConversationBranchView view) => this.view = view;
+    public ConversationBranchItemViewModel(ConversationBranchView view)
+    {
+        this.view = view;
+        ObserveLanguage();
+    }
 
     private bool isSelected;
     private bool isSelectable;
@@ -1582,8 +1587,18 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
 
     public Guid BranchId => view.BranchId;
     public int Ordinal => view.Ordinal;
-    public string Title => view.Title;
+    public string Title => !view.TitleIsCustom && view.Ordinal > 0 && IsDefaultPlaceholderTitle(view.Title, view.Ordinal)
+        ? Loc.F("Branch.DefaultTitleFormat", view.Ordinal)
+        : view.Title;
     public bool TitleIsCustom => view.TitleIsCustom;
+
+    private static bool IsDefaultPlaceholderTitle(string? title, int ordinal)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return true;
+        var trimmed = title.Trim();
+        return string.Equals(trimmed, $"会话 {ordinal}", StringComparison.Ordinal)
+            || string.Equals(trimmed, $"Chat {ordinal}", StringComparison.Ordinal);
+    }
 
     /// <summary>The primary branch (BS-3).</summary>
     public bool IsActive => view.IsActive;
@@ -1608,7 +1623,7 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
 
     public bool HasUnread => unreadCount > 0;
 
-    public string UnreadText => $"{unreadCount} 条新消息";
+    public string UnreadText => Loc.F("Branch.0161", unreadCount);
 
     internal void AddUnread()
     {
@@ -1638,17 +1653,17 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
         OnPropertyChanged(nameof(AccessibleName));
     }
 
-    public string SessionText => session?.Text ?? "正在读取状态";
+    public string SessionText => session?.Text ?? Loc.T("Branch.0162");
     public string SessionTone => session?.Tone ?? "off";
 
     /// <summary>"N 位好友的接收端不支持同时开启多个会话" for branches those friends do not work in.</summary>
     public string? UnsupportedText => session is { UnsupportedCount: > 0 } summary
-        ? $"{summary.UnsupportedCount} 位好友的接收端不支持同时开启多个会话"
+        ? Loc.F("Branch.0163", summary.UnsupportedCount)
         : null;
 
-    public string TitleKindText => TitleIsCustom ? "自定义标题" : "自动标题";
-    public string MessageCountText => $"{MessageCount} 条消息";
-    public string LastActiveText => "最近活动 " + TimeText(LastActiveAt);
+    public string TitleKindText => TitleIsCustom ? Loc.T("Branch.0164") : Loc.T("Branch.0165");
+    public string MessageCountText => Loc.F("Branch.0166", MessageCount);
+    public string LastActiveText => Loc.T("Branch.0167") + TimeText(LastActiveAt);
     /// <summary>Right-hand time in the ⌄ quick list: "14:05", "昨天 09:12", "11月3日".</summary>
     public string LastActiveShortText => TimeText(LastActiveAt);
 
@@ -1660,17 +1675,17 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
 
     public string? TokenText => EstimatedTokens is { } tokens ? "≈" + Presentation.MetricText.Abbreviate(tokens) : null;
 
-    public string TokenTip => EstimatedTokens is { } tokens ? $"这个会话累计约 {tokens:N0} Token（估算，含缓存读取）" : "这个会话的累计 Token 暂未提供";
+    public string TokenTip => EstimatedTokens is { } tokens ? Loc.F("Branch.0168", tokens) : Loc.T("Branch.0169");
 
     /// <summary>Short status for the rail's status icon tooltip.</summary>
     public string RailStatusTip => SessionText + (HasUnread ? " · " + UnreadText : string.Empty);
     public string MetaText => $"{MessageCountText} · {LastActiveText}";
-    public string AccessibleName => (IsActive ? "主分支，" : string.Empty) + $"{Title}，{SessionText}，{TitleKindText}，{MessageCountText}，{LastActiveText}"
+    public string AccessibleName => (IsActive ? Loc.T("Branch.0170") : string.Empty) + $"{Title}，{SessionText}，{TitleKindText}，{MessageCountText}，{LastActiveText}"
         + (UnsupportedText is { } unsupported ? "，" + unsupported : string.Empty)
         + (HasUnread ? "，" + UnreadText : string.Empty);
 
     /// <summary>Second line in the "@" list.</summary>
-    public string ReferenceSubtitle => $"会话分支 · {MessageCountText} · {TimeText(LastActiveAt)}";
+    public string ReferenceSubtitle => Loc.F("Branch.0171", MessageCountText, TimeText(LastActiveAt));
 
     public bool IsEditing { get => isEditing; private set => SetProperty(ref isEditing, value); }
     public bool IsSaving { get => isSaving; set { if (SetProperty(ref isSaving, value)) CommandManager.InvalidateRequerySuggested(); } }
@@ -1741,8 +1756,8 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
         return days switch
         {
             <= 0 => local.ToString("HH:mm", CultureInfo.InvariantCulture),
-            1 => "昨天 " + local.ToString("HH:mm", CultureInfo.InvariantCulture),
-            _ when local.Year == DateTime.Today.Year => local.ToString("M月d日", CultureInfo.InvariantCulture),
+            1 => Loc.T("Branch.0172") + local.ToString("HH:mm", CultureInfo.InvariantCulture),
+            _ when local.Year == DateTime.Today.Year => local.ToString(Loc.T("Shell.0051"), CultureInfo.InvariantCulture),
             _ => local.ToString("yyyy-M-d", CultureInfo.InvariantCulture)
         };
     }

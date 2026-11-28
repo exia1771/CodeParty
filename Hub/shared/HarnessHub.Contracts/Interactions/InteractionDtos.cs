@@ -168,6 +168,16 @@ public sealed record InteractionApprovalOption
     /// <summary>Pins the original native choice and its scope, not its display text.</summary>
     [JsonPropertyName("fingerprint")]
     public required string Fingerprint { get; init; }
+
+    /// <summary>Optional structured key describing fixed approval option scope text.</summary>
+    [JsonPropertyName("description_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DescriptionKey { get; init; }
+
+    /// <summary>Optional unlocalized detail fragment paired with description_key (e.g. command prefix).</summary>
+    [JsonPropertyName("description_detail")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DescriptionDetail { get; init; }
 }
 
 /// <summary>What the requesting connector reported after an answer; separate from the answer itself.</summary>
@@ -231,6 +241,45 @@ public sealed record InteractionAction
     /// <summary>Opaque fingerprint of the exact native request; visible ASCII, at most 128 characters.</summary>
     [JsonPropertyName("fingerprint")]
     public required string Fingerprint { get; init; }
+
+    /// <summary>Unlocalized Harness name used when rendering localized tool-approval card titles.</summary>
+    [JsonPropertyName("title_harness")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TitleHarness { get; init; }
+
+    /// <summary>Structured key for system-generated approval action summaries.</summary>
+    [JsonPropertyName("summary_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SummaryKey { get; init; }
+
+    /// <summary>Structured system metadata explaining native approval reasons for cross-end display.</summary>
+    [JsonPropertyName("approval_body")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public InteractionApprovalBodyMetadata? ApprovalBody { get; init; }
+}
+
+/// <summary>Structured system reasons displayed in tool-approval card bodies across locales.</summary>
+public sealed record InteractionApprovalBodyMetadata
+{
+    [JsonPropertyName("is_background_subagent")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsBackgroundSubagent { get; init; }
+
+    [JsonPropertyName("force_prompt")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ForcePrompt { get; init; }
+
+    [JsonPropertyName("missing_description")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MissingDescription { get; init; }
+
+    [JsonPropertyName("approval_mode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ApprovalMode { get; init; }
+
+    [JsonPropertyName("harness_name")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HarnessName { get; init; }
 }
 
 public sealed record CreateInteractionCommand

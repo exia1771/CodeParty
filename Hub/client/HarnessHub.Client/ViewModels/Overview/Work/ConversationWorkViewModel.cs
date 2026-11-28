@@ -1,6 +1,7 @@
 using System.Globalization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Overview.Work;
 
@@ -65,18 +66,18 @@ public sealed class ConversationWorkViewModel : ObservableObject
     public bool TotalsPartial => projection.Files.Any(file => file.AddedLines is null || file.RemovedLines is null)
         && projection.Files.Any(file => file.AddedLines is not null || file.RemovedLines is not null);
 
-    public string FilesSummary => $"改动文件 {FileCountText} 个，合计新增 {Describe(AddedTotal)} 行、删除 {Describe(RemovedTotal)} 行"
-        + (TotalsPartial ? "（部分文件行数未知，为已知小计）" : string.Empty) + (FilesTruncated ? "；只保留最近修改的文件" : string.Empty)
-        + (FilesLastKnown ? "；上次记录" : string.Empty);
+    public string FilesSummary => Loc.F("Work.0099", FileCountText, Describe(AddedTotal), Describe(RemovedTotal))
+        + (TotalsPartial ? Loc.T("Work.0100") : string.Empty) + (FilesTruncated ? Loc.T("Work.0101") : string.Empty)
+        + (FilesLastKnown ? Loc.T("Work.0102") : string.Empty);
 
     /// <summary>The thin added/removed ratio bar under the header; only when both sides are known and non-zero in sum.</summary>
     public bool HasDiffBar => AddedTotal is { } added && RemovedTotal is { } removed && added + removed > 0;
     public System.Windows.GridLength AddedColumn => new(HasDiffBar ? AddedTotal!.Value : 0, System.Windows.GridUnitType.Star);
     public System.Windows.GridLength RemovedColumn => new(HasDiffBar ? RemovedTotal!.Value : 0, System.Windows.GridUnitType.Star);
 
-    public string TotalsTip => TotalsPartial ? "部分文件行数未知，合计为已知小计" : "本次会话累计";
+    public string TotalsTip => TotalsPartial ? Loc.T("Work.0103") : Loc.T("Member.0119");
 
-    public string EmptyText => HasData ? "这次会话还没有改动文件或任务清单" : "还没有收到会话改动记录";
+    public string EmptyText => HasData ? Loc.T("Work.0104") : Loc.T("Work.0105");
 
     /// <summary>Synchronous build for tests and small reads; the poller builds off the Dispatcher and calls <see cref="ApplyBuilt"/>.</summary>
     public void Apply(ReceiverWorkListView list, IReadOnlyDictionary<Guid, WorkOwner> owners,
@@ -229,7 +230,7 @@ public sealed class ConversationWorkViewModel : ObservableObject
         return known.Length == 0 ? null : known.Sum(value => value!.Value);
     }
 
-    private static string Describe(int? value) => value is { } known ? known.ToString(CultureInfo.InvariantCulture) : "未知";
+    private static string Describe(int? value) => value is { } known ? known.ToString(CultureInfo.InvariantCulture) : Loc.T("Update.0057");
 
     private static bool SameSessions(WorkBuild before, WorkBuild after) =>
         before.Friends.Select(friend => (friend.Owner.AgentId, friend.SessionKey)).OrderBy(pair => pair.AgentId)

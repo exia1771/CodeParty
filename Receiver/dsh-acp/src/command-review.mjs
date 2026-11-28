@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { msg } from '../../common/locale.mjs';
 
 // Releases verified for both the controlled profile and operation-wide command
 // approvals. A startup probe alone cannot establish command approval semantics.
@@ -88,7 +89,10 @@ export function commandReview(context) {
   const normalized = { version: context.installationVersion, tool: update.title, command: args.command, description: args.description,
     workdir, timeoutMs: args.timeoutMs ?? null, run_in_background: false, sandbox_permissions: args.sandbox_permissions ?? 'native_default',
     justification: args.justification ?? null };
-  const scope = `${update.title}; 原生声明工作目录：${workdir}; 权限模式请求：${args.sandbox_permissions ?? '原生默认'}; 超时请求：${args.timeoutMs ?? '原生默认'}; 后台运行请求：否${args.justification ? '; 请求原因：' + args.justification : ''}`;
+  const scope = msg(
+    `${update.title}; 原生声明工作目录：${workdir}; 权限模式请求：${args.sandbox_permissions ?? '原生默认'}; 超时请求：${args.timeoutMs ?? '原生默认'}; 后台运行请求：否${args.justification ? '; 请求原因：' + args.justification : ''}`,
+    `${update.title}; declared working dir: ${workdir}; permission request: ${args.sandbox_permissions ?? 'native default'}; timeout: ${args.timeoutMs ?? 'native default'}; background: no${args.justification ? '; reason: ' + args.justification : ''}`,
+  );
   if (scope.length > 2000) return null;
   return { tool: 'command', summary: `${update.title}: ${args.command}`, scope, parameters_summary: null,
     fingerprint: createHash('sha256').update(JSON.stringify(normalized)).digest('hex') };

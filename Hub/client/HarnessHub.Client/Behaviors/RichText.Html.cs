@@ -10,6 +10,7 @@ using Markdig;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 using Block = System.Windows.Documents.Block;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -169,7 +170,7 @@ public static partial class RichText
         {
             RenderHtmlBlocks(html.Nodes.Take(markdown.VisibleBlocks), blocks, markdown, tokens, brush);
             if (html.Nodes.Length <= markdown.VisibleBlocks) return;
-            var more = MoreButton("展开后续正文");
+            var more = MoreButton(Loc.T("Chat.0049"));
             more.Click += (_, _) =>
             {
                 markdown.VisibleBlocks += 40;
@@ -219,7 +220,7 @@ public static partial class RichText
                     string? svgError = null;
                     if (IsSvgInfo(info) && TryAddSvgBlock(blocks, codeText, out svgError)) break;
                     var codeParagraph = AddCode(blocks, codeText, htmlKey(element), markdown, info,
-                        IsSvgInfo(info) ? $"svg · 未能显示为图像（{svgError}）" : null);
+                        IsSvgInfo(info) ? Loc.F("Chat.0050", svgError) : null);
                     ApplyHtmlColors(element, codeParagraph);
                     ApplyHtmlBlockStyles(element, codeParagraph);
                     break;
@@ -268,7 +269,7 @@ public static partial class RichText
         var visible = markdown.ContainerPages.GetValueOrDefault(key, 40);
         RenderHtmlBlocks(children.Take(visible), blocks, markdown, tokens, brush);
         if (visible >= children.Length) return;
-        var more = MoreButton("展开后续正文");
+        var more = MoreButton(Loc.T("Chat.0049"));
         var tail = new BlockUIContainer(more);
         blocks.Add(tail);
         more.Click += (_, _) =>
@@ -308,7 +309,7 @@ public static partial class RichText
         }
         for (var from = 0; from < visible; from += 40) AddItems(from);
         if (visible >= children.Length) return result;
-        var more = MoreButton("展开后续列表项");
+        var more = MoreButton(Loc.T("Chat.0051"));
         var tail = new ListItem();
         tail.Blocks.Add(new BlockUIContainer(more));
         result.ListItems.Add(tail);
@@ -360,7 +361,7 @@ public static partial class RichText
         for (var from = 0; from < visible; from += 40) AddRows(from);
         if (visible >= sourceRows.Length) return result;
         var section = new Section(result);
-        var more = MoreButton("展开后续表格行");
+        var more = MoreButton(Loc.T("Chat.0052"));
         var tail = new BlockUIContainer(more);
         section.Blocks.Add(tail);
         more.Click += (_, _) =>
@@ -393,7 +394,7 @@ public static partial class RichText
                 case "video": case "audio": target.Add(HtmlMediaCard(element, tokens)); continue;
                 case "progress": case "meter": target.Add(ProgressInline(element)); continue;
                 case "img":
-                    var alternative = new Run("[图片] " + (element.GetAttribute("alt") ?? string.Empty));
+                    var alternative = new Run(Loc.T("Chat.0053") + (element.GetAttribute("alt") ?? string.Empty));
                     ApplyHtmlColors(element, alternative);
                     ApplyHtmlTextStyles(element, alternative);
                     target.Add(alternative);

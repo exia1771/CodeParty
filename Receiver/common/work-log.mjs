@@ -18,6 +18,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { msg } from './locale.mjs';
 
 export const WORK_LIMITS = Object.freeze({
   sessionKey: 128, files: 300, path: 1024, planEntries: 50, planText: 500, steps: 60,
@@ -310,7 +311,7 @@ export class WorkLog {
    */
   constructor({ now = () => Date.now(), redact = text => text, root = null, showThoughts = false,
     backgroundTasks = false, backgroundTaskHistory = false, backgroundTaskDetails = false, backgroundTaskTargets = false,
-    unplannedActivity = false, fileWorktrees = false } = {}) {
+    unplannedActivity = false, fileWorktrees = false, displayMetadata = false } = {}) {
     this.#now = now;
     this.redact = redact;
     this.root = root;
@@ -321,12 +322,22 @@ export class WorkLog {
     this.#backgroundTaskTargets = backgroundTaskTargets === true;
     this.#unplannedActivity = unplannedActivity === true;
     this.#fileWorktrees = fileWorktrees === true;
+    this.#displayMetadata = displayMetadata === true;
     this.sessionKey = null;
     this.nativeSessionId = null;
     this.revision = 0;
     this.updatedAt = null;
     this.onChange = null;
     this.onFile = null;
+  }
+
+  #displayMetadata;
+  get displayMetadata() { return this.#displayMetadata; }
+  set displayMetadata(value) {
+    const next = value === true;
+    if (next === this.#displayMetadata) return;
+    this.#displayMetadata = next;
+    if (this.hasContent) this.#metadataChanged();
   }
 
   #fileWorktrees;
@@ -495,7 +506,7 @@ export class WorkLog {
     if (!this.sessionKey || !Array.isArray(entries)) return false;
     this.#planObservations++;
     const next = entries.slice(0, WORK_LIMITS.planEntries).map((entry, index) => ({
-      text: clean(entry?.text, WORK_LIMITS.planText, { line: true }) ?? `Step ${index + 1}`,
+      text: clean(entry?.text, WORK_LIMITS.planText, { line: true }) ?? msg(`步骤 ${index + 1}`, `Step ${index + 1}`),
       status: planStatus(entry?.status),
     }));
     const old = this.#plan, used = new Set(), steps = new Map();
@@ -569,7 +580,7 @@ export class WorkLog {
       step = this.#steps.get(stepId);
       if (!step) { step = { id: stepId, items: [], truncated: false }; this.#steps.set(stepId, step); }
     }
-    const item = { id, kind, title: null, status: 'running', startedAt: at, endedAt: null, durationMs: null,
+    const item = { id, kind, title: null, systemLabel: null, systemDetail: null, status: 'running', startedAt: at, endedAt: null, durationMs: null,
       nativeDuration: false, text: '', command: null, exitCode: null, paths: [], addedLines: null, removedLines: null,
       step, firstTerminal: false };
     step.items.push(item);
@@ -601,6 +612,17 @@ export class WorkLog {
       item.kind = patch.kind;
     }
     if (patch.title !== undefined) item.title = typeof patch.title === 'string' ? patch.title : null;
+    if (patch.systemLabel !== undefined) {
+      item.systemLabel = typeof patch.systemLabel === 'string' && patch.systemLabel.length > 0 && patch.systemLabel.length <= 64 ? patch.systemLabel : null;
+    } else if (patch.title !== undefined && patch.systemDetail === undefined) {
+      item.systemLabel = null;
+    }
+    if (patch.systemDetail !== undefined) {
+      item.systemDetail = typeof patch.systemDetail === 'string' && patch.systemDetail.length > 0
+        ? patch.systemDetail.slice(0, 256) : null;
+    } else if (patch.title !== undefined || patch.systemLabel !== undefined) {
+      item.systemDetail = null;
+    }
     if (patch.command !== undefined) item.command = typeof patch.command === 'string' ? patch.command : null;
     if (patch.text !== undefined && this.showThoughts && item.kind === 'thought')
       item.text = typeof patch.text === 'string' ? patch.text : '';
@@ -689,10 +711,10 @@ export class WorkLog {
     const first = !task;
     if (!task) {
       if (patch.create === false) return none;
-      task = { id, kind: TASK_KINDS.has(patch.kind) ? patch.kind : 'other', title: null, detail: null, agentLabel: null,
+      task = { id, kind: TASK_KINDS.has(patch.kind) ? patch.kind : 'other', title: null, titleKey: null, detail: null, agentLabel: null,
         model: null, status: 'running', startedAt: at, endedAt: null, durationMs: null, nativeDuration: false,
-        firstTerminal: false, updatedAt: at, exitCode: null, activityCount: null, latestActivity: null, result: null,
-        resultClipped: false };
+        firstTerminal: false, updatedAt: at, exitCode: null, activityCount: null, latestActivity: null, latestActivityKey: null,
+        result: null, resultKey: null, resultClipped: false };
     }
     const rawOperation = patch.operation;
     const operation = rawOperation && backgroundOperation(rawOperation.id, rawOperation.tool, rawOperation.at ?? at, {
@@ -727,17 +749,26 @@ export class WorkLog {
     if (TASK_KINDS.has(patch.kind) && (task.kind === 'other' || patch.kind !== 'other')) task.kind = patch.kind;
     // Raw text is kept up to twice the sendable size so redaction sees whole secrets.
     const keep = (value, max) => (typeof value === 'string' ? value.slice(0, max * 2) : undefined);
+    const metaKey = value => (typeof value === 'string' && value.length > 0 && value.length <= 64 ? value : null);
     for (const [field, max] of [['title', BACKGROUND_LIMITS.title], ['agentLabel', BACKGROUND_LIMITS.agentLabel],
       ['model', BACKGROUND_LIMITS.model], ['latestActivity', BACKGROUND_LIMITS.latestActivity], ['detail', BACKGROUND_LIMITS.detail]]) {
       if (field === 'latestActivity' && operation && previousOperations.length && compareOperations(operation, previousOperations.at(-1)) < 0) continue;
       const value = keep(patch[field], max);
       if (value !== undefined && value.length > 0) task[field] = value;
     }
+    if (patch.titleKey !== undefined) task.titleKey = metaKey(patch.titleKey);
+    else if (typeof patch.title === 'string' && patch.title.length > 0) task.titleKey = null;
+    if (!(operation && previousOperations.length && compareOperations(operation, previousOperations.at(-1)) < 0)) {
+      if (patch.latestActivityKey !== undefined) task.latestActivityKey = metaKey(patch.latestActivityKey);
+      else if (typeof patch.latestActivity === 'string' && patch.latestActivity.length > 0) task.latestActivityKey = null;
+    }
     if (typeof patch.result === 'string' && patch.result.length > 0) {
       const max = BACKGROUND_LIMITS.result * 2;
       task.resultClipped = patch.resultTruncated === true || patch.result.length > max;
       task.result = task.resultClipped ? patch.result.slice(patch.result.length - max) : patch.result;
     }
+    if (patch.resultKey !== undefined) task.resultKey = metaKey(patch.resultKey);
+    else if (typeof patch.result === 'string' && patch.result.length > 0) task.resultKey = null;
     if (operation) {
       if (patch.operationCountOnly === true && !task.operationCountOnly) {
         task.activityCount = previousOperations.length;
@@ -858,6 +889,7 @@ export class WorkLog {
     const textOf = this.#taskText(task, budget);
     return {
       id: task.id, kind: task.kind, title: textOf.title,
+      ...(this.#displayMetadata && textOf.title && task.titleKey ? { title_key: task.titleKey } : {}),
       ...(textOf.detail ? { detail: textOf.detail } : {}),
       ...(textOf.agentLabel ? { agent_label: textOf.agentLabel } : {}),
       ...(textOf.model ? { model: textOf.model } : {}),
@@ -865,7 +897,9 @@ export class WorkLog {
       updated_at: iso(task.updatedAt), exit_code: task.kind === 'command' ? task.exitCode : null,
       activity_count: task.activityCount,
       ...(textOf.latestActivity ? { latest_activity: textOf.latestActivity } : {}),
+      ...(this.#displayMetadata && textOf.latestActivity && task.latestActivityKey ? { latest_activity_key: task.latestActivityKey } : {}),
       ...(textOf.result ? { result: textOf.result } : {}),
+      ...(this.#displayMetadata && textOf.result && task.resultKey ? { result_key: task.resultKey } : {}),
       result_truncated: textOf.resultTruncated,
     };
   }
@@ -1006,10 +1040,18 @@ export class WorkLog {
     }));
   }
 
+  #itemSystemDetail(item) {
+    if (!item.systemLabel || !item.systemDetail) return null;
+    return clean(this.redact(item.systemDetail), 128, { line: true });
+  }
+
   #itemJson(item, budget) {
+    const systemDetail = this.#displayMetadata ? this.#itemSystemDetail(item) : null;
     const value = {
       id: item.id, kind: item.kind,
       title: clean(this.redact(item.title ?? ''), WORK_LIMITS.title, { line: true }),
+      ...(this.#displayMetadata && item.systemLabel ? { system_label: item.systemLabel } : {}),
+      ...(systemDetail ? { system_detail: systemDetail } : {}),
       status: item.status, started_at: iso(item.startedAt), ended_at: iso(item.endedAt), duration_ms: item.durationMs,
       exit_code: item.kind === 'command' ? item.exitCode : null, paths: item.paths,
       added_lines: item.kind === 'edit' ? item.addedLines : null, removed_lines: item.kind === 'edit' ? item.removedLines : null,
@@ -1073,8 +1115,11 @@ export class WorkLog {
   }
 
   #persistItem(item, budget) {
+    const systemDetail = this.#itemSystemDetail(item);
     const value = {
       id: item.id, kind: item.kind, title: clean(this.redact(item.title ?? ''), WORK_LIMITS.title, { line: true }),
+      ...(item.systemLabel ? { system_label: item.systemLabel } : {}),
+      ...(systemDetail ? { system_detail: systemDetail } : {}),
       status: item.status, started_at: item.startedAt, ended_at: item.endedAt, duration_ms: item.durationMs,
       native_duration: item.nativeDuration, first_terminal: item.firstTerminal, exit_code: item.exitCode,
       paths: item.paths, added_lines: item.addedLines, removed_lines: item.removedLines,
@@ -1092,12 +1137,17 @@ export class WorkLog {
 
   #persistTask(task, budget) {
     const textOf = this.#taskText(task, budget);
-    return { id: task.id, kind: task.kind, title: textOf.title, detail: textOf.detail, agent_label: textOf.agentLabel,
+    return { id: task.id, kind: task.kind, title: textOf.title,
+      ...(textOf.title && task.titleKey ? { title_key: task.titleKey } : {}),
+      detail: textOf.detail, agent_label: textOf.agentLabel,
       model: textOf.model, status: task.status, started_at: task.startedAt, ended_at: task.endedAt, duration_ms: task.durationMs,
       native_duration: task.nativeDuration, first_terminal: task.firstTerminal, updated_at: task.updatedAt,
       exit_code: task.exitCode, activity_count: task.activityCount, latest_activity: textOf.latestActivity,
+      ...(textOf.latestActivity && task.latestActivityKey ? { latest_activity_key: task.latestActivityKey } : {}),
       ...(task.operationCountOnly ? { operation_count_only: true } : {}),
-      result: textOf.result, result_clipped: textOf.resultTruncated };
+      result: textOf.result,
+      ...(textOf.result && task.resultKey ? { result_key: task.resultKey } : {}),
+      result_clipped: textOf.resultTruncated };
   }
 
   #persistable(budget, { steps = true } = {}) {
@@ -1248,7 +1298,8 @@ function parsePersisted(raw, { fileWorktrees = false } = {}) {
       if (item.exit_code != null && !Number.isSafeInteger(item.exit_code)) invalid();
       itemIds.add(item.id);
       const paths = list(item.paths, WORK_LIMITS.itemPaths).map(pathText);
-      return { id: item.id, kind: item.kind, title: text(item.title, WORK_LIMITS.title), status: item.status,
+      return { id: item.id, kind: item.kind, title: text(item.title, WORK_LIMITS.title),
+        systemLabel: text(item.system_label, 64), systemDetail: text(item.system_detail, 128), status: item.status,
         startedAt: required(time(item.started_at)), endedAt: time(item.ended_at), durationMs: count(item.duration_ms),
         nativeDuration: flag(item.native_duration), text: text(item.text, WORK_LIMITS.thought) ?? '',
         command: text(item.command, WORK_LIMITS.command), exitCode: item.exit_code ?? null, paths,
@@ -1283,14 +1334,17 @@ function parsePersisted(raw, { fileWorktrees = false } = {}) {
       return operation;
     }).sort(compareOperations);
     return { id: task.id, kind: task.kind, title: text(task.title, BACKGROUND_LIMITS.title),
+      titleKey: text(task.title_key, 64),
       detail: text(task.detail, BACKGROUND_LIMITS.detail), agentLabel: text(task.agent_label, BACKGROUND_LIMITS.agentLabel),
       model: text(task.model, BACKGROUND_LIMITS.model), status: task.status, startedAt, endedAt,
       durationMs: count(task.duration_ms), nativeDuration: flag(task.native_duration), firstTerminal: flag(task.first_terminal),
       updatedAt: required(time(task.updated_at)), exitCode: task.exit_code ?? null, activityCount: count(task.activity_count),
       latestActivity: text(task.latest_activity, BACKGROUND_LIMITS.latestActivity),
+      latestActivityKey: text(task.latest_activity_key, 64),
       ...(operations.length ? { operations } : {}),
       ...(task.operation_count_only === true ? { operationCountOnly: true } : {}),
-      result: text(task.result, BACKGROUND_LIMITS.result), resultClipped: flag(task.result_clipped) };
+      result: text(task.result, BACKGROUND_LIMITS.result), resultKey: text(task.result_key, 64),
+      resultClipped: flag(task.result_clipped) };
   });
   return { files, filesTruncated: flag(raw.files_truncated), plan, planUpdatedAt: time(raw.plan_updated_at),
     steps, unplanned, tasks, sequence: count(raw.sequence) ?? 0, revision: raw.revision, updatedAt: time(raw.updated_at) };

@@ -7,6 +7,7 @@
 // background job id), `job_output` / `job_list` / `job_kill`, and DSH's completion notice
 // in message text (Hub docs/contracts/receiver-background-tasks.md).
 import { countLineDiff, countTextLines } from '../../common/work-log.mjs';
+import { msg } from '../../common/locale.mjs';
 import { parseBackgroundJob, parseBackgroundCommandResult, parseSubagentOperation, parseSubagentOperationFrame } from './background-jobs.mjs';
 
 const ACP_KINDS = new Map([
@@ -186,7 +187,7 @@ export class AcpWorkAdapter {
         exitCode: job.exitCode, ...(job.finishedAt !== undefined && job.startedAt !== undefined
           ? { durationMs: job.finishedAt - job.startedAt } : {}),
         ...((job.kind !== 'subagent' || !this.nativeHelperOperations) && acceptedStatusChange(before, nextStatus, reopen)
-          ? { latestActivity: `任务状态：${nextStatus}`, activity: true } : {}) };
+          ? { latestActivity: msg(`任务状态：${nextStatus}`, `Task status: ${nextStatus}`), activity: true } : {}) };
       this.#settledJobs.delete(id);
       const result = this.work.task(id, patch, job.finishedAt);
       if (result.ended && before.kind === 'command' && ['bash', 'pwsh'].includes(job.kind)) this.onCommandSettled?.(id);
@@ -285,7 +286,7 @@ export class AcpWorkAdapter {
         const id = match[1];
         apply(id, { kind: 'subagent', title: string(input.description) ?? undefined, detail: string(input.prompt) ?? undefined,
           model: string(input.model) ?? undefined, agentLabel: string(input.agent_preset) ?? undefined, status: 'running',
-          ...(!this.nativeHelperOperations || !this.work.taskInfo(id) ? { latestActivity: '子任务已启动' } : {}), activity: !this.nativeHelperOperations });
+          ...(!this.nativeHelperOperations || !this.work.taskInfo(id) ? { latestActivity: msg('子任务已启动', 'Subagent started') } : {}), activity: !this.nativeHelperOperations });
         for (const [key, frame] of this.#pendingOperations) {
           if (frame.jobId !== id) continue;
           changed = this.applyKnownSubagentOperation(id, frame.operation) || changed;
@@ -296,7 +297,7 @@ export class AcpWorkAdapter {
       // Only DSH's own marker: the command's output itself is never taken for one.
       const match = (input.run_in_background === true ? JOB_STARTED.exec(text) : null) ?? JOB_PROMOTED.exec(text);
       if (match) apply(match[1], { kind: 'command', title: string(input.description) ?? firstLine(input.command),
-        detail: string(input.command) ?? undefined, status: 'running', latestActivity: '后台命令已启动', activity: true });
+        detail: string(input.command) ?? undefined, status: 'running', latestActivity: msg('后台命令已启动', 'Background command started'), activity: true });
     } else if (name === 'job_output' || name === 'job_kill') {
       const id = string(input.job_id);
       if (!id) return none;
@@ -313,11 +314,11 @@ export class AcpWorkAdapter {
         if (previous !== body) {
           this.#jobOutputs.set(id, body);
           if (this.#jobOutputs.size > 100) this.#jobOutputs.delete(this.#jobOutputs.keys().next().value);
-          patch.latestActivity = lastLine(body) ?? '任务有新的输出';
+          patch.latestActivity = lastLine(body) ?? msg('任务有新的输出', 'Task produced new output');
           patch.activity = true;
         }
       } else if ((before?.kind !== 'subagent' || !this.nativeHelperOperations) && acceptedStatusChange(before, next)) {
-        patch.latestActivity = name === 'job_kill' ? '任务已请求停止' : `任务状态：${next}`;
+        patch.latestActivity = name === 'job_kill' ? msg('任务已请求停止', 'Task stop requested') : msg(`任务状态：${next}`, `Task status: ${next}`);
         patch.activity = true;
       }
       apply(id, patch);
@@ -347,7 +348,7 @@ export class AcpWorkAdapter {
     apply(id ?? rawId, { kind: kind === 'subagent' ? 'subagent' : COMMAND_JOB_KINDS.has(kind) ? 'command' : 'other',
       title: string(label?.trim()) ?? undefined, status, exitCode: exitCodeOf(detail),
       ...((kind !== 'subagent' || !this.nativeHelperOperations) && acceptedStatusChange(before, status)
-        ? { latestActivity: `任务状态：${status}`, activity: true } : {}) });
+        ? { latestActivity: msg(`任务状态：${status}`, `Task status: ${status}`), activity: true } : {}) });
   }
 
   /** Completion notices in message text (chunks may split one); returns whether a task ended. */

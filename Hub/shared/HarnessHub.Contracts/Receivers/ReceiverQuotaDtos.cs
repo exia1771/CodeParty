@@ -110,6 +110,16 @@ public sealed record ReceiverQuotaMeter
     [JsonPropertyName("observed_at")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? ObservedAt { get; init; }
+
+    /// <summary>Structured key for system-generated meter labels (e.g. five_hours, weekly, balance, credits).</summary>
+    [JsonPropertyName("label_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LabelKey { get; init; }
+
+    /// <summary>Unlocalized subject suffix paired with label_key (e.g. model display name or currency code).</summary>
+    [JsonPropertyName("label_subject")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LabelSubject { get; init; }
 }
 
 public sealed record ReceiverQuotaError

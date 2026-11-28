@@ -60,6 +60,10 @@ public sealed class RequestDiagnosticsMiddleware(RequestDelegate next, RequestDi
 public static class RequestDiagnosticsExtensions
 {
     /// <summary>Adds the tenant request diagnostics middleware. Call it after routing.</summary>
-    public static IApplicationBuilder UseHarnessHubRequestDiagnostics(this IApplicationBuilder app) =>
+    public static IApplicationBuilder UseHarnessHubRequestDiagnostics(this IApplicationBuilder app)
+    {
+        app.UseMiddleware<Http.RequestLanguageMiddleware>();
         app.UseMiddleware<RequestDiagnosticsMiddleware>();
+        return app;
+    }
 }

@@ -7,6 +7,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -111,8 +112,8 @@ public sealed record UsageTableRow(
     UsageDashboardDayView? DayData)
 {
     public bool HasBadge => !string.IsNullOrWhiteSpace(Badge);
-    public string TurnCountTooltip => $"回合：{TurnCount.ToString("N0", CultureInfo.InvariantCulture)}";
-    public string RunCountTooltip => $"运行：{RunCount.ToString("N0", CultureInfo.InvariantCulture)}";
+    public string TurnCountTooltip => Loc.F("Usage.0052", TurnCount.ToString("N0", CultureInfo.InvariantCulture));
+    public string RunCountTooltip => Loc.F("Usage.0053", RunCount.ToString("N0", CultureInfo.InvariantCulture));
 }
 
 public sealed record UsageFilterOption<T>(T Value, string Label)
@@ -250,7 +251,8 @@ public sealed record UsageDrilldownDetail(
     string? PerformanceText,
     string? QuickFilterActionLabel,
     Guid? FilterFriendId,
-    (string? Provider, string? ModelId)? FilterModel);
+    (string? Provider, string? ModelId)? FilterModel,
+    bool IsFriendScope = false);
 
 /// <summary>Global Usage Dashboard ViewModel backed by <see cref="IAdminService.GetUsageDashboardAsync"/>.</summary>
 public sealed class UsageDashboardViewModel : ObservableObject
@@ -262,9 +264,9 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     private IReadOnlyList<UsageTeamOption> teams = [];
     private UsageTeamOption? selectedTeam;
-    private IReadOnlyList<UsageFriendFilterOption> friendOptions = [new UsageFriendFilterOption(null, "全部好友")];
+    private IReadOnlyList<UsageFriendFilterOption> friendOptions = [new UsageFriendFilterOption(null, Loc.T("Usage.0054"))];
     private UsageFriendFilterOption selectedFriend;
-    private IReadOnlyList<UsageModelFilterOption> modelOptions = [new UsageModelFilterOption(null, null, false, "全部模型")];
+    private IReadOnlyList<UsageModelFilterOption> modelOptions = [new UsageModelFilterOption(null, null, false, Loc.T("Usage.0055"))];
     private UsageModelFilterOption selectedModelOption;
     private UsageDashboardViewTab activeTab = UsageDashboardViewTab.Overview;
     private UsageTrendChartStyle trendChartStyle = UsageTrendChartStyle.Line;
@@ -317,9 +319,9 @@ public sealed class UsageDashboardViewModel : ObservableObject
     private bool syncingTableSelection;
     private IReadOnlyList<UsageCurrencyChip> summaryCosts = [];
     private IReadOnlyList<UsageCurrencyChip> summaryLifetimeCosts = [];
-    private UsageMetricDisplay summaryTotalTokens = EmptyUnknown("总 Token");
-    private UsageMetricDisplay summaryInputTokens = EmptyUnknown("输入 Token");
-    private UsageMetricDisplay summaryOutputTokens = EmptyUnknown("输出 Token");
+    private UsageMetricDisplay summaryTotalTokens = EmptyUnknown(Loc.T("Usage.0056"));
+    private UsageMetricDisplay summaryInputTokens = EmptyUnknown(Loc.T("Usage.0008"));
+    private UsageMetricDisplay summaryOutputTokens = EmptyUnknown(Loc.T("Usage.0009"));
     private readonly Dictionary<Guid, (string Name, bool Archived, bool IsClone)> knownFriends = [];
     private readonly Dictionary<string, UsageModelFilterOption> knownModels = new(StringComparer.Ordinal);
     private string? lastModelCatalogScopeKey;
@@ -356,6 +358,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
             else if (p is string name && Enum.TryParse<UsageTableSortColumn>(name, true, out var parsed)) ToggleTableSort(parsed);
         });
         SelectTableRowCommand = new RelayCommand(p => { if (p is UsageTableRow row) SelectTableRow(row); });
+        ObserveLanguage<UsageDashboardViewModel>(static self => self.RefreshLocalizedText());
         ApplyQuickFilterCommand = new RelayCommand(() => _ = ApplyQuickFilterAsync());
     }
 
@@ -396,8 +399,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
         }
     }
 
-    public string CostColumnHeader => $"费用 ({SelectedDisplayCurrency})";
-    public string SummaryCostTitle => $"估算费用 ({SelectedDisplayCurrency})";
+    public string CostColumnHeader => Loc.F("Usage.0057", SelectedDisplayCurrency);
+    public string SummaryCostTitle => Loc.F("Usage.0058", SelectedDisplayCurrency);
 
     public UsageDashboardViewTab ActiveTab
     {
@@ -458,7 +461,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
     }
 
     public string TrendChartHeaderTitle => IsTrendStackedStyle
-        ? "每日输入 / 输出堆叠"
+        ? Loc.T("Usage.0059")
         : TrendSectionTitle;
 
     public ExchangeRateSnapshot? ExchangeRateSnapshot
@@ -480,15 +483,70 @@ public sealed class UsageDashboardViewModel : ObservableObject
     public bool HasExchangeRateSnapshot => ExchangeRateSnapshot is not null;
 
     public string ExchangeRateTooltip => ExchangeRateSnapshot is { } snap
-        ? $"显示币种：{SelectedDisplayCurrency}\n{snap.FormatRateSummary(DisplayCurrencyOptions)}"
-        : $"显示币种：{SelectedDisplayCurrency}\n尚未获取到欧洲央行参考汇率快照；同币种与零用量照常显示，跨币种标记未知或部分";
+        ? Loc.F("Usage.0060", SelectedDisplayCurrency, snap.FormatRateSummary(DisplayCurrencyOptions))
+        : Loc.F("Usage.0061", SelectedDisplayCurrency);
 
-    public IReadOnlyList<UsageFilterOption<UsageDashboardDimension>> DimensionOptions { get; } =
+    private IReadOnlyList<UsageFilterOption<UsageDashboardDimension>> dimensionOptions = BuildDimensionOptions();
+    private IReadOnlyList<UsageFilterOption<UsageDashboardBarMetric>> metricOptions = BuildMetricOptions();
+    private IReadOnlyList<UsageFilterOption<UsageDashboardTimePreset>> timePresetOptions = BuildTimePresetOptions();
+
+    private static IReadOnlyList<UsageFilterOption<UsageDashboardDimension>> BuildDimensionOptions() =>
     [
-        new(UsageDashboardDimension.ByFriend, "按好友"),
-        new(UsageDashboardDimension.ByModel, "按模型"),
-        new(UsageDashboardDimension.ByDay, "按日")
+        new(UsageDashboardDimension.ByFriend, Loc.T("Usage.0062")),
+        new(UsageDashboardDimension.ByModel, Loc.T("Usage.0063")),
+        new(UsageDashboardDimension.ByDay, Loc.T("Usage.0064"))
     ];
+
+    private static IReadOnlyList<UsageFilterOption<UsageDashboardBarMetric>> BuildMetricOptions() =>
+    [
+        new(UsageDashboardBarMetric.TotalTokens, Loc.T("Usage.0056")),
+        new(UsageDashboardBarMetric.TurnCount, Loc.T("Usage.0065"))
+    ];
+
+    private static IReadOnlyList<UsageFilterOption<UsageDashboardTimePreset>> BuildTimePresetOptions() =>
+    [
+        new(UsageDashboardTimePreset.Last7Days, Loc.T("Usage.0066")),
+        new(UsageDashboardTimePreset.Last30Days, Loc.T("Usage.0067")),
+        new(UsageDashboardTimePreset.AllHistory, Loc.T("Usage.0068")),
+        new(UsageDashboardTimePreset.CustomUtc, Loc.T("Usage.0069"))
+    ];
+
+    private void RefreshLocalizedText()
+    {
+        dimensionOptions = BuildDimensionOptions();
+        metricOptions = BuildMetricOptions();
+        timePresetOptions = BuildTimePresetOptions();
+        OnPropertyChanged(nameof(DimensionOptions));
+        OnPropertyChanged(nameof(SelectedDimensionOption));
+        OnPropertyChanged(nameof(MetricOptions));
+        OnPropertyChanged(nameof(SelectedMetricOption));
+        OnPropertyChanged(nameof(TimePresetOptions));
+        OnPropertyChanged(nameof(SelectedTimePresetOption));
+        suppressFilterReload = true;
+        try
+        {
+            RebuildFriendOptions();
+            RebuildModelOptions();
+        }
+        finally
+        {
+            suppressFilterReload = false;
+        }
+
+        if (currentView is not null)
+        {
+            ApplyView();
+        }
+        else
+        {
+            summaryTotalTokens = EmptyUnknown(Loc.T("Usage.0056"));
+            summaryInputTokens = EmptyUnknown(Loc.T("Usage.0008"));
+            summaryOutputTokens = EmptyUnknown(Loc.T("Usage.0009"));
+            OnPropertyChanged(string.Empty);
+        }
+    }
+
+    public IReadOnlyList<UsageFilterOption<UsageDashboardDimension>> DimensionOptions => dimensionOptions;
 
     public UsageFilterOption<UsageDashboardDimension> SelectedDimensionOption
     {
@@ -496,11 +554,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
         set { if (value is not null) Dimension = value.Value; }
     }
 
-    public IReadOnlyList<UsageFilterOption<UsageDashboardBarMetric>> MetricOptions { get; } =
-    [
-        new(UsageDashboardBarMetric.TotalTokens, "总 Token"),
-        new(UsageDashboardBarMetric.TurnCount, "回合数")
-    ];
+    public IReadOnlyList<UsageFilterOption<UsageDashboardBarMetric>> MetricOptions => metricOptions;
 
     public UsageFilterOption<UsageDashboardBarMetric> SelectedMetricOption
     {
@@ -508,13 +562,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
         set { if (value is not null) BarMetric = value.Value; }
     }
 
-    public IReadOnlyList<UsageFilterOption<UsageDashboardTimePreset>> TimePresetOptions { get; } =
-    [
-        new(UsageDashboardTimePreset.Last7Days, "近 7 天 · UTC"),
-        new(UsageDashboardTimePreset.Last30Days, "近 30 天 · UTC"),
-        new(UsageDashboardTimePreset.AllHistory, "全部历史"),
-        new(UsageDashboardTimePreset.CustomUtc, "自定义 UTC")
-    ];
+    public IReadOnlyList<UsageFilterOption<UsageDashboardTimePreset>> TimePresetOptions => timePresetOptions;
 
     public UsageFilterOption<UsageDashboardTimePreset> SelectedTimePresetOption
     {
@@ -546,10 +594,10 @@ public sealed class UsageDashboardViewModel : ObservableObject
             var parts = new List<string>();
             if (IsSingleFriendSelected) parts.Add(SelectedFriend.DisplayName);
             if (HasActiveModelFilter && !string.IsNullOrWhiteSpace(activeModelLabel)) parts.Add(activeModelLabel);
-            if (TimePreset == UsageDashboardTimePreset.Last7Days) parts.Add("最近 7 天");
-            else if (TimePreset == UsageDashboardTimePreset.AllHistory) parts.Add("全部历史");
+            if (TimePreset == UsageDashboardTimePreset.Last7Days) parts.Add(Loc.T("Usage.0070"));
+            else if (TimePreset == UsageDashboardTimePreset.AllHistory) parts.Add(Loc.T("Usage.0068"));
             else if (TimePreset == UsageDashboardTimePreset.CustomUtc) parts.Add($"UTC {CustomFromText.Trim()} ~ {CustomToText.Trim()}");
-            if (IncludeArchived) parts.Add("含已归档");
+            if (IncludeArchived) parts.Add(Loc.T("Usage.0071"));
             if (!string.Equals(SelectedDisplayCurrency, "CNY", StringComparison.Ordinal)) parts.Add(SelectedDisplayCurrency);
             return string.Join(" · ", parts);
         }
@@ -574,8 +622,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
     }
 
     public string ModelSelectorTooltip => IsModelCatalogIncomplete
-        ? "按模型筛选（当前范围的模型列表未能完整加载，刷新将自动重试）"
-        : "按模型筛选";
+        ? Loc.T("Usage.0072")
+        : Loc.T("Usage.0073");
 
     public UsageModelFilterOption SelectedModelOption
     {
@@ -712,9 +760,9 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     public string BarChartSectionTitle => Dimension switch
     {
-        UsageDashboardDimension.ByModel => "模型用量",
-        UsageDashboardDimension.ByDay => "按日用量",
-        _ => "好友用量"
+        UsageDashboardDimension.ByModel => Loc.T("Usage.0074"),
+        UsageDashboardDimension.ByDay => Loc.T("Usage.0075"),
+        _ => Loc.T("Usage.0076")
     };
 
     public UsageDashboardBarMetric BarMetric
@@ -746,7 +794,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
         set { if (value) BarMetric = UsageDashboardBarMetric.TurnCount; }
     }
 
-    public string TrendSectionTitle => IsMetricTurns ? "回合趋势" : "Token 趋势";
+    public string TrendSectionTitle => IsMetricTurns ? Loc.T("Usage.0077") : Loc.T("Usage.0078");
 
     public UsageDashboardTimePreset TimePreset
     {
@@ -793,7 +841,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
     }
 
     public bool HasActiveModelFilter => !string.IsNullOrWhiteSpace(activeModelId);
-    public string ActiveModelFilterLabel => string.IsNullOrWhiteSpace(activeModelLabel) ? string.Empty : $"模型筛选：{activeModelLabel}";
+    public string ActiveModelFilterLabel => string.IsNullOrWhiteSpace(activeModelLabel) ? string.Empty : Loc.F("Usage.0079", activeModelLabel);
 
     public bool IsLoading
     {
@@ -870,21 +918,21 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     public string TimeWindowBadge => TimePreset switch
     {
-        UsageDashboardTimePreset.Last7Days => "UTC 最近 7 天",
-        UsageDashboardTimePreset.Last30Days => "UTC 最近 30 天",
-        UsageDashboardTimePreset.AllHistory => "全部历史（含未知日期条目）",
-        UsageDashboardTimePreset.CustomUtc => $"UTC {CustomFromText.Trim()} 至 {CustomToText.Trim()}",
-        _ => "UTC 统计"
+        UsageDashboardTimePreset.Last7Days => Loc.T("Usage.0080"),
+        UsageDashboardTimePreset.Last30Days => Loc.T("Usage.0081"),
+        UsageDashboardTimePreset.AllHistory => Loc.T("Usage.0082"),
+        UsageDashboardTimePreset.CustomUtc => Loc.F("Usage.0083", CustomFromText.Trim(), CustomToText.Trim()),
+        _ => Loc.T("Usage.0084")
     };
 
     public string SummarySubtitle
     {
         get
         {
-            if (currentView is null) return "等待加载统计口径与明细";
-            var friendScope = IsSingleFriendSelected ? $"好友：{SelectedFriend.DisplayName}" : $"已登记好友 {currentView.Friends.Count} 位";
+            if (currentView is null) return Loc.T("Usage.0085");
+            var friendScope = IsSingleFriendSelected ? Loc.F("Usage.0086", SelectedFriend.DisplayName) : Loc.F("Usage.0087", currentView.Friends.Count);
             var refreshed = currentView.GeneratedAt.ToLocalTime().ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-            return $"{friendScope} · {TimeWindowBadge} · 更新于 {refreshed}";
+            return Loc.F("Usage.0088", friendScope, TimeWindowBadge, refreshed);
         }
     }
 
@@ -908,21 +956,21 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     public string SummaryTurnRunText => currentView is null
         ? "-"
-        : $"{currentView.TurnCount} 回合 / {currentView.RunCount} 运行";
+        : Loc.F("Usage.0089", currentView.TurnCount, currentView.RunCount);
 
     public string SummaryTurnCountText => currentView is null ? "—" : currentView.TurnCount.ToString("N0", CultureInfo.InvariantCulture);
 
     public string SummaryTokenBreakdownLine => currentView is null
         ? string.Empty
         : SummaryTotalTokens.IsZeroRecorded
-            ? "输入 0 · 输出 0"
-            : $"输入 {SummaryInputTokens.PrimaryText} · 输出 {SummaryOutputTokens.PrimaryText}";
+            ? Loc.T("Usage.0090")
+            : Loc.F("Usage.0091", SummaryInputTokens.PrimaryText, SummaryOutputTokens.PrimaryText);
 
     public string SummaryRunCountText => currentView is null ? "—" : currentView.RunCount.ToString("N0", CultureInfo.InvariantCulture);
 
     public string SummaryTurnSubtitle => currentView is null
         ? string.Empty
-        : IsSingleFriendSelected ? SelectedFriend.DisplayName : $"{currentView.Friends.Count} 好友";
+        : IsSingleFriendSelected ? SelectedFriend.DisplayName : Loc.F("Usage.0092", currentView.Friends.Count);
 
     public string SummaryRunSubtitle
     {
@@ -930,8 +978,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
         {
             if (currentView is null) return string.Empty;
             if (currentView.Performance is { AverageRunDurationMs: { } runMs, RunDurationSampleCount: > 0 })
-                return $"均值 {FormatDurationMs(runMs)}";
-            return "运行遥测";
+                return Loc.F("Usage.0093", FormatDurationMs(runMs));
+            return Loc.T("Usage.0094");
         }
     }
 
@@ -940,16 +988,16 @@ public sealed class UsageDashboardViewModel : ObservableObject
         : "—";
 
     public string SummaryAvgTurnTooltip => currentView?.Performance is { AverageTurnDurationMs: { } ms, TurnDurationSampleCount: > 0 } perf
-        ? $"平均整轮耗时（含工具 / 审批 / 等待）：{FormatDurationMs(ms)}（{perf.TurnDurationSampleCount} 样本）"
-        : "平均整轮耗时（含工具 / 审批 / 等待）：暂无可用样本";
+        ? Loc.F("Usage.0095", FormatDurationMs(ms), perf.TurnDurationSampleCount)
+        : Loc.T("Usage.0096");
 
     public string SummaryAvgRunText => currentView?.Performance is { AverageRunDurationMs: { } ms, RunDurationSampleCount: > 0 }
         ? FormatDurationMs(ms)
         : "—";
 
     public string SummaryAvgRunTooltip => currentView?.Performance is { AverageRunDurationMs: { } ms, RunDurationSampleCount: > 0 } perf
-        ? $"平均任务耗时（仅具可靠起止时间的 Run）：{FormatDurationMs(ms)}（{perf.RunDurationSampleCount} 样本）"
-        : "平均任务耗时（仅具可靠起止时间的 Run）：暂无可用样本";
+        ? Loc.F("Usage.0097", FormatDurationMs(ms), perf.RunDurationSampleCount)
+        : Loc.T("Usage.0098");
 
     public string SummaryThroughputText
     {
@@ -969,12 +1017,12 @@ public sealed class UsageDashboardViewModel : ObservableObject
         {
             var valid = currentView?.Performance?.OutputThroughput.Where(t => t.SampleCount > 0).ToList();
             if (valid is null || valid.Count == 0)
-                return "完成轮次输出吞吐：暂无可用耗时与输出 Token 配对样本（不推算 0 tok/s）";
+                return Loc.T("Usage.0099");
             return string.Join(Environment.NewLine, valid.Select(tp =>
             {
-                var scope = tp.Scope == "run" ? "Run" : "回合";
+                var scope = tp.Scope == "run" ? "Run" : Loc.T("Usage.0100");
                 var rate = tp.TokensPerSecond == 0 ? "0 tok/s" : $"{tp.TokensPerSecond.ToString("0.#", CultureInfo.InvariantCulture)} tok/s";
-                return $"输出吞吐（{scope}）：{rate} · {tp.TimingBasis} / {tp.TokenBasis} · {tp.SampleCount} 样本 · {tp.Quality}";
+                return Loc.F("Usage.0101", scope, rate, tp.TimingBasis, tp.TokenBasis, tp.SampleCount, tp.Quality);
             }));
         }
     }
@@ -988,7 +1036,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
             {
                 SummarySubtitle,
                 BasisSummaryText,
-                $"完整性：{SummaryCompletenessText}"
+                Loc.F("Usage.0102", SummaryCompletenessText)
             };
             if (FormatSources(currentView.Sources) is { Length: > 0 } src) lines.Add(src);
             if (HasNotes) lines.Add(NotesText);
@@ -1006,10 +1054,10 @@ public sealed class UsageDashboardViewModel : ObservableObject
     public string SplitIncompleteNote => currentView is null
         ? string.Empty
         : SummaryTotalTokens.IsZeroRecorded
-            ? "本期记录为零用量"
+            ? Loc.T("Usage.0103")
             : SummaryHasSplit
-                ? "含部分统计，暂不计算精确占比"
-                : "输入 / 输出拆分未知";
+                ? Loc.T("Usage.0104")
+                : Loc.T("Usage.0105");
     public GridLength SummaryInputSplitStar => SummaryHasSplit && (SummaryInputSplitValue + SummaryOutputSplitValue) > 0
         ? new GridLength(Math.Max(0.02, SummaryInputSplitValue), GridUnitType.Star)
         : new GridLength(0, GridUnitType.Pixel);
@@ -1017,19 +1065,17 @@ public sealed class UsageDashboardViewModel : ObservableObject
         ? new GridLength(Math.Max(0.02, SummaryOutputSplitValue), GridUnitType.Star)
         : new GridLength(1, GridUnitType.Star);
 
-    public string? SummaryTotalTokenBadge => SummaryTotalTokens.StateTag switch
-    {
-        "部分数据" => "部分",
-        "用量未知" => "未知",
-        var tag => tag
-    };
+    public string? SummaryTotalTokenBadge =>
+        SummaryTotalTokens.IsUnknown ? Loc.T("Update.0057")
+        : SummaryTotalTokens.IsPartial ? Loc.T("Ui.0097")
+        : SummaryTotalTokens.StateTag;
 
     public string SummaryInputPercentText => FormatSplitPercent(true);
     public string SummaryOutputPercentText => FormatSplitPercent(false);
     public string SummarySplitTotalText => SummaryTotalTokens.PrimaryText;
     public string SummarySplitCaptionText => SummaryHasSplit
         ? "Token"
-        : SummaryTotalTokens.IsZeroRecorded ? "零用量" : "拆分未知";
+        : SummaryTotalTokens.IsZeroRecorded ? Loc.T("Usage.0108") : Loc.T("Usage.0109");
 
     private double ComputeSplitSide(bool isInput)
     {
@@ -1041,14 +1087,14 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     private string FormatSplitPercent(bool isInput)
     {
-        if (currentView is null) return "未知";
+        if (currentView is null) return Loc.T("Update.0057");
         var metric = isInput ? currentView.InputTokens : currentView.OutputTokens;
-        if (metric.Value is null) return "未知";
+        if (metric.Value is null) return Loc.T("Update.0057");
         if (currentView.InputTokens.Value is not { } inp || currentView.OutputTokens.Value is not { } outp)
-            return "未知";
+            return Loc.T("Update.0057");
         if (IsIncomplete(currentView.InputTokens) || IsIncomplete(currentView.OutputTokens)) return "—";
         var sum = (double)inp + outp;
-        if (sum <= 0) return IsExplicitZeroUsage(currentView) ? "0%" : "未知";
+        if (sum <= 0) return IsExplicitZeroUsage(currentView) ? "0%" : Loc.T("Update.0057");
         var val = isInput ? inp : outp;
         return (val * 100d / sum).ToString("0.0", CultureInfo.InvariantCulture) + "%";
     }
@@ -1059,9 +1105,9 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     public string SummaryCompletenessTag => currentView?.Completeness switch
     {
-        "complete" => "数据完整",
-        "partial" => "部分数据",
-        "unknown" => "数据未知",
+        "complete" => Loc.T("Usage.0110"),
+        "partial" => Loc.T("Usage.0106"),
+        "unknown" => Loc.T("Usage.0111"),
         _ => string.Empty
     };
 
@@ -1117,17 +1163,17 @@ public sealed class UsageDashboardViewModel : ObservableObject
         get
         {
             if (SummaryConvertedCost is not { } conv) return ShortCompletenessBadge(currentView?.Completeness);
-            if (conv.IsExplicitZero) return "零用量";
-            if (conv.Amount is null) return "未知";
-            if (conv.IsPartial || conv.IsMissingRate) return "部分";
+            if (conv.IsExplicitZero) return Loc.T("Usage.0108");
+            if (conv.Amount is null) return Loc.T("Update.0057");
+            if (conv.IsPartial || conv.IsMissingRate) return Loc.T("Ui.0097");
             return ShortCompletenessBadge(currentView?.Completeness);
         }
     }
 
     private static string ShortCompletenessBadge(string? completeness) => completeness switch
     {
-        "partial" => "部分",
-        "unknown" => "未知",
+        "partial" => Loc.T("Ui.0097"),
+        "unknown" => Loc.T("Update.0057"),
         _ => string.Empty
     };
 
@@ -1140,7 +1186,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
                 lines.Add(conv.TooltipText);
             if (SummaryConvertedLifetime is { } life && SummaryLifetimeCosts.Count > 0)
             {
-                lines.Add($"历史终身累计（仅随所选好友变化，不受时间与模型筛选影响）：{life.DisplayWithCurrencyText}");
+                lines.Add(Loc.F("Usage.0112", life.DisplayWithCurrencyText));
                 lines.Add(life.TooltipText);
             }
             if (currentView is not null)
@@ -1176,8 +1222,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
             if (SummaryLifetimeCosts.Count == 0) return string.Empty;
             if (SummaryConvertedLifetime is { } life)
                 return life.Amount is not null
-                    ? $"累计 {life.DisplayWithCurrencyText}" + (life.IsMissingRate ? "（部分）" : string.Empty)
-                    : "累计 —";
+                    ? Loc.F("Usage.0113", life.DisplayWithCurrencyText) + (life.IsMissingRate ? Loc.T("Member.0003") : string.Empty)
+                    : Loc.T("Usage.0114");
             return string.Empty;
         }
     }
@@ -1185,8 +1231,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
     public string SummaryCostLifetimeTooltip => SummaryCostTooltip;
 
     public string SummaryLifetimeFallbackText => SummaryLifetimeCosts.Count > 0
-        ? "仅随所选好友变化，不受时间范围与模型筛选影响"
-        : "暂无已记录的终身估算费用（价格或历史费用未知）";
+        ? Loc.T("Usage.0115")
+        : Loc.T("Usage.0116");
 
     public string SummaryPerformanceText => currentView?.Performance is { } perf
         ? FormatPerformance(perf)
@@ -1196,7 +1242,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     public string BasisSummaryText => currentView is null
         ? string.Empty
-        : $"Token 口径：{currentView.TokenBasis} · 日期口径：{currentView.DateBasis} · 费用口径：{currentView.CostBasis}";
+        : Loc.F("Usage.0117", currentView.TokenBasis, currentView.DateBasis, currentView.CostBasis);
 
     public string NotesText => currentView is { Notes.Count: > 0 }
         ? string.Join(Environment.NewLine, currentView.Notes.Select(note => "• " + note))
@@ -1259,7 +1305,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
         set { if (value) DailyBarMetric = UsageDailyBarMetric.RunCount; }
     }
 
-    public string DailyActivityChartTitle => IsDailyMetricRuns ? "每日运行" : "每日回合";
+    public string DailyActivityChartTitle => IsDailyMetricRuns ? Loc.T("Usage.0118") : Loc.T("Usage.0119");
 
     public IReadOnlyList<UsageColumnPoint> DailyActivityColumns
     {
@@ -1510,7 +1556,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
             var hinted = activeTeamHint?.Invoke();
             var options = teamList.Select(t => new UsageTeamOption(t.TeamId, t.Name)).ToList();
             if (options.Count == 0 && hinted is { } fallbackTeamId)
-                options.Add(new UsageTeamOption(fallbackTeamId, "当前团队"));
+                options.Add(new UsageTeamOption(fallbackTeamId, Loc.T("Usage.0120")));
 
             suppressFilterReload = true;
             try
@@ -1526,7 +1572,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
             if (SelectedTeam is null)
             {
-                Error = "当前没有可用的团队，请先创建一个群聊或连接到服务端。";
+                Error = Loc.T("Usage.0121");
                 return;
             }
 
@@ -1755,11 +1801,11 @@ public sealed class UsageDashboardViewModel : ObservableObject
     private void RebuildFriendOptions()
     {
         var previousId = selectedFriend.AgentId;
-        var list = new List<UsageFriendFilterOption> { new(null, "全部好友") };
+        var list = new List<UsageFriendFilterOption> { new(null, Loc.T("Usage.0054")) };
         foreach (var kv in knownFriends.OrderBy(k => k.Value.Archived).ThenBy(k => k.Value.Name, StringComparer.CurrentCultureIgnoreCase))
         {
             if (!IncludeArchived && kv.Value.Archived && previousId != kv.Key) continue;
-            var suffix = kv.Value.Archived ? "（已归档）" : kv.Value.IsClone ? "（分支克隆）" : string.Empty;
+            var suffix = kv.Value.Archived ? Loc.T("Usage.0122") : kv.Value.IsClone ? Loc.T("Usage.0123") : string.Empty;
             list.Add(new UsageFriendFilterOption(kv.Key, kv.Value.Name + suffix, kv.Value.Archived, kv.Value.IsClone));
         }
 
@@ -1795,7 +1841,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     private void RebuildModelOptions()
     {
-        var list = new List<UsageModelFilterOption> { new(null, null, false, "全部模型") };
+        var list = new List<UsageModelFilterOption> { new(null, null, false, Loc.T("Usage.0055")) };
         foreach (var opt in knownModels.Values
                      .OrderBy(o => o.IsUnknownModel)
                      .ThenBy(o => o.DisplayName, StringComparer.CurrentCultureIgnoreCase))
@@ -1809,7 +1855,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
             if (!exists)
             {
                 var isUnknown = string.Equals(activeModelId, UsageDashboardQuery.UnknownModelId, StringComparison.Ordinal);
-                var label = activeModelLabel ?? (isUnknown ? "模型未知" : string.IsNullOrWhiteSpace(activeModelProvider) ? activeModelId! : $"{activeModelProvider} / {activeModelId}");
+                var label = activeModelLabel ?? (isUnknown ? Loc.T("Usage.0124") : string.IsNullOrWhiteSpace(activeModelProvider) ? activeModelId! : $"{activeModelProvider} / {activeModelId}");
                 list.Add(new UsageModelFilterOption(isUnknown ? null : activeModelProvider, activeModelId, isUnknown, label));
             }
         }
@@ -1881,21 +1927,21 @@ public sealed class UsageDashboardViewModel : ObservableObject
                 {
                     from = null;
                     to = null;
-                    validationMessage = "自定义 UTC 日期格式请填写 YYYY-MM-DD（例如 2026-11-01）。";
+                    validationMessage = Loc.T("Usage.0125");
                     return false;
                 }
                 if (endDate < startDate)
                 {
                     from = null;
                     to = null;
-                    validationMessage = "结束日期不能早于开始日期。";
+                    validationMessage = Loc.T("Usage.0126");
                     return false;
                 }
                 if (endDate.DayNumber - startDate.DayNumber + 1 > 366)
                 {
                     from = null;
                     to = null;
-                    validationMessage = "自定义 UTC 日期范围最长 366 天；查看更早记录请切换“全部历史”。";
+                    validationMessage = Loc.T("Usage.0127");
                     return false;
                 }
                 from = new DateTimeOffset(startDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
@@ -1912,9 +1958,9 @@ public sealed class UsageDashboardViewModel : ObservableObject
     {
         if (currentView is null) return;
         var v = currentView;
-        SummaryTotalTokens = FormatTokenMetric("总 Token", v.TotalTokens, v.TurnCount, v.RunCount, v.Completeness);
-        SummaryInputTokens = FormatTokenMetric("输入 Token", v.InputTokens, v.TurnCount, v.RunCount, v.Completeness);
-        SummaryOutputTokens = FormatTokenMetric("输出 Token", v.OutputTokens, v.TurnCount, v.RunCount, v.Completeness);
+        SummaryTotalTokens = FormatTokenMetric(Loc.T("Usage.0056"), v.TotalTokens, v.TurnCount, v.RunCount, v.Completeness);
+        SummaryInputTokens = FormatTokenMetric(Loc.T("Usage.0008"), v.InputTokens, v.TurnCount, v.RunCount, v.Completeness);
+        SummaryOutputTokens = FormatTokenMetric(Loc.T("Usage.0009"), v.OutputTokens, v.TurnCount, v.RunCount, v.Completeness);
         SummaryCosts = BuildCurrencyChips(v.CostByCurrency);
         SummaryLifetimeCosts = BuildCurrencyChips(v.LifetimeCostByCurrency);
         UpdateSummaryConvertedCosts(v);
@@ -2034,15 +2080,15 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var items = new List<UsageBarItem>(raw.Count);
         foreach (var (friend, val) in raw)
         {
-            var display = FormatTokenMetric("总 Token", friend.TotalTokens, friend.TurnCount, friend.RunCount, friend.Completeness);
+            var display = FormatTokenMetric(Loc.T("Usage.0056"), friend.TotalTokens, friend.TurnCount, friend.RunCount, friend.Completeness);
             var primaryText = BarMetric == UsageDashboardBarMetric.TurnCount
-                ? $"{friend.TurnCount} 回合"
+                ? Loc.F("Usage.0128", friend.TurnCount)
                 : display.PrimaryText;
             var ratio = max > 0 && val is > 0 ? Math.Clamp((double)val.Value / max, 0.0, 1.0) : 0d;
             var zero = IsExplicitZeroUsage(friend);
             var converted = ExchangeRateConverter.ConvertCosts(friend.CostByCurrency, zero, friend.Completeness, SelectedDisplayCurrency, ExchangeRateSnapshot);
             var costLine = FormatBarCostLine(converted);
-            var badge = friend.IsClone ? "分支克隆" : friend.Archived ? "已归档" : null;
+            var badge = friend.IsClone ? Loc.T("Usage.0129") : friend.Archived ? Loc.T("Usage.0130") : null;
             var statusTag = BuildStatusTag(friend.Completeness, friend.TotalTokens, friend.CostByCurrency, friend, converted);
             var (statusKind, _, _) = ExtractStatusColumn(friend, converted);
             var convertedLife = friend.LifetimeCostByCurrency.Count > 0
@@ -2065,7 +2111,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
                 IsZeroRecorded = zero,
                 Ratio = ratio,
                 TooltipText = $"{friend.Name} · {primaryText}\n{converted.TooltipText}"
-                    + (convertedLife is not null ? $"\n终身累计：{convertedLife.DisplayWithCurrencyText}" : string.Empty),
+                    + (convertedLife is not null ? Loc.F("Usage.0131", convertedLife.DisplayWithCurrencyText) : string.Empty),
                 RichTooltip = BuildRankingRichTooltip(friend.Name, statusTag ?? badge, friend, converted, convertedLife),
                 FriendData = friend
             });
@@ -2091,9 +2137,9 @@ public sealed class UsageDashboardViewModel : ObservableObject
         foreach (var (model, val) in raw)
         {
             var label = ModelLabel(model);
-            var display = FormatTokenMetric("总 Token", model.TotalTokens, model.TurnCount, model.RunCount, model.Completeness);
+            var display = FormatTokenMetric(Loc.T("Usage.0056"), model.TotalTokens, model.TurnCount, model.RunCount, model.Completeness);
             var primaryText = BarMetric == UsageDashboardBarMetric.TurnCount
-                ? $"{model.TurnCount} 回合"
+                ? Loc.F("Usage.0128", model.TurnCount)
                 : display.PrimaryText;
             var ratio = max > 0 && val is > 0 ? Math.Clamp((double)val.Value / max, 0.0, 1.0) : 0d;
             var zero = IsExplicitZeroUsage(model);
@@ -2107,7 +2153,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
             {
                 Key = $"model:{keyId}",
                 Title = label,
-                SecondaryBadge = model.ModelUnknown ? "模型未知" : null,
+                SecondaryBadge = model.ModelUnknown ? Loc.T("Usage.0124") : null,
                 MetricDisplay = display,
                 SortValue = val,
                 PrimaryValueText = primaryText,
@@ -2119,7 +2165,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
                 IsZeroRecorded = zero,
                 Ratio = ratio,
                 TooltipText = $"{label} · {primaryText}\n{converted.TooltipText}",
-                RichTooltip = BuildRankingRichTooltip(label, statusTag ?? (model.ModelUnknown ? "模型未知" : null), model, converted, null),
+                RichTooltip = BuildRankingRichTooltip(label, statusTag ?? (model.ModelUnknown ? Loc.T("Usage.0124") : null), model, converted, null),
                 ModelData = model
             });
         }
@@ -2143,11 +2189,11 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var items = new List<UsageBarItem>(raw.Count);
         foreach (var (day, val) in raw)
         {
-            var label = day.DateUnknown ? "日期未知" : day.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "—";
+            var label = day.DateUnknown ? Loc.T("Usage.0132") : day.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "—";
             var key = day.DateUnknown ? "day:unknown" : $"day:{day.Date:yyyy-MM-dd}";
-            var display = FormatTokenMetric("总 Token", day.TotalTokens, day.TurnCount, day.RunCount, day.Completeness);
+            var display = FormatTokenMetric(Loc.T("Usage.0056"), day.TotalTokens, day.TurnCount, day.RunCount, day.Completeness);
             var primaryText = BarMetric == UsageDashboardBarMetric.TurnCount
-                ? $"{day.TurnCount} 回合"
+                ? Loc.F("Usage.0128", day.TurnCount)
                 : display.PrimaryText;
             var ratio = max > 0 && val is > 0 ? Math.Clamp((double)val.Value / max, 0.0, 1.0) : 0d;
             var zero = IsExplicitZeroUsage(day);
@@ -2160,7 +2206,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
             {
                 Key = key,
                 Title = label,
-                SecondaryBadge = day.DateUnknown ? "未归属" : null,
+                SecondaryBadge = day.DateUnknown ? Loc.T("Usage.0133") : null,
                 MetricDisplay = display,
                 SortValue = val,
                 PrimaryValueText = primaryText,
@@ -2172,7 +2218,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
                 IsZeroRecorded = zero,
                 Ratio = ratio,
                 TooltipText = $"{label} · {primaryText}\n{converted.TooltipText}",
-                RichTooltip = BuildRankingRichTooltip(day.DateUnknown ? "日期未知" : $"{label} (UTC)", statusTag ?? (day.DateUnknown ? "未归属" : null), day, converted, null),
+                RichTooltip = BuildRankingRichTooltip(day.DateUnknown ? Loc.T("Usage.0132") : $"{label} (UTC)", statusTag ?? (day.DateUnknown ? Loc.T("Usage.0133") : null), day, converted, null),
                 DayData = day
             });
         }
@@ -2183,7 +2229,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
     {
         if (converted.IsExplicitZero) return converted.DisplayWithCurrencyText;
         if (converted.Amount is null) return "—";
-        return converted.IsPartial ? $"{converted.DisplayWithCurrencyText}（部分）" : converted.DisplayWithCurrencyText;
+        return converted.IsPartial ? Loc.F("Usage.0134", converted.DisplayWithCurrencyText) : converted.DisplayWithCurrencyText;
     }
 
     private void BuildHeatmap(UsageDashboardView view)
@@ -2284,15 +2330,15 @@ public sealed class UsageDashboardViewModel : ObservableObject
     {
         if (day is null)
         {
-            var emptyTitle = date is not null ? $"{date:yyyy-MM-dd} (UTC)" : "日期未知";
+            var emptyTitle = date is not null ? $"{date:yyyy-MM-dd} (UTC)" : Loc.T("Usage.0132");
             var emptyRich = new ChartTooltipModel(
                 emptyTitle,
-                inRange ? "无记录" : "范围外",
+                inRange ? Loc.T("Usage.0135") : Loc.T("Usage.0136"),
                 [
-                    new ChartTooltipEntry("活跃度", "等级 0 / 4", ChartSwatchRole.HeatmapEmpty, IsMuted: true),
-                    new ChartTooltipEntry("总 Token", "无记录", ChartSwatchRole.Neutral, IsMuted: true)
+                    new ChartTooltipEntry(Loc.T("Usage.0137"), Loc.T("Usage.0138"), ChartSwatchRole.HeatmapEmpty, IsMuted: true),
+                    new ChartTooltipEntry(Loc.T("Usage.0056"), Loc.T("Usage.0135"), ChartSwatchRole.Neutral, IsMuted: true)
                 ],
-                inRange ? "该日未记录到已登记好友的对话或运行用量" : "不在当前所选时间范围内");
+                inRange ? Loc.T("Usage.0139") : Loc.T("Usage.0140"));
 
             return new UsageHeatmapCell
             {
@@ -2302,8 +2348,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
                 InRange = inRange,
                 HasData = false,
                 Level = 0,
-                ShortLabel = dateUnknown ? "日期未知" : date?.ToString("dd", CultureInfo.InvariantCulture) ?? "",
-                TooltipText = date is not null ? $"{date:yyyy-MM-dd}（UTC）：无用量记录" : "日期未知：无记录",
+                ShortLabel = dateUnknown ? Loc.T("Usage.0132") : date?.ToString("dd", CultureInfo.InvariantCulture) ?? "",
+                TooltipText = date is not null ? Loc.F("Usage.0141", date) : Loc.T("Usage.0142"),
                 RichTooltip = emptyRich
             };
         }
@@ -2317,11 +2363,11 @@ public sealed class UsageDashboardViewModel : ObservableObject
         if (level > 4) level = 4;
 
         var zero = IsExplicitZeroUsage(day);
-        var tokenSummary = FormatTokenMetric("总 Token", day.TotalTokens, day.TurnCount, day.RunCount, day.Completeness).PrimaryText;
+        var tokenSummary = FormatTokenMetric(Loc.T("Usage.0056"), day.TotalTokens, day.TurnCount, day.RunCount, day.Completeness).PrimaryText;
         var convertedCost = ExchangeRateConverter.ConvertCosts(day.CostByCurrency, zero, day.Completeness, SelectedDisplayCurrency, ExchangeRateSnapshot);
         var costSummary = FormatBarCostLine(convertedCost);
-        var header = dateUnknown ? "日期未知条目" : $"{date:yyyy-MM-dd} (UTC)";
-        var partialHint = day.Completeness == "partial" ? " · 部分数据" : string.Empty;
+        var header = dateUnknown ? Loc.T("Usage.0143") : $"{date:yyyy-MM-dd} (UTC)";
+        var partialHint = day.Completeness == "partial" ? Loc.T("Usage.0144") : string.Empty;
 
         var levelSwatch = level switch
         {
@@ -2331,18 +2377,18 @@ public sealed class UsageDashboardViewModel : ObservableObject
             4 => ChartSwatchRole.HeatmapLevel4,
             _ => ChartSwatchRole.HeatmapEmpty
         };
-        var badge = zero ? "零用量" : day.Completeness == "partial" ? "部分数据" : day.Completeness == "unknown" ? "未知" : $"活跃 {level}/4";
+        var badge = zero ? Loc.T("Usage.0108") : day.Completeness == "partial" ? Loc.T("Usage.0106") : day.Completeness == "unknown" ? Loc.T("Update.0057") : Loc.F("Usage.0145", level);
         var entries = new List<ChartTooltipEntry>
         {
-            new("活跃度", $"等级 {level} / 4", levelSwatch, BarMetric == UsageDashboardBarMetric.TurnCount ? "按回合" : "按 Token")
+            new(Loc.T("Usage.0137"), Loc.F("Usage.0146", level), levelSwatch, BarMetric == UsageDashboardBarMetric.TurnCount ? Loc.T("Usage.0147") : Loc.T("Usage.0148"))
         };
         AppendTokenEntries(entries, day.InputTokens.Value, day.OutputTokens.Value, day.TotalTokens.Value,
             IsIncomplete(day.InputTokens), IsIncomplete(day.OutputTokens), IsIncomplete(day.TotalTokens), zero);
-        entries.Add(new("回合 / 运行", $"{day.TurnCount:N0} / {day.RunCount:N0}", ChartSwatchRole.AccentStrong, "次"));
-        entries.Add(new($"费用 ({SelectedDisplayCurrency})", costSummary, ChartSwatchRole.Cost, IsMuted: convertedCost.Amount is null && !zero));
+        entries.Add(new(Loc.T("Usage.0149"), $"{day.TurnCount:N0} / {day.RunCount:N0}", ChartSwatchRole.AccentStrong, Loc.T("Usage.0150")));
+        entries.Add(new(Loc.F("Usage.0057", SelectedDisplayCurrency), costSummary, ChartSwatchRole.Cost, IsMuted: convertedCost.Amount is null && !zero));
 
         var footer = BuildCostFooter(day.CostByCurrency, convertedCost)
-            ?? (dateUnknown ? "未写入时间戳的历史条目" : "点击定位该日明细");
+            ?? (dateUnknown ? Loc.T("Usage.0151") : Loc.T("Usage.0152"));
 
         return new UsageHeatmapCell
         {
@@ -2355,8 +2401,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
             IsPartial = day.Completeness == "partial",
             IsUnknown = isUnknownTokens,
             IsCostUnknown = day.CostByCurrency.Count == 0 && !zero,
-            ShortLabel = dateUnknown ? "日期未知" : date!.Value.Day.ToString(CultureInfo.InvariantCulture),
-            TooltipText = $"{header}{partialHint}\nToken：{tokenSummary} · {day.TurnCount} 回合\n费用：{costSummary}",
+            ShortLabel = dateUnknown ? Loc.T("Usage.0132") : date!.Value.Day.ToString(CultureInfo.InvariantCulture),
+            TooltipText = Loc.F("Usage.0153", header, partialHint, tokenSummary, day.TurnCount, costSummary),
             RichTooltip = new ChartTooltipModel(header, badge, entries, footer, IsWarningBadge: day.Completeness == "partial"),
             DayData = day
         };
@@ -2439,19 +2485,19 @@ public sealed class UsageDashboardViewModel : ObservableObject
     }
 
     private UsageDrilldownDetail BuildEmptyDayDetail(DateOnly? date) => new(
-        "UTC 日历空记录",
-        date is { } d ? $"{d:yyyy-MM-dd} (UTC)" : "空日期",
-        $"{TimeWindowBadge} · 该日未记录到已登记好友的对话或运行用量",
-        new UsageMetricDisplay("0（零用量）", "0", null, false, false, true, "该日无已记录用量"),
+        Loc.T("Usage.0154"),
+        date is { } d ? $"{d:yyyy-MM-dd} (UTC)" : Loc.T("Usage.0155"),
+        Loc.F("Usage.0156", TimeWindowBadge),
+        new UsageMetricDisplay(Loc.T("Usage.0157"), "0", null, false, false, true, Loc.T("Usage.0158")),
         new UsageMetricDisplay("0", "0", null, false, false, true, "0"),
         new UsageMetricDisplay("0", "0", null, false, false, true, "0"),
-        "0 回合",
-        "0 运行",
-        "该日无用量记录",
+        Loc.T("Usage.0159"),
+        Loc.T("Usage.0160"),
+        Loc.T("Usage.0161"),
         "complete",
         null,
         [],
-        "零用量（该日没有产生费用记录）",
+        Loc.T("Usage.0162"),
         [],
         null,
         null,
@@ -2553,8 +2599,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var totalDays = endDate.DayNumber - startDate.DayNumber + 1;
         var aggregateByWeek = totalDays > MaxDailyChartDays;
         var rangeTooltip = aggregateByWeek
-            ? $"实际范围：{startDate:yyyy-MM-dd} ~ {endDate:yyyy-MM-dd} (UTC，共 {totalDays} 天，按周聚合)"
-            : $"实际范围：{startDate:yyyy-MM-dd} ~ {endDate:yyyy-MM-dd} (UTC，共 {totalDays} 天，按日)";
+            ? Loc.F("Usage.0163", startDate, endDate, totalDays)
+            : Loc.F("Usage.0164", startDate, endDate, totalDays);
 
         var buckets = new List<ChartTimeBucket>();
         if (!aggregateByWeek)
@@ -2689,19 +2735,19 @@ public sealed class UsageDashboardViewModel : ObservableObject
     private static string FormatSplitSummaryLines(ChartTimeBucket b, string rangeTooltip)
     {
         var header = b.IsAggregated
-            ? $"{b.Start:yyyy-MM-dd} ~ {b.End:yyyy-MM-dd} (UTC 按周聚合)"
+            ? Loc.F("Usage.0165", b.Start, b.End)
             : $"{b.Start:yyyy-MM-dd} (UTC)";
         var rangeSuffix = b.IsAggregated ? $"\n{rangeTooltip}" : string.Empty;
 
         if (!b.HasAnyRecord)
-            return $"{header}\n无 Token 记录{rangeSuffix}";
+            return Loc.F("Usage.0166", header, rangeSuffix);
 
         var inText = b.InputTokens is { } iv
-            ? MetricText.Readable(iv) + (b.HasMissingInput ? "（部分）" : string.Empty)
-            : "未知";
+            ? MetricText.Readable(iv) + (b.HasMissingInput ? Loc.T("Member.0003") : string.Empty)
+            : Loc.T("Update.0057");
         var outText = b.OutputTokens is { } ov
-            ? MetricText.Readable(ov) + (b.HasMissingOutput ? "（部分）" : string.Empty)
-            : "未知";
+            ? MetricText.Readable(ov) + (b.HasMissingOutput ? Loc.T("Member.0003") : string.Empty)
+            : Loc.T("Update.0057");
 
         var pct = string.Empty;
         if (b.InputTokens is { } fullIn && b.OutputTokens is { } fullOut && !b.HasMissingInput && !b.HasMissingOutput && (double)fullIn + fullOut > 0)
@@ -2713,13 +2759,13 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var totalText = b.TotalTokens is { } tv
             ? FormatTooltipToken(tv, b.HasMissingTotal)
             : (b.SingleDay is not null
-                ? FormatTokenMetric("总 Token", b.SingleDay.TotalTokens, b.TurnCount, b.RunCount, b.SingleDay.Completeness).PrimaryText
-                : "未知");
+                ? FormatTokenMetric(Loc.T("Usage.0056"), b.SingleDay.TotalTokens, b.TurnCount, b.RunCount, b.SingleDay.Completeness).PrimaryText
+                : Loc.T("Update.0057"));
         var unsplitNote = b.InputTokens is null && b.OutputTokens is null && b.TotalTokens is > 0
-            ? "（无输入/输出拆分）"
+            ? Loc.T("Usage.0167")
             : string.Empty;
 
-        return $"{header}\n输入 {inText} · 输出 {outText}{pct}\n总计 {totalText}{unsplitNote}{rangeSuffix}";
+        return Loc.F("Usage.0168", header, inText, outText, pct, totalText, unsplitNote, rangeSuffix);
     }
 
     private void BuildDailyColumns(UsageDashboardView view)
@@ -2747,12 +2793,12 @@ public sealed class UsageDashboardViewModel : ObservableObject
             var endOpt = b.IsAggregated ? b.End : (DateOnly?)null;
             var selected = IsKeyInBucket(selectedDrilldownKey, b.Start, endOpt);
             var header = b.IsAggregated
-                ? $"{b.Start:yyyy-MM-dd} ~ {b.End:yyyy-MM-dd} (UTC 按周聚合)"
+                ? Loc.F("Usage.0165", b.Start, b.End)
                 : $"{b.Start:yyyy-MM-dd} (UTC)";
             var rangeSuffix = b.IsAggregated ? $"\n{rangeTooltip}" : string.Empty;
 
             var actVal = showRuns ? (double)b.RunCount : (double)b.TurnCount;
-            var actTip = $"{header}\n{b.TurnCount} 回合 · {b.RunCount} 运行{rangeSuffix}";
+            var actTip = Loc.F("Usage.0169", header, b.TurnCount, b.RunCount, rangeSuffix);
             var actRich = BuildActivityRichTooltip(b, showRuns, rangeTooltip);
             activity.Add(new UsageColumnPoint(b.FocusDate, actVal, null, b.HasPartial, selected, actTip, endOpt, RichTooltip: actRich));
 
@@ -2809,16 +2855,16 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     private UsageTableRow BuildFriendTableRow(UsageDashboardFriendView f)
     {
-        var total = FormatTokenMetric("总 Token", f.TotalTokens, f.TurnCount, f.RunCount, f.Completeness);
-        var input = FormatTokenMetric("输入 Token", f.InputTokens, f.TurnCount, f.RunCount, f.Completeness);
-        var output = FormatTokenMetric("输出 Token", f.OutputTokens, f.TurnCount, f.RunCount, f.Completeness);
+        var total = FormatTokenMetric(Loc.T("Usage.0056"), f.TotalTokens, f.TurnCount, f.RunCount, f.Completeness);
+        var input = FormatTokenMetric(Loc.T("Usage.0008"), f.InputTokens, f.TurnCount, f.RunCount, f.Completeness);
+        var output = FormatTokenMetric(Loc.T("Usage.0009"), f.OutputTokens, f.TurnCount, f.RunCount, f.Completeness);
         var zero = IsExplicitZeroUsage(f);
-        var badge = f.IsClone ? "分支克隆" : f.Archived ? "已归档" : null;
+        var badge = f.IsClone ? Loc.T("Usage.0129") : f.Archived ? Loc.T("Usage.0130") : null;
         var converted = ExchangeRateConverter.ConvertCosts(f.CostByCurrency, zero, f.Completeness, SelectedDisplayCurrency, ExchangeRateSnapshot);
         var convertedLife = f.LifetimeCostByCurrency.Count > 0
             ? ExchangeRateConverter.ConvertCosts(f.LifetimeCostByCurrency, false, f.Completeness, SelectedDisplayCurrency, ExchangeRateSnapshot)
             : null;
-        var nameTip = f.Name + (convertedLife is not null ? $"\n终身累计：{convertedLife.DisplayWithCurrencyText}\n{convertedLife.TooltipText}" : string.Empty);
+        var nameTip = f.Name + (convertedLife is not null ? Loc.F("Usage.0170", convertedLife.DisplayWithCurrencyText, convertedLife.TooltipText) : string.Empty);
         var (avgTurnMs, avgTurnText, avgTurnTip, avgRunMs, avgRunText, avgRunTip, tpVal, tpText, tpTip) = ExtractPerfColumns(f.Performance);
         var (statusKind, statusText, statusTip) = ExtractStatusColumn(f, converted);
 
@@ -2865,9 +2911,9 @@ public sealed class UsageDashboardViewModel : ObservableObject
     private UsageTableRow BuildModelTableRow(UsageDashboardModelView m)
     {
         var label = ModelLabel(m);
-        var total = FormatTokenMetric("总 Token", m.TotalTokens, m.TurnCount, m.RunCount, m.Completeness);
-        var input = FormatTokenMetric("输入 Token", m.InputTokens, m.TurnCount, m.RunCount, m.Completeness);
-        var output = FormatTokenMetric("输出 Token", m.OutputTokens, m.TurnCount, m.RunCount, m.Completeness);
+        var total = FormatTokenMetric(Loc.T("Usage.0056"), m.TotalTokens, m.TurnCount, m.RunCount, m.Completeness);
+        var input = FormatTokenMetric(Loc.T("Usage.0008"), m.InputTokens, m.TurnCount, m.RunCount, m.Completeness);
+        var output = FormatTokenMetric(Loc.T("Usage.0009"), m.OutputTokens, m.TurnCount, m.RunCount, m.Completeness);
         var zero = IsExplicitZeroUsage(m);
         var keyId = m.ModelUnknown ? UsageDashboardQuery.UnknownModelId : $"{m.Provider}:{m.ModelId}";
         var converted = ExchangeRateConverter.ConvertCosts(m.CostByCurrency, zero, m.Completeness, SelectedDisplayCurrency, ExchangeRateSnapshot);
@@ -2878,7 +2924,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
             $"model:{keyId}",
             UsageTableScope.Models,
             label,
-            m.ModelUnknown ? "未知" : null,
+            m.ModelUnknown ? Loc.T("Update.0057") : null,
             label,
             m.TotalTokens.Value,
             FormatTableCount(m.TotalTokens.Value),
@@ -2916,11 +2962,11 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     private UsageTableRow BuildDayTableRow(UsageDashboardDayView d)
     {
-        var label = d.DateUnknown ? "日期未知" : d.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "—";
+        var label = d.DateUnknown ? Loc.T("Usage.0132") : d.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "—";
         var key = d.DateUnknown ? "day:unknown" : $"day:{d.Date:yyyy-MM-dd}";
-        var total = FormatTokenMetric("总 Token", d.TotalTokens, d.TurnCount, d.RunCount, d.Completeness);
-        var input = FormatTokenMetric("输入 Token", d.InputTokens, d.TurnCount, d.RunCount, d.Completeness);
-        var output = FormatTokenMetric("输出 Token", d.OutputTokens, d.TurnCount, d.RunCount, d.Completeness);
+        var total = FormatTokenMetric(Loc.T("Usage.0056"), d.TotalTokens, d.TurnCount, d.RunCount, d.Completeness);
+        var input = FormatTokenMetric(Loc.T("Usage.0008"), d.InputTokens, d.TurnCount, d.RunCount, d.Completeness);
+        var output = FormatTokenMetric(Loc.T("Usage.0009"), d.OutputTokens, d.TurnCount, d.RunCount, d.Completeness);
         var zero = IsExplicitZeroUsage(d);
         var converted = ExchangeRateConverter.ConvertCosts(d.CostByCurrency, zero, d.Completeness, SelectedDisplayCurrency, ExchangeRateSnapshot);
         var (avgTurnMs, avgTurnText, avgTurnTip, avgRunMs, avgRunText, avgRunTip, tpVal, tpText, tpTip) = ExtractPerfColumns(d.Performance);
@@ -2930,8 +2976,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
             key,
             UsageTableScope.Days,
             label,
-            d.DateUnknown ? "未归属" : null,
-            d.DateUnknown ? "未写入时间戳的历史条目" : $"{label} (UTC)",
+            d.DateUnknown ? Loc.T("Usage.0133") : null,
+            d.DateUnknown ? Loc.T("Usage.0151") : $"{label} (UTC)",
             d.TotalTokens.Value,
             FormatTableCount(d.TotalTokens.Value),
             total.TooltipText,
@@ -2975,21 +3021,21 @@ public sealed class UsageDashboardViewModel : ObservableObject
         double? turnMs = perf is { AverageTurnDurationMs: { } t, TurnDurationSampleCount: > 0 } ? t : null;
         var turnText = turnMs is { } tm ? MetricText.ReadableDuration(tm) : "—";
         var turnTip = turnMs is { } tm2
-            ? $"平均整轮耗时（含工具 / 审批 / 等待）：{MetricText.ReadableDuration(tm2)}（原始 {tm2.ToString("R", CultureInfo.InvariantCulture)} ms；{perf!.TurnDurationSampleCount} 样本）"
-            : "平均整轮耗时：无样本";
+            ? Loc.F("Usage.0171", MetricText.ReadableDuration(tm2), tm2.ToString("R", CultureInfo.InvariantCulture), perf!.TurnDurationSampleCount)
+            : Loc.T("Usage.0172");
 
         double? runMs = perf is { AverageRunDurationMs: { } r, RunDurationSampleCount: > 0 } ? r : null;
         var runText = runMs is { } rm ? MetricText.ReadableDuration(rm) : "—";
         var runTip = runMs is { } rm2
-            ? $"平均任务耗时（具可靠起止时间的 Run）：{MetricText.ReadableDuration(rm2)}（原始 {rm2.ToString("R", CultureInfo.InvariantCulture)} ms；{perf!.RunDurationSampleCount} 样本）"
-            : "平均任务耗时：无样本";
+            ? Loc.F("Usage.0173", MetricText.ReadableDuration(rm2), rm2.ToString("R", CultureInfo.InvariantCulture), perf!.RunDurationSampleCount)
+            : Loc.T("Usage.0174");
 
         var tp = perf?.OutputThroughput.FirstOrDefault(x => x.SampleCount > 0);
         double? tpVal = tp?.TokensPerSecond;
         var tpText = tp is null ? "—" : MetricText.ReadableTokenRate(tp.TokensPerSecond);
         var tpTip = tp is null
-            ? "输出吞吐：暂无可用耗时与输出 Token 样本（不推算 0 tok/s）"
-            : $"输出吞吐（{(tp.Scope == "run" ? "Run" : "回合")}）：{tp.TokensPerSecond.ToString("R", CultureInfo.InvariantCulture)} tok/s · {tp.TimingBasis} / {tp.TokenBasis} · {tp.SampleCount} 样本 · {tp.Quality}";
+            ? Loc.T("Usage.0175")
+            : Loc.F("Usage.0176", (tp.Scope == "run" ? "Run" : Loc.T("Usage.0100")), tp.TokensPerSecond.ToString("R", CultureInfo.InvariantCulture), tp.TimingBasis, tp.TokenBasis, tp.SampleCount, tp.Quality);
 
         return (turnMs, turnText, turnTip, runMs, runText, runTip, tpVal, tpText, tpTip);
     }
@@ -3002,29 +3048,29 @@ public sealed class UsageDashboardViewModel : ObservableObject
         if (IsExplicitZeroUsage(totals))
         {
             kind = UsageStatusKind.Zero;
-            shortTag = "零用量";
+            shortTag = Loc.T("Usage.0108");
         }
         else if (totals.Completeness == "unknown" || (totals.TotalTokens.Value is null && convertedCost.Amount is null))
         {
             kind = UsageStatusKind.Unknown;
-            shortTag = "未知";
+            shortTag = Loc.T("Update.0057");
         }
         else if (totals.Completeness == "partial" || convertedCost.IsPartial || convertedCost.IsMissingRate)
         {
             kind = UsageStatusKind.Partial;
-            shortTag = "部分";
+            shortTag = Loc.T("Ui.0097");
         }
         else
         {
             kind = UsageStatusKind.Complete;
-            shortTag = "完整";
+            shortTag = Loc.T("Usage.0177");
         }
 
         var parts = new List<string> { FormatCompleteness(totals.Completeness, totals.MissingDimensions) };
         if (convertedCost.IsMissingRate)
-            parts.Add($"缺少汇率：{string.Join("、", convertedCost.MissingRateCurrencies)} → {convertedCost.TargetCurrency}");
+            parts.Add(Loc.F("Usage.0178", string.Join("、", convertedCost.MissingRateCurrencies), convertedCost.TargetCurrency));
         if (totals.TotalTokens.Quality == "estimated")
-            parts.Add("Token 口径：估算值");
+            parts.Add(Loc.T("Usage.0179"));
         if (FormatSources(totals.Sources) is { Length: > 0 } src) parts.Add(src);
         return (kind, shortTag, string.Join(Environment.NewLine, parts));
     }
@@ -3120,7 +3166,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
             }
 
             var splitSummary = FormatSplitSummaryLines(b, rangeTooltip);
-            var tip = $"{splitSummary}\n{b.TurnCount} 回合 · {b.RunCount} 运行";
+            var tip = Loc.F("Usage.0180", splitSummary, b.TurnCount, b.RunCount);
             var rich = useTurns
                 ? BuildActivityRichTooltip(b, showRuns: false, rangeTooltip)
                 : BuildSplitRichTooltip(b, rangeTooltip);
@@ -3140,7 +3186,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
             var sparkTitle = b.IsAggregated
                 ? $"{b.Start:yyyy-MM-dd} ~ {b.End:yyyy-MM-dd}"
                 : $"{b.Start:yyyy-MM-dd} (UTC)";
-            var sparkBadge = b.IsAggregated ? "按周" : null;
+            var sparkBadge = b.IsAggregated ? Loc.T("Usage.0181") : null;
             var tokVal = b.TotalTokens ?? double.NaN;
             tokSpark.Add(tokVal);
             turnSpark.Add(b.TurnCount);
@@ -3153,21 +3199,21 @@ public sealed class UsageDashboardViewModel : ObservableObject
                 new ChartTooltipModel(
                     sparkTitle,
                     sparkBadge,
-                    [new ChartTooltipEntry("总 Token", tokText, ChartSwatchRole.Input, tokDetail, IsMuted: b.HasAnyRecord && b.TotalTokens is null, IsEmphasized: true)])));
+                    [new ChartTooltipEntry(Loc.T("Usage.0056"), tokText, ChartSwatchRole.Input, tokDetail, IsMuted: b.HasAnyRecord && b.TotalTokens is null, IsEmphasized: true)])));
 
             turnSparkPts.Add(new UsageSparklinePoint(
                 b.TurnCount,
                 new ChartTooltipModel(
                     sparkTitle,
                     sparkBadge,
-                    [new ChartTooltipEntry("对话回合", b.TurnCount.ToString("N0", CultureInfo.InvariantCulture), ChartSwatchRole.AccentStrong, "回合", IsEmphasized: true)])));
+                    [new ChartTooltipEntry(Loc.T("Usage.0182"), b.TurnCount.ToString("N0", CultureInfo.InvariantCulture), ChartSwatchRole.AccentStrong, Loc.T("Usage.0100"), IsEmphasized: true)])));
 
             runSparkPts.Add(new UsageSparklinePoint(
                 b.RunCount,
                 new ChartTooltipModel(
                     sparkTitle,
                     sparkBadge,
-                    [new ChartTooltipEntry("运行次数", b.RunCount.ToString("N0", CultureInfo.InvariantCulture), ChartSwatchRole.Accent, "次", IsEmphasized: true)])));
+                    [new ChartTooltipEntry(Loc.T("Usage.0183"), b.RunCount.ToString("N0", CultureInfo.InvariantCulture), ChartSwatchRole.Accent, Loc.T("Usage.0150"), IsEmphasized: true)])));
         }
 
         TrendPoints = points;
@@ -3186,7 +3232,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
     {
         var hasCompleteSplit = SummaryHasSplit && !IsIncomplete(v.InputTokens) && !IsIncomplete(v.OutputTokens);
         var zero = IsExplicitZeroUsage(v);
-        var badge = zero ? "零用量" : v.Completeness == "partial" ? "部分数据" : v.Completeness == "complete" ? "数据完整" : "拆分未知";
+        var badge = zero ? Loc.T("Usage.0108") : v.Completeness == "partial" ? Loc.T("Usage.0106") : v.Completeness == "complete" ? Loc.T("Usage.0110") : Loc.T("Usage.0109");
 
         var inText = FormatTooltipToken(v.InputTokens.Value, IsIncomplete(v.InputTokens), zero);
         var inExact = v.InputTokens.Value is { } iv2 ? iv2.ToString("N0", CultureInfo.InvariantCulture) : null;
@@ -3199,34 +3245,34 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var outPct = hasCompleteSplit ? SummaryOutputPercentText : null;
 
         DonutInputTooltip = new ChartTooltipModel(
-            "输入 Token",
+            Loc.T("Usage.0008"),
             inPct ?? badge,
             [
-                new ChartTooltipEntry("输入", inText, ChartSwatchRole.Input, inExact, IsMuted: v.InputTokens.Value is null, IsEmphasized: true),
-                new ChartTooltipEntry("输出", outText, ChartSwatchRole.Output, outPct, IsMuted: v.OutputTokens.Value is null),
-                new ChartTooltipEntry("总计", totText, ChartSwatchRole.Neutral, totExact, IsMuted: v.TotalTokens.Value is null)
+                new ChartTooltipEntry(Loc.T("Usage.0002"), inText, ChartSwatchRole.Input, inExact, IsMuted: v.InputTokens.Value is null, IsEmphasized: true),
+                new ChartTooltipEntry(Loc.T("Usage.0003"), outText, ChartSwatchRole.Output, outPct, IsMuted: v.OutputTokens.Value is null),
+                new ChartTooltipEntry(Loc.T("Usage.0006"), totText, ChartSwatchRole.Neutral, totExact, IsMuted: v.TotalTokens.Value is null)
             ],
             SummaryInputTokens.TooltipText);
 
         DonutOutputTooltip = new ChartTooltipModel(
-            "输出 Token",
+            Loc.T("Usage.0009"),
             outPct ?? badge,
             [
-                new ChartTooltipEntry("输出", outText, ChartSwatchRole.Output, outExact, IsMuted: v.OutputTokens.Value is null, IsEmphasized: true),
-                new ChartTooltipEntry("输入", inText, ChartSwatchRole.Input, inPct, IsMuted: v.InputTokens.Value is null),
-                new ChartTooltipEntry("总计", totText, ChartSwatchRole.Neutral, totExact, IsMuted: v.TotalTokens.Value is null)
+                new ChartTooltipEntry(Loc.T("Usage.0003"), outText, ChartSwatchRole.Output, outExact, IsMuted: v.OutputTokens.Value is null, IsEmphasized: true),
+                new ChartTooltipEntry(Loc.T("Usage.0002"), inText, ChartSwatchRole.Input, inPct, IsMuted: v.InputTokens.Value is null),
+                new ChartTooltipEntry(Loc.T("Usage.0006"), totText, ChartSwatchRole.Neutral, totExact, IsMuted: v.TotalTokens.Value is null)
             ],
             SummaryOutputTokens.TooltipText);
 
         DonutSummaryTooltip = new ChartTooltipModel(
-            "输入 / 输出占比",
+            Loc.T("Usage.0007"),
             badge,
             [
-                new ChartTooltipEntry("输入", inText, ChartSwatchRole.Input, inPct ?? inExact, IsMuted: v.InputTokens.Value is null),
-                new ChartTooltipEntry("输出", outText, ChartSwatchRole.Output, outPct ?? outExact, IsMuted: v.OutputTokens.Value is null),
-                new ChartTooltipEntry("总计", totText, ChartSwatchRole.Neutral, totExact, IsMuted: v.TotalTokens.Value is null, IsEmphasized: true)
+                new ChartTooltipEntry(Loc.T("Usage.0002"), inText, ChartSwatchRole.Input, inPct ?? inExact, IsMuted: v.InputTokens.Value is null),
+                new ChartTooltipEntry(Loc.T("Usage.0003"), outText, ChartSwatchRole.Output, outPct ?? outExact, IsMuted: v.OutputTokens.Value is null),
+                new ChartTooltipEntry(Loc.T("Usage.0006"), totText, ChartSwatchRole.Neutral, totExact, IsMuted: v.TotalTokens.Value is null, IsEmphasized: true)
             ],
-            hasCompleteSplit ? $"{SummaryInputTokens.ExactText} 输入 · {SummaryOutputTokens.ExactText} 输出" : null,
+            hasCompleteSplit ? Loc.F("Usage.0184", SummaryInputTokens.ExactText, SummaryOutputTokens.ExactText) : null,
             IsWarningBadge: v.Completeness == "partial");
     }
 
@@ -3238,14 +3284,14 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var unsplit = b.HasAnyRecord && b.InputTokens is null && b.OutputTokens is null && b.TotalTokens is > 0;
         var unknown = b.HasAnyRecord && b.InputTokens is null && b.OutputTokens is null && b.TotalTokens is null;
         var badge = b.IsAggregated
-            ? "按周聚合"
+            ? Loc.T("Usage.0185")
             : !b.HasAnyRecord
-                ? "无记录"
+                ? Loc.T("Usage.0135")
                 : b.IsExplicitZero
-                    ? "零用量"
+                    ? Loc.T("Usage.0108")
                     : unsplit
-                        ? "无拆分"
-                        : unknown ? "未知" : b.HasPartial ? "部分数据" : "完整";
+                        ? Loc.T("Usage.0186")
+                        : unknown ? Loc.T("Update.0057") : b.HasPartial ? Loc.T("Usage.0106") : Loc.T("Usage.0177");
 
         var entries = new List<ChartTooltipEntry>();
         var converted = b.HasAnyRecord && (b.Costs.Count > 0 || b.IsExplicitZero)
@@ -3253,25 +3299,25 @@ public sealed class UsageDashboardViewModel : ObservableObject
             : null;
         if (!b.HasAnyRecord)
         {
-            entries.Add(new ChartTooltipEntry("输入", "0", ChartSwatchRole.Input, IsMuted: true));
-            entries.Add(new ChartTooltipEntry("输出", "0", ChartSwatchRole.Output, IsMuted: true));
-            entries.Add(new ChartTooltipEntry("总计", "无记录", ChartSwatchRole.Neutral, IsMuted: true));
+            entries.Add(new ChartTooltipEntry(Loc.T("Usage.0002"), "0", ChartSwatchRole.Input, IsMuted: true));
+            entries.Add(new ChartTooltipEntry(Loc.T("Usage.0003"), "0", ChartSwatchRole.Output, IsMuted: true));
+            entries.Add(new ChartTooltipEntry(Loc.T("Usage.0006"), Loc.T("Usage.0135"), ChartSwatchRole.Neutral, IsMuted: true));
         }
         else
         {
             AppendTokenEntries(entries, b.InputTokens, b.OutputTokens, b.TotalTokens,
                 b.HasMissingInput, b.HasMissingOutput, b.HasMissingTotal, b.IsExplicitZero);
-            entries.Add(new ChartTooltipEntry("回合 / 运行", $"{b.TurnCount:N0} / {b.RunCount:N0}", ChartSwatchRole.AccentStrong, "次"));
+            entries.Add(new ChartTooltipEntry(Loc.T("Usage.0149"), $"{b.TurnCount:N0} / {b.RunCount:N0}", ChartSwatchRole.AccentStrong, Loc.T("Usage.0150")));
             if (converted is { } conv)
-                entries.Add(new ChartTooltipEntry($"费用 ({SelectedDisplayCurrency})", FormatBarCostLine(conv), ChartSwatchRole.Cost, IsMuted: conv.Amount is null && !b.IsExplicitZero));
+                entries.Add(new ChartTooltipEntry(Loc.F("Usage.0057", SelectedDisplayCurrency), FormatBarCostLine(conv), ChartSwatchRole.Cost, IsMuted: conv.Amount is null && !b.IsExplicitZero));
         }
 
         var footerParts = new List<string>();
         if (b.IsAggregated) footerParts.Add(rangeTooltip);
-        if (unsplit) footerParts.Add("仅记录总 Token，未拆分输入/输出");
+        if (unsplit) footerParts.Add(Loc.T("Usage.0187"));
         if (converted is { } cost && BuildCostFooter(b.Costs, cost) is { } cf) footerParts.Add(cf);
         if (footerParts.Count == 0 && b.HasAnyRecord)
-            footerParts.Add("点击定位该日明细");
+            footerParts.Add(Loc.T("Usage.0152"));
 
         return new ChartTooltipModel(title, badge, entries, footerParts.Count > 0 ? string.Join(Environment.NewLine, footerParts) : null, IsWarningBadge: b.HasPartial || unsplit);
     }
@@ -3281,23 +3327,23 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var title = b.IsAggregated
             ? $"{b.Start:yyyy-MM-dd} ~ {b.End:yyyy-MM-dd}"
             : $"{b.Start:yyyy-MM-dd} (UTC)";
-        var badge = b.IsAggregated ? "按周聚合" : !b.HasAnyRecord ? "无记录" : b.HasPartial ? "部分数据" : (showRuns ? "运行" : "回合");
+        var badge = b.IsAggregated ? Loc.T("Usage.0185") : !b.HasAnyRecord ? Loc.T("Usage.0135") : b.HasPartial ? Loc.T("Usage.0106") : (showRuns ? Loc.T("Usage.0188") : Loc.T("Usage.0100"));
 
         var entries = new List<ChartTooltipEntry>
         {
-            new("对话回合", b.TurnCount.ToString("N0", CultureInfo.InvariantCulture), showRuns ? ChartSwatchRole.Neutral : ChartSwatchRole.AccentStrong,
-                "回合", IsMuted: b.TurnCount == 0 && !b.HasAnyRecord, IsEmphasized: !showRuns),
-            new("运行次数", b.RunCount.ToString("N0", CultureInfo.InvariantCulture), showRuns ? ChartSwatchRole.AccentStrong : ChartSwatchRole.Neutral,
-                "次", IsMuted: b.RunCount == 0 && !b.HasAnyRecord, IsEmphasized: showRuns)
+            new(Loc.T("Usage.0182"), b.TurnCount.ToString("N0", CultureInfo.InvariantCulture), showRuns ? ChartSwatchRole.Neutral : ChartSwatchRole.AccentStrong,
+                Loc.T("Usage.0100"), IsMuted: b.TurnCount == 0 && !b.HasAnyRecord, IsEmphasized: !showRuns),
+            new(Loc.T("Usage.0183"), b.RunCount.ToString("N0", CultureInfo.InvariantCulture), showRuns ? ChartSwatchRole.AccentStrong : ChartSwatchRole.Neutral,
+                Loc.T("Usage.0150"), IsMuted: b.RunCount == 0 && !b.HasAnyRecord, IsEmphasized: showRuns)
         };
         if (b.HasAnyRecord)
         {
             var totText = FormatTooltipToken(b.TotalTokens, b.HasMissingTotal);
             var totDetail = b.TotalTokens is { } tv2 ? tv2.ToString("N0", CultureInfo.InvariantCulture) : null;
-            entries.Add(new("总 Token", totText, ChartSwatchRole.Input, totDetail, IsMuted: b.TotalTokens is null));
+            entries.Add(new(Loc.T("Usage.0056"), totText, ChartSwatchRole.Input, totDetail, IsMuted: b.TotalTokens is null));
         }
 
-        var footer = b.IsAggregated ? rangeTooltip : b.HasAnyRecord ? "点击定位该日明细" : "该日无活动记录";
+        var footer = b.IsAggregated ? rangeTooltip : b.HasAnyRecord ? Loc.T("Usage.0152") : Loc.T("Usage.0189");
         return new ChartTooltipModel(title, badge, entries, footer, IsWarningBadge: b.HasPartial);
     }
 
@@ -3312,15 +3358,15 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var entries = new List<ChartTooltipEntry>();
         AppendTokenEntries(entries, totals.InputTokens.Value, totals.OutputTokens.Value, totals.TotalTokens.Value,
             IsIncomplete(totals.InputTokens), IsIncomplete(totals.OutputTokens), IsIncomplete(totals.TotalTokens), zero);
-        entries.Add(new("回合 / 运行", $"{totals.TurnCount:N0} / {totals.RunCount:N0}", ChartSwatchRole.AccentStrong, "次"));
-        entries.Add(new($"费用 ({SelectedDisplayCurrency})", FormatBarCostLine(converted), ChartSwatchRole.Cost, IsMuted: converted.Amount is null && !zero));
+        entries.Add(new(Loc.T("Usage.0149"), $"{totals.TurnCount:N0} / {totals.RunCount:N0}", ChartSwatchRole.AccentStrong, Loc.T("Usage.0150")));
+        entries.Add(new(Loc.F("Usage.0057", SelectedDisplayCurrency), FormatBarCostLine(converted), ChartSwatchRole.Cost, IsMuted: converted.Amount is null && !zero));
         if (convertedLifetime is not null)
-            entries.Add(new("终身累计", convertedLifetime.DisplayWithCurrencyText, ChartSwatchRole.Neutral, "跨筛选期", IsMuted: convertedLifetime.Amount is null));
+            entries.Add(new(Loc.T("Usage.0190"), convertedLifetime.DisplayWithCurrencyText, ChartSwatchRole.Neutral, Loc.T("Usage.0191"), IsMuted: convertedLifetime.Amount is null));
 
         var footerParts = new List<string>();
         if (BuildCostFooter(totals.CostByCurrency, converted) is { } cf) footerParts.Add(cf);
-        if (totals.TotalTokens.Quality == "estimated") footerParts.Add("Token 口径含估算值");
-        if (totals.MissingDimensions.Count > 0) footerParts.Add($"缺失：{string.Join("、", totals.MissingDimensions.Select(TranslateDimension))}");
+        if (totals.TotalTokens.Quality == "estimated") footerParts.Add(Loc.T("Usage.0192"));
+        if (totals.MissingDimensions.Count > 0) footerParts.Add(Loc.F("Usage.0193", string.Join("、", totals.MissingDimensions.Select(TranslateDimension))));
         return new ChartTooltipModel(
             title,
             badge,
@@ -3333,8 +3379,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
         metric.Value is null || metric.Completeness != "complete";
 
     private static string FormatTooltipToken(long? value, bool incomplete, bool explicitZero = false) =>
-        value is { } tokens ? MetricText.Readable(tokens) + (incomplete ? "（部分）" : string.Empty)
-            : explicitZero ? "0" : "未知";
+        value is { } tokens ? MetricText.Readable(tokens) + (incomplete ? Loc.T("Member.0003") : string.Empty)
+            : explicitZero ? "0" : Loc.T("Update.0057");
 
     private static void AppendTokenEntries(
         List<ChartTooltipEntry> entries,
@@ -3360,9 +3406,9 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var totText = FormatTooltipToken(totalTokens, hasMissingTotal, explicitZero);
         var totDetail = totalTokens is { } tv2 && tv2 > 0 ? tv2.ToString("N0", CultureInfo.InvariantCulture) : null;
 
-        entries.Add(new ChartTooltipEntry("输入", inText, ChartSwatchRole.Input, inPct, IsMuted: inputTokens is null && !explicitZero));
-        entries.Add(new ChartTooltipEntry("输出", outText, ChartSwatchRole.Output, outPct, IsMuted: outputTokens is null && !explicitZero));
-        entries.Add(new ChartTooltipEntry("总 Token", totText, ChartSwatchRole.Neutral, totDetail, IsMuted: totalTokens is null && !explicitZero, IsEmphasized: true));
+        entries.Add(new ChartTooltipEntry(Loc.T("Usage.0002"), inText, ChartSwatchRole.Input, inPct, IsMuted: inputTokens is null && !explicitZero));
+        entries.Add(new ChartTooltipEntry(Loc.T("Usage.0003"), outText, ChartSwatchRole.Output, outPct, IsMuted: outputTokens is null && !explicitZero));
+        entries.Add(new ChartTooltipEntry(Loc.T("Usage.0056"), totText, ChartSwatchRole.Neutral, totDetail, IsMuted: totalTokens is null && !explicitZero, IsEmphasized: true));
     }
 
     private static string? BuildCostFooter(IReadOnlyList<UsageDashboardCostSummary> rawCosts, CurrencyConversionResult converted)
@@ -3371,10 +3417,10 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var originals = string.Join(" + ", rawCosts.OrderBy(c => c.Currency, StringComparer.Ordinal)
             .Select(c => ReceiverCostText.CostValue(c.Currency, c.Amount)));
         if (converted.UsedExchangeRate && converted.Snapshot is { } snap)
-            return $"原币 {originals} · {snap.Source} {snap.RateDate:yyyy-MM-dd}";
+            return Loc.F("Usage.0194", originals, snap.Source, snap.RateDate);
         if (converted.IsMissingRate && converted.MissingRateCurrencies.Count > 0)
-            return $"原币 {originals} · 缺 {string.Join("/", converted.MissingRateCurrencies)}→{converted.TargetCurrency} 汇率";
-        return $"原币 {originals}";
+            return Loc.F("Usage.0195", originals, string.Join("/", converted.MissingRateCurrencies), converted.TargetCurrency);
+        return Loc.F("Usage.0196", originals);
     }
 
     private IReadOnlyList<UsageFlatIndicatorRow> BuildFlatIndicators(UsageDashboardView v)
@@ -3382,27 +3428,27 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var rows = new List<UsageFlatIndicatorRow>();
 
         var splitValue = v.InputTokens.Value is not null && v.OutputTokens.Value is not null
-            ? $"输入 {SummaryInputTokens.PrimaryText}（{SummaryInputPercentText}） · 输出 {SummaryOutputTokens.PrimaryText}（{SummaryOutputPercentText}）"
-            : $"输入 {SummaryInputTokens.PrimaryText} · 输出 {SummaryOutputTokens.PrimaryText}";
+            ? Loc.F("Usage.0197", SummaryInputTokens.PrimaryText, SummaryInputPercentText, SummaryOutputTokens.PrimaryText, SummaryOutputPercentText)
+            : Loc.F("Usage.0091", SummaryInputTokens.PrimaryText, SummaryOutputTokens.PrimaryText);
         var splitBadge = v.InputTokens.Value is null || v.OutputTokens.Value is null
-            ? "部分未知"
-            : IsExplicitZeroUsage(v) ? "零用量" : null;
+            ? Loc.T("Usage.0198")
+            : IsExplicitZeroUsage(v) ? Loc.T("Usage.0108") : null;
         rows.Add(new UsageFlatIndicatorRow(
-            "输入 / 输出拆分",
+            Loc.T("Usage.0199"),
             splitValue,
             splitBadge,
-            $"精确值：{SummaryInputTokens.ExactText} / {SummaryOutputTokens.ExactText}",
+            Loc.F("Usage.0200", SummaryInputTokens.ExactText, SummaryOutputTokens.ExactText),
             $"{SummaryInputTokens.TooltipText}\n{SummaryOutputTokens.TooltipText}"));
 
         var lifetimeVal = SummaryLifetimeCosts.Count > 0
             ? string.Join(" · ", SummaryLifetimeCosts.Select(c => c.DisplayText))
-            : "暂无已记录的终身估算费用（未知）";
+            : Loc.T("Usage.0201");
         rows.Add(new UsageFlatIndicatorRow(
-            "历史终身估算累计",
+            Loc.T("Usage.0202"),
             lifetimeVal,
-            "跨筛选期",
+            Loc.T("Usage.0191"),
             SummaryLifetimeFallbackText,
-            "仅随所选好友变化，不受时间范围与模型筛选影响"));
+            Loc.T("Usage.0115")));
 
         if (v.Performance is { } perf)
         {
@@ -3411,48 +3457,48 @@ public sealed class UsageDashboardViewModel : ObservableObject
             {
                 hasAnySample = true;
                 rows.Add(new UsageFlatIndicatorRow(
-                    "平均整轮耗时（含工具 / 审批 / 等待）",
+                    Loc.T("Usage.0203"),
                     FormatDurationMs(turnMs),
-                    $"{perf.TurnDurationSampleCount} 样本",
-                    "按含工具与等待在内的完整交互轮次统计",
+                    Loc.F("Usage.0204", perf.TurnDurationSampleCount),
+                    Loc.T("Usage.0205"),
                     null));
             }
             if (perf.AverageRunDurationMs is { } runMs && perf.RunDurationSampleCount > 0)
             {
                 hasAnySample = true;
                 rows.Add(new UsageFlatIndicatorRow(
-                    "平均任务耗时",
+                    Loc.T("Usage.0206"),
                     FormatDurationMs(runMs),
-                    $"{perf.RunDurationSampleCount} 样本",
-                    "仅包含具可靠起止时间的 Run",
+                    Loc.F("Usage.0204", perf.RunDurationSampleCount),
+                    Loc.T("Usage.0207"),
                     null));
             }
             foreach (var tp in perf.OutputThroughput)
             {
                 if (tp.SampleCount <= 0) continue;
                 hasAnySample = true;
-                var scope = tp.Scope == "run" ? "Run" : "回合";
+                var scope = tp.Scope == "run" ? "Run" : Loc.T("Usage.0100");
                 var rate = tp.TokensPerSecond == 0 ? "0 tok/s" : $"{tp.TokensPerSecond.ToString("0.#", CultureInfo.InvariantCulture)} tok/s";
                 rows.Add(new UsageFlatIndicatorRow(
-                    $"完成轮次输出吞吐（{scope}）",
+                    Loc.F("Usage.0208", scope),
                     rate,
-                    $"{tp.SampleCount} 样本 · {tp.Quality}",
+                    Loc.F("Usage.0209", tp.SampleCount, tp.Quality),
                     $"{tp.TimingBasis} / {tp.TokenBasis}",
                     null));
             }
             if (!hasAnySample)
             {
                 rows.Add(new UsageFlatIndicatorRow(
-                    "耗时与输出吞吐",
-                    "暂无可用耗时与吞吐样本",
-                    "无样本",
-                    "缺少可配对耗时或输出 Token 的样本时不推算 0 tok/s",
+                    Loc.T("Usage.0210"),
+                    Loc.T("Usage.0211"),
+                    Loc.T("Usage.0212"),
+                    Loc.T("Usage.0213"),
                     null));
             }
         }
 
         rows.Add(new UsageFlatIndicatorRow(
-            "统计完整性与来源",
+            Loc.T("Usage.0214"),
             SummaryCompletenessText,
             string.IsNullOrWhiteSpace(SummaryCompletenessTag) ? null : SummaryCompletenessTag,
             FormatSources(v.Sources),
@@ -3466,21 +3512,21 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var costs = BuildCurrencyChips(v.CostByCurrency);
         var life = BuildCurrencyChips(v.LifetimeCostByCurrency);
         return new UsageDrilldownDetail(
-            "汇总",
-            IsSingleFriendSelected ? SelectedFriend.DisplayName : "团队已登记好友汇总",
-            $"{TimeWindowBadge} · {v.Friends.Count} 位好友 · {v.ByModel.Count} 个模型",
+            Loc.T("Usage.0215"),
+            IsSingleFriendSelected ? SelectedFriend.DisplayName : Loc.T("Usage.0216"),
+            Loc.F("Usage.0217", TimeWindowBadge, v.Friends.Count, v.ByModel.Count),
             SummaryTotalTokens,
             SummaryInputTokens,
             SummaryOutputTokens,
-            $"{v.TurnCount} 回合",
-            $"{v.RunCount} 运行",
+            Loc.F("Usage.0128", v.TurnCount),
+            Loc.F("Usage.0218", v.RunCount),
             FormatCompleteness(v.Completeness, []),
             v.Completeness,
             FormatMissingDimensions(v.MissingDimensions),
             costs,
             costs.Count == 0 ? SummaryCostFallbackText : null,
             life,
-            life.Count > 0 ? "终身累计仅随好友范围变化，不受时间或模型筛选影响" : "暂无历史终身费用记录",
+            life.Count > 0 ? Loc.T("Usage.0219") : Loc.T("Usage.0220"),
             FormatSources(v.Sources),
             FormatPerformanceNullable(v.Performance),
             null, null, null);
@@ -3491,31 +3537,32 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var costs = BuildCurrencyChips(f.CostByCurrency);
         var life = BuildCurrencyChips(f.LifetimeCostByCurrency);
         var zero = IsExplicitZeroUsage(f);
-        var quickLabel = SelectedFriend.AgentId == f.AgentId ? "恢复全部" : "仅看此好友";
+        var quickLabel = SelectedFriend.AgentId == f.AgentId ? Loc.T("Usage.0221") : Loc.T("Usage.0222");
         var targetAgent = SelectedFriend.AgentId == f.AgentId ? (Guid?)null : f.AgentId;
-        var extra = f.IsClone ? "分支克隆好友 · " : string.Empty;
-        var modelInfo = f.ByModel.Count > 0 ? $"{f.ByModel.Count} 个模型" : "暂无模型分项";
+        var extra = f.IsClone ? Loc.T("Usage.0223") : string.Empty;
+        var modelInfo = f.ByModel.Count > 0 ? Loc.F("Usage.0224", f.ByModel.Count) : Loc.T("Usage.0225");
         return new UsageDrilldownDetail(
-            "按好友",
+            Loc.T("Usage.0062"),
             f.Name,
             $"{extra}{modelInfo} · {TimeWindowBadge}",
-            FormatTokenMetric("总 Token", f.TotalTokens, f.TurnCount, f.RunCount, f.Completeness),
-            FormatTokenMetric("输入 Token", f.InputTokens, f.TurnCount, f.RunCount, f.Completeness),
-            FormatTokenMetric("输出 Token", f.OutputTokens, f.TurnCount, f.RunCount, f.Completeness),
-            $"{f.TurnCount} 回合",
-            $"{f.RunCount} 运行",
+            FormatTokenMetric(Loc.T("Usage.0056"), f.TotalTokens, f.TurnCount, f.RunCount, f.Completeness),
+            FormatTokenMetric(Loc.T("Usage.0008"), f.InputTokens, f.TurnCount, f.RunCount, f.Completeness),
+            FormatTokenMetric(Loc.T("Usage.0009"), f.OutputTokens, f.TurnCount, f.RunCount, f.Completeness),
+            Loc.F("Usage.0128", f.TurnCount),
+            Loc.F("Usage.0218", f.RunCount),
             FormatCompleteness(f.Completeness, []),
             f.Completeness,
             FormatMissingDimensions(f.MissingDimensions),
             costs,
-            costs.Count == 0 ? (zero ? "零用量（本期已记录 0 用量）" : "价格未知（未配置模型单价或缺少费用维度）") : null,
+            costs.Count == 0 ? (zero ? Loc.T("Usage.0226") : Loc.T("Usage.0227")) : null,
             life,
-            life.Count > 0 ? "该好友历史终身累计（独立于时间与模型筛选）" : "该好友暂无终身估算费用（未知）",
+            life.Count > 0 ? Loc.T("Usage.0228") : Loc.T("Usage.0229"),
             FormatSources(f.Sources),
             FormatPerformanceNullable(f.Performance),
             quickLabel,
             targetAgent,
-            null);
+            null,
+            IsFriendScope: true);
     }
 
     private UsageDrilldownDetail BuildModelDetail(UsageDashboardModelView m)
@@ -3529,24 +3576,24 @@ public sealed class UsageDashboardViewModel : ObservableObject
             && string.Equals(activeModelProvider, targetProvider, StringComparison.Ordinal);
 
         return new UsageDrilldownDetail(
-            "按模型",
+            Loc.T("Usage.0063"),
             label,
-            m.ModelUnknown ? "未关联具体模型 ID 的回合或运行汇总" : $"模型提供方：{m.Provider ?? "未指定"} · {TimeWindowBadge}",
-            FormatTokenMetric("总 Token", m.TotalTokens, m.TurnCount, m.RunCount, m.Completeness),
-            FormatTokenMetric("输入 Token", m.InputTokens, m.TurnCount, m.RunCount, m.Completeness),
-            FormatTokenMetric("输出 Token", m.OutputTokens, m.TurnCount, m.RunCount, m.Completeness),
-            $"{m.TurnCount} 回合",
-            $"{m.RunCount} 运行",
+            m.ModelUnknown ? Loc.T("Usage.0230") : Loc.F("Usage.0232", m.Provider ?? Loc.T("Usage.0231"), TimeWindowBadge),
+            FormatTokenMetric(Loc.T("Usage.0056"), m.TotalTokens, m.TurnCount, m.RunCount, m.Completeness),
+            FormatTokenMetric(Loc.T("Usage.0008"), m.InputTokens, m.TurnCount, m.RunCount, m.Completeness),
+            FormatTokenMetric(Loc.T("Usage.0009"), m.OutputTokens, m.TurnCount, m.RunCount, m.Completeness),
+            Loc.F("Usage.0128", m.TurnCount),
+            Loc.F("Usage.0218", m.RunCount),
             FormatCompleteness(m.Completeness, []),
             m.Completeness,
             FormatMissingDimensions(m.MissingDimensions),
             costs,
-            costs.Count == 0 ? (zero ? "零用量（该模型本期无费用产生）" : "价格未知（该模型暂无对应单价表）") : null,
+            costs.Count == 0 ? (zero ? Loc.T("Usage.0233") : Loc.T("Usage.0234")) : null,
             [],
             null,
             FormatSources(m.Sources),
             FormatPerformanceNullable(m.Performance),
-            targetModelId is null ? null : (isAlreadyFiltered ? "取消模型筛选" : "仅看此模型"),
+            targetModelId is null ? null : (isAlreadyFiltered ? Loc.T("Usage.0235") : Loc.T("Usage.0236")),
             null,
             isAlreadyFiltered ? (null, null) : (targetProvider, targetModelId));
     }
@@ -3555,24 +3602,24 @@ public sealed class UsageDashboardViewModel : ObservableObject
     {
         var costs = BuildCurrencyChips(d.CostByCurrency);
         var zero = IsExplicitZeroUsage(d);
-        var title = d.DateUnknown ? "日期未知记录" : $"{d.Date:yyyy-MM-dd} (UTC)";
+        var title = d.DateUnknown ? Loc.T("Usage.0237") : $"{d.Date:yyyy-MM-dd} (UTC)";
         var sub = d.DateUnknown
-            ? "旧版本未写入时间戳的记录（仅在选择“全部历史”时纳入聚合）"
-            : "按 UTC 自然日切分统计 · 仅含当前所选好友与模型筛选范围";
+            ? Loc.T("Usage.0238")
+            : Loc.T("Usage.0239");
         return new UsageDrilldownDetail(
-            d.DateUnknown ? "未归属日期" : "UTC 单日明细",
+            d.DateUnknown ? Loc.T("Usage.0240") : Loc.T("Usage.0241"),
             title,
             sub,
-            FormatTokenMetric("总 Token", d.TotalTokens, d.TurnCount, d.RunCount, d.Completeness),
-            FormatTokenMetric("输入 Token", d.InputTokens, d.TurnCount, d.RunCount, d.Completeness),
-            FormatTokenMetric("输出 Token", d.OutputTokens, d.TurnCount, d.RunCount, d.Completeness),
-            $"{d.TurnCount} 回合",
-            $"{d.RunCount} 运行",
+            FormatTokenMetric(Loc.T("Usage.0056"), d.TotalTokens, d.TurnCount, d.RunCount, d.Completeness),
+            FormatTokenMetric(Loc.T("Usage.0008"), d.InputTokens, d.TurnCount, d.RunCount, d.Completeness),
+            FormatTokenMetric(Loc.T("Usage.0009"), d.OutputTokens, d.TurnCount, d.RunCount, d.Completeness),
+            Loc.F("Usage.0128", d.TurnCount),
+            Loc.F("Usage.0218", d.RunCount),
             FormatCompleteness(d.Completeness, []),
             d.Completeness,
             FormatMissingDimensions(d.MissingDimensions),
             costs,
-            costs.Count == 0 ? (zero ? "零用量（当日已记录 0 用量）" : "价格未知（当日部分或全部调用未匹配单价）") : null,
+            costs.Count == 0 ? (zero ? Loc.T("Usage.0242") : Loc.T("Usage.0243")) : null,
             [],
             null,
             FormatSources(d.Sources),
@@ -3590,7 +3637,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
             SelectedFriend = FriendOptions.FirstOrDefault(o => o.AgentId == friendId) ?? FriendOptions[0];
             return;
         }
-        if (detail.ScopeBadge == "按好友" && SelectedFriend.AgentId is not null)
+        if (detail.IsFriendScope && SelectedFriend.AgentId is not null)
         {
             SelectedFriend = FriendOptions[0];
             return;
@@ -3598,48 +3645,48 @@ public sealed class UsageDashboardViewModel : ObservableObject
         if (detail.FilterModel is { } modelTuple)
         {
             var label = modelTuple.ModelId == UsageDashboardQuery.UnknownModelId
-                ? "模型未知"
+                ? Loc.T("Usage.0124")
                 : string.IsNullOrWhiteSpace(modelTuple.Provider) ? modelTuple.ModelId : $"{modelTuple.Provider} / {modelTuple.ModelId}";
             await SetModelFilterAsync(modelTuple.Provider, modelTuple.ModelId, label);
         }
     }
 
     private static UsageMetricDisplay EmptyUnknown(string label) =>
-        new("用量未知", "未知", "用量未知", true, false, false, $"{label}：尚未加载或暂无数据");
+        new(Loc.T("Usage.0107"), Loc.T("Update.0057"), Loc.T("Usage.0107"), true, false, false, Loc.F("Usage.0244", label));
 
     private static UsageMetricDisplay FormatTokenMetric(string label, UsageMetricSummary metric, long turnCount, long runCount, string scopeCompleteness)
     {
         var qualityLabel = metric.Quality switch
         {
-            "reported" => "接入端上报",
-            "estimated" => "估算",
-            _ => "未知"
+            "reported" => Loc.T("Usage.0245"),
+            "estimated" => Loc.T("Ui.0099"),
+            _ => Loc.T("Update.0057")
         };
         var isPartial = metric.Completeness == "partial" || scopeCompleteness == "partial";
 
         if (metric.Value is not { } value)
         {
             var hint = metric.Quality == "unknown" && turnCount == 0 && runCount == 0
-                ? "尚未记录有效 Token 用量"
-                : "上游未上报可汇总的 Token 数值";
-            return new UsageMetricDisplay("用量未知", "未知", "用量未知", true, isPartial, false, $"{label}：{hint}");
+                ? Loc.T("Usage.0246")
+                : Loc.T("Usage.0247");
+            return new UsageMetricDisplay(Loc.T("Usage.0107"), Loc.T("Update.0057"), Loc.T("Usage.0107"), true, isPartial, false, $"{label}：{hint}");
         }
 
         if (value == 0)
         {
             if (metric.Completeness == "complete" && !isPartial)
-                return new UsageMetricDisplay("0（零用量）", "0", "零用量", false, false, true, $"{label}：明确记录为 0（{qualityLabel}）");
+                return new UsageMetricDisplay(Loc.T("Usage.0157"), "0", Loc.T("Usage.0108"), false, false, true, Loc.F("Usage.0248", label, qualityLabel));
             if (isPartial)
-                return new UsageMetricDisplay("0（部分）", "0", "部分数据", false, true, false, $"{label}：已上报部分为 0，存在未覆盖记录");
-            return new UsageMetricDisplay("用量未知", "未知", "用量未知", true, false, false, $"{label}：暂无可靠统计");
+                return new UsageMetricDisplay(Loc.T("Usage.0249"), "0", Loc.T("Usage.0106"), false, true, false, Loc.F("Usage.0250", label));
+            return new UsageMetricDisplay(Loc.T("Usage.0107"), Loc.T("Update.0057"), Loc.T("Usage.0107"), true, false, false, Loc.F("Usage.0251", label));
         }
 
         var readable = MetricText.Readable(value);
-        var prefix = metric.Quality == "estimated" ? "约 " : string.Empty;
+        var prefix = metric.Quality == "estimated" ? Loc.T("Usage.0252") : string.Empty;
         var primary = prefix + readable;
         var exact = value.ToString("N0", CultureInfo.InvariantCulture);
-        var stateTag = isPartial ? "部分数据" : metric.Quality == "estimated" ? "估算" : null;
-        var tooltip = $"{label}：{exact} tokens（{qualityLabel}；{(isPartial ? "部分数据" : "已完整汇总")}）";
+        var stateTag = isPartial ? Loc.T("Usage.0106") : metric.Quality == "estimated" ? Loc.T("Ui.0099") : null;
+        var tooltip = $"{label}：{exact} tokens（{qualityLabel}；{(isPartial ? Loc.T("Usage.0106") : Loc.T("Usage.0253"))}）";
         return new UsageMetricDisplay(primary, exact, stateTag, false, isPartial, false, tooltip);
     }
 
@@ -3650,11 +3697,11 @@ public sealed class UsageDashboardViewModel : ObservableObject
         foreach (var cost in costs.OrderBy(c => c.Currency, StringComparer.Ordinal))
         {
             var amountText = ReceiverCostText.CostValue(cost.Currency, cost.Amount);
-            var qTag = cost.Completeness == "partial" ? "部分" : cost.Quality == "reported" ? "上报" : "估算";
+            var qTag = cost.Completeness == "partial" ? Loc.T("Ui.0097") : cost.Quality == "reported" ? Loc.T("Ui.0098") : Loc.T("Ui.0099");
             var updated = cost.UpdatedAt?.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
             var display = $"{amountText}（{qTag}）";
-            var tip = $"{amountText} · 口径：{cost.Quality} · 完整性：{cost.Completeness} · 来源：{cost.Source}"
-                + (updated is not null ? $" · 更新：{updated}" : string.Empty);
+            var tip = Loc.F("Usage.0254", amountText, cost.Quality, cost.Completeness, cost.Source)
+                + (updated is not null ? Loc.F("Usage.0255", updated) : string.Empty);
             list.Add(new UsageCurrencyChip(cost.Currency, amountText, display, qTag, cost.Source, updated, tip));
         }
         return list;
@@ -3666,15 +3713,15 @@ public sealed class UsageDashboardViewModel : ObservableObject
     private static string FormatCostInline(IReadOnlyList<UsageDashboardCostSummary> costs, bool explicitZero, string completeness)
     {
         if (costs.Count == 0)
-            return explicitZero ? "零用量" : "价格未知";
+            return explicitZero ? Loc.T("Usage.0108") : Loc.T("Usage.0256");
         var formatted = string.Join(" · ", costs.OrderBy(c => c.Currency, StringComparer.Ordinal)
             .Select(c => ReceiverCostText.CostValue(c.Currency, c.Amount)));
-        return completeness == "partial" ? $"{formatted}（部分）" : formatted;
+        return completeness == "partial" ? Loc.F("Usage.0134", formatted) : formatted;
     }
 
     private static string FormatLifetimeInline(IReadOnlyList<UsageDashboardCostSummary> costs)
     {
-        if (costs.Count == 0) return "未知";
+        if (costs.Count == 0) return Loc.T("Update.0057");
         return string.Join(" · ", costs.OrderBy(c => c.Currency, StringComparer.Ordinal)
             .Select(c => ReceiverCostText.CostValue(c.Currency, c.Amount)));
     }
@@ -3686,52 +3733,52 @@ public sealed class UsageDashboardViewModel : ObservableObject
         UsageDashboardTotals totals,
         CurrencyConversionResult? convertedCost = null)
     {
-        if (IsExplicitZeroUsage(totals)) return "零用量";
+        if (IsExplicitZeroUsage(totals)) return Loc.T("Usage.0108");
         if (completeness == "partial" || convertedCost is { IsPartial: true } || (convertedCost is { IsMissingRate: true } && tokens.Value is not null))
-            return "部分";
-        if (tokens.Value is null && (costs.Count == 0 || convertedCost?.Amount is null)) return "未知";
-        if (tokens.Value is null) return "未知";
-        if (costs.Count == 0 && totals.MissingDimensions.Contains("cost", StringComparer.Ordinal)) return "未知";
+            return Loc.T("Ui.0097");
+        if (tokens.Value is null && (costs.Count == 0 || convertedCost?.Amount is null)) return Loc.T("Update.0057");
+        if (tokens.Value is null) return Loc.T("Update.0057");
+        if (costs.Count == 0 && totals.MissingDimensions.Contains("cost", StringComparer.Ordinal)) return Loc.T("Update.0057");
         return null;
     }
 
     private static string ModelLabel(UsageDashboardModelView model) =>
         model.ModelUnknown || string.IsNullOrWhiteSpace(model.ModelId)
-            ? "模型未知"
+            ? Loc.T("Usage.0124")
             : string.IsNullOrWhiteSpace(model.Provider) ? model.ModelId! : $"{model.Provider} / {model.ModelId}";
 
     private static string FormatCompleteness(string completeness, IReadOnlyList<string> missingDimensions)
     {
         var baseLabel = completeness switch
         {
-            "complete" => "数据完整",
-            "partial" => "部分数据（包含未完整统计项）",
-            _ => "数据未知"
+            "complete" => Loc.T("Usage.0110"),
+            "partial" => Loc.T("Usage.0257"),
+            _ => Loc.T("Usage.0111")
         };
         return missingDimensions.Count > 0
-            ? $"{baseLabel} · 缺失维度：{string.Join("、", missingDimensions.Select(TranslateDimension))}"
+            ? Loc.F("Usage.0258", baseLabel, string.Join("、", missingDimensions.Select(TranslateDimension)))
             : baseLabel;
     }
 
     private static string? FormatMissingDimensions(IReadOnlyList<string> missingDimensions) =>
-        missingDimensions.Count == 0 ? null : $"缺失维度：{string.Join("、", missingDimensions.Select(TranslateDimension))}";
+        missingDimensions.Count == 0 ? null : Loc.F("Usage.0259", string.Join("、", missingDimensions.Select(TranslateDimension)));
 
     private static string TranslateDimension(string dim) => dim switch
     {
-        "usage" => "Token 用量",
-        "cost" => "费用单价",
-        "model" => "模型标识",
-        "date" => "时间戳",
+        "usage" => Loc.T("Usage.0260"),
+        "cost" => Loc.T("Usage.0261"),
+        "model" => Loc.T("Usage.0262"),
+        "date" => Loc.T("Usage.0263"),
         _ => dim
     };
 
     private static string? FormatSources(IReadOnlyList<string> sources) =>
-        sources.Count == 0 ? null : $"来源：{string.Join(" · ", sources.Select(s => s switch
+        sources.Count == 0 ? null : Loc.F("Usage.0265", string.Join(" · ", sources.Select(s => s switch
         {
-            "receiver_usage_ledger" => "接收端用量账本",
-            "run_telemetry" => "运行遥测",
+            "receiver_usage_ledger" => Loc.T("Usage.0264"),
+            "run_telemetry" => Loc.T("Usage.0094"),
             _ => s
-        }))}";
+        })));
 
     private static string? FormatPerformanceNullable(UsageDashboardPerformanceView? perf) =>
         perf is null ? null : FormatPerformance(perf);
@@ -3740,17 +3787,17 @@ public sealed class UsageDashboardViewModel : ObservableObject
     {
         var parts = new List<string>();
         if (perf.AverageTurnDurationMs is { } turnMs && perf.TurnDurationSampleCount > 0)
-            parts.Add($"平均整轮耗时（含工具/审批/等待）：{FormatDurationMs(turnMs)}（{perf.TurnDurationSampleCount} 样本）");
+            parts.Add(Loc.F("Usage.0266", FormatDurationMs(turnMs), perf.TurnDurationSampleCount));
         if (perf.AverageRunDurationMs is { } runMs && perf.RunDurationSampleCount > 0)
-            parts.Add($"平均任务耗时：{FormatDurationMs(runMs)}（{perf.RunDurationSampleCount} 样本）");
+            parts.Add(Loc.F("Usage.0267", FormatDurationMs(runMs), perf.RunDurationSampleCount));
         foreach (var tp in perf.OutputThroughput)
         {
             if (tp.SampleCount <= 0) continue;
-            var scope = tp.Scope == "run" ? "Run" : "回合";
+            var scope = tp.Scope == "run" ? "Run" : Loc.T("Usage.0100");
             var rate = tp.TokensPerSecond == 0 ? "0 tok/s" : $"{tp.TokensPerSecond.ToString("0.#", CultureInfo.InvariantCulture)} tok/s";
-            parts.Add($"吞吐（{scope}/{tp.TimingBasis}/{tp.TokenBasis}）：{rate}（{tp.SampleCount} 样本·{tp.Quality}）");
+            parts.Add(Loc.F("Usage.0268", scope, tp.TimingBasis, tp.TokenBasis, rate, tp.SampleCount, tp.Quality));
         }
-        return parts.Count > 0 ? string.Join(" · ", parts) : "暂无可用耗时与吞吐样本";
+        return parts.Count > 0 ? string.Join(" · ", parts) : Loc.T("Usage.0211");
     }
 
     private static string FormatDurationMs(double ms) => ms >= 1000.0

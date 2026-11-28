@@ -57,7 +57,15 @@ public sealed class GoogleDecisionsProvider : IDecisionProvider
         _transport = transport;
     }
 
-    public DecisionProviderTypeView Descriptor { get; } = new()
+    public DecisionProviderTypeView Descriptor => BuildDescriptor(HarnessHub.Application.Localization.RequestLanguageContext.Current);
+
+    private static readonly DecisionProviderTypeView EnglishDescriptor = BuildEnglishDescriptor();
+    private static readonly DecisionProviderTypeView ChineseDescriptor = BuildChineseDescriptor();
+
+    private static DecisionProviderTypeView BuildDescriptor(string? language) =>
+        HarnessHub.Contracts.Localization.HarnessLanguage.IsChinese(language) ? ChineseDescriptor : EnglishDescriptor;
+
+    private static DecisionProviderTypeView BuildEnglishDescriptor() => new()
     {
         TypeKey = ProviderTypeKey,
         DisplayName = "Google Decisions API",
@@ -97,6 +105,50 @@ public sealed class GoogleDecisionsProvider : IDecisionProvider
                     new DecisionProviderOption(DefaultModel, "Gemini Decision 1 (gemini-decision-1)")
                 ],
                 Description = "Closed-set decision model evaluating binary, choice, and score questions with zero output tokens."
+            }
+        ]
+    };
+
+    private static DecisionProviderTypeView BuildChineseDescriptor() => new()
+    {
+        TypeKey = ProviderTypeKey,
+        DisplayName = "Google Decisions API",
+        Experimental = true,
+        Description = "Google Gemini Decisions API（v1beta 预览版）。提交的任务文本与上下文会发送到 Google；数据使用方式取决于你的 Google AI Studio 计费方案。",
+        DocumentationUrl = DocumentationUrl,
+        DataTermsUrl = DataTermsUrl,
+        Capabilities = new DecisionProviderCapabilities
+        {
+            InputKinds = ["text"],
+            QuestionKinds = ["binary", "choice", "score"],
+            MaxQuestions = MaxQuestions,
+            MaxOptions = MaxChoices,
+            MaxScoreLevels = MaxScoreLevels,
+            ProvidesConfidence = true,
+            ProvidesProbabilities = true
+        },
+        Fields =
+        [
+            new DecisionProviderField
+            {
+                Key = ApiKeyField,
+                Label = "API 密钥",
+                Kind = "secret",
+                Required = true,
+                Description = "Google AI Studio API 密钥；仅在 Hub 服务端加密存储，并在请求头 x-goog-api-key 中发送。"
+            },
+            new DecisionProviderField
+            {
+                Key = ModelField,
+                Label = "模型",
+                Kind = "select",
+                Required = true,
+                DefaultValue = JsonSerializer.SerializeToElement(DefaultModel),
+                Options =
+                [
+                    new DecisionProviderOption(DefaultModel, "Gemini Decision 1 (gemini-decision-1)")
+                ],
+                Description = "固定集合裁决模型：以零输出 Token 评估二元判断、多选与评分问题。"
             }
         ]
     };

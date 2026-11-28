@@ -143,6 +143,7 @@ pending_delivery ─▶ received ─▶ applied | failed
 ### 13.1 能力与兼容
 
 - `meta.entries.interaction_approval_scopes=true`表示服务端支持本节字段与原生控制通道；业务外层`contract_version`仍为`1.0`。本节为协商后的可选扩展，旧请求缺省保持§2的一次批准含义。
+- 跨端展示元数据（`meta.entries.receiver_display_metadata=true` / `X-HarnessHub-Receiver-Display-Metadata: 1`）：`approval_options[]`可附带可选`description_key`、`description_detail`，`action`可附带可选`title_harness`、`summary_key`与`approval_body`；未协商该能力的调用方响应中省略这些字段。
 - Receiver只有看到此标志，且自己的工作区回执已ready，才发送`receiver_context/approval_options`。旧Hub不发送这些新字段、不尝试持续批准；旧Receiver的一次批准不自动升级。
 - 本批仅开放`native_session`，即**原生会话内该请求明确描述的范围**；不等于所有工具/命令/目录全部允许，不匹配展示文本的相似程度。持久命令规则、网络规则和全局权限不在本节中。
 - Receiver只提供经过其协议/版本验证、当前原生请求可回传的选项；字段不存在不推断为支持全部枚举。无可用会话选项时卡片继续一次批准，并解释原生端未提供已验证范围。

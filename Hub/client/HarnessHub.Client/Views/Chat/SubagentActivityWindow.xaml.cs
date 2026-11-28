@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using HarnessHub.Client.ViewModels.Background;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -156,7 +157,7 @@ public partial class SubagentActivityWindow : Window
         if (sender is not Button { DataContext: BackgroundTaskOperationItem { MessageId: { } messageId } }) return;
         if (jumpToMessage is not { } jump)
         {
-            JumpNoticeText.Text = "当前窗口无法定位原消息";
+            JumpNoticeText.Text = Loc.T("Chat.0782");
             JumpNoticeText.Visibility = Visibility.Visible;
             return;
         }
@@ -179,7 +180,7 @@ public partial class SubagentActivityWindow : Window
         {
             if (!closing && ReferenceEquals(jumpCts, cts))
             {
-                JumpNoticeText.Text = string.IsNullOrWhiteSpace(ex.Message) ? "无法定位原消息" : ex.Message;
+                JumpNoticeText.Text = string.IsNullOrWhiteSpace(ex.Message) ? Loc.T("Chat.0783") : ex.Message;
                 JumpNoticeText.Visibility = Visibility.Visible;
             }
         }
@@ -272,7 +273,7 @@ public partial class SubagentActivityWindow : Window
         }
 
         unseenAdditions += args.NewItems?.Count ?? 1;
-        NewActivityButton.Content = $"有 {unseenAdditions} 条新活动 · 回到最新";
+        NewActivityButton.Content = Loc.F("Chat.0516", unseenAdditions);
         NewActivityButton.Visibility = Visibility.Visible;
     }
 

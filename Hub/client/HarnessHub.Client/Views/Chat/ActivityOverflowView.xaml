@@ -2,6 +2,7 @@
      点击成员右侧进入执行详情、就地停止/继续；点头像 (OverflowWho) 查看/编辑资料，右键打开模型/重开原生会话，群聊可在此邀请好友。 -->
 <UserControl x:Class="HarnessHub.Client.Views.Chat.ActivityOverflowView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
@@ -77,13 +78,13 @@
                             behaviors:DoubleClick.Parameter="{Binding Member}"
                             ContextMenu="{StaticResource OverflowMemberMenu}"
                             AutomationProperties.Name="{Binding AccessibleName}"
-                            AutomationProperties.HelpText="Enter 查看好友资料与权限；双击弹出私聊；右键或 Shift+F10 切换模型与重开原生会话"
+                            AutomationProperties.HelpText="{loc:T Chat.0517}"
                             ToolTipOpening="OnMemberTipOpening" ToolTipService.InitialShowDelay="250" ToolTipService.ShowDuration="60000" ToolTipService.Placement="Right">
                         <Button.Command>
                             <Binding Path="ProfileClickCommand" ElementName="Root" />
                         </Button.Command>
                         <Button.ToolTip>
-                            <ToolTip Template="{StaticResource RuntimeCardTemplate}" controls:HoverCard.Hint="点击查看资料 · 右键可重开原生会话" />
+                            <ToolTip Template="{StaticResource RuntimeCardTemplate}" controls:HoverCard.Hint="{loc:T Chat.0518}" />
                         </Button.ToolTip>
                         <Grid Width="44" Height="44" behaviors:AvatarHover.IsEnabled="True">
                             <controls:ContextRing Thickness="3" Width="44" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -101,8 +102,8 @@
                         </Grid>
                     </Button>
                     <Button x:Name="OverflowRemoveMember" DockPanel.Dock="Right" Width="28" Height="28" Margin="2,0,2,0"
-                            VerticalAlignment="Center" Click="OnRemoveMemberClick" ToolTip="移出群聊"
-                            AutomationProperties.Name="{Binding Member.Name, StringFormat='将 {0} 移出群聊'}">
+                            VerticalAlignment="Center" Click="OnRemoveMemberClick" ToolTip="{loc:T Chat.0519}"
+                            AutomationProperties.Name="{loc:F Chat.0520, Path=Member.Name}">
                         <Button.Style>
                             <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
                                 <Setter Property="Visibility" Value="Collapsed" />
@@ -133,7 +134,7 @@
                             Click="OnRowDetailClick"
                             ContextMenu="{StaticResource OverflowMemberMenu}"
                             AutomationProperties.Name="{Binding AccessibleName}"
-                            AutomationProperties.HelpText="点击进入该好友的执行详情；右键查看更多会话操作"
+                            AutomationProperties.HelpText="{loc:T Chat.0521}"
                             ToolTip="{Binding TipText}">
                         <DockPanel>
                             <controls:HubIcon x:Name="DetailIcon" DockPanel.Dock="Right" Kind="PopOut" Width="12" Height="12" Margin="10,0,2,0" VerticalAlignment="Center"
@@ -221,7 +222,7 @@
 
     <Grid x:Name="OverflowRoot" Width="364" MinWidth="280" Margin="14,14,14,8" PreviewKeyDown="OnKeyDown"
           KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained"
-          AutomationProperties.Name="{Binding HeadingText, ElementName=Root, FallbackValue=全部成员}">
+          AutomationProperties.Name="{loc:Fallback Value={Binding HeadingText, ElementName=Root}, FallbackKey=Chat.0522}">
         <Border CornerRadius="{StaticResource MemberPanelRadius}" Background="{DynamicResource Brush.Card.Underlay}"
                 Effect="{DynamicResource Effect.Floating}" IsHitTestVisible="False"
                 Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource CollapsedWhen}}" />
@@ -238,7 +239,7 @@
                                 <Button x:Name="BackgroundTasksOpenButton" Style="{StaticResource IconButton}" Width="28" Height="28"
                                         Click="OnOpenBackgroundTasksClick"
                                         ToolTip="{Binding ButtonTip}" AutomationProperties.Name="{Binding ButtonTip}"
-                                        AutomationProperties.HelpText="切换到这个会话的后台任务列表">
+                                        AutomationProperties.HelpText="{loc:T Chat.0523}">
                                     <controls:HubIcon Kind="Tasks" Width="14" Height="14" />
                                 </Button>
                                 <Border x:Name="BackgroundTasksBadge" HorizontalAlignment="Right" VerticalAlignment="Top" MinWidth="16" Height="16" CornerRadius="8" Padding="3,0"
@@ -252,30 +253,30 @@
                             <!-- 2026-11-26 Decision API：仅群聊且服务支持 decision-api/1 时显示，单聊与旧服务隐藏 -->
                             <Button x:Name="DecisionRulesButton" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,4,0" VerticalAlignment="Center"
                                     Command="{Binding EffectiveHost.OpenDecisionRulesCommand, ElementName=Root}"
-                                    Click="OnDecisionRulesClick" ToolTip="Decision 调度规则" AutomationProperties.Name="Decision 调度规则"
-                                    AutomationProperties.HelpText="查看或编辑这个群聊的 Decision 调度规则，或从预设导入"
+                                    Click="OnDecisionRulesClick" ToolTip="{loc:T Chat.0524}" AutomationProperties.Name="{loc:T Chat.0524}"
+                                    AutomationProperties.HelpText="{loc:T Chat.0525}"
                                     Visibility="{Binding EffectiveShowsDecisionTool, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                 <controls:HubIcon Kind="Decision" Width="14" Height="14" />
                             </Button>
                             <Button x:Name="InviteButton" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,4,0" VerticalAlignment="Center"
                                     Command="{Binding EffectiveHost.OpenInviteCommand, ElementName=Root}"
-                                    Click="OnInviteClick" ToolTip="邀请好友" AutomationProperties.Name="邀请好友"
+                                    Click="OnInviteClick" ToolTip="{loc:T Chat.0526}" AutomationProperties.Name="{loc:T Chat.0526}"
                                     Visibility="{Binding EffectiveShowsGroupTools, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                 <controls:HubIcon Kind="Add" />
                             </Button>
                             <Button x:Name="OverflowMinimize" Style="{StaticResource IconButton}" Width="28" Height="28" VerticalAlignment="Center"
                                     Command="{x:Static SystemCommands.MinimizeWindowCommand}" Content="&#xE921;" FontFamily="{DynamicResource Font.Icon}" FontSize="12"
-                                    ToolTip="最小化" AutomationProperties.Name="最小化"
+                                    ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}"
                                     Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
                             <Button x:Name="OverflowClose" Style="{StaticResource IconButton}" Width="28" Height="28" VerticalAlignment="Center"
-                                    Click="OnCloseClick" ToolTip="关闭" AutomationProperties.Name="关闭"
+                                    Click="OnCloseClick" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}"
                                     Visibility="{Binding ShowsClose, ElementName=Root, Converter={StaticResource VisibleWhen}}">
                                 <controls:HubIcon Kind="Close" Width="12" Height="12" />
                             </Button>
                         </StackPanel>
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock x:Name="OverflowHeading" FontSize="13.5" FontWeight="SemiBold" FontFamily="{StaticResource Font.Display}"
-                                       Foreground="{DynamicResource Brush.Text}" Text="{Binding HeadingText, ElementName=Root, FallbackValue=全部成员}" />
+                                       Foreground="{DynamicResource Brush.Text}" Text="{loc:Fallback Value={Binding HeadingText, ElementName=Root}, FallbackKey=Chat.0522}" />
                         </StackPanel>
                     </DockPanel>
                     <Rectangle DockPanel.Dock="Top" Height="1" Fill="{DynamicResource Brush.Border}" />
@@ -306,7 +307,7 @@
                     </StackPanel>
                     <ScrollViewer x:Name="OverflowScroll" Style="{StaticResource DialogScrollViewer}" MaxHeight="360" Margin="6,4,4,8">
                         <ItemsControl x:Name="OverflowItems" ItemsSource="{Binding MemberRows, ElementName=Root}" ItemTemplate="{StaticResource OverflowFriendTemplate}"
-                                      Focusable="False" AutomationProperties.Name="{Binding HeadingText, ElementName=Root, FallbackValue=全部成员}" />
+                                      Focusable="False" AutomationProperties.Name="{loc:Fallback Value={Binding HeadingText, ElementName=Root}, FallbackKey=Chat.0522}" />
                     </ScrollViewer>
                 </DockPanel>
 

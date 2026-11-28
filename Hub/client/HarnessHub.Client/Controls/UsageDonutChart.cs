@@ -4,6 +4,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Input;
 using System.Windows.Media;
 using HarnessHub.Client.Presentation;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Controls;
 
@@ -193,7 +194,7 @@ public sealed class UsageDonutChart : FrameworkElement
         if (explicitModel is not null) return explicitModel;
 
         if (!lastValidSplit)
-            return new ChartTooltipModel("输入 / 输出占比", CaptionText, [new ChartTooltipEntry("总计", TotalText ?? "—", ChartSwatchRole.Neutral)]);
+            return new ChartTooltipModel(Loc.T("Usage.0007"), CaptionText, [new ChartTooltipEntry(Loc.T("Usage.0006"), TotalText ?? "—", ChartSwatchRole.Neutral)]);
 
         var total = InputValue + OutputValue;
         var inPct = (InputValue * 100d / total).ToString("0.0", CultureInfo.InvariantCulture) + "%";
@@ -201,28 +202,28 @@ public sealed class UsageDonutChart : FrameworkElement
         return part switch
         {
             DonutHoverPart.Input => new ChartTooltipModel(
-                "输入 Token",
+                Loc.T("Usage.0008"),
                 inPct,
                 [
-                    new ChartTooltipEntry("输入", MetricText.Readable((long)Math.Round(InputValue)), ChartSwatchRole.Input, inPct, IsEmphasized: true),
-                    new ChartTooltipEntry("输出", MetricText.Readable((long)Math.Round(OutputValue)), ChartSwatchRole.Output, outPct),
-                    new ChartTooltipEntry("总计", TotalText ?? "—", ChartSwatchRole.Neutral)
+                    new ChartTooltipEntry(Loc.T("Usage.0002"), MetricText.Readable((long)Math.Round(InputValue)), ChartSwatchRole.Input, inPct, IsEmphasized: true),
+                    new ChartTooltipEntry(Loc.T("Usage.0003"), MetricText.Readable((long)Math.Round(OutputValue)), ChartSwatchRole.Output, outPct),
+                    new ChartTooltipEntry(Loc.T("Usage.0006"), TotalText ?? "—", ChartSwatchRole.Neutral)
                 ]),
             DonutHoverPart.Output => new ChartTooltipModel(
-                "输出 Token",
+                Loc.T("Usage.0009"),
                 outPct,
                 [
-                    new ChartTooltipEntry("输出", MetricText.Readable((long)Math.Round(OutputValue)), ChartSwatchRole.Output, outPct, IsEmphasized: true),
-                    new ChartTooltipEntry("输入", MetricText.Readable((long)Math.Round(InputValue)), ChartSwatchRole.Input, inPct),
-                    new ChartTooltipEntry("总计", TotalText ?? "—", ChartSwatchRole.Neutral)
+                    new ChartTooltipEntry(Loc.T("Usage.0003"), MetricText.Readable((long)Math.Round(OutputValue)), ChartSwatchRole.Output, outPct, IsEmphasized: true),
+                    new ChartTooltipEntry(Loc.T("Usage.0002"), MetricText.Readable((long)Math.Round(InputValue)), ChartSwatchRole.Input, inPct),
+                    new ChartTooltipEntry(Loc.T("Usage.0006"), TotalText ?? "—", ChartSwatchRole.Neutral)
                 ]),
             _ => new ChartTooltipModel(
-                "输入 / 输出占比",
+                Loc.T("Usage.0007"),
                 null,
                 [
-                    new ChartTooltipEntry("输入", MetricText.Readable((long)Math.Round(InputValue)), ChartSwatchRole.Input, inPct),
-                    new ChartTooltipEntry("输出", MetricText.Readable((long)Math.Round(OutputValue)), ChartSwatchRole.Output, outPct),
-                    new ChartTooltipEntry("总计", TotalText ?? "—", ChartSwatchRole.Neutral)
+                    new ChartTooltipEntry(Loc.T("Usage.0002"), MetricText.Readable((long)Math.Round(InputValue)), ChartSwatchRole.Input, inPct),
+                    new ChartTooltipEntry(Loc.T("Usage.0003"), MetricText.Readable((long)Math.Round(OutputValue)), ChartSwatchRole.Output, outPct),
+                    new ChartTooltipEntry(Loc.T("Usage.0006"), TotalText ?? "—", ChartSwatchRole.Neutral)
                 ])
         };
     }

@@ -1,6 +1,7 @@
 <!-- 设置浮层：主题、Enter 发送与关闭方式，其余分类放在“全部设置”窗口。 -->
 <UserControl x:Class="HarnessHub.Client.Views.Shell.SettingsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              xmlns:settings="clr-namespace:HarnessHub.Client.Views.Settings">
@@ -9,28 +10,28 @@
         <StackPanel DataContext="{Binding Settings}">
             <DockPanel Margin="0,0,0,8">
                 <Button x:Name="CloseButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" FontSize="11"
-                        Content="&#xE711;" ToolTip="关闭（Esc）" AutomationProperties.Name="关闭设置"
+                        Content="&#xE711;" ToolTip="{loc:T Chat.0508}" AutomationProperties.Name="{loc:T Settings.0538}"
                         Command="{Binding DataContext.CloseSettingsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
-                <TextBlock Text="设置" Style="{StaticResource Text.Title}" VerticalAlignment="Center" />
+                <TextBlock Text="{loc:T Shell.0109}" Style="{StaticResource Text.Title}" VerticalAlignment="Center" />
             </DockPanel>
 
-            <TextBlock Text="主题" Style="{StaticResource Text.Section}" />
+            <TextBlock Text="{loc:T Settings.0422}" Style="{StaticResource Text.Section}" />
             <settings:ThemeSelector Margin="0,0,0,10" />
 
             <!-- 2026-11-24 Exia：快捷设置原透视玻璃位改为「显示输入框上方的好友状态」（透视玻璃保留在全部设置） -->
-            <CheckBox x:Name="ShowFriendActivityToggle" Style="{StaticResource ToggleSwitch}" Content="显示输入框上方的好友状态" IsChecked="{Binding ShowFriendActivity}" />
-            <TextBlock Text="关闭时一并收起好友状态与遮罩" Style="{StaticResource Text.Caption}" Margin="0,-2,0,12" TextWrapping="Wrap" />
+            <CheckBox x:Name="ShowFriendActivityToggle" Style="{StaticResource ToggleSwitch}" Content="{loc:T Settings.0431}" IsChecked="{Binding ShowFriendActivity}" />
+            <TextBlock Text="{loc:T Settings.0539}" Style="{StaticResource Text.Caption}" Margin="0,-2,0,12" TextWrapping="Wrap" />
 
-            <CheckBox Style="{StaticResource ToggleSwitch}" Content="Enter 直接发送" IsChecked="{Binding EnterSends}" />
+            <CheckBox Style="{StaticResource ToggleSwitch}" Content="{loc:T Settings.0437}" IsChecked="{Binding EnterSends}" />
             <TextBlock Text="{Binding SendHint}" Style="{StaticResource Text.Caption}" Margin="0,-2,0,12" />
 
-            <TextBlock Text="点关闭按钮时" Style="{StaticResource Text.Section}" />
-            <Border Style="{StaticResource SettingsSegmentGroup}" Width="288" HorizontalAlignment="Left">
+            <TextBlock Text="{loc:T Settings.0540}" Style="{StaticResource Text.Section}" />
+            <Border Style="{StaticResource SettingsSegmentGroup}" Width="348" HorizontalAlignment="Left">
                 <UniformGrid Columns="2">
-                    <RadioButton Style="{StaticResource SettingsSegment}" GroupName="CloseAction" Content="收进托盘" IsChecked="{Binding IsTrayCloseSelected}"
-                                 AutomationProperties.HelpText="点关闭按钮时把窗口收进托盘，接入服务继续运行" />
-                    <RadioButton Style="{StaticResource SettingsSegment}" GroupName="CloseAction" Content="直接退出" IsChecked="{Binding CloseExits}"
-                                 AutomationProperties.HelpText="点关闭按钮时退出应用，接入服务一起停止" />
+                    <RadioButton Style="{StaticResource SettingsSegment}" GroupName="CloseAction" Content="{loc:T Settings.0541}" IsChecked="{Binding IsTrayCloseSelected}"
+                                 AutomationProperties.HelpText="{loc:T Settings.0542}" />
+                    <RadioButton Style="{StaticResource SettingsSegment}" GroupName="CloseAction" Content="{loc:T Settings.0543}" IsChecked="{Binding CloseExits}"
+                                 AutomationProperties.HelpText="{loc:T Settings.0544}" />
                 </UniformGrid>
             </Border>
             <TextBlock Text="{Binding CloseHint}" Style="{StaticResource Text.Caption}" Margin="0,8,0,12" TextWrapping="Wrap" />
@@ -39,7 +40,7 @@
             <Button Style="{StaticResource SoftButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" FontSize="13" Margin="0,0,0,8"
                     Visibility="{Binding DataContext.Update.HasAvailableUpdate, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                     Command="{Binding DataContext.OpenUpdateSettingsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                    AutomationProperties.Name="发现新版本，打开应用更新">
+                    AutomationProperties.Name="{loc:T Settings.0545}">
                 <DockPanel>
                     <Ellipse DockPanel.Dock="Right" Width="8" Height="8" Fill="{DynamicResource Brush.AccentStrong}" Margin="10,0,0,0" VerticalAlignment="Center" />
                     <TextBlock Text="{Binding DataContext.Update.LatestVersionText, RelativeSource={RelativeSource AncestorType=UserControl}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
@@ -47,11 +48,11 @@
             </Button>
             <Button Style="{StaticResource SoftButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" FontSize="13"
                     Command="{Binding DataContext.OpenAllSettingsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                    AutomationProperties.Name="全部设置" AutomationProperties.HelpText="在新窗口里打开外观、输入、角色与扩展等设置">
+                    AutomationProperties.Name="{loc:T Settings.0309}" AutomationProperties.HelpText="{loc:T Settings.0546}">
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Right" Style="{StaticResource Text.Icon}" Text="&#xE8A7;" FontSize="12" Margin="10,0,0,0" />
                     <StackPanel>
-                        <TextBlock Text="全部设置" FontWeight="SemiBold" />
+                        <TextBlock Text="{loc:T Settings.0309}" FontWeight="SemiBold" />
 
                     </StackPanel>
                 </DockPanel>

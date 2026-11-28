@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Decisions;
 using HarnessHub.Client.Views.Decisions;
@@ -26,6 +27,7 @@ public partial class AllSettingsWindow : Window
     public AllSettingsWindow(MainWindowViewModel viewModel, Action<Window> applyTitleBar)
     {
         InitializeComponent();
+        AppLocalization.Current.SyncWindowLanguage(this);
         this.applyTitleBar = applyTitleBar;
         DataContext = viewModel;
         SizeChanged += (_, _) => ApplyResponsiveLayout();

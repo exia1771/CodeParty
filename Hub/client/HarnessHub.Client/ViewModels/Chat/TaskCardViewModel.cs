@@ -1,6 +1,7 @@
 using System.Windows.Input;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -70,7 +71,7 @@ public sealed class TaskCardViewModel : ChatItemViewModel
     /// <summary>Just the name beside the avatar; no role-like label (用户：不好看).</summary>
     public string OwnerText => Owner is not null ? Owner.Name
         : ownerName is not null ? ownerName
-        : "还没人接";
+        : Loc.T("Chat.0488");
 
     public string StateText => stateText;
 
@@ -85,10 +86,10 @@ public sealed class TaskCardViewModel : ChatItemViewModel
         get => goal;
         set { if (SetProperty(ref goal, value)) { OnPropertyChanged(nameof(GoalSummary)); OnPropertyChanged(nameof(DescriptionText)); } }
     }
-    public string GoalSummary => OneLine(Goal ?? "暂无说明");
-    public string ResultSummary => OneLine(ReportSummary ?? ArtifactText ?? "尚无成果");
-    public string DescriptionText => string.Join("\n\n", new[] { Goal, Acceptance.Count > 0 ? "## 验收约定\n" + string.Join("\n", Acceptance.Select(item => "- " + item)) : null }.Where(item => !string.IsNullOrWhiteSpace(item)));
-    public string ResultText => string.Join("\n\n", new[] { ReportSummary, ArtifactText, OpenItems.Count > 0 ? "## 尚未完成\n" + string.Join("\n", OpenItems.Select(item => "- " + item)) : null }.Where(item => !string.IsNullOrWhiteSpace(item)));
+    public string GoalSummary => OneLine(Goal ?? Loc.T("Chat.0489"));
+    public string ResultSummary => OneLine(ReportSummary ?? ArtifactText ?? Loc.T("Chat.0490"));
+    public string DescriptionText => string.Join("\n\n", new[] { Goal, Acceptance.Count > 0 ? Loc.T("Chat.0491") + string.Join("\n", Acceptance.Select(item => "- " + item)) : null }.Where(item => !string.IsNullOrWhiteSpace(item)));
+    public string ResultText => string.Join("\n\n", new[] { ReportSummary, ArtifactText, OpenItems.Count > 0 ? Loc.T("Chat.0492") + string.Join("\n", OpenItems.Select(item => "- " + item)) : null }.Where(item => !string.IsNullOrWhiteSpace(item)));
     private static string OneLine(string text) => string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     public IReadOnlyList<string> Acceptance
@@ -195,14 +196,14 @@ public sealed class TaskCardViewModel : ChatItemViewModel
         }
     }
 
-    public string ToggleText => IsExpanded ? "收起" : "查看历史任务";
+    public string ToggleText => IsExpanded ? Loc.T("Chat.0324") : Loc.T("Chat.0493");
 
     public ICommand ToggleCommand { get; }
 
     /// <summary>Spoken form: a bare name would be read without saying what it means.</summary>
-    private string OwnerSpoken => Owner is null && ownerName is null ? OwnerText : $"由 {OwnerText} 来做";
+    private string OwnerSpoken => Owner is null && ownerName is null ? OwnerText : Loc.F("Chat.0494", OwnerText);
 
-    public override string AccessibleText => $"历史任务：{Title}，{StateText}，{OwnerSpoken}，{(IsExpanded ? "已展开" : "已收起")}。下一步：{NextStep}";
+    public override string AccessibleText => Loc.F("Chat.0495", Title, StateText, OwnerSpoken, (IsExpanded ? Loc.T("Settings.0100") : Loc.T("Settings.0101")), NextStep);
 
     /// <summary>Applies the latest state from the service without rebuilding the card.</summary>
     public void Update(MemberViewModel? newOwner, string? newOwnerName, string newStateText, TaskTone newTone, string newNextStep)

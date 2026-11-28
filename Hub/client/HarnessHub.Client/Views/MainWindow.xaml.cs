@@ -10,6 +10,7 @@ using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Settings;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views;
 
@@ -35,11 +36,24 @@ public partial class MainWindow : Window
     private readonly Dictionary<GroupViewModel, Shell.GroupDetailWindow> groupDetailWindows = [];
     private readonly Dictionary<GroupViewModel, Decisions.DecisionProjectRulesWindow> decisionRulesWindows = [];
     private readonly Dictionary<string, Shell.DialogHostWindow> dialogWindows = [];
+    private readonly Dictionary<string, string> dialogTitleKeys = new(StringComparer.Ordinal)
+    {
+        ["member-detail"] = "Shell.0119",
+        ["create-group"] = "Shell.0120",
+        ["invite"] = "Shell.0121",
+        ["group-settings"] = "Shell.0122",
+        ["access"] = "Shell.0123",
+        ["delete-confirm"] = "Settings.0104",
+        ["edit-friend"] = "Shell.0124",
+        ["friends"] = "Shell.0125",
+        ["overview"] = "Shell.0126"
+    };
     private readonly HashSet<string> pendingDialogs = [];
 
     public MainWindow(MainWindowViewModel viewModel)
     {
         InitializeComponent();
+        AppLocalization.Current.SyncWindowLanguage(this);
         // 2026-11-24: focus inside hidden floating tiles goes back to the chat composer.
         OverviewPane.FocusStranded += (_, _) => ChatView.FocusComposer();
         OverviewPane.TileLayoutStore = viewModel.TileLayoutStore;
@@ -55,6 +69,7 @@ public partial class MainWindow : Window
         Motion.SetUserReduced(viewModel.Settings.IsReducedMotion);
         appearance.Applying += (_, _) => ChatView.HoldReadingPosition();
         appearance.Applied += (_, _) => OnAppearanceApplied();
+        AppLocalization.Current.LanguageChanged += OnLanguageChanged;
 
         SourceInitialized += (_, _) =>
         {
@@ -68,6 +83,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             isClosed = true;
+            AppLocalization.Current.LanguageChanged -= OnLanguageChanged;
             OverviewPane.TileLayoutStore = null;
             StopRailTransition();
             if (frameSource is { IsDisposed: false } source) source.RemoveHook(OnWindowFrameMessage);
@@ -157,6 +173,20 @@ public partial class MainWindow : Window
 
     private void ApplyAppearance() =>
         appearance.Apply(viewModel.Settings.Theme, viewModel.Settings.IsMaterialEnabled, viewModel.Settings.IsSeeThroughGlass);
+
+    private void OnLanguageChanged(object? sender, EventArgs eventArgs)
+    {
+        if (isClosed) return;
+        viewModel.Settings.MaterialStatus = DescribeMaterial();
+        viewModel.Settings.SeeThroughStatus = DescribeSeeThrough();
+        foreach (var (key, window) in dialogWindows)
+        {
+            if (dialogTitleKeys.TryGetValue(key, out var titleKey))
+            {
+                window.Title = Loc.T(titleKey);
+            }
+        }
+    }
 
     /// <summary>Window-level follow-ups; also runs when Windows itself changes theme or contrast.</summary>
     private void OnAppearanceApplied()
@@ -359,47 +389,47 @@ public partial class MainWindow : Window
     {
         if (SystemParameters.HighContrast)
         {
-            return "高对比度已开启，使用系统颜色";
+            return Loc.T("Shell.0110");
         }
 
         if (!appearance.MaterialRequested)
         {
-            return "已关闭，使用实色背景";
+            return Loc.T("Shell.0111");
         }
 
         if (!appearance.MaterialActive)
         {
-            return "Windows 已关闭透明效果，使用实色背景";
+            return Loc.T("Shell.0112");
         }
 
-        return AppearanceManager.IsMicaSupported ? "已启用 Mica 与局部玻璃" : "系统不支持 Mica，只用局部玻璃";
+        return AppearanceManager.IsMicaSupported ? Loc.T("Shell.0113") : Loc.T("Shell.0114");
     }
 
     private string DescribeSeeThrough()
     {
         if (!appearance.SeeThroughRequested)
         {
-            return "已关闭";
+            return Loc.T("Decision.0012");
         }
 
         if (appearance.SeeThroughActive)
         {
-            return "已开启";
+            return Loc.T("Branch.0155");
         }
 
         if (SystemParameters.HighContrast)
         {
-            return "高对比度下不透视";
+            return Loc.T("Shell.0115");
         }
 
         if (!appearance.MaterialRequested)
         {
-            return "需要先打开“玻璃材质”";
+            return Loc.T("Shell.0116");
         }
 
         return appearance.MaterialActive
-            ? "需要 Windows 11 22H2 或更新版本"
-            : "Windows 已关闭透明效果，暂时不透视";
+            ? Loc.T("Shell.0117")
+            : Loc.T("Shell.0118");
     }
 
     private void OnSettingsChanged(object? sender, PropertyChangedEventArgs eventArgs)
@@ -427,7 +457,7 @@ public partial class MainWindow : Window
         switch (eventArgs.PropertyName)
         {
             case nameof(MainWindowViewModel.IsMemberDetailOpen):
-                SyncDialogWindow("member-detail", () => viewModel.IsMemberDetailOpen, "好友详情",
+                SyncDialogWindow("member-detail", () => viewModel.IsMemberDetailOpen, Loc.T("Shell.0119"),
                     () =>
                     {
                         var view = new Members.MemberDetailView();
@@ -471,7 +501,7 @@ public partial class MainWindow : Window
                 if (layout.RailOverlay) viewModel.IsRailExpanded = false;
                 break;
             case nameof(MainWindowViewModel.IsCreateGroupOpen):
-                SyncDialogWindow("create-group", () => viewModel.IsCreateGroupOpen, "新建会话",
+                SyncDialogWindow("create-group", () => viewModel.IsCreateGroupOpen, Loc.T("Shell.0120"),
                     () =>
                     {
                         var view = new Shell.CreateGroupDialog();
@@ -483,7 +513,7 @@ public partial class MainWindow : Window
                     onUserClose: () => Execute(viewModel.CloseCreateGroupCommand));
                 break;
             case nameof(MainWindowViewModel.IsInviteOpen):
-                SyncDialogWindow("invite", () => viewModel.IsInviteOpen, "邀请好友进群",
+                SyncDialogWindow("invite", () => viewModel.IsInviteOpen, Loc.T("Shell.0121"),
                     () =>
                     {
                         var view = new Shell.InviteDialog();
@@ -495,7 +525,7 @@ public partial class MainWindow : Window
                     onUserClose: () => Execute(viewModel.CloseInviteCommand));
                 break;
             case nameof(MainWindowViewModel.IsGroupSettingsOpen):
-                SyncDialogWindow("group-settings", () => viewModel.IsGroupSettingsOpen, "编辑群信息",
+                SyncDialogWindow("group-settings", () => viewModel.IsGroupSettingsOpen, Loc.T("Shell.0122"),
                     () =>
                     {
                         var view = new Shell.GroupSettingsDialog();
@@ -507,7 +537,7 @@ public partial class MainWindow : Window
                     onUserClose: () => Execute(viewModel.CloseGroupSettingsCommand));
                 break;
             case nameof(MainWindowViewModel.IsAccessOpen):
-                SyncDialogWindow("access", () => viewModel.IsAccessOpen, "接入凭据",
+                SyncDialogWindow("access", () => viewModel.IsAccessOpen, Loc.T("Shell.0123"),
                     () =>
                     {
                         var view = new Shell.AccessDialog();
@@ -519,7 +549,7 @@ public partial class MainWindow : Window
                     onUserClose: () => Execute(viewModel.CloseAccessCommand));
                 break;
             case nameof(MainWindowViewModel.IsDeleteConfirmOpen):
-                SyncDialogWindow("delete-confirm", () => viewModel.IsDeleteConfirmOpen, "确认删除",
+                SyncDialogWindow("delete-confirm", () => viewModel.IsDeleteConfirmOpen, Loc.T("Settings.0104"),
                     () =>
                     {
                         var view = new Shell.DeleteConfirmDialog();
@@ -531,7 +561,7 @@ public partial class MainWindow : Window
                     onUserClose: () => Execute(viewModel.CloseDeleteConfirmCommand));
                 break;
             case nameof(MainWindowViewModel.IsEditFriendOpen):
-                SyncDialogWindow("edit-friend", () => viewModel.IsEditFriendOpen, "编辑好友资料",
+                SyncDialogWindow("edit-friend", () => viewModel.IsEditFriendOpen, Loc.T("Shell.0124"),
                     () =>
                     {
                         var view = new Shell.EditFriendDialog();
@@ -543,7 +573,7 @@ public partial class MainWindow : Window
                     onUserClose: () => Execute(viewModel.CloseEditFriendCommand));
                 break;
             case nameof(MainWindowViewModel.IsFriendsOpen):
-                SyncDialogWindow("friends", () => viewModel.IsFriendsOpen, "好友与发现",
+                SyncDialogWindow("friends", () => viewModel.IsFriendsOpen, Loc.T("Shell.0125"),
                     () =>
                     {
                         var view = new Shell.FriendsDialog();
@@ -555,7 +585,7 @@ public partial class MainWindow : Window
                     onUserClose: () => Execute(viewModel.CloseFriendsCommand));
                 break;
             case nameof(MainWindowViewModel.IsOverviewOpen):
-                SyncDialogWindow("overview", () => viewModel.IsOverviewOpen, "全景",
+                SyncDialogWindow("overview", () => viewModel.IsOverviewOpen, Loc.T("Shell.0126"),
                     () =>
                     {
                         var view = new Overview.OverviewPanel { IsFloating = true };
@@ -871,16 +901,16 @@ public partial class MainWindow : Window
             var others = related.Count - conversations;
             var what = (conversations, others) switch
             {
-                ( > 0, > 0) => $"{conversations} 个弹出的会话窗口和另外 {others} 个窗口",
-                ( > 0, _) => $"{conversations} 个弹出的会话窗口",
-                _ => $"{others} 个相关窗口"
+                ( > 0, > 0) => Loc.F("Shell.0127", conversations, others),
+                ( > 0, _) => Loc.F("Shell.0128", conversations),
+                _ => Loc.F("Shell.0129", others)
             };
             confirmed = Shell.ConfirmWindow.AskAsync(this, new ConfirmRequest(
-                "关闭主窗口？",
-                $"主窗口关闭时，{what}会一起关闭。聊天记录、草稿和后台任务都会保留，之后可以重新打开。",
-                "全部关闭",
+                Loc.T("Shell.0130"),
+                Loc.F("Shell.0131", what),
+                Loc.T("Shell.0132"),
                 () => Task.FromResult<string?>(null),
-                "正在关闭…")).Result;
+                Loc.T("Shell.0133"))).Result;
         }
         finally
         {

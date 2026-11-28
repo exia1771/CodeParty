@@ -2,6 +2,7 @@
 // adapters must attest native ownership before delivering events, and Hub still
 // receives only its existing receiver_work snapshots through WorkSync.
 import { createHash } from 'node:crypto';
+import { msg } from './locale.mjs';
 export const LIVE_ACTIVITY_VERSION = 1;
 export const LIVE_TEXT_LIMIT = 32768;
 const terminal = new Set(['completed', 'failed', 'cancelled', 'unknown']);
@@ -10,10 +11,20 @@ const executionKinds = new Set(['command', 'edit', 'read', 'search', 'fetch', 't
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const id = (value, limit = 256) => typeof value === 'string' && value.length > 0 && value.length <= limit
   && value.isWellFormed() && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
-const labels = { waiting: '等待模型输出', thought: '模型思考', reply: '生成回复', plan: '生成计划', tool_preparation: '生成工具调用' };
+const labelPairs = {
+  waiting: ['等待模型输出', 'Waiting for model output'],
+  thought: ['模型思考', 'Model thinking'],
+  reply: ['生成回复', 'Generating reply'],
+  plan: ['生成计划', 'Generating plan'],
+  tool_preparation: ['生成工具调用', 'Preparing tool call'],
+};
+const labelForKind = kind => {
+  const pair = labelPairs[kind];
+  return pair ? msg(pair[0], pair[1]) : undefined;
+};
 const fields = {
-  start: new Set(['version', 'execution_id', 'sequence', 'type', 'activity_id', 'kind', 'title', 'work_item_id']),
-  update: new Set(['version', 'execution_id', 'sequence', 'type', 'activity_id', 'text', 'title']),
+  start: new Set(['version', 'execution_id', 'sequence', 'type', 'activity_id', 'kind', 'title', 'work_item_id', 'system_label', 'system_detail']),
+  update: new Set(['version', 'execution_id', 'sequence', 'type', 'activity_id', 'text', 'title', 'system_label', 'system_detail']),
   complete: new Set(['version', 'execution_id', 'sequence', 'type', 'activity_id', 'text', 'status']),
   pulse: new Set(['version', 'execution_id', 'sequence', 'type', 'activity_id']),
   end: new Set(['version', 'execution_id', 'sequence', 'type', 'status']),
@@ -93,6 +104,8 @@ export class LiveActivity {
     }
     if (!id(event.activity_id) || !['start', 'update', 'complete', 'pulse'].includes(event.type)) return false;
     if (event.title !== undefined && !id(event.title, 300)) return false;
+    if (event.system_label !== undefined && !id(event.system_label, 64)) return false;
+    if (event.system_detail !== undefined && !id(event.system_detail, 128)) return false;
     if (event.text !== undefined && (!['update', 'complete'].includes(event.type)
       || typeof event.text !== 'string' || event.text.length > LIVE_TEXT_LIMIT)) return false;
     let item = this.#items.get(event.activity_id);
@@ -101,9 +114,12 @@ export class LiveActivity {
         || event.title !== undefined && !id(event.title, 300)
         || event.work_item_id !== undefined && (!executionKinds.has(event.kind) || !id(event.work_item_id))) return false;
       const thought = event.kind === 'thought';
+      const linked = event.work_item_id !== undefined;
+      const systemLabel = linked ? undefined
+        : (event.system_label ?? (event.title === undefined && labelPairs[event.kind] ? event.kind : undefined));
       item = { kind: event.kind, displayKind: thought ? 'thought' : executionKinds.has(event.kind) ? event.kind : 'tool',
-        title: event.title ?? labels[event.kind], closed: false, thought,
-        linked: event.work_item_id !== undefined,
+        title: event.title ?? labelForKind(event.kind), systemLabel: systemLabel ?? null,
+        systemDetail: linked ? null : (event.system_detail ?? null), closed: false, thought, linked,
         displayId: event.work_item_id ?? liveActivityId(this.executionId, event.activity_id) };
       this.#items.set(event.activity_id, item);
     } else if (!item || item.closed) return false;
@@ -113,12 +129,18 @@ export class LiveActivity {
     if (event.text !== undefined && (item.kind !== 'thought' || typeof event.text !== 'string' || event.text.length > LIVE_TEXT_LIMIT)) return false;
     this.#sequence = event.sequence;
     if (event.title !== undefined) item.title = event.title;
+    if (!item.linked) {
+      if (event.system_label !== undefined) item.systemLabel = event.system_label;
+      if (event.system_detail !== undefined) item.systemDetail = event.system_detail;
+    }
     const text = item.thought && this.work.showThoughts && typeof event.text === 'string'
       ? safeStreamingText(event.text, this.secrets) : item.thought && !this.work.showThoughts ? '' : undefined;
     const status = event.type === 'complete' ? event.status : 'running';
     if (event.type === 'complete') item.closed = true;
     return this.work.item(item.displayId, { kind: item.linked ? undefined : item.displayKind,
-      title: item.linked ? undefined : item.title, text, status });
+      title: item.linked ? undefined : item.title,
+      ...(item.linked ? {} : { systemLabel: item.systemLabel, systemDetail: item.systemDetail }),
+      text, status });
   }
 
   /** Idempotent cleanup. Missing tool completion never implies successful execution. */

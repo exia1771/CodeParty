@@ -13,6 +13,7 @@
 //   node scripts/harness-updates-cli.mjs allow-execute --on
 
 import { HarnessUpdateManager, compareVersions } from '../common/harness-updates.mjs';
+import { msg, parseCliLangArgs, runWithLang } from '../common/locale.mjs';
 import { allProgramIntegrationNames, listProgramProviders } from '../common/program-providers.mjs';
 
 const BOOLEAN = new Set([
@@ -51,15 +52,15 @@ function parseEntries(parsed) {
     try {
       value = JSON.parse(raw);
     } catch {
-      throw Object.assign(new Error('--entries 不是合法 JSON。'), { code: 'INVALID_ARGUMENT', status: 400 });
+      throw Object.assign(new Error(msg('--entries 不是合法 JSON。', '--entries must be valid JSON.')), { code: 'INVALID_ARGUMENT', status: 400 });
     }
-    if (!Array.isArray(value)) throw Object.assign(new Error('--entries 必须是数组。'), { code: 'INVALID_ARGUMENT', status: 400 });
+    if (!Array.isArray(value)) throw Object.assign(new Error(msg('--entries 必须是数组。', '--entries must be a JSON array.')), { code: 'INVALID_ARGUMENT', status: 400 });
     entries.push(...value);
   }
   for (const item of parsed.lists.get('entry') ?? []) {
     const separator = item.indexOf(':');
     if (separator <= 0 || separator === item.length - 1) {
-      throw Object.assign(new Error('--entry 必须是 harness:绝对路径。'), { code: 'INVALID_ARGUMENT', status: 400 });
+      throw Object.assign(new Error(msg('--entry 必须是 harness:绝对路径。', '--entry must use harness:<absolute_path>.')), { code: 'INVALID_ARGUMENT', status: 400 });
     }
     entries.push({ harness: item.slice(0, separator), executable: item.slice(separator + 1) });
   }
@@ -79,7 +80,7 @@ function runningFrom(parsed) {
 
 function required(parsed, name) {
   const value = parsed.values.get(name);
-  if (!value) throw Object.assign(new Error(`缺少 --${name}。`), { code: 'INVALID_ARGUMENT', status: 400 });
+  if (!value) throw Object.assign(new Error(msg(`缺少 --${name}。`, `Missing --${name}.`)), { code: 'INVALID_ARGUMENT', status: 400 });
   return value;
 }
 
@@ -90,7 +91,10 @@ function write(value) {
 function fixedDownloadOptions(parsed, values, flags) {
   if (parsed.extras.length || parsed.lists.size || [...parsed.values.keys()].some(key => !values.includes(key)) ||
       [...parsed.booleans].some(key => !flags.includes(key)))
-    throw Object.assign(new Error('下载只接受已实现 Receiver、固定来源及单次确认参数。'), { code: 'INVALID_ARGUMENT', status: 400 });
+    throw Object.assign(new Error(msg(
+      '下载只接受已实现 Receiver、固定来源及单次确认参数。',
+      'Download only accepts implemented Receiver integrations, fixed sources, and explicit execution flags.',
+    )), { code: 'INVALID_ARGUMENT', status: 400 });
 }
 
 function help() {
@@ -112,14 +116,21 @@ function help() {
       'allow-execute --on|--off',
       'list-jobs',
       'reconcile [--resume]',
-      'worker [--once]   # 接管未完成 job；默认只处理一次',
+      msg('worker [--once]   # 接管未完成 job；默认只处理一次', 'worker [--once]   # Resume unfinished jobs; runs once by default'),
       'state-dir',
+      msg('[全局参数] [--lang auto|zh-CN|en]', '[global flag] [--lang auto|zh-CN|en]'),
     ],
   };
 }
 
-async function main() {
-  const argv = process.argv.slice(2);
+async function main(parsedLang) {
+  if (parsedLang.invalid !== null) {
+    throw Object.assign(new Error(msg(
+      `--lang 参数无效：${parsedLang.invalid}（支持 auto、zh-CN、en）。`,
+      `Invalid --lang value: ${parsedLang.invalid} (supported: auto, zh-CN, en).`,
+    )), { code: 'INVALID_ARGUMENT', status: 400 });
+  }
+  const argv = parsedLang.args;
   const command = argv[0] ?? 'help';
   const parsed = parseArgs(argv.slice(1));
   if (command === 'help' || parsed.booleans.has('help')) return help();
@@ -135,10 +146,10 @@ async function main() {
       fixedDownloadOptions(parsed, ['integration', 'state-dir'], ['all']);
       const integration = parsed.values.get('integration');
       if (integration && parsed.booleans.has('all'))
-        throw Object.assign(new Error('只能选择一个 integration 或全部已支持 Receiver。'), { code: 'INVALID_ARGUMENT', status: 400 });
+        throw Object.assign(new Error(msg('只能选择一个 integration 或全部已支持 Receiver。', 'Specify either a single --integration or --all.')), { code: 'INVALID_ARGUMENT', status: 400 });
       const providers = listProgramProviders(integration ? [integration] : allProgramIntegrationNames());
       if (integration && !providers.length)
-        throw Object.assign(new Error('当前平台没有这个已实现的 Receiver。'), { code: 'UNSUPPORTED_INTEGRATION', status: 400 });
+        throw Object.assign(new Error(msg('当前平台没有这个已实现的 Receiver。', 'This integration is not available on the current platform.')), { code: 'UNSUPPORTED_INTEGRATION', status: 400 });
       return { ok: true, providers };
     }
     case 'download':
@@ -203,7 +214,7 @@ async function main() {
       if (!allow) {
         return {
           ok: false,
-          error: { code: 'EXECUTION_DISABLED', message: '实际维护未启用；没有检查或执行任何更新。' },
+          error: { code: 'EXECUTION_DISABLED', message: msg('实际维护未启用；没有检查或执行任何更新。', 'Live maintenance is disabled; no updates were checked or applied.') },
           results: [],
         };
       }
@@ -219,7 +230,7 @@ async function main() {
           results.push({
             install_id: install.install_id, ok: false, skipped: true,
             error: { code: install.update?.state === 'up_to_date' ? 'UP_TO_DATE' : 'NO_UPDATE',
-              message: '候选版本不高于当前安装，未进入维护。' },
+              message: msg('候选版本不高于当前安装，未进入维护。', 'Candidate version is not newer than installed version; skipped.') },
           });
           continue;
         }
@@ -229,14 +240,14 @@ async function main() {
         if (order !== null && order <= 0) {
           results.push({
             install_id: install.install_id, ok: false, skipped: true,
-            error: { code: 'UP_TO_DATE', message: '目标版本不高于当前安装，未进入维护。' },
+            error: { code: 'UP_TO_DATE', message: msg('目标版本不高于当前安装，未进入维护。', 'Target version is not newer than installed version; skipped.') },
           });
           continue;
         }
         if ((install.instances?.alive ?? 0) > 0) {
           results.push({
             install_id: install.install_id, ok: false, skipped: true,
-            error: { code: 'INSTALL_BUSY_RUNNING', message: 'CLI 不停止服务；请先停止接收端，或在管理页执行完整维护流程。' },
+            error: { code: 'INSTALL_BUSY_RUNNING', message: msg('CLI 不停止服务；请先停止接收端，或在管理页执行完整维护流程。', 'The CLI does not stop services; stop the receiver first or run full maintenance in the management UI.') },
           });
           continue;
         }
@@ -279,7 +290,7 @@ async function main() {
     }
     case 'maintenance': {
       if (parsed.booleans.has('active') === parsed.booleans.has('clear')) {
-        throw Object.assign(new Error('maintenance 需要 --active 或 --clear 之一。'), { code: 'INVALID_ARGUMENT', status: 400 });
+        throw Object.assign(new Error(msg('maintenance 需要 --active 或 --clear 之一。', 'maintenance requires either --active or --clear.')), { code: 'INVALID_ARGUMENT', status: 400 });
       }
       return manager.maintenance({
         installId: required(parsed, 'install'),
@@ -296,7 +307,7 @@ async function main() {
       });
     case 'allow-execute': {
       if (parsed.booleans.has('on') === parsed.booleans.has('off')) {
-        throw Object.assign(new Error('allow-execute 需要 --on 或 --off 之一。'), { code: 'INVALID_ARGUMENT', status: 400 });
+        throw Object.assign(new Error(msg('allow-execute 需要 --on 或 --off 之一。', 'allow-execute requires either --on or --off.')), { code: 'INVALID_ARGUMENT', status: 400 });
       }
       return manager.setAllowExecute(parsed.booleans.has('on'), { actor: 'cli' });
     }
@@ -311,16 +322,21 @@ async function main() {
     case 'state-dir':
       return { ok: true, state_dir: manager.stateDir };
     default:
-      throw Object.assign(new Error(`未知命令：${command}`), { code: 'INVALID_ARGUMENT', status: 400 });
+      throw Object.assign(new Error(msg(`未知命令：${command}`, `Unknown command: ${command}`)), { code: 'INVALID_ARGUMENT', status: 400 });
   }
 }
 
-main().then(result => write(result)).catch(error => {
-  write({
-    ok: false,
-    code: error?.code ?? 'UPDATE_FAILED',
-    message: error?.message ?? '更新操作失败。',
-    details: error?.details ?? null,
-  });
-  process.exitCode = 1;
+const parsedLang = parseCliLangArgs(process.argv.slice(2), process.env);
+runWithLang(parsedLang.lang, async () => {
+  try {
+    write(await main(parsedLang));
+  } catch (error) {
+    write({
+      ok: false,
+      code: error?.code ?? 'UPDATE_FAILED',
+      message: error?.message ?? msg('更新操作失败。', 'Update failed.'),
+      details: error?.details ?? null,
+    });
+    process.exitCode = 1;
+  }
 });

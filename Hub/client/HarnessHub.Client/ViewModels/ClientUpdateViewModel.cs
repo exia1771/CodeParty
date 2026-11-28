@@ -6,6 +6,7 @@ using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Data.Updates;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Remote;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -40,7 +41,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
     private bool isBelowMinimumSupported;
     private bool hasPartialDownload;
     private string? verifiedPackagePath;
-    private string statusText = "点击“检查更新”查看是否有可用的新版本。";
+    private string statusText = Loc.T("Update.0060");
     private string? lastCheckedText;
     private string? errorText;
     private string? outcomeNoticeText;
@@ -71,6 +72,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
         dismissOutcomeCommand = new UpdateCommand(() => OutcomeNoticeText = null, () => HasOutcomeNotice);
 
         ApplyStartupRecovery();
+        ObserveLanguage();
     }
 
     private readonly UpdateCommand checkCommand;
@@ -82,30 +84,30 @@ public sealed class ClientUpdateViewModel : ObservableObject
     private readonly UpdateCommand dismissOutcomeCommand;
 
     public string CurrentVersionText => service.VersionSnapshot.HasUnversionedCommit
-        ? $"未标定版本（提交 {(service.VersionSnapshot.CommitSha is { Length: > 7 } sha ? sha[..7] : service.VersionSnapshot.CommitSha ?? "unknown")}）"
+        ? Loc.F("Update.0061", (service.VersionSnapshot.CommitSha is { Length: > 7 } sha ? sha[..7] : service.VersionSnapshot.CommitSha ?? "unknown"))
         : service.CurrentVersion.CoreAndPreRelease;
 
     public string InstallSourceText => service.VersionSnapshot.SourceLabel;
     public bool IsPortableBuild => !service.VersionSnapshot.IsInstalledBuild;
     public string PortableMigrationNotice => service.VersionSnapshot.UsesPortableUpdates
-        ? "绿色版在当前目录内更新。当前用户拥有目录写入权限时，更新无需管理员授权。"
+        ? Loc.T("Update.0062")
         : IsPortableBuild
-        ? "当前正从便携版/未安装目录运行。首次安装更新将会安装到本机桌面应用目录并转为安装版，完成后自动启动安装目录中的新版本（不再重启旧目录文件），以后升级均原地完成。"
+        ? Loc.T("Update.0063")
         : string.Empty;
-    public string InstallActionText => service.VersionSnapshot.UsesPortableUpdates ? "更新并重启"
-        : IsPortableBuild ? "安装并转为安装版" : "立即安装并重启";
+    public string InstallActionText => service.VersionSnapshot.UsesPortableUpdates ? Loc.T("Update.0064")
+        : IsPortableBuild ? Loc.T("Update.0065") : Loc.T("Update.0066");
     public string InstallHintText => service.VersionSnapshot.UsesPortableUpdates
-        ? "更新包已校验。程序将退出，在当前目录完成更新后自动重启。"
+        ? Loc.T("Update.0067")
         : IsPortableBuild
-        ? "已校验 SHA-256 摘要。当前为便携版：安装时将请求管理员权限（UAC）并退出旧目录程序，安装为桌面版后从安装目录启动新版本。"
-        : "已校验 SHA-256 摘要。安装将请求管理员权限（UAC）并退出当前客户端，安装完成后自动重新打开。";
+        ? Loc.T("Update.0068")
+        : Loc.T("Update.0069");
 
     public string ServerTargetText
     {
         get
         {
             var url = endpointProvider()?.ServerUrl;
-            return string.IsNullOrWhiteSpace(url) ? "尚未配置服务地址" : $"更新源：{url}";
+            return string.IsNullOrWhiteSpace(url) ? Loc.T("Update.0070") : Loc.F("Update.0071", url);
         }
     }
 
@@ -161,7 +163,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
     public bool ShowMinimumSupportedBanner => IsBelowMinimumSupported && Manifest is not null;
 
     public string? MinimumSupportedWarningText => Manifest?.MinimumSupportedVersion is { } min
-        ? $"当前版本（{CurrentVersionText}）低于服务端建议的最低版本（{min.CoreAndPreRelease}），建议尽快更新。"
+        ? Loc.F("Update.0072", CurrentVersionText, min.CoreAndPreRelease)
         : null;
 
     public bool HasPartialDownload
@@ -265,16 +267,16 @@ public sealed class ClientUpdateViewModel : ObservableObject
     public bool CanRedownload => CanCheck && HasNewerManifest && (IsReadyToInstall || HasPartialDownload);
     public bool CanInstall => HasNewerManifest && IsReadyToInstall && exitApplication is not null;
 
-    public string DownloadButtonText => HasPartialDownload ? "继续下载" : "下载更新";
-    public string LatestVersionText => Manifest is { } m ? $"新版本 {m.Version.CoreAndPreRelease}" : string.Empty;
+    public string DownloadButtonText => HasPartialDownload ? Loc.T("Update.0073") : Loc.T("Update.0074");
+    public string LatestVersionText => Manifest is { } m ? Loc.F("Update.0075", m.Version.CoreAndPreRelease) : string.Empty;
     public string ChannelText => Manifest?.Channel ?? string.Empty;
     public string PackageFileName => Manifest?.FileName ?? string.Empty;
     public string PackageSizeText => Manifest is { } m ? FormatBytes(m.SizeBytes) : string.Empty;
     public string ReleasedAtText => Manifest?.ReleasedAt is { } at
-        ? $"发布于 {at.ToLocalTime():yyyy-MM-dd HH:mm}"
+        ? Loc.F("Update.0076", at.ToLocalTime())
         : string.Empty;
     public string ReleaseNotesText => string.IsNullOrWhiteSpace(Manifest?.ReleaseNotes)
-        ? "暂无更新说明。"
+        ? Loc.T("Update.0077")
         : Manifest!.ReleaseNotes;
 
     public bool ShouldOpenOnStartup { get; private set; }
@@ -332,7 +334,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
         DownloadProgressText = null;
         ErrorText = null;
         State = UpdateUiState.Idle;
-        StatusText = "点击“检查更新”查看是否有可用的新版本。";
+        StatusText = Loc.T("Update.0060");
     }
 
     public void Dispose()
@@ -362,7 +364,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
         {
             ErrorText = null;
             State = UpdateUiState.Checking;
-            StatusText = "正在检查更新…";
+            StatusText = Loc.T("Update.0078");
         }
 
         try
@@ -433,7 +435,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
             if (userInitiated)
             {
                 State = UpdateUiState.Error;
-                StatusText = "检查更新失败";
+                StatusText = Loc.T("Update.0079");
                 ErrorText = ClientUpdateService.DescribeFailure(ex);
             }
         }
@@ -455,7 +457,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
         var endpoint = endpointProvider();
         if (endpoint is null || string.IsNullOrWhiteSpace(endpoint.ServerUrl))
         {
-            ErrorText = "尚未配置服务地址，请先在「连接服务」填写地址。";
+            ErrorText = Loc.T("Update.0080");
             State = UpdateUiState.Error;
             return;
         }
@@ -468,9 +470,9 @@ public sealed class ClientUpdateViewModel : ObservableObject
 
         lastReportedBytes = -1;
         DownloadProgress = 0;
-        DownloadProgressText = $"准备下载 {currentManifest.FileName}（{FormatBytes(currentManifest.SizeBytes)}）…";
+        DownloadProgressText = Loc.F("Update.0081", currentManifest.FileName, FormatBytes(currentManifest.SizeBytes));
         State = UpdateUiState.Downloading;
-        StatusText = $"正在下载 {currentManifest.Version.CoreAndPreRelease}…";
+        StatusText = Loc.F("Update.0082", currentManifest.Version.CoreAndPreRelease);
 
         var progress = new Progress<DesktopDownloadProgress>(OnDownloadProgress);
         try
@@ -481,22 +483,22 @@ public sealed class ClientUpdateViewModel : ObservableObject
             HasPartialDownload = false;
             VerifiedPackagePath = finalPath;
             DownloadProgress = 1.0;
-            DownloadProgressText = $"已下载 {FormatBytes(currentManifest.SizeBytes)} / {FormatBytes(currentManifest.SizeBytes)} · 100%";
+            DownloadProgressText = Loc.F("Update.0083", FormatBytes(currentManifest.SizeBytes), FormatBytes(currentManifest.SizeBytes));
             State = UpdateUiState.ReadyToInstall;
-            StatusText = $"安装包已就绪（{currentManifest.Version.CoreAndPreRelease}，已通过 SHA-256 校验）。";
+            StatusText = Loc.F("Update.0084", currentManifest.Version.CoreAndPreRelease);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
             HasPartialDownload = File.Exists(UpdateStorage.PartPackagePath(service.ClientDirectory, currentManifest));
             State = UpdateUiState.Available;
-            StatusText = HasPartialDownload ? "已暂停下载（保留断点续传进度）" : "已取消下载";
+            StatusText = HasPartialDownload ? Loc.T("Update.0085") : Loc.T("Update.0086");
         }
         catch (Exception ex)
         {
             if (cts.IsCancellationRequested) return;
             HasPartialDownload = File.Exists(UpdateStorage.PartPackagePath(service.ClientDirectory, currentManifest));
             State = UpdateUiState.Error;
-            StatusText = "下载更新失败";
+            StatusText = Loc.T("Update.0087");
             ErrorText = ClientUpdateService.DescribeFailure(ex);
         }
         finally
@@ -520,14 +522,14 @@ public sealed class ClientUpdateViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(VerifiedPackagePath)) return;
         if (exitApplication is null)
         {
-            ErrorText = "当前环境不支持直接重启安装。";
+            ErrorText = Loc.T("Update.0088");
             State = UpdateUiState.Error;
             return;
         }
 
         ErrorText = null;
         State = UpdateUiState.Installing;
-        StatusText = "正在校验安装包并准备启动安装程序…";
+        StatusText = Loc.T("Update.0089");
 
         try
         {
@@ -542,7 +544,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
             }
 
             State = stillExists ? UpdateUiState.ReadyToInstall : UpdateUiState.Error;
-            StatusText = "无法启动安装程序";
+            StatusText = Loc.T("Update.0090");
             ErrorText = ClientUpdateService.DescribeFailure(ex);
         }
     }
@@ -559,7 +561,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
             ErrorText = recovery.ErrorMessage;
             StatusText = string.IsNullOrWhiteSpace(recovery.ErrorMessage)
                 ? (recovery.NoticeMessage ?? StatusText)
-                : $"{recovery.NoticeMessage}（后台服务未自动恢复）";
+                : Loc.F("Update.0091", recovery.NoticeMessage);
             State = UpdateUiState.UpToDate;
         }
         else
@@ -567,7 +569,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
             ErrorText = recovery.ErrorMessage;
             if (!string.IsNullOrWhiteSpace(recovery.RetainedPackagePath))
             {
-                StatusText = "上次安装未完成，已保留本地安装包。可点击“检查更新”或重试安装。";
+                StatusText = Loc.T("Update.0092");
             }
         }
     }
@@ -587,7 +589,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
         var ratio = Math.Clamp((double)progress.BytesReceived / progress.TotalBytes, 0.0, 1.0);
         DownloadProgress = ratio;
         var pct = (int)Math.Round(ratio * 100);
-        DownloadProgressText = $"已下载 {FormatBytes(progress.BytesReceived)} / {FormatBytes(progress.TotalBytes)} · {pct}%";
+        DownloadProgressText = Loc.F("Update.0093", FormatBytes(progress.BytesReceived), FormatBytes(progress.TotalBytes), pct);
     }
 
     private void RaiseComputedState()
@@ -657,7 +659,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
     }
 
     private static string FormatCheckedTime(DateTimeOffset when) =>
-        $"上次检查：{when.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}";
+        Loc.F("Update.0094", when.ToString("HH:mm:ss", CultureInfo.InvariantCulture));
 
     internal static string FormatBytes(long bytes)
     {

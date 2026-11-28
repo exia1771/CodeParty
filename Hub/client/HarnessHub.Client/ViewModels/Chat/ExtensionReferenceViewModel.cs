@@ -1,4 +1,5 @@
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -25,7 +26,7 @@ public sealed class ExtensionReferenceViewModel(
     public string KindLabel => IsMcp ? "MCP" : "Skill";
     public string Glyph => IsMcp ? "\uE943" : "\uE8A5";
     public string ShortTag => $"{KindLabel} · v{Version}";
-    public string AccessibleName => $"{KindLabel} {DisplayName}，版本 {Version}";
+    public string AccessibleName => Loc.F("Settings.0245", KindLabel, DisplayName, Version);
 
     public MessageExtensionMentionInput ToInput() => new()
     {

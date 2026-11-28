@@ -4,6 +4,7 @@ import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { msg } from '../../../common/locale.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TOOLS = new Set(['run_command', 'invoke_subagent', 'manage_subagents', 'manage_task', 'send_message']);
@@ -214,7 +215,8 @@ export async function readBackgroundArtifacts({ home, sessionId, afterStep = -1,
       if (value.sender !== taskId) continue;
       if (value.content.startsWith(cancelled)) {
         result.messages.push({ kind: 'command', id: value.id, taskId, ...source, timestamp: value.timestamp,
-          status: 'cancelled', result: '原生后台命令已取消' });
+          status: 'cancelled', result: msg('原生后台命令已取消', 'Native background command cancelled'),
+          resultKey: 'native_command_cancelled' });
         continue;
       }
       if (!value.content.startsWith(prefix)) continue;

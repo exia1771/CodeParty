@@ -6,6 +6,7 @@ using HarnessHub.Client.Data.Connection;
 using HarnessHub.Contracts.Serialization;
 using HarnessHub.Contracts.Updates;
 using HarnessHub.Remote;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data.Updates;
 
@@ -79,8 +80,8 @@ public sealed class ClientUpdateService
                 UpdateStorage.CleanupOtherVersionDirectories(ClientDirectory);
                 var restartMarker = Path.Combine(AppContext.BaseDirectory, "service-restart-failed.txt");
                 var serverNeedsRestart = File.GetLastWriteTimeUtc(restartMarker) >= pending.StartedAtUtc.UtcDateTime;
-                var notice = $"已更新至 {CurrentVersion.CoreAndPreRelease}。";
-                if (serverNeedsRestart) notice += " 本机 HarnessHub 服务未能自动恢复。";
+                var notice = Loc.F("Update.0001", CurrentVersion.CoreAndPreRelease);
+                if (serverNeedsRestart) notice += Loc.T("Update.0002");
                 return new StartupUpdateRecovery(
                     Succeeded: true,
                     ShouldOpenUpdateSettings: serverNeedsRestart,
@@ -94,7 +95,7 @@ public sealed class ClientUpdateService
                 Succeeded: false,
                 ShouldOpenUpdateSettings: true,
                 NoticeMessage: null,
-                ErrorMessage: $"上次更新尝试完成，但当前运行版本仍为 {CurrentVersion.CoreAndPreRelease}（目标 {pending.TargetVersion}）。如果刚更新了已安装版本，请从桌面或开始菜单启动新版本。",
+                ErrorMessage: Loc.F("Update.0003", CurrentVersion.CoreAndPreRelease, pending.TargetVersion),
                 RetainedPackagePath: File.Exists(pending.PackagePath) ? pending.PackagePath : null,
                 TargetVersion: hasTargetVersion ? targetVersion : null);
         }
@@ -107,8 +108,8 @@ public sealed class ClientUpdateService
                 ShouldOpenUpdateSettings: true,
                 NoticeMessage: null,
                 ErrorMessage: string.IsNullOrWhiteSpace(pending.ErrorMessage)
-                    ? "已取消管理员授权，未安装更新。已保留安装包，可随时重试。"
-                    : pending.ErrorMessage + " 已保留安装包，可随时重试。",
+                    ? Loc.T("Update.0004")
+                    : pending.ErrorMessage + Loc.T("Update.0005"),
                 RetainedPackagePath: File.Exists(pending.PackagePath) ? pending.PackagePath : null,
                 TargetVersion: hasTargetVersion ? targetVersion : null);
         }
@@ -117,13 +118,13 @@ public sealed class ClientUpdateService
         {
             UpdateStorage.ClearPendingInstall(ClientDirectory);
             var detail = string.IsNullOrWhiteSpace(pending.ErrorMessage)
-                ? (pending.ExitCode is { } code ? $"安装程序返回退出码 {code}" : "安装过程未完成")
+                ? (pending.ExitCode is { } code ? Loc.F("Update.0006", code) : Loc.T("Update.0007"))
                 : pending.ErrorMessage;
             return new StartupUpdateRecovery(
                 Succeeded: false,
                 ShouldOpenUpdateSettings: true,
                 NoticeMessage: null,
-                ErrorMessage: $"上次安装失败（{detail}）。已保留安装包，可点击重试。",
+                ErrorMessage: Loc.F("Update.0008", detail),
                 RetainedPackagePath: File.Exists(pending.PackagePath) ? pending.PackagePath : null,
                 TargetVersion: hasTargetVersion ? targetVersion : null);
         }
@@ -150,7 +151,7 @@ public sealed class ClientUpdateService
                 false,
                 false,
                 null,
-                "还没有配置服务地址，请先在「连接服务」填写服务地址。");
+                Loc.T("Update.0009"));
         }
 
         if (endpoint.HasProxyProblem)
@@ -170,7 +171,7 @@ public sealed class ClientUpdateService
                 false,
                 false,
                 null,
-                portable ? "当前服务尚未发布绿色版更新包。" : "当前服务未配置应用内更新清单。");
+                portable ? Loc.T("Update.0010") : Loc.T("Update.0011"));
         }
 
         UpdateManifest? raw;
@@ -180,12 +181,12 @@ public sealed class ClientUpdateService
         }
         catch (JsonException)
         {
-            throw new InvalidDataException("服务端返回的更新清单不是合法 JSON。");
+            throw new InvalidDataException(Loc.T("Update.0012"));
         }
 
         if (!UpdateManifestValidator.TryValidate(raw, endpoint.ServerUrl, out var validated, out var validationError) || validated is null)
         {
-            throw new InvalidDataException(validationError ?? "服务端返回的更新清单无效。");
+            throw new InvalidDataException(validationError ?? Loc.T("Update.0013"));
         }
         RequireMatchingPackage(validated);
 
@@ -199,7 +200,7 @@ public sealed class ClientUpdateService
                 false,
                 false,
                 null,
-                $"当前已是最新版本（{CurrentVersion.CoreAndPreRelease}）。");
+                Loc.F("Update.0014", CurrentVersion.CoreAndPreRelease));
         }
 
         var finalPath = UpdateStorage.PackagePath(ClientDirectory, validated);
@@ -215,8 +216,8 @@ public sealed class ClientUpdateService
             hasPartial,
             verified ? finalPath : null,
             verified
-                ? $"发现新版本 {validated.Version.CoreAndPreRelease}，安装包已就绪并校验通过。"
-                : $"发现新版本 {validated.Version.CoreAndPreRelease}。");
+                ? Loc.F("Update.0015", validated.Version.CoreAndPreRelease)
+                : Loc.F("Update.0016", validated.Version.CoreAndPreRelease));
     }
 
     public async Task<string> DownloadAsync(
@@ -251,14 +252,14 @@ public sealed class ClientUpdateService
         if (!File.Exists(partPath) || new FileInfo(partPath).Length != manifest.SizeBytes)
         {
             try { if (File.Exists(partPath)) File.Delete(partPath); } catch (IOException) { }
-            throw new InvalidDataException("下载完成的安装包大小与更新清单不一致，已清除，请重新下载。");
+            throw new InvalidDataException(Loc.T("Update.0017"));
         }
 
         var actualHash = await UpdateStorage.ComputeSha256HexAsync(partPath, cancellationToken);
         if (!string.Equals(actualHash, manifest.Sha256Hex, StringComparison.OrdinalIgnoreCase))
         {
             try { File.Delete(partPath); } catch (IOException) { }
-            throw new InvalidDataException("安装包 SHA-256 校验失败，已清除损坏文件，请重新下载。");
+            throw new InvalidDataException(Loc.T("Update.0018"));
         }
 
         File.Move(partPath, finalPath, overwrite: true);
@@ -275,7 +276,7 @@ public sealed class ClientUpdateService
         RequireMatchingPackage(manifest);
         if (installerLauncher is null)
         {
-            throw new InvalidOperationException("当前运行环境不支持直接启动安装程序。");
+            throw new InvalidOperationException(Loc.T("Update.0019"));
         }
 
         await installerLauncher.LaunchAndExitAsync(
@@ -290,18 +291,18 @@ public sealed class ClientUpdateService
     private void RequireMatchingPackage(ValidatedUpdateManifest manifest)
     {
         if (manifest.IsPortable != VersionSnapshot.UsesPortableUpdates)
-            throw new InvalidDataException("更新包类型与当前客户端不匹配。");
+            throw new InvalidDataException(Loc.T("Update.0020"));
     }
 
     public static string DescribeFailure(Exception exception) => exception switch
     {
         DesktopTransportException transport => ServerConnection.DescribeTransport(transport),
-        DesktopPublicHttpException http => $"更新服务返回 HTTP {(int)http.StatusCode}，请稍后再试。",
+        DesktopPublicHttpException http => Loc.F("Update.0021", (int)http.StatusCode),
         InvalidDataException data => data.Message,
         InvalidOperationException op => op.Message,
         ArgumentException arg => arg.Message,
-        IOException io => $"读写本地更新文件失败：{io.Message}",
-        UnauthorizedAccessException => "没有写入本地更新目录的权限。",
-        _ => "检查或下载更新失败，请稍后重试。"
+        IOException io => Loc.F("Update.0022", io.Message),
+        UnauthorizedAccessException => Loc.T("Update.0023"),
+        _ => Loc.T("Update.0024")
     };
 }

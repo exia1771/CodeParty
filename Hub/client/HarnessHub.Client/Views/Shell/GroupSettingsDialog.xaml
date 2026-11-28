@@ -1,6 +1,7 @@
 <!-- 群设置：表单模式——顶部标识、滚动平面分区（群资料 / 后台会话 / 危险操作）、固定底部操作栏。 -->
 <UserControl x:Class="HarnessHub.Client.Views.Shell.GroupSettingsDialog"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
@@ -13,16 +14,16 @@
                                Margin="0,0,0,10"
                                Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="-4" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Style="{StaticResource GhostButton}" Content="取消" Margin="0,0,8,0" FontSize="13"
+                        <Button Style="{StaticResource GhostButton}" Content="{loc:T Common.Cancel}" Margin="0,0,8,0" FontSize="13"
                                 Command="{Binding DataContext.CloseGroupSettingsCommand, ElementName=Root}" />
                         <Button Style="{StaticResource CardPrimaryButton}" MinWidth="88" Command="{Binding SubmitCommand}">
                             <TextBlock>
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
-                                        <Setter Property="Text" Value="保存" />
+                                        <Setter Property="Text" Value="{loc:T Common.Save}" />
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                                                <Setter Property="Text" Value="正在保存…" />
+                                                <Setter Property="Text" Value="{loc:T Settings.0119}" />
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -40,7 +41,7 @@
                         <StackPanel>
                             <!-- 群头像（2026-11-08）：自定义图优先，未设置时预览按好友名字前四位拼接；保存前只改草稿 -->
                             <StackPanel Visibility="{Binding ShowsPolicies, Converter={StaticResource VisibleWhen}}" Margin="0,0,0,14">
-                                <TextBlock Text="群头像" Style="{StaticResource Secondary.FieldLabel}" />
+                                <TextBlock Text="{loc:T Shell.0002}" Style="{StaticResource Secondary.FieldLabel}" />
                                 <DockPanel Margin="0,2,0,0">
                                     <controls:GroupAvatar DockPanel.Dock="Left" Size="76" Initial="{Binding Group.Initial}"
                                                           StartColor="{Binding Group.StartColor}" EndColor="{Binding Group.EndColor}"
@@ -48,29 +49,29 @@
                                     <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding AvatarSummary}" Style="{StaticResource Secondary.Hint}" />
                                         <WrapPanel Margin="0,8,0,0">
-                                            <Button x:Name="PickAvatarButton" Style="{StaticResource CardSecondaryButton}" Content="选择图片" FontSize="12.5"
+                                            <Button x:Name="PickAvatarButton" Style="{StaticResource CardSecondaryButton}" Content="{loc:T Settings.0520}" FontSize="12.5"
                                                     Margin="0,0,8,4" Click="OnPickAvatar" IsEnabled="{Binding CanPickAvatar}"
-                                                    ToolTip="支持 PNG / JPEG，最大 10 MB；选图与恢复默认先预览，保存后生效" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                                    AutomationProperties.Name="选择群头像图片"
-                                                    AutomationProperties.HelpText="支持 PNG / JPEG，最大 10 MB；保存后生效" />
-                                            <Button Style="{StaticResource GhostButton}" Content="恢复默认头像" FontSize="12.5" Margin="0,0,0,4"
+                                                    ToolTip="{loc:T Settings.0521}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                    AutomationProperties.Name="{loc:T Settings.0522}"
+                                                    AutomationProperties.HelpText="{loc:T Settings.0523}" />
+                                            <Button Style="{StaticResource GhostButton}" Content="{loc:T Settings.0524}" FontSize="12.5" Margin="0,0,0,4"
                                                     Command="{Binding RestoreDefaultAvatarCommand}"
-                                                    AutomationProperties.Name="恢复默认群头像" />
+                                                    AutomationProperties.Name="{loc:T Settings.0525}" />
                                         </WrapPanel>
                                     </StackPanel>
                                 </DockPanel>
                                 <Border Style="{StaticResource Secondary.HairlineDivider}" Margin="0,14,0,0" />
                             </StackPanel>
 
-                            <TextBlock Text="群名" Style="{StaticResource Secondary.FieldLabel}" />
+                            <TextBlock Text="{loc:T Settings.0526}" Style="{StaticResource Secondary.FieldLabel}" />
                             <TextBox x:Name="NameBox" Style="{StaticResource FormTextBox}" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
-                                     AutomationProperties.Name="群名" MaxLength="80">
+                                     AutomationProperties.Name="{loc:T Settings.0526}" MaxLength="80">
                                 <TextBox.InputBindings>
                                     <KeyBinding Key="Enter" Command="{Binding SubmitCommand}" />
                                 </TextBox.InputBindings>
                             </TextBox>
 
-                            <TextBlock Text="文件夹" Style="{StaticResource Secondary.FieldLabel}" Margin="0,14,0,5" />
+                            <TextBlock Text="{loc:T Member.0338}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,14,0,5" />
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -79,17 +80,17 @@
                                 <!-- 2026-11-08：有聊天记录后文件夹只读（仍可选中复制），并在下方写明原因 -->
                                 <TextBox Style="{StaticResource FormTextBox}" Text="{Binding Folder, UpdateSourceTrigger=PropertyChanged}"
                                          IsReadOnly="{Binding IsFolderLocked}"
-                                         ToolTip="尚无聊天记录时可更换文件夹；清空路径则使用各接入端默认工作区；有聊天记录后文件夹会锁定"
+                                         ToolTip="{loc:T Settings.0527}"
                                          ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                         AutomationProperties.Name="群文件夹" AutomationProperties.HelpText="{Binding FolderLockReason}" MaxLength="500" />
-                                <Button Grid.Column="1" Style="{StaticResource CardSecondaryButton}" Content="选择" Margin="8,0,0,0" FontSize="12.5"
+                                         AutomationProperties.Name="{loc:T Shell.0178}" AutomationProperties.HelpText="{Binding FolderLockReason}" MaxLength="500" />
+                                <Button Grid.Column="1" Style="{StaticResource CardSecondaryButton}" Content="{loc:T Settings.0528}" Margin="8,0,0,0" FontSize="12.5"
                                         VerticalAlignment="Stretch"
-                                        Click="OnBrowseFolder" AutomationProperties.Name="选择文件夹"
+                                        Click="OnBrowseFolder" AutomationProperties.Name="{loc:T Settings.0529}"
                                         IsEnabled="{Binding CanEditFolder}" ToolTip="{Binding FolderLockReason}" ToolTipService.ShowOnDisabled="True" />
                             </Grid>
                             <DockPanel Margin="2,6,0,0" Visibility="{Binding IsFolderLocked, Converter={StaticResource VisibleWhen}}">
                                 <TextBlock DockPanel.Dock="Left" Text="&#xE72E;" FontFamily="{DynamicResource Font.Icon}" FontSize="12" Margin="0,2,6,0"
-                                           VerticalAlignment="Top" Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="锁定" />
+                                           VerticalAlignment="Top" Foreground="{DynamicResource Brush.TextMuted}" AutomationProperties.Name="{loc:T Settings.0530}" />
                                 <TextBlock Text="{Binding FolderLockReason}" Style="{StaticResource Secondary.Hint}"
                                            AutomationProperties.Name="{Binding FolderLockReason}" />
                             </DockPanel>
@@ -100,18 +101,18 @@
                     <Border Style="{StaticResource Secondary.SectionPanel}" Margin="0,0,0,12"
                             Visibility="{Binding ShowsPolicies, Converter={StaticResource VisibleWhen}}">
                         <StackPanel>
-                            <TextBlock Text="后台会话" Style="{StaticResource Secondary.SectionTitle}" Margin="0,0,0,8" />
+                            <TextBlock Text="{loc:T Settings.0531}" Style="{StaticResource Secondary.SectionTitle}" Margin="0,0,0,8" />
                             <DockPanel>
                                 <ComboBox x:Name="IdleClosePicker" DockPanel.Dock="Right" Style="{StaticResource Secondary.ComboBox}"
-                                          Width="124" VerticalAlignment="Center" Margin="12,0,0,0"
+                                          MinWidth="124" VerticalAlignment="Center" Margin="12,0,0,0"
                                           ItemsSource="{Binding IdleCloseChoices}" DisplayMemberPath="Text" SelectedValuePath="Minutes"
                                           SelectedValue="{Binding IdleCloseMinutes, Mode=TwoWay}"
-                                          ToolTip="切走或关闭窗口后会话转入后台，空闲满此时长才断开；后台待处理审批 10 分钟未答复会自动拒绝"
+                                          ToolTip="{loc:T Settings.0532}"
                                           ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                          AutomationProperties.Name="后台会话空闲多久后断开"
-                                          AutomationProperties.HelpText="切走或关闭窗口后会话转入后台，空闲满此时长才断开；后台待处理审批 10 分钟未答复会自动拒绝" />
-                                <TextBlock Text="空闲多久后断开" Style="{StaticResource Text.Body}" VerticalAlignment="Center" TextWrapping="Wrap"
-                                           ToolTip="切走或关闭窗口后会话转入后台，空闲满此时长才断开；后台待处理审批 10 分钟未答复会自动拒绝" />
+                                          AutomationProperties.Name="{loc:T Settings.0533}"
+                                          AutomationProperties.HelpText="{loc:T Settings.0532}" />
+                                <TextBlock Text="{loc:T Settings.0534}" Style="{StaticResource Text.Body}" VerticalAlignment="Center" TextWrapping="Wrap"
+                                           ToolTip="{loc:T Settings.0532}" />
                             </DockPanel>
                         </StackPanel>
                     </Border>
@@ -120,12 +121,12 @@
                     <Border Style="{StaticResource Secondary.SectionPanel}"
                             Visibility="{Binding ShowsPolicies, Converter={StaticResource VisibleWhen}}">
                         <DockPanel>
-                            <Button DockPanel.Dock="Right" Style="{StaticResource DangerGhostButton}" Content="删除群聊" VerticalAlignment="Center"
+                            <Button DockPanel.Dock="Right" Style="{StaticResource DangerGhostButton}" Content="{loc:T Shell.0086}" VerticalAlignment="Center"
                                     Command="{Binding DataContext.DeleteGroupCommand, ElementName=Root}" CommandParameter="{Binding Group}"
-                                    AutomationProperties.Name="删除这个群聊" />
+                                    AutomationProperties.Name="{loc:T Settings.0535}" />
                             <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                                <TextBlock Text="删除群聊" Style="{StaticResource Secondary.SectionTitle}" />
-                                <TextBlock Text="聊天记录和文件留在本机，可以在“全部设置 → 已删除”恢复。" Style="{StaticResource Secondary.Hint}" Margin="0,2,0,0" />
+                                <TextBlock Text="{loc:T Shell.0086}" Style="{StaticResource Secondary.SectionTitle}" />
+                                <TextBlock Text="{loc:T Settings.0536}" Style="{StaticResource Secondary.Hint}" Margin="0,2,0,0" />
                             </StackPanel>
                         </DockPanel>
                     </Border>

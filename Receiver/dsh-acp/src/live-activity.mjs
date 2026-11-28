@@ -2,6 +2,7 @@
 // replies, ThoughtBuffer, logs or the durable inbox; ACP still owns all of those.
 import { createHash } from 'node:crypto';
 import { LiveActivity, StreamingText } from '../../common/live-activity.mjs';
+import { msg } from '../../common/locale.mjs';
 
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const id = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max
@@ -78,7 +79,7 @@ export class LiveWorkActivity {
     this.#closePhase(status);
     if (!this.#thought && canonical && this.work.showThoughts) {
       this.#thought = { id: `${this.prefix}-${++this.#sequence}`, text: new StreamingText() };
-      this.#emit('start', this.#thought.id, { kind: 'thought' });
+      this.#emit('start', this.#thought.id, { kind: 'thought', system_label: 'thought' });
     }
     if (this.#thought) {
       const text = this.work.showThoughts ? canonical ?? this.#thought.text.value : '';
@@ -88,27 +89,29 @@ export class LiveWorkActivity {
   }
 
   #display(phase, update = {}) {
+    const systemLabel = phase === 'reasoning' ? 'thought' : phase === 'text' ? 'reply' : phase === 'tool' ? 'tool_preparation' : 'waiting';
     if (this.#phase?.kind !== phase) {
       this.#closePhase();
       this.#phase = { kind: phase, id: `${this.prefix}-${++this.#sequence}`,
         thought: phase === 'reasoning' };
       if (!this.#phase.thought) this.#emit('start', this.#phase.id, {
-        kind: phase === 'text' ? 'reply' : phase === 'tool' ? 'tool_preparation' : 'waiting' });
+        kind: systemLabel, system_label: systemLabel });
     }
     if (this.#phase.thought) {
       if (!this.#thought) {
         this.#thought = { id: this.#phase.id, text: new StreamingText() };
-        this.#emit('start', this.#thought.id, { kind: 'thought' });
+        this.#emit('start', this.#thought.id, { kind: 'thought', system_label: 'thought' });
       }
       if (this.work.showThoughts) this.#thought.text.append(update.text ?? '');
       else this.#thought.text.clear();
       return this.#emit('update', this.#thought.id, { text: this.#thought.text.value });
     }
-    const title = phase === 'reasoning' ? '模型思考' : phase === 'text' ? '生成回复'
-      : phase === 'tool' ? `生成工具调用${update.toolName ? ` · ${update.toolName}` : ''}` : '等待模型输出';
+    const title = phase === 'reasoning' ? msg('模型思考', 'Model thinking') : phase === 'text' ? msg('生成回复', 'Generating reply')
+      : phase === 'tool' ? msg(`生成工具调用${update.toolName ? ` · ${update.toolName}` : ''}`, `Preparing tool call${update.toolName ? ` · ${update.toolName}` : ''}`) : msg('等待模型输出', 'Waiting for model output');
     // Preparing arguments is not tool execution. Never show partial arguments or
     // reply text, which could contain split secrets or be mistaken for a Hub reply.
-    return this.#emit('update', this.#phase.id, { title });
+    return this.#emit('update', this.#phase.id, { title, system_label: systemLabel,
+      ...(phase === 'tool' && update.toolName ? { system_detail: update.toolName } : {}) });
   }
 
   apply(update) {

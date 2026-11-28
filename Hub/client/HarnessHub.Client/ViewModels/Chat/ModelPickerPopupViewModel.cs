@@ -8,6 +8,7 @@ using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Telemetry;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -57,9 +58,9 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public ICommand ClearSearchCommand { get; }
     public ICommand RefreshCatalogCommand { get; }
     public bool IsRefreshingCatalog => refreshing;
-    public string RefreshCatalogToolTip => refreshing ? "正在等待接收端上报模型目录…"
-        : catalogRefreshed ? $"已同步到 Hub，共 {ActivePicker?.Choices.Count ?? 0} 个模型。"
-        : "从当前好友的接收端刷新模型目录";
+    public string RefreshCatalogToolTip => refreshing ? Loc.T("Chat.0342")
+        : catalogRefreshed ? Loc.F("Chat.0343", ActivePicker?.Choices.Count ?? 0)
+        : Loc.T("Chat.0344");
 
     private async Task RefreshCatalogAsync()
     {
@@ -101,8 +102,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     internal event Action? ApplyCompleted;
     internal Func<ConfirmRequest, Task<bool>>? Confirm { get; set; }
 
-    public string HeaderTitle => "模型与思考级别";
-    public string BranchScopeTag => "仅当前分支";
+    public string HeaderTitle => Loc.T("Chat.0345");
+    public string BranchScopeTag => Loc.T("Chat.0346");
     public string BranchTitleText => group.HeaderTitle;
 
     public ModelPickerMemberItem? SelectedMember
@@ -154,36 +155,36 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
 
     public RouteModelPickerViewModel? ActivePicker => selectedMember?.Picker;
 
-    public string ActiveScopeDescription => ActivePicker?.ScopeDescription ?? "只影响当前分支的模型与思考级别";
+    public string ActiveScopeDescription => ActivePicker?.ScopeDescription ?? Loc.T("Chat.0347");
     public string ActiveStateText
     {
         get
         {
-            if (SelectedMember?.SaveFailure is { } failure) return $"保存失败：{failure}";
+            if (SelectedMember?.SaveFailure is { } failure) return Loc.F("Chat.0348", failure);
             if (ActivePicker is not { } picker) return string.Empty;
             var runtimeModel = ResolveBranchRuntimeModel(SelectedMember);
             if (IsNativeDefaultStatusActive(picker))
             {
-                var offline = picker.Settings!.Online ? string.Empty : "接入端离线；";
+                var offline = picker.Settings!.Online ? string.Empty : Loc.T("Chat.0349");
                 if (ModelPickerMemberItem.ReportedModelLabel(runtimeModel) is not null)
                 {
                     return runtimeModel!.Basis switch
                     {
-                        ModelBasis.Effective => $"{offline}已生效",
-                        _ => $"{offline}未确认生效"
+                        ModelBasis.Effective => Loc.F("Chat.0350", offline),
+                        _ => Loc.F("Chat.0351", offline)
                     };
                 }
                 return offline + (ModelPickerMemberItem.CachedDefault(picker) is not null
-                    ? "接入端默认模型（缓存，未确认生效）" : "接收端实际模型未知（未上报）");
+                    ? Loc.T("Chat.0352") : Loc.T("Chat.0353"));
             }
             if (HasRuntimeMismatch(picker, runtimeModel, out var desiredLabel, out var actualLabel))
             {
                 if (picker.Error is null && !picker.IsSubmitting && !picker.IsWaitingForIdle
                     && picker.Settings?.Receipt?.State is not ("failed" or "pending" or "applying"))
                 {
-                    return $"配置为 {desiredLabel}，但实际运行：{actualLabel}（不一致）";
+                    return Loc.F("Chat.0354", desiredLabel, actualLabel);
                 }
-                return $"{picker.StateText}（实际运行：{actualLabel}）";
+                return Loc.F("Chat.0355", picker.StateText, actualLabel);
             }
             return picker.StateText;
         }
@@ -305,56 +306,56 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
     public bool CanPickEffort => !applying && ActivePicker?.CanPick == true && ActiveEffortChoices.Count > 0;
     public bool HasServiceTiers => ActivePicker?.HasServiceTiers == true;
     private RouteServiceTierChoice? SelectedSpeed => ActivePicker?.ServiceTierChoices.FirstOrDefault(choice => choice.IsSelected);
-    public string SpeedTitle => SelectedSpeed?.DisplayName ?? "速度档位";
+    public string SpeedTitle => SelectedSpeed?.DisplayName ?? Loc.T("Chat.0356");
     public string SpeedIcon => ModelSpeedPresentation.Icon(SelectedSpeed?.Value);
-    public string SpeedToolTip => SelectedSpeed?.Description ?? "所选速度已不可用。";
-    public string SpeedButtonName => $"切换模型速度，当前 {SpeedTitle}";
+    public string SpeedToolTip => SelectedSpeed?.Description ?? Loc.T("Chat.0357");
+    public string SpeedButtonName => Loc.F("Chat.0358", SpeedTitle);
     public bool IsApplyingAll => applying;
     public bool CanClose => !applying;
     public int DraftCount => Members.Count(item => item.Picker.HasDraft);
     public int ReadyDraftCount => Members.Count(item => item.Picker.CanApply);
     public bool CanApply => !disposed && !applying && ReadyDraftCount > 0;
     public bool HasDraft => DraftCount > 0;
-    public string ApplyButtonText => Members.Count <= 1 ? "应用" : DraftCount > 0 ? $"应用全部（{DraftCount}）" : "应用全部";
+    public string ApplyButtonText => Members.Count <= 1 ? Loc.T("Chat.0359") : DraftCount > 0 ? Loc.F("Chat.0360", DraftCount) : Loc.T("Chat.0361");
 
     public string PendingSummary
     {
         get
         {
-            if (applying) return $"正在保存 {batchFinished}/{batchTotal} 位好友的设置…";
+            if (applying) return Loc.F("Chat.0362", batchFinished, batchTotal);
             var parts = new List<string>();
             if (HasDraft)
             {
-                if (Members.Count > 1) parts.Add($"{DraftCount} 位好友未应用");
+                if (Members.Count > 1) parts.Add(Loc.F("Chat.0363", DraftCount));
                 if (ActivePicker is { HasDraft: true } picker) parts.Add(picker.PendingSummary);
-                if (ReadyDraftCount < DraftCount) parts.Add($"{DraftCount - ReadyDraftCount} 位暂不可提交");
+                if (ReadyDraftCount < DraftCount) parts.Add(Loc.F("Chat.0364", DraftCount - ReadyDraftCount));
             }
             var saved = Members.Count(item => item.HasSavedResult);
             var failed = Members.Count(item => item.SaveFailure is not null);
-            if (saved > 0) parts.Add($"{saved} 位已保存（生效状态见左侧）");
-            if (failed > 0) parts.Add($"{failed} 位保存失败，草稿保留");
+            if (saved > 0) parts.Add(Loc.F("Chat.0365", saved));
+            if (failed > 0) parts.Add(Loc.F("Chat.0366", failed));
             return string.Join(" · ", parts);
         }
     }
 
-    public string ApplyButtonToolTip => applying ? "正在保存已选好友的设置。"
+    public string ApplyButtonToolTip => applying ? Loc.T("Chat.0367")
         : Members.Count <= 1 ? ActivePicker?.ApplyButtonToolTip ?? string.Empty
-        : !HasDraft ? "先调整好友设置，再一次应用全部草稿。"
-        : ReadyDraftCount == 0 ? "草稿暂不可提交；请查看左侧好友的状态和提示。"
-        : $"提交当前分支 {ReadyDraftCount} 位好友的草稿；未修改的好友不受影响。"
-          + (ReadyDraftCount < DraftCount ? $" 另有 {DraftCount - ReadyDraftCount} 位当前不可提交，保留草稿。" : string.Empty);
+        : !HasDraft ? Loc.T("Chat.0368")
+        : ReadyDraftCount == 0 ? Loc.T("Chat.0369")
+        : Loc.F("Chat.0370", ReadyDraftCount)
+          + (ReadyDraftCount < DraftCount ? Loc.F("Chat.0371", DraftCount - ReadyDraftCount) : string.Empty);
     public int SelectedEffortIndex => EffortSteps.ToList().FindIndex(step => step.IsCurrent);
 
     public string EmptyCatalogText
     {
         get
         {
-            if (SelectedMember is null || ActivePicker is not { } picker) return "当前会话没有可设置模型的好友。";
-            if (IsRefreshingCatalog && !HasCatalogModels) return "正在等待接收端上报模型目录…";
-            if (picker.IsLoading && picker.Settings is null) return "正在读取可用模型…";
-            if (picker.Choices.Count > 0 && ProviderGroups.Count == 0) return $"没有匹配“{SearchQuery.Trim()}”的模型。";
-            if (catalogRefreshed && picker.Choices.Count == 0) return "接收端没有上报可用模型。请在接收端导入模型后点击「保存设置」。";
-            return picker.DisabledReason ?? "接入端还没有提供可选模型。";
+            if (SelectedMember is null || ActivePicker is not { } picker) return Loc.T("Chat.0372");
+            if (IsRefreshingCatalog && !HasCatalogModels) return Loc.T("Chat.0342");
+            if (picker.IsLoading && picker.Settings is null) return Loc.T("Chat.0373");
+            if (picker.Choices.Count > 0 && ProviderGroups.Count == 0) return Loc.F("Chat.0374", SearchQuery.Trim());
+            if (catalogRefreshed && picker.Choices.Count == 0) return Loc.T("Chat.0375");
+            return picker.DisabledReason ?? Loc.T("Chat.0376");
         }
     }
 
@@ -363,8 +364,8 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         null => string.Empty,
         _ when CanPickEffort => string.Empty,
         { DisabledReason: { } reason } when ActiveEffortChoices.Count > 0 => reason,
-        { DraftModelId: null } when NativeModelChoice is null => "选择具体模型后可调整思考级别",
-        _ => "该模型没有可调思考级别"
+        { DraftModelId: null } when NativeModelChoice is null => Loc.T("Chat.0377"),
+        _ => Loc.T("Chat.0378")
     };
 
     public void StepEffort(int delta)
@@ -611,7 +612,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
         foreach (var grouping in filtered.GroupBy(choice => choice.Provider?.Trim() ?? string.Empty))
         {
             var header = string.IsNullOrEmpty(grouping.Key)
-                ? (hasNamedProvider ? "其他模型" : "可用模型")
+                ? (hasNamedProvider ? Loc.T("Chat.0379") : Loc.T("Chat.0380"))
                 : grouping.Key;
             var options = grouping.Select(choice => new ModelOptionItem(
                 choice,
@@ -827,9 +828,9 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             {
                 var names = string.Join("、", busy.Select(entry => entry.Item.Name));
                 if (Confirm is null || !await Confirm(new ConfirmRequest(
-                    entries.Length == 1 ? "确认切换模型" : "确认批量切换模型",
-                    $"{names} 仍有工作在进行。切换模型后，当前会话的部分上下文可能无法继续使用。忙碌好友将在完全空闲后生效；本次其他可提交的好友也会一起保存。",
-                    entries.Length == 1 ? "确认切换" : "应用全部", () => Task.FromResult<string?>(null), "正在确认…"))) return;
+                    entries.Length == 1 ? Loc.T("Chat.0381") : Loc.T("Chat.0382"),
+                    Loc.F("Chat.0383", names),
+                    entries.Length == 1 ? Loc.T("Chat.0384") : Loc.T("Chat.0361"), () => Task.FromResult<string?>(null), Loc.T("Chat.0385")))) return;
                 if (!BatchTargetCurrent()) return;
                 // The confirmation only approves these original selections, never a changed target/version.
                 await RefreshEntriesAsync();
@@ -880,7 +881,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
                 if (entry.Snapshot is not { } snapshot || !picker.IsDraftCurrent(snapshot))
                 {
                     item.RecordSaveFailure(entry.DraftGeneration, picker.CanApply
-                        ? "模型目录或会话设置已更新，请检查后重新应用。" : picker.ApplyButtonToolTip);
+                        ? Loc.T("Chat.0386") : picker.ApplyButtonToolTip);
                     return (false, false);
                 }
                 var waitForIdle = WaitForIdle(entry);
@@ -890,7 +891,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
                 if (SameRoute(entry))
                 {
                     if (saved.Saved) item.RecordSaved(snapshot, saved.SavedRevision!.Value);
-                    else item.RecordSaveFailure(entry.DraftGeneration, saved.Failure ?? "未确认保存，请重试。");
+                    else item.RecordSaveFailure(entry.DraftGeneration, saved.Failure ?? Loc.T("Chat.0387"));
                 }
                 return (saved.Saved && SameRoute(entry), waitForIdle);
             }
@@ -986,18 +987,18 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
 
     public string Subtitle => Picker switch
     {
-        { Settings: null, IsLoading: true } => "正在读取…",
-        { Settings: null, Error: not null } => "读取失败",
-        { Settings: null } => "未读取",
-        { Settings.ConnectorId: null } => "未选接入端",
-        { Settings.Supported: false } when CachedDefault(Picker) is null => "不支持单独切换",
+        { Settings: null, IsLoading: true } => Loc.T("Common.Loading"),
+        { Settings: null, Error: not null } => Loc.T("Chat.0388"),
+        { Settings: null } => Loc.T("Chat.0389"),
+        { Settings.ConnectorId: null } => Loc.T("Chat.0390"),
+        { Settings.Supported: false } when CachedDefault(Picker) is null => Loc.T("Chat.0391"),
         { Settings.Effective.ModelId: { } modelId } when Picker.Settings is { } settings =>
             ModelPickerPopupViewModel.HasRuntimeMismatch(Picker, CurrentRuntimeModel, out var desiredLabel, out var actualLabel)
-                ? $"实际 {actualLabel} · 配置 {desiredLabel}"
-                : (settings.Online ? string.Empty : "离线 · ") + ModelLabel.Of(settings.Effective.Provider, modelId),
+                ? Loc.F("Chat.0392", actualLabel, desiredLabel)
+                : (settings.Online ? string.Empty : Loc.T("Chat.0393")) + ModelLabel.Of(settings.Effective.Provider, modelId),
         _ when ReportedModelLabel(CurrentRuntimeModel) is null && CachedDefault(Picker) is { } cached =>
-            (Picker.Settings?.Online == false ? "离线 · " : string.Empty) + ModelLabel.Of(cached.Provider, cached.ModelId) + "（默认）",
-        { Settings.Online: false } => "接入端离线",
+            (Picker.Settings?.Online == false ? Loc.T("Chat.0393") : string.Empty) + ModelLabel.Of(cached.Provider, cached.ModelId) + Loc.T("Chat.0394"),
+        { Settings.Online: false } => Loc.T("Settings.0220"),
         _ => FormatReportedNativeModel(CurrentRuntimeModel)
     };
 
@@ -1015,11 +1016,11 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
 
     internal static string FormatReportedNativeModel(RuntimeModel? model)
     {
-        if (ReportedModelLabel(model) is not { } label) return "未知（未上报）";
+        if (ReportedModelLabel(model) is not { } label) return Loc.T("Chat.0395");
         return model!.Basis switch
         {
             ModelBasis.Effective or ModelBasis.Configured => label,
-            _ => $"{label}（未确认）"
+            _ => Loc.F("Usage.0029", label)
         };
     }
 
@@ -1042,15 +1043,15 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
     private bool IsSaving => savingDraft is { } saving && MatchesRoute(saving);
     public bool HasEditBadge => IsSaving || HasDraft || HasSavedResult || HasInvalidatedDraft;
 
-    public string EditBadgeText => IsSaving ? "保存中" : HasDraft ? "未应用" : HasInvalidatedDraft ? "需重选" : !HasSavedResult ? string.Empty
-        : Picker.Tone == "fail" ? "应用失败"
-        : ModelPickerPopupViewModel.HasRuntimeMismatch(Picker, CurrentRuntimeModel, out _, out _) ? "运行不一致"
+    public string EditBadgeText => IsSaving ? Loc.T("Settings.0197") : HasDraft ? Loc.T("Chat.0396") : HasInvalidatedDraft ? Loc.T("Chat.0397") : !HasSavedResult ? string.Empty
+        : Picker.Tone == "fail" ? Loc.T("Settings.0201")
+        : ModelPickerPopupViewModel.HasRuntimeMismatch(Picker, CurrentRuntimeModel, out _, out _) ? Loc.T("Chat.0398")
         : ModelPickerPopupViewModel.IsNativeDefaultStatusActive(Picker)
-            ? (CurrentRuntimeModel is { Basis: ModelBasis.Effective } && ReportedModelLabel(CurrentRuntimeModel) is not null ? "已生效" : "未确认")
-        : Picker.Tone == "ok" ? "已生效"
-        : Picker.IsWaitingForIdle ? "待空闲"
-        : Picker.SessionInactive ? "已保存"
-        : "待生效";
+            ? (CurrentRuntimeModel is { Basis: ModelBasis.Effective } && ReportedModelLabel(CurrentRuntimeModel) is not null ? Loc.T("Chat.0399") : Loc.T("Chat.0400"))
+        : Picker.Tone == "ok" ? Loc.T("Chat.0399")
+        : Picker.IsWaitingForIdle ? Loc.T("Chat.0401")
+        : Picker.SessionInactive ? Loc.T("Chat.0402")
+        : Loc.T("Chat.0403");
 
     public string EditBadgeTone => IsSaving ? "pending" : HasDraft ? SaveFailure is not null ? "fail" : "pending" : HasInvalidatedDraft ? "fail"
         : !HasSavedResult ? "idle"
@@ -1061,24 +1062,24 @@ public sealed class ModelPickerMemberItem : ObservableObject, IDisposable
 
     public string EditDetail => IsSaving ? Picker.DraftTargetSummary
         : HasDraft ? (SaveFailure is not null ? string.Empty : Picker.DraftTargetSummary)
-        : HasInvalidatedDraft ? $"旧草稿 · {invalidatedDraft!.Value.Summary}"
+        : HasInvalidatedDraft ? Loc.F("Chat.0404", invalidatedDraft!.Value.Summary)
         : string.Empty;
 
     public string EditHint
     {
         get
         {
-            if (IsSaving) return $"正在保存：{Picker.DraftTargetSummary}";
+            if (IsSaving) return Loc.F("Chat.0405", Picker.DraftTargetSummary);
             if (HasDraft) return Picker.PendingSummary
-                + (SaveFailure is { } failure ? $"\n保存失败：{failure}" : string.Empty)
+                + (SaveFailure is { } failure ? Loc.F("Chat.0406", failure) : string.Empty)
                 + (!Picker.CanApply ? $"\n{Picker.ApplyButtonToolTip}" : string.Empty);
-            if (HasInvalidatedDraft) return $"接入端已变化，旧草稿不会自动转移到新接入端；请核对新目录并重新选择。\n旧草稿：{invalidatedDraft!.Value.Summary}";
+            if (HasInvalidatedDraft) return Loc.F("Chat.0407", invalidatedDraft!.Value.Summary);
             if (!HasSavedResult || savedDraft is not { } saved) return string.Empty;
             var tier = saved.ServiceTier is { } mode ? $" · {ModelSpeedPresentation.Name(mode)}" : string.Empty;
             var status = ModelPickerPopupViewModel.HasRuntimeMismatch(Picker, CurrentRuntimeModel, out var desired, out var actual)
-                ? $"配置为 {desired}，但实际运行：{actual}（不一致）"
+                ? Loc.F("Chat.0354", desired, actual)
                 : Picker.StateText;
-            return $"已保存：{ModelLabel.Of(saved.Provider, saved.ModelId)} · {RouteModelPickerViewModel.EffortName(saved.ReasoningEffort)}{tier}\n{status}";
+            return Loc.F("Chat.0408", ModelLabel.Of(saved.Provider, saved.ModelId), RouteModelPickerViewModel.EffortName(saved.ReasoningEffort), tier, status);
         }
     }
 
@@ -1206,7 +1207,7 @@ public sealed class ModelOptionItem(RouteModelChoice choice, bool isEnabled, boo
     public bool IsHighlighted { get; } = isHighlighted;
     public bool IsEnabled { get; } = isEnabled;
     public ICommand SelectCommand { get; } = selectCommand;
-    public string AccessibleName => $"模型 {Choice.Label}" + (IsApplied ? "，当前使用" : IsSelected ? "，已预选" : string.Empty);
+    public string AccessibleName => Loc.F("Chat.0409", Choice.Label) + (IsApplied ? Loc.T("Chat.0410") : IsSelected ? Loc.T("Chat.0411") : string.Empty);
 }
 
 /// <summary>One discrete stop along the catalog-driven reasoning effort bar (ordered low → ultra).</summary>
@@ -1229,5 +1230,5 @@ public sealed class ModelEffortStepItem(int index, int count, string value, stri
         if (SetProperty(ref current, selected, nameof(IsCurrent))) OnPropertyChanged(nameof(AccessibleName));
         SetProperty(ref enabled, canSelect, nameof(IsEnabled));
     }
-    public string AccessibleName => $"思考级别：{DisplayName}" + (IsCurrent ? "，当前" : string.Empty);
+    public string AccessibleName => Loc.F("Chat.0412", DisplayName) + (IsCurrent ? Loc.T("Chat.0413") : string.Empty);
 }

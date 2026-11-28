@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography.X509Certificates;
+using HarnessHub.Contracts.Localization;
 
 namespace HarnessHub.Remote;
 
@@ -28,21 +29,36 @@ public sealed class DesktopPublicHttpClient : IDisposable
     private readonly Uri serverRoot;
     private readonly HttpClient client;
     private readonly bool usesProxy;
+    private readonly string? language;
+    private readonly Func<string?>? languageProvider;
     private bool disposed;
 
     public DesktopPublicHttpClient(string serverUrl, DesktopProxyOptions? proxy = null)
-        : this(serverUrl, proxy ?? new DesktopProxyOptions(), DefaultConnectTimeout, trustedRoot: null)
+        : this(serverUrl, proxy, language: null, languageProvider: null)
     {
     }
 
-    internal DesktopPublicHttpClient(string serverUrl, DesktopProxyOptions proxy, TimeSpan connectTimeout, X509Certificate2? trustedRoot = null)
+    public DesktopPublicHttpClient(string serverUrl, DesktopProxyOptions? proxy, string? language, Func<string?>? languageProvider = null)
+        : this(serverUrl, proxy ?? new DesktopProxyOptions(), DefaultConnectTimeout, trustedRoot: null, language, languageProvider)
     {
+    }
+
+    internal DesktopPublicHttpClient(string serverUrl, DesktopProxyOptions proxy, TimeSpan connectTimeout,
+        X509Certificate2? trustedRoot = null, string? language = null, Func<string?>? languageProvider = null)
+    {
+        this.language = language;
+        this.languageProvider = languageProvider;
+        var currentLang = CurrentLanguage();
         if (!TryValidateServerRoot(serverUrl, out serverRoot))
             throw new ArgumentException(
-                "Use an HTTP loopback address or an HTTPS server address without a path, credentials, query or fragment.",
+                HarnessLanguage.Pick(currentLang,
+                    "请使用 HTTP 回环地址，或不包含路径、凭据、查询参数及片段的 HTTPS 服务器地址。",
+                    "Use an HTTP loopback address or an HTTPS server address without a path, credentials, query or fragment."),
                 nameof(serverUrl));
 
         ArgumentNullException.ThrowIfNull(proxy);
+        if (proxy.Mode == DesktopProxyMode.Http && !DesktopProxyOptions.TryNormalizeAddress(proxy.Address, out _))
+            throw new ArgumentException(HarnessLanguage.Pick(currentLang, "HTTP 代理配置无效。", "The HTTP proxy configuration is invalid."), nameof(proxy));
         var normalizedProxy = proxy.Normalize();
         usesProxy = normalizedProxy.Mode == DesktopProxyMode.Http && !DesktopProxyOptions.IsLoopbackTarget(serverRoot);
 
@@ -67,6 +83,8 @@ public sealed class DesktopPublicHttpClient : IDisposable
 
         client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
     }
+
+    private string? CurrentLanguage() => HarnessLanguage.Normalize(languageProvider?.Invoke() ?? language);
 
     public static bool TryValidateServerRoot(string? serverUrl, out Uri root)
     {
@@ -93,8 +111,10 @@ public sealed class DesktopPublicHttpClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        var currentLang = CurrentLanguage();
         var target = ResolveSameOriginUri(relativePath);
         using var request = new HttpRequestMessage(HttpMethod.Get, target);
+        if (currentLang is not null) request.Headers.TryAddWithoutValidation("Accept-Language", currentLang);
         if (noCache)
         {
             request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
@@ -105,16 +125,23 @@ public sealed class DesktopPublicHttpClient : IDisposable
         using var response = await SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token, cancellationToken);
 
         if (IsRedirect(response.StatusCode))
-            throw new InvalidOperationException("服务端返回了未授权的重定向响应。");
+            throw new InvalidOperationException(HarnessLanguage.PickOrBaseline(currentLang,
+                "服务端返回了未授权的重定向响应。", "服务端返回了未授权的重定向响应。", "The server returned an unauthorized redirect response."));
 
         if (response.StatusCode == HttpStatusCode.NotFound)
             return (HttpStatusCode.NotFound, null);
 
         if (!response.IsSuccessStatusCode)
-            throw new DesktopPublicHttpException(response.StatusCode, $"请求失败（HTTP {(int)response.StatusCode}）。");
+            throw new DesktopPublicHttpException(response.StatusCode, HarnessLanguage.PickOrBaseline(currentLang,
+                $"请求失败（HTTP {(int)response.StatusCode}）。",
+                $"请求失败（HTTP {(int)response.StatusCode}）。",
+                $"Request failed (HTTP {(int)response.StatusCode})."));
 
         if (response.Content.Headers.ContentLength is { } contentLength && contentLength > maxBytes)
-            throw new InvalidDataException($"响应体积超过限制（{maxBytes} 字节）。");
+            throw new InvalidDataException(HarnessLanguage.PickOrBaseline(currentLang,
+                $"响应体积超过限制（{maxBytes} 字节）。",
+                $"响应体积超过限制（{maxBytes} 字节）。",
+                $"Response size exceeds the limit ({maxBytes} bytes)."));
 
         await using var stream = await ReadStreamAsync(response, linked.Token, cancellationToken);
         using var bounded = new MemoryStream();
@@ -124,7 +151,10 @@ public sealed class DesktopPublicHttpClient : IDisposable
             var read = await ReadWithIdleTimeoutAsync(stream, buffer, linked.Token, cancellationToken);
             if (read == 0) break;
             if (bounded.Length + read > maxBytes)
-                throw new InvalidDataException($"响应体积超过限制（{maxBytes} 字节）。");
+                throw new InvalidDataException(HarnessLanguage.PickOrBaseline(currentLang,
+                    $"响应体积超过限制（{maxBytes} 字节）。",
+                    $"响应体积超过限制（{maxBytes} 字节）。",
+                    $"Response size exceeds the limit ({maxBytes} bytes)."));
             bounded.Write(buffer, 0, read);
         }
 
@@ -167,7 +197,9 @@ public sealed class DesktopPublicHttpClient : IDisposable
                 }
             }
 
+            var currentLang = CurrentLanguage();
             using var request = new HttpRequestMessage(HttpMethod.Get, target);
+            if (currentLang is not null) request.Headers.TryAddWithoutValidation("Accept-Language", currentLang);
             if (existingBytes > 0)
             {
                 request.Headers.Range = new RangeHeaderValue(existingBytes, null);
@@ -178,7 +210,8 @@ public sealed class DesktopPublicHttpClient : IDisposable
             using var response = await SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token, cancellationToken);
 
             if (IsRedirect(response.StatusCode))
-                throw new InvalidOperationException("服务端返回了未授权的重定向响应。");
+                throw new InvalidOperationException(HarnessLanguage.PickOrBaseline(currentLang,
+                    "服务端返回了未授权的重定向响应。", "服务端返回了未授权的重定向响应。", "The server returned an unauthorized redirect response."));
 
             if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && existingBytes > 0 && !retriedAfterRangeReset)
             {
@@ -188,7 +221,10 @@ public sealed class DesktopPublicHttpClient : IDisposable
             }
 
             if (!response.IsSuccessStatusCode)
-                throw new DesktopPublicHttpException(response.StatusCode, $"下载失败（HTTP {(int)response.StatusCode}）。");
+                throw new DesktopPublicHttpException(response.StatusCode, HarnessLanguage.PickOrBaseline(currentLang,
+                    $"下载失败（HTTP {(int)response.StatusCode}）。",
+                    $"下载失败（HTTP {(int)response.StatusCode}）。",
+                    $"Download failed (HTTP {(int)response.StatusCode})."));
 
             var append = false;
             long written = 0;
@@ -205,7 +241,10 @@ public sealed class DesktopPublicHttpClient : IDisposable
                         continue;
                     }
 
-                    throw new InvalidDataException("服务端返回的分段范围与本地断点不一致。");
+                    throw new InvalidDataException(HarnessLanguage.PickOrBaseline(currentLang,
+                        "服务端返回的分段范围与本地断点不一致。",
+                        "服务端返回的分段范围与本地断点不一致。",
+                        "The byte range returned by the server does not match the local resume offset."));
                 }
 
                 append = true;
@@ -213,7 +252,10 @@ public sealed class DesktopPublicHttpClient : IDisposable
             }
             else if (response.Content.Headers.ContentLength is { } contentLength && contentLength != expectedSizeBytes)
             {
-                throw new InvalidDataException("更新包大小与清单声明不一致。");
+                throw new InvalidDataException(HarnessLanguage.PickOrBaseline(currentLang,
+                    "更新包大小与清单声明不一致。",
+                    "更新包大小与清单声明不一致。",
+                    "The package size does not match the size declared in the manifest."));
             }
 
             progress?.Report(new DesktopDownloadProgress(written, expectedSizeBytes));
@@ -238,7 +280,10 @@ public sealed class DesktopPublicHttpClient : IDisposable
                 {
                     await fileStream.DisposeAsync();
                     try { File.Delete(partFilePath); } catch (IOException) { }
-                    throw new InvalidDataException("更新包实际字节数超过清单声明的大小。");
+                    throw new InvalidDataException(HarnessLanguage.PickOrBaseline(currentLang,
+                        "更新包实际字节数超过清单声明的大小。",
+                        "更新包实际字节数超过清单声明的大小。",
+                        "The downloaded package exceeds the size declared in the manifest."));
                 }
 
                 await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
@@ -260,7 +305,9 @@ public sealed class DesktopPublicHttpClient : IDisposable
             !Uri.TryCreate(serverRoot, relativePath, out var resolved) ||
             !string.Equals(resolved.GetLeftPart(UriPartial.Authority), serverRoot.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase))
         {
-            throw new ArgumentException("Only same-origin relative paths are permitted.", nameof(relativePath));
+            throw new ArgumentException(
+                HarnessLanguage.Pick(CurrentLanguage(), "只允许同源相对路径。", "Only same-origin relative paths are permitted."),
+                nameof(relativePath));
         }
 
         return resolved;
@@ -278,7 +325,7 @@ public sealed class DesktopPublicHttpClient : IDisposable
             if (usesProxy && response.StatusCode == HttpStatusCode.ProxyAuthenticationRequired)
             {
                 response.Dispose();
-                throw new DesktopTransportException(DesktopTransportError.ProxyAuthenticationRequired, true, false, response.StatusCode);
+                throw new DesktopTransportException(DesktopTransportError.ProxyAuthenticationRequired, true, false, response.StatusCode, CurrentLanguage());
             }
 
             return response;
@@ -350,24 +397,25 @@ public sealed class DesktopPublicHttpClient : IDisposable
     private static bool IsRedirect(HttpStatusCode status) =>
         (int)status is >= 300 and < 400;
 
-    private DesktopTransportException Unreachable() => new(DesktopTransportError.ServiceUnavailable, usesProxy, true);
-    private DesktopTransportException TimedOut() => new(DesktopTransportError.Timeout, usesProxy, true);
+    private DesktopTransportException Unreachable() => new(DesktopTransportError.ServiceUnavailable, usesProxy, true, null, CurrentLanguage());
+    private DesktopTransportException TimedOut() => new(DesktopTransportError.Timeout, usesProxy, true, null, CurrentLanguage());
 
     private DesktopTransportException TransportFailure(HttpRequestException exception)
     {
+        var currentLang = CurrentLanguage();
         if (exception.HttpRequestError == HttpRequestError.SecureConnectionError)
-            return new(DesktopTransportError.TlsFailure, usesProxy, false);
+            return new(DesktopTransportError.TlsFailure, usesProxy, false, null, currentLang);
         if (usesProxy && exception.HttpRequestError == HttpRequestError.ProxyTunnelError)
         {
             var status = exception.StatusCode;
             if (status == HttpStatusCode.ProxyAuthenticationRequired)
-                return new(DesktopTransportError.ProxyAuthenticationRequired, true, false, status);
+                return new(DesktopTransportError.ProxyAuthenticationRequired, true, false, status, currentLang);
             var retryable = status is null || (int)status is 408 or 429 or >= 500;
-            return new(DesktopTransportError.ProxyTunnelFailed, true, retryable, status);
+            return new(DesktopTransportError.ProxyTunnelFailed, true, retryable, status, currentLang);
         }
 
         if (usesProxy && exception.HttpRequestError is HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError)
-            return new(DesktopTransportError.ProxyUnavailable, true, true);
+            return new(DesktopTransportError.ProxyUnavailable, true, true, null, currentLang);
 
         return Unreachable();
     }

@@ -4,6 +4,7 @@
 // same request id. The card is created as the connector itself, and only the local
 // desktop user can answer it.
 import { createHash } from 'node:crypto';
+import { msg } from '../../common/locale.mjs';
 
 const APPROVE = 'approve';
 const REJECT = 'reject';
@@ -114,10 +115,10 @@ export class PermissionBridge {
     const safeReview = supportedReview(review) ? review : null;
     const fingerprint = fingerprintOf(project.project_id, this.#instanceId, frame, toolFingerprint, receiverContext, safeReview);
     const nativeRef = `acp:${toolCallId}`;
-    const title = toolTitle ?? '原生工具调用';
+    const title = toolTitle ?? msg('原生工具调用', 'Native tool call');
     const action = safeReview ? { tool: 'command', summary: safeReview.summary, scope: safeReview.scope,
       parameters_summary: null, fingerprint } : {
-      tool: title, summary: `Harness 原生权限请求（${title}）`, scope: null, parameters_summary: null, fingerprint,
+      tool: title, summary: msg(`Harness 原生权限请求（${title}）`, `Harness native permission request (${title})`), scope: null, parameters_summary: null, fingerprint,
     };
     const approve = () => respond({ outcome: { outcome: 'selected', optionId: allow.optionId } });
     const cancel = () => respond({ outcome: { outcome: 'cancelled' } });
@@ -134,11 +135,11 @@ export class PermissionBridge {
     try {
       const result = await this.#hub.command(project.project_id, 'interactions.create', {
         kind: 'tool_approval',
-        title: `工具审批：${title}`,
-        body: [description || 'DSH 未提供可展示的审批说明。',
-          operationOption ? '可批准本条请求处理期间的后续命令，也可只批准这一步。操作授权不跨消息或会话。'
-            : reauthorize ? '插入的新消息已结束此前的操作授权；新的操作范围尚未建立，本条请求只能单独批准，后续命令可在新的操作范围内重新选择。'
-              : 'Harness 请求执行一个原生工具调用，需要你批准一次。原生端未提供已验证的会话范围选项。'].join('\n\n'),
+        title: msg(`工具审批：${title}`, `Tool approval: ${title}`),
+        body: [description || msg('DSH 未提供可展示的审批说明。', 'DSH did not provide a displayable approval description.'),
+          operationOption ? msg('可批准本条请求处理期间的后续命令，也可只批准这一步。操作授权不跨消息或会话。', 'Approve subsequent commands while handling this request, or approve only this step. Operation grants do not cross messages or sessions.')
+            : reauthorize ? msg('插入的新消息已结束此前的操作授权；新的操作范围尚未建立，本条请求只能单独批准，后续命令可在新的操作范围内重新选择。', 'The inserted message ended the previous operation grant; approve this request once, then subsequent commands can re-establish an operation scope.')
+              : msg('Harness 请求执行一个原生工具调用，需要你批准一次。原生端未提供已验证的会话范围选项。', 'Harness requests permission to run a native tool call once. No verified session scope option was provided by native runtime.')].join('\n\n'),
         ...(receiverContext ? { receiver_context: receiverContext } : {}),
         ...(operationOption ? { operation_context: operation.context, approval_options: [operationOption] } : {}),
         action,

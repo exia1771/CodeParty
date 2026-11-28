@@ -9,6 +9,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Preview;
 
@@ -74,7 +75,7 @@ public partial class BrowserPreviewWindow : Window
 
         Title = $"Browser Use · {conversation}";
         ConversationText.Text = conversation;
-        StatusText.Text = "正在监听此会话分支。";
+        StatusText.Text = Loc.T("Preview.0124");
 
         if (owner is { IsLoaded: true })
         {
@@ -237,18 +238,18 @@ public partial class BrowserPreviewWindow : Window
         {
             timer.Stop();
             PauseToggleIcon.Kind = "Play";
-            PauseToggleText.Text = "继续";
-            System.Windows.Automation.AutomationProperties.SetName(PauseToggleButton, "恢复画面更新");
-            LiveModeBadgeText.Text = "已暂停";
+            PauseToggleText.Text = Loc.T("Chat.0665");
+            System.Windows.Automation.AutomationProperties.SetName(PauseToggleButton, Loc.T("Preview.0125"));
+            LiveModeBadgeText.Text = Loc.T("Member.0063");
             SetLiveDot("Brush.Warning");
-            ShowNotice("已暂停自动刷新画面，不影响好友接收端浏览器继续运行；点击「继续」或按 F5 恢复。");
+            ShowNotice(Loc.T("Preview.0126"));
         }
         else
         {
             PauseToggleIcon.Kind = "Pause";
-            PauseToggleText.Text = "暂停";
-            System.Windows.Automation.AutomationProperties.SetName(PauseToggleButton, "暂停画面更新");
-            LiveModeBadgeText.Text = "实时只读";
+            PauseToggleText.Text = Loc.T("Preview.0116");
+            System.Windows.Automation.AutomationProperties.SetName(PauseToggleButton, Loc.T("Preview.0115"));
+            LiveModeBadgeText.Text = Loc.T("Preview.0109");
             SetLiveDot(BrowserFrame.Source is not null ? "Brush.AccentStrong" : "Brush.TextSubtle");
             ClearNotice();
             timer.Start();
@@ -384,16 +385,16 @@ public partial class BrowserPreviewWindow : Window
                 EntryText.ToolTip = null;
                 if (hadObservedSession || activeSessionDisappeared)
                 {
-                    var who = string.IsNullOrWhiteSpace(lastObservedAgentName) ? "好友的浏览器会话" : $"{lastObservedAgentName} 的浏览器会话";
-                    ShowEmpty("浏览器会话已关闭或已断开", $"{who}已结束或接收端断开连接。若好友重新打开页面，画面会自动恢复。", "Brush.Warning");
-                    ShowNotice("浏览器已关闭或接收端已断开，正在继续监听新的浏览器会话。");
-                    StatusText.Text = "浏览器已关闭或接收端已断开。";
+                    var who = string.IsNullOrWhiteSpace(lastObservedAgentName) ? Loc.T("Preview.0127") : Loc.F("Preview.0128", lastObservedAgentName);
+                    ShowEmpty(Loc.T("Preview.0129"), Loc.F("Preview.0130", who), "Brush.Warning");
+                    ShowNotice(Loc.T("Preview.0131"));
+                    StatusText.Text = Loc.T("Preview.0132");
                 }
                 else
                 {
                     ClearNotice();
-                    ShowEmpty("暂无运行中的浏览器会话", "好友通过接收端 Browser Use 打开网页项目后，实时画面将在此只读显示。");
-                    StatusText.Text = "正在监听此会话分支。";
+                    ShowEmpty(Loc.T("Preview.0122"), Loc.T("Preview.0123"));
+                    StatusText.Text = Loc.T("Preview.0124");
                 }
 
                 return;
@@ -408,7 +409,7 @@ public partial class BrowserPreviewWindow : Window
             lastObservedAgentName = row.AgentName;
             EntryText.Text = row.Entry;
             EntryText.ToolTip = row.Entry;
-            StatusText.Text = $"{row.AgentName} · {ActionText(row.Action)} · {row.Width} × {row.Height} · 更新于 {row.UpdatedAt.ToLocalTime():HH:mm:ss}";
+            StatusText.Text = Loc.F("Preview.0133", row.AgentName, ActionText(row.Action), row.Width, row.Height, row.UpdatedAt.ToLocalTime());
             SequenceText.Text = $"#{row.Sequence}";
 
             if (row.Sequence <= displayedSequence)
@@ -435,9 +436,9 @@ public partial class BrowserPreviewWindow : Window
                 || frame.Preview.BranchId != branchId)
             {
                 ClearFrameOnly();
-                ShowEmpty("浏览器会话已关闭或已断开", $"{row.AgentName} 的浏览器已关闭或接收端已断开连接。", "Brush.Warning");
-                ShowNotice("当前浏览器会话已关闭或接收端已断开。");
-                StatusText.Text = "浏览器已关闭或接收端已断开。";
+                ShowEmpty(Loc.T("Preview.0129"), Loc.F("Preview.0134", row.AgentName), "Brush.Warning");
+                ShowNotice(Loc.T("Preview.0135"));
+                StatusText.Text = Loc.T("Preview.0132");
                 return;
             }
 
@@ -458,7 +459,7 @@ public partial class BrowserPreviewWindow : Window
             displayedSequence = frame.Preview.Sequence;
             hadObservedSession = true;
             SequenceText.Text = $"#{displayedSequence}";
-            StatusText.Text = $"{frame.Preview.AgentName} · {ActionText(frame.Preview.Action)} · {frame.Preview.Width} × {frame.Preview.Height} · 更新于 {frame.Preview.UpdatedAt.ToLocalTime():HH:mm:ss}";
+            StatusText.Text = Loc.F("Preview.0133", frame.Preview.AgentName, ActionText(frame.Preview.Action), frame.Preview.Width, frame.Preview.Height, frame.Preview.UpdatedAt.ToLocalTime());
             if (!isPaused)
             {
                 ClearNotice();
@@ -471,8 +472,8 @@ public partial class BrowserPreviewWindow : Window
         catch (Exception) when (!closed)
         {
             SetLiveDot("Brush.Warning");
-            ShowNotice("暂时无法获取最新浏览器画面，正在自动重试。");
-            StatusText.Text = "暂时无法获取浏览器画面，正在重试。";
+            ShowNotice(Loc.T("Preview.0136"));
+            StatusText.Text = Loc.T("Preview.0137");
         }
         finally
         {
@@ -490,10 +491,10 @@ public partial class BrowserPreviewWindow : Window
         PauseToggleButton.IsEnabled = false;
         RefreshButton.IsEnabled = false;
         EntryText.Text = string.Empty;
-        LiveModeBadgeText.Text = "连接已失效";
-        ShowEmpty("连接已切换", "当前服务连接已发生变化，请关闭此窗口并从当前会话重新打开 Browser Use。", "Brush.Danger");
-        ShowNotice("连接已切换，请从当前会话重新打开浏览器窗口。");
-        StatusText.Text = "连接已切换，请从当前会话重新打开浏览器窗口。";
+        LiveModeBadgeText.Text = Loc.T("Settings.0042");
+        ShowEmpty(Loc.T("Preview.0138"), Loc.T("Preview.0139"), "Brush.Danger");
+        ShowNotice(Loc.T("Preview.0140"));
+        StatusText.Text = Loc.T("Preview.0140");
     }
 
     private void ApplyResponsiveLayout()
@@ -512,14 +513,14 @@ public partial class BrowserPreviewWindow : Window
 
     private static string ActionText(string action) => action switch
     {
-        "open" => "已打开",
-        "reload" => "刷新页面",
-        "click" => "点击",
-        "fill" => "输入",
-        "scroll" => "滚动",
-        "snapshot" => "读取页面",
-        "idle" => "运行中",
-        _ => "浏览器"
+        "open" => Loc.T("Preview.0141"),
+        "reload" => Loc.T("Preview.0142"),
+        "click" => Loc.T("Preview.0143"),
+        "fill" => Loc.T("Usage.0002"),
+        "scroll" => Loc.T("Preview.0144"),
+        "snapshot" => Loc.T("Preview.0145"),
+        "idle" => Loc.T("Background.0027"),
+        _ => Loc.T("Preview.0146")
     };
 
     protected override void OnClosed(EventArgs e)

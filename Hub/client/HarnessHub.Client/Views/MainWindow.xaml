@@ -1,5 +1,6 @@
 <Window x:Class="HarnessHub.Client.Views.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
         xmlns:shell="clr-namespace:HarnessHub.Client.Views.Shell"
@@ -104,7 +105,7 @@
                 </Border>
                 <!-- 展开时拖这条缝调整群列表宽度（键盘：聚焦后用方向键） -->
                 <GridSplitter x:Name="RailSplitter" Panel.ZIndex="2" WindowChrome.IsHitTestVisibleInChrome="True" Grid.Column="2" Style="{StaticResource PaneSplitter}" IsEnabled="False"
-                              AutomationProperties.Name="调整群列表宽度" />
+                              AutomationProperties.Name="{loc:T Shell.0107}" />
                 <!-- 2026-11-10 第三轮：聊天视图横跨到右栏列，标题栏占满整行，右栏与分隔条放在标题栏下方（上 1 下 2） -->
                 <chat:ChatView x:Name="ChatView" Grid.Column="3" Grid.ColumnSpan="3"
                                Visibility="{Binding IsChatSection, Converter={StaticResource VisibleWhen}}" />
@@ -114,7 +115,7 @@
                      空白处无底色，点击与滚轮穿透到下方聊天区。 -->
                 <Border x:Name="OverviewFrame" Grid.Column="5" Panel.ZIndex="3" Visibility="Collapsed" IsHitTestVisible="False" />
                 <GridSplitter x:Name="OverviewSplitter" Panel.ZIndex="2" Grid.Column="4" Style="{StaticResource PaneSplitter}"
-                              Visibility="Collapsed" IsEnabled="False" AutomationProperties.Name="调整全景宽度" />
+                              Visibility="Collapsed" IsEnabled="False" AutomationProperties.Name="{loc:T Shell.0108}" />
                 <overview:OverviewPanel x:Name="OverviewPane" Grid.Column="3" Grid.ColumnSpan="3" Panel.ZIndex="3"
                                         Background="{x:Null}" WindowChrome.IsHitTestVisibleInChrome="True" />
                 <!-- 窄窗里手动展开的会话列表浮在聊天上；点这层或按 Esc 收起 -->
@@ -127,34 +128,34 @@
         <Grid WindowChrome.IsHitTestVisibleInChrome="True" x:Name="SettingsLayer" Visibility="{Binding IsSettingsOpen, Converter={StaticResource VisibleWhen}}"
               KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
             <Border Background="Transparent" MouseLeftButtonDown="OnSettingsScrimClick" />
-            <shell:SettingsView x:Name="Settings" AutomationProperties.Name="设置" Width="330" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+            <shell:SettingsView x:Name="Settings" AutomationProperties.Name="{loc:T Shell.0109}" Width="384" HorizontalAlignment="Left" VerticalAlignment="Bottom"
                                 Margin="96,18,0,18" behaviors:Motion.PopOnShow="True" />
         </Grid>
 
         <!-- 窗口按钮：没有独立标题栏，但最小化 / 最大化(还原) / 关闭常驻右上角（2026-11-02 用户：“没有安排位置给……三个最常用的按钮”）。
              放在最上层，浮层打开时也能用；最右侧面板的标题用 CaptionArea.Inset 给它让出位置。 -->
         <StackPanel x:Name="CaptionButtons" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top"
-                    WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="窗口操作">
+                    WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="{loc:T Ui.0122}">
             <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xE921;" Click="OnMinimizeClick"
-                    ToolTip="最小化" AutomationProperties.Name="最小化" />
+                    ToolTip="{loc:T Ui.0123}" AutomationProperties.Name="{loc:T Ui.0123}" />
             <Button x:Name="MaximizeButton" Click="OnMaximizeClick">
                 <Button.Style>
                     <Style TargetType="Button" BasedOn="{StaticResource CaptionButton}">
                         <Setter Property="Content" Value="&#xE922;" />
-                        <Setter Property="ToolTip" Value="最大化" />
-                        <Setter Property="AutomationProperties.Name" Value="最大化" />
+                        <Setter Property="ToolTip" Value="{loc:T Ui.0124}" />
+                        <Setter Property="AutomationProperties.Name" Value="{loc:T Ui.0124}" />
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized">
                                 <Setter Property="Content" Value="&#xE923;" />
-                                <Setter Property="ToolTip" Value="向下还原" />
-                                <Setter Property="AutomationProperties.Name" Value="向下还原" />
+                                <Setter Property="ToolTip" Value="{loc:T Ui.0125}" />
+                                <Setter Property="AutomationProperties.Name" Value="{loc:T Ui.0125}" />
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
                 </Button.Style>
             </Button>
             <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Content="&#xE8BB;" Click="OnCloseClick"
-                    ToolTip="关闭" AutomationProperties.Name="关闭" />
+                    ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}" />
         </StackPanel>
 
         <!-- The docked panes accept input in the chrome. At the outer edges let WindowChrome handle resizing. -->

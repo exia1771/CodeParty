@@ -1,4 +1,5 @@
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Presentation;
 
@@ -7,9 +8,9 @@ public static class ReceiverCostText
 {
     public static string Estimate(ReceiverCostEstimate? estimate)
     {
-        if (estimate is not { Quality: "estimated", Amounts.Count: > 0 }) return "0（未知）";
+        if (estimate is not { Quality: "estimated", Amounts.Count: > 0 }) return Loc.T("Member.0001");
         var amounts = estimate.Amounts.Select(amount => CostValue(amount.Currency, amount.Amount));
-        return $"估算 {string.Join(" · ", amounts)}" + (estimate.Completeness == "partial" ? "（部分）" : string.Empty);
+        return Loc.F("Member.0002", string.Join(" · ", amounts)) + (estimate.Completeness == "partial" ? Loc.T("Member.0003") : string.Empty);
     }
 
     public static string CostValue(string currency, string amount) => $"{currency} {TrimAmount(amount)}";

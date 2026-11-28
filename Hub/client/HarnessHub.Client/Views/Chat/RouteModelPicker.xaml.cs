@@ -5,6 +5,7 @@ using System.Windows.Controls.Primitives;
 using System.ComponentModel;
 using System.Text.Json;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -81,7 +82,7 @@ public partial class RouteModelPicker : UserControl
     public static ContextMenu BuildMenu(RouteModelPickerViewModel model) => Build(model, model.MenuAccessibleName, 240, PopulateMenu);
 
     /// <summary>Builds the effort menu: the effective model's efforts, the current one checked.</summary>
-    public static ContextMenu BuildEffortMenu(RouteModelPickerViewModel model) => Build(model, $"选择 {model.ModelLabelText} 的思考级别", 180, PopulateEffortMenu);
+    public static ContextMenu BuildEffortMenu(RouteModelPickerViewModel model) => Build(model, Loc.F("Chat.0734", model.ModelLabelText), 180, PopulateEffortMenu);
 
     private static ContextMenu Build(RouteModelPickerViewModel model, string name, double minWidth, Action<ItemsControl, RouteModelPickerViewModel> populate)
     {
@@ -104,7 +105,7 @@ public partial class RouteModelPicker : UserControl
     /// <summary>Avatar menus use the same route catalog, effort choices and receipts as the direct-chat pill.</summary>
     public static MenuItem AddMemberMenu(ContextMenu menu, RouteModelPickerViewModel model)
     {
-        var item = new MenuItem { Header = "模型与思考级别" };
+        var item = new MenuItem { Header = Loc.T("Chat.0345") };
         AutomationProperties.SetName(item, model.MenuAccessibleName);
         PopulateMenu(item, model);
         var fingerprint = Fingerprint(model);
@@ -144,15 +145,15 @@ public partial class RouteModelPicker : UserControl
         var connector = model.Settings?.ConnectorId;
         bool Current() => model.MembershipId == membership && model.BranchId == branch && model.Settings?.ConnectorId == connector;
         menu.Items.Add(Info(model.ScopeDescription));
-        menu.Items.Add(Info($"当前：{model.PillText}" + (model.SourceText.Length > 0 ? $"（{model.SourceText}）" : string.Empty)));
-        menu.Items.Add(Info("状态：" + model.StateText));
+        menu.Items.Add(Info(Loc.F("Chat.0735", model.PillText) + (model.SourceText.Length > 0 ? $"（{model.SourceText}）" : string.Empty)));
+        menu.Items.Add(Info(Loc.T("Chat.0736") + model.StateText));
         if (model.DisabledReason is { } reason) menu.Items.Add(Info(reason));
         if (model.Choices.Count > 0) menu.Items.Add(new Separator());
         foreach (var choice in model.Choices)
         {
             var item = new MenuItem { Header = choice.Label, IsChecked = choice.IsCurrentModel, IsEnabled = model.CanPick };
             if (choice.IsCurrentModel) HighlightHeader(item);
-            AutomationProperties.SetName(item, $"模型 {choice.Label}" + (choice.IsCurrentModel ? (model.IsOverride ? "，当前使用（仅此会话）" : "，当前使用") : string.Empty));
+            AutomationProperties.SetName(item, Loc.F("Chat.0409", choice.Label) + (choice.IsCurrentModel ? (model.IsOverride ? Loc.T("Chat.0737") : Loc.T("Chat.0410")) : string.Empty));
             var provider = choice.Provider;
             if (choice.Efforts.Count == 0)
             {
@@ -165,9 +166,9 @@ public partial class RouteModelPicker : UserControl
                 {
                     var modelId = choice.ModelId;
                     var value = effort.Value;
-                    var sub = new MenuItem { Header = "思考级别：" + effort.DisplayName, IsChecked = effort.IsCurrent };
+                    var sub = new MenuItem { Header = Loc.T("Chat.0738") + effort.DisplayName, IsChecked = effort.IsCurrent };
                     if (effort.IsCurrent) Highlight(sub);
-                    AutomationProperties.SetName(sub, $"{choice.Label}，思考级别 {effort.DisplayName}" + (effort.IsCurrent ? "，当前" : string.Empty));
+                    AutomationProperties.SetName(sub, Loc.F("Chat.0739", choice.Label, effort.DisplayName) + (effort.IsCurrent ? Loc.T("Chat.0413") : string.Empty));
                     sub.Click += (_, _) => { if (Current()) _ = model.SelectAsync(provider, modelId, value); };
                     item.Items.Add(sub);
                 }
@@ -179,16 +180,16 @@ public partial class RouteModelPicker : UserControl
         menu.Items.Add(new Separator());
         var desired = model.Settings?.ConnectorDesired is { } friend
             ? $"{HarnessHub.Client.Presentation.ModelLabel.Of(friend.Provider, friend.ModelId)} · {RouteModelPickerViewModel.EffortName(friend.ReasoningEffort)}"
-            : "接收端未单独指定";
+            : Loc.T("Chat.0740");
         var follow = new MenuItem
         {
-            Header = $"跟随好友设置（{desired}）",
+            Header = Loc.F("Chat.0741", desired),
             IsChecked = !model.IsOverride && model.Settings is not null,
             IsEnabled = model.CanClear
         };
-        AutomationProperties.SetName(follow, $"恢复为好友设置：{desired}");
+        AutomationProperties.SetName(follow, Loc.F("Chat.0742", desired));
         ToolTipService.SetShowOnDisabled(follow, true);
-        follow.ToolTip = model.CanClear ? model.ClearScopeDescription : "这个会话没有单独设置";
+        follow.ToolTip = model.CanClear ? model.ClearScopeDescription : Loc.T("Chat.0743");
         follow.Click += (_, _) => { if (Current()) _ = model.ClearAsync(); };
         menu.Items.Add(follow);
     }
@@ -200,16 +201,16 @@ public partial class RouteModelPicker : UserControl
         var branch = model.BranchId;
         var connector = model.Settings?.ConnectorId;
         bool Current() => model.MembershipId == membership && model.BranchId == branch && model.Settings?.ConnectorId == connector;
-        menu.Items.Add(Info($"{model.ModelLabelText} 的思考级别"));
+        menu.Items.Add(Info(Loc.F("Chat.0744", model.ModelLabelText)));
         if (model.DisabledReason is { } reason) menu.Items.Add(Info(reason));
-        else if (model.EffortChoices.Count == 0) menu.Items.Add(Info("这个模型没有可选的思考级别"));
+        else if (model.EffortChoices.Count == 0) menu.Items.Add(Info(Loc.T("Chat.0438")));
         if (model.EffortChoices.Count > 0) menu.Items.Add(new Separator());
         foreach (var effort in model.EffortChoices)
         {
             var value = effort.Value;
             var item = new MenuItem { Header = effort.DisplayName, IsChecked = effort.IsCurrent, IsEnabled = model.CanPickEffort };
             if (effort.IsCurrent) Highlight(item);
-            AutomationProperties.SetName(item, $"思考级别 {effort.DisplayName}" + (effort.IsCurrent ? "，当前" : string.Empty));
+            AutomationProperties.SetName(item, Loc.F("Member.0289", effort.DisplayName) + (effort.IsCurrent ? Loc.T("Chat.0413") : string.Empty));
             item.Click += (_, _) => { if (Current()) _ = model.SelectEffortAsync(value); };
             menu.Items.Add(item);
         }

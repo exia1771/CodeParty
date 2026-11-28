@@ -166,6 +166,26 @@ public sealed record ReceiverWorkItem
 
     [JsonPropertyName("removed_lines")]
     public int? RemovedLines { get; init; }
+
+    /// <summary>Structured system label key (waiting, thought, reply, plan, tool_preparation) for cross-end display.</summary>
+    [JsonPropertyName("system_label")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SystemLabel { get; init; }
+
+    /// <summary>Optional bounded system detail (e.g. command count) paired with system_label.</summary>
+    [JsonPropertyName("system_detail")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SystemDetail { get; init; }
+}
+
+/// <summary>Structured system label keys emitted on ReceiverWorkItem.system_label.</summary>
+public static class ReceiverWorkSystemLabels
+{
+    public const string Waiting = "waiting";
+    public const string Thought = "thought";
+    public const string Reply = "reply";
+    public const string Plan = "plan";
+    public const string ToolPreparation = "tool_preparation";
 }
 
 /// <summary>Activity attributed to one plan entry, in observation order.</summary>

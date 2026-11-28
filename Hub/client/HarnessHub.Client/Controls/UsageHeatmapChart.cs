@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Input;
 using System.Windows.Media;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Controls;
 
@@ -64,7 +65,7 @@ public sealed class UsageHeatmapChart : FrameworkElement
         nameof(SelectTileCommand), typeof(ICommand), typeof(UsageHeatmapChart),
         new PropertyMetadata(null));
 
-    private static readonly string[] WeekdayLabels = ["一", "二", "三", "四", "五", "六", "日"];
+    private static string[] WeekdayLabels => [Loc.T("Usage.0010"), Loc.T("Usage.0011"), Loc.T("Usage.0012"), Loc.T("Usage.0013"), Loc.T("Usage.0014"), Loc.T("Usage.0015"), Loc.T("Usage.0016")];
 
     private readonly List<(Rect Bounds, UsageHeatmapTile Tile)> hitRects = [];
     private string? hoveredKey;

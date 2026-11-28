@@ -1,5 +1,6 @@
 using System.Globalization;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Overview.Work;
 
@@ -15,11 +16,11 @@ public static class WorkText
 
     public static string ChangeLabel(string change) => change switch
     {
-        ReceiverWorkFileChanges.Added => "新增",
-        ReceiverWorkFileChanges.Modified => "修改",
-        ReceiverWorkFileChanges.Deleted => "删除",
-        ReceiverWorkFileChanges.Renamed => "重命名",
-        _ => "改动"
+        ReceiverWorkFileChanges.Added => Loc.T("Background.0049"),
+        ReceiverWorkFileChanges.Modified => Loc.T("Background.0050"),
+        ReceiverWorkFileChanges.Deleted => Loc.T("Common.Delete"),
+        ReceiverWorkFileChanges.Renamed => Loc.T("Background.0051"),
+        _ => Loc.T("Work.0166")
     };
 
     /// <summary>Same letters as source control views; the badge never relies on its colour alone.</summary>
@@ -34,21 +35,21 @@ public static class WorkText
 
     public static string PlanStatusLabel(string status) => status switch
     {
-        ReceiverWorkPlanStatuses.InProgress => "进行中",
-        ReceiverWorkPlanStatuses.Completed => "已完成",
-        ReceiverWorkPlanStatuses.Pending => "待办",
-        _ => "未知"
+        ReceiverWorkPlanStatuses.InProgress => Loc.T("Ui.0053"),
+        ReceiverWorkPlanStatuses.Completed => Loc.T("Ui.0063"),
+        ReceiverWorkPlanStatuses.Pending => Loc.T("Work.0167"),
+        _ => Loc.T("Update.0057")
     };
 
     public static string KindLabel(string kind) => kind switch
     {
-        ReceiverWorkItemKinds.Thought => "思考",
-        ReceiverWorkItemKinds.Command => "命令",
-        ReceiverWorkItemKinds.Edit => "编辑",
-        ReceiverWorkItemKinds.Read => "读取",
-        ReceiverWorkItemKinds.Search => "搜索",
-        ReceiverWorkItemKinds.Fetch => "抓取",
-        _ => "工具"
+        ReceiverWorkItemKinds.Thought => Loc.T("Work.0168"),
+        ReceiverWorkItemKinds.Command => Loc.T("Settings.0171"),
+        ReceiverWorkItemKinds.Edit => Loc.T("Common.Edit"),
+        ReceiverWorkItemKinds.Read => Loc.T("Background.0046"),
+        ReceiverWorkItemKinds.Search => Loc.T("Background.0048"),
+        ReceiverWorkItemKinds.Fetch => Loc.T("Work.0169"),
+        _ => Loc.T("Ui.0010")
     };
 
     /// <summary><see cref="Controls.HubIcon"/> shape per activity kind.</summary>
@@ -65,11 +66,11 @@ public static class WorkText
 
     public static string ItemStatusLabel(string status) => status switch
     {
-        ReceiverWorkItemStatuses.Running => "运行中",
-        ReceiverWorkItemStatuses.Completed => "完成",
-        ReceiverWorkItemStatuses.Failed => "失败",
-        ReceiverWorkItemStatuses.Cancelled => "已取消",
-        _ => "状态未知"
+        ReceiverWorkItemStatuses.Running => Loc.T("Background.0027"),
+        ReceiverWorkItemStatuses.Completed => Loc.T("Background.0028"),
+        ReceiverWorkItemStatuses.Failed => Loc.T("Ui.0061"),
+        ReceiverWorkItemStatuses.Cancelled => Loc.T("Ui.0064"),
+        _ => Loc.T("Usage.0037")
     };
 
     public static string ItemStatusIcon(string status) => status switch
@@ -115,10 +116,10 @@ public static class WorkText
     public static string Ago(DateTimeOffset at, DateTimeOffset now)
     {
         var span = now - at;
-        if (span.TotalSeconds < 5) return "刚刚";
-        if (span.TotalMinutes < 1) return $"{(int)span.TotalSeconds} 秒前";
-        if (span.TotalHours < 1) return $"{(int)span.TotalMinutes} 分钟前";
-        if (span.TotalDays < 1) return $"{(int)span.TotalHours} 小时前";
+        if (span.TotalSeconds < 5) return Loc.T("Member.0331");
+        if (span.TotalMinutes < 1) return Loc.F("Work.0170", (int)span.TotalSeconds);
+        if (span.TotalHours < 1) return Loc.F("Member.0332", (int)span.TotalMinutes);
+        if (span.TotalDays < 1) return Loc.F("Member.0333", (int)span.TotalHours);
         return at.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
     }
 

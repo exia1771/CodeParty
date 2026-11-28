@@ -1,6 +1,7 @@
 <!-- 邀请好友进群：表单模式——顶部标识、滚动平面好友行列表、固定底部操作栏；支持每行选接收端与目录。 -->
 <UserControl x:Class="HarnessHub.Client.Views.Shell.InviteDialog"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
@@ -12,12 +13,12 @@
                     <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="32" Height="32"
                             VerticalAlignment="Center" Margin="12,0,0,0"
                             Command="{Binding DataContext.RefreshInviteCommand, ElementName=Root}"
-                            ToolTip="刷新在线接收端" AutomationProperties.Name="刷新在线接收端">
+                            ToolTip="{loc:T Shell.0206}" AutomationProperties.Name="{loc:T Shell.0206}">
                         <controls:HubIcon Kind="Refresh" />
                     </Button>
                     <StackPanel VerticalAlignment="Center">
                         <TextBlock Style="{StaticResource Secondary.PageLead}">
-                            <Run Text="拉进「" /><Run Text="{Binding DataContext.SelectedGroup.Name, ElementName=Root, Mode=OneWay}" /><Run Text="」" />
+                            <Run Text="{loc:T Shell.0207}" /><Run Text="{Binding DataContext.SelectedGroup.Name, ElementName=Root, Mode=OneWay}" /><Run Text="」" />
                         </TextBlock>
                     </StackPanel>
                 </DockPanel>
@@ -29,10 +30,10 @@
                             Visibility="{Binding HasPendingOutsideRootConfirmation, Converter={StaticResource VisibleWhen}}">
                         <StackPanel DataContext="{Binding PendingOutsideRootConfirmation}">
                             <DockPanel Margin="0,0,0,6">
-                                <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="取消确认" FontSize="12" Padding="8,2"
+                                <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Shell.0208}" FontSize="12" Padding="8,2"
                                         Command="{Binding DataContext.InviteFriends.CancelOutsideRootConfirmationCommand, ElementName=Root}"
-                                        AutomationProperties.Name="取消根外目录确认" />
-                                <TextBlock Text="单次确认：根外绝对路径" FontSize="13" FontWeight="SemiBold"
+                                        AutomationProperties.Name="{loc:T Shell.0209}" />
+                                <TextBlock Text="{loc:T Shell.0210}" FontSize="13" FontWeight="SemiBold"
                                            Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
                             </DockPanel>
                             <ItemsControl ItemsSource="{Binding Items}" Focusable="False">
@@ -52,22 +53,22 @@
                                Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="-4" />
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button x:Name="CancelButton" Style="{StaticResource GhostButton}" Content="取消" Margin="0,0,8,0" FontSize="13"
+                        <Button x:Name="CancelButton" Style="{StaticResource GhostButton}" Content="{loc:T Common.Cancel}" Margin="0,0,8,0" FontSize="13"
                                 Command="{Binding DataContext.CloseInviteCommand, ElementName=Root}" />
                         <Button x:Name="InviteSubmitButton" Style="{StaticResource CardPrimaryButton}" MinWidth="104"
                                 Command="{Binding SubmitCommand}"
-                                ToolTip="好友加入后，选定的接收端会自动发现群并接收公开上下文" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                AutomationProperties.HelpText="好友加入后，选定的接收端会自动发现群并接收公开上下文">
+                                ToolTip="{loc:T Shell.0211}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                AutomationProperties.HelpText="{loc:T Shell.0211}">
                             <TextBlock>
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
-                                        <Setter Property="Text" Value="邀请并交接" />
+                                        <Setter Property="Text" Value="{loc:T Shell.0212}" />
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding HasPendingOutsideRootConfirmation}" Value="True">
-                                                <Setter Property="Text" Value="确认并邀请" />
+                                                <Setter Property="Text" Value="{loc:T Shell.0213}" />
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                                                <Setter Property="Text" Value="正在核对并邀请…" />
+                                                <Setter Property="Text" Value="{loc:T Shell.0214}" />
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -83,8 +84,8 @@
                     <StackPanel>
                         <Border Style="{StaticResource Secondary.SectionHeaderRow}">
                             <StackPanel>
-                                <TextBlock Text="可邀请的好友" Style="{StaticResource Secondary.SectionTitle}" />
-                                <TextBlock Text="{Binding DataContext.InviteTargetName, ElementName=Root, StringFormat=群聊 · {0}}"
+                                <TextBlock Text="{loc:T Shell.0215}" Style="{StaticResource Secondary.SectionTitle}" />
+                                <TextBlock Text="{loc:F Shell.0175, Arg={Binding DataContext.InviteTargetName, ElementName=Root}}"
                                            Style="{StaticResource Secondary.Hint}" />
                             </StackPanel>
                         </Border>
@@ -96,10 +97,10 @@
                         </Border>
 
                         <Border Padding="16,14" Visibility="{Binding HasChoices, Converter={StaticResource CollapsedWhen}}">
-                            <TextBlock Text="没有可邀请的在线接收端好友。" Style="{StaticResource Secondary.Hint}" />
+                            <TextBlock Text="{loc:T Shell.0216}" Style="{StaticResource Secondary.Hint}" />
                         </Border>
 
-                        <ItemsControl ItemsSource="{Binding Choices}" Focusable="False" AutomationProperties.Name="可以邀请的好友">
+                        <ItemsControl ItemsSource="{Binding Choices}" Focusable="False" AutomationProperties.Name="{loc:T Shell.0217}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <Border x:Name="RowSurface" Style="{StaticResource Secondary.FlatRow}" Padding="16,11">
@@ -127,7 +128,7 @@
                                                           MinWidth="136" MaxWidth="196"
                                                           ItemsSource="{Binding Connectors}" SelectedItem="{Binding SelectedConnector}"
                                                           DisplayMemberPath="Label" IsEnabled="{Binding CanInvite}" VerticalAlignment="Center"
-                                                          AutomationProperties.Name="参与接入端" />
+                                                          AutomationProperties.Name="{loc:T Shell.0218}" />
                                             </Grid>
                                             <StackPanel Margin="26,10,0,2" Visibility="{Binding IsSelected, Converter={StaticResource VisibleWhen}}">
                                                 <Grid>
@@ -138,13 +139,13 @@
                                                     <TextBox Style="{StaticResource FormTextBox}" Text="{Binding WorkspacePath, UpdateSourceTrigger=PropertyChanged}"
                                                              MaxLength="500"
                                                              ToolTip="{Binding WorkspaceHint}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                                             AutomationProperties.Name="{Binding Friend.Name, StringFormat={}{0} 的工作目录}"
+                                                             AutomationProperties.Name="{loc:F Shell.FriendWorkingDirFormat, Path=Friend.Name}"
                                                              AutomationProperties.HelpText="{Binding WorkspaceHint}" />
                                                     <Button Grid.Column="1" Style="{StaticResource CardSecondaryButton}" Content="{Binding BrowseButtonText}"
                                                             Margin="8,0,0,0" FontSize="12" Padding="10,5" VerticalAlignment="Stretch"
                                                             Click="OnBrowseMemberWorkspace"
                                                             Visibility="{Binding CanBrowseWorkspace, Converter={StaticResource VisibleWhen}}"
-                                                            AutomationProperties.Name="{Binding Friend.Name, StringFormat=浏览 {0} 的工作目录}" />
+                                                            AutomationProperties.Name="{loc:F Shell.0172, Path=Friend.Name}" />
                                                 </Grid>
                                             </StackPanel>
                                         </StackPanel>

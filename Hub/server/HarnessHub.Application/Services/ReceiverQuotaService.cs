@@ -105,6 +105,10 @@ internal static class ReceiverQuotaRules
             Require(meter.Quality is not null && Qualities.Contains(meter.Quality), "snapshot.meters.quality", "quality must be reported or estimated.");
             if (meter.ObservedAt is { } observed)
                 Require(observed <= snapshot.ObservedAt, "snapshot.meters.observed_at", "a meter cannot be observed after its snapshot.");
+            if (meter.LabelKey is not null)
+                Require(IsKeyIdentifier(meter.LabelKey, 64), "snapshot.meters.label_key", "label_key must be a bounded identifier.");
+            if (meter.LabelSubject is not null)
+                Require(IsDisplayText(meter.LabelSubject, 64), "snapshot.meters.label_subject", "label_subject must be 1–64 valid characters without control characters.");
         }
         if (snapshot.Error is { } error)
         {
@@ -113,6 +117,10 @@ internal static class ReceiverQuotaRules
         }
         return snapshot;
     }
+
+    private static bool IsKeyIdentifier(string value, int maxLength) =>
+        value.Length >= 1 && value.Length <= maxLength &&
+        value.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '.' or '-');
 
     private static bool IsDisplayText(string? value, int maxLength) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= maxLength && !value.Any(char.IsControl) && IsWellFormed(value);

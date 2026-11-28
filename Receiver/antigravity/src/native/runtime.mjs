@@ -7,6 +7,7 @@
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { nativeCommand } from '../../../common/native-command.mjs';
+import { msg } from '../../../common/locale.mjs';
 import { antigravityEnvironment } from './environment.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdir, unlink, writeFile } from 'node:fs/promises';
@@ -288,7 +289,7 @@ class AcpLiveStream {
       this.#closePhase();
       const id = `phase-${++this.#activitySeq}`;
       this.#phase = { id, kind: 'thought', text: new StreamingText() };
-      this.#send('start', id, { kind: 'thought', title: '模型思考' });
+      this.#send('start', id, { kind: 'thought', title: msg('模型思考', 'Model thinking'), system_label: 'thought' });
     }
     const visible = this.showThoughts() === true;
     if (visible) this.#phase.text.append(chunk, 0);
@@ -302,9 +303,9 @@ class AcpLiveStream {
       this.#closePhase();
       const id = `phase-${++this.#activitySeq}`;
       this.#phase = { id, kind: 'reply', text: null };
-      this.#send('start', id, { kind: 'reply', title: '生成回复' });
+      this.#send('start', id, { kind: 'reply', title: msg('生成回复', 'Generating reply'), system_label: 'reply' });
     }
-    this.#send('update', this.#phase.id, { title: '生成回复' });
+    this.#send('update', this.#phase.id, { title: msg('生成回复', 'Generating reply'), system_label: 'reply' });
   }
 
   toolStarted(id, kind) {
@@ -1167,7 +1168,7 @@ export class NativeRuntime extends EventEmitter {
       return {
         kind: 'command',
         forcePrompt: false,
-        summary: long ? `${command.slice(0, boundary)}\n…（${split ? '剩余命令' : '完整命令'}见参数摘要）` : command,
+        summary: long ? `${command.slice(0, boundary)}\n…${msg(`（${split ? '剩余命令' : '完整命令'}见参数摘要）`, ` (${split ? 'remainder' : 'full command'} in parameters summary)`)}` : command,
         description: safeDesc,
         scope,
         parametersSummary: long ? remainder : null,
@@ -1207,20 +1208,27 @@ export class NativeRuntime extends EventEmitter {
       if (!allInside && diffPreview === null) return { unavailable: 'file_change' };
       if (diffPreview !== null && diffPreview.length > MAX_DIFF_CHARS) return { unavailable: 'diff_too_long' };
 
-      const verb = effectiveKind === 'delete' ? '删除文件' : effectiveKind === 'move' ? '移动文件' : '修改文件';
-      const summary = `${verb}：${shown}${targetPaths.length > 1 ? ` 等 ${targetPaths.length} 个文件` : ''}`;
+      const verb = effectiveKind === 'delete'
+        ? msg('删除文件', 'Delete')
+        : effectiveKind === 'move'
+          ? msg('移动文件', 'Move')
+          : msg('修改文件', 'Edit');
+      const summary = msg(
+        `${verb}：${shown}${targetPaths.length > 1 ? ` 等 ${targetPaths.length} 个文件` : ''}`,
+        `${verb}: ${shown}${targetPaths.length > 1 ? ` (+${targetPaths.length - 1} more files)` : ''}`,
+      );
       if ([summary, primary, diffPreview ?? ''].some(part => redactExact(part) !== part || INLINE_APPROVAL_CREDENTIAL.test(part))) {
         return { unavailable: 'inline_credentials' };
       }
-      const fileScope = allInside ? path.resolve(cwd, primary) : `${primary}（工作目录外）`;
+      const fileScope = allInside ? path.resolve(cwd, primary) : msg(`${primary}（工作目录外）`, `${primary} (outside workspace)`);
       if (fileScope.length > 2000 || summary.length > 2000) return { tooLong: 'scope' };
       return {
         kind: 'file_change',
         forcePrompt: !allInside,
         summary,
         description: diffPreview
-          ? 'Antigravity 请求修改文件，展开参数摘要查看改动内容。'
-          : 'Antigravity 请求修改工作目录内的文件。',
+          ? msg('Antigravity 请求修改文件，展开参数摘要查看改动内容。', 'Antigravity requests editing files; expand parameters summary to inspect changes.')
+          : msg('Antigravity 请求修改工作目录内的文件。', 'Antigravity requests editing files in the workspace.'),
         scope: fileScope,
         parametersSummary: diffPreview || null,
         fingerprint: createHash('sha256')
@@ -1237,13 +1245,13 @@ export class NativeRuntime extends EventEmitter {
       return { unavailable: 'inline_credentials' };
     }
     if (serializedArgs && serializedArgs.length > MAX_DIFF_CHARS) return { tooLong: 'command' };
-    const summary = `调用工具：${cleanName}`;
+    const summary = msg(`调用工具：${cleanName}`, `Call tool: ${cleanName}`);
     if (summary.length > 2000) return { tooLong: 'command' };
     return {
       kind: 'command',
       forcePrompt: true,
       summary,
-      description: 'Antigravity 请求执行一次外部工具调用；仅批准当前这一次请求。',
+      description: msg('Antigravity 请求执行一次外部工具调用；仅批准当前这一次请求。', 'Antigravity requests running an external tool call; approves only this single request.'),
       scope,
       parametersSummary: serializedArgs,
       fingerprint: createHash('sha256')
@@ -1747,7 +1755,7 @@ export class NativeRuntime extends EventEmitter {
       this.emit('background', { threadId: thread.id, turnId: turn.id, afterTurn: finished,
         includeHelperResult: finished, id, task });
     };
-    publish({ kind: 'subagent', status: 'running', title: 'Antigravity 只读帮手',
+    publish({ kind: 'subagent', status: 'running', title: msg('Antigravity 只读帮手', 'Antigravity read-only helper'),
       agentLabel: input.thinking_level, model: input.model_id });
     helper.done = runHelperSession({ launch: this.helperLaunch, ...profile, cwd: thread.cwd, input,
       signal: controller.signal, redact: this.redact, isNativeAuthWarning,
@@ -1757,7 +1765,7 @@ export class NativeRuntime extends EventEmitter {
     }, error => {
       const cancelled = controller.signal.aborted;
       publish({ create: false, status: cancelled ? 'cancelled' : 'failed',
-        result: cancelled ? '帮手已停止。' : (error?.publicMessage ?? 'Antigravity 帮手未能完成。') }, true);
+        result: cancelled ? msg('帮手已停止。', 'Helper stopped.') : (error?.publicMessage ?? msg('Antigravity 帮手未能完成。', 'Antigravity helper did not complete.')) }, true);
     }).finally(() => {
       clearTimeout(timeout);
       this.helpers.delete(id);

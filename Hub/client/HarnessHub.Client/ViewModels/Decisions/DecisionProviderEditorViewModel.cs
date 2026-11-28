@@ -6,6 +6,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Decisions;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Decisions;
 
@@ -56,11 +57,11 @@ public sealed class DecisionProviderEditorViewModel : ObservableObject
 
     public Guid? ProviderId => basis?.ProviderId;
     public bool IsNew => basis is null;
-    public string Title => IsNew ? "新建 Decision Provider" : $"编辑 Decision Provider · {basis!.Name}";
+    public string Title => IsNew ? Loc.T("Decision.0048") : Loc.F("Decision.0049", basis!.Name);
     public IReadOnlyList<DecisionProviderTypeView> Types { get; }
     public bool CanChooseType => IsNew && Types.Count > 1;
     public bool IsTypeKnown => selectedType is not null;
-    public string UnknownTypeText => $"这个 Provider 的类型（{basis?.TypeKey}）当前服务不再提供，无法编辑，只能停用。";
+    public string UnknownTypeText => Loc.F("Decision.0050", basis?.TypeKey);
 
     /// <summary>Chosen when creating; an existing provider never changes type.</summary>
     public DecisionProviderTypeView? SelectedType
@@ -84,7 +85,7 @@ public sealed class DecisionProviderEditorViewModel : ObservableObject
     public string? DataTermsUrl => SafeHttpUrl(selectedType?.DataTermsUrl);
     public bool HasDocumentation => DocumentationUrl is not null;
     public bool HasDataTerms => DataTermsUrl is not null;
-    public string DataNotice => "调用时，任务说明和规则文本会发送给这个 Provider 处理。具体的数据使用方式请以 Provider 的服务条款为准。";
+    public string DataNotice => Loc.T("Decision.0051");
 
     public ObservableCollection<DecisionFieldViewModel> Fields { get; } = [];
 
@@ -155,7 +156,7 @@ public sealed class DecisionProviderEditorViewModel : ObservableObject
     public bool IsTesting => testing;
     public bool CanEdit => !busy && IsTypeKnown;
     public bool CanSave => !busy && !testing && IsTypeKnown && Name.Trim().Length > 0;
-    public string SaveText => busy ? "保存中…" : IsNew ? "创建" : "保存";
+    public string SaveText => busy ? Loc.T("Settings.0177") : IsNew ? Loc.T("Settings.0118") : Loc.T("Common.Save");
 
     public bool ConfirmDiscard
     {
@@ -221,7 +222,7 @@ public sealed class DecisionProviderEditorViewModel : ObservableObject
         if (!double.TryParse(TimeoutText.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)
             || seconds * 1000 < DecisionContract.MinTimeoutMs || seconds * 1000 > DecisionContract.MaxTimeoutMs)
         {
-            Error = $"超时请填写 {DecisionContract.MinTimeoutMs / 1000}–{DecisionContract.MaxTimeoutMs / 1000} 秒。";
+            Error = Loc.F("Decision.0052", DecisionContract.MinTimeoutMs / 1000, DecisionContract.MaxTimeoutMs / 1000);
             return null;
         }
 
@@ -270,9 +271,9 @@ public sealed class DecisionProviderEditorViewModel : ObservableObject
             var result = await gateway.AdminAsync(admin => admin.TestDecisionProviderAsync(request, cancellation.Token));
             if (cancellation.IsCancellationRequested) return;
             TestSucceeded = result.Ok;
-            var label = result.Ok ? "测试通过：已完成一次真实判定" : DecisionText.ErrorKindLabel(result.ErrorKind);
+            var label = result.Ok ? Loc.T("Decision.0053") : DecisionText.ErrorKindLabel(result.ErrorKind);
             var detail = string.IsNullOrWhiteSpace(result.Message) ? string.Empty : $"：{result.Message}";
-            TestResult = $"{label}{detail}（{result.ElapsedMs} ms，未保存）";
+            TestResult = Loc.F("Decision.0054", label, detail, result.ElapsedMs);
         }
         catch (Exception exception) when (!cancellation.IsCancellationRequested)
         {
@@ -314,7 +315,7 @@ public sealed class DecisionProviderEditorViewModel : ObservableObject
         {
             var failure = UiError.From(exception);
             Error = failure.IsVersionConflict
-                ? "Provider 列表刚刚被修改过。你的草稿还在，请先在设置页刷新确认，再保存。"
+                ? Loc.T("Decision.0055")
                 : failure.Message;
             if (!failure.Retryable) saveKey = NewKey();
         }
@@ -381,7 +382,7 @@ public sealed class DecisionFieldViewModel : ObservableObject
 
     public string Key => descriptor.Key;
     public string Label => descriptor.Required ? descriptor.Label + " *" : descriptor.Label;
-    public string AccessibleLabel => descriptor.Required ? descriptor.Label + "（必填）" : descriptor.Label;
+    public string AccessibleLabel => descriptor.Required ? descriptor.Label + Loc.T("Decision.0056") : descriptor.Label;
     public string? Description => descriptor.Description;
     public bool HasDescription => !string.IsNullOrWhiteSpace(Description);
     public string Kind => descriptor.Kind;
@@ -414,9 +415,9 @@ public sealed class DecisionFieldViewModel : ObservableObject
     public bool HasStoredSecret => hasSecret;
 
     public string SecretStatus => clearing
-        ? "保存后清除已设置的密钥"
-        : secretDraft.Length > 0 ? "保存后替换为新输入的密钥"
-        : hasSecret ? "已设置（不显示；留空表示保留）" : "未设置";
+        ? Loc.T("Decision.0057")
+        : secretDraft.Length > 0 ? Loc.T("Decision.0058")
+        : hasSecret ? Loc.T("Decision.0059") : Loc.T("Decision.0060");
 
     /// <summary>Set from the PasswordBox; never bound back or shown.</summary>
     public string SecretDraft
@@ -489,13 +490,13 @@ public sealed class DecisionFieldViewModel : ObservableObject
                 return true;
             }
 
-            problem = $"「{descriptor.Label}」需要填写数字。";
+            problem = Loc.F("Decision.0061", descriptor.Label);
             return false;
         }
 
         if (Kind == "url" && !Uri.TryCreate(trimmed, UriKind.Absolute, out _))
         {
-            problem = $"「{descriptor.Label}」需要填写完整地址（以 https:// 开头）。";
+            problem = Loc.F("Decision.0062", descriptor.Label);
             return false;
         }
 

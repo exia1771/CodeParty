@@ -418,6 +418,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--localization-only"))
+            {
+                LocalizationChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             CheckStatus(output);
             GroupNotificationChecks.Run(output);
             FriendReceiversChecks.Run(output);
@@ -462,6 +468,7 @@ internal static class Program
             LiveWebDraftChecks.Run(output);
             ServerConnectionChecks.Run();
             DecisionChecks.Run(output);
+            LocalizationChecks.Run(output);
             UiStateChecks.Run();
             ClientUpdateChecks.Run(output);
             Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));

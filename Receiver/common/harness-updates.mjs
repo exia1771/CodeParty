@@ -21,6 +21,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, 
 import os from 'node:os';
 import path from 'node:path';
 import { nativeCommand } from './native-command.mjs';
+import { currentLang, msg, runWithLang } from './locale.mjs';
 import { installProgram, installedPrograms } from './program-install.mjs';
 import { antigravityRelease } from '../antigravity/managed-install.mjs';
 import { isProgramDownloadVersion, officialNpmUpdatePackage, programProviderForHarness, programProviderForIntegration } from './program-providers.mjs';
@@ -75,7 +76,7 @@ function cleanText(value, max = 300) {
 
 function normalizeHarness(value) {
   if (typeof value !== 'string' || !programProviderForHarness(value)) {
-    throw fault('INVALID_ARGUMENT', '这不是已实现的 Receiver 对应的 Harness。', { field: 'harness' }, 400);
+    throw fault('INVALID_ARGUMENT', msg('这不是已实现的 Receiver 对应的 Harness。', 'Not a Harness for an implemented Receiver.'), { field: 'harness' }, 400);
   }
   return value;
 }
@@ -214,7 +215,7 @@ async function secureDownloadDirectory(directory, create = false) {
   if (create) await mkdir(directory, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
   const info = await lstat(directory);
   if (!info.isDirectory() || info.isSymbolicLink() || !samePath(await realpath(directory), directory))
-    throw fault('DOWNLOAD_STORAGE_UNAVAILABLE', '下载目录不是可验证的本地目录。');
+    throw fault('DOWNLOAD_STORAGE_UNAVAILABLE', msg('下载目录不是可验证的本地目录。', 'Download directory is not a verifiable local directory.'));
 }
 
 // Best effort only inside the unique directory this operation created. Never
@@ -259,10 +260,10 @@ async function acquireFileLock(file, { owner = process.pid, attempts = 2, retryM
         },
       };
     } catch (error) {
-      if (error?.code !== 'EEXIST') throw fault('STATE_UNAVAILABLE', '无法写入更新协调状态。', null, 500);
+      if (error?.code !== 'EEXIST') throw fault('STATE_UNAVAILABLE', msg('无法写入更新协调状态。', 'Could not write update coordination state.'), null, 500);
       const held = await readJson(file);
       if (held && pidAlive(Number(held.owner))) {
-        throw fault('INSTALL_BUSY', '同一安装已有更新任务或维护进程在运行。', { install_lock: true });
+        throw fault('INSTALL_BUSY', msg('同一安装已有更新任务或维护进程在运行。', 'An update job or maintenance task is already running for this installation.'), { install_lock: true });
       }
       // A crash left the lock behind: remove only the exact stale record we inspected.
       if (held?.token) {
@@ -272,7 +273,7 @@ async function acquireFileLock(file, { owner = process.pid, attempts = 2, retryM
       if (attempt + 1 < attempts) await sleep(retryMs);
     }
   }
-  throw fault('INSTALL_BUSY', '同一安装已有更新任务或维护进程在运行。', { install_lock: true });
+  throw fault('INSTALL_BUSY', msg('同一安装已有更新任务或维护进程在运行。', 'An update job or maintenance task is already running for this installation.'), { install_lock: true });
 }
 
 function parseVersion(value) {
@@ -402,8 +403,8 @@ export class HarnessUpdateManager {
     return installProgram({ ...request, stateDir: this.#stateDir, env, npmEntry });
   }
 
-  async managedPrograms(integration, { check = false } = {}) {
-    const installed = await installedPrograms(this.#stateDir, integration);
+  async managedPrograms(integration, { check = false, lang = null } = {}) {
+    const installed = await installedPrograms(this.#stateDir, integration, { lang: currentLang(lang, this.#options.env) });
     if (check && installed.length) {
       this.#managedCandidates.delete(integration);
       const provider = programProviderForIntegration(integration);
@@ -411,7 +412,7 @@ export class HarnessUpdateManager {
       const latest = source
         ? source.version ?? await this.#npmView(source.package_name, { npmPrefix: await this.#globalNpmPrefix(), npmEntry: await this.#localNpmEntry() })
         : (await antigravityRelease({ env: await programTransferEnv(this.#stateDir, this.#options.env), windowsHide: true })).version;
-      if (!isProgramDownloadVersion(latest)) throw fault('CANDIDATE_UNAVAILABLE', '无法核实官方程序的最新版本。');
+      if (!isProgramDownloadVersion(latest)) throw fault('CANDIDATE_UNAVAILABLE', msg('无法核实官方程序的最新版本。', 'Could not verify the latest official program version.', lang, this.#options.env));
       this.#managedCandidates.set(integration, latest);
     }
     const latest = this.#managedCandidates.get(integration);
@@ -680,12 +681,12 @@ export class HarnessUpdateManager {
         (options.onProgress !== undefined && typeof options.onProgress !== 'function') ||
         typeof options.integration !== 'string' || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(options.integration) ||
         typeof options.sourceId !== 'string' || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(options.sourceId))
-      throw fault('INVALID_ARGUMENT', '必须选择现有 Receiver 的固定下载来源。', null, 400);
+      throw fault('INVALID_ARGUMENT', msg('必须选择现有 Receiver 的固定下载来源。', 'Must choose a fixed download source for an existing Receiver.'), null, 400);
     const provider = programProviderForIntegration(options.integration, { platform: this.#options.platform ?? process.platform });
-    if (!provider) throw fault('UNSUPPORTED_INTEGRATION', '当前平台没有这个已实现的 Receiver。', { integration: options.integration }, 400);
+    if (!provider) throw fault('UNSUPPORTED_INTEGRATION', msg('当前平台没有这个已实现的 Receiver。', 'No implemented Receiver for this integration on the current platform.'), { integration: options.integration }, 400);
     const source = provider.downloads.find(item => item.id === options.sourceId);
-    if (!source) throw fault('UNSUPPORTED_SOURCE', '所选 Receiver 没有此官方下载来源。', null, 400);
-    if (options.execute !== true) throw fault('EXECUTION_DISABLED', '本次下载尚未明确确认。');
+    if (!source) throw fault('UNSUPPORTED_SOURCE', msg('所选 Receiver 没有此官方下载来源。', 'Selected Receiver has no such official download source.'), null, 400);
+    if (options.execute !== true) throw fault('EXECUTION_DISABLED', msg('本次下载尚未明确确认。', 'Download has not been explicitly confirmed.'));
     const identity = { integration: provider.integration, harness: provider.harness, source_id: source.id };
     if (source.kind === 'official-page') return { ok: true, kind: source.kind, url: source.url, ...identity };
 
@@ -695,12 +696,12 @@ export class HarnessUpdateManager {
     // dependency may be download-only without granting npm update permission.
     const prefix = await this.#globalNpmPrefix();
     const npmEntry = await this.#localNpmEntry();
-    if (!npmEntry) throw fault('NPM_ENTRY_UNAVAILABLE', '找不到与本机 npm 安装 prefix 对应的真实 npm 入口，请使用官方安装页。', { official_url: officialUrl });
+    if (!npmEntry) throw fault('NPM_ENTRY_UNAVAILABLE', msg('找不到与本机 npm 安装 prefix 对应的真实 npm 入口，请使用官方安装页。', 'Could not locate the real npm entry matching the local npm prefix; use the official download page.'), { official_url: officialUrl });
     const version = source.version ?? await this.#npmView(packageName, { npmPrefix: prefix, npmEntry });
     if (!isProgramDownloadVersion(version))
-      throw fault('CANDIDATE_UNAVAILABLE', '无法核实官方 NPM 的精确最新版本，请稍后重试或使用官方安装页。', { official_url: officialUrl });
+      throw fault('CANDIDATE_UNAVAILABLE', msg('无法核实官方 NPM 的精确最新版本，请稍后重试或使用官方安装页。', 'Could not verify the exact latest official npm version; retry later or use the official page.'), { official_url: officialUrl });
     if (!samePath(await this.#localNpmEntry() ?? '', npmEntry))
-      throw fault('NPM_ENTRY_UNAVAILABLE', 'npm 入口在检查版本后发生变化，请重试。', { official_url: officialUrl });
+      throw fault('NPM_ENTRY_UNAVAILABLE', msg('npm 入口在检查版本后发生变化，请重试。', 'The npm entry changed after checking the version; try again.'), { official_url: officialUrl });
 
     let directory, transferStage, created = false;
     try {
@@ -720,7 +721,7 @@ export class HarnessUpdateManager {
     } catch {
       if (created) await cleanupDownload(directory);
       await this.#cleanupStage(transferStage);
-      throw fault('DOWNLOAD_STORAGE_UNAVAILABLE', '无法创建隔离的 Receiver 下载目录。');
+      throw fault('DOWNLOAD_STORAGE_UNAVAILABLE', msg('无法创建隔离的 Receiver 下载目录。', 'Could not create an isolated Receiver download directory.'));
     }
 
     try {
@@ -734,7 +735,7 @@ export class HarnessUpdateManager {
           const result = await this.#options.runner({ command: 'npm', operation: 'download', file: process.execPath, args,
             npmEntry, npmPrefix: prefix, packageName, version, cwd: directory, destination: directory,
             cacheDir: transferStage.cache, timeoutMs });
-          if (result?.ok === false) throw fault('DOWNLOAD_FAILED', 'NPM 下载失败。', { official_url: officialUrl });
+          if (result?.ok === false) throw fault('DOWNLOAD_FAILED', msg('NPM 下载失败。', 'npm download failed.'), { official_url: officialUrl });
           return result?.stdout;
         }
         const env = await programTransferEnv(this.#stateDir, {
@@ -769,7 +770,7 @@ export class HarnessUpdateManager {
         try {
           const code = await closed;
           if (code !== 0 || failed || overflow || timedOut)
-            throw fault('DOWNLOAD_FAILED', 'NPM 下载失败，请检查网络。', { official_url: officialUrl });
+            throw fault('DOWNLOAD_FAILED', msg('NPM 下载失败，请检查网络。', 'npm download failed; check network and proxy settings.'), { official_url: officialUrl });
           return output;
         } finally {
           clearTimeout(timer);
@@ -782,7 +783,7 @@ export class HarnessUpdateManager {
       const filename = receipt?.filename;
       if (receipt?.name !== packageName || receipt?.version !== version || typeof filename !== 'string' ||
           !/^[A-Za-z0-9][A-Za-z0-9._+-]{0,240}\.tgz$/.test(filename) || filename !== path.basename(filename))
-        throw fault('DOWNLOAD_VERIFY_FAILED', 'NPM 下载回执的包名、版本或文件名不匹配。');
+        throw fault('DOWNLOAD_VERIFY_FAILED', msg('NPM 下载回执的包名、版本或文件名不匹配。', 'npm download receipt package name, version, or filename mismatch.'));
       await secureDownloadDirectory(directory);
       const file = path.join(directory, filename);
       const info = await lstat(file).catch(() => null);
@@ -790,13 +791,13 @@ export class HarnessUpdateManager {
       if (!info?.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size < 1 || !resolved ||
           !inside(directory, resolved) || !samePath(resolved, file) ||
           receipt.size !== undefined && (!Number.isSafeInteger(receipt.size) || receipt.size !== info.size))
-        throw fault('DOWNLOAD_VERIFY_FAILED', '未在隔离目录找到与 NPM 回执匹配的普通程序包文件。');
+        throw fault('DOWNLOAD_VERIFY_FAILED', msg('未在隔离目录找到与 NPM 回执匹配的普通程序包文件。', 'No matching regular package archive found in isolated download directory.'));
       return { ok: true, kind: 'npm-package', ...identity, package_name: packageName, version, file_path: resolved,
         size_bytes: info.size, downloaded_at: this.#now() };
     } catch (error) {
       await cleanupDownload(directory);
       if (error instanceof HarnessUpdateError) throw error;
-      throw fault('DOWNLOAD_FAILED', '无法完成或验证 NPM 文件下载。', { official_url: officialUrl });
+      throw fault('DOWNLOAD_FAILED', msg('无法完成或验证 NPM 文件下载。', 'Could not complete or verify npm download.'), { official_url: officialUrl });
     } finally {
       await this.#cleanupStage(transferStage);
     }
@@ -839,7 +840,7 @@ export class HarnessUpdateManager {
   async #inspect(options = {}, verifyActive = false) {
     const harness = normalizeHarness(options.harness);
     if (this.#options.enforcePlatform === true && !programProviderForHarness(harness).platforms.includes(this.#options.platform ?? process.platform))
-      throw fault('UNSUPPORTED_INTEGRATION', '当前平台没有这个已实现的 Receiver。', { harness }, 400);
+      throw fault('UNSUPPORTED_INTEGRATION', msg('当前平台没有这个已实现的 Receiver。', 'No implemented Receiver for this platform.'), { harness }, 400);
     const executable = typeof options.executable === 'string' ? options.executable : '';
     const running = normalizeRunning(options.running);
     const missing = code => ({
@@ -1149,18 +1150,18 @@ export class HarnessUpdateManager {
    */
   async observeInstance(options = {}) {
     const receiverInstanceId = cleanText(options.receiverInstanceId, 128);
-    if (!receiverInstanceId) throw fault('INVALID_ARGUMENT', 'receiverInstanceId 不能为空。', { field: 'receiverInstanceId' }, 400);
+    if (!receiverInstanceId) throw fault('INVALID_ARGUMENT', msg('receiverInstanceId 不能为空。', 'receiverInstanceId is required.'), { field: 'receiverInstanceId' }, 400);
     const harness = normalizeHarness(options.harness);
     if (typeof options.executable !== 'string' || !path.isAbsolute(options.executable)) {
-      throw fault('INVALID_ARGUMENT', 'executable 必须是绝对路径。', { field: 'executable' }, 400);
+      throw fault('INVALID_ARGUMENT', msg('executable 必须是绝对路径。', 'executable must be an absolute path.'), { field: 'executable' }, 400);
     }
     let record = await this.#recordByEntry(options.executable);
     if (!record) {
       const install = await this.inspect({ harness, executable: options.executable, running: { instances: 0, busy: false } });
-      if (!install.install_id) throw fault(install.error_code ?? 'UNKNOWN_INSTALL', '无法识别这个安装入口。', null, 404);
+      if (!install.install_id) throw fault(install.error_code ?? 'UNKNOWN_INSTALL', msg('无法识别这个安装入口。', 'Unrecognized installation entry point.'), null, 404);
       record = await this.#recordByInstallId(install.install_id);
     }
-    if (!record) throw fault('UNKNOWN_INSTALL', '没有这个安装记录。', { executable: options.executable }, 404);
+    if (!record) throw fault('UNKNOWN_INSTALL', msg('没有这个安装记录。', 'No installation record found.'), { executable: options.executable }, 404);
     const activity = ['starting', 'idle', 'responding', 'waiting', 'background', 'maintenance', 'cancelling', 'unknown'].includes(options.activity)
       ? options.activity : 'unknown';
     const entry = {
@@ -1370,11 +1371,11 @@ export class HarnessUpdateManager {
     let record = null;
     if (options.installId) {
       record = await this.#recordByInstallId(options.installId);
-      if (!record) throw fault('UNKNOWN_INSTALL', '没有这个安装记录。', { install_id: options.installId }, 404);
+      if (!record) throw fault('UNKNOWN_INSTALL', msg('没有这个安装记录。', 'No installation record found.'), { install_id: options.installId }, 404);
     }
     const harness = options.harness ?? record?.harness;
     const executable = options.executable ?? record?.launch_entry ?? record?.entry_point;
-    if (!harness || !executable) throw fault('INVALID_ARGUMENT', 'check 需要 installId，或 harness + executable。', { field: 'installId' }, 400);
+    if (!harness || !executable) throw fault('INVALID_ARGUMENT', msg('check 需要 installId，或 harness + executable。', 'check requires installId or harness + executable.'), { field: 'installId' }, 400);
     const install = await this.inspect({
       harness,
       executable,
@@ -1385,11 +1386,11 @@ export class HarnessUpdateManager {
       checkCandidate: true,
       freshProbe: true,
     });
-    if (!install.install_id || install.error_code) throw fault(install.error_code ?? 'CHECK_FAILED', '无法识别这个安装入口。', {
+    if (!install.install_id || install.error_code) throw fault(install.error_code ?? 'CHECK_FAILED', msg('无法识别这个安装入口。', 'Unrecognized installation entry point.'), {
       executable, harness, install_id: install.install_id,
     }, 404);
     if (options.installId && install.install_id !== options.installId) {
-      throw fault('ENTRY_MISMATCH', '入口不属于指定的安装。', {
+      throw fault('ENTRY_MISMATCH', msg('入口不属于指定的安装。', 'Entry point does not belong to the specified installation.'), {
         expected: options.installId, actual: install.install_id,
       });
     }
@@ -1405,7 +1406,7 @@ export class HarnessUpdateManager {
   }
 
   async setAllowExecute(active, { actor = null } = {}) {
-    if (typeof active !== 'boolean') throw fault('INVALID_ARGUMENT', 'allow 必须是布尔值。', { field: 'allow' }, 400);
+    if (typeof active !== 'boolean') throw fault('INVALID_ARGUMENT', msg('allow 必须是布尔值。', 'allow must be a boolean.'), { field: 'allow' }, 400);
     const settings = {
       version: 1,
       allow_execute: active,
@@ -1423,8 +1424,8 @@ export class HarnessUpdateManager {
   }
 
   async maintenance({ installId, active, reason = null, receiverInstanceId = null } = {}) {
-    if (typeof installId !== 'string' || !installId) throw fault('INVALID_ARGUMENT', 'installId 不能为空。', { field: 'installId' }, 400);
-    if (typeof active !== 'boolean') throw fault('INVALID_ARGUMENT', 'active 必须是布尔值。', { field: 'active' }, 400);
+    if (typeof installId !== 'string' || !installId) throw fault('INVALID_ARGUMENT', msg('installId 不能为空。', 'installId is required.'), { field: 'installId' }, 400);
+    if (typeof active !== 'boolean') throw fault('INVALID_ARGUMENT', msg('active 必须是布尔值。', 'active must be a boolean.'), { field: 'active' }, 400);
     return this.#mutateMaintenance(state => {
       if (active) {
         state.installs[installId] = {
@@ -1486,7 +1487,7 @@ export class HarnessUpdateManager {
         install: async (job) => this.#options.selfUpdate.run({ install, job }),
       };
     }
-    throw fault('UNSUPPORTED_SOURCE', '这个安装来源没有已验证的更新执行器。', { source: install.source });
+    throw fault('UNSUPPORTED_SOURCE', msg('这个安装来源没有已验证的更新执行器。', 'This installation source has no verified update executor.'), { source: install.source });
   }
 
   async #verifiedNpmEntry(install, version) {
@@ -1495,19 +1496,19 @@ export class HarnessUpdateManager {
     const npmEntry = install.npm_entry;
     if (!packageName || !PACKAGE_NAME_RE.test(packageName)
         || !officialPackageFor(install.harness, packageName)) {
-      throw fault('UNSUPPORTED_SOURCE', 'npm 包名未通过官方包名校验。', {
+      throw fault('UNSUPPORTED_SOURCE', msg('npm 包名未通过官方包名校验。', 'npm package name failed official package validation.'), {
         harness: install.harness, package_name: packageName,
       });
     }
-    if (!isProgramDownloadVersion(version)) throw fault('INVALID_ARGUMENT', '目标版本不是有效 SemVer。', { field: 'toVersion' }, 400);
-    if (!prefix || !path.isAbsolute(prefix)) throw fault('UNSUPPORTED_SOURCE', 'npm prefix 不是绝对路径。');
-    if (!npmEntry || !path.isAbsolute(npmEntry)) throw fault('NPM_ENTRY_UNAVAILABLE', '找不到这个 npm prefix 对应的 npm 入口。');
+    if (!isProgramDownloadVersion(version)) throw fault('INVALID_ARGUMENT', msg('目标版本不是有效 SemVer。', 'Target version is not valid SemVer.'), { field: 'toVersion' }, 400);
+    if (!prefix || !path.isAbsolute(prefix)) throw fault('UNSUPPORTED_SOURCE', msg('npm prefix 不是绝对路径。', 'npm prefix is not an absolute path.'));
+    if (!npmEntry || !path.isAbsolute(npmEntry)) throw fault('NPM_ENTRY_UNAVAILABLE', msg('找不到这个 npm prefix 对应的 npm 入口。', 'npm entry point for this npm prefix was not found.'));
     const prefixEntry = await realpath(npmEntry).catch(() => null);
     if (!prefixEntry || !(await exists(prefixEntry))) {
-      throw fault('NPM_ENTRY_UNAVAILABLE', '这个 npm prefix 对应的 npm 入口不可用。', { npm_entry: npmEntry });
+      throw fault('NPM_ENTRY_UNAVAILABLE', msg('这个 npm prefix 对应的 npm 入口不可用。', 'The npm entry point for this npm prefix is unavailable.'), { npm_entry: npmEntry });
     }
     if (!samePath(await npmEntryFor(prefix) ?? '', prefixEntry)) {
-      throw fault('UNSUPPORTED_SOURCE', 'npm 入口不属于所选 prefix。', {
+      throw fault('UNSUPPORTED_SOURCE', msg('npm 入口不属于所选 prefix。', 'The npm entry point does not belong to the selected prefix.'), {
         npm_prefix: prefix, npm_entry: prefixEntry,
       });
     }
@@ -1515,7 +1516,7 @@ export class HarnessUpdateManager {
     const expectedReal = await realpath(expectedRoot).catch(() => path.resolve(expectedRoot));
     const actualReal = await realpath(install.package_root).catch(() => path.resolve(install.package_root));
     if (!samePath(expectedReal, actualReal)) {
-      throw fault('UNSUPPORTED_SOURCE', '包根不属于所选 npm prefix，拒绝更新另一份安装。', {
+      throw fault('UNSUPPORTED_SOURCE', msg('包根不属于所选 npm prefix，拒绝更新另一份安装。', 'Package root does not belong to the selected npm prefix; refusing to update a separate installation.'), {
         npm_prefix: prefix, package_root: actualReal, expected_package_root: expectedReal,
       });
     }
@@ -1532,10 +1533,10 @@ export class HarnessUpdateManager {
     const entry = await realpath(launchEntry).catch(() => null);
     if (!canonicalPrefix || !root || !inside(canonicalPrefix, root) ||
         !entry || !inside(root, entry) || !(await stat(entry).catch(() => null))?.isFile())
-      throw fault('ENTRY_MISSING', '无法在选定 npm 包根内确认实际程序入口。', { launch_entry: launchEntry });
+      throw fault('ENTRY_MISSING', msg('无法在选定 npm 包根内确认实际程序入口。', 'Could not verify the actual program entry within the selected npm package root.'), { launch_entry: launchEntry });
     const manifest = await readJson(path.join(root, 'package.json'));
     if (manifest?.name !== install.package_name || !isProgramDownloadVersion(manifest?.version))
-      throw fault('PACKAGE_VERIFY_FAILED', '实际 npm 包的名称或 manifest 版本不可验证。', {
+      throw fault('PACKAGE_VERIFY_FAILED', msg('实际 npm 包的名称或 manifest 版本不可验证。', 'Actual npm package name or manifest version could not be verified.'), {
         manifest_version: cleanText(manifest?.version, 128),
       });
     // The entry must be an actual declared CLI, not an unrelated leftover
@@ -1550,12 +1551,12 @@ export class HarnessUpdateManager {
       const real = await realpath(candidate).catch(() => null);
       if (real && inside(root, real) && samePath(real, entry)) { declared = true; break; }
     }
-    if (!declared) throw fault('ENTRY_MISMATCH', '配置的程序入口不是此 npm 包声明的 CLI。', {
+    if (!declared) throw fault('ENTRY_MISMATCH', msg('配置的程序入口不是此 npm 包声明的 CLI。', 'Configured program entry is not a CLI declared by this npm package.'), {
       launch_entry: launchEntry, manifest_version: manifest.version,
     });
     const probed = await this.#probe(launchEntry, true);
     if (!probed || probed !== manifest.version || (versions.length && !versions.includes(probed)))
-      throw fault('VERSION_MISMATCH', '实际程序版本与 npm manifest 或目标版本不一致。', {
+      throw fault('VERSION_MISMATCH', msg('实际程序版本与 npm manifest 或目标版本不一致。', 'Actual program version does not match npm manifest or target version.'), {
         expected: versions.length === 1 ? versions[0] : versions,
         actual: probed ?? null, manifest_version: manifest.version,
       });
@@ -1588,7 +1589,7 @@ export class HarnessUpdateManager {
       const entry = await realpath(launchEntry);
       if (inside(canonical, entry)) relative = path.relative(canonical, entry);
     }
-    if (!relative || path.isAbsolute(relative)) throw fault('UNSUPPORTED_SOURCE', '无法在隔离 prefix 复现当前程序入口。');
+    if (!relative || path.isAbsolute(relative)) throw fault('UNSUPPORTED_SOURCE', msg('无法在隔离 prefix 复现当前程序入口。', 'Unable to reproduce current program entrypoint in isolated prefix.'));
     let stage;
     try {
       await mkdir(this.#stateDir, { recursive: true, mode: 0o700 });
@@ -1625,7 +1626,7 @@ export class HarnessUpdateManager {
 
   async #runNpmInstall(install, job, stage) {
     if (!stage || job.staging_receipt?.verified_version !== job.to_version)
-      throw fault('STAGING_REQUIRED', '未验证隔离安装，拒绝修改真实 npm prefix。');
+      throw fault('STAGING_REQUIRED', msg('未验证隔离安装，拒绝修改真实 npm prefix。', 'Staging installation was not verified; refusing to modify live npm prefix.'));
     const npmEntry = await this.#verifiedNpmEntry(install, job.to_version);
     await this.#verifyNpmVersion(install, stage.prefix, stage.launchEntry, [job.to_version]);
     await this.#runNpmCommand(install, job, {
@@ -1646,7 +1647,7 @@ export class HarnessUpdateManager {
         cacheDir: cache, launchEntry, cwd: prefix, packageName, version, timeoutMs, offline,
       });
       if (result?.ok === false) {
-        throw fault('RUNNER_FAILED', cleanText(result.message, 300) ?? '更新命令失败。', {
+        throw fault('RUNNER_FAILED', cleanText(result.message, 300) ?? msg('更新命令失败。', 'Update command failed.'), {
           operation, exit_code: result.code ?? null,
         });
       }
@@ -1697,10 +1698,10 @@ export class HarnessUpdateManager {
       const result = await closed;
       job.npm_process = null;
       if (persistenceError) throw persistenceError;
-      if (timedOut) throw fault('RUNNER_TIMEOUT', 'npm 更新超时，已等待实际进程退出再确认安装状态。', {
+      if (timedOut) throw fault('RUNNER_TIMEOUT', msg('npm 更新超时，已等待实际进程退出再确认安装状态。', 'npm update timed out; waited for process exit before checking install state.'), {
         operation, exit_code: result.code, signal: result.signal,
       });
-      if (spawnError || result.code !== 0) throw fault('RUNNER_FAILED', 'npm 更新命令失败。', {
+      if (spawnError || result.code !== 0) throw fault('RUNNER_FAILED', msg('npm 更新命令失败。', 'npm update command failed.'), {
         operation, exit_code: result.code, signal: result.signal,
       });
     } finally {
@@ -1714,14 +1715,16 @@ export class HarnessUpdateManager {
    * continues in the background unless `wait: true`.
    */
   async request(options = {}) {
+    const requestLang = currentLang(options.lang, this.#options.env);
+    return runWithLang(requestLang, async () => {
     const installId = typeof options.installId === 'string' ? options.installId : '';
     const toVersion = typeof options.toVersion === 'string' ? options.toVersion.trim() : '';
-    if (!installId) throw fault('INVALID_ARGUMENT', 'installId 不能为空。', { field: 'installId' }, 400);
-    if (!isProgramDownloadVersion(toVersion)) throw fault('INVALID_ARGUMENT', 'toVersion 不是有效 SemVer。', { field: 'toVersion' }, 400);
+    if (!installId) throw fault('INVALID_ARGUMENT', msg('installId 不能为空。', 'installId is required.'), { field: 'installId' }, 400);
+    if (!isProgramDownloadVersion(toVersion)) throw fault('INVALID_ARGUMENT', msg('toVersion 不是有效 SemVer。', 'toVersion is not valid SemVer.'), { field: 'toVersion' }, 400);
     const restoreManaged = Array.isArray(options.restoreTargets);
     if (options.restoreTargets !== undefined && (!restoreManaged ||
         options.restoreTargets.some(target => typeof target !== 'string' || target.length > 160 || !TARGET_RE.test(target))))
-      throw fault('INVALID_ARGUMENT', 'restoreTargets 不是有效的接收端目标列表。', { field: 'restoreTargets' }, 400);
+      throw fault('INVALID_ARGUMENT', msg('restoreTargets 不是有效的接收端目标列表。', 'restoreTargets is not a valid list of receiver targets.'), { field: 'restoreTargets' }, 400);
     const restoreTargets = restoreManaged ? [...new Set(options.restoreTargets)] : [];
     const requestId = cleanText(options.requestId, 200) ?? randomUUID();
 
@@ -1729,15 +1732,15 @@ export class HarnessUpdateManager {
     if (replay) return { ok: true, replay: true, job: replay };
 
     const record = await this.#recordByInstallId(installId);
-    if (!record) throw fault('UNKNOWN_INSTALL', '没有这个安装记录。', { install_id: installId }, 404);
+    if (!record) throw fault('UNKNOWN_INSTALL', msg('没有这个安装记录。', 'No installation record found.'), { install_id: installId }, 404);
     // A previously observed prefix mismatch is a read-only installation, not
     // permission to retry against whatever npm prefix is now on PATH.
     if (record.source === HARNESS_SOURCES.npmGlobal &&
         (!record.npm_prefix || !record.npm_entry || record.official_package !== true))
-      throw fault('UNSUPPORTED_SOURCE', '这个安装没有已验证的 npm prefix/包名，请重新检查。', { install_id: installId });
+      throw fault('UNSUPPORTED_SOURCE', msg('这个安装没有已验证的 npm prefix/包名，请重新检查。', 'This installation has no verified npm prefix/package name; check again.'), { install_id: installId });
     const active = await this.#activeJobForInstall(installId) ?? await this.#restoringJobForInstall(installId);
     if (active) {
-      throw fault('INSTALL_BUSY', '同一安装已有进行中的更新任务或服务恢复。', {
+      throw fault('INSTALL_BUSY', msg('同一安装已有进行中的更新任务或服务恢复。', 'An update or service restoration is already in progress for this installation.'), {
         install_id: installId, job_id: active.job_id, state: active.state,
       });
     }
@@ -1751,32 +1754,32 @@ export class HarnessUpdateManager {
       npmPrefix: record.npm_prefix,
       freshProbe: true,
     });
-    if (!install.install_id) throw fault(install.error_code ?? 'UNKNOWN_INSTALL', '安装入口不可用。', { install_id: installId }, 404);
+    if (!install.install_id) throw fault(install.error_code ?? 'UNKNOWN_INSTALL', msg('安装入口不可用。', 'Installation entry point is unavailable.'), { install_id: installId }, 404);
     if (install.install_id !== installId) {
-      throw fault('INSTALL_CHANGED', '安装入口已经指向另一份物理安装，请重新检查。', {
+      throw fault('INSTALL_CHANGED', msg('安装入口已经指向另一份物理安装，请重新检查。', 'Installation entry now points to a different physical install; check again.'), {
         expected: installId, actual: install.install_id,
       });
     }
     if (!install.update.supported) {
-      throw fault('UNSUPPORTED_SOURCE', '这个安装来源只读，不能自动更新。', {
+      throw fault('UNSUPPORTED_SOURCE', msg('这个安装来源只读，不能自动更新。', 'This installation source is read-only and cannot be updated automatically.'), {
         install_id: installId, source: install.source, reason: install.update.reason,
       });
     }
     if (install.source === HARNESS_SOURCES.npmGlobal &&
         (!install.probed_version || install.probed_version !== install.manifest_version)) {
-      throw fault('VERSION_UNVERIFIED', '无法同时确认已安装程序入口与 npm 包版本，未执行更新。', {
+      throw fault('VERSION_UNVERIFIED', msg('无法同时确认已安装程序入口与 npm 包版本，未执行更新。', 'Could not verify both executable and npm package versions; update aborted.'), {
         install_id: installId, actual: install.probed_version, manifest_version: install.manifest_version,
       });
     }
     const busy = install.running.busy || install.running.instances > 0;
     if (busy && options.waitForIdle !== true) {
-      throw fault('INSTALL_BUSY_RUNNING', '接收端正在运行，先停止或等待空闲。', {
+      throw fault('INSTALL_BUSY_RUNNING', msg('接收端正在运行，先停止或等待空闲。', 'Receiver is currently running; stop it or wait until idle.'), {
         install_id: installId, instances: install.running.instances,
       });
     }
     if (options.expectedInstalledVersion != null
         && String(options.expectedInstalledVersion) !== String(install.installed_version ?? '')) {
-      throw fault('VERSION_CONFLICT', '安装版本已经变化，请重新检查。', {
+      throw fault('VERSION_CONFLICT', msg('安装版本已经变化，请重新检查。', 'Installed version changed; check again.'), {
         install_id: installId,
         expected: String(options.expectedInstalledVersion),
         actual: install.installed_version,
@@ -1794,7 +1797,7 @@ export class HarnessUpdateManager {
       // Restoration stays busy after the installer lock is released. Recheck
       // under the lock before accepting another request.
       const pending = await this.#activeJobForInstall(installId) ?? await this.#restoringJobForInstall(installId);
-      if (pending) throw fault('INSTALL_BUSY', '同一安装已有进行中的更新任务或服务恢复。', {
+      if (pending) throw fault('INSTALL_BUSY', msg('同一安装已有进行中的更新任务或服务恢复。', 'An update or service restoration is already in progress for this installation.'), {
         install_id: installId, job_id: pending.job_id, state: pending.state,
       });
       job = {
@@ -1827,14 +1830,14 @@ export class HarnessUpdateManager {
       };
       await this.#saveJob(job);
       this.#locks.set(job.job_id, lock);
-      const work = this.#pump(job.job_id, {
+      const work = runWithLang(requestLang, () => this.#pump(job.job_id, {
         execute,
         running: options.running,
         waitForIdle: options.waitForIdle === true,
         runningProvider: options.runningProvider,
         idleTimeoutMs: job.idle_timeout_ms,
-      }).catch(async error => {
-        await this.#fail(job.job_id, error).catch(() => {});
+      })).catch(async error => {
+        await runWithLang(requestLang, () => this.#fail(job.job_id, error)).catch(() => {});
       });
       this.#waiters.set(job.job_id, work);
       if (options.wait === true) await work;
@@ -1844,6 +1847,7 @@ export class HarnessUpdateManager {
       if (job) await this.#saveJob({ ...job, state: 'failed', error: { code: error.code ?? 'UPDATE_FAILED', message: cleanText(error.message, 300) } }).catch(() => {});
       throw error;
     }
+    });
   }
 
   #assertSameInstall(record, install) {
@@ -1854,7 +1858,7 @@ export class HarnessUpdateManager {
         || !samePath(install.package_root ?? '', record.package_root ?? '')
         || !samePath(install.npm_prefix ?? '', record.npm_prefix ?? '')
         || !samePath(install.npm_entry ?? '', record.npm_entry ?? '')) {
-      throw fault('INSTALL_CHANGED', '执行前复核发现安装身份、包根或 npm prefix 已变化，已放弃更新。', {
+      throw fault('INSTALL_CHANGED', msg('执行前复核发现安装身份、包根或 npm prefix 已变化，已放弃更新。', 'Pre-update check detected a changed install identity, package root, or npm prefix; update aborted.'), {
         expected_install_id: record.install_id,
         actual_install_id: install?.install_id ?? null,
         expected_package_root: record.package_root,
@@ -1876,7 +1880,7 @@ export class HarnessUpdateManager {
     }, true);
     this.#assertSameInstall(record, fresh);
     if (job.from_version != null && String(fresh.probed_version ?? '') !== String(job.from_version)) {
-      throw fault('VERSION_CONFLICT', '执行前复核发现已安装版本已经变化，请重新检查。', {
+      throw fault('VERSION_CONFLICT', msg('执行前复核发现已安装版本已经变化，请重新检查。', 'Pre-update check detected the installed version changed; check again.'), {
         expected: job.from_version, actual: fresh.probed_version ?? null,
       });
     }
@@ -1891,7 +1895,7 @@ export class HarnessUpdateManager {
     const launchEntry = job.launch_entry ?? job.entry_point;
     let actual = null;
     try {
-      if (!record) throw fault('UNKNOWN_INSTALL', '没有这个安装记录。');
+      if (!record) throw fault('UNKNOWN_INSTALL', msg('没有这个安装记录。', 'No installation record found.'));
       actual = await this.#inspect({
         harness: record.harness, executable: launchEntry, npmPrefix: record.npm_prefix,
         freshProbe: true, running: { instances: 0, busy: false },
@@ -1919,7 +1923,7 @@ export class HarnessUpdateManager {
     job.cancel_requested = true;
     job.recovery = await this.#recoveryFor(record, job);
     job.state = 'cancelled';
-    job.error = { code: 'CANCELLED', message: '用户取消了更新。' };
+    job.error = { code: 'CANCELLED', message: msg('用户取消了更新。', 'Update cancelled by user.') };
     await this.#saveJob(job);
     return true;
   }
@@ -1952,7 +1956,7 @@ export class HarnessUpdateManager {
             || (!current?.busy && !(Number(current?.instances) > 0));
           if (idleNow) break;
           if (Date.now() >= deadline) {
-            await this.#block(job, 'IDLE_TIMEOUT', '等待空闲超时；未执行更新。');
+            await this.#block(job, 'IDLE_TIMEOUT', msg('等待空闲超时；未执行更新。', 'Timed out waiting for idle state; update was not run.'));
             return;
           }
           job.waiting_for_idle = true;
@@ -1966,7 +1970,7 @@ export class HarnessUpdateManager {
         const finalIdle = finalCheck?.confirmed_idle === true
           || (!finalCheck?.busy && !(Number(finalCheck?.instances) > 0));
         if (!finalIdle) {
-          await this.#block(job, 'INSTALL_BUSY_RUNNING', '确认空闲后又有实例启动，已放弃本次更新。');
+          await this.#block(job, 'INSTALL_BUSY_RUNNING', msg('确认空闲后又有实例启动，已放弃本次更新。', 'Another instance started after idle confirmation; update aborted.'));
           return;
         }
       }
@@ -1978,11 +1982,11 @@ export class HarnessUpdateManager {
         return;
       }
       if (fresh.running.busy || fresh.running.instances > 0) {
-        await this.#block(job, 'INSTALL_BUSY_RUNNING', '接收端仍有活跃实例，已放弃本次更新。');
+        await this.#block(job, 'INSTALL_BUSY_RUNNING', msg('接收端仍有活跃实例，已放弃本次更新。', 'Receiver still has active instances; update aborted.'));
         return;
       }
       if (!execute) {
-        await this.#block(job, 'EXECUTION_DISABLED', '实际维护未启用；这是 dry-run，没有执行任何更新。');
+        await this.#block(job, 'EXECUTION_DISABLED', msg('实际维护未启用；这是 dry-run，没有执行任何更新。', 'Live maintenance is disabled; this is a dry-run and no update was applied.'));
         return;
       }
       if (await this.#finishCancelled(job, record)) return;
@@ -1999,7 +2003,7 @@ export class HarnessUpdateManager {
       if (waitForIdle) {
         const current = typeof runningProvider === 'function' ? await runningProvider() : running;
         if (!(current?.confirmed_idle === true || (!current?.busy && !(Number(current?.instances) > 0)))) {
-          await this.#block(job, 'INSTALL_BUSY_RUNNING', '隔离安装完成后发现接收端不再空闲，未修改真实安装。');
+          await this.#block(job, 'INSTALL_BUSY_RUNNING', msg('隔离安装完成后发现接收端不再空闲，未修改真实安装。', 'Receiver became busy after isolated install completed; live installation was left untouched.'));
           return;
         }
       }
@@ -2077,7 +2081,7 @@ export class HarnessUpdateManager {
     job.state = 'failed';
     job.error = {
       code: error?.code ?? 'UPDATE_FAILED',
-      message: cleanText(error?.message, 300) ?? '更新失败。',
+      message: cleanText(error?.message, 300) ?? msg('更新失败。', 'Update failed.'),
       details: error?.details ?? null,
     };
     await this.#saveJob(job);
@@ -2092,7 +2096,7 @@ export class HarnessUpdateManager {
     let job = null;
     if (jobId) job = await readJson(this.#jobFile(jobId));
     if (!job && requestId) job = await this.#findByRequestId(cleanText(requestId, 200));
-    if (!job) throw fault('JOB_NOT_FOUND', '没有这个更新任务。', { job_id: jobId, request_id: requestId }, 404);
+    if (!job) throw fault('JOB_NOT_FOUND', msg('没有这个更新任务。', 'Update job not found.'), { job_id: jobId, request_id: requestId }, 404);
     return { ok: true, job };
   }
 
@@ -2100,19 +2104,19 @@ export class HarnessUpdateManager {
    * receipt. Repeated writes of the same restoration state are idempotent. */
   async setRestoration(jobId, value = {}) {
     if (typeof jobId !== 'string' || !JOB_FILE_RE.test(`${jobId}.json`) || !RESTORATION_STATES.has(value.state))
-      throw fault('INVALID_ARGUMENT', '服务恢复回执无效。', null, 400);
+      throw fault('INVALID_ARGUMENT', msg('服务恢复回执无效。', 'Invalid service restoration receipt.'), null, 400);
     const lock = await acquireFileLock(`${this.#jobFile(jobId)}.restoration.lock`, { attempts: 8, retryMs: 50 });
     try {
       const job = await readJson(this.#jobFile(jobId));
-      if (!job) throw fault('JOB_NOT_FOUND', '没有这个更新任务。', null, 404);
+      if (!job) throw fault('JOB_NOT_FOUND', msg('没有这个更新任务。', 'Update job not found.'), null, 404);
       if (!TERMINAL_STATES.has(job.state) || job.restore_managed !== true)
-        throw fault('RESTORATION_UNAVAILABLE', '更新尚未结束或没有服务恢复授权。');
+        throw fault('RESTORATION_UNAVAILABLE', msg('更新尚未结束或没有服务恢复授权。', 'Update has not finished or service restoration is unavailable.'));
       const restoration = { ...job.restoration, state: value.state, updated_at: this.#now() };
       if (Object.hasOwn(value, 'message')) restoration.message = cleanText(value.message, 300);
       if (Object.hasOwn(value, 'targets')) {
         if (!Array.isArray(value.targets) || value.targets.some(row =>
           typeof row?.target !== 'string' || !job.restore_targets?.includes(row.target)))
-          throw fault('INVALID_ARGUMENT', '服务恢复目标不属于此更新任务。', null, 400);
+          throw fault('INVALID_ARGUMENT', msg('服务恢复目标不属于此更新任务。', 'Service restoration target does not belong to this update job.'), null, 400);
         restoration.targets = value.targets.map(row => ({
           target: row.target, state: cleanText(row.state, 64), code: cleanText(row.code, 100),
         }));
@@ -2127,12 +2131,12 @@ export class HarnessUpdateManager {
 
   async cancel({ jobId } = {}) {
     if (typeof jobId !== 'string' || !JOB_FILE_RE.test(`${jobId}.json`))
-      throw fault('INVALID_ARGUMENT', 'jobId 无效。', null, 400);
+      throw fault('INVALID_ARGUMENT', msg('jobId 无效。', 'Invalid jobId.'), null, 400);
     const job = await readJson(this.#jobFile(jobId));
-    if (!job) throw fault('JOB_NOT_FOUND', '没有这个更新任务。', { job_id: jobId }, 404);
-    if (TERMINAL_STATES.has(job.state)) throw fault('JOB_NOT_CANCELLABLE', '任务已经结束。', { state: job.state });
+    if (!job) throw fault('JOB_NOT_FOUND', msg('没有这个更新任务。', 'Update job not found.'), { job_id: jobId }, 404);
+    if (TERMINAL_STATES.has(job.state)) throw fault('JOB_NOT_CANCELLABLE', msg('任务已经结束。', 'Job has already finished.'), { state: job.state });
     if (job.state === 'installing' || job.state === 'verifying') {
-      throw fault('JOB_NOT_CANCELLABLE', '更新已经开始写入，不能取消。', { state: job.state });
+      throw fault('JOB_NOT_CANCELLABLE', msg('更新已经开始写入，不能取消。', 'Update has already started writing and cannot be cancelled.'), { state: job.state });
     }
     // A staging command owns a private prefix but must still finish/exit
     // before the worker drops its maintenance flag and install lock. Persist a
@@ -2173,7 +2177,7 @@ export class HarnessUpdateManager {
       if (await this.#workerAlive(job)) continue;
       const age = Date.now() - Date.parse(job.updated_at ?? '');
       if (Number.isFinite(age) && age > staleMs) {
-        await this.#fail(job.job_id, fault('INTERRUPTED', '更新过程在重启前中断，结果未知。'), job);
+        await this.#fail(job.job_id, fault('INTERRUPTED', msg('更新过程在重启前中断，结果未知。', 'Update was interrupted before restart; outcome is unknown.')), job);
         if (job.recovery?.safe_to_restore === true) await this.#clearMaintenance(job.install_id, job.job_id);
         summary.failed++;
         continue;

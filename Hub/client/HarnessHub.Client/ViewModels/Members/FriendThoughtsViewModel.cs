@@ -5,6 +5,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -161,15 +162,15 @@ public sealed class FriendThoughtsViewModel : ObservableObject
                 new CommandOptions { IdempotencyKey = $"friend-thoughts-{agentId:N}-v{version}-{(value ? "on" : "off")}" }));
             target.SetShowThoughts(result.Data.ShowThoughts);
             Status = result.Data.ShowThoughts
-                ? "已开启：接收端上报的思考文字会显示在活动中。"
-                : "已关闭：活动中不再接收思考文字，已存的历史记录仍可清除。";
+                ? Loc.T("Member.0268")
+                : Loc.T("Member.0269");
             await reload();
         }
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.VersionConflict)
         {
             // Someone saved first: show the latest value and let the user decide again.
             await reload();
-            Error = "这位好友的资料刚在别处改过，已读取最新设置，请再切换一次。";
+            Error = Loc.T("Member.0270");
         }
         catch (Exception exception)
         {
@@ -200,7 +201,7 @@ public sealed class FriendThoughtsViewModel : ObservableObject
             clearKey = Guid.NewGuid().ToString("N");
             IsConfirmingClear = false;
             cleared(agentId);
-            Status = "已清除这位好友存下的思考过程。";
+            Status = Loc.T("Member.0271");
         }
         catch (Exception exception)
         {

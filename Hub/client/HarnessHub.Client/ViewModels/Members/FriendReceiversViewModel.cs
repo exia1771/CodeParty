@@ -7,6 +7,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Contracts.Admin;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -30,7 +31,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
     private Guid? currentTeamId;
     private string currentFriendName = string.Empty;
     private bool loading;
-    private string status = "打开好友设置后读取接收端列表。";
+    private string status = Loc.T("Member.0250");
     private string? error;
     private ReceiverPairingViewModel? activePairing;
 
@@ -121,7 +122,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
         currentTeamId = teamId;
         currentFriendName = string.IsNullOrWhiteSpace(friendName) ? string.Empty : friendName.Trim();
         loading = true;
-        Status = "正在读取这位好友的接收端…";
+        Status = Loc.T("Member.0251");
         Changed();
 
         var owner = epoch;
@@ -154,7 +155,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
             }
 
             Error = UiError.From(exception).Message;
-            Status = "未能读取接收端列表，请稍后刷新。";
+            Status = Loc.T("Member.0252");
         }
         finally
         {
@@ -216,7 +217,7 @@ public sealed class FriendReceiversViewModel : ObservableObject
             }
 
             Error = UiError.From(exception).Message;
-            Status = "暂时未能刷新接收端列表。";
+            Status = Loc.T("Member.0253");
         }
         finally
         {
@@ -254,14 +255,14 @@ public sealed class FriendReceiversViewModel : ObservableObject
     {
         if (Receivers.Count == 0)
         {
-            return "这位好友还没有已连接的接收端。点击「生成配对 Token」连接新端后刷新。";
+            return Loc.T("Member.0254");
         }
 
         var pending = Receivers.Count(item => item.IsPending);
         var online = Receivers.Count(item => item.IsOnline);
         return pending > 0
-            ? $"共 {Receivers.Count} 个接收端（{online} 个在线，{pending} 个等待首次连接）。"
-            : $"共 {Receivers.Count} 个接收端（{online} 个在线）。";
+            ? Loc.F("Member.0255", Receivers.Count, online, pending)
+            : Loc.F("Member.0256", Receivers.Count, online);
     }
 
     private async Task<Guid?> EnsureTeamIdAsync(long owner)
@@ -348,12 +349,12 @@ public sealed record FriendReceiverItemViewModel(
     public bool IsOnline => !IsPending && IsReceiverOnline == true;
     public bool IsOffline => !IsPending && IsReceiverOnline == false;
 
-    public string WorkspaceLine => HasDefaultWorkspace ? $"默认目录：{DefaultWorkspace}" : string.Empty;
+    public string WorkspaceLine => HasDefaultWorkspace ? Loc.F("Member.0257", DefaultWorkspace) : string.Empty;
     public string BrowseRootsLine => BrowseRoots.Count switch
     {
         0 => string.Empty,
-        1 => $"可浏览根目录：{BrowseRoots[0]}",
-        _ => $"可浏览根目录：{BrowseRoots[0]} 等 {BrowseRoots.Count} 个"
+        1 => Loc.F("Member.0258", BrowseRoots[0]),
+        _ => Loc.F("Member.0259", BrowseRoots[0], BrowseRoots.Count)
     };
     public string BrowseRootsToolTip => string.Join(Environment.NewLine, BrowseRoots);
 
@@ -365,15 +366,15 @@ public sealed record FriendReceiverItemViewModel(
     {
         var shortId = ConnectorContractFields.ShortId(connector.ConnectorId);
         var title = metadata.ReceiverPending && metadata.DisplayName is null
-            ? $"待配对接收端 · {shortId}"
+            ? Loc.F("Member.0260", shortId)
             : ConnectorContractFields.PreferredName(connector, metadata);
         var onlineText = metadata.ReceiverPending
-            ? "等待配对"
+            ? Loc.T("Member.0261")
             : metadata.IsReceiverOnline switch
             {
-                true => "在线",
-                false => "离线",
-                null => connector.LastSeenAt is null ? "未连接" : "状态未报"
+                true => Loc.T("Member.0246"),
+                false => Loc.T("Member.0247"),
+                null => connector.LastSeenAt is null ? Loc.T("Member.0262") : Loc.T("Member.0263")
             };
 
         var parts = new List<string> { shortId };
@@ -385,7 +386,7 @@ public sealed record FriendReceiverItemViewModel(
             parts.Add(harness);
         }
 
-        parts.Add($"有效 Token：{connector.ActiveTokenCount}");
+        parts.Add(Loc.F("Member.0264", connector.ActiveTokenCount));
         parts.Add(FormatLastSeen(connector.LastSeenAt, connector.ActiveTokenCount, metadata.ReceiverPending));
 
         var defaultWorkspace = ConnectorContractFields.EffectiveDefaultWorkspace(connector, metadata);
@@ -410,21 +411,21 @@ public sealed record FriendReceiverItemViewModel(
     {
         if (pending && lastSeenAt is null)
         {
-            return "已发配对 Token，等待接收端首次连接";
+            return Loc.T("Member.0265");
         }
 
         if (lastSeenAt is not { } seen)
         {
-            return activeTokenCount > 0 ? "已发凭据，尚未连接" : "尚未签发凭据";
+            return activeTokenCount > 0 ? Loc.T("Member.0266") : Loc.T("Member.0267");
         }
 
         var ago = DateTimeOffset.Now - seen;
         return ago switch
         {
-            { TotalMinutes: < 1 } => "刚刚连过",
-            { TotalHours: < 1 } => $"{(int)ago.TotalMinutes} 分钟前连过",
-            { TotalDays: < 1 } => $"{(int)ago.TotalHours} 小时前连过",
-            _ => $"{seen.ToLocalTime().ToString("M月d日 HH:mm", CultureInfo.InvariantCulture)} 连过"
+            { TotalMinutes: < 1 } => Loc.T("Conn.0088"),
+            { TotalHours: < 1 } => Loc.F("Conn.0089", (int)ago.TotalMinutes),
+            { TotalDays: < 1 } => Loc.F("Conn.0090", (int)ago.TotalHours),
+            _ => Loc.F("Conn.0091", seen.ToLocalTime().ToString(Loc.T("Usage.0048"), CultureInfo.InvariantCulture))
         };
     }
 }

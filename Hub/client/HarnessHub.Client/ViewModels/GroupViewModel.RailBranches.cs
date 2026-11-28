@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Contracts.Branches;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -89,9 +90,9 @@ public sealed partial class GroupViewModel
 
     public bool ShowsRailMore => RailBranchesShown.Count < RailBranches.Count();
 
-    public string RailMoreText => "显示更多";
+    public string RailMoreText => Loc.T("Branch.0002");
 
-    public string RailMoreHint => ShowsRailMore ? $"还有 {RailHiddenCount} 个会话" : string.Empty;
+    public string RailMoreHint => ShowsRailMore ? Loc.F("Branch.0003", RailHiddenCount) : string.Empty;
 
     /// <summary>Called by the details view after it measures its scroll viewport; 0 means “not measured yet”.</summary>
     internal void SetRailVisibleCapacity(int rows)

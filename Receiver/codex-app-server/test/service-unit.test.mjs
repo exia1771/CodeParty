@@ -27,9 +27,14 @@ test('piped manager commands use the foreground terminal for sudo and stay nonin
   const terminal = await exec('script', ['-qec', 'bash "$PROBE" </dev/null >"$RESULT"', '/dev/null'], { env, timeout: 5000 });
   assert.match(terminal.stdout, /terminal prompt/);
   assert.equal(await readFile(env.RESULT, 'utf8'), 'command result');
-  await assert.rejects(exec('setsid', ['--wait', 'bash', env.PROBE], { env, timeout: 5000 }), error => {
+  await assert.rejects(exec('setsid', ['--wait', 'bash', env.PROBE], { env: { ...env, HARNESSHUB_LANG: 'zh-CN' }, timeout: 5000 }), error => {
     assert.match(error.stderr, /authorization required/);
     assert.match(error.stderr, /没有前台终端/);
+    return error.code === 1;
+  });
+  await assert.rejects(exec('setsid', ['--wait', 'bash', env.PROBE], { env: { ...env, HARNESSHUB_LANG: 'en' }, timeout: 5000 }), error => {
+    assert.match(error.stderr, /authorization required/);
+    assert.match(error.stderr, /No interactive terminal/);
     return error.code === 1;
   });
 });

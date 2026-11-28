@@ -2,6 +2,7 @@
 // may cross this boundary. Raw reasoning, reply text, tool output and progress
 // message bodies are deliberately never inspected.
 import { StreamingText } from '../../../common/live-activity.mjs';
+import { msg } from '../../../common/locale.mjs';
 
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 200
@@ -10,7 +11,11 @@ const kinds = { reasoning: 'thought', agentMessage: 'reply', plan: 'plan', comma
   fileChange: 'edit', imageView: 'read', webSearch: 'search', mcpToolCall: 'tool', dynamicToolCall: 'tool', collabAgentToolCall: 'tool' };
 const displayKinds = new Set(['thought', 'reply', 'plan']);
 const statuses = { completed: 'completed', failed: 'failed', declined: 'cancelled', interrupted: 'cancelled', inProgress: 'unknown' };
-const titles = { thought: '模型思考', reply: '生成回复', plan: '生成计划' };
+const titles = {
+  get thought() { return msg('模型思考', 'Model thinking'); },
+  get reply() { return msg('生成回复', 'Generating reply'); },
+  get plan() { return msg('生成计划', 'Generating plan'); },
+};
 
 export class CodexLiveActivity {
   #items = new Map();
@@ -42,7 +47,7 @@ export class CodexLiveActivity {
       this.#items.set(id, entry);
       this.#send('start', entry, { kind,
         ...(!displayKinds.has(kind) ? { work_item_id: entry.id } : {}),
-        ...(titles[kind] ? { title: titles[kind] } : {}) });
+        ...(titles[kind] ? { title: titles[kind], system_label: kind } : {}) });
     }
     return entry;
   }

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows.Media;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -57,14 +58,14 @@ public sealed class RailEntryViewModel : ObservableObject
     public string UnreadText => UnreadCount > 99 ? "99+" : UnreadCount.ToString();
 
     public string AccessibleName =>
-        (IsFriend ? $"好友，{Name}" : Name)
-        + (IsHidden ? "，已隐藏" : string.Empty)
-        + (IsPinned ? "，已置顶" : string.Empty)
-        + (HasUnread ? $"，{UnreadCount} 条未读" : string.Empty);
+        (IsFriend ? Loc.F("Ui.0192", Name) : Name)
+        + (IsHidden ? Loc.T("Ui.0193") : string.Empty)
+        + (IsPinned ? Loc.T("Shell.0047") : string.Empty)
+        + (HasUnread ? Loc.F("Shell.0048", UnreadCount) : string.Empty);
 
     public string ToolTipText => IsFriend
-        ? $"{Name} · {friend?.RailSubtitle ?? "私聊"}"
-        : $"{Name} · {Conversation?.LastPreview ?? "群聊"}";
+        ? $"{Name} · {friend?.RailSubtitle ?? Loc.T("Ui.0153")}"
+        : $"{Name} · {Conversation?.LastPreview ?? Loc.T("Ui.0154")}";
 
     internal void Bind(GroupViewModel? valueGroup, MemberViewModel? valueFriend, GroupViewModel? valueDirect)
     {

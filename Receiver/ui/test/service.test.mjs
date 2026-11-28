@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runService } from '../server.mjs';
+import { currentLang, isZh, msg } from '../../common/locale.mjs';
 import { receiverCredentialPattern } from '../../common/receiver-credential.mjs';
 import { writeSharedMcpCache, sharedExtensionId } from '../../common/shared-mcp.mjs';
 
@@ -56,6 +57,7 @@ async function setup() {
     HTTPS_PROXY: 'http://inherited.invalid:1',
     // Signing in before install writes the configuration, which accepts the experimental note.
     ACCEPT_EXPERIMENTAL: '1',
+    HARNESSHUB_LANG: currentLang(),
   };
   const sh = (args, input = '') => runService(['codex-app-server@t', ...args], input, { env, timeoutMs: 30000 });
   return { dir, env, sh, home: path.join(dir, 'data', 'codex-home') };
@@ -123,7 +125,7 @@ test('an experimental install without the confirmation stops before anything is 
   const { ACCEPT_EXPERIMENTAL, ...unconfirmed } = env;
   const result = await runService(['codex-app-server@t', 'install'], '', { env: unconfirmed, timeoutMs: 30000 });
   assert.equal(result.ok, false);
-  assert.match(result.output, /实验性接入/);
+  assert.match(result.output, isZh() ? /实验性接入/ : /experimental integration/i);
   assert.match(result.output, /--accept-experimental/);
   assert.equal(existsSync(path.join(env.CONFIG_DIR, 'config.json')), false);
 });
@@ -138,7 +140,7 @@ test('settings command saves only model fields and does not invoke Harness or sy
   assert.match(shown.version, /^[a-f0-9]{64}$/);
   const result = await sh(['settings', 'set'], JSON.stringify({ model: 'fixed-model', reasoning_effort: 'high' }));
   assert.equal(result.ok, true, result.output);
-  assert.match(result.output, /默认设置和价格在空闲重启后生效/);
+  assert.match(result.output, isZh() ? /默认设置和价格在空闲重启后生效/ : /Defaults and prices take effect after an idle restart/);
   const saved = JSON.parse(await readFile(file, 'utf8'));
   assert.deepEqual(saved, { ...original, codex: { ...original.codex, model: 'fixed-model', reasoning_effort: 'high' } });
   assert.equal((await sh(['settings', 'set'], '{bad-json')).ok, false);
@@ -207,7 +209,7 @@ test('settings CLI carries CAS versions and saves a full Unicode directory witho
   const before = await readFile(file, 'utf8');
   const stale = await sh(['settings', 'set', original.version], JSON.stringify({ model: 'stale', reasoning_effort: null, models: [] }));
   assert.equal(stale.ok, false);
-  assert.match(stale.output, /别处更新|重新载入/);
+  assert.match(stale.output, isZh() ? /别处更新|重新载入/ : /changed elsewhere|reload saved configuration/);
   assert.equal(await readFile(file, 'utf8'), before);
 });
 
@@ -216,27 +218,27 @@ test('signing in before install asks for the experimental confirmation too', asy
   const { ACCEPT_EXPERIMENTAL, ...unconfirmed } = env;
   const result = await runService(['codex-app-server@t', 'login', 'device'], '', { env: unconfirmed, timeoutMs: 30000 });
   assert.equal(result.ok, false);
-  assert.match(result.output, /实验性接入/);
+  assert.match(result.output, isZh() ? /实验性接入/ : /experimental integration/i);
   assert.equal(existsSync(path.join(env.CONFIG_DIR, 'config.json')), false);
 });
 
 test('sign-in writes the configuration first, uses only the instance proxy and reports no key', async () => {
   const { sh, env, home } = await setup();
-  assert.equal((await sh(['login-status'])).output, 'signed_out\t还没有配置');
+  assert.equal((await sh(['login-status'])).output, msg('signed_out\t还没有配置', 'signed_out\tNot configured'));
 
   const device = await sh(['login', 'device']);
   assert.equal(device.ok, true, device.output);
   assert.match(device.output, /https:\/\/auth\.openai\.com\/codex\/device/);
-  assert.match(device.output, /未设置代理/);
+  assert.match(device.output, isZh() ? /未设置代理/ : /no proxy configured/i);
   assert.equal(await readFile(path.join(home, 'seen-proxy'), 'utf8'), 'none', 'the inherited proxy was dropped');
 
   const config = JSON.parse(await readFile(path.join(env.CONFIG_DIR, 'config.json'), 'utf8'));
   assert.equal(config.codex.executable, env.CODEX_BIN);
   assert.equal(config.codex.home, home);
-  assert.match(config.experimental.note, /实验性/);
+  assert.match(config.experimental.note, isZh() ? /实验性/ : /experimental/i);
   assert.ok(config.experimental.accepted_at);
   assert.match(await readFile(path.join(home, 'config.toml'), 'utf8'), /cli_auth_credentials_store = "file"/);
-  assert.equal((await sh(['login-status'])).output, 'signed_in\tChatGPT 账号');
+  assert.equal((await sh(['login-status'])).output, msg('signed_in\tChatGPT 账号', 'signed_in\tChatGPT account'));
 
   assert.equal((await sh(['login', 'api_key'], 'sk-proj-abcdefgh1234\n')).ok, true);
   const status = (await sh(['login-status'])).output;
@@ -287,7 +289,7 @@ test('describe lists the sign-in methods, the executable variable and the experi
   const fields = line.split('\t');
   assert.equal(fields[4], 'device browser api_key');
   assert.equal(fields[5], 'CODEX_BIN');
-  assert.match(fields[6], /实验性/);
+  assert.match(fields[6], isZh() ? /实验性/ : /experimental/i);
 });
 
 test('an existing config.toml keeps its tables; the credential store line goes first', async () => {
@@ -308,14 +310,14 @@ test('saving a proxy says whether anything answers on its port', async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   try {
-    assert.match((await sh(['proxy', 'set'], `http://127.0.0.1:${port}\n`)).output, new RegExp(`代理 127\\.0\\.0\\.1:${port} 可以连上`));
+    assert.match((await sh(['proxy', 'set'], `http://127.0.0.1:${port}\n`)).output, isZh() ? new RegExp(`代理 127\\.0\\.0\\.1:${port} 可以连上`) : new RegExp(`Proxy 127\\.0\\.0\\.1:${port} is reachable`));
   } finally {
     server.close();
   }
   // The same port, now closed: still saved, with a warning.
   const closed = await sh(['proxy', 'set'], `http://user:pw@127.0.0.1:${port}\n`);
   assert.equal(closed.ok, true);
-  assert.match(closed.output, /连不上代理 127\.0\.0\.1:\d+/);
+  assert.match(closed.output, isZh() ? /连不上代理 127\.0\.0\.1:\d+/ : /Could not connect to proxy 127\.0\.0\.1:\d+/);
   assert.equal(closed.output.includes('pw'), false);
 });
 
@@ -323,7 +325,7 @@ test('the generic follow and native-models commands keep CAS, never restart and 
   const dir = await mkdtemp(path.join(tmpdir(), 'service-native-'));
   const env = {
     PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: dir, CONFIG_DIR: path.join(dir, 'config'),
-    DATA_DIR: path.join(dir, 'data'), SERVICE_NAME: 'hh-test-dsh-native', CREDENTIAL_FILE: path.join(dir, 'credential.env'),
+    DATA_DIR: path.join(dir, 'data'), SERVICE_NAME: 'hh-test-dsh-native', CREDENTIAL_FILE: path.join(dir, 'credential.env'), HARNESSHUB_LANG: currentLang(),
   };
   await mkdir(env.CONFIG_DIR, { recursive: true });
   const configFile = path.join(env.CONFIG_DIR, 'config.json');
@@ -338,10 +340,10 @@ test('the generic follow and native-models commands keep CAS, never restart and 
   assert.equal(shown.detected.failed, true, 'a DSH that cannot be read leaves detection empty, not the command failed');
   const stale = await sh(['follow', 'set', 'b'.repeat(64)], '{"home":"/home/u/.dsh","profile":"web"}\n');
   assert.equal(stale.ok, false);
-  assert.match(stale.output, /已在别处更新/);
+  assert.match(stale.output, isZh() ? /已在别处更新/ : /changed elsewhere/i);
   const saved = await sh(['follow', 'set', shown.saved.version], '{"home":"/home/u/.dsh","profile":"web"}\n');
   assert.equal(saved.ok, true, saved.output);
-  assert.match(saved.output, /重启接收端后生效/);
+  assert.match(saved.output, isZh() ? /重启接收端后生效/ : /Restart the receiver to apply/);
   const config = JSON.parse(await readFile(configFile, 'utf8'));
   assert.deepEqual(config.native_follow, { home: '/home/u/.dsh', profile: 'web' });
   assert.equal(config.models[0].model_id, 'kept');
@@ -355,7 +357,7 @@ test('the generic follow and native-models commands keep CAS, never restart and 
   assert.doesNotMatch(listed.output, /at .*\.mjs:\d+/, 'no stack traces reach the page');
   const unsupported = await runService(['antigravity@t', 'follow', 'show'], '', { env, timeoutMs: 30000 });
   assert.equal(unsupported.ok, false);
-  assert.match(unsupported.output, /不支持跟随本机配置/);
+  assert.match(unsupported.output, isZh() ? /不支持跟随本机配置/ : /does not support following a local setup/);
 });
 
 test('WSL install starts receiver-owned and follow remains an explicit choice', async t => {
@@ -399,7 +401,7 @@ test('WSL install starts receiver-owned and follow remains an explicit choice', 
   const followed = JSON.parse(await readFile(file, 'utf8'));
   assert.deepEqual(followed.native_follow, { home: nativeHome, profile: null });
   assert.notEqual(followed.codex.home, nativeHome);
-  assert.equal((await sh(['login-status'])).output, 'none\t跟随本机配置');
+  assert.equal((await sh(['login-status'])).output, msg('none\t跟随本机配置', 'none\tFollow native setup'));
 
   assert.equal((await sh(['install', '--accept-experimental'])).ok, true);
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).native_follow, { home: nativeHome, profile: null });
@@ -448,6 +450,7 @@ process.exit(2);
     HTTPS_PROXY: 'http://inherited.invalid:1',
     GEMINI_API_KEY: 'inherited-key-should-not-leak',
     ACCEPT_EXPERIMENTAL: '1',
+    HARNESSHUB_LANG: currentLang(),
   };
   const sh = (args, input = '') => runService(['antigravity@t', ...args], input, { env, timeoutMs: 30000 });
   const home = path.join(dir, 'data', 'antigravity-home');
@@ -459,7 +462,7 @@ process.exit(2);
   assert.equal(fields[4], 'google api_key');
   assert.equal(fields[5], 'ANTIGRAVITY_BIN');
 
-  assert.equal((await sh(['login-status'])).output, 'signed_out\t还没有配置');
+  assert.equal((await sh(['login-status'])).output, msg('signed_out\t还没有配置', 'signed_out\tNot configured'));
 
   // 1. Google OAuth login via stdin redirect URL
   const google = await sh(['login', 'google'], 'https://antigravity.google/oauth-callback?code=4/0AeanTestCode&scope=openid\n');
@@ -467,7 +470,7 @@ process.exit(2);
   assert.match(google.output, /https:\/\/accounts\.google\.com\/o\/oauth2\/auth/);
   const seenEnv = JSON.parse(await readFile(path.join(home, '.gemini', 'seen-env'), 'utf8'));
   assert.deepEqual(seenEnv, { proxy: 'none', geminiKey: 'unset' });
-  assert.equal((await sh(['login-status'])).output, 'signed_in\tGoogle 账号');
+  assert.equal((await sh(['login-status'])).output, msg('signed_in\tGoogle 账号', 'signed_in\tGoogle account'));
 
   // 2. Switching to API key login stores GEMINI_API_KEY and clears the OAuth token
   const apiKeyLogin = await sh(['login', 'api_key'], 'AIzaSySyntheticTestKey123456\n');
@@ -480,12 +483,23 @@ process.exit(2);
   // 3. Switching back to Google OAuth removes GEMINI_API_KEY from secrets.env
   const googleAgain = await sh(['login', 'google'], '4/0AeanAuthCodeOnly\n');
   assert.equal(googleAgain.ok, true, googleAgain.output);
-  assert.equal((await sh(['login-status'])).output, 'signed_in\tGoogle 账号');
+  assert.equal((await sh(['login-status'])).output, msg('signed_in\tGoogle 账号', 'signed_in\tGoogle account'));
   const secretsText = await readFile(path.join(env.CONFIG_DIR, 'secrets.env'), 'utf8');
   assert.doesNotMatch(secretsText, /^GEMINI_API_KEY=/m);
 
   // 4. Logout clears credentials and reports signed_out
   const loggedOut = await sh(['logout']);
   assert.equal(loggedOut.ok, true, loggedOut.output);
-  assert.equal((await sh(['login-status'])).output, 'signed_out\t未登录');
+  assert.equal((await sh(['login-status'])).output, msg('signed_out\t未登录', 'signed_out\tNot signed in'));
+});
+
+test('service.sh honors explicit --lang and POSIX locale fallback', async () => {
+  const { env } = await setup();
+  const baseEnv = { ...env, HARNESSHUB_LANG: '', LC_ALL: '', LC_MESSAGES: '', LANGUAGE: '', LANG: 'zh_CN.UTF-8' };
+  const enFlag = await runService(['--lang', 'en', 'codex-app-server', 'login-status'], '', { env: baseEnv, timeoutMs: 30000 });
+  assert.equal(enFlag.output, 'signed_out\tNot configured');
+  const posixEn = await runService(['codex-app-server', 'login-status'], '', { env: { ...baseEnv, LC_ALL: 'C.UTF-8' }, timeoutMs: 30000 });
+  assert.equal(posixEn.output, 'signed_out\tNot configured');
+  const zhFlag = await runService(['--lang=zh-CN', 'codex-app-server', 'login-status'], '', { env: { ...baseEnv, LC_ALL: 'C.UTF-8' }, timeoutMs: 30000 });
+  assert.equal(zhFlag.output, 'signed_out\t还没有配置');
 });

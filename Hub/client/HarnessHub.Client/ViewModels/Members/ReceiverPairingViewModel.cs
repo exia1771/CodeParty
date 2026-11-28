@@ -3,6 +3,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Contracts.Commands;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -40,7 +41,7 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
         this.agentId = agentId;
         this.refreshReceivers = refreshReceivers;
         this.copyToClipboard = copyToClipboard ?? ClipboardText.TrySet;
-        FriendName = string.IsNullOrWhiteSpace(friendName) ? "好友" : friendName.Trim();
+        FriendName = string.IsNullOrWhiteSpace(friendName) ? Loc.T("Ui.0046") : friendName.Trim();
 
         IssueCommand = new RelayCommand(() => _ = IssueAsync(), () => CanIssue);
         CopyTokenCommand = new RelayCommand(CopyToken, () => HasIssuedToken);
@@ -48,7 +49,7 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
     }
 
     public string FriendName { get; }
-    public string Subtitle => $"为「{FriendName}」生成一次性配对 Token，供新接收端连接并自动上报名称与默认工作目录。";
+    public string Subtitle => Loc.F("Member.0389", FriendName);
 
     public ICommand IssueCommand { get; }
     public ICommand CopyTokenCommand { get; }
@@ -89,8 +90,8 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
     public bool HasIssuedToken => !string.IsNullOrEmpty(issuedToken);
 
     public string IssueButtonText => isBusy
-        ? "正在生成 Token…"
-        : HasIssuedToken ? "重新生成配对 Token" : "生成配对 Token";
+        ? Loc.T("Member.0390")
+        : HasIssuedToken ? Loc.T("Member.0391") : Loc.T("Member.0392");
 
     public string? IssuedToken
     {
@@ -140,7 +141,7 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
         IsBusy = true;
         Error = null;
         CopyStatus = null;
-        Status = "正在生成配对 Token…";
+        Status = Loc.T("Member.0393");
         try
         {
             var result = await gateway.AdminAsync(admin => admin.IssueReceiverPairingAsync(
@@ -169,11 +170,11 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
 
             if (string.IsNullOrEmpty(plaintext))
             {
-                throw new InvalidOperationException("服务器没有返回配对 Token，请重试。");
+                throw new InvalidOperationException(Loc.T("Member.0394"));
             }
 
             IssuedToken = plaintext;
-            Status = "配对 Token 已生成。粘贴到接收端并连接后，点击「刷新端列表」即可看到新接收端。";
+            Status = Loc.T("Member.0395");
             Error = null;
             if (refreshReceivers is not null)
             {
@@ -191,7 +192,7 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
         {
             if (!disposed)
             {
-                Error = "当前服务器暂不支持好友配对 Token，请升级服务端后再试。";
+                Error = Loc.T("Member.0396");
                 Status = null;
             }
         }
@@ -223,7 +224,7 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
 
         if (copyToClipboard(issuedToken))
         {
-            CopyStatus = "Token 已复制";
+            CopyStatus = Loc.T("Ui.0145");
             Error = null;
             return;
         }
@@ -246,7 +247,7 @@ public sealed class ReceiverPairingViewModel : ObservableObject, IDisposable
             await refreshReceivers();
             if (!disposed)
             {
-                Status = "已刷新该好友的接收端列表。";
+                Status = Loc.T("Member.0397");
             }
         }
         catch (Exception exception)

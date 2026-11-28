@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
+import { msg } from '../common/locale.mjs';
 import { programPathMismatch } from '../common/program-providers.mjs';
 import { combinedSecretNames } from '../common/shared-mcp.mjs';
 
@@ -18,7 +19,7 @@ const envNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const filePattern = /\.(?:exe|mjs|cjs|js)$/i;
 const systemNames = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'COMSPEC', 'WINDIR', 'TEMP',
   'TMP', 'HOME', 'USERPROFILE', 'HOMEPATH', 'HOMEDRIVE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
-  'LANG', 'LC_ALL', 'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+  'LANG', 'LC_ALL', 'LC_MESSAGES', 'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
   'USERNAME', 'USERDOMAIN', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE']);
 const proxyNames = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'NODE_USE_ENV_PROXY']);
 
@@ -32,13 +33,13 @@ export function environmentValue(env, name) {
 
 export function hubUrl(value) {
   try { return normalizeHubUrl(value); }
-  catch { throw failure('CONFIG_INVALID', '请输入不含账号、查询参数或片段的 HTTP/HTTPS Hub 地址。'); }
+  catch { throw failure('CONFIG_INVALID', msg('请输入不含账号、查询参数或片段的 HTTP/HTTPS Hub 地址。', 'Enter an HTTP/HTTPS Hub URL without credentials, query parameters, or fragments.')); }
 }
 
 export function receiverRoot(env = process.env) {
   const home = environmentValue(env, 'HARNESSHUB_RECEIVER_HOME')
     ?? path.join(environmentValue(env, 'LOCALAPPDATA') ?? path.join(os.homedir(), 'AppData', 'Local'), 'HarnessHub', 'Receivers');
-  if (!path.isAbsolute(home)) throw failure('CONFIG_INVALID', '接收端数据目录必须是绝对路径。');
+  if (!path.isAbsolute(home)) throw failure('CONFIG_INVALID', msg('接收端数据目录必须是绝对路径。', 'Receiver data directory must be an absolute path.'));
   return path.resolve(home);
 }
 
@@ -47,9 +48,9 @@ export function credentialFile(root) {
 }
 
 export function targetInstance(root, integrations, target) {
-  if (typeof target !== 'string' || !targetPattern.test(target)) throw failure('CONFIG_INVALID', '接收端实例名称无效。');
+  if (typeof target !== 'string' || !targetPattern.test(target)) throw failure('CONFIG_INVALID', msg('接收端实例名称无效。', 'Invalid receiver instance name.'));
   const integration = integrations.find(item => item.name === target.split('@')[0]);
-  if (!integration) throw failure('CONFIG_INVALID', '此程序没有该 Windows 接收端。');
+  if (!integration) throw failure('CONFIG_INVALID', msg('此程序没有该 Windows 接收端。', 'No Windows receiver integration exists for this program.'));
   const directory = path.join(root, target);
   const configDir = path.join(directory, 'config');
   const dataDir = path.join(directory, 'data');
@@ -73,11 +74,13 @@ export async function integrationsOf() {
   return Promise.all(items.map(async item => {
     const conf = await readFile(path.join(repo, item.name, 'service.conf'), 'utf8');
     const values = Object.fromEntries([...conf.matchAll(/^INTEGRATION_([A-Z_]+)="([^"\r\n]*)"\s*$/gm)].map(([, name, value]) => [name, value]));
-    return { ...item, description: values.DESCRIPTION, service: values.SERVICE, section: values.SETTINGS_SECTION,
+    return { ...item,
+      description: msg(values.DESCRIPTION, values.DESCRIPTION_EN || values.DESCRIPTION),
+      service: values.SERVICE, section: values.SETTINGS_SECTION,
       entry: path.join(repo, item.name, values.ENTRY),
       secrets: (values.SECRETS ?? '').split(' ').filter(Boolean), login: (values.LOGIN ?? '').split(' ').filter(Boolean),
       native: (values.NATIVE ?? '').split(' ').filter(Boolean), nativeEntry: values.NATIVE_ENTRY,
-      experimental: values.EXPERIMENTAL };
+      experimental: msg(values.EXPERIMENTAL, values.EXPERIMENTAL_EN || values.EXPERIMENTAL) };
   }));
 }
 
@@ -90,7 +93,7 @@ export async function exists(file) {
 
 export async function privateDirectory(directory) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  if (!(await lstat(directory)).isDirectory()) throw failure('CONFIG_INVALID', '接收端数据目录无效。');
+  if (!(await lstat(directory)).isDirectory()) throw failure('CONFIG_INVALID', msg('接收端数据目录无效。', 'Invalid receiver data directory.'));
 }
 
 export async function writePrivate(file, content) {
@@ -113,7 +116,7 @@ export async function readJson(file) {
   });
   if (text === null) return null;
   try { return JSON.parse(text); }
-  catch { throw failure('CONFIG_INVALID', '接收端配置文件无效。'); }
+  catch { throw failure('CONFIG_INVALID', msg('接收端配置文件无效。', 'Invalid receiver configuration file.')); }
 }
 
 export const writeJson = (file, value) => writePrivate(file, JSON.stringify(value, null, 2) + '\n');
@@ -123,7 +126,7 @@ export async function changeConfig(instance, change, { beforeSave, rollback } = 
   await privateDirectory(instance.configDir);
   const lock = await open(lockFile, 'wx', 0o600).catch(error => {
     if (error.code !== 'EEXIST') throw error;
-    throw failure('SETTINGS_CONFLICT', '配置正在保存，请重试。');
+    throw failure('SETTINGS_CONFLICT', msg('配置正在保存，请重试。', 'Configuration save is in progress; please retry.'));
   });
   try {
     const current = await readJson(instance.configFile);
@@ -159,7 +162,7 @@ export async function readEnvironment(file) {
 export async function writeEnvironment(file, env) {
   const lines = Object.entries(env);
   if (lines.some(([name, value]) => !envNamePattern.test(name) || typeof value !== 'string'
-    || !value || /[\u0000-\u001f\u007f]/.test(value))) throw failure('CONFIG_INVALID', '凭据或环境变量无效。');
+    || !value || /[\u0000-\u001f\u007f]/.test(value))) throw failure('CONFIG_INVALID', msg('凭据或环境变量无效。', 'Invalid credential or environment variable value.'));
   await writePrivate(file, lines.map(([name, value]) => name + '=' + value).join('\n') + '\n');
 }
 
@@ -185,15 +188,15 @@ export async function receiverEnvironment(instance, config, input = process.env)
   const env = await instanceEnvironment(instance, config, input);
   const token = await readEnvironment(instance.tokenFile);
   if (token[tokenName]) {
-    if (token[scopeName] !== url) throw failure('AUTH_MISSING', '接入 Token 属于另一个 Hub 地址，请保存此 Hub 的新 Token。');
+    if (token[scopeName] !== url) throw failure('AUTH_MISSING', msg('接入 Token 属于另一个 Hub 地址，请保存此 Hub 的新 Token。', 'Connector token belongs to a different Hub URL; save a new token for this Hub.'));
     env[tokenName] = token[tokenName];
   } else {
     const credential = await readEnvironment(credentialFile(instance.root));
     if (!credential[credentialName] || credential[scopeName] !== url) {
-      throw failure('AUTH_MISSING', '请保存这个 Hub 的接入 Token 或接收端凭证。');
+      throw failure('AUTH_MISSING', msg('请保存这个 Hub 的接入 Token 或接收端凭证。', 'Save a connector token or receiver credential for this Hub.'));
     }
     if (!samePath(config.state_dir, stateDirectory(instance, url))) {
-      throw failure('CONFIG_INVALID', '请从管理页更新 Hub 连接配置。');
+      throw failure('CONFIG_INVALID', msg('请从管理页更新 Hub 连接配置。', 'Update the Hub connection configuration from the management UI.'));
     }
     env[credentialName] = credential[credentialName];
   }
@@ -282,7 +285,7 @@ export async function candidates(integration, env = process.env) {
 
 export async function resolveExecutable(integration, supplied, env = process.env) {
   const executable = supplied ? await fromProgramPath(supplied, integration.program) : (await candidates(integration, env))[0];
-  if (!executable) throw failure('CONFIG_INVALID', '找不到可用的 Harness 程序，请选择 .exe、npm 程序或安装目录。');
+  if (!executable) throw failure('CONFIG_INVALID', msg('找不到可用的 Harness 程序，请选择 .exe、npm 程序或安装目录。', 'Could not find a valid Harness executable; select an .exe, npm shim, or installation directory.'));
   const mismatch = await programPathMismatch(integration.section, executable);
   if (mismatch) throw failure('CONFIG_INVALID', mismatch);
   return executable;

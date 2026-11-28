@@ -13,6 +13,7 @@ import { access, mkdir, readdir, readFile, realpath, rename, stat, unlink, write
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { msg } from '../../common/locale.mjs';
 
 export const followFault = code => Object.assign(new Error(code), { code });
 const SELECTED = new Set(['llm-pi-ai']);
@@ -142,11 +143,11 @@ export async function detectSources({ executable, receiverHome, homes = [process
     for (const profile of profiles.filter(name => /^[a-z0-9][a-z0-9-]{0,63}$/.test(name)).sort()) {
       let source;
       try { source = await followRows({ home, profile }, dialect); }
-      catch { sources.push({ home, profile, label: `${tilde(home)} / ${profile}`, providers: [], credentials: 'unknown', note: '配置文件无法读取' }); continue; }
+      catch { sources.push({ home, profile, label: `${tilde(home)} / ${profile}`, providers: [], credentials: 'unknown', note: msg('配置文件无法读取', 'Configuration file could not be read') }); continue; }
       sources.push({
         home, profile, label: `${tilde(home)} / ${profile}`, providers: source.providers, credentials: source.credentialState,
-        ...(source.providers.length ? {} : { note: '这个 profile 没有自定义 provider，只共享已保存的 Key' }),
-        ...(source.credentialState === 'insecure' ? { note: '.credentials.yaml 的权限过宽（需 0600），DSH 会拒绝读取' } : {}),
+        ...(source.providers.length ? {} : { note: msg('这个 profile 没有自定义 provider，只共享已保存的 Key', 'This profile has no custom providers; only saved keys are shared') }),
+        ...(source.credentialState === 'insecure' ? { note: msg('.credentials.yaml 的权限过宽（需 0600），DSH 会拒绝读取', '.credentials.yaml permissions are too open (0600 required); DSH will refuse to read it') } : {}),
       });
     }
   }

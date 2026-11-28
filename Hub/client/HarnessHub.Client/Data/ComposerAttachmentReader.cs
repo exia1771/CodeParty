@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data;
 
@@ -92,7 +93,7 @@ public static class ComposerAttachmentReader
             return Stage(name, null, dpiScale, stream => stream.Write(bytes));
         });
 
-    public static string PastedName() => $"图片-{DateTime.Now:yyyyMMdd-HHmmss}.png";
+    public static string PastedName() => Loc.F("Ui.0032", DateTime.Now);
 
     private static ComposerAttachmentPayload ReadFile(string path, double dpi)
     {
@@ -100,13 +101,13 @@ public static class ComposerAttachmentReader
         {
             if (Directory.Exists(path))
             {
-                throw new ComposerAttachmentException("文件夹不能作为附件，请选择其中的文件");
+                throw new ComposerAttachmentException(Loc.T("Ui.0033"));
             }
 
             var info = new FileInfo(path);
             if (!info.Exists)
             {
-                throw new ComposerAttachmentException("找不到这个文件");
+                throw new ComposerAttachmentException(Loc.T("Ui.0034"));
             }
 
             Check(info.Length);
@@ -117,15 +118,15 @@ public static class ComposerAttachmentReader
         }
         catch (UnauthorizedAccessException)
         {
-            throw new ComposerAttachmentException("没有权限读取这个文件");
+            throw new ComposerAttachmentException(Loc.T("Ui.0035"));
         }
         catch (IOException)
         {
-            throw new ComposerAttachmentException("文件正被占用或无法读取");
+            throw new ComposerAttachmentException(Loc.T("Ui.0036"));
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException)
         {
-            throw new ComposerAttachmentException("无法读取这个路径");
+            throw new ComposerAttachmentException(Loc.T("Ui.0037"));
         }
     }
 
@@ -133,12 +134,12 @@ public static class ComposerAttachmentReader
     {
         if (length == 0)
         {
-            throw new ComposerAttachmentException("文件是空的");
+            throw new ComposerAttachmentException(Loc.T("Ui.0038"));
         }
 
         if (length > MaxBytes)
         {
-            throw new ComposerAttachmentException($"超过 10 MB 上限（{FormatSize(length)}）");
+            throw new ComposerAttachmentException(Loc.F("Ui.0039", FormatSize(length)));
         }
     }
 
@@ -231,7 +232,7 @@ public static class ComposerAttachmentReader
                 Span<byte> header = stackalloc byte[26];
                 var sniffed = Sniff(header[..stream.ReadAtLeast(header, header.Length, false)]);
                 if (pastedImage && sniffed is null)
-                    throw new ComposerAttachmentException("剪贴板里的内容不是可识别的图片");
+                    throw new ComposerAttachmentException(Loc.T("Ui.0040"));
 
                 var extension = sniffed?.Extension ?? FileExtension(name);
                 var displayName = CleanName(pastedImage ? System.IO.Path.ChangeExtension(name, extension) : name);
@@ -250,7 +251,7 @@ public static class ComposerAttachmentReader
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            throw new ComposerAttachmentException("无法在本机暂存附件");
+            throw new ComposerAttachmentException(Loc.T("Ui.0041"));
         }
         finally
         {

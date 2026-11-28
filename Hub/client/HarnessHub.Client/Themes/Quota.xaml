@@ -4,6 +4,7 @@
   估算、过期、离线前也写成文字。只引用调色板语义键（DynamicResource），切换主题 / 高对比度时自动跟随。
 -->
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
                     xmlns:members="clr-namespace:HarnessHub.Client.ViewModels.Members"
@@ -83,7 +84,7 @@
     <!-- 悬浮提示里的“额度”小节：第一个来源的前几项（顺序由 Harness 决定），多出的引导点头像看详情 -->
     <DataTemplate x:Key="QuotaPreviewTemplate" DataType="{x:Type members:FriendQuotaViewModel}">
         <StackPanel AutomationProperties.Name="{Binding AccessibleText}">
-            <TextBlock Text="额度" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource Brush.Text}" />
+            <TextBlock Text="{loc:T Member.0004}" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource Brush.Text}" />
             <ItemsControl ItemsSource="{Binding PreviewMeters}" ItemTemplate="{StaticResource QuotaMeterRowTemplate}" Focusable="False" />
             <TextBlock Text="{Binding PreviewEmptyText}" Style="{StaticResource Quota.Caption}"
                        Visibility="{Binding PreviewEmptyText, Converter={StaticResource Quota.VisibleWhen}}" />

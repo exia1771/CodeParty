@@ -4,6 +4,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Remote;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data.Connection;
 
@@ -110,6 +111,15 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
         statusText = Describe(state, blocked);
         lastError = state == ServerConnectionState.ConnectionBlocked ? statusText : null;
         Gateway = new ServiceGateway(() => current, this);
+        ObserveLanguage<ServerConnection>(static self =>
+        {
+            self.OnPropertyChanged(nameof(RouteText));
+            self.OnPropertyChanged(nameof(ServerVersionText));
+            if (self.state is ServerConnectionState.NotConfigured or ServerConnectionState.Connecting or ServerConnectionState.Connected or ServerConnectionState.Unauthorized or ServerConnectionState.Incompatible)
+            {
+                self.StatusText = Describe(self.state, null);
+            }
+        });
     }
 
     /// <summary>The gateway every view model uses; it captures the current generation per call.</summary>
@@ -166,10 +176,10 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
     public string? RouteText => endpoint switch
     {
         null => null,
-        { HasProxyProblem: true } => "连接方式：代理设置不可用，已暂停连接",
-        { Proxy.Mode: DesktopProxyMode.Http, BypassesProxy: true } => "连接方式：HTTP 代理（服务器是本机地址，始终直连，不经过代理）",
-        { Proxy.Mode: DesktopProxyMode.Http } value => $"连接方式：经 HTTP 代理 {value.Proxy.Address}",
-        _ => "连接方式：直连"
+        { HasProxyProblem: true } => Loc.T("Conn.0050"),
+        { Proxy.Mode: DesktopProxyMode.Http, BypassesProxy: true } => Loc.T("Conn.0051"),
+        { Proxy.Mode: DesktopProxyMode.Http } value => Loc.F("Conn.0052", value.Proxy.Address),
+        _ => Loc.T("Conn.0053")
     };
 
     /// <summary>One line for the status chip and the settings page; never contains the token.</summary>
@@ -218,7 +228,7 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
     }
 
     public string? ServerVersionText => Meta is { } value
-        ? $"{ContractInfo.DisplayProductName(value.ProductName)} {value.ApplicationVersion} · 契约 {value.ContractVersion}"
+        ? Loc.F("Conn.0054", ContractInfo.DisplayProductName(value.ProductName), value.ApplicationVersion, value.ContractVersion)
         : null;
 
     private readonly TenantEnroller enroll;
@@ -258,7 +268,7 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
         for (var attempt = 0; !disposed && ReferenceEquals(endpoint, initial); attempt++)
         {
             SetState(ServerConnectionState.Connecting, null);
-            StatusText = "正在为本机注册租户…";
+            StatusText = Loc.T("Conn.0055");
             try
             {
                 await SaveAndConnectAsync(initial);
@@ -312,12 +322,12 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
     /// <summary>People-facing wording for a failed enrollment (the initialization token is never echoed).</summary>
     internal static string DescribeEnrollment(Exception exception) => exception switch
     {
-        TenantEnrollmentMismatchException => "服务返回的租户令牌不属于本机，已拒绝保存。请确认地址指向正确的 HarnessHub 服务。",
+        TenantEnrollmentMismatchException => Loc.T("Conn.0056"),
         HarnessHubBusinessException { Code: BusinessErrorCodes.DesktopUnauthorized } =>
-            "注册被拒绝：初始化令牌无效，或本机设备 ID 已由另一把注册密钥注册过。请从服务端重新获取初始化令牌，或确认没有复制其他电脑的客户端目录。",
+            Loc.T("Conn.0057"),
         // Local identity / key problems (unreadable key, unwritable directory) carry their own user-facing wording.
         InvalidOperationException local => local.Message,
-        _ => "为本机注册租户失败：" + Describe(Classify(exception), exception)
+        _ => Loc.T("Conn.0058") + Describe(Classify(exception), exception)
     };
 
     /// <summary>
@@ -345,14 +355,14 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
                 try
                 {
                     await Task.Run(() => factory.ValidateEnrollmentTokenAsync(cancellationToken), cancellationToken);
-                    return new ServerProbeOutcome(ServerConnectionState.Connected, "初始化令牌有效，保存后建立本机独立租户。");
+                    return new ServerProbeOutcome(ServerConnectionState.Connected, Loc.T("Conn.0059"));
                 }
                 catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
                 {
                     var failed = Classify(exception);
                     return new ServerProbeOutcome(
                         failed,
-                        failed == ServerConnectionState.Unauthorized ? "初始化令牌无效，请从服务端重新获取。" : DescribeTest(failed, exception));
+                        failed == ServerConnectionState.Unauthorized ? Loc.T("Conn.0060") : DescribeTest(failed, exception));
                 }
             }
 
@@ -361,7 +371,7 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
                 var result = await Task.Run(() => factory.ProbeAsync(cancellationToken), cancellationToken);
                 return new ServerProbeOutcome(
                     ServerConnectionState.Connected,
-                    $"连接成功：{ContractInfo.DisplayProductName(result.Meta.ProductName)} {result.Meta.ApplicationVersion}（契约 {result.Meta.ContractVersion}）",
+                    Loc.F("Conn.0061", ContractInfo.DisplayProductName(result.Meta.ProductName), result.Meta.ApplicationVersion, result.Meta.ContractVersion),
                     result.Meta);
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
@@ -379,7 +389,7 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
     /// <summary>A 测试连接 result is a one-off: no "正在重试" (the test is never retried); the reason stays.</summary>
     private static string DescribeTest(ServerConnectionState failed, Exception exception) =>
         failed == ServerConnectionState.Offline && exception is not DesktopTransportException
-            ? "连不上服务：请确认地址、服务是否在运行，以及所选连接方式能否到达它。"
+            ? Loc.T("Conn.0062")
             : Describe(failed, exception);
 
     /// <summary>
@@ -612,7 +622,7 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
             }
 
             var delay = RetryDelays[Math.Min(attempt, RetryDelays.Length - 1)];
-            StatusText = $"连不上服务，{delay.TotalSeconds:0} 秒后重试";
+            StatusText = Loc.F("Conn.0063", delay.TotalSeconds);
             try
             {
                 await Task.Delay(delay, cancellationToken);
@@ -703,7 +713,9 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
             ServerUrl = target.ServerUrl,
             AccessToken = target.AccessToken,
             ClientId = clientId,
-            Proxy = target.Proxy
+            Proxy = target.Proxy,
+            Language = AppLocalization.Current.EffectiveLanguage,
+            LanguageProvider = static () => AppLocalization.Current.EffectiveLanguage
         };
 
     /// <summary>Connectable: an address, this computer's tenant token (an initialization token only enrolls) and a usable proxy setting.</summary>
@@ -731,13 +743,13 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
         _ when Unwrap(exception) is DesktopTransportException transport => DescribeTransport(transport),
         ServerConnectionState.ConnectionBlocked => ServerConnectionStore.ProxyProblemText,
         ServerConnectionState.NotConfigured when exception is not null =>
-            "服务器地址不可用：本机请用 http://127.0.0.1:端口，其他机器请用 https:// 地址（不带路径）",
-        ServerConnectionState.NotConfigured => "还没有连接服务，请在 全部设置 → 连接服务 里填写",
-        ServerConnectionState.Connecting => "正在连接服务…",
-        ServerConnectionState.Connected => "已连接服务",
-        ServerConnectionState.Offline => "连不上服务，正在重试",
-        ServerConnectionState.Unauthorized => "本机的租户令牌被拒绝（已失效，或属于另一台电脑），请在 全部设置 → 连接服务 里处理",
-        ServerConnectionState.Incompatible => "服务版本与客户端不兼容，请把两边更新到同一版本",
+            Loc.T("Conn.0064"),
+        ServerConnectionState.NotConfigured => Loc.T("Conn.0065"),
+        ServerConnectionState.Connecting => Loc.T("Conn.0066"),
+        ServerConnectionState.Connected => Loc.T("Conn.0067"),
+        ServerConnectionState.Offline => Loc.T("Conn.0068"),
+        ServerConnectionState.Unauthorized => Loc.T("Conn.0024"),
+        ServerConnectionState.Incompatible => Loc.T("Conn.0025"),
         _ => string.Empty
     };
 
@@ -752,16 +764,16 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
     internal static string DescribeTransport(DesktopTransportException transport) => transport.Error switch
     {
         DesktopTransportError.ProxyAuthenticationRequired =>
-            "代理要求认证（HTTP 407），当前版本不支持需要账号密码的代理。请换用无需认证的代理或改为直连。请先处理代理认证，无需因此更换本机租户令牌。",
+            Loc.T("Conn.0069"),
         DesktopTransportError.TlsFailure =>
-            "无法与服务建立安全连接：证书无效、已过期或与服务器地址不符。客户端不会跳过证书校验，请检查服务器地址和证书。",
+            Loc.T("Conn.0070"),
         DesktopTransportError.ProxyTunnelFailed when !transport.Retryable =>
-            $"代理拒绝建立到服务的连接{StatusSuffix(transport)}。请确认代理允许访问该服务器地址，或更换连接方式。",
+            Loc.F("Conn.0071", StatusSuffix(transport)),
         DesktopTransportError.ProxyTunnelFailed =>
-            $"代理暂时无法建立到服务的连接{StatusSuffix(transport)}",
-        DesktopTransportError.ProxyUnavailable => "无法通过代理连接服务：请确认代理地址和端口，以及代理是否可用",
-        DesktopTransportError.Timeout => transport.UsesProxy ? "经代理连接服务超时" : "连接服务超时",
-        _ => transport.UsesProxy ? "经代理连不上服务" : "连不上服务"
+            Loc.F("Conn.0072", StatusSuffix(transport)),
+        DesktopTransportError.ProxyUnavailable => Loc.T("Conn.0073"),
+        DesktopTransportError.Timeout => transport.UsesProxy ? Loc.T("Conn.0074") : Loc.T("Conn.0075"),
+        _ => transport.UsesProxy ? Loc.T("Conn.0076") : Loc.T("Conn.0077")
     };
 
     private static string StatusSuffix(DesktopTransportException transport) =>

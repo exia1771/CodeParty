@@ -12,6 +12,7 @@ using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Localization;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Serialization;
 
@@ -52,9 +53,16 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         TimeSpan connectTimeout, X509Certificate2? trustedRoot, TimeSpan eventStreamIdleTimeout)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var proxy = (options.Proxy ?? throw new ArgumentException("The proxy configuration is invalid.", nameof(options))).Normalize();
+        var language = HarnessLanguage.Normalize(options.LanguageProvider?.Invoke() ?? options.Language);
+        var proxyOptions = options.Proxy ?? throw new ArgumentException(
+            HarnessLanguage.Pick(language, "代理配置无效。", "The proxy configuration is invalid."), nameof(options));
+        if (proxyOptions.Mode == DesktopProxyMode.Http && !DesktopProxyOptions.TryNormalizeAddress(proxyOptions.Address, out _))
+            throw new ArgumentException(
+                HarnessLanguage.Pick(language, "HTTP 代理配置无效。", "The HTTP proxy configuration is invalid."), nameof(options));
+        var proxy = proxyOptions.Normalize();
         if (client is not null && proxy.Mode == DesktopProxyMode.Http)
-            throw new ArgumentException("An injected HTTP client cannot also configure a proxy.", nameof(client));
+            throw new ArgumentException(
+                HarnessLanguage.Pick(language, "注入的 HTTP 客户端不能同时配置代理。", "An injected HTTP client cannot also configure a proxy."), nameof(client));
         this.options = options with { Proxy = proxy };
         usesProxy = proxy.Mode == DesktopProxyMode.Http && Uri.TryCreate(options.ServerUrl, UriKind.Absolute, out var target) &&
             !DesktopProxyOptions.IsLoopbackTarget(target);
@@ -93,7 +101,8 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         var service = DesktopProtocol.Services.SingleOrDefault(pair => pair.Value == typeof(T));
-        if (service.Key is null) throw new NotSupportedException("This contract is not a desktop service.");
+        if (service.Key is null) throw new NotSupportedException(
+            HarnessLanguage.Pick(CurrentLanguage(), "此契约不是桌面端服务。", "This contract is not a desktop service."));
         var result = DispatchProxy.Create<T, RemoteServiceProxy>();
         ((RemoteServiceProxy)(object)result).Initialize(this, service.Key);
         return result;
@@ -103,12 +112,13 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
     {
         using var response = await SendAsync(HttpMethod.Get, DesktopProtocol.Path + "/connection", null, cancellationToken);
         var result = await ReadJsonAsync<DesktopProbeResult>(response, cancellationToken);
+        var language = CurrentLanguage();
         if (result.Meta.ContractVersion != ContractInfo.Version || result.ApplicationInfo.ContractVersion != ContractInfo.Version)
             throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedContractVersion,
-                "The server contract version is incompatible with this client.");
+                HarnessLanguage.Pick(language, "服务端契约版本与当前客户端不兼容。", "The server contract version is incompatible with this client."));
         if (TenantProtocol.TryReadTenantId(options.AccessToken, TenantProtocol.DesktopPrefix, out var tenantId) && result.TenantId != tenantId)
             throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedContractVersion,
-                "The server did not confirm the tenant selected by this credential.");
+                HarnessLanguage.Pick(language, "服务端未确认当前凭据所选的租户。", "The server did not confirm the tenant selected by this credential."));
         probe = result;
         lock (heartbeatGate) heartbeat ??= Task.Run(RenewSessionAsync);
         return result;
@@ -131,7 +141,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         if (result.ClientId != clientId || !TenantProtocol.TryReadTenantId(result.AccessToken, TenantProtocol.DesktopPrefix, out var tenantId) ||
             result.TenantId != tenantId)
             throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedContractVersion,
-                "The server returned an invalid tenant enrollment.");
+                HarnessLanguage.Pick(CurrentLanguage(), "服务端返回了无效的租户注册响应。", "The server returned an invalid tenant enrollment."));
         return result;
     }
 
@@ -178,7 +188,8 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         ? (probe ?? throw NotProbed()).Meta
         : (probe ?? throw NotProbed()).ApplicationInfo;
 
-    private static InvalidOperationException NotProbed() => new("ProbeAsync must succeed before reading server metadata.");
+    private InvalidOperationException NotProbed() => new(
+        HarnessLanguage.Pick(CurrentLanguage(), "读取服务端元数据前必须先成功执行 ProbeAsync。", "ProbeAsync must succeed before reading server metadata."));
 
     internal async Task<T> CallAsync<T>(string service, MethodInfo method, object?[] arguments)
     {
@@ -225,7 +236,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         catch (JsonException)
         {
             throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedContractVersion,
-                "The server response is incompatible with this client.");
+                HarnessLanguage.Pick(CurrentLanguage(), "服务端响应与当前客户端不兼容。", "The server response is incompatible with this client."));
         }
     }
 
@@ -250,20 +261,27 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         finally { foregroundGate.Release(); }
     }
 
+    internal string? CurrentLanguage() => HarnessLanguage.Normalize(options.LanguageProvider?.Invoke() ?? options.Language);
+
     private HttpRequestMessage Request(HttpMethod method, string path, HttpContent? content)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         var current = options;
+        var language = CurrentLanguage();
         if (!Uri.TryCreate(current.ServerUrl, UriKind.Absolute, out var server) ||
             server.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(server.UserInfo) ||
             !string.IsNullOrEmpty(server.Query) || !string.IsNullOrEmpty(server.Fragment) ||
             server.AbsolutePath != "/" || (server.Scheme != "https" && !DesktopProxyOptions.IsLoopbackTarget(server)))
             throw new HarnessHubBusinessException(BusinessErrorCodes.ValidationError,
-                "Use an HTTP loopback address or an HTTPS server address without a path, credentials, query or fragment.");
+                HarnessLanguage.Pick(language,
+                    "请使用 HTTP 回环地址，或不包含路径、凭据、查询参数及片段的 HTTPS 服务器地址。",
+                    "Use an HTTP loopback address or an HTTPS server address without a path, credentials, query or fragment."));
         if (string.IsNullOrWhiteSpace(current.AccessToken))
-            throw new HarnessHubBusinessException(BusinessErrorCodes.DesktopUnauthorized, "A desktop administration token is required.");
+            throw new HarnessHubBusinessException(BusinessErrorCodes.DesktopUnauthorized,
+                HarnessLanguage.Pick(language, "需要桌面端管理令牌。", "A desktop administration token is required."));
         var request = new HttpRequestMessage(method, new Uri(server, path)) { Content = content };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", current.AccessToken);
+        if (language is not null) request.Headers.TryAddWithoutValidation("Accept-Language", language);
         request.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopMessageReceipts.Header, DesktopMessageReceipts.Version);
         request.Headers.Add(DesktopMessageReceipts.HistoryCardsHeader, DesktopMessageReceipts.Version);
@@ -281,6 +299,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         request.Headers.Add(DesktopProtocol.ReceiverDirectoryV2Header, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.BrowserPreviewsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.UnifiedExtensionsHeader, DesktopProtocol.Version);
+        request.Headers.Add(DesktopProtocol.ReceiverDisplayMetadataHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.UpdatesHeader, DesktopProtocol.UpdatesVersion);
         request.Headers.Add(DesktopProtocol.SessionHeader, sessionId.ToString());
         if (current.ClientId is { } clientId) request.Headers.Add(DesktopProtocol.ClientIdHeader, clientId.ToString());
@@ -309,8 +328,9 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         if (response.IsSuccessStatusCode) return response;
         try
         {
+            var language = CurrentLanguage();
             if (usesProxy && response.StatusCode == HttpStatusCode.ProxyAuthenticationRequired)
-                throw new DesktopTransportException(DesktopTransportError.ProxyAuthenticationRequired, true, false, response.StatusCode);
+                throw new DesktopTransportException(DesktopTransportError.ProxyAuthenticationRequired, true, false, response.StatusCode, language);
             CommandErrorResponse? failure = null;
             try { failure = await response.Content.ReadFromJsonAsync<CommandErrorResponse>(HarnessJson.Options, linked.Token); }
             catch (Exception exception) when (exception is JsonException or NotSupportedException) { }
@@ -320,10 +340,11 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
             if (failure?.Error is { } error)
                 throw new HarnessHubBusinessException(error.Code, error.Message, NormalizeDetails(error.Details), error.Retryable);
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                throw new HarnessHubBusinessException(BusinessErrorCodes.DesktopUnauthorized, "The desktop administration token was rejected.");
+                throw new HarnessHubBusinessException(BusinessErrorCodes.DesktopUnauthorized,
+                    HarnessLanguage.Pick(language, "桌面端管理令牌被服务端拒绝。", "The desktop administration token was rejected."));
             if (response.StatusCode == HttpStatusCode.NotFound)
                 throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedContractVersion,
-                    "This server does not support the desktop connection protocol.");
+                    HarnessLanguage.Pick(language, "此服务端不支持桌面端连接协议。", "This server does not support the desktop connection protocol."));
             throw Unreachable();
         }
         finally { response.Dispose(); }
@@ -339,7 +360,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         catch (JsonException)
         {
             throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedContractVersion,
-                "The server response is incompatible with this client.");
+                HarnessLanguage.Pick(CurrentLanguage(), "服务端响应与当前客户端不兼容。", "The server response is incompatible with this client."));
         }
         catch (HttpRequestException exception) { ThrowIfCanceled(cancellationToken); throw TransportFailure(exception); }
         catch (IOException) { ThrowIfCanceled(cancellationToken); throw Unreachable(); }
@@ -360,26 +381,28 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
     private void ThrowIfCanceled(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (lifetime.IsCancellationRequested) throw new OperationCanceledException("The connection was closed.");
+        if (lifetime.IsCancellationRequested)
+            throw new OperationCanceledException(HarnessLanguage.Pick(CurrentLanguage(), "连接已关闭。", "The connection was closed."));
     }
 
-    private DesktopTransportException Unreachable() => new(DesktopTransportError.ServiceUnavailable, usesProxy, true);
-    private DesktopTransportException TimedOut() => new(DesktopTransportError.Timeout, usesProxy, true);
+    private DesktopTransportException Unreachable() => new(DesktopTransportError.ServiceUnavailable, usesProxy, true, null, CurrentLanguage());
+    private DesktopTransportException TimedOut() => new(DesktopTransportError.Timeout, usesProxy, true, null, CurrentLanguage());
 
     private DesktopTransportException TransportFailure(HttpRequestException exception)
     {
+        var language = CurrentLanguage();
         if (exception.HttpRequestError == HttpRequestError.SecureConnectionError)
-            return new(DesktopTransportError.TlsFailure, usesProxy, false);
+            return new(DesktopTransportError.TlsFailure, usesProxy, false, null, language);
         if (usesProxy && exception.HttpRequestError == HttpRequestError.ProxyTunnelError)
         {
             var status = exception.StatusCode;
             if (status == HttpStatusCode.ProxyAuthenticationRequired)
-                return new(DesktopTransportError.ProxyAuthenticationRequired, true, false, status);
+                return new(DesktopTransportError.ProxyAuthenticationRequired, true, false, status, language);
             var retryable = status is null || (int)status is 408 or 429 or >= 500;
-            return new(DesktopTransportError.ProxyTunnelFailed, true, retryable, status);
+            return new(DesktopTransportError.ProxyTunnelFailed, true, retryable, status, language);
         }
         if (usesProxy && exception.HttpRequestError is HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError)
-            return new(DesktopTransportError.ProxyUnavailable, true, true);
+            return new(DesktopTransportError.ProxyUnavailable, true, true, null, language);
         return Unreachable();
     }
 
@@ -518,7 +541,8 @@ public class RemoteServiceProxy : DispatchProxy
     {
         var method = targetMethod ?? throw new MissingMethodException();
         if (!DesktopProtocol.IsDesktopMethod(method))
-            throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedCapability, "This method is not available to desktop clients.");
+            throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedCapability,
+                HarnessLanguage.Pick(factory.CurrentLanguage(), "桌面端暂不支持此方法。", "This method is not available to desktop clients."));
         if (!typeof(Task).IsAssignableFrom(method.ReturnType)) return factory.Cached(method);
         if (method.ReturnType == typeof(Task)) return factory.CallVoidAsync(service, method, args ?? []);
         return typeof(RemoteServiceFactory).GetMethod("CallAsync", BindingFlags.Instance | BindingFlags.NonPublic)!

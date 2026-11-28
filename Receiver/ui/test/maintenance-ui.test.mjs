@@ -90,11 +90,13 @@ test('request loss requires matching durable receipt; only explicit pre-submissi
 });
 
 test('check-all keeps each failed target and reason visible', () => {
-  assert.equal(checkFailureMessage([
+  const list = [
     { ok: true, target: 'claude-code' },
     { ok: false, target: 'dsh-acp', error: { code: 'ENTRY_MISSING', message: '无法识别入口。' } },
     { ok: false, target: 'codex-app-server@work', error: { code: 'CHECK_FAILED' } },
-  ]), 'dsh-acp：ENTRY_MISSING：无法识别入口。\ncodex-app-server@work：CHECK_FAILED：检查失败。');
+  ];
+  assert.equal(checkFailureMessage(list), 'dsh-acp：ENTRY_MISSING：无法识别入口。\ncodex-app-server@work：CHECK_FAILED：检查失败。');
+  assert.equal(checkFailureMessage(list, 'en'), 'dsh-acp: ENTRY_MISSING: 无法识别入口。\ncodex-app-server@work: CHECK_FAILED: Check failed.');
 });
 test('groupMaintainable deduplicates a physical install and drops latest/disabled entries', () => {
   const shared = install();
@@ -169,4 +171,14 @@ test('display status distinguishes unchecked, unknown, latest, blocked and read-
   })).text, '版本未知');
   assert.equal(installStatus(install({ update: { ...install().update, available: false, state: 'up_to_date' } })).text, '已是最新');
   assert.equal(installStatus(install({ update: { ...install().update, available: false, supported: false }, source: 'sdk' })).text, '只读来源');
+
+  assert.equal(installStatus(install(), 'en').text, 'Update available');
+  assert.equal(installStatus(install({ update: { ...install().update, available: true, state: 'blocked' } }), 'en').text, 'Update ready, waiting for idle receivers');
+  assert.equal(installStatus(install({ update: { ...install().update, available: false, state: 'unknown' }, candidate_version: null }), 'en').text, 'Not checked yet');
+  assert.equal(installStatus(install({
+    update: { ...install().update, available: false, state: 'unknown' },
+    candidate_version: null, candidate_checked_at: '2026-11-25T00:00:00Z',
+  }), 'en').text, 'Unknown version');
+  assert.equal(installStatus(install({ update: { ...install().update, available: false, state: 'up_to_date' } }), 'en').text, 'Up to date');
+  assert.equal(installStatus(install({ update: { ...install().update, available: false, supported: false }, source: 'sdk' }), 'en').text, 'Read-only source');
 });

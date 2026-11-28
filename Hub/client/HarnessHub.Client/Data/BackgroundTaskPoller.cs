@@ -3,6 +3,7 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data;
 
@@ -72,14 +73,14 @@ public sealed class BackgroundTaskPoller : IDisposable
         generation++;
         failures = 0;
         skip = 0;
-        Tasks.Begin(BranchTitle?.Invoke() ?? "当前会话");
+        Tasks.Begin(BranchTitle?.Invoke() ?? Loc.T("Background.0001"));
         if (!timer.IsEnabled) return;
         if (busy) again = true;
         else _ = PollAsync();
     }
 
     /// <summary>Branch titles arrived or changed.</summary>
-    public void RefreshTitle() => Tasks.SetTitle(BranchTitle?.Invoke() ?? "当前会话");
+    public void RefreshTitle() => Tasks.SetTitle(BranchTitle?.Invoke() ?? Loc.T("Background.0001"));
 
     /// <summary>Background / suspended / not loaded yet: no reads (the badge keeps its last value).</summary>
     public void SetPaused(bool value)
@@ -135,7 +136,7 @@ public sealed class BackgroundTaskPoller : IDisposable
             if (list.ProjectId != projectId || branch is { } shown && list.BranchId != shown || ShownBranch?.Invoke() != branch) return;
             failures = 0;
             Tasks.ConfigureHistory(gateway.SupportsBackgroundTaskHistory, historyLoader, RunOnUi);
-            Tasks.SetTitle(BranchTitle?.Invoke() ?? "当前会话");
+            Tasks.SetTitle(BranchTitle?.Invoke() ?? Loc.T("Background.0001"));
             if (Tasks.IsUnchanged(list.Items))
             {
                 Tasks.NoteFresh();
@@ -206,7 +207,7 @@ public sealed class BackgroundTaskPoller : IDisposable
         timer.Stop();
         Tasks.OpenChanged -= OnOpenChanged;
         Tasks.ClearHistoryProvider();
-        Tasks.Begin(BranchTitle?.Invoke() ?? "当前会话");
+        Tasks.Begin(BranchTitle?.Invoke() ?? Loc.T("Background.0001"));
         Tasks.SetAvailable(false);
     }
 }

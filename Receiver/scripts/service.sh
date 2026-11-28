@@ -64,16 +64,76 @@ OVERRIDE_CONFIG_DIR="${CONFIG_DIR:-}"
 OVERRIDE_DATA_DIR="${DATA_DIR:-}"
 
 say() { printf '%s\n' "$*"; }
-die() { printf '错误：%s\n' "$*" >&2; exit 1; }
+normalize_lang_value() {
+  local raw="${1:-}"
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  raw="${raw%"${raw##*[![:space:]]}"}"
+  local base="${raw%%[.@[:space:]]*}"
+  case "${raw,,}" in
+    ""|auto|system|default) return 1 ;;
+  esac
+  case "${base,,}" in
+    ""|auto|system|default) return 1 ;;
+    zh|zh-*|zh_*) printf 'zh-CN'; return 0 ;;
+    *) printf 'en'; return 0 ;;
+  esac
+}
+detect_lang() {
+  local candidate _lang_parts part
+  for candidate in "${HARNESSHUB_LANG:-}" "${LC_ALL:-}" "${LC_MESSAGES:-}"; do
+    if normalize_lang_value "$candidate"; then return 0; fi
+  done
+  if [ -n "${LANGUAGE:-}" ]; then
+    IFS=':' read -ra _lang_parts <<< "${LANGUAGE:-}"
+    for part in ${_lang_parts[@]+"${_lang_parts[@]}"}; do
+      if normalize_lang_value "$part"; then return 0; fi
+    done
+  fi
+  if normalize_lang_value "${LANG:-}"; then return 0; fi
+  printf 'en'
+}
+RECEIVER_LANG="${RECEIVER_LANG:-$(detect_lang)}"
+t_msg() {
+  if [ "${RECEIVER_LANG:-en}" = "zh-CN" ]; then
+    printf '%s' "$1"
+  else
+    printf '%s' "$2"
+  fi
+}
+die() { printf '%s%s\n' "$(t_msg "错误：" "Error: ")" "$*" >&2; exit 1; }
 
 usage() {
-  # The comment block from line 7 up to the first line of code.
-  awk 'NR < 7 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+  if [ "${RECEIVER_LANG:-en}" = "zh-CN" ]; then
+    cat <<'EOF'
+service.sh [list]                 查看全部接入与实例（含未安装）
+service.sh ui [--no-open]         启动本机管理网页（http://127.0.0.1:5619）
+service.sh credential             保存团队共用的接收端凭证
+service.sh <target> install [--accept-experimental]   创建或更新配置、填写密钥并启用自启
+service.sh <target> token         保存接入 Token（手动模式）并重启服务
+service.sh <target> discover      清除接入 Token，改回接收端凭证发现模式
+service.sh <target> secret [NAME] 更新已保存的模型或扩展密钥并重启
+service.sh <target> login [METHOD]   使用 Harness 官方登录并重启
+service.sh <target> logout        退出此实例的 Harness 登录
+service.sh <target> login-status  输出登录状态（tab 分隔：signed_in / signed_out / none）
+service.sh <target> settings [show|set]   查看或保存模型/思考/速度/价格配置
+service.sh <target> proxy [show|set|clear]   查看、设置或清除此实例代理
+service.sh <target> follow [show|set <version>]   查看或设置跟随本机 Harness 配置
+service.sh <target> native-models 输出原生可用模型 JSON
+service.sh <name> candidates      列出探测到的 Harness 可执行文件
+service.sh <target> status|logs|stop|start|restart|uninstall [--purge]
+service.sh all <status|start|stop|restart|logs>
+全局参数：--lang auto|zh-CN|en
+EOF
+  else
+    # The comment block from line 7 up to the first line of code.
+    awk 'NR < 7 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    printf 'Global option: --lang auto|zh-CN|en\n'
+  fi
 }
 
 require_systemd() {
   systemctl show -p Version --value >/dev/null 2>&1 \
-    || die "systemd 系统服务不可用。WSL 需在 /etc/wsl.conf 里设 [boot] systemd=true，然后在 Windows 上执行 wsl --shutdown 再打开。"
+    || die "$(t_msg "systemd 系统服务不可用。WSL 需在 /etc/wsl.conf 里设 [boot] systemd=true，然后在 Windows 上执行 wsl --shutdown 再打开。" "systemd is unavailable. On WSL, set [boot] systemd=true in /etc/wsl.conf, run wsl --shutdown on Windows, and reopen.")"
 }
 
 # Absolute but not symlink-resolved: nvm's bin/dsh sits next to node, and the receiver puts the
@@ -81,7 +141,7 @@ require_systemd() {
 resolve_bin() {
   local name="$1" given="$2" found
   found="${given:-$(command -v "$name" || true)}"
-  [ -n "$found" ] || die "找不到 $name，请用 ${name^^}_BIN=/绝对路径 指定。"
+  [ -n "$found" ] || die "$(t_msg "找不到 $name，请用 ${name^^}_BIN=/绝对路径 指定。" "$name not found. Set ${name^^}_BIN=/absolute/path.")"
   realpath -s "$found"
 }
 
@@ -103,14 +163,15 @@ load_target() {
   NAME="${TARGET%%@*}"
   INSTANCE=""
   [[ "$TARGET" == *@* ]] && INSTANCE="${TARGET#*@}"
-  [[ "$NAME" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "接入名只能用小写字母、数字和 -：$NAME"
+  [[ "$NAME" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "$(t_msg "接入名只能用小写字母、数字和 -：$NAME" "Integration name may only contain lowercase letters, digits, and '-': $NAME")"
   if [[ "$TARGET" == *@* ]]; then
-    [[ "$INSTANCE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "实例名只能用小写字母、数字和 -（不能为空）：$TARGET"
+    [[ "$INSTANCE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "$(t_msg "实例名只能用小写字母、数字和 -（不能为空）：$TARGET" "Instance name may only contain lowercase letters, digits, and '-' (non-empty): $TARGET")"
   fi
   local conf="$ROOT/$NAME/service.conf"
-  [ -f "$conf" ] || die "没有这个接入：$NAME（现有：$(integrations | xargs)）"
+  [ -f "$conf" ] || die "$(t_msg "没有这个接入：$NAME（现有：$(integrations | xargs)）" "Unknown integration: $NAME (available: $(integrations | xargs))")"
 
   INTEGRATION_DESCRIPTION="HarnessHub receiver $NAME"
+  INTEGRATION_DESCRIPTION_EN=""
   INTEGRATION_SERVICE="harnesshub-$NAME"
   INTEGRATION_DIRNAME="harnesshub-$NAME"
   INTEGRATION_RUNTIME=""
@@ -126,6 +187,7 @@ load_target() {
   INTEGRATION_BIN_VAR=""
   # Non-empty marks an integration built on an experimental upstream API; the text says why.
   INTEGRATION_EXPERIMENTAL=""
+  INTEGRATION_EXPERIMENTAL_EN=""
   # Optional capabilities over the Harness's own standalone setup (common/native-harness.mjs):
   # "follow" (use a local Harness configuration's providers and credentials) and/or "models"
   # (list the models the Harness offers). INTEGRATION_NATIVE_ENTRY is the adapter, relative to the
@@ -136,12 +198,16 @@ load_target() {
     integration_login integration_logout integration_login_status
   # shellcheck source=/dev/null
   source "$conf"
-  [ -n "$INTEGRATION_ENTRY" ] || die "$conf 没有设置 INTEGRATION_ENTRY。"
-  declare -F integration_write_config >/dev/null || die "$conf 没有定义 integration_write_config。"
+  if [ "$RECEIVER_LANG" != "zh-CN" ]; then
+    [ -z "$INTEGRATION_DESCRIPTION_EN" ] || INTEGRATION_DESCRIPTION="$INTEGRATION_DESCRIPTION_EN"
+    [ -z "$INTEGRATION_EXPERIMENTAL_EN" ] || INTEGRATION_EXPERIMENTAL="$INTEGRATION_EXPERIMENTAL_EN"
+  fi
+  [ -n "$INTEGRATION_ENTRY" ] || die "$(t_msg "$conf 没有设置 INTEGRATION_ENTRY。" "$conf does not set INTEGRATION_ENTRY.")"
+  declare -F integration_write_config >/dev/null || die "$(t_msg "$conf 没有定义 integration_write_config。" "$conf does not define integration_write_config.")"
 
   local suffix="${INSTANCE:+-$INSTANCE}"
   SERVICE_NAME="${OVERRIDE_SERVICE_NAME:-$INTEGRATION_SERVICE$suffix}"
-  [[ "$SERVICE_NAME" =~ ^[a-zA-Z0-9_-]+$ ]] || die "服务名称无效。"
+  [[ "$SERVICE_NAME" =~ ^[a-zA-Z0-9_-]+$ ]] || die "$(t_msg "服务名称无效。" "Invalid service name.")"
   CONFIG_DIR="${OVERRIDE_CONFIG_DIR:-$HOME/.config/$INTEGRATION_DIRNAME$suffix}"
   DATA_DIR="${OVERRIDE_DATA_DIR:-$HOME/.local/share/$INTEGRATION_DIRNAME$suffix}"
   CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -151,7 +217,7 @@ load_target() {
   PROXY_FILE="$CONFIG_DIR/proxy.env"
   UNIT_FILE="$UNIT_DIR/$SERVICE_NAME.service"
   if [ -e "$UNIT_FILE" ] && [ "${INVENTORY:-}" != 1 ] && ! owned_unit "$UNIT_FILE"; then
-    die "同名系统服务已由其他实例或账号使用：$SERVICE_NAME。"
+    die "$(t_msg "同名系统服务已由其他实例或账号使用：$SERVICE_NAME。" "A system service named $SERVICE_NAME already belongs to another instance or account.")"
   fi
   ENTRY="$(cd "${ENTRY_DIR:-$ROOT/$NAME/$(dirname "$INTEGRATION_ENTRY")}" && pwd)/$(basename "$INTEGRATION_ENTRY")"
   HINT="$SELF $TARGET"
@@ -180,16 +246,16 @@ ask_token() {
   local token url temporary
   mkdir -p "$CONFIG_DIR"
   if [ -t 0 ]; then
-    say "在 Hub 的好友资料页 → 设置接入凭据 → 生成接入 Token，复制后粘贴到这里（$TARGET）。"
-    read -rsp "接入 Token（输入时不显示）：" token || true
+    say "$(t_msg "在 Hub 的好友资料页 → 设置接入凭据 → 生成接入 Token，复制后粘贴到这里（$TARGET）。" "In Hub: Friend Profile -> Connection Credentials -> Generate Token, then paste it here ($TARGET).")"
+    read -rsp "$(t_msg "接入 Token（输入时不显示）：" "Connector token (hidden): ")" token || true
     printf '\n'
   else
     # Piped input may lack a trailing newline; read then returns non-zero but still fills token.
     read -r token || true
   fi
   token="$(printf '%s' "$token" | tr -d '[:space:]')"
-  [ -n "$token" ] || die "没有收到 Token。"
-  [[ "$token" =~ ^[A-Za-z0-9._-]{1,512}$ ]] || die "接入 Token 格式无效，请重新复制。"
+  [ -n "$token" ] || die "$(t_msg "没有收到 Token。" "No token received.")"
+  [[ "$token" =~ ^[A-Za-z0-9._-]{1,512}$ ]] || die "$(t_msg "接入 Token 格式无效，请重新复制。" "Invalid connector token format; copy it again.")"
   url="$(configured_hub_url)"
   temporary="$(mktemp "$TOKEN_FILE.XXXXXX")"
   printf '%s=%s\nHARNESSHUB_MANAGED_HUB_URL=%s\n' "$TOKEN_ENV" "$token" "$url" > "$temporary"
@@ -202,10 +268,10 @@ check_token() {
   local code
   code="$(printf 'header = "Authorization: Bearer %s"\n' "$1" | curl --config - -s --noproxy "$NOPROXY" -o /dev/null -w '%{http_code}' -m 3 "$2/api/v1/projects" || true)"
   case "$code" in
-    200) say "Token 有效。" ;;
-    401) say "注意：Hub 拒绝了这个 Token（401），请确认复制完整、没有被撤销；可用 $HINT token 重新输入。" ;;
-    000) say "Hub 现在没开，服务会每 10 秒重试，Hub 启动后自动接上。" ;;
-    *) say "Hub 返回 $code，服务启动后会继续重试。" ;;
+    200) say "$(t_msg "Token 有效。" "Token is valid.")" ;;
+    401) say "$(t_msg "注意：Hub 拒绝了这个 Token（401），请确认复制完整、没有被撤销；可用 $HINT token 重新输入。" "Note: Hub rejected this token (401). Check that it was copied completely and not revoked; re-enter via $HINT token.")" ;;
+    000) say "$(t_msg "Hub 现在没开，服务会每 10 秒重试，Hub 启动后自动接上。" "Hub is not running right now. The service retries every 10s and connects automatically when Hub starts.")" ;;
+    *) say "$(t_msg "Hub 返回 $code，服务启动后会继续重试。" "Hub returned $code; the service will keep retrying after start.")" ;;
   esac
 }
 
@@ -215,24 +281,24 @@ check_discovery() {
   local meta
   meta="$(curl -s --noproxy "$NOPROXY" -m 3 "$HUB_URL/api/v1/meta" || true)"
   if [ -z "$meta" ]; then
-    say "Hub 现在没开，服务会一直重试，Hub 启动后自动报到。"
+    say "$(t_msg "Hub 现在没开，服务会一直重试，Hub 启动后自动报到。" "Hub is not running right now. The service will keep retrying and announce when Hub starts.")"
   elif ! printf '%s' "$meta" | grep -q '"receiver_discovery": *true'; then
-    say "注意：这个 Hub 还不支持发现好友（meta.entries.receiver_discovery），接收端会以退出码 5 停下；升级 Hub 后执行 $HINT start。"
+    say "$(t_msg "注意：这个 Hub 还不支持发现好友（meta.entries.receiver_discovery），接收端会以退出码 5 停下；升级 Hub 后执行 $HINT start。" "Note: This Hub does not support friend discovery (meta.entries.receiver_discovery); receiver will stop with exit code 5. Upgrade Hub then run $HINT start.")"
   fi
 }
 
 cmd_credential() {
   local credential url temporary runtime
   if [ -t 0 ]; then
-    say "在 Hub 生成接收端凭证（hhr_ 开头），复制后粘贴到这里；本机所有接收端实例共用它。"
-    read -rsp "接收端凭证（输入时不显示）：" credential || true
+    say "$(t_msg "在 Hub 生成接收端凭证（hhr_ 开头），复制后粘贴到这里；本机所有接收端实例共用它。" "Generate a receiver credential in Hub (starts with hhr_) and paste it here; all instances on this machine share it.")"
+    read -rsp "$(t_msg "接收端凭证（输入时不显示）：" "Receiver credential (hidden): ")" credential || true
     printf '\n'
   else
     read -r credential || true
   fi
-  [ -n "$credential" ] || die "没有收到接收端凭证。"
+  [ -n "$credential" ] || die "$(t_msg "没有收到接收端凭证。" "No receiver credential received.")"
   local pattern='^[[:space:]]*(hhr_(hhc\.[a-f0-9]{32}\.[a-f0-9]{64}|[A-Za-z0-9_-]{43}))[[:space:]]*$'
-  [[ "$credential" =~ $pattern ]] || die "请从 Hub 的「发现好友 → 接收端凭证」重新复制完整凭证。"
+  [[ "$credential" =~ $pattern ]] || die "$(t_msg "请从 Hub 的「发现好友 → 接收端凭证」重新复制完整凭证。" "Copy the full credential from Hub \"Discover Friends -> Receiver Credential\".")"
   credential="${BASH_REMATCH[1]}"
   mkdir -p "$(dirname "$CREDENTIAL_FILE")"
   runtime="$(resolve_bin node "${RUNTIME_BIN:-}")"
@@ -240,8 +306,8 @@ cmd_credential() {
   temporary="$(mktemp "$CREDENTIAL_FILE.XXXXXX")"
   printf '%s=%s\nHARNESSHUB_MANAGED_HUB_URL=%s\n' "$CREDENTIAL_ENV" "$credential" "$url" > "$temporary"
   mv -f -- "$temporary" "$CREDENTIAL_FILE"
-  say "已保存：$CREDENTIAL_FILE（0600）。"
-  say "新装：$SELF <接入名> install；已装的实例用 $SELF all restart 让它们用上新凭证。"
+  say "$(t_msg "已保存：$CREDENTIAL_FILE（0600）。" "Saved: $CREDENTIAL_FILE (0600).")"
+  say "$(t_msg "新装：$SELF <接入名> install；已装的实例用 $SELF all restart 让它们用上新凭证。" "New install: $SELF <integration> install; restart existing instances with $SELF all restart to pick up the new credential.")"
 }
 
 has_secret() {
@@ -252,19 +318,19 @@ has_secret() {
 # $SECRETS_FILE (0600), replacing an earlier value.
 ask_secret() {
   local name="$1" value
-  [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "密钥变量名无效：$name"
+  [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "$(t_msg "密钥变量名无效：$name" "Invalid secret variable name: $name")"
   mkdir -p "$CONFIG_DIR"
   if [ -t 0 ]; then
-    read -rsp "$TARGET 的 $name（输入时不显示）：" value || true
+    read -rsp "$(t_msg "$TARGET 的 $name（输入时不显示）：" "$name for $TARGET (hidden): ")" value || true
     printf '\n'
   else
     read -r value || true
   fi
   value="$(printf '%s' "$value" | tr -d '[:space:]')"
-  [ -n "$value" ] || die "没有收到 $name。"
+  [ -n "$value" ] || die "$(t_msg "没有收到 $name。" "Did not receive $name.")"
   # systemd reads the file with its own quoting rules; refuse what it would reinterpret.
   case "$value" in
-    *[\"\'\\\$\`]*) die "$name 含有引号、反斜杠、\$ 或反引号，不能安全写入 systemd 环境文件。" ;;
+    *[\"\'\\\$\`]*) die "$(t_msg "$name 含有引号、反斜杠、\$ 或反引号，不能安全写入 systemd 环境文件。" "$name contains quotes, backslash, \$, or backticks and cannot be written safely to a systemd environment file.")" ;;
   esac
   (
     umask 077
@@ -288,9 +354,9 @@ admin() {
   else
     sudo -n -- "$@" || {
       if [ -n "${install_retry:-}" ]; then
-        printf '当前操作没有前台终端。如需 sudo 授权，请在 Linux / WSL 终端执行：%s\n' "$install_retry" >&2
+        printf '%s\n' "$(t_msg "当前操作没有前台终端。如需 sudo 授权，请在 Linux / WSL 终端执行：$install_retry" "No interactive terminal is available. To authorize sudo, run in a Linux / WSL terminal: $install_retry")" >&2
       else
-        printf '当前操作没有前台终端。如需 sudo 授权，请在 Linux / WSL 前台终端运行 %s ui 后重试。\n' "$SELF" >&2
+        printf '%s\n' "$(t_msg "当前操作没有前台终端。如需 sudo 授权，请在 Linux / WSL 前台终端运行 $SELF ui 后重试。" "No interactive terminal is available. Start $SELF ui from an interactive Linux / WSL terminal and retry.")" >&2
       fi
       return 1
     }
@@ -303,7 +369,7 @@ owned_unit() {
 
 unit_arg() {
   local arg="$1"
-  [[ "$arg" != *[[:cntrl:]]* ]] || die "服务路径含控制字符。"
+  [[ "$arg" != *[[:cntrl:]]* ]] || die "$(t_msg "服务路径含控制字符。" "Service path contains control characters.")"
   arg="${arg//\\/\\\\}"
   arg="${arg//\"/\\\"}"
   arg="${arg//%/%%}"
@@ -313,17 +379,17 @@ unit_arg() {
 commit_unit() (
   local source="$1" retire_user_unit="${2:-}" fragment staged
   fragment="$(systemctl show "$SERVICE_NAME.service" -p FragmentPath --value 2>/dev/null || true)"
-  [[ -z "$fragment" || "$fragment" = "$UNIT_FILE" ]] || die "同名服务来自 $fragment，请选择其他实例名。"
-  [ ! -L "$UNIT_FILE" ] || die "同名服务是符号链接。"
+  [[ -z "$fragment" || "$fragment" = "$UNIT_FILE" ]] || die "$(t_msg "同名服务来自 $fragment，请选择其他实例名。" "Service name conflicts with $fragment; choose another instance name.")"
+  [ ! -L "$UNIT_FILE" ] || die "$(t_msg "同名服务是符号链接。" "Existing unit file is a symlink.")"
   staged="$(admin mktemp -- "$UNIT_DIR/.$SERVICE_NAME.XXXXXXXX")" || exit 1
   trap 'admin rm -f -- "$staged"' EXIT
-  admin install -m 0644 -- "$source" "$staged" || die "写入系统服务失败。"
+  admin install -m 0644 -- "$source" "$staged" || die "$(t_msg "写入系统服务失败。" "Failed to write system service unit.")"
   if [ "$retire_user_unit" = yes ]; then retire_legacy_unit || exit 1; fi
   if [ -e "$UNIT_FILE" ]; then
-    owned_unit "$UNIT_FILE" || die "同名服务已由其他账号或实例使用。"
-    admin mv -T -- "$staged" "$UNIT_FILE" || die "更新系统服务失败。"
+    owned_unit "$UNIT_FILE" || die "$(t_msg "同名服务已由其他账号或实例使用。" "A service with the same name is used by another account or instance.")"
+    admin mv -T -- "$staged" "$UNIT_FILE" || die "$(t_msg "更新系统服务失败。" "Failed to update system service unit.")"
   else
-    admin ln -T -- "$staged" "$UNIT_FILE" || die "注册系统服务失败，请检查同名服务。"
+    admin ln -T -- "$staged" "$UNIT_FILE" || die "$(t_msg "注册系统服务失败，请检查同名服务。" "Failed to register system service unit; check for naming conflicts.")"
   fi
 )
 
@@ -372,14 +438,14 @@ retire_legacy_unit() {
   local legacy="$HOME/.config/systemd/user/$SERVICE_NAME.service"
   [ -f "$legacy" ] || return 0
   grep -Fxq "# Written by Code Party Receiver bin/service.sh for $TARGET; reinstall instead of editing." "$legacy" \
-    || die "旧用户目录中存在其他同名服务，请先检查 $legacy。"
-  systemctl --user disable --now "$SERVICE_NAME.service" || die "未能停止旧实例，请在原安装账号的会话重试。"
-  mv -- "$legacy" "$legacy.migrated" || die "备份旧服务定义失败。"
-  systemctl --user daemon-reload || die "重新加载旧服务目录失败。"
+    || die "$(t_msg "旧用户目录中存在其他同名服务，请先检查 $legacy。" "Another unit with the same name exists in legacy user units; inspect $legacy first.")"
+  systemctl --user disable --now "$SERVICE_NAME.service" || die "$(t_msg "未能停止旧实例，请在原安装账号的会话重试。" "Could not stop legacy user service; retry from the original account session.")"
+  mv -- "$legacy" "$legacy.migrated" || die "$(t_msg "备份旧服务定义失败。" "Failed to archive legacy service unit.")"
+  systemctl --user daemon-reload || die "$(t_msg "重新加载旧服务目录失败。" "Failed to reload legacy user systemd units.")"
 }
 
 require_installed() {
-  [ -f "$UNIT_FILE" ] || die "还没有安装 $TARGET，先执行 $HINT install。"
+  [ -f "$UNIT_FILE" ] || die "$(t_msg "还没有安装 $TARGET，先执行 $HINT install。" "$TARGET is not installed yet; run $HINT install first.")"
 }
 
 migrate_unit_paths() (
@@ -409,7 +475,7 @@ migrate_unit_paths() (
   done < "$UNIT_FILE" > "$temporary" || exit 1
   if [ "$changed" = 1 ]; then
     [ -f "$ROOT/scripts/service-env.sh" ] && [ -f "$ROOT/$NAME/$INTEGRATION_ENTRY" ] \
-      || die "新版接收端入口缺失，请检查源码目录。"
+      || die "$(t_msg "新版接收端入口缺失，请检查源码目录。" "New receiver entrypoint is missing; check the repository directory.")"
     commit_unit "$temporary" || exit 1
     admin systemctl daemon-reload
   elif [ "$(systemctl show "$SERVICE_NAME.service" -p NeedDaemonReload --value)" = yes ]; then
@@ -437,11 +503,11 @@ restart_if_installed() {
   local state
   state="$(systemctl is-active "$SERVICE_NAME.service" 2>/dev/null || true)"
   if [ "$state" = inactive ]; then
-    say "$SERVICE_NAME 已手动停止，没有自动启动；需要时执行 $HINT start。"
+    say "$(t_msg "$SERVICE_NAME 已手动停止，没有自动启动；需要时执行 $HINT start。" "$SERVICE_NAME was stopped manually and was not auto-started; run $HINT start when needed.")"
     return 0
   fi
   start_system_service restart
-  say "已重启 $SERVICE_NAME。"
+  say "$(t_msg "已重启 $SERVICE_NAME。" "Restarted $SERVICE_NAME.")"
 }
 
 # ----- experimental integrations ----------------------------------------------------------
@@ -449,17 +515,17 @@ restart_if_installed() {
 # records the note and when it was accepted, so the file itself says what it runs on.
 confirm_experimental() {
   [ -n "$INTEGRATION_EXPERIMENTAL" ] || return 0
-  say "注意：$NAME 是实验性接入。$INTEGRATION_EXPERIMENTAL"
+  say "$(t_msg "注意：$NAME 是实验性接入。$INTEGRATION_EXPERIMENTAL" "Note: $NAME is an experimental integration. $INTEGRATION_EXPERIMENTAL")"
   [ "$1" = 1 ] && return 0
   [ "${ACCEPT_EXPERIMENTAL:-}" = 1 ] && return 0
   if [ -f "$CONFIG_FILE" ] && grep -q '"experimental"' "$CONFIG_FILE"; then return 0; fi
   if [ -t 0 ]; then
     local answer
-    read -rp "仍要安装？[y/N] " answer || true
+    read -rp "$(t_msg "仍要安装？[y/N] " "Install anyway? [y/N] ")" answer || true
     [[ "$answer" =~ ^[Yy] ]] && return 0
-    die "已取消。"
+    die "$(t_msg "已取消。" "Cancelled.")"
   fi
-  die "这是实验性接入，确认后用 $HINT install --accept-experimental 安装。"
+  die "$(t_msg "这是实验性接入，确认后用 $HINT install --accept-experimental 安装。" "This is an experimental integration; run $HINT install --accept-experimental to confirm.")"
 }
 
 mark_experimental() {
@@ -505,8 +571,8 @@ proxy_url() {
 proxy_note() {
   local url
   url="$(proxy_url || true)"
-  if [ -n "$url" ]; then say "使用代理：$(printf '%s' "$url" | mask_proxy)"
-  else say "$TARGET 未设置代理。登录进程将直接连接。可在此实例的「凭据与代理 → 代理」中保存，或运行 $HINT proxy set。"
+  if [ -n "$url" ]; then say "$(t_msg "使用代理：$(printf '%s' "$url" | mask_proxy)" "Using proxy: $(printf '%s' "$url" | mask_proxy)")"
+  else say "$(t_msg "$TARGET 未设置代理。登录进程将直接连接。可在此实例的「凭据与代理 → 代理」中保存，或运行 $HINT proxy set。" "$TARGET has no proxy configured; sign-in connects directly. Save one under Credentials & Proxy -> Proxy or run $HINT proxy set.")"
   fi
 }
 
@@ -524,10 +590,10 @@ cmd_proxy() {
   case "${1:-show}" in
     show)
       if [ -f "$PROXY_FILE" ]; then
-        say "代理：$(proxy_url | mask_proxy)"
-        say "不走代理：$(sed -n 's/^NO_PROXY=//p' "$PROXY_FILE" | head -n 1)"
+        say "$(t_msg "代理：$(proxy_url | mask_proxy)" "Proxy: $(proxy_url | mask_proxy)")"
+        say "$(t_msg "不走代理：$(sed -n 's/^NO_PROXY=//p' "$PROXY_FILE" | head -n 1)" "No proxy: $(sed -n 's/^NO_PROXY=//p' "$PROXY_FILE" | head -n 1)")"
       else
-        say "$TARGET 没有设置代理。"
+        say "$(t_msg "$TARGET 没有设置代理。" "$TARGET has no proxy configured.")"
       fi
       ;;
     set)
@@ -536,14 +602,14 @@ cmd_proxy() {
       read -r extra || true
       url="$(printf '%s' "$url" | tr -d '[:space:]')"
       extra="$(printf '%s' "$extra" | tr -d '[:space:]')"
-      [ -n "$url" ] || die "没有收到代理地址。"
+      [ -n "$url" ] || die "$(t_msg "没有收到代理地址。" "No proxy URL received.")"
       # systemd parses the file with its own quoting rules; refuse what it would reinterpret.
       # (Patterns sit in variables so bash does not re-quote their brackets.)
       local url_pattern='^(http|https|socks5|socks5h)://([A-Za-z0-9._~%!&*+,;=:-]+@)?[A-Za-z0-9._-]+(:[0-9]{1,5})?/?$'
       local extra_pattern='^[][A-Za-z0-9.*,:_-]*$'
       [[ "$url" =~ $url_pattern ]] \
-        || die "代理地址应是 http://主机:端口（也可 https / socks5 / socks5h，可带 用户:密码@），不能含引号、反斜杠、\$ 或反引号。"
-      [[ "$extra" =~ $extra_pattern ]] || die "不走代理的地址用逗号分隔，只能含字母、数字和 . * : _ - [ ]。"
+        || die "$(t_msg "代理地址应是 http://主机:端口（也可 https / socks5 / socks5h，可带 用户:密码@），不能含引号、反斜杠、\$ 或反引号。" "Proxy URL must be http://host:port (or https/socks5/socks5h with optional user:pass@), without quotes, backslash, \$, or backticks.")"
+      [[ "$extra" =~ $extra_pattern ]] || die "$(t_msg "不走代理的地址用逗号分隔，只能含字母、数字和 . * : _ - [ ]。" "NO_PROXY entries must be comma-separated and only use letters, digits, and . * : _ - [ ].")"
       no_proxy="127.0.0.1,localhost,::1"
       local hub
       hub="$(hub_host)"
@@ -561,15 +627,15 @@ cmd_proxy() {
       )
       chmod 600 "$PROXY_FILE.tmp"
       mv "$PROXY_FILE.tmp" "$PROXY_FILE"
-      say "已保存代理：$(printf '%s' "$url" | mask_proxy)（$PROXY_FILE，0600）；不走代理：$no_proxy"
+      say "$(t_msg "已保存代理：$(printf '%s' "$url" | mask_proxy)（$PROXY_FILE，0600）；不走代理：$no_proxy" "Saved proxy: $(printf '%s' "$url" | mask_proxy) ($PROXY_FILE, 0600); no_proxy: $no_proxy")"
       proxy_reachable "$url"
       proxy_unit_changed
       ;;
     clear)
-      if [ -f "$PROXY_FILE" ]; then rm -f "$PROXY_FILE"; say "已清除 $TARGET 的代理。"; else say "$TARGET 没有设置代理。"; fi
+      if [ -f "$PROXY_FILE" ]; then rm -f "$PROXY_FILE"; say "$(t_msg "已清除 $TARGET 的代理。" "Cleared proxy for $TARGET.")"; else say "$(t_msg "$TARGET 没有设置代理。" "$TARGET has no proxy configured.")"; fi
       proxy_unit_changed
       ;;
-    *) die "用法：$HINT proxy [show|set|clear]" ;;
+    *) die "$(t_msg "用法：$HINT proxy [show|set|clear]" "Usage: $HINT proxy [show|set|clear]")" ;;
   esac
 }
 
@@ -584,9 +650,9 @@ proxy_reachable() {
     case "$1" in https://*) port=443 ;; socks5*) port=1080 ;; *) port=80 ;; esac
   fi
   if timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$host" "$port" 2>/dev/null; then
-    say "代理 $host:$port 可以连上。"
+    say "$(t_msg "代理 $host:$port 可以连上。" "Proxy $host:$port is reachable.")"
   else
-    say "注意：连不上代理 $host:$port，请确认代理软件在运行、端口是它实际监听的那个（Windows 的代理软件在 WSL 镜像网络下也是 127.0.0.1）。"
+    say "$(t_msg "注意：连不上代理 $host:$port，请确认代理软件在运行、端口是它实际监听的那个（Windows 的代理软件在 WSL 镜像网络下也是 127.0.0.1）。" "Note: Could not connect to proxy $host:$port. Check that your proxy app is running on the right port (on WSL mirrored networking, Windows host proxies also use 127.0.0.1).")"
   fi
 }
 
@@ -598,8 +664,8 @@ proxy_unit_changed() {
 
 # ----- the Harness's own sign-in -----------------------------------------------------------------
 require_login() {
-  [ -n "$INTEGRATION_LOGIN" ] || die "$NAME 不使用官方登录；它的凭据用 $HINT secret 保存。"
-  declare -F integration_login >/dev/null || die "$NAME 的 service.conf 没有定义 integration_login。"
+  [ -n "$INTEGRATION_LOGIN" ] || die "$(t_msg "$NAME 不使用官方登录；它的凭据用 $HINT secret 保存。" "$NAME does not use interactive sign-in; save its API key via $HINT secret.")"
+  declare -F integration_login >/dev/null || die "$(t_msg "$NAME 的 service.conf 没有定义 integration_login。" "$NAME's service.conf does not define integration_login.")"
 }
 
 follows_harness_home() {
@@ -622,33 +688,33 @@ ensure_config() {
 cmd_login() {
   require_login
   local method="${1:-${INTEGRATION_LOGIN%% *}}"
-  [[ " $INTEGRATION_LOGIN " == *" $method "* ]] || die "$NAME 支持的登录方式：$INTEGRATION_LOGIN"
+  [[ " $INTEGRATION_LOGIN " == *" $method "* ]] || die "$(t_msg "$NAME 支持的登录方式：$INTEGRATION_LOGIN" "Supported sign-in methods for $NAME: $INTEGRATION_LOGIN")"
   resolve_runtime
   ensure_config
-  if follows_harness_home; then die "当前使用本机 Harness 配置，请在 Harness 自身管理登录。"; fi
+  if follows_harness_home; then die "$(t_msg "当前使用本机 Harness 配置，请在 Harness 自身管理登录。" "Using local Harness configuration; manage sign-in directly inside the Harness.")"; fi
   use_proxy_env
   proxy_note
-  integration_login "$method" || die "登录没有完成。"
-  say "登录完成。"
+  integration_login "$method" || die "$(t_msg "登录没有完成。" "Sign-in did not complete.")"
+  say "$(t_msg "登录完成。" "Sign-in completed.")"
   restart_if_installed
 }
 
 cmd_logout() {
   require_login
-  [ -f "$CONFIG_FILE" ] || die "$TARGET 还没有配置，无需退出登录。"
+  [ -f "$CONFIG_FILE" ] || die "$(t_msg "$TARGET 还没有配置，无需退出登录。" "$TARGET is not configured yet; nothing to sign out of.")"
   resolve_runtime
-  if follows_harness_home; then die "当前使用本机 Harness 配置，请在 Harness 自身管理登录。"; fi
+  if follows_harness_home; then die "$(t_msg "当前使用本机 Harness 配置，请在 Harness 自身管理登录。" "Using local Harness configuration; manage sign-in directly inside the Harness.")"; fi
   use_proxy_env
-  integration_logout || die "退出登录失败。"
-  say "已退出登录；服务下次启动会提示需要登录。"
+  integration_logout || die "$(t_msg "退出登录失败。" "Sign-out failed.")"
+  say "$(t_msg "已退出登录；服务下次启动会提示需要登录。" "Signed out; the service will ask for sign-in on next start.")"
 }
 
 # One line for the page: signed_in|signed_out|none, a tab, and a short summary without secrets.
 cmd_login_status() {
   if [ -z "$INTEGRATION_LOGIN" ] || ! declare -F integration_login_status >/dev/null; then printf 'none\t\n'; return 0; fi
-  if [ ! -f "$CONFIG_FILE" ]; then printf 'signed_out\t还没有配置\n'; return 0; fi
+  if [ ! -f "$CONFIG_FILE" ]; then printf 'signed_out\t%s\n' "$(t_msg "还没有配置" "Not configured")"; return 0; fi
   resolve_runtime
-  if follows_harness_home; then printf 'none\t跟随本机配置\n'; return 0; fi
+  if follows_harness_home; then printf 'none\t%s\n' "$(t_msg "跟随本机配置" "Follow native setup")"; return 0; fi
   use_proxy_env
   local summary state=signed_in
   summary="$(integration_login_status 2>/dev/null)" || state=signed_out
@@ -668,10 +734,10 @@ cmd_install() {
   [ "${1:-}" != "--accept-experimental" ] || install_retry+=" --accept-experimental"
   confirm_experimental "$([ "${1:-}" = "--accept-experimental" ] && echo 1 || echo 0)"
   if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
-    die "请用原安装账号运行 service.sh；脚本会在注册系统服务时请求 sudo。"
+    die "$(t_msg "请用原安装账号运行 service.sh；脚本会在注册系统服务时请求 sudo。" "Run service.sh as your normal user account; sudo is requested when registering the system unit.")"
   fi
   require_systemd
-  [ -f "$ENTRY" ] || die "找不到接收端入口：$ENTRY"
+  [ -f "$ENTRY" ] || die "$(t_msg "找不到接收端入口：$ENTRY" "Receiver entrypoint not found: $ENTRY")"
   resolve_runtime
   local mode
   if [ -f "$TOKEN_FILE" ]; then
@@ -679,10 +745,10 @@ cmd_install() {
   elif [ -f "$CREDENTIAL_FILE" ]; then
     mode=discovery
   else
-    die "还没有接收端凭证：先在 Hub 生成接收端凭证，执行 $SELF credential 保存后再 install；或者用 $HINT token 粘贴已有好友的接入 Token（手动模式）。"
+    die "$(t_msg "还没有接收端凭证：先在 Hub 生成接收端凭证，执行 $SELF credential 保存后再 install；或者用 $HINT token 粘贴已有好友的接入 Token（手动模式）。" "No receiver credential yet: generate one in Hub and save it via $SELF credential before install, or save a friend's token via $HINT token.")"
   fi
   if [ -f "$CONFIG_FILE" ]; then
-    say "沿用已有配置：$CONFIG_FILE"
+    say "$(t_msg "沿用已有配置：$CONFIG_FILE" "Keeping existing config: $CONFIG_FILE")"
     if declare -F integration_upgrade_config >/dev/null; then integration_upgrade_config; fi
   else
     mkdir -p "$CONFIG_DIR"
@@ -695,7 +761,7 @@ cmd_install() {
   local name
   for name in $INTEGRATION_SECRETS; do
     if has_secret "$name"; then
-      say "沿用已保存的 $name（要更换用 $HINT secret $name）。"
+      say "$(t_msg "沿用已保存的 $name（要更换用 $HINT secret $name）。" "Keeping saved $name (replace with $HINT secret $name).")"
     else
       ask_secret "$name"
     fi
@@ -703,65 +769,65 @@ cmd_install() {
   write_unit
   admin systemctl daemon-reload
   admin systemctl enable --now "$SERVICE_NAME.service" >/dev/null
-  say "已安装并启动：$SERVICE_NAME（随系统自动启动；Hub 没开时会等它）。"
+  say "$(t_msg "已安装并启动：$SERVICE_NAME（随系统自动启动；Hub 没开时会等它）。" "Installed and started: $SERVICE_NAME (autostarts with systemd; waits if Hub is offline).")"
   if [ "$mode" = token ]; then
-    say "使用已保存的接入 Token（要更换用 $HINT token）。"
+    say "$(t_msg "使用已保存的接入 Token（要更换用 $HINT token）。" "Using saved connector token (replace with $HINT token).")"
   else
-    say "使用共用的接收端凭证：到 Hub 的「发现好友」里把它加为好友，加好后自动开始工作。"
+    say "$(t_msg "使用共用的接收端凭证：到 Hub 的「发现好友」里把它加为好友，加好后自动开始工作。" "Using shared receiver credential: add this friend under Hub \"Discover Friends\" to start automatically.")"
     check_discovery
   fi
   if [ -n "$INTEGRATION_LOGIN" ] && [ "$(cmd_login_status | cut -f1)" != signed_in ]; then
-    say "还需要登录 $NAME 自己的账号：$HINT login（或在管理页面点“登录”）；登录完成后服务自动重启。"
+    say "$(t_msg "还需要登录 $NAME 自己的账号：$HINT login（或在管理页面点“登录”）；登录完成后服务自动重启。" "$NAME also requires its own sign-in: run $HINT login (or click Sign in in the management UI); the service restarts automatically afterwards.")"
   fi
   [ -f "$PROXY_FILE" ] && proxy_note
-  say "查看：$HINT status · 日志：$HINT logs -f"
+  say "$(t_msg "查看：$HINT status · 日志：$HINT logs -f" "Status: $HINT status · Logs: $HINT logs -f")"
 }
 
 cmd_secret() {
   local allowed="$INTEGRATION_SECRETS" extension_names="" names name
   if [ -f "$CONFIG_FILE" ] && [ -n "$INTEGRATION_SETTINGS_SECTION" ]; then
     resolve_runtime
-    extension_names="$("$RUNTIME_BIN" "$ROOT/common/extensions-cli.mjs" secret-names "$CONFIG_FILE")" || die "扩展密钥引用无效，请先修正扩展目录。"
+    extension_names="$("$RUNTIME_BIN" "$ROOT/common/extensions-cli.mjs" secret-names "$CONFIG_FILE")" || die "$(t_msg "扩展密钥引用无效，请先修正扩展目录。" "Invalid extension secret reference; fix the extension catalog first.")"
     allowed="$allowed $extension_names"
   fi
-  [ -n "${allowed// /}" ] || die "$NAME 没有声明需要保存的密钥。"
+  [ -n "${allowed// /}" ] || die "$(t_msg "$NAME 没有声明需要保存的密钥。" "$NAME does not declare any stored secrets.")"
   if [ -n "${1:-}" ] && [[ " $allowed " != *" $1 "* ]]; then
-    die "$NAME 没有声明密钥 $1。"
+    die "$(t_msg "$NAME 没有声明密钥 $1。" "$NAME does not declare secret $1.")"
   fi
   names="${1:-$allowed}"
   for name in $names; do ask_secret "$name"; done
-  say "已保存到 $SECRETS_FILE（0600）。"
+  say "$(t_msg "已保存到 $SECRETS_FILE（0600）。" "Saved to $SECRETS_FILE (0600).")"
   [ -f "$UNIT_FILE" ] || return 0
   start_system_service restart
-  say "已重启服务。"
+  say "$(t_msg "已重启服务。" "Service restarted.")"
 }
 
 cmd_token() {
   ask_token
   if [ -f "$UNIT_FILE" ]; then
     start_system_service restart
-    say "已重启服务。"
+    say "$(t_msg "已重启服务。" "Service restarted.")"
   fi
 }
 
 cmd_discover() {
-  [ -f "$CREDENTIAL_FILE" ] || die "还没有接收端凭证，先执行 $SELF credential。"
+  [ -f "$CREDENTIAL_FILE" ] || die "$(t_msg "还没有接收端凭证，先执行 $SELF credential。" "No receiver credential saved; run $SELF credential first.")"
   local url expected
   url="$(configured_hub_url)"
   expected="$(sed -n 's/^HARNESSHUB_MANAGED_HUB_URL=//p' "$CREDENTIAL_FILE" | tail -n 1)"
   expected="${expected:-$HUB_URL}"
   if [ "$url" != "$("$RUNTIME_BIN" "$ROOT/common/connection-settings-cli.mjs" hub-url "" "$expected")" ]; then
-    die "接收端凭证属于另一个 Hub 地址。"
+    die "$(t_msg "接收端凭证属于另一个 Hub 地址。" "Receiver credential belongs to a different Hub URL.")"
   fi
   if [ -f "$TOKEN_FILE" ]; then
     rm -f "$TOKEN_FILE"
-    say "已删除接入 Token，改用接收端凭证报到。"
+    say "$(t_msg "已删除接入 Token，改用接收端凭证报到。" "Removed connector token; switched to receiver credential discovery.")"
   else
-    say "已经在用接收端凭证报到。"
+    say "$(t_msg "已经在用接收端凭证报到。" "Already announcing with receiver credential.")"
   fi
   [ -f "$UNIT_FILE" ] || return 0
   start_system_service restart
-  say "已重启：到 Hub 的「发现好友」里把它加为好友。"
+  say "$(t_msg "已重启：到 Hub 的「发现好友」里把它加为好友。" "Restarted: add this instance under Hub \"Discover Friends\".")"
 }
 
 # Machine-readable state for ui/server.mjs, one tab-separated record per line. Paths and names
@@ -796,17 +862,17 @@ cmd_ui() {
 
 cmd_uninstall() {
   if [ -f "$UNIT_FILE" ]; then
-    admin systemctl disable --now "$SERVICE_NAME.service" || die "停止服务失败。"
-    admin rm -- "$UNIT_FILE" || die "移除服务定义失败。"
+    admin systemctl disable --now "$SERVICE_NAME.service" || die "$(t_msg "停止服务失败。" "Failed to stop service.")"
+    admin rm -- "$UNIT_FILE" || die "$(t_msg "移除服务定义失败。" "Failed to remove unit file.")"
     admin systemctl daemon-reload
     admin systemctl reset-failed "$SERVICE_NAME.service" >/dev/null 2>&1 || true
-    say "已停止并移除服务 $SERVICE_NAME。"
+    say "$(t_msg "已停止并移除服务 $SERVICE_NAME。" "Stopped and removed service $SERVICE_NAME.")"
   else
-    say "没有安装服务 $SERVICE_NAME。"
+    say "$(t_msg "没有安装服务 $SERVICE_NAME。" "Service $SERVICE_NAME is not installed.")"
   fi
   if [ "${1:-}" = "--purge" ]; then
     rm -f "$TOKEN_FILE" "$CONFIG_FILE" "$SECRETS_FILE" "$PROXY_FILE"
-    say "已删除配置、Token、密钥与代理设置（运行数据 $DATA_DIR 与 Harness 自己的登录目录保留，需要时手动删除；共用的接收端凭证 $CREDENTIAL_FILE 保留）。"
+    say "$(t_msg "已删除配置、Token、密钥与代理设置（运行数据 $DATA_DIR 与 Harness 自己的登录目录保留，需要时手动删除；共用的接收端凭证 $CREDENTIAL_FILE 保留）。" "Removed config, token, secrets, and proxy settings (runtime data $DATA_DIR and Harness sign-in data are preserved for manual removal; shared credential $CREDENTIAL_FILE is preserved).")"
   fi
 }
 
@@ -819,7 +885,7 @@ cmd_list() {
       local targets
       targets="$(installed_targets)"
       if [ -z "$targets" ]; then
-        say "$name    未安装（$SELF $name install）"
+        say "$(t_msg "$name    未安装（$SELF $name install）" "$name    not installed ($SELF $name install)")"
         exit 0
       fi
       for t in $targets; do
@@ -833,24 +899,24 @@ cmd_list() {
 }
 
 cmd_settings() {
-  [ -n "$INTEGRATION_SETTINGS_SECTION" ] || die "这个接入还不支持模型设置。"
-  [ -f "$CONFIG_FILE" ] || die "还没有配置 $TARGET。"
+  [ -n "$INTEGRATION_SETTINGS_SECTION" ] || die "$(t_msg "这个接入还不支持模型设置。" "This integration does not support model settings yet.")"
+  [ -f "$CONFIG_FILE" ] || die "$(t_msg "还没有配置 $TARGET。" "$TARGET is not configured yet.")"
   resolve_runtime
   "$RUNTIME_BIN" "$ROOT/common/runtime-settings.mjs" "${1:-show}" "$CONFIG_FILE" "$INTEGRATION_SETTINGS_SECTION" ${2:+"$2"}
 }
 
 cmd_extensions() {
-  [ -n "$INTEGRATION_SETTINGS_SECTION" ] || die "这个接入还不支持扩展目录。"
-  [ -f "$CONFIG_FILE" ] || die "还没有配置 $TARGET。"
+  [ -n "$INTEGRATION_SETTINGS_SECTION" ] || die "$(t_msg "这个接入还不支持扩展目录。" "This integration does not support extensions yet.")"
+  [ -f "$CONFIG_FILE" ] || die "$(t_msg "还没有配置 $TARGET。" "$TARGET is not configured yet.")"
   resolve_runtime
   "$RUNTIME_BIN" "$ROOT/common/extensions-cli.mjs" "${1:-show}" "$CONFIG_FILE" ${2:+"$2"}
 }
 
 # ----- the Harness's own standalone setup (common/native-harness.mjs) ----------------------------
 require_native() {
-  [[ " $INTEGRATION_NATIVE " == *" $1 "* ]] || die "$NAME 不支持$2。"
-  [ -n "$INTEGRATION_NATIVE_ENTRY" ] || die "$NAME 的 service.conf 没有设置 INTEGRATION_NATIVE_ENTRY。"
-  [ -f "$CONFIG_FILE" ] || die "还没有配置 $TARGET。"
+  [[ " $INTEGRATION_NATIVE " == *" $1 "* ]] || die "$(t_msg "$NAME 不支持$2。" "$NAME does not support $3.")"
+  [ -n "$INTEGRATION_NATIVE_ENTRY" ] || die "$(t_msg "$NAME 的 service.conf 没有设置 INTEGRATION_NATIVE_ENTRY。" "$NAME's service.conf does not set INTEGRATION_NATIVE_ENTRY.")"
+  [ -f "$CONFIG_FILE" ] || die "$(t_msg "还没有配置 $TARGET。" "$TARGET is not configured yet.")"
   resolve_runtime
 }
 
@@ -878,13 +944,13 @@ native_adapter() {
 }
 
 cmd_native_models() {
-  require_native models "列出原生模型"
+  require_native models "列出原生模型" "listing native models"
   use_instance_env
   native_adapter models normalize-models
 }
 
 cmd_follow() {
-  require_native follow "跟随本机配置"
+  require_native follow "跟随本机配置" "following a local setup"
   case "${1:-show}" in
     show)
       local saved sources
@@ -893,7 +959,7 @@ cmd_follow() {
       printf '{"saved":%s,"detected":%s}\n' "$saved" "$sources"
       ;;
     set) "$RUNTIME_BIN" "$ROOT/common/native-harness.mjs" follow-set "$CONFIG_FILE" "${2:-}" ;;
-    *) die "用法：$HINT follow show|set <version>（set 从 stdin 读 JSON，null 表示停止跟随）" ;;
+    *) die "$(t_msg "用法：$HINT follow show|set <version>（set 从 stdin 读 JSON，null 表示停止跟随）" "Usage: $HINT follow show|set <version> (set reads JSON on stdin; null stops following)")" ;;
   esac
 }
 
@@ -919,13 +985,13 @@ run_target() {
       resolve_harness_program "${1:-}"
       ;;
     connection)
-      [ "${1:-}" = set ] || die "用法：$HINT connection set <version>"
+      [ "${1:-}" = set ] || die "$(t_msg "用法：$HINT connection set <version>" "Usage: $HINT connection set <version>")"
       require_installed
       resolve_runtime
       "$RUNTIME_BIN" "$ROOT/common/connection-settings-cli.mjs" set "$CONFIG_FILE" "$TOKEN_FILE" "$INTEGRATION_SETTINGS_SECTION" "${2:-}" "$TOKEN_ENV" "$DATA_DIR"
       ;;
     browse-roots)
-      [ "${1:-}" = set ] || die "用法：$HINT browse-roots set <version>"
+      [ "${1:-}" = set ] || die "$(t_msg "用法：$HINT browse-roots set <version>" "Usage: $HINT browse-roots set <version>")"
       require_installed
       resolve_runtime
       "$RUNTIME_BIN" "$ROOT/common/browse-roots-cli.mjs" set "$CONFIG_FILE" "${2:-}"
@@ -938,17 +1004,17 @@ run_target() {
       require_installed
       # A manual stop is not undone by Restart=always; the unit stays enabled for the next WSL start.
       admin systemctl stop "$SERVICE_NAME.service"
-      say "已停止 $SERVICE_NAME。下次 WSL 启动或执行 $HINT start 时会再运行；不想再自启用 $HINT uninstall。"
+      say "$(t_msg "已停止 $SERVICE_NAME。下次 WSL 启动或执行 $HINT start 时会再运行；不想再自启用 $HINT uninstall。" "Stopped $SERVICE_NAME. It starts again on next WSL boot or $HINT start; run $HINT uninstall to remove autostart.")"
       ;;
     start)
       require_installed
       start_system_service start
-      say "已启动 $SERVICE_NAME。"
+      say "$(t_msg "已启动 $SERVICE_NAME。" "Started $SERVICE_NAME.")"
       ;;
     restart)
       require_installed
       start_system_service restart
-      say "已重启 $SERVICE_NAME。"
+      say "$(t_msg "已重启 $SERVICE_NAME。" "Restarted $SERVICE_NAME.")"
       ;;
     uninstall) cmd_uninstall "${1:-}" ;;
     *) usage; exit 1 ;;
@@ -962,7 +1028,7 @@ run_all() {
   for name in $(integrations); do
     while read -r t; do [ -n "$t" ] && targets+=("$t"); done < <(load_target "$name" && installed_targets)
   done
-  [ ${#targets[@]} -gt 0 ] || die "还没有安装任何接入，先执行 $SELF <接入名> install（$SELF list 查看）。"
+  [ ${#targets[@]} -gt 0 ] || die "$(t_msg "还没有安装任何接入，先执行 $SELF <接入名> install（$SELF list 查看）。" "No integrations installed yet; run $SELF <integration> install ($SELF list to inspect).")"
   if [ "$cmd" = "logs" ]; then
     # One interleaved journal, so -f follows every instance at once.
     for t in "${targets[@]}"; do units+=(-u "$(load_target "$t" && say "$SERVICE_NAME").service"); done
@@ -980,11 +1046,52 @@ run_all() {
   return "$failed"
 }
 
+LANG_ARGS=()
+EXPLICIT_LANG_PREF=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --lang)
+      [ $# -ge 2 ] || die "$(t_msg "--lang 缺少参数（支持 auto、zh-CN、en）。" "Missing value for --lang (supported: auto, zh-CN, en).")"
+      _lang_val="$2"; shift 2 ;;
+    --lang=*)
+      _lang_val="${1#--lang=}"; shift ;;
+    *)
+      LANG_ARGS+=("$1"); shift; continue ;;
+  esac
+  case "${_lang_val,,}" in
+    auto|system)
+      EXPLICIT_LANG_PREF="auto"
+      unset HARNESSHUB_LANG
+      RECEIVER_LANG="$(detect_lang)"
+      ;;
+    zh|zh-*|zh_*)
+      EXPLICIT_LANG_PREF="zh-CN"
+      export HARNESSHUB_LANG="zh-CN"
+      RECEIVER_LANG="zh-CN"
+      ;;
+    en|en-*|en_*)
+      EXPLICIT_LANG_PREF="en"
+      export HARNESSHUB_LANG="en"
+      RECEIVER_LANG="en"
+      ;;
+    *)
+      die "$(t_msg "--lang 参数无效：$_lang_val（支持 auto、zh-CN、en）。" "Invalid --lang value: $_lang_val (supported: auto, zh-CN, en).")"
+      ;;
+  esac
+done
+set -- "${LANG_ARGS[@]}"
+if [ -z "$EXPLICIT_LANG_PREF" ]; then
+  export HARNESSHUB_LANG="$RECEIVER_LANG"
+fi
+
 case "${1:-list}" in
   list) cmd_list ;;
   credential) cmd_credential ;;
   describe) cmd_describe ;;
-  ui) shift; cmd_ui "$@" ;;
+  ui)
+    shift
+    if [ -n "$EXPLICIT_LANG_PREF" ]; then cmd_ui --lang "$EXPLICIT_LANG_PREF" "$@"; else cmd_ui "$@"; fi
+    ;;
   help|-h|--help) usage ;;
   all) shift; run_all "$@" ;;
   *) run_target "$@" ;;

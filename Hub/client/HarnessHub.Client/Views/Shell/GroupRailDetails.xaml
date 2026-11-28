@@ -2,6 +2,7 @@
      本控件只做内容与命令，不处理宽度、裁切或浮层动画；显隐由 MainWindow 的裁切宿主绑定 IsRailExpanded 控制。 -->
 <UserControl x:Class="HarnessHub.Client.Views.Shell.GroupRailDetails"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
@@ -110,7 +111,7 @@
                 </Grid.ContextMenu>
                 <Button x:Name="BranchMain" Grid.Column="0" Grid.ColumnSpan="2" Style="{StaticResource RailBranchButton}" Margin="1,1,1,1"
                         Click="OnRailBranchClick"
-                        AutomationProperties.Name="{Binding AccessibleName}" AutomationProperties.HelpText="Enter 查看这个会话；右键或 Shift+F10 打开会话菜单（分叉、新窗口、管理、删除）">
+                        AutomationProperties.Name="{Binding AccessibleName}" AutomationProperties.HelpText="{loc:T Shell.0191}">
                     <DockPanel>
                         <TextBlock x:Name="BranchTime" DockPanel.Dock="Right" Text="{Binding LastActiveShortText}" FontSize="11" Margin="8,0,0,0"
                                    Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
@@ -138,8 +139,8 @@
                          Text="{Binding EditTitle, UpdateSourceTrigger=PropertyChanged}" MaxLength="80"
                          Background="{DynamicResource Brush.Composer.Fill}" Foreground="{DynamicResource Brush.Text}"
                          BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1" behaviors:RailTree.IsAction="True"
-                         ToolTip="{Binding RenameError}" AutomationProperties.Name="{Binding Title, StringFormat=重命名会话 {0}}"
-                         AutomationProperties.HelpText="Enter 保存，Esc 取消"
+                         ToolTip="{Binding RenameError}" AutomationProperties.Name="{loc:F Shell.0192, Path=Title}"
+                         AutomationProperties.HelpText="{loc:T Shell.0193}"
                          KeyDown="OnRailRenameKeyDown" LostKeyboardFocus="OnRailRenameLostFocus" IsVisibleChanged="OnRailRenameShown"
                          Visibility="{Binding IsEditing, Converter={StaticResource VisibleWhen}}" />
                 <!-- 行内操作：只在鼠标悬停时盖在时间与 Token 上（带不透明底），不挤压名称；点击后焦点留在行上也不常驻、不弹提示
@@ -148,11 +149,11 @@
                         Background="{DynamicResource Brush.Composer.Fill}">
                     <StackPanel Orientation="Horizontal">
                         <Button Style="{StaticResource RailMiniButton}" Width="24" Height="24" Click="OnRailBranchPopOut"
-                                AutomationProperties.Name="{Binding Title, StringFormat=在新窗口打开 {0}}">
+                                AutomationProperties.Name="{loc:F Branch.0191, Path=Title}">
                             <controls:HubIcon Kind="PopOut" Width="12" Height="12" />
                         </Button>
                         <Button Style="{StaticResource RailMiniButton}" Width="24" Height="24" Click="OnRailBranchDelete"
-                                AutomationProperties.Name="{Binding Title, StringFormat=删除会话 {0}}">
+                                AutomationProperties.Name="{loc:F Shell.0194, Path=Title}">
                             <controls:HubIcon Kind="Trash" Width="12" Height="12" />
                         </Button>
                     </StackPanel>
@@ -207,19 +208,19 @@
                         Visibility="{Binding SelectedRailEntry, Converter={StaticResource VisibleWhen}}">
                 <DockPanel>
                     <Button x:Name="CreateBranchButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="4,0,0,0"
-                            Click="OnCreateBranch" ToolTip="新建会话" AutomationProperties.Name="新建会话"
+                            Click="OnCreateBranch" ToolTip="{loc:T Shell.0120}" AutomationProperties.Name="{loc:T Shell.0120}"
                             Visibility="{Binding SelectedRailEntry.Conversation, Converter={StaticResource VisibleWhen}}">
                         <controls:HubIcon Kind="Add" Width="15" Height="15" />
                     </Button>
                     <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="4,0,0,0"
                             Command="{Binding OpenGroupSettingsCommand}" CommandParameter="{Binding SelectedRailEntry.Group}"
-                            ToolTip="编辑群信息" AutomationProperties.Name="编辑群信息"
+                            ToolTip="{loc:T Shell.0122}" AutomationProperties.Name="{loc:T Shell.0122}"
                             Visibility="{Binding SelectedRailEntry.IsGroup, Converter={StaticResource VisibleWhen}}">
                         <controls:HubIcon Kind="Edit" Width="15" Height="15" />
                     </Button>
                     <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="4,0,0,0"
                             Command="{Binding OpenContextDetailCommand}" CommandParameter="{Binding SelectedRailEntry.Friend}"
-                            ToolTip="查看好友信息" AutomationProperties.Name="查看好友信息"
+                            ToolTip="{loc:T Shell.0195}" AutomationProperties.Name="{loc:T Shell.0195}"
                             Visibility="{Binding SelectedRailEntry.IsFriend, Converter={StaticResource VisibleWhen}}">
                         <controls:HubIcon Kind="Person" Width="15" Height="15" />
                     </Button>
@@ -229,7 +230,7 @@
                 <Border CornerRadius="7" Padding="7,1" Margin="0,4,0,0" HorizontalAlignment="Left"
                         Background="{DynamicResource Brush.WarningSoft}"
                         Visibility="{Binding SelectedRailEntry.IsHidden, Converter={StaticResource VisibleWhen}}">
-                    <TextBlock Text="已隐藏" FontSize="10.5" Foreground="{DynamicResource Brush.Warning}" />
+                    <TextBlock Text="{loc:T Shell.0196}" FontSize="10.5" Foreground="{DynamicResource Brush.Warning}" />
                 </Border>
             </StackPanel>
 
@@ -240,13 +241,13 @@
                                 Visibility="{Binding Converter={StaticResource VisibleWhen}}">
                         <ItemsControl x:Name="BranchItems" ItemsSource="{Binding RailBranchesShown}"
                                       ItemTemplate="{StaticResource DetailBranchRow}"
-                                      AutomationProperties.Name="会话分支" />
-                        <TextBlock x:Name="EmptyBranches" Text="还没有会话分支" Style="{StaticResource Text.Caption}" Margin="12,6,10,4"
+                                      AutomationProperties.Name="{loc:T Chat.0066}" />
+                        <TextBlock x:Name="EmptyBranches" Text="{loc:T Shell.0197}" Style="{StaticResource Text.Caption}" Margin="12,6,10,4"
                                    Visibility="{Binding HasRailBranches, Converter={StaticResource CollapsedWhen}}" />
                         <Button x:Name="ShowMoreBranchesButton" Style="{StaticResource DetailRowButton}" Height="32" Margin="0,1,0,0" Click="OnShowMoreBranches"
                                 ToolTip="{Binding RailMoreHint}"
-                                AutomationProperties.Name="{Binding RailMoreHint, StringFormat=显示更多会话分支，{0}}"
-                                AutomationProperties.HelpText="每次展开一批会话分支，展开后可以滚动查看"
+                                AutomationProperties.Name="{loc:F Shell.0198, Path=RailMoreHint}"
+                                AutomationProperties.HelpText="{loc:T Shell.0199}"
                                 Visibility="{Binding ShowsRailMore, Converter={StaticResource VisibleWhen}}">
                             <TextBlock Text="{Binding RailMoreText}" FontSize="12" Foreground="{DynamicResource Brush.AccentStrong}" />
                         </Button>
@@ -269,10 +270,10 @@
                             </Style>
                         </StackPanel.Style>
                         <Button x:Name="DirectStartButton" Style="{StaticResource DetailRowButton}" Height="38" Click="OnOpenDirect"
-                                AutomationProperties.Name="{Binding SelectedRailEntry.Name, StringFormat=打开和 {0} 的私聊}">
+                                AutomationProperties.Name="{loc:F Shell.0200, Path=SelectedRailEntry.Name}">
                             <StackPanel Orientation="Horizontal">
                                 <controls:HubIcon Kind="Chat" Width="12" Height="12" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                <TextBlock Text="开始私聊" FontSize="12.5" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                                <TextBlock Text="{loc:T Shell.0201}" FontSize="12.5" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
                     </StackPanel>
@@ -280,12 +281,12 @@
                     <!-- 历史任务会话：兼容入口，不占头像，不提供新建 -->
                     <StackPanel Margin="0,12,0,0" Visibility="{Binding TaskConversations.Count, Converter={StaticResource VisibleWhen}}">
                         <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="2,0,2,8" />
-                        <TextBlock Text="历史任务会话" Style="{StaticResource Text.Caption}" Margin="8,0,0,4" />
-                        <ItemsControl ItemsSource="{Binding TaskConversations}" AutomationProperties.Name="历史任务会话">
+                        <TextBlock Text="{loc:T Work.0048}" Style="{StaticResource Text.Caption}" Margin="8,0,0,4" />
+                        <ItemsControl ItemsSource="{Binding TaskConversations}" AutomationProperties.Name="{loc:T Work.0048}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <Button Style="{StaticResource DetailRowButton}" Height="34" Click="OnOpenTaskConversation"
-                                            AutomationProperties.Name="{Binding Name, StringFormat=打开历史任务会话 {0}}">
+                                            AutomationProperties.Name="{loc:F Shell.0202, Path=Name}">
                                         <StackPanel Orientation="Horizontal">
                                             <controls:HubIcon Kind="Chat" Width="12" Height="12" Margin="0,0,8,0" VerticalAlignment="Center" />
                                             <TextBlock Text="{Binding Name}" FontSize="12" TextTrimming="CharacterEllipsis" />
@@ -298,7 +299,7 @@
                 </StackPanel>
             </ScrollViewer>
 
-            <TextBlock Grid.Row="1" Text="选择一个群或好友" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"
+            <TextBlock Grid.Row="1" Text="{loc:T Shell.0203}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Visibility="{Binding SelectedRailEntry, Converter={StaticResource CollapsedWhen}}" />
         </Grid>
     </Border>

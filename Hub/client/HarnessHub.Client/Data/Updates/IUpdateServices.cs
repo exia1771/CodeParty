@@ -1,5 +1,6 @@
 using System.Net;
 using HarnessHub.Client.Data.Connection;
+using HarnessHub.Client.Localization;
 using HarnessHub.Remote;
 
 namespace HarnessHub.Client.Data.Updates;
@@ -44,7 +45,11 @@ public sealed class RemoteUpdateHttpTransport : IUpdateHttpTransport
         string relativePath,
         CancellationToken cancellationToken)
     {
-        using var client = new DesktopPublicHttpClient(endpoint.ServerUrl, endpoint.Proxy);
+        using var client = new DesktopPublicHttpClient(
+            endpoint.ServerUrl,
+            endpoint.Proxy,
+            AppLocalization.Current.EffectiveLanguage,
+            static () => AppLocalization.Current.EffectiveLanguage);
         var (status, body) = await client.GetTextAsync(relativePath, MaxManifestBytes, noCache: true, cancellationToken);
         return new UpdateManifestFetchResult(status, body);
     }
@@ -57,7 +62,11 @@ public sealed class RemoteUpdateHttpTransport : IUpdateHttpTransport
         IProgress<DesktopDownloadProgress>? progress,
         CancellationToken cancellationToken)
     {
-        using var client = new DesktopPublicHttpClient(endpoint.ServerUrl, endpoint.Proxy);
+        using var client = new DesktopPublicHttpClient(
+            endpoint.ServerUrl,
+            endpoint.Proxy,
+            AppLocalization.Current.EffectiveLanguage,
+            static () => AppLocalization.Current.EffectiveLanguage);
         await client.DownloadToFileAsync(relativePath, partFilePath, expectedSizeBytes, progress, cancellationToken);
     }
 }

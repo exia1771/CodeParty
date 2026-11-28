@@ -6,6 +6,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -32,7 +33,7 @@ public sealed class AddSkillViewModel : ObservableObject
         RefreshReceiptCommand = new RelayCommand(() => _ = RefreshReceiptAsync(), () => CanRefreshReceipt);
     }
     public Guid TeamId => teamId;
-    public string Title => "添加 Skill";
+    public string Title => Loc.T("Settings.0001");
     public ObservableCollection<SkillTarget> Targets { get; } = [];
     public SkillTarget? SelectedTarget
     {
@@ -50,7 +51,7 @@ public sealed class AddSkillViewModel : ObservableObject
     public string SkillPath { get => skillPath; set { if (SetProperty(ref skillPath, value)) Changed(); } }
     public string DisplayName { get => displayName; set { if (SetProperty(ref displayName, value)) Changed(); } }
     public string Description { get => description; set { if (SetProperty(ref description, value)) Changed(); } }
-    public string PathExample => "例如：D:\\Skills\\review\\SKILL.md 或 /home/me/skills/review/SKILL.md";
+    public string PathExample => Loc.T("Settings.0002");
     public bool IsLoadingTargets => loading;
     public bool IsBusy => busy;
     public bool HasTargets => Targets.Count > 0;
@@ -58,8 +59,8 @@ public sealed class AddSkillViewModel : ObservableObject
     public bool CanSubmit => !busy && SelectedTarget is { IsSelectable: true } && !string.IsNullOrWhiteSpace(SkillPath);
     public bool CanRetry => !busy && Error is not null;
     public bool CanRefreshReceipt => !busy && receipt is not null;
-    public string RefreshReceiptText => busy ? "刷新中…" : "刷新回执";
-    public string SubmitText => busy ? "正在发送…" : receipt is not null ? "再次发送" : "发送到接收端";
+    public string RefreshReceiptText => busy ? Loc.T("Settings.0003") : Loc.T("Settings.0004");
+    public string SubmitText => busy ? Loc.T("Settings.0005") : receipt is not null ? Loc.T("Settings.0006") : Loc.T("Settings.0007");
     public string? Error
     {
         get => error;
@@ -79,10 +80,10 @@ public sealed class AddSkillViewModel : ObservableObject
     public string TargetWarning => SelectedTarget switch
     {
         null => "",
-        { HasActiveConnector: false } => "这个接收端的连接已失效，不能发送。请先让好友重新接入。",
-        { SupportsSkillRequests: false } => "这个接收端还没有 Skill 请求消费端，不能实际添加 Skill；请换用已支持该通道的接收端。",
-        { IsOnline: false } => "接收端当前离线：保存后要等接收端上线才会同步。",
-        _ => "接收端在线且支持 Skill 请求；请求会先进入 Hub 队列，接收端确认后才算保存。"
+        { HasActiveConnector: false } => Loc.T("Settings.0008"),
+        { SupportsSkillRequests: false } => Loc.T("Settings.0009"),
+        { IsOnline: false } => Loc.T("Settings.0010"),
+        _ => Loc.T("Settings.0011")
     };
     public bool ShowTargetWarning => !string.IsNullOrEmpty(TargetWarning);
     public bool HasReceipt => receipt is not null;
@@ -92,32 +93,32 @@ public sealed class AddSkillViewModel : ObservableObject
     public bool IsUnsupported => receipt?.Status == ReceiverSkillRequestStatuses.Unsupported;
     public string StatusText => receipt is { } value ? value.Status switch
     {
-        ReceiverSkillRequestStatuses.Pending => "已发送，等待接收端同步",
-        ReceiverSkillRequestStatuses.Saved => "接收端已保存，等待出现在目录",
-        ReceiverSkillRequestStatuses.Failed => "同步失败",
-        ReceiverSkillRequestStatuses.Unsupported => "接收端不支持",
-        _ => "接收端报告了未知状态"
+        ReceiverSkillRequestStatuses.Pending => Loc.T("Settings.0012"),
+        ReceiverSkillRequestStatuses.Saved => Loc.T("Settings.0013"),
+        ReceiverSkillRequestStatuses.Failed => Loc.T("Settings.0014"),
+        ReceiverSkillRequestStatuses.Unsupported => Loc.T("Settings.0015"),
+        _ => Loc.T("Settings.0016")
     } : "";
     public string StatusDetail => receipt is { } value ? value.Status switch
     {
-        ReceiverSkillRequestStatuses.Pending => "Hub 已记录请求，但还没有接收端回执。现在还不能说 Skill 已导入。",
-        ReceiverSkillRequestStatuses.Saved => "接收端报告已保存文件；是否出现在扩展目录仍要等接收端自己的目录同步。",
-        ReceiverSkillRequestStatuses.Failed => string.IsNullOrWhiteSpace(value.Error) ? "接收端报告保存失败。" : $"接收端报告：{value.Error}",
-        ReceiverSkillRequestStatuses.Unsupported => string.IsNullOrWhiteSpace(value.Error) ? "接收端不支持在这个位置添加 Skill。" : $"接收端说明：{value.Error}",
-        _ => $"接收端报告了未知状态：{value.Status}"
+        ReceiverSkillRequestStatuses.Pending => Loc.T("Settings.0017"),
+        ReceiverSkillRequestStatuses.Saved => Loc.T("Settings.0018"),
+        ReceiverSkillRequestStatuses.Failed => string.IsNullOrWhiteSpace(value.Error) ? Loc.T("Settings.0019") : Loc.F("Settings.0020", value.Error),
+        ReceiverSkillRequestStatuses.Unsupported => string.IsNullOrWhiteSpace(value.Error) ? Loc.T("Settings.0021") : Loc.F("Settings.0022", value.Error),
+        _ => Loc.F("Settings.0023", value.Status)
     } : "";
-    public string StageSentText => receipt is null ? "○ 已发送" : "✓ 已发送 — 请求已写入 Hub";
+    public string StageSentText => receipt is null ? Loc.T("Settings.0024") : Loc.T("Settings.0025");
     public string StageSavedText => receipt switch
     {
-        null => "○ 接收端已保存",
-        { Status: ReceiverSkillRequestStatuses.Saved } => "✓ 接收端已保存",
-        { Status: ReceiverSkillRequestStatuses.Failed } => "✕ 接收端未保存",
-        { Status: ReceiverSkillRequestStatuses.Unsupported } => "✕ 接收端不支持",
-        _ => "○ 接收端已保存（等待接收端同步）"
+        null => Loc.T("Settings.0026"),
+        { Status: ReceiverSkillRequestStatuses.Saved } => Loc.T("Settings.0027"),
+        { Status: ReceiverSkillRequestStatuses.Failed } => Loc.T("Settings.0028"),
+        { Status: ReceiverSkillRequestStatuses.Unsupported } => Loc.T("Settings.0029"),
+        _ => Loc.T("Settings.0030")
     };
     public string StageCatalogText => receipt is { Status: ReceiverSkillRequestStatuses.Saved }
-        ? "○ 已出现在目录（等待接收端目录同步）"
-        : "○ 已出现在目录（需接收端确认）";
+        ? Loc.T("Settings.0031")
+        : Loc.T("Settings.0032");
     public string ReceiptPath => receipt?.Path ?? "";
     public bool ShowsResendHint => receipt is not null && attempt != Signature();
     public ICommand SubmitCommand { get; }
@@ -148,7 +149,7 @@ public sealed class AddSkillViewModel : ObservableObject
                     }
                     catch (Exception) { online = false; supports = false; }
                 }
-                values.Add(new SkillTarget(connector.ConnectorId, connector.AgentName ?? "好友",
+                values.Add(new SkillTarget(connector.ConnectorId, connector.AgentName ?? Loc.T("Ui.0046"),
                     connector.HarnessName ?? connector.EntryType, online, active, supports));
             }
             Targets.Clear();
@@ -156,7 +157,7 @@ public sealed class AddSkillViewModel : ObservableObject
                 Targets.Add(value);
             SelectedTarget = Targets.FirstOrDefault(item => item.ConnectorId == previous)
                 ?? Targets.FirstOrDefault(item => item.IsSelectable);
-            Error = Targets.Any(item => item.IsSelectable) ? null : "没有可用的接收端。先让好友接入 Harness，再来添加 Skill。";
+            Error = Targets.Any(item => item.IsSelectable) ? null : Loc.T("Settings.0033");
         }
         catch (Exception exception) { Error = UiError.From(exception).Message; }
         finally
@@ -210,7 +211,7 @@ public sealed class AddSkillViewModel : ObservableObject
         {
             var view = await gateway.AdminAsync(admin => admin.GetReceiverSkillRequestsAsync(current.ConnectorId));
             var latest = view.Requests.FirstOrDefault(item => item.RequestId == current.RequestId);
-            if (latest is null) Error = "Hub 里找不到这条请求了，请确认后再发送一次。";
+            if (latest is null) Error = Loc.T("Settings.0034");
             else
             {
                 receipt = latest;
@@ -222,17 +223,17 @@ public sealed class AddSkillViewModel : ObservableObject
     }
     private string? Validate(string path)
     {
-        if (path.Length == 0) return "请填写接收端机器上的 SKILL.md 绝对路径。";
-        if (path.Length > 4096) return "路径最多 4096 个字符。";
-        if (path.Any(char.IsControl)) return "路径不能包含换行或控制字符。";
+        if (path.Length == 0) return Loc.T("Settings.0035");
+        if (path.Length > 4096) return Loc.T("Settings.0036");
+        if (path.Any(char.IsControl)) return Loc.T("Settings.0037");
         var absolute = path.StartsWith('/') || path.StartsWith("\\\\", StringComparison.Ordinal) ||
             (path.Length >= 4 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/');
-        if (!absolute) return "请填写接收端机器上的绝对路径（例如 D:\\Skills\\review\\SKILL.md）。";
+        if (!absolute) return Loc.T("Settings.0038");
         var separator = path.LastIndexOfAny(['/', '\\']);
         var fileName = separator >= 0 ? path[(separator + 1)..] : path;
-        if (!string.Equals(fileName, "SKILL.md", StringComparison.OrdinalIgnoreCase)) return "路径必须以 SKILL.md 结尾。";
-        if (DisplayName.Length > 200) return "名字最多 200 个字。";
-        if (Description.Length > 1000) return "说明最多 1000 个字。";
+        if (!string.Equals(fileName, "SKILL.md", StringComparison.OrdinalIgnoreCase)) return Loc.T("Settings.0039");
+        if (DisplayName.Length > 200) return Loc.T("Settings.0040");
+        if (Description.Length > 1000) return Loc.T("Settings.0041");
         return null;
     }
     private string Signature() => JsonSerializer.Serialize(new
@@ -275,9 +276,9 @@ public sealed class SkillTarget(Guid connectorId, string friendName, string harn
 {
     public Guid ConnectorId => connectorId;
     public string Display => $"{friendName} · {harnessName}";
-    public string OnlineText => !hasActiveConnector ? "连接已失效"
-        : !supportsSkillRequests ? (isOnline ? "在线 · 不支持 Skill 请求" : "离线 · 不支持 Skill 请求")
-        : isOnline ? "在线 · 支持 Skill 请求" : "离线 · 支持 Skill 请求";
+    public string OnlineText => !hasActiveConnector ? Loc.T("Settings.0042")
+        : !supportsSkillRequests ? (isOnline ? Loc.T("Settings.0043") : Loc.T("Settings.0044"))
+        : isOnline ? Loc.T("Settings.0045") : Loc.T("Settings.0046");
     public bool IsOnline => isOnline;
     public bool HasActiveConnector => hasActiveConnector;
     public bool SupportsSkillRequests => supportsSkillRequests;

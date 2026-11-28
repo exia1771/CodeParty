@@ -1,8 +1,15 @@
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using HarnessHub.Application.Diagnostics;
 using HarnessHub.Application.Errors;
+using HarnessHub.Application.Localization;
+using HarnessHub.Contracts;
 using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Interactions;
+using HarnessHub.Contracts.Localization;
+using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,6 +20,44 @@ namespace HarnessHub.Transports.Http;
 internal static class ApiResults
 {
     public const string RequestIdItem = "harnesshub.request_id";
+
+    internal static readonly IReadOnlyDictionary<Type, string[]> ReceiverDisplayMetadataFields = new Dictionary<Type, string[]>
+    {
+        [typeof(MetaEntriesView)] = ["receiver_display_metadata"],
+        [typeof(ReceiverWorkItem)] = ["system_label", "system_detail"],
+        [typeof(InteractionApprovalOption)] = ["description_key", "description_detail"],
+        [typeof(InteractionAction)] = ["title_harness", "summary_key", "approval_body"],
+        [typeof(ReceiverBackgroundTask)] = ["title_key", "latest_activity_key", "result_key"],
+        [typeof(ReceiverQuotaMeter)] = ["label_key", "label_subject"]
+    };
+
+    private static readonly JsonSerializerOptions LegacyDisplayMetadataApiOptions = new(HarnessJson.Options)
+    {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver
+        {
+            Modifiers =
+            {
+                info => OmitReceiverDisplayMetadata(info)
+            }
+        }
+    };
+
+    internal static void OmitReceiverDisplayMetadata(JsonTypeInfo info)
+    {
+        if (!ReceiverDisplayMetadataFields.TryGetValue(info.Type, out var fields)) return;
+        for (var index = info.Properties.Count - 1; index >= 0; index--)
+        {
+            if (fields.Contains(info.Properties[index].Name, StringComparer.Ordinal)) info.Properties.RemoveAt(index);
+        }
+    }
+
+    internal static JsonSerializerOptions ApiJsonOptions(HttpContext context) =>
+        context.Request.Headers[DesktopProtocol.ReceiverDisplayMetadataHeader] == DesktopProtocol.Version
+            ? HarnessJson.Options
+            : LegacyDisplayMetadataApiOptions;
+
+    private static string? ResolveLanguage(HttpContext context) =>
+        RequestLanguageContext.Current ?? HarnessLanguage.ParseAcceptLanguage(context.Request.Headers.AcceptLanguage.ToString());
 
     /// <summary>Returns the request id, creating and persisting one when the outer middleware has not yet done so.</summary>
     public static string RequestId(HttpContext context)
@@ -35,12 +80,12 @@ internal static class ApiResults
                 ["request_id"] = RequestId(context),
                 ["data"] = data
             },
-            HarnessJson.Options);
+            ApiJsonOptions(context));
 
     public static IResult Command<T>(HttpContext context, CommandResult<T> result)
     {
         context.Response.Headers["X-Request-Id"] = result.RequestId;
-        return Results.Json(result, HarnessJson.Options);
+        return Results.Json(result, ApiJsonOptions(context));
     }
 
     public static IResult FromError(HttpContext context, BusinessException exception)
@@ -59,7 +104,7 @@ internal static class ApiResults
                 error = new
                 {
                     code = exception.Code,
-                    message = exception.Message,
+                    message = ServerText.LocalizeError(exception.Message, ResolveLanguage(context)),
                     details = exception.Details,
                     retryable = exception.Retryable
                 }
@@ -70,6 +115,7 @@ internal static class ApiResults
 
     public static async Task<IResult> RunAsync(HttpContext context, Func<Task<IResult>> action)
     {
+        using var languageScope = RequestLanguageContext.BeginScope(ResolveLanguage(context));
         try
         {
             return await action();

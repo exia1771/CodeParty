@@ -1,6 +1,7 @@
 <!-- 编辑好友资料：表单模式——顶部标识、滚动平面分区（资料与角色 / 接收端 / 模型与思考级别 / 扩充提示词）、固定底部操作栏。 -->
 <UserControl x:Class="HarnessHub.Client.Views.Shell.EditFriendDialog"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
@@ -23,7 +24,7 @@
                                Margin="0,0,0,10"
                                Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="-4" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Style="{StaticResource GhostButton}" Content="取消" Margin="0,0,8,0" FontSize="13"
+                        <Button Style="{StaticResource GhostButton}" Content="{loc:T Common.Cancel}" Margin="0,0,8,0" FontSize="13"
                                 Command="{Binding DataContext.CloseEditFriendCommand, ElementName=Root}" />
                         <Button Style="{StaticResource CardPrimaryButton}" MinWidth="88"
                                 Command="{Binding SubmitCommand}" AutomationProperties.Name="{Binding SaveText}">
@@ -33,7 +34,7 @@
                                         <Setter Property="Text" Value="{Binding SaveText}" />
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                                                <Setter Property="Text" Value="正在保存…" />
+                                                <Setter Property="Text" Value="{loc:T Settings.0119}" />
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -49,48 +50,48 @@
                     <!-- 基本资料与角色 -->
                     <Border Style="{StaticResource Secondary.SectionPanel}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="头像" Style="{StaticResource Secondary.FieldLabel}" />
+                            <TextBlock Text="{loc:T Member.0598}" Style="{StaticResource Secondary.FieldLabel}" />
                             <Grid Margin="0,2,0,14">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <controls:Avatar Size="88" VerticalAlignment="Top" Initial="{Binding Initial}" StartColor="{Binding StartColor}" EndColor="{Binding EndColor}"
-                                                 ImageSource="{Binding AvatarPreview}" AutomationProperties.Name="头像预览" />
+                                                 ImageSource="{Binding AvatarPreview}" AutomationProperties.Name="{loc:T Member.0599}" />
                                 <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                                     <WrapPanel>
                                         <Button x:Name="PickAvatarButton" Style="{StaticResource CardSecondaryButton}" Margin="0,0,8,0" Click="OnPickAvatar"
                                                 IsEnabled="{Binding CanPickAvatar}"
-                                                ToolTip="PNG 或 JPEG，不超过 10 MB；会居中裁成正方形，保存后生效" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                                AutomationProperties.Name="选择头像图片"
-                                                AutomationProperties.HelpText="PNG 或 JPEG，不超过 10 MB；会居中裁成正方形，保存后生效">
+                                                ToolTip="{loc:T Member.0600}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                AutomationProperties.Name="{loc:T Member.0601}"
+                                                AutomationProperties.HelpText="{loc:T Member.0600}">
                                             <TextBlock>
                                                 <TextBlock.Style>
                                                     <Style TargetType="TextBlock">
-                                                        <Setter Property="Text" Value="选择图片…" />
+                                                        <Setter Property="Text" Value="{loc:T Member.0602}" />
                                                         <Style.Triggers>
                                                             <DataTrigger Binding="{Binding IsImporting}" Value="True">
-                                                                <Setter Property="Text" Value="正在处理…" />
+                                                                <Setter Property="Text" Value="{loc:T Common.Processing}" />
                                                             </DataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
                                         </Button>
-                                        <Button Style="{StaticResource GhostButton}" Content="清除头像" FontSize="13"
-                                                Command="{Binding ClearAvatarCommand}" AutomationProperties.Name="清除头像，改回首字母" />
+                                        <Button Style="{StaticResource GhostButton}" Content="{loc:T Member.0603}" FontSize="13"
+                                                Command="{Binding ClearAvatarCommand}" AutomationProperties.Name="{loc:T Member.0604}" />
                                     </WrapPanel>
                                 </StackPanel>
                             </Grid>
 
                             <Border Style="{StaticResource Secondary.HairlineDivider}" Margin="0,0,0,12" />
 
-                            <TextBlock Text="名字" Style="{StaticResource Secondary.FieldLabel}" />
+                            <TextBlock Text="{loc:T Settings.0168}" Style="{StaticResource Secondary.FieldLabel}" />
                             <TextBox x:Name="NameBox" Style="{StaticResource FormTextBox}" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
-                                     AutomationProperties.Name="好友名字" MaxLength="40" />
+                                     AutomationProperties.Name="{loc:T Member.0605}" MaxLength="40" />
 
                             <!-- 角色：与发现好友 / 手动添加同一种选择；超过 4 个角色时是下拉框 -->
-                            <TextBlock Text="角色" Style="{StaticResource Secondary.FieldLabel}" Margin="0,14,0,5" />
+                            <TextBlock Text="{loc:T Ui.0126}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,14,0,5" />
                             <ContentControl Content="{Binding Roles}" ContentTemplate="{StaticResource RolePickerTemplate}" Focusable="False" IsTabStop="False" />
                             <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,10,0,0" Visibility="{Binding IsRoleChanged, Converter={StaticResource VisibleWhen}}"
                                     behaviors:Motion.RevealOffsetY="-4">
@@ -100,7 +101,7 @@
                                     <StackPanel>
                                         <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding RoleChangeNotice}" FontSize="12.5" TextWrapping="Wrap"
                                                    Foreground="{DynamicResource Brush.Text}" />
-                                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="再点一次「确认更换并保存」就换成新角色；不想换就选回原来的角色。" Style="{StaticResource Secondary.Hint}"
+                                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{loc:T Member.0606}" Style="{StaticResource Secondary.Hint}"
                                                    Margin="0,4,0,0" Foreground="{DynamicResource Brush.Warning}"
                                                    Visibility="{Binding IsConfirmingRoleChange, Converter={StaticResource VisibleWhen}}" />
                                     </StackPanel>
@@ -132,7 +133,7 @@
                                             </Style>
                                         </TextBlock.Style>
                                     </TextBlock>
-                                    <TextBlock Text="扩充提示词（可选）" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
+                                    <TextBlock Text="{loc:T Member.0607}" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
                                 </DockPanel>
                             </ToggleButton>
                             <StackPanel Visibility="{Binding IsExtraPromptExpanded, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="-6" Margin="8,8,8,6">
@@ -140,8 +141,8 @@
                                 <TextBox Style="{StaticResource FormTextBox}" Text="{Binding ExtraPrompt, UpdateSourceTrigger=PropertyChanged}"
                                          AcceptsReturn="True" TextWrapping="Wrap" MinHeight="96" MaxHeight="220" VerticalScrollBarVisibility="Auto"
                                          MaxLength="4000"
-                                         ToolTip="会和角色提示词一起发给这位好友的 Harness，是否采纳由 Harness 决定" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                         AutomationProperties.Name="扩充提示词" AutomationProperties.HelpText="{Binding ExtraPromptCaption}" />
+                                         ToolTip="{loc:T Member.0608}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                         AutomationProperties.Name="{loc:T Member.0609}" AutomationProperties.HelpText="{Binding ExtraPromptCaption}" />
                                 <DockPanel Margin="2,6,2,0">
                                     <TextBlock DockPanel.Dock="Right" Text="{Binding ExtraPromptCounter}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
                                     <TextBlock Text="{Binding ExtraPromptCaption}" Style="{StaticResource Text.Caption}" />

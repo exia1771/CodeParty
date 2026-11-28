@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Windows.Input;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Decisions;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Decisions;
 
@@ -14,7 +15,7 @@ public sealed class DecisionRuleRow(DecisionRuleView view)
     public bool IsAvailable => DecisionText.IsAvailable(view.AgentState);
     public string StateText => DecisionText.StateLabel(view.AgentState);
     public string StateGlyph => DecisionText.StateGlyph(view.AgentState);
-    public string AccessibleName => $"{TaskText}，推荐 {AgentName}，{StateText}";
+    public string AccessibleName => Loc.F("Decision.0067", TaskText, AgentName, StateText);
 }
 
 /// <summary>A friend choice in the rule editor; unavailable friends already used by a row stay listed, marked.</summary>
@@ -54,7 +55,7 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
         this.submit = submit;
         CandidateNote = candidateNote;
         var choices = candidates
-            .Select(option => new DecisionAgentChoice(option.AgentId, option.IsTemporary ? $"{option.DisplayName}（临时好友）" : option.DisplayName, true))
+            .Select(option => new DecisionAgentChoice(option.AgentId, option.IsTemporary ? Loc.F("Decision.0068", option.DisplayName) : option.DisplayName, true))
             .ToList();
         foreach (var rule in rules.Where(rule => choices.All(choice => choice.AgentId != rule.AgentId)))
         {
@@ -110,8 +111,8 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
     public bool IsBusy => busy;
     public bool CanEdit => !busy;
     public bool CanSave => !busy && (!hasName || Name.Trim().Length > 0);
-    public string SaveText => busy ? "保存中…" : "保存";
-    public string CountText => $"{Rows.Count} / {DecisionContract.MaxRules} 条规则";
+    public string SaveText => busy ? Loc.T("Settings.0177") : Loc.T("Common.Save");
+    public string CountText => Loc.F("Decision.0069", Rows.Count, DecisionContract.MaxRules);
 
     public bool ConfirmDiscard
     {
@@ -150,7 +151,7 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
     {
         if (hasName && Name.Trim().Length == 0)
         {
-            Error = "请填写预设名称。";
+            Error = Loc.T("Decision.0070");
             return null;
         }
 
@@ -164,25 +165,25 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
             if (task.Length == 0 && row.SelectedAgent is null) continue; // an untouched empty row is not a rule
             if (task.Length == 0)
             {
-                Error = $"第 {number} 行还没有填写任务类型。";
+                Error = Loc.F("Decision.0071", number);
                 return null;
             }
 
             if (task.Length > DecisionContract.MaxTaskTextChars)
             {
-                Error = $"第 {number} 行的任务类型超过 {DecisionContract.MaxTaskTextChars} 字。";
+                Error = Loc.F("Decision.0072", number, DecisionContract.MaxTaskTextChars);
                 return null;
             }
 
             if (row.SelectedAgent is not { } agent)
             {
-                Error = $"第 {number} 行还没有选择推荐好友。";
+                Error = Loc.F("Decision.0073", number);
                 return null;
             }
 
             if (!seen.Add(task))
             {
-                Error = $"第 {number} 行的任务类型「{task}」与前面的重复（不区分大小写）。同一个好友可以对应多种任务，但同一种任务只能写一行。";
+                Error = Loc.F("Decision.0074", number, task);
                 return null;
             }
 
@@ -191,7 +192,7 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
 
         if (drafts.Count > DecisionContract.MaxRules)
         {
-            Error = $"最多 {DecisionContract.MaxRules} 条规则。";
+            Error = Loc.F("Decision.0075", DecisionContract.MaxRules);
             return null;
         }
 
@@ -216,7 +217,7 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
         {
             var failure = Data.UiError.From(exception);
             Error = failure.IsVersionConflict
-                ? "这组规则刚刚被修改过（可能在别的窗口）。你的草稿还在：关闭后刷新查看最新内容，再重新编辑。"
+                ? Loc.T("Decision.0076")
                 : failure.Message;
             if (!failure.Retryable) saveKey = NewKey();
         }
@@ -291,5 +292,5 @@ public sealed class DecisionRuleEditRow : ObservableObject
 
     /// <summary>The kept friend can no longer be routed to; the row stays but is marked (text, not colour only).</summary>
     public bool IsUnavailable => selectedAgent is { IsAvailable: false };
-    public string RemoveName => string.IsNullOrWhiteSpace(taskText) ? "删除这一行" : $"删除规则：{taskText}";
+    public string RemoveName => string.IsNullOrWhiteSpace(taskText) ? Loc.T("Decision.0077") : Loc.F("Decision.0078", taskText);
 }

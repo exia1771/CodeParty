@@ -1,9 +1,13 @@
+using HarnessHub.Client.Localization;
+
 namespace HarnessHub.Client.Data.Updates;
 
 /// <summary>Windows PowerShell runs the staged transaction after the owner's executable is unlocked.</summary>
 internal static class PortableUpdateScript
 {
-    internal const string Functions = """
+    private static string PsEscape(string value) => value.Replace("'", "''", StringComparison.Ordinal);
+
+    internal static string Functions => $$"""
 function Test-PortableItem {
     param([string] $Path, [bool] $Directory, [bool] $Required = $false)
     try {
@@ -17,10 +21,10 @@ function Test-PortableItem {
     }
     if (($attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or
         ((($attributes -band [System.IO.FileAttributes]::Directory) -ne 0) -ne $Directory)) {
-        throw '便携安装目录中存在路径冲突或链接，无法安全更换文件。'
+        throw '{{PsEscape(Loc.T("Update.Portable.PathConflict"))}}'
     }
     if (-not $Directory -and ($attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
-        throw '便携安装目录中有只读的客户端文件，无法更换。'
+        throw '{{PsEscape(Loc.T("Update.Portable.ReadOnlyFile"))}}'
     }
     return $true
 }
@@ -32,7 +36,7 @@ function Get-PortableRoots {
     if ([System.IO.Path]::GetFileName($exe) -ne 'HarnessHub.Host.exe' -or
         [System.IO.Path]::GetDirectoryName($stage) -ne $install -or
         [System.IO.Path]::GetFileName($stage) -notmatch '^\.harnesshub-update-[0-9a-f]{32}$') {
-        throw '便携更新暂存目录与当前客户端目录不匹配。'
+        throw '{{PsEscape(Loc.T("Update.Portable.StageMismatch"))}}'
     }
     for ($path = $install; $path; $path = [System.IO.Path]::GetDirectoryName($path)) {
         $null = Test-PortableItem $path $true $true
@@ -51,7 +55,7 @@ function Get-PortableOperations {
     foreach ($file in $cfg.portable_files) {
         $relative = [string]$file.relative_path
         if ($relative -notmatch '^(?:[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$') {
-            throw '便携更新的暂存文件路径无效。'
+            throw '{{PsEscape(Loc.T("Update.Portable.InvalidStagePath"))}}'
         }
         $source = Join-Path $Roots.Source $relative
         $target = Join-Path $Roots.Install $relative
@@ -61,10 +65,10 @@ function Get-PortableOperations {
         $backupFolder = Split-Path -Parent $backup
         $null = Test-PortableItem $sourceFolder $true $true
         $null = Test-PortableItem $source $false $true
-        $null = Test-PortableItem $targetFolder $true
+        $null = Test-PortableItem $targetFolder $true $true
         $null = Test-PortableItem $target $false
-        $null = Test-PortableItem $backupFolder $true
-        if (Test-PortableItem $backup $false) { throw '便携更新的备份路径已存在。' }
+        $null = Test-PortableItem $backupFolder $true $true
+        if (Test-PortableItem $backup $false) { throw '{{PsEscape(Loc.T("Update.Portable.BackupExists"))}}' }
         [PSCustomObject]@{
             Source = $source; SourceFolder = $sourceFolder
             Target = $target; TargetFolder = $targetFolder
@@ -89,10 +93,10 @@ function Invoke-PortableUpdate {
     try {
         $roots = Get-PortableRoots
         $operations = @(Get-PortableOperations $roots)
-        if ($operations.Count -eq 0) { throw '便携更新包没有可安装的文件。' }
+        if ($operations.Count -eq 0) { throw '{{PsEscape(Loc.T("Update.Portable.NoFiles"))}}' }
         foreach ($operation in $operations) {
             if (-not (Test-InstallerPackage $operation.Source $operation.Size $operation.Hash)) {
-                throw '便携更新暂存文件校验失败。'
+                throw '{{PsEscape(Loc.T("Update.Portable.VerifyFailed"))}}'
             }
         }
 
@@ -106,7 +110,7 @@ function Invoke-PortableUpdate {
             if (-not (Test-PortableItem $operation.BackupFolder $true)) {
                 [System.IO.Directory]::CreateDirectory($operation.BackupFolder) | Out-Null
             }
-            if (Test-PortableItem $operation.Backup $false) { throw '便携更新的备份路径已存在。' }
+            if (Test-PortableItem $operation.Backup $false) { throw '{{PsEscape(Loc.T("Update.Portable.BackupExists"))}}' }
             $replacesFile = Test-PortableItem $operation.Target $false
             $attempted.Add($operation)
             if ($replacesFile) {
@@ -145,12 +149,12 @@ function Invoke-PortableUpdate {
             } catch { }
         }
         if ($rollbackFailed) {
-            Write-PendingState -Status 'failed' -ExitCode 1 -ErrorMessage "便携更新失败，部分旧文件未能恢复。备份位于 $($roots.Backup)。$failure"
+            Write-PendingState -Status 'failed' -ExitCode 1 -ErrorMessage ('{{PsEscape(Loc.T("Update.Portable.RollbackFailedPrefix"))}}' + $roots.Backup + '. ' + $failure)
             return 1
         }
         Remove-PortableStage
         try {
-            Write-PendingState -Status 'failed' -ExitCode 1 -ErrorMessage "便携更新失败，已保留原版本。$failure"
+            Write-PendingState -Status 'failed' -ExitCode 1 -ErrorMessage ('{{PsEscape(Loc.T("Update.Portable.RollbackSucceededPrefix"))}}' + $failure)
         } finally {
             if ([bool]$cfg.restart_application) {
                 Start-Client -ExePath ([string]$cfg.fallback_exe_path) -Args @('--open-updates')

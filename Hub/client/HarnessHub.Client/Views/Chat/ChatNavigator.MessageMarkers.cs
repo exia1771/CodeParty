@@ -7,6 +7,7 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -191,11 +192,11 @@ public partial class ChatNavigator
     private string DescribeMarker(MessageMarkerView mark)
     {
         var author = mark.AuthorAgentId is { } id
-            ? markerGroup?.MentionMembers.FirstOrDefault(member => member.AgentId == id)?.Name ?? "好友"
-            : "我";
-        var where = mark.MessageId == mark.RootId ? "主楼" : "楼中楼";
-        var relation = mark.MentionsSelf && mark.RepliesToSelf ? " · 提及并回复我"
-            : mark.MentionsSelf ? " · 提及我" : mark.RepliesToSelf ? " · 回复我" : "";
+            ? markerGroup?.MentionMembers.FirstOrDefault(member => member.AgentId == id)?.Name ?? Loc.T("Ui.0046")
+            : Loc.T("Shell.0003");
+        var where = mark.MessageId == mark.RootId ? Loc.T("Chat.0563") : Loc.T("Chat.0564");
+        var relation = mark.MentionsSelf && mark.RepliesToSelf ? Loc.T("Chat.0565")
+            : mark.MentionsSelf ? Loc.T("Chat.0566") : mark.RepliesToSelf ? Loc.T("Chat.0567") : "";
         return $"{author} · {where}{relation} · {mark.CreatedAt.ToLocalTime():MM-dd HH:mm:ss}";
     }
 
@@ -216,8 +217,8 @@ public partial class ChatNavigator
             Style = (Style)FindResource("MessageMarkerButton"),
             Content = shape
         };
-        var category = isMine ? "跳到我的消息：" : "跳到涉及我的消息：";
-        var title = targets.Length == 1 ? category + targets[0].Description : $"{category}{targets.Length} 条 · {targets[0].Description}";
+        var category = isMine ? Loc.T("Chat.0568") : Loc.T("Chat.0569");
+        var title = targets.Length == 1 ? category + targets[0].Description : Loc.F("Chat.0570", category, targets.Length, targets[0].Description);
         AutomationProperties.SetName(button, title);
         button.ToolTip = title;
         if (targets.Length == 1)
@@ -268,7 +269,7 @@ public partial class ChatNavigator
             bucket.Shape.Opacity = current ? 1 : 0.55;
             bucket.Shape.Width = bucket.IsMine ? current ? 22 : 15 : current ? 9 : 7;
             bucket.Shape.Height = bucket.IsMine ? 3 : bucket.Shape.Width;
-            AutomationProperties.SetItemStatus(bucket.Button, current ? "当前位置" : "");
+            AutomationProperties.SetItemStatus(bucket.Button, current ? Loc.T("Chat.0571") : "");
         }
     }
 }

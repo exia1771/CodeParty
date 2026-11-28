@@ -1,4 +1,5 @@
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -23,7 +24,7 @@ internal static class ModelSpeedPresentation
         ModelServiceTiers.Standard => "Standard",
         ModelServiceTiers.Fast => "Fast",
         ModelServiceTiers.Ultrafast => "Ultrafast",
-        _ => "接收端默认"
+        _ => Loc.T("Chat.0414")
     };
 
     internal static string Icon(string? mode) => mode switch
@@ -41,8 +42,8 @@ internal static class ModelSpeedPresentation
             ModelServiceTiers.Ultrafast => "Fastest available responses",
             _ => "Default speed"
         };
-        if (billing == "api") return speed + "\nAPI 费率按模型和档位计算。";
-        if (billing != "chatgpt") return speed + "\n接收端未报告计费类型。";
+        if (billing == "api") return speed + Loc.T("Chat.0415");
+        if (billing != "chatgpt") return speed + Loc.T("Chat.0416");
 
         // The speed guide publishes token generation multipliers for specific models only.
         // Usage is relative to Standard for the same model.
@@ -58,10 +59,10 @@ internal static class ModelSpeedPresentation
             (ModelServiceTiers.Standard, _) => "1x usage",
             (ModelServiceTiers.Fast, "gpt-6.2-astra" or "gpt-6.2-sol") => "2x usage",
             (ModelServiceTiers.Fast, "gpt-6.1-sol" or "gpt-6.1-terra" or "gpt-6-astra" or "gpt-6-sol" or "gpt-6-luna")
-                => "2.5x usage\n积分及按量计费 2x。",
+                => Loc.T("Chat.0417"),
             (ModelServiceTiers.Ultrafast, "gpt-6.2-astra" or "gpt-6.2-sol")
-                => "6x usage\n符合条件的积分及按量计费在太平洋时间 2027-02-28 结束前为 3x，自 2027-03-01 起为 6x。",
-            (ModelServiceTiers.Ultrafast, "gpt-6-astra" or "gpt-6.1-sol") => "8x usage\n积分及按量计费 6x。",
+                => Loc.T("Chat.0418"),
+            (ModelServiceTiers.Ultrafast, "gpt-6-astra" or "gpt-6.1-sol") => Loc.T("Chat.0419"),
             _ => "more usage"
         };
         return $"{speed}, {usage}";

@@ -41,7 +41,7 @@ internal static class ReceiverEventFailures
         return new ReceiverEventFailureView
         {
             FailureId = failure.FailureId, MembershipId = failure.MembershipId, AgentId = member?.AgentId ?? Guid.Empty,
-            AgentName = agent?.Name ?? "已离开的好友", EventId = failure.EventId, BranchId = failure.BranchId,
+            AgentName = agent?.Name ?? Localization.ServerText.DepartedFriend(), EventId = failure.EventId, BranchId = failure.BranchId,
             Generation = failure.Generation, ErrorCode = failure.ErrorCode, Attempts = failure.Attempts, FailedAt = failure.FailedAt,
             RetryEventId = failure.RetryEventId, CanRetry = admin && reason is null, CannotRetryReason = reason,
             ExpectedConnectorId = member?.ParticipationConnectorId ?? failure.ConnectorId,

@@ -7,6 +7,7 @@ using HarnessHub.Client.Presentation;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -44,7 +45,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
     private Guid? acceptedAgentId;
     private bool isLoadingConnections;
 
-    private const string DefaultCredentialLabel = "这台电脑";
+    private static string DefaultCredentialLabel => Loc.T("Member.0025");
 
     public DiscoverFriendsViewModel(ServiceGateway gateway, Func<Task<Guid?>> resolveTeam, Func<Task<Guid>> ensureTeam, TeamRoleCatalog roles)
     {
@@ -90,7 +91,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
 
     public bool HasDismissed => Dismissed.Count > 0;
 
-    public string DismissedHeader => $"已忽略（{Dismissed.Count}）";
+    public string DismissedHeader => Loc.F("Member.0026", Dismissed.Count);
 
     /// <summary>The first read finished; until then the empty state is not shown.</summary>
     public bool HasLoaded
@@ -180,7 +181,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
 
     public bool HasIssuedToken => !string.IsNullOrEmpty(IssuedToken);
 
-    public string IssuedTitle => $"「{issuedLabel}」的凭证（只显示这一次）";
+    public string IssuedTitle => Loc.F("Member.0027", issuedLabel);
 
     public ICommand CopyIssuedCommand { get; }
 
@@ -287,7 +288,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         session is { } current && current.Token == token && !token.IsCancellationRequested
         && sessionGeneration == gateway.Generation;
 
-    private const string ScopeChanged = "好友与发现窗口的服务器或团队已切换，请重新打开。";
+    private static string ScopeChanged => Loc.T("Member.0028");
 
     private async Task PollAsync(CancellationToken cancellationToken)
     {
@@ -371,7 +372,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         {
             if (IsCurrent(cancellationToken))
             {
-                LoadError = $"暂时读不到报到信息：{UiError.From(exception).Message}";
+                LoadError = Loc.F("Member.0029", UiError.From(exception).Message);
                 HasLoaded = true;
             }
         }
@@ -496,7 +497,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
             OnPropertyChanged(nameof(ShowsEmpty));
 
             acceptedAgentId = result.Data.Agent.AgentId;
-            SuccessText = $"已把 {result.Data.Agent.Name} 加为好友。邀请 ta 进群后就能一起聊天了。";
+            SuccessText = Loc.F("Member.0030", result.Data.Agent.Name);
             CommandManager.InvalidateRequerySuggested();
         }
         catch (Exception exception)
@@ -538,13 +539,13 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
     private static string AcceptError(Exception exception) => exception switch
     {
         HarnessHubBusinessException { Code: BusinessErrorCodes.DiscoveryConflict } =>
-            "接收端报来的 Token 已经被别的接入端用了，没能加为好友。让接收端换一个新的 Token 重新报到后再试。",
+            Loc.T("Member.0031"),
         HarnessHubBusinessException { Code: BusinessErrorCodes.InvalidTransition } =>
-            "这个接收端刚被处理过（可能已经加为好友），列表已刷新。",
+            Loc.T("Member.0032"),
         HarnessHubBusinessException { Code: BusinessErrorCodes.TokenRevoked } =>
-            "它报到用的接收端凭证已经撤销，不能再加为好友。给接收端换一把新凭证，等它重新报到。",
+            Loc.T("Member.0033"),
         HarnessHubBusinessException { Code: BusinessErrorCodes.NotFound } =>
-            "这条报到已经不在了，列表已刷新。",
+            Loc.T("Member.0034"),
         _ => UiError.From(exception).Message
     };
 
@@ -564,7 +565,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         {
             if (IsCurrent(token)) _ = RefreshNowAsync();
             return exception is HarnessHubBusinessException { Code: BusinessErrorCodes.InvalidTransition or BusinessErrorCodes.NotFound }
-                ? "这个接收端刚被处理过，列表已刷新。"
+                ? Loc.T("Member.0035")
                 : UiError.From(exception).Message;
         }
     }
@@ -621,7 +622,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
             else
             {
                 // A replay of an earlier attempt: the credential exists but its plaintext is never shown again.
-                IssueError = "这把凭证上次其实已经生成了，但明文不会再显示。把列表里的它撤销，再生成一把新的。";
+                IssueError = Loc.T("Member.0036");
             }
 
             NewCredentialLabel = DefaultCredentialLabel;
@@ -632,7 +633,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
             if (!IsCurrent(scopeToken)) return;
             // The key is kept, so retrying this attempt cannot create a second credential.
             IssueError = exception is HarnessHubBusinessException { Code: BusinessErrorCodes.ValidationError }
-                ? "生成不了：凭证名字要 1–64 个字，而且一个团队最多 16 把没撤销的凭证。"
+                ? Loc.T("Member.0037")
                 : UiError.From(exception).Message;
         }
         finally
@@ -648,7 +649,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
             return;
         }
 
-        CopyStatus = ClipboardText.TrySet(token) ? "凭证已复制" : ClipboardText.BusyMessage;
+        CopyStatus = ClipboardText.TrySet(token) ? Loc.T("Member.0038") : ClipboardText.BusyMessage;
     }
 
     private void ClearIssued()
@@ -690,7 +691,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         }
         catch (Exception exception)
         {
-            if (IsCurrent(token)) LoadError = $"暂时读不到接入记录：{UiError.From(exception).Message}";
+            if (IsCurrent(token)) LoadError = Loc.F("Member.0039", UiError.From(exception).Message);
         }
         finally
         {
@@ -704,13 +705,13 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
 
     internal static string RelativeTime(TimeSpan ago, DateTimeOffset at, string verb) => ago switch
     {
-        { TotalMinutes: < 1 } => $"刚刚{verb}",
-        { TotalHours: < 1 } => $"{(int)ago.TotalMinutes} 分钟前{verb}",
-        { TotalDays: < 1 } => $"{(int)ago.TotalHours} 小时前{verb}",
+        { TotalMinutes: < 1 } => Loc.F("Member.0040", verb),
+        { TotalHours: < 1 } => Loc.F("Member.0041", (int)ago.TotalMinutes, verb),
+        { TotalDays: < 1 } => Loc.F("Member.0042", (int)ago.TotalHours, verb),
         _ => $"{Stamp(at)} {verb}"
     };
 
-    internal static string Stamp(DateTimeOffset at) => at.ToLocalTime().ToString("M月d日 HH:mm", CultureInfo.InvariantCulture);
+    internal static string Stamp(DateTimeOffset at) => at.ToLocalTime().ToString(Loc.T("Usage.0048"), CultureInfo.InvariantCulture);
 }
 
 /// <summary>Name and initial role for an announced receiver; one idempotency key per opened form.</summary>
@@ -762,7 +763,7 @@ public sealed class DiscoveredReceiverItem : ObservableObject
 
     public string Title => view.HarnessVersion is { Length: > 0 } version ? $"{view.HarnessName} {version}" : view.HarnessName;
 
-    public string HostText => string.IsNullOrWhiteSpace(view.Host) ? "运行环境未说明" : view.Host;
+    public string HostText => string.IsNullOrWhiteSpace(view.Host) ? Loc.T("Member.0043") : view.Host;
 
     public string ReceiverText
     {
@@ -770,19 +771,19 @@ public sealed class DiscoveredReceiverItem : ObservableObject
         {
             var receiver = view.ReceiverName is { Length: > 0 } name
                 ? view.ReceiverVersion is { Length: > 0 } version ? $"{name} {version}" : name
-                : "接收端未说明名字";
-            return $"{receiver} · 凭证「{view.CredentialLabel}」";
+                : Loc.T("Member.0044");
+            return Loc.F("Member.0045", receiver, view.CredentialLabel);
         }
     }
 
-    public string LastSeenText => DiscoverFriendsViewModel.RelativeTime(now - view.LastSeenAt, view.LastSeenAt, "报到");
+    public string LastSeenText => DiscoverFriendsViewModel.RelativeTime(now - view.LastSeenAt, view.LastSeenAt, Loc.T("Member.0046"));
 
     /// <summary>Not seen for over a minute: it may have stopped. Said in words, not only by color.</summary>
     public bool IsStale => now - view.LastSeenAt > StaleAfter;
 
     public string AccessibleText => string.Join("，", new[]
     {
-        Title, HostText, ReceiverText, LastSeenText, IsStale ? "可能已离线" : null, IsDismissed ? "已忽略" : null
+        Title, HostText, ReceiverText, LastSeenText, IsStale ? Loc.T("Member.0047") : null, IsDismissed ? Loc.T("Member.0048") : null
     }.Where(part => part is not null));
 
     /// <summary>The list item's UI Automation name.</summary>
@@ -890,26 +891,26 @@ public sealed class ReceiverCredentialItem : ObservableObject
     {
         get
         {
-            var created = $"创建于 {DiscoverFriendsViewModel.Stamp(view.CreatedAt)}";
+            var created = Loc.F("Member.0049", DiscoverFriendsViewModel.Stamp(view.CreatedAt));
             if (view.RevokedAt is { } revoked)
             {
-                return $"已撤销 · {DiscoverFriendsViewModel.Stamp(revoked)}";
+                return Loc.F("Member.0050", DiscoverFriendsViewModel.Stamp(revoked));
             }
 
             return view.LastUsedAt is { } used
-                ? $"{created} · {DiscoverFriendsViewModel.RelativeTime(DateTimeOffset.Now - used, used, "用过")}"
-                : $"{created} · 还没用过";
+                ? $"{created} · {DiscoverFriendsViewModel.RelativeTime(DateTimeOffset.Now - used, used, Loc.T("Member.0051"))}"
+                : Loc.F("Member.0052", created);
         }
     }
 
-    public string AccessibleText => $"接收端凭证「{Label}」，{DetailText}";
+    public string AccessibleText => Loc.F("Member.0053", Label, DetailText);
 
     /// <summary>The list item's UI Automation name.</summary>
     public override string ToString() => AccessibleText;
 
-    public string RevokeText => IsConfirmingRevoke ? "确认撤销" : "撤销";
+    public string RevokeText => IsConfirmingRevoke ? Loc.T("Member.0054") : Loc.T("Member.0055");
 
-    public string RevokeAccessibleName => IsConfirmingRevoke ? $"确认撤销凭证「{Label}」" : $"撤销凭证「{Label}」";
+    public string RevokeAccessibleName => IsConfirmingRevoke ? Loc.F("Member.0056", Label) : Loc.F("Member.0057", Label);
 
     public ICommand RevokeCommand { get; }
 

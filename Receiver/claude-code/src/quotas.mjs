@@ -3,15 +3,16 @@
 // Claude Max sign-in on 2026-11-07: utilization is a 0-100 percentage, resets_at an ISO timestamp.
 // No account identifiers, spend, credits or undocumented buckets leave this mapper.
 import { createHash } from 'node:crypto';
+import { msg } from '../../common/locale.mjs';
 
 const fault = () => Object.assign(new Error('QUOTA_UNAVAILABLE'), { code: 'unavailable' });
 const PLANS = new Set(['free', 'pro', 'max', 'team', 'enterprise']);
-// Documented windows only, in display order: [field, id, label, kind, window seconds].
+// Documented windows only, in display order: [field, id, label, kind, window seconds, label_key, label_subject].
 const WINDOWS = [
-  ['five_hour', 'claude_five_hour', '5 小时', 'window', 18000],
-  ['seven_day', 'claude_seven_day', '本周', 'period', 604800],
-  ['seven_day_opus', 'claude_seven_day_opus', '本周 · Opus', 'period', 604800],
-  ['seven_day_sonnet', 'claude_seven_day_sonnet', '本周 · Sonnet', 'period', 604800],
+  ['five_hour', 'claude_five_hour', () => msg('5 小时', '5h'), 'window', 18000, 'five_hours', null],
+  ['seven_day', 'claude_seven_day', () => msg('本周', 'Weekly'), 'period', 604800, 'weekly', null],
+  ['seven_day_opus', 'claude_seven_day_opus', () => msg('本周 · Opus', 'Weekly · Opus'), 'period', 604800, 'weekly', 'Opus'],
+  ['seven_day_sonnet', 'claude_seven_day_sonnet', () => msg('本周 · Sonnet', 'Weekly · Sonnet'), 'period', 604800, 'weekly', 'Sonnet'],
 ];
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9 .+-]{0,15}$/;
 
@@ -40,8 +41,9 @@ export function claudeQuotaSnapshot(response, now = new Date().toISOString()) {
   const limits = response.rate_limits;
   if (!limits || typeof limits !== 'object') throw fault();
   const meters = [];
-  for (const [field, id, label, kind, seconds] of WINDOWS) {
-    const value = meter(limits[field], { id, label, kind, window_seconds: seconds });
+  for (const [field, id, label, kind, seconds, labelKey, labelSubject] of WINDOWS) {
+    const value = meter(limits[field], { id, label: label(), label_key: labelKey,
+      ...(labelSubject ? { label_subject: labelSubject } : {}), kind, window_seconds: seconds });
     if (value) meters.push(value);
   }
   for (const entry of Array.isArray(limits.model_scoped) ? limits.model_scoped : []) {
@@ -49,7 +51,8 @@ export function claudeQuotaSnapshot(response, now = new Date().toISOString()) {
     if (!MODEL_NAME.test(name)) continue;
     const id = `claude_model_${createHash('sha256').update(name).digest('hex').slice(0, 16)}`;
     if (meters.some(item => item.id === id)) continue;
-    const value = meter(entry, { id, label: `本周 · ${name}`.slice(0, 24), kind: 'period', window_seconds: 604800 });
+    const value = meter(entry, { id, label: msg(`本周 · ${name}`, `Weekly · ${name}`).slice(0, 24),
+      label_key: 'weekly', label_subject: name, kind: 'period', window_seconds: 604800 });
     if (value) meters.push(value);
   }
   const plan = response.subscription_type;

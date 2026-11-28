@@ -8,6 +8,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using Microsoft.Web.WebView2.Core;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Preview;
 
@@ -171,7 +172,7 @@ public static class WebCardPreviewRenderer
                 return new WebCardSnapshotResult(
                     null,
                     RuntimeUnavailable: true,
-                    ErrorMessage: probe.UnavailableReason ?? "未检测到 WebView2 运行时，已自动切换为只读源码查看。");
+                    ErrorMessage: probe.UnavailableReason ?? Loc.T("Chat.0315"));
             }
 
             if (WebPreviewRuntime.SkipNativeHostCreationForTests)
@@ -179,7 +180,7 @@ public static class WebCardPreviewRenderer
                 return new WebCardSnapshotResult(
                     null,
                     RuntimeUnavailable: false,
-                    ErrorMessage: "当前测试环境已跳过原生渲染宿主。");
+                    ErrorMessage: Loc.T("Preview.0155"));
             }
         }
 
@@ -298,7 +299,7 @@ public static class WebCardPreviewRenderer
         var dispatcher = Application.Current?.Dispatcher;
         if (dispatcher is null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
         {
-            return new WebCardSnapshotResult(null, ErrorMessage: "当前无可用 UI 调度器，无法生成内嵌预览。");
+            return new WebCardSnapshotResult(null, ErrorMessage: Loc.T("Preview.0156"));
         }
 
         byte[]? pngBytes;
@@ -317,12 +318,12 @@ public static class WebCardPreviewRenderer
         }
         catch (Exception exception)
         {
-            return new WebCardSnapshotResult(null, ErrorMessage: $"生成网页预览快照失败（{exception.GetType().Name}）。");
+            return new WebCardSnapshotResult(null, ErrorMessage: Loc.F("Preview.0157", exception.GetType().Name));
         }
 
         if (pngBytes is null || pngBytes.Length == 0)
         {
-            return new WebCardSnapshotResult(null, runtimeUnavailable, error ?? "网页预览快照为空。");
+            return new WebCardSnapshotResult(null, runtimeUnavailable, error ?? Loc.T("Preview.0158"));
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -336,7 +337,7 @@ public static class WebCardPreviewRenderer
 
         return bitmap is not null
             ? new WebCardSnapshotResult(bitmap)
-            : new WebCardSnapshotResult(null, ErrorMessage: "无法解码网页预览快照。");
+            : new WebCardSnapshotResult(null, ErrorMessage: Loc.T("Preview.0159"));
     }
 
     private static async Task<(byte[]? PngBytes, bool RuntimeUnavailable, string? Error)> RenderOnUiThreadAsync(
@@ -393,7 +394,7 @@ public static class WebCardPreviewRenderer
             var succeeded = await navTcs.Task.ConfigureAwait(true);
             if (!succeeded)
             {
-                return (null, false, "网页隔离预览加载失败，可切换查看源码或在独立窗口打开。");
+                return (null, false, Loc.T("Preview.0160"));
             }
 
             await Task.Delay(PaintSettleDelayMs, cancellationToken).ConfigureAwait(true);
@@ -405,7 +406,7 @@ public static class WebCardPreviewRenderer
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return (null, false, "网页预览渲染超时，可切换查看源码或在独立窗口打开。");
+            return (null, false, Loc.T("Preview.0161"));
         }
         catch (OperationCanceledException)
         {
@@ -414,7 +415,7 @@ public static class WebCardPreviewRenderer
         catch (Exception exception)
         {
             DisposeControllerUnsafe();
-            return (null, false, $"网页预览渲染异常（{exception.GetType().Name}）。");
+            return (null, false, Loc.F("Preview.0162", exception.GetType().Name));
         }
         finally
         {
@@ -471,7 +472,7 @@ public static class WebCardPreviewRenderer
             var environment = await CoreWebView2Environment.CreateAsync(browserExecutableFolder: null, userDataFolder: userDataFolder).ConfigureAwait(true);
             if (hostHwnd is null || hostHwnd.IsDisposed)
             {
-                return (null, false, "离屏预览宿主已关闭。");
+                return (null, false, Loc.T("Preview.0163"));
             }
 
             var controller = await environment.CreateCoreWebView2ControllerAsync(hostHwnd.Handle).ConfigureAwait(true);
@@ -493,12 +494,12 @@ public static class WebCardPreviewRenderer
         catch (WebView2RuntimeNotFoundException)
         {
             DisposeControllerUnsafe();
-            return (null, true, "当前系统未安装 Microsoft Edge WebView2 运行时，已自动切换为只读源码查看。");
+            return (null, true, Loc.T("Preview.0164"));
         }
         catch (Exception exception)
         {
             DisposeControllerUnsafe();
-            return (null, false, $"无法启动隔离预览渲染器（{exception.GetType().Name}）。");
+            return (null, false, Loc.F("Preview.0165", exception.GetType().Name));
         }
     }
 

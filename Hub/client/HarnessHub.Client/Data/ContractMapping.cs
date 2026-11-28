@@ -5,6 +5,7 @@ using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Collaboration;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Telemetry;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data;
 
@@ -15,7 +16,7 @@ namespace HarnessHub.Client.Data;
 /// </summary>
 public static class ContractMapping
 {
-    private const string ReporterSource = "接入方上报";
+    private static string ReporterSource => Loc.T("Ui.0042");
 
     private static readonly Color[][] MemberColors =
     [
@@ -136,7 +137,7 @@ public static class ContractMapping
 
         if (runs.Any(run => run.IsUnavailable))
         {
-            return (Presence.Unavailable, $"暂时联系不上 · {primary.UpdatedText}");
+            return (Presence.Unavailable, Loc.F("Ui.0043", primary.UpdatedText));
         }
 
         // Presence follows what was reported: a run that reports idle / done is not shown as working.
@@ -200,7 +201,7 @@ public static class ContractMapping
         {
             Model = new RuntimeModel { Basis = ModelBasis.Unknown },
             Reasoning = new RuntimeReasoning { Basis = ReasoningBasis.Unknown },
-            Activity = new RuntimeActivity { State = ActivityFromExecution(executionState), Summary = "还没有收到运行报告" },
+            Activity = new RuntimeActivity { State = ActivityFromExecution(executionState), Summary = Loc.T("Ui.0044") },
             Context = new RuntimeContext
             {
                 UsedTokens = unknown,
@@ -271,7 +272,7 @@ public static class ContractMapping
     private static MemberViewModel Stranger(Guid agentId, string? name)
     {
         var colors = MemberColors[Bucket(agentId, MemberColors.Length)];
-        return new MemberViewModel(string.IsNullOrWhiteSpace(name) ? "已离开的好友" : name, "好友", colors[0], colors[1], Presence.Idle, string.Empty, [])
+        return new MemberViewModel(string.IsNullOrWhiteSpace(name) ? Loc.T("Ui.0045") : name, Loc.T("Ui.0046"), colors[0], colors[1], Presence.Idle, string.Empty, [])
         {
             AgentId = agentId
         };
@@ -279,19 +280,19 @@ public static class ContractMapping
 
     public static (string StateText, TaskTone Tone, string NextStep) TaskState(TaskSummaryView task)
     {
-        var owner = task.OwnerName ?? "好友";
+        var owner = task.OwnerName ?? Loc.T("Ui.0046");
         return task.State switch
         {
-            "pending" => ("待开始", TaskTone.Active, task.BlockingReason ?? "等前置任务完成"),
-            "ready" when task.CurrentArtifactId is not null => ("成果已交", TaskTone.Review, "查看当前成果，满意后同意验收；需要修改可以直接在会话中说"),
-            "ready" => ("等人领取", TaskTone.Active, task.BlockingReason ?? "等好友领取"),
-            "running" => ("进行中", TaskTone.Active, task.BlockingReason ?? $"{owner} 正在做"),
-            "waiting" => ("等待回复", TaskTone.Active, task.BlockingReason ?? "等有人回答问题"),
-            "in_review" => ("等待验收", TaskTone.Review, "查看当前成果后决定是否同意验收"),
-            "blocked" => ("受阻", TaskTone.Blocked, task.BlockingReason ?? "需要有人处理阻塞"),
-            "failed" => ("失败", TaskTone.Blocked, task.BlockingReason ?? "可以重试或取消"),
-            "completed" => ("已完成", TaskTone.Done, "已完成"),
-            "canceled" => ("已取消", TaskTone.Cancelled, "已取消"),
+            "pending" => (Loc.T("Ui.0047"), TaskTone.Active, task.BlockingReason ?? Loc.T("Ui.0048")),
+            "ready" when task.CurrentArtifactId is not null => (Loc.T("Ui.0049"), TaskTone.Review, Loc.T("Ui.0050")),
+            "ready" => (Loc.T("Ui.0051"), TaskTone.Active, task.BlockingReason ?? Loc.T("Ui.0052")),
+            "running" => (Loc.T("Ui.0053"), TaskTone.Active, task.BlockingReason ?? Loc.F("Ui.0054", owner)),
+            "waiting" => (Loc.T("Ui.0055"), TaskTone.Active, task.BlockingReason ?? Loc.T("Ui.0056")),
+            "in_review" => (Loc.T("Ui.0057"), TaskTone.Review, Loc.T("Ui.0058")),
+            "blocked" => (Loc.T("Ui.0059"), TaskTone.Blocked, task.BlockingReason ?? Loc.T("Ui.0060")),
+            "failed" => (Loc.T("Ui.0061"), TaskTone.Blocked, task.BlockingReason ?? Loc.T("Ui.0062")),
+            "completed" => (Loc.T("Ui.0063"), TaskTone.Done, Loc.T("Ui.0063")),
+            "canceled" => (Loc.T("Ui.0064"), TaskTone.Cancelled, Loc.T("Ui.0064")),
             _ => (task.State, TaskTone.Active, task.BlockingReason ?? string.Empty)
         };
     }
@@ -299,21 +300,21 @@ public static class ContractMapping
     /// <summary>Fills an expanded task card from the task detail.</summary>
     public static void ApplyDetail(TaskCardViewModel card, TaskDetailView detail, Func<Guid, MemberViewModel?> findMember)
     {
-        card.Goal = string.IsNullOrWhiteSpace(detail.Description) ? "没有填写描述" : detail.Description;
+        card.Goal = string.IsNullOrWhiteSpace(detail.Description) ? Loc.T("Ui.0065") : detail.Description;
         card.Acceptance = detail.Acceptance.Select(criterion => criterion.Text).ToList();
 
         // Exact current artifact only; an older one never stands in for it.
         var artifact = detail.Artifacts.FirstOrDefault(item => item.ArtifactId == detail.Task.CurrentArtifactId);
         card.ArtifactText = artifact is not null
-            ? $"{Short(artifact.RevisionDigest)} · {artifact.Location} · 接入端报告，平台未运行测试"
-            : detail.Task.CurrentArtifactId is not null ? "当前成果信息不可用" : "还没有提交成果";
+            ? Loc.F("Ui.0066", Short(artifact.RevisionDigest), artifact.Location)
+            : detail.Task.CurrentArtifactId is not null ? Loc.T("Ui.0067") : Loc.T("Ui.0068");
         card.ReportSummary = artifact is null ? null
-            : artifact.Summary is { Length: > 0 } summary ? summary : "没有写报告说明";
+            : artifact.Summary is { Length: > 0 } summary ? summary : Loc.T("Ui.0069");
         card.OpenItems = artifact?.OpenItems ?? [];
         card.ReviewText = detail.Reviews.OrderByDescending(review => review.CreatedAt).FirstOrDefault() is { } review
-            ? $"{findMember(review.ReviewerAgentId)?.Name ?? "好友"}{(review.SelfReview ? "（自查）" : string.Empty)}：{VerdictLabel(review)}（{review.Findings.Count} 条发现）"
-            : "还没有评审";
-        card.ApprovalText = ApprovalText(detail.ExecutionApprovals, id => findMember(id)?.Name ?? "已离开的好友");
+            ? Loc.F("Ui.0071", findMember(review.ReviewerAgentId)?.Name ?? Loc.T("Ui.0046"), (review.SelfReview ? Loc.T("Ui.0070") : string.Empty), VerdictLabel(review), review.Findings.Count)
+            : Loc.T("Ui.0072");
+        card.ApprovalText = ApprovalText(detail.ExecutionApprovals, id => findMember(id)?.Name ?? Loc.T("Ui.0045"));
     }
 
     /// <summary>The latest execution go-ahead in words; null when the legacy task never needed one.</summary>
@@ -327,33 +328,33 @@ public static class ContractMapping
         var executor = latest.ExecutorName ?? nameOf(latest.ExecutorAgentId);
         return latest.State switch
         {
-            ExecutionApprovalStates.Pending => $"{executor} 申请开始执行，等你批准",
-            ExecutionApprovalStates.Approved when latest.Source == ExecutionApprovalSources.Proposal => $"同意提案时已允许 {executor} 开始执行",
-            ExecutionApprovalStates.Approved => $"已批准 {executor} 开始执行",
-            ExecutionApprovalStates.Rejected => $"没有批准 {executor} 开始执行",
-            ExecutionApprovalStates.Withdrawn => $"{executor} 撤回了开始执行的申请",
-            _ => "开始执行的申请已随任务结束关闭"
+            ExecutionApprovalStates.Pending => Loc.F("Ui.0073", executor),
+            ExecutionApprovalStates.Approved when latest.Source == ExecutionApprovalSources.Proposal => Loc.F("Ui.0074", executor),
+            ExecutionApprovalStates.Approved => Loc.F("Ui.0075", executor),
+            ExecutionApprovalStates.Rejected => Loc.F("Ui.0076", executor),
+            ExecutionApprovalStates.Withdrawn => Loc.F("Ui.0077", executor),
+            _ => Loc.T("Ui.0078")
         };
     }
 
     private static string VerdictLabel(ReviewView review) => review.State switch
     {
-        "approved" => "已批准",
-        "changes_requested" => "需修改",
-        "pending" => "等待评审",
-        "superseded" => "针对旧版本，已失效",
+        "approved" => Loc.T("Ui.0079"),
+        "changes_requested" => Loc.T("Ui.0080"),
+        "pending" => Loc.T("Ui.0081"),
+        "superseded" => Loc.T("Ui.0082"),
         var state => state
     };
 
     public static string PermissionLabel(string permission) => permission switch
     {
-        "messages.send" => "在群里发言",
-        "runs.execute" => "执行工具操作（可发起工具审批）",
-        "tasks.create" => "创建任务（旧功能，已停用）",
-        "tasks.delegate" => "转交任务（旧功能，已停用）",
-        "tasks.finalize" => "判定任务完成（旧功能，已停用）",
-        "tasks.control" => "取消 / 重试任务（旧功能，已停用）",
-        "reviews.submit" => "提交评审（旧功能，已停用）",
+        "messages.send" => Loc.T("Ui.0083"),
+        "runs.execute" => Loc.T("Ui.0084"),
+        "tasks.create" => Loc.T("Ui.0085"),
+        "tasks.delegate" => Loc.T("Ui.0086"),
+        "tasks.finalize" => Loc.T("Ui.0087"),
+        "tasks.control" => Loc.T("Ui.0088"),
+        "reviews.submit" => Loc.T("Ui.0089"),
         _ => permission
     };
 
@@ -368,7 +369,7 @@ public static class ContractMapping
             return displayName;
         }
 
-        return role.Length == 0 ? "无" : "未知角色";
+        return role.Length == 0 ? Loc.T("Ui.0090") : Loc.T("Ui.0091");
     }
 
     private static string Short(string digest) => digest.Length > 7 ? digest[..7] : digest;

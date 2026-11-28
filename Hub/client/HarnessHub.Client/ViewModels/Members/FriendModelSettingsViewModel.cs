@@ -7,6 +7,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -28,7 +29,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
     private FriendConnectorChoice? selectedConnector;
     private FriendModelChoice? selectedModel;
     private FriendEffortChoice? selectedEffort;
-    private string status = "打开好友设置后读取接收端模型。";
+    private string status = Loc.T("Settings.0246");
     private string? error;
     private string? requestSignature;
     private string requestKey = Guid.NewGuid().ToString("N");
@@ -68,7 +69,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(SelectedModel));
             OnPropertyChanged(nameof(SelectedEffort));
             OnPropertyChanged(nameof(RequestedText));
-            Status = value is null ? "先选择要调整的接入端。" : "正在读取允许的模型…";
+            Status = value is null ? Loc.T("Settings.0247") : Loc.T("Settings.0248");
             Changed();
             if (opened && value is not null) _ = RefreshAsync();
         }
@@ -113,7 +114,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
     public string Status { get => status; private set => SetProperty(ref status, value); }
     public string? Error { get => error; private set => SetProperty(ref error, value); }
     public string RequestedText => snapshot?.Desired is { } desired
-        ? $"已请求：{ModelLabel.Of(desired.Provider, desired.ModelId)} · {EffortName(desired.ReasoningEffort)}" : "尚未在 Hub 选择模型。";
+        ? Loc.F("Settings.0249", ModelLabel.Of(desired.Provider, desired.ModelId), EffortName(desired.ReasoningEffort)) : Loc.T("Settings.0250");
 
     public async Task OpenAsync(Guid agentId, Guid? teamId)
     {
@@ -122,7 +123,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         currentAgentId = agentId;
         currentTeamId = teamId;
         loadingConnectors = true;
-        Status = "正在读取这位好友的接入端…";
+        Status = Loc.T("Settings.0251");
         Changed();
         var owner = epoch;
         try
@@ -142,7 +143,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
             loadingConnectors = false;
             // Never choose the most recently seen connector when there are multiple instances.
             if (Connectors.Count == 1) SelectedConnector = Connectors[0];
-            else Status = Connectors.Count == 0 ? "这位好友还没有可用的接入端。" : "先选择要调整的接入端。";
+            else Status = Connectors.Count == 0 ? Loc.T("Settings.0252") : Loc.T("Settings.0247");
             timer.Start();
             Changed();
         }
@@ -150,7 +151,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         {
             if (!Current(owner)) return;
             loadingConnectors = false;
-            Status = "未能读取接入端，请重新打开好友设置。";
+            Status = Loc.T("Settings.0253");
             Error = UiError.From(exception).Message;
             Changed();
         }
@@ -196,7 +197,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
                 }
                 else
                 {
-                    Status = active.Count == 0 ? "这位好友还没有可用的接入端。" : "先选择要调整的接入端。";
+                    Status = active.Count == 0 ? Loc.T("Settings.0252") : Loc.T("Settings.0247");
                 }
                 Changed();
             }
@@ -251,7 +252,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         {
             if (!Current(owner) || sequence != readSequence) return;
             Error = UiError.From(exception).Message;
-            Status = "暂时无法确认接收端模型状态。";
+            Status = Loc.T("Settings.0254");
             // A failed refresh cannot leave a formerly online snapshot writable.
             if (snapshot is not null) snapshot = snapshot with { Online = false };
         }
@@ -275,7 +276,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         submitting = true;
         readSequence++; // Queries started before submission cannot replace the resulting revision.
         Error = null;
-        Status = "正在提交模型选择…";
+        Status = Loc.T("Settings.0255");
         Changed();
         try
         {
@@ -289,8 +290,8 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         {
             if (!Current(owner)) return;
             var failure = UiError.From(exception);
-            Error = failure.IsVersionConflict ? "模型目录或选择刚刚更新，请刷新后重新决定。" : failure.Message;
-            Status = "未确认这次请求，请刷新状态后再决定。";
+            Error = failure.IsVersionConflict ? Loc.T("Settings.0256") : failure.Message;
+            Status = Loc.T("Settings.0257");
             if (snapshot is not null) snapshot = snapshot with { Online = false };
         }
         finally
@@ -334,33 +335,33 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
 
     private static string StatusOf(ReceiverModelSettingsView view)
     {
-        if (!view.Online) return "接收端已离线，暂不能应用模型选择。";
+        if (!view.Online) return Loc.T("Settings.0258");
         if (view.Desired is not { } desired) return view.Catalog is null || view.Catalog.Models.Count == 0
-            ? "接收端尚未提供可调模型，请先在接收端配置允许目录。" : "选择模型与思考级别后应用。";
+            ? Loc.T("Settings.0259") : Loc.T("Settings.0260");
         var receipt = view.Receipt;
         if (view.ReceiverInstanceId is null || receipt is null || receipt.Revision != view.Revision || desired.Revision != view.Revision
             || receipt.ModelId != desired.ModelId || receipt.Provider != desired.Provider || receipt.ReasoningEffort != desired.ReasoningEffort)
-            return "请求已保存，等待接收端确认应用。";
-        var counts = $"已应用 {receipt.AppliedRoutes} 个会话，等待 {receipt.PendingRoutes} 个。";
+            return Loc.T("Settings.0261");
+        var counts = Loc.F("Settings.0262", receipt.AppliedRoutes, receipt.PendingRoutes);
         return receipt.State switch
         {
-            "applied" when receipt.AppliedRoutes > 0 && receipt.PendingRoutes == 0 => $"接收端已确认：已应用到全部 {receipt.AppliedRoutes} 个会话。",
-            "deferred" => $"正在回复，回复结束后应用。{counts}",
-            "applying" => $"接收端正在应用。{counts}",
-            "pending" when receipt.AppliedRoutes == 0 && receipt.PendingRoutes == 0 => "等待首次会话，尚未确认实际应用。",
-            "pending" => $"等待接收端应用。{counts}",
-            "failed" => $"接收端应用失败：{FailureName(receipt.ErrorCode)}。{counts}",
-            _ => "请求已保存，等待接收端确认应用。"
+            "applied" when receipt.AppliedRoutes > 0 && receipt.PendingRoutes == 0 => Loc.F("Settings.0263", receipt.AppliedRoutes),
+            "deferred" => Loc.F("Settings.0264", counts),
+            "applying" => Loc.F("Settings.0265", counts),
+            "pending" when receipt.AppliedRoutes == 0 && receipt.PendingRoutes == 0 => Loc.T("Settings.0266"),
+            "pending" => Loc.F("Settings.0267", counts),
+            "failed" => Loc.F("Settings.0268", FailureName(receipt.ErrorCode), counts),
+            _ => Loc.T("Settings.0261")
         };
     }
 
     private static string FailureName(string? code) => code switch
     {
-        "unsupported" => "原生会话不支持此设置", "native_rejected" => "原生会话拒绝了选择",
-        "unconfirmed" => "未得到一致的原生回执", "catalog_changed" => "允许目录已更新", _ => "接收端暂不可用"
+        "unsupported" => Loc.T("Chat.0462"), "native_rejected" => Loc.T("Chat.0463"),
+        "unconfirmed" => Loc.T("Chat.0464"), "catalog_changed" => Loc.T("Settings.0269"), _ => Loc.T("Chat.0466")
     };
 
-    private static string EffortName(string? value) => value switch { null => "无可调思考级别", "" => "提供方默认", _ => value };
+    private static string EffortName(string? value) => value switch { null => Loc.T("Settings.0270"), "" => Loc.T("Settings.0271"), _ => value };
 
     private void Changed()
     {
@@ -387,5 +388,5 @@ public sealed record FriendModelChoice(ReceiverModelOption Option)
 
 public sealed record FriendEffortChoice(string Value)
 {
-    public string DisplayName => Value.Length == 0 ? "提供方默认" : Value;
+    public string DisplayName => Value.Length == 0 ? Loc.T("Settings.0271") : Value;
 }

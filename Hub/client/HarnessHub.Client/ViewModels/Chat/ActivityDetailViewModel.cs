@@ -3,6 +3,7 @@ using System.Windows.Input;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -77,10 +78,10 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
     public string TurnIcon => IsResume ? "Play" : "Stop";
     public string TurnText => Turn switch
     {
-        MemberTurnAction.Stopping => "停止请求中…",
-        MemberTurnAction.Resume => "继续执行",
-        MemberTurnAction.Resuming => "继续已发送…",
-        _ => "停止执行"
+        MemberTurnAction.Stopping => Loc.T("Chat.0085"),
+        MemberTurnAction.Resume => Loc.T("Chat.0086"),
+        MemberTurnAction.Resuming => Loc.T("Chat.0087"),
+        _ => Loc.T("Chat.0088")
     };
     public string TurnTip { get; private set; } = string.Empty;
     /// <summary>The last stop / continue of this friend failed (from the conversation's turn controls).</summary>
@@ -95,8 +96,8 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
         IsThinking = entry is not null;
         IsRetrying = entry?.Retrying == true;
         var paused = entry is null && Member.Receiver.IsPaused;
-        StateText = entry is null ? paused ? "已暂停" : "已停止" : entry.Retrying ? "连不上服务，重试中" : "思考中";
-        TitleState = entry is null ? paused ? "已暂停" : "已停止" : entry.Retrying ? "重试中" : "正在执行";
+        StateText = entry is null ? paused ? Loc.T("Member.0063") : Loc.T("Chat.0083") : entry.Retrying ? Loc.T("Member.0077") : Loc.T("Usage.0031");
+        TitleState = entry is null ? paused ? Loc.T("Member.0063") : Loc.T("Chat.0083") : entry.Retrying ? Loc.T("Chat.0089") : Loc.T("Chat.0090");
         if (entry?.Since is { } since) ElapsedText = WorkText.Duration(now - since);
         RefreshStop();
 
@@ -104,15 +105,15 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
         var step = plan?.Current is { IsActive: true } current ? current : null;
         StepBadge = step is null ? null : $"Step {step.Index} of {step.Total}";
         StepText = step?.Text;
-        PlanText = plan is { HasPlan: true } ? $"任务清单 {plan.ProgressText} · {plan.StateText}" : null;
+        PlanText = plan is { HasPlan: true } ? Loc.F("Chat.0091", plan.ProgressText, plan.StateText) : null;
         // No step in progress: the newest timeline (a finished last step keeps receiving activity).
         var source = step ?? plan?.LatestTimeline;
         var running = source?.Items.LastOrDefault(item => item.IsRunning);
         foreach (var item in source?.Items ?? []) item.Tick(now);
         ActivityIcon = running?.KindIcon ?? "Activity";
         ActivityLabel = running is null ? null
-            : $"{running.KindLabel} · {running.StatusLabel} · 已运行 {running.DurationText}"
-              + (source!.RunningCount > 1 ? $" · 另有 {source.RunningCount - 1} 项运行中" : string.Empty);
+            : Loc.F("Chat.0092", running.KindLabel, running.StatusLabel, running.DurationText)
+              + (source!.RunningCount > 1 ? Loc.F("Chat.0093", source.RunningCount - 1) : string.Empty);
         ActivityText = running is null ? null : running.HasCommand ? running.Command : running.ActivityTitle ?? running.Title;
         OnPropertyChanged(string.Empty);
         Mirror(now);
@@ -147,15 +148,14 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
         (Turn, CanToggle) = membership is { } member && controls is { } turn ? turn.TurnFor(member) : (MemberTurnAction.None, false);
         TurnTip = Turn switch
         {
-            MemberTurnAction.Stop when CanToggle => $"停止 {Name} 当前这一轮执行，之后可以继续",
-            MemberTurnAction.Stop => controls?.IsBusy == true ? "正在发送…" : "这一轮已停止或接入端暂时无法停止",
-            MemberTurnAction.Stopping => "已请求停止，等待接入端确认",
-            MemberTurnAction.Resume => CanToggle ? $"继续 {Name} 已暂停的会话" : "已暂停，当前暂不可继续",
-            MemberTurnAction.Resuming => "继续已发送，等待回应",
-            _ => IsThinking ? $"{Name} 的接入端暂不支持停止当前执行" : $"{Name} 当前没有在执行"
+            MemberTurnAction.Stop when CanToggle => Loc.F("Chat.0094", Name),
+            MemberTurnAction.Stop => controls?.IsBusy == true ? Loc.T("Settings.0005") : Loc.T("Chat.0095"),
+            MemberTurnAction.Stopping => Loc.T("Chat.0076"),
+            MemberTurnAction.Resume => CanToggle ? Loc.F("Chat.0077", Name) : Loc.T("Chat.0078"),
+            MemberTurnAction.Resuming => Loc.T("Chat.0071"),
+            _ => IsThinking ? Loc.F("Chat.0096", Name) : Loc.F("Chat.0097", Name)
         };
-        var label = target?.Label ?? Name;
-        TurnError = controls?.Error is { } error && error.StartsWith(label + "：", StringComparison.Ordinal) ? error : null;
+        TurnError = controls?.ErrorFor(membership);
         System.Windows.Input.CommandManager.InvalidateRequerySuggested();
     }
 

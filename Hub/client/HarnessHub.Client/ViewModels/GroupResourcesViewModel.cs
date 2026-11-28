@@ -6,6 +6,7 @@ using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Resources;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -56,8 +57,8 @@ public sealed class GroupResourcesViewModel : ObservableObject
 
     public string? Folder => remoteSource?.Root ?? folder;
     public bool IsRemote => remoteSource is not null;
-    public string TreeHint => IsRemote ? "接入端文件只读浏览；双击文件预览，右键可复制远端路径。" : "拖拽文件或文件夹到输入框即可 @ 提及；双击文件打开，右键可显示或复制路径。";
-    public string FolderHint => IsRemote ? "接入端实际路径，可选中后 Ctrl+C 复制；文件在下方展开或只读预览。" : "双击或按 Enter 打开文件夹；选中文字后 Ctrl+C 复制";
+    public string TreeHint => IsRemote ? Loc.T("Shell.0004") : Loc.T("Shell.0005");
+    public string FolderHint => IsRemote ? Loc.T("Shell.0006") : Loc.T("Shell.0007");
     public string? TreeNotice => remoteSource?.Unavailable ?? remoteSource?.Notice;
 
     public bool HasFolder => Folder is not null;
@@ -66,11 +67,11 @@ public sealed class GroupResourcesViewModel : ObservableObject
 
     public string? Branch => branch;
 
-    public string BranchText => Branch is null ? "默认分支未填写" : $"默认分支 {Branch}";
+    public string BranchText => Branch is null ? Loc.T("Shell.0008") : Loc.F("Shell.0009", Branch);
 
     public bool FolderExists => !IsRemote && Folder is not null && Directory.Exists(Folder);
 
-    public string FolderStatus => IsRemote ? TreeNotice ?? "接入端的实际工作区（只读浏览）" : Folder is null ? string.Empty : FolderExists ? "这台电脑上能找到这个文件夹" : "这台电脑上找不到这个文件夹";
+    public string FolderStatus => IsRemote ? TreeNotice ?? Loc.T("Shell.0010") : Folder is null ? string.Empty : FolderExists ? Loc.T("Shell.0011") : Loc.T("Shell.0012");
 
     public ObservableCollection<ArtifactEntry> Artifacts { get; } = [];
 
@@ -147,7 +148,7 @@ public sealed class GroupResourcesViewModel : ObservableObject
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             if (generation != folderGeneration) return;
-            TreeError = IsRemote ? exception.Message : "任务目录不存在或无法访问，请检查原路径。";
+            TreeError = IsRemote ? exception.Message : Loc.T("Shell.0013");
         }
         if (generation == folderGeneration)
         {
@@ -205,8 +206,8 @@ public sealed class GroupResourcesViewModel : ObservableObject
                 FileTree.Clear();
                 treeLoaded = false;
                 TreeError = IsRemote ? exception.Message : exception is DirectoryNotFoundException
-                    ? "群文件夹已不存在或暂时无法访问，请检查路径后刷新，或在“编辑群信息”里更换文件夹。"
-                    : "读不了这个文件夹的内容，请检查访问权限后刷新。";
+                    ? Loc.T("Shell.0014")
+                    : Loc.T("Shell.0015");
             }
         }
         finally
@@ -328,11 +329,11 @@ public sealed record ArtifactEntry(string TaskTitle, string Revision, string Loc
 
     public bool CanOpen => FullPath is not null;
 
-    public string TimeText => CreatedAt.ToLocalTime().ToString(CreatedAt.ToLocalTime().Date == DateTime.Today ? "HH:mm" : "M月d日 HH:mm");
+    public string TimeText => CreatedAt.ToLocalTime().ToString(CreatedAt.ToLocalTime().Date == DateTime.Today ? "HH:mm" : Loc.T("Usage.0048"));
 
     public string Detail => EvidenceCount > 0
-        ? $"{Revision} · 附 {EvidenceCount} 项检查记录 · 接入端报告，平台未运行测试"
-        : $"{Revision} · 接入端报告，平台未运行测试";
+        ? Loc.F("Shell.0016", Revision, EvidenceCount)
+        : Loc.F("Shell.0017", Revision);
 
     public override string ToString() => $"{TaskTitle}，{Location}，{Detail}";
 }

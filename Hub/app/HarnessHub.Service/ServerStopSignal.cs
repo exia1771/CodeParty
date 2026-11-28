@@ -19,7 +19,8 @@ internal sealed class ServerStopSignal(ServerSettings settings, IHostApplication
 
     public static int RequestStop(string directory)
     {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Use the platform service manager or SIGTERM.");
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException(
+            ServiceText.Pick("请使用系统服务管理器或发送 SIGTERM 停止服务。", "Use the platform service manager or SIGTERM."));
         try
         {
             using var signal = EventWaitHandle.OpenExisting(Name(directory));
@@ -28,7 +29,9 @@ internal sealed class ServerStopSignal(ServerSettings settings, IHostApplication
         }
         catch (WaitHandleCannotBeOpenedException)
         {
-            Console.Error.WriteLine("No server in this logon session owns that data directory. Installed Windows services must be stopped through the service manager.");
+            Console.Error.WriteLine(ServiceText.Pick(
+                "当前登录会话中没有负责该数据目录的服务进程。已安装的 Windows 服务必须通过系统服务管理器停止。",
+                "No server in this logon session owns that data directory. Installed Windows services must be stopped through the service manager."));
             return 2;
         }
     }

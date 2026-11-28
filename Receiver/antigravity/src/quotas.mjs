@@ -6,12 +6,15 @@ import { stat } from 'node:fs/promises';
 import { devNull } from 'node:os';
 import path from 'node:path';
 import { nativeCommand } from '../../common/native-command.mjs';
+import { msg } from '../../common/locale.mjs';
 import { antigravityEnvironment } from './native/environment.mjs';
 
 const fault = (code = 'unavailable') => Object.assign(new Error('QUOTA_REFRESH_FAILED'), { code });
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const WINDOWS = { '5h': { label: '5 小时', kind: 'window', seconds: 18000 },
-  weekly: { label: '本周', kind: 'period', seconds: 604800 } };
+const WINDOWS = {
+  '5h': { get label() { return msg('5 小时', '5h'); }, kind: 'window', seconds: 18000 },
+  weekly: { get label() { return msg('本周', 'Weekly'); }, kind: 'period', seconds: 604800 },
+};
 const GROUP_LABELS = new Map([['Gemini Models', 'Gemini'], ['Claude and GPT models', 'Claude/GPT']]);
 const errors = value => /\b401\b|\b403\b|not logged in|not signed in|signed out|unauth|authentication required|sign.in required/i.test(value) ? 'unauthorized'
   : /\b429\b|rate.limit|too many requests/i.test(value) ? 'rate_limited'
@@ -44,7 +47,8 @@ function creditsMeter(response) {
     } else if (typeof value === 'string' && /^-?\d{1,18}(?:\.\d{1,12})?$/.test(value)) remaining = value;
     else throw fault();
   }
-  return { id: 'antigravity_ai_credits', label: 'AI 积分', kind: 'credits', unit: 'credits', unit_label: '积分',
+  return { id: 'antigravity_ai_credits', label: msg('AI 积分', 'AI Credits'), label_key: 'ai_credits',
+    kind: 'credits', unit: 'credits', unit_label: msg('积分', 'credits'),
     quality: 'reported', ...(remaining !== undefined ? { remaining } : {}) };
 }
 
@@ -73,9 +77,14 @@ export function antigravityQuotaSnapshot(response, creditsResponse, now = new Da
           || !Number.isFinite(Date.parse(bucket.reset_time))) throw fault();
         resets = new Date(bucket.reset_time).toISOString();
       }
-      const label = GROUP_LABELS.get(group.name) ?? (bucket.id === 'gemini-argon-wtu-weekly' ? 'Argon' : '模型额度');
+      const subject = GROUP_LABELS.get(group.name) ?? (bucket.id === 'gemini-argon-wtu-weekly' ? 'Argon' : null);
+      const label = subject ?? msg('模型额度', 'Model quota');
+      const labelKey = subject
+        ? (bucket.window === '5h' ? 'group_five_hours' : 'group_weekly')
+        : (bucket.window === '5h' ? 'model_quota_five_hours' : 'model_quota_weekly');
       meters.push({ id: `antigravity_${createHash('sha256').update(bucket.id).digest('hex').slice(0, 20)}`,
-        label: `${label} · ${window.label}`, kind: window.kind, unit: 'percent', quality: 'reported',
+        label: `${label} · ${window.label}`, label_key: labelKey, ...(subject ? { label_subject: subject } : {}),
+        kind: window.kind, unit: 'percent', quality: 'reported',
         window_seconds: window.seconds,
         ...(fraction != null ? { remaining: (fraction * 100).toFixed(12).replace(/\.?0+$/, '') || '0' } : {}),
         ...(resets ? { resets_at: resets } : {}) });

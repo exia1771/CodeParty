@@ -3,6 +3,7 @@ using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -20,21 +21,21 @@ public sealed class ReceiverEventFailureRow : ObservableObject
         this.retry = retry;
         RetryCommand = new RelayCommand(() => _ = RetryAsync(), () => CanRetry);
     }
-    public string Title => $"{View.AgentName} · 事件处理失败";
-    public string Detail => View.RetryEventId is not null ? "已重新投递"
-        : $"会话上下文已过期，已停止自动重试（{View.Attempts} 次）。";
+    public string Title => Loc.F("Member.0092", View.AgentName);
+    public string Detail => View.RetryEventId is not null ? Loc.T("Member.0093")
+        : Loc.F("Member.0094", View.Attempts);
     public string? CannotRetryReason => View.CanRetry || View.RetryEventId is not null ? null : View.CannotRetryReason switch
     {
-        "session_changed" => "原请求的会话已变更，请让好友重新提出请求。",
-        "new_question_required" => "原审批需要重新确认，请让好友重新提出请求。",
-        "receiver_unavailable" or "receiver_offline" => "接入端当前不可用，连接恢复后可再次核对。",
-        "session_closed" => "原会话已关闭，请先打开对应会话。",
-        "session_not_ready" => "原会话尚未就绪，恢复连接后可继续。",
-        "route_changed" => "好友的接入端已变更，请核对连接。",
-        "branch_deleted" => "原会话已删除，无法继续这个事件。",
-        "already_submitted" => "原事件已提交过结果，请先核对聊天记录。",
-        "source_unavailable" or "unsupported_event" => "原事件无法重新投递，请让好友重新提出请求。",
-        _ => "当前无法继续，请核对好友连接和原会话。"
+        "session_changed" => Loc.T("Member.0095"),
+        "new_question_required" => Loc.T("Member.0096"),
+        "receiver_unavailable" or "receiver_offline" => Loc.T("Member.0097"),
+        "session_closed" => Loc.T("Member.0098"),
+        "session_not_ready" => Loc.T("Member.0099"),
+        "route_changed" => Loc.T("Member.0100"),
+        "branch_deleted" => Loc.T("Member.0101"),
+        "already_submitted" => Loc.T("Member.0102"),
+        "source_unavailable" or "unsupported_event" => Loc.T("Member.0103"),
+        _ => Loc.T("Member.0104")
     };
     public bool CanRetry => View.CanRetry && View.ExpectedReceiverInstanceId is not null && available && !busy;
     public string? Error => error;
@@ -110,7 +111,7 @@ public sealed class ReceiverEventFailuresViewModel : ObservableObject
     }
     internal void NoteUnavailable()
     {
-        Status = Items.Count > 0 ? "暂时无法核对接入端，连接恢复后将刷新继续操作。" : null;
+        Status = Items.Count > 0 ? Loc.T("Member.0105") : null;
         foreach (var row in Items) row.SetAvailable(false);
     }
 }

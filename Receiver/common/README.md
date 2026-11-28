@@ -1,17 +1,17 @@
 # 公共连接器核心（`Receiver/common`）
 
-返回接收端总览：[../README.md](../README.md) ｜ 返回总入口：[../../README.md](../../README.md)
+**简体中文** ｜ [English](README.en.md) ｜ 返回接收端总览：[../README.md](../README.md) ｜ 返回总入口：[../../README.md](../../README.md)
 
-四个接收端（Codex app-server、Claude Code、Antigravity、DeepSeek Harness ACP）共用本目录的 Hub 编排核心 [`connector.mjs`](connector.mjs)（`createConnector` / `Connector`）。以下涉及命令均在 **`Receiver/` 组件目录**下执行（从源码根目录先 `cd Receiver`）。
+四个接收端（Codex app-server、Claude Code、Antigravity、DeepSeek Harness ACP）共用本目录的 Hub 编排核心 [`connector.mjs`](connector.mjs)（`createConnector` / `Connector`）。以下涉及的命令均在 **`Receiver/` 目录**下执行（从仓库根目录先 `cd Receiver`）。
 
-公共层负责：
+公共层统一负责：
 
 - 发现报到（`discovery.mjs`）、归属探测、租约获取与周期续租
 - Inbox 事件拉取、幂等去重、持久游标与 `inbox.ack`
 - 每路由（及独立分支会话）的输入队列、`active_turn`、停止控制与身份/目录/模型围栏
 - 动作输出结算（`act:<action_id>:<n>`）、未公开发言提醒与计划/后台任务完成后的同会话续跑
 - 工具审批卡生命周期与单次操作级聚合审批（`operation-approval.mjs`）
-- 会话工作台、实时活动流、Token 用量账本、费用估算与账号额度同步
+- 会话工作面板、实时活动流、Token 用量账本、费用估算与账号额度同步
 
 各 Harness 的原生协议差异仅在各自的 `src/native/runtime.mjs` 适配器与描述符中实现，公共核心不按 Harness 名称硬编码分支：
 
@@ -39,6 +39,7 @@
 | `endpoint-profile.mjs` | 接收端实例资料与已授权工作区根目录只读浏览同步。 |
 | `secret-redaction.mjs` | 汇集 Hub Token、Harness 密钥与敏感环境变量值，供工作面板和命令审查统一脱敏。 |
 | `clone-supervisor.mjs`、`clone-supervisor-bin.mjs` | 分支好友克隆自动领取与独立子进程/主目录启动器。 |
+| [`browser-preview/`](browser-preview/README.md) | 可选的本地 HTML 项目隔离浏览器预览引擎（基于 Playwright Core）。 |
 
 ## 回合延迟诊断日志
 
@@ -62,7 +63,7 @@
 node common/clone-supervisor-bin.mjs --config /path/to/clone-supervisor.json
 ```
 
-监管器在 Linux / WSL 下以 `0700` 创建状态目录与克隆主目录，以 `0600` 写入克隆配置与必要的认证文件副本（只复制认证与基础配置文件，不复制原生历史会话目录；配置文件中仅记录环境变量名）。
+监管器在 Linux / WSL2 下以 `0700` 创建状态目录与克隆主目录，以 `0600` 写入克隆配置与必要的认证文件副本（只复制认证与基础配置文件，不复制原生历史会话目录；配置文件中仅记录环境变量名）。
 
 ## 测试
 

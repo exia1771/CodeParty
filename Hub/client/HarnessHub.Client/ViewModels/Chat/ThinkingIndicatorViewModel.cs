@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows.Threading;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -196,19 +197,19 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
             var parts = new List<string>();
             if (started.Count > 0)
             {
-                parts.Add($"{Names(started)} 开始思考");
+                parts.Add(Loc.F("Chat.0496", Names(started)));
             }
 
             var replied = ended.Where(candidate => endedByMessage.Contains(candidate.AgentId)).ToList();
             var stopped = ended.Except(replied).ToList();
             if (replied.Count > 0)
             {
-                parts.Add($"{Names(replied)} 已回复");
+                parts.Add(Loc.F("Chat.0497", Names(replied)));
             }
 
             if (stopped.Count > 0)
             {
-                parts.Add($"{Names(stopped)} 思考结束");
+                parts.Add(Loc.F("Chat.0498", Names(stopped)));
             }
 
             foreach (var candidate in ended)
@@ -254,7 +255,7 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
             (candidate.ReportedAt is null || candidate.ReportedAt <= at));
     }
 
-    private static string State(Candidate candidate) => candidate.Retrying ? "连不上服务，重试中" : "思考中";
+    private static string State(Candidate candidate) => candidate.Retrying ? Loc.T("Member.0077") : Loc.T("Usage.0031");
 
     /// <summary>"甲、乙 思考中；丙 连不上服务，重试中" (no ticking seconds).</summary>
     private static string Grouped(IReadOnlyList<Candidate> list) => string.Join("；", list
@@ -266,14 +267,14 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
     {
         var names = list.Take(MaxNames).Select(candidate => candidate.Member.Name);
         var joined = string.Join("、", names);
-        return list.Count > MaxNames ? $"{joined} 等 {list.Count} 位好友" : joined;
+        return list.Count > MaxNames ? Loc.F("Chat.0499", joined, list.Count) : joined;
     }
 
     private static string Elapsed(TimeSpan elapsed)
     {
         var seconds = Math.Max(0, (long)elapsed.TotalSeconds);
         return seconds < 60
-            ? $"{seconds.ToString(CultureInfo.InvariantCulture)} 秒"
-            : $"{(seconds / 60).ToString(CultureInfo.InvariantCulture)} 分 {(seconds % 60).ToString(CultureInfo.InvariantCulture)} 秒";
+            ? Loc.F("Chat.0500", seconds.ToString(CultureInfo.InvariantCulture))
+            : Loc.F("Chat.0501", (seconds / 60).ToString(CultureInfo.InvariantCulture), (seconds % 60).ToString(CultureInfo.InvariantCulture));
     }
 }

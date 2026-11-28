@@ -6,6 +6,7 @@ using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -109,20 +110,20 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowsMessages));
     }
 
-    public string ScopeHint => "范围：所有会话分支 · 后台任务记录";
-    public string MessagesTabText => hasSearched ? $"消息 {Results.Count}{(HasMore ? "+" : string.Empty)}" : "消息";
-    public string BackgroundTabText => hasSearchedBackground ? $"后台任务 {BackgroundResults.Count}{(backgroundTruncated ? "+" : string.Empty)}" : "后台任务";
+    public string ScopeHint => Loc.T("Chat.0133");
+    public string MessagesTabText => hasSearched ? Loc.F("Chat.0134", Results.Count, (HasMore ? "+" : string.Empty)) : Loc.T("Ui.0011");
+    public string BackgroundTabText => hasSearchedBackground ? Loc.F("Chat.0135", BackgroundResults.Count, (backgroundTruncated ? "+" : string.Empty)) : Loc.T("Background.0032");
     public bool IsBackgroundSearching { get => isBackgroundSearching; private set { if (SetProperty(ref isBackgroundSearching, value)) BackgroundChanged(); } }
     public string? BackgroundError { get => backgroundError; private set => SetProperty(ref backgroundError, value); }
-    public string BackgroundStatus => IsBackgroundSearching ? "正在搜索后台任务…" : !hasSearchedBackground ? "搜索好友派出的帮手和后台命令：标题、说明 / 命令、结果、最近活动"
-        : BackgroundResults.Count == 0 ? "没有找到匹配的后台任务"
-        : $"已显示 {BackgroundResults.Count} 条后台任务" + (backgroundTruncated ? "，只列出最新的部分" : string.Empty);
+    public string BackgroundStatus => IsBackgroundSearching ? Loc.T("Chat.0136") : !hasSearchedBackground ? Loc.T("Chat.0137")
+        : BackgroundResults.Count == 0 ? Loc.T("Chat.0138")
+        : Loc.F("Chat.0139", BackgroundResults.Count) + (backgroundTruncated ? Loc.T("Chat.0140") : string.Empty);
     public ICommand RevealBackgroundHitCommand { get; }
 
     public ObservableCollection<MessageSearchHitViewModel> Results { get; } = [];
     public GroupViewModel? Conversation => group;
     public bool CanOpen => !disposed && group?.ProjectId is not null;
-    public string Title => group is null ? "搜索聊天记录" : $"搜索 · {group.Name}";
+    public string Title => group is null ? Loc.T("Chat.0141") : Loc.F("Chat.0142", group.Name);
     public string Query
     {
         get => query;
@@ -151,14 +152,14 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
     public bool HasNewer => newerCursor is not null;
     public bool HasContext => hitTarget is not null;
     public bool IsThread { get => isThread; private set => SetProperty(ref isThread, value); }
-    public string ContextTitle => (IsThread ? "历史位置 · 话题" : "历史位置") + (ContextBranchText is { } branch ? $" · {branch}" : string.Empty);
+    public string ContextTitle => (IsThread ? Loc.T("Chat.0143") : Loc.T("Chat.0144")) + (ContextBranchText is { } branch ? $" · {branch}" : string.Empty);
 
     /// <summary>"分支「X」（只读）" when the history shown belongs to a branch other than the active one.</summary>
     public string? ContextBranchText => (Root?.BranchId ?? ContextItems.FirstOrDefault()?.BranchId) is { } branch && group?.Branches is { } branches && !branches.IsActive(branch)
-        ? $"分支「{branches.TitleOf(branch) ?? "其他分支"}」，只读" : null;
-    public string HistoryTitle => $"{group?.Name} · {(IsThread ? "话题" : "历史消息")}";
-    public string ResultStatus => IsJumping ? "正在定位会话…" : IsSearching ? "正在搜索…" : !hasSearched ? "搜索当前会话全部公开正文，包含话题回复" :
-        Results.Count == 0 ? "没有找到匹配的消息" : $"已显示 {Results.Count} 条结果";
+        ? Loc.F("Chat.0145", branches.TitleOf(branch) ?? Loc.T("Conn.0002")) : null;
+    public string HistoryTitle => $"{group?.Name} · {(IsThread ? Loc.T("Chat.0146") : Loc.T("Chat.0147"))}";
+    public string ResultStatus => IsJumping ? Loc.T("Chat.0148") : IsSearching ? Loc.T("Chat.0149") : !hasSearched ? Loc.T("Chat.0150") :
+        Results.Count == 0 ? Loc.T("Chat.0151") : Loc.F("Chat.0152", Results.Count);
     public HistoryMessageViewModel? Root { get => root; private set => SetProperty(ref root, value); }
     public IReadOnlyList<HistoryMessageViewModel> ContextItems { get => contextItems; private set => SetProperty(ref contextItems, value); }
     /// <summary>Only the separate history view observes this, to locate the hit after layout.</summary>
@@ -275,10 +276,10 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
         var backgroundAffected = IsBackgroundSearching || BackgroundResults.Any(hit => hit.BranchId == branchId);
         if (IsBackgroundSearching) CancelBackground();
         foreach (var hit in BackgroundResults.Where(hit => hit.BranchId == branchId).ToArray()) BackgroundResults.Remove(hit);
-        if (backgroundAffected) BackgroundError = "会话已删除，相关后台任务结果已移除；可以重新搜索。";
+        if (backgroundAffected) BackgroundError = Loc.T("Chat.0153");
         BackgroundChanged();
         nextCursor = null;
-        if (affected) Error = "会话已删除，相关搜索结果已移除；可以重新搜索。";
+        if (affected) Error = Loc.T("Chat.0154");
         if (contextBranchId == branchId || Root?.BranchId == branchId || ContextItems.Any(item => item.BranchId == branchId)) Close();
         Changed();
     }
@@ -374,12 +375,12 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
             if (!Current() || request != jumpSerial) return false;
             if (branches.Branches.FirstOrDefault(item => item.BranchId == branchId) is not { } target || deletedBranches.Contains(branchId))
             {
-                fail("这个会话分支已不存在");
+                fail(Loc.T("Chat.0155"));
                 return false;
             }
             if (!branches.RequestSwitchCommand.CanExecute(target))
             {
-                fail("现在无法打开这个会话，请稍后重试");
+                fail(Loc.T("Chat.0156"));
                 return false;
             }
             // Browsing raises ViewedBranchChanged synchronously: hits are re-projected and stale navigation is cancelled.
@@ -448,7 +449,7 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
             if (Current())
             {
                 hasSearchedBackground = true;
-                BackgroundError = exception is NotImplementedException or NotSupportedException ? "这个版本的 Hub 还不能搜索后台任务" : DescribeError(exception);
+                BackgroundError = exception is NotImplementedException or NotSupportedException ? Loc.T("Chat.0157") : DescribeError(exception);
             }
         }
         finally { if (Current()) IsBackgroundSearching = false; BackgroundChanged(); }
@@ -645,23 +646,23 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
     }
     private static string? ValidationError(string value)
     {
-        if (string.IsNullOrWhiteSpace(value)) return "请输入正文关键词";
-        if (value.Length > 200) return "关键词最多 200 个字符";
+        if (string.IsNullOrWhiteSpace(value)) return Loc.T("Chat.0158");
+        if (value.Length > 200) return Loc.T("Chat.0159");
         for (var index = 0; index < value.Length; index++)
         {
-            if (value[index] == '\0') return "关键词含有不支持的字符";
-            if (char.IsHighSurrogate(value[index])) { if (++index >= value.Length || !char.IsLowSurrogate(value[index])) return "关键词含有不支持的字符"; }
-            else if (char.IsLowSurrogate(value[index])) return "关键词含有不支持的字符";
+            if (value[index] == '\0') return Loc.T("Chat.0160");
+            if (char.IsHighSurrogate(value[index])) { if (++index >= value.Length || !char.IsLowSurrogate(value[index])) return Loc.T("Chat.0160"); }
+            else if (char.IsLowSurrogate(value[index])) return Loc.T("Chat.0160");
         }
         return null;
     }
     private static string DescribeError(Exception exception) => exception is HarnessHubBusinessException business ? business.Code switch
     {
-        BusinessErrorCodes.NotFound or BusinessErrorCodes.Forbidden => "消息已不存在，或当前会话不可访问",
-        BusinessErrorCodes.InvalidCursor => "这页结果已不可用，请重新搜索或回到命中",
-        BusinessErrorCodes.ValidationError => "关键词不符合要求，请检查后重试",
-        _ => "暂时无法读取，请重试"
-    } : "暂时无法读取，请重试";
+        BusinessErrorCodes.NotFound or BusinessErrorCodes.Forbidden => Loc.T("Chat.0161"),
+        BusinessErrorCodes.InvalidCursor => Loc.T("Chat.0162"),
+        BusinessErrorCodes.ValidationError => Loc.T("Chat.0163"),
+        _ => Loc.T("Chat.0164")
+    } : Loc.T("Chat.0164");
     public void Dispose()
     {
         if (disposed) return;
@@ -683,14 +684,14 @@ public sealed class MessageSearchHitViewModel
         BranchId = hit.BranchId;
         IsOtherBranch = branches is not null && !branches.IsActive(hit.BranchId);
         BrowsesLocally = browsesLocally;
-        BranchName = hit.BranchId is { } branch ? branches?.TitleOf(branch) ?? "其他分支" : null;
+        BranchName = hit.BranchId is { } branch ? branches?.TitleOf(branch) ?? Loc.T("Conn.0002") : null;
         MessageId = hit.MessageId;
         ThreadId = hit.ThreadId;
         ProjectId = hit.ProjectId;
         IsReply = hit.ParentMessageId is not null;
         HasThread = IsReply || hit.HasThread || hit.ThreadReplyCount > 0;
         ThreadReplyCount = hit.ThreadReplyCount;
-        AuthorName = hit.AuthorName ?? (hit.AuthorAgentId is null ? "我" : "好友");
+        AuthorName = hit.AuthorName ?? (hit.AuthorAgentId is null ? Loc.T("Shell.0003") : Loc.T("Ui.0046"));
         TimeText = hit.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
         var start = Math.Clamp(hit.MatchStart, 0, hit.Excerpt.Length);
         var length = Math.Clamp(hit.MatchLength, 0, hit.Excerpt.Length - start);
@@ -712,19 +713,19 @@ public sealed class MessageSearchHitViewModel
     public bool CanJumpHere => !IsOtherBranch || BrowsesLocally;
     public bool OffersSwitch => IsOtherBranch && !BrowsesLocally;
     public string? BranchName { get; }
-    public string? BranchText => IsOtherBranch ? $"分支「{BranchName}」· {(BrowsesLocally ? "其他会话" : "其他会话 · 新窗口打开")}" : null;
-    public string JumpTip => IsOtherBranch ? $"打开分支「{BranchName}」并跳转（只改变你看到的会话，其他会话照常运行）" : "跳转到会话";
+    public string? BranchText => IsOtherBranch ? Loc.F("Chat.0167", BranchName, (BrowsesLocally ? Loc.T("Chat.0165") : Loc.T("Chat.0166"))) : null;
+    public string JumpTip => IsOtherBranch ? Loc.F("Chat.0168", BranchName) : Loc.T("Chat.0169");
     public Guid ThreadId { get; }
     public Guid ProjectId { get; }
     public bool IsReply { get; }
     public bool HasThread { get; }
     public int ThreadReplyCount { get; }
     public string ReplyCountText => ThreadReplyCount > 0 ? ThreadReplyCount.ToString(System.Globalization.CultureInfo.CurrentCulture) : string.Empty;
-    public string TopicTip => ThreadReplyCount > 0 ? $"查看话题，共 {ThreadReplyCount} 条回复" : "查看话题";
-    public string ReplyCountTip => ThreadReplyCount > 0 ? $"话题共 {ThreadReplyCount} 条回复" : "话题回复数未提供";
+    public string TopicTip => ThreadReplyCount > 0 ? Loc.F("Chat.0170", ThreadReplyCount) : Loc.T("Chat.0171");
+    public string ReplyCountTip => ThreadReplyCount > 0 ? Loc.F("Chat.0172", ThreadReplyCount) : Loc.T("Chat.0173");
     public string AuthorName { get; }
     public string TimeText { get; }
-    public string LocationText => IsReply ? "话题回复" : "聊天消息";
+    public string LocationText => IsReply ? Loc.T("Chat.0174") : Loc.T("Chat.0175");
     public string Before { get; }
     public string Match { get; }
     public string After { get; }
@@ -739,7 +740,7 @@ public sealed class HistoryMessageViewModel
         MessageId = message.MessageId;
         BranchId = message.BranchId;
         Body = message.Body;
-        AuthorName = message.AuthorName ?? (message.AuthorAgentId is null ? "我" : "好友");
+        AuthorName = message.AuthorName ?? (message.AuthorAgentId is null ? Loc.T("Shell.0003") : Loc.T("Ui.0046"));
         TimeText = message.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
         IsTarget = MessageId == target;
         CanOpenThread = message.ParentMessageId is null;
@@ -754,7 +755,7 @@ public sealed class HistoryMessageViewModel
     public bool IsTarget { get; }
     public bool CanOpenThread { get; }
     public IReadOnlyList<MessageAttachmentViewModel> Attachments { get; }
-    public string AccessibleName => $"{(IsTarget ? "定位消息，" : string.Empty)}{AuthorName}，{TimeText}，{Body}";
+    public string AccessibleName => $"{(IsTarget ? Loc.T("Chat.0176") : string.Empty)}{AuthorName}，{TimeText}，{Body}";
 }
 
 /// <summary>One 后台任务 search hit: plain excerpt segments (never parsed as markup), kind / owner / status / branch.</summary>
@@ -768,7 +769,7 @@ public sealed class BackgroundTaskSearchHitViewModel
         BranchId = hit.BranchId;
         IsOtherBranch = branches is not null && !branches.IsActive(hit.BranchId);
         BrowsesLocally = browsesLocally;
-        BranchName = branches?.TitleOf(hit.BranchId) ?? "其他分支";
+        BranchName = branches?.TitleOf(hit.BranchId) ?? Loc.T("Conn.0002");
         var kind = BackgroundTaskText.KindKey(hit.Kind);
         KindKey = kind;
         KindIcon = BackgroundTaskText.KindIcon(kind);
@@ -796,7 +797,7 @@ public sealed class BackgroundTaskSearchHitViewModel
     public bool BrowsesLocally { get; }
     public string BranchName { get; }
     /// <summary>Always shown: the branch the task ran in ("· 当前会话" when it is the viewed one).</summary>
-    public string BranchText => $"分支「{BranchName}」· " + (!IsOtherBranch ? "当前会话" : BrowsesLocally ? "其他会话" : "其他会话 · 新窗口打开");
+    public string BranchText => Loc.F("Chat.0177", BranchName) + (!IsOtherBranch ? Loc.T("Background.0001") : BrowsesLocally ? Loc.T("Chat.0165") : Loc.T("Chat.0166"));
     public string KindKey { get; }
     public string KindIcon { get; }
     public string KindLabel { get; }
@@ -811,7 +812,7 @@ public sealed class BackgroundTaskSearchHitViewModel
     public string Before { get; }
     public string Match { get; }
     public string After { get; }
-    public string RevealTip => !IsOtherBranch ? "在后台任务面板中查看" : BrowsesLocally
-        ? $"打开分支「{BranchName}」并查看这个后台任务（其他会话照常运行）" : $"在新窗口打开分支「{BranchName}」";
-    public string AccessibleName => $"{Title}，{OwnerLine}，{StatusText}{(IsLastKnown && StatusKey != BackgroundTaskText.Unconfirmed ? "（上次记录）" : string.Empty)}，{BranchText}，{TimeText}，{FieldLabel}：{Before}{Match}{After}";
+    public string RevealTip => !IsOtherBranch ? Loc.T("Chat.0178") : BrowsesLocally
+        ? Loc.F("Chat.0179", BranchName) : Loc.F("Chat.0180", BranchName);
+    public string AccessibleName => $"{Title}，{OwnerLine}，{StatusText}{(IsLastKnown && StatusKey != BackgroundTaskText.Unconfirmed ? Loc.T("Chat.0181") : string.Empty)}，{BranchText}，{TimeText}，{FieldLabel}：{Before}{Match}{After}";
 }

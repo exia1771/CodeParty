@@ -4,6 +4,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Decisions;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Decisions;
 
@@ -206,12 +207,12 @@ public sealed class DecisionPresetsViewModel : ObservableObject
         {
             var version = detail?.Version ?? 0;
             editor = new DecisionRuleSetEditorViewModel(
-                item is null ? "新建预设" : $"编辑预设 · {item.Name}",
+                item is null ? Loc.T("Decision.0020") : Loc.F("Decision.0021", item.Name),
                 hasName: true,
                 detail?.Name ?? string.Empty,
                 detail?.Rules ?? [],
                 detail?.Candidates ?? catalog.Candidates,
-                "可选择团队里的常驻好友（不含已归档好友和分支临时好友）。导入到群聊时会复制规则，之后修改预设不会影响已导入的群聊。",
+                Loc.T("Decision.0022"),
                 async (name, rules, key) =>
                 {
                     var command = new SaveDecisionPresetCommand { PresetId = target, ExpectedVersion = version, Name = name!, Rules = rules };
@@ -250,7 +251,7 @@ public sealed class DecisionPresetsViewModel : ObservableObject
         catch (Exception exception)
         {
             var failure = UiError.From(exception);
-            item.Error = failure.IsVersionConflict ? "这个预设刚刚被修改过，已刷新；确认内容后再删除。" : failure.Message;
+            item.Error = failure.IsVersionConflict ? Loc.T("Decision.0023") : failure.Message;
             if (failure.IsVersionConflict) _ = RefreshAsync();
         }
         finally
@@ -292,8 +293,8 @@ public sealed class DecisionPresetItem : ObservableObject
     public string Name => summary.Name;
     public int Version => summary.Version;
     public string CountText => summary.InvalidRuleCount > 0
-        ? $"{summary.RuleCount} 条规则 · {summary.InvalidRuleCount} 条不可用"
-        : $"{summary.RuleCount} 条规则";
+        ? Loc.F("Decision.0024", summary.RuleCount, summary.InvalidRuleCount)
+        : Loc.F("Decision.0025", summary.RuleCount);
     public bool HasInvalid => summary.InvalidRuleCount > 0;
     public ObservableCollection<DecisionRuleRow> Rules { get; } = [];
     public bool HasNoRules => detail is not null && Rules.Count == 0;
@@ -301,9 +302,9 @@ public sealed class DecisionPresetItem : ObservableObject
     public bool IsBusy => busy;
     public bool IsConfirmingDelete => confirming;
     public string DeleteKey { get; private set; } = NewDeleteKey();
-    public string HeaderAccessibleName => $"预设 {Name}，{CountText}，{(expanded ? "已展开" : "已收起")}";
-    public string EditAccessibleName => $"编辑预设 {Name}";
-    public string DeleteAccessibleName => $"删除预设 {Name}";
+    public string HeaderAccessibleName => Loc.F("Decision.0026", Name, CountText, (expanded ? Loc.T("Settings.0100") : Loc.T("Settings.0101")));
+    public string EditAccessibleName => Loc.F("Decision.0027", Name);
+    public string DeleteAccessibleName => Loc.F("Decision.0028", Name);
     public ICommand EditCommand { get; }
     public ICommand DeleteCommand { get; }
     public ICommand CancelDeleteCommand { get; }

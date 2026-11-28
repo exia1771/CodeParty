@@ -1,5 +1,6 @@
 <UserControl x:Class="HarnessHub.Client.Views.Chat.RouteModelPicker"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              x:Name="Root" FontFamily="{StaticResource Font.Ui}">
@@ -58,14 +59,14 @@
         </Border.Resources>
         <StackPanel Orientation="Horizontal">
             <Button x:Name="Pill" Style="{StaticResource ModelSegment}" Click="OnPillClick" Padding="10,0,8,0" Tag="8,0,0,8"
-                    AutomationProperties.Name="{Binding AccessibleName, FallbackValue=模型与思考级别}"
-                    AutomationProperties.HelpText="打开菜单选择这个私聊的模型与思考级别；只影响这个会话"
+                    AutomationProperties.Name="{loc:Fallback Path=AccessibleName, FallbackKey=Chat.0345}"
+                    AutomationProperties.HelpText="{loc:T Chat.0732}"
                     IsEnabled="{Binding IsEnabled, FallbackValue=False}">
                 <StackPanel Orientation="Horizontal">
                     <controls:HubIcon Kind="Sparkle" Width="14" Height="14" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
                     <StackPanel x:Name="PillText" Orientation="Horizontal" Margin="6,0,0,0" VerticalAlignment="Center">
                         <!-- 只显示 model id，不显示 provider（2026-11-07 用户）；悬停提示和菜单里仍是“provider · model” -->
-                        <TextBlock x:Name="ModelText" Text="{Binding ModelText, FallbackValue=模型}" FontSize="12.5" TextTrimming="CharacterEllipsis"
+                        <TextBlock x:Name="ModelText" Text="{loc:Fallback Path=ModelText, FallbackKey=Chat.0433}" FontSize="12.5" TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
                     </StackPanel>
                     <!-- 状态符号：✓ 已生效 · ! 失败；等待 / 延后不画“…”（2026-11-07 用户：“模型名称旁边的三个点删掉”），由提示、菜单“状态”行和读屏名说明；空闲不显示 -->
@@ -95,11 +96,11 @@
                        Visibility="{Binding ShowsEffort, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
             <Button x:Name="EffortPill" Style="{StaticResource EffortSegment}" Click="OnEffortClick" Padding="8,0,9,0" Tag="0,8,8,0"
                     AutomationProperties.Name="{Binding EffortAccessibleName}"
-                    AutomationProperties.HelpText="打开菜单只切换当前模型的思考级别；只影响这个会话"
+                    AutomationProperties.HelpText="{loc:T Chat.0733}"
                     IsEnabled="{Binding IsEnabled, FallbackValue=False}"
                     Visibility="{Binding ShowsEffort, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                 <StackPanel Orientation="Horizontal">
-                    <TextBlock x:Name="EffortLabel" Text="思考" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,4,0" VerticalAlignment="Center" />
+                    <TextBlock x:Name="EffortLabel" Text="{loc:T Work.0168}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,4,0" VerticalAlignment="Center" />
                     <TextBlock x:Name="EffortText" Text="{Binding EffortText}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
                     <controls:HubIcon x:Name="EffortChevron" Kind="ChevronDown" Width="11" Height="11" Margin="5,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
                 </StackPanel>

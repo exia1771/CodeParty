@@ -2,6 +2,7 @@
 import { batch, computed, signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { api, Offline, post } from './api.ts';
+import { t } from './i18n.ts';
 import { snapshotGate } from './lib/refresh.ts';
 import type { Integration, Result, State, Target } from './types.ts';
 
@@ -17,12 +18,12 @@ export const busy = signal<string | null>(null);
 export const lastRefresh = signal<number>(0);
 
 export type Tab = 'overview' | 'models' | 'extensions' | 'access' | 'logs';
-export const TABS: { id: Tab; label: string; key: string }[] = [
-  { id: 'overview', label: '概览', key: '1' },
-  { id: 'models', label: '模型与费用', key: '2' },
-  { id: 'extensions', label: 'MCP 与 Skill', key: '3' },
-  { id: 'access', label: '凭据与代理', key: '4' },
-  { id: 'logs', label: '日志', key: '5' },
+export const TABS: { id: Tab; readonly label: string; key: string }[] = [
+  { id: 'overview', get label() { return t('概览', 'Overview'); }, key: '1' },
+  { id: 'models', get label() { return t('模型与费用', 'Models & Pricing'); }, key: '2' },
+  { id: 'extensions', get label() { return t('MCP 与 Skill', 'MCP & Skills'); }, key: '3' },
+  { id: 'access', get label() { return t('凭据与代理', 'Credentials & Proxy'); }, key: '4' },
+  { id: 'logs', get label() { return t('日志', 'Logs'); }, key: '5' },
 ];
 
 // ----- selection, kept in the hash (#/target/tab) so a reload lands in the same place -----
@@ -71,7 +72,7 @@ export const toasts = signal<Toast[]>([]);
 export const activity = signal<Toast[]>([]);
 let toastId = 0;
 export function notify(ok: boolean, title: string, output = '') {
-  const toast = { id: ++toastId, ok, title, output: output || (ok ? '完成。' : '失败。'), at: Date.now() };
+  const toast = { id: ++toastId, ok, title, output: output || (ok ? t('完成。', 'Done.') : t('失败。', 'Failed.')), at: Date.now() };
   toasts.value = [...toasts.value.slice(-3), toast];
   activity.value = [toast, ...activity.value].slice(0, 50);
   // Failures stay until dismissed; successes fade.
@@ -129,7 +130,7 @@ export async function refresh(timeoutMs = STATE_TIMEOUT_MS): Promise<boolean> {
     return true;
   } catch (error) {
     if (!snapshots.current(mine)) return false;
-    offline.value = error instanceof Offline ? error.message : '管理服务没有返回有效状态。';
+    offline.value = error instanceof Offline ? error.message : t('管理服务没有返回有效状态。', 'The management service did not return a valid status.');
     return false;
   } finally {
     snapshots.finish();
@@ -142,7 +143,7 @@ export async function refresh(timeoutMs = STATE_TIMEOUT_MS): Promise<boolean> {
  */
 export async function run(label: string, path: string, body: unknown): Promise<Result | null> {
   if (busy.value) {
-    notify(false, label, `正在处理“${busy.value}”，等它结束再试。`);
+    notify(false, label, t(`正在处理“${busy.value}”，等它结束再试。`, `Currently running "${busy.value}"; wait for it to finish and try again.`));
     return null;
   }
   busy.value = label;

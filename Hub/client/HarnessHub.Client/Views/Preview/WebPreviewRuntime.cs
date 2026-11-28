@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
 using Microsoft.Web.WebView2.Core;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Preview;
 
@@ -27,18 +28,18 @@ internal sealed class DefaultWebPreviewRuntimeProbe : IWebPreviewRuntimeProbe
             var version = CoreWebView2Environment.GetAvailableBrowserVersionString();
             if (string.IsNullOrWhiteSpace(version))
             {
-                return new WebPreviewRuntimeProbeResult(false, null, "未检测到可用的 Microsoft Edge WebView2 运行时。");
+                return new WebPreviewRuntimeProbeResult(false, null, Loc.T("Preview.0166"));
             }
 
             return new WebPreviewRuntimeProbeResult(true, version.Trim(), null);
         }
         catch (WebView2RuntimeNotFoundException)
         {
-            return new WebPreviewRuntimeProbeResult(false, null, "当前系统未安装 Microsoft Edge WebView2 运行时，已自动降级为只读源码查看。");
+            return new WebPreviewRuntimeProbeResult(false, null, Loc.T("Preview.0167"));
         }
         catch (Exception exception) when (exception is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException or COMException or FileNotFoundException)
         {
-            return new WebPreviewRuntimeProbeResult(false, null, "WebView2 运行时无法加载，已自动降级为只读源码查看。");
+            return new WebPreviewRuntimeProbeResult(false, null, Loc.T("Preview.0168"));
         }
     }
 }

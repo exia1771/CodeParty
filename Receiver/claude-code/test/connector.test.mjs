@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createConnector } from '../../codex-app-server/src/connector.mjs';
 import { Store } from '../../dsh-acp/src/store.mjs';
+import { currentLang, msg } from '../../common/locale.mjs';
 import { CLAUDE_HARNESS } from '../src/harness.mjs';
 import { NativeRuntime } from '../src/native/runtime.mjs';
 import { assistant, fakeSdk, result, system, toolResult } from './fake-sdk.mjs';
@@ -114,7 +115,7 @@ test('a directed message runs one Claude turn whose Bash request is approved on 
   assert.equal(sdk.queries.filter(query => query.inputs.length).length, 1, 'one Claude session received the message');
   assert.deepEqual(decisions, [{ behavior: 'allow', updatedInput: { command: 'npm test', description: 'Run tests' } }]);
   const card = hub.commands.find(item => item.operation === 'interactions.create');
-  assert.equal(card.payload.title, 'Claude Code 工具审批');
+  assert.equal(card.payload.title, msg('Claude Code 工具审批', 'Claude Code tool approval'));
   assert.match(card.payload.native_ref, /^claude-code:[a-f0-9]{64}$/);
   assert.equal(card.payload.action.summary, 'npm test');
   assert.match(card.key, /^claude-code-perm-/);
@@ -184,7 +185,7 @@ test('idle Claude helper gets a session-bound card and waiting report without a 
   assert.equal(card.payload.receiver_context.session_generation, 0);
   assert.equal(Object.hasOwn(card.payload, 'operation_context'), false);
   assert.deepEqual(card.payload.approval_options.map(option => option.scope), ['native_session']);
-  assert.match(card.payload.body, /后台子代理|background helper/i, 'the card must explain its background helper origin');
+  assert.match(card.payload.body, /后台子代理|background subagent/i, 'the card must explain its background helper origin');
   await until(() => f.hub.reports.some(report => report.waiting_interaction_ids?.includes(cardId)));
   const report = f.hub.reports.findLast(item => item.waiting_interaction_ids?.includes(cardId));
   assert.equal(report.activity, 'waiting_user');
@@ -211,7 +212,7 @@ test('an explicit ask rule gets a once-only card despite a cached operation gran
   assert.equal(borrowed, 0);
   assert.equal(Object.hasOwn(card.payload, 'operation_context'), false);
   assert.equal(Object.hasOwn(card.payload, 'approval_options'), false, 'neither operation nor session scope may be remembered');
-  assert.match(card.payload.body, /人工确认/);
+  assert.match(card.payload.body, currentLang() === 'zh-CN' ? /人工确认/ : /manually|manual/i);
   f.answer('approve');
   await pending;
   assert.equal(f.decisions[0].decision, 'accept');
@@ -262,7 +263,7 @@ test('pending helper card survives parent completion and a new steer but ends on
   assert.ok(f.decisions[0].details?.reason, 'session invalidation must give a concrete cancellation reason');
   const withdrawal = f.hub.commands.find(item => item.operation === 'interactions.withdraw');
   assert.ok(withdrawal, 'the old session card must be withdrawn');
-  assert.match(withdrawal.payload.reason, /会话身份|代次/, 'withdrawal must explain the actual session change');
+  assert.match(withdrawal.payload.reason, /会话身份|代次|session identity or generation/i, 'withdrawal must explain the actual session change');
   f.route.binding.workspace = original;
   f.route.operation = null;
   f.route.steering = null;
@@ -276,16 +277,16 @@ test('helper approval reasons reach Hub background activity without copying nati
   f.instance.runtime.emit('approval-state', { threadId: f.request.threadId, helperThreadId: helperId,
     status: 'pending', reason: 'awaiting_user', input: { command: 'synthetic-sensitive-command' } });
   await until(() => f.hub.work.some(item => item.snapshot?.background_tasks?.some(task =>
-    task.id === helperId && /等待.*审批/.test(task.latest_activity ?? ''))));
+    task.id === helperId && /等待.*审批|waiting for tool approval/i.test(task.latest_activity ?? ''))));
   f.instance.runtime.emit('approval-state', { threadId: f.request.threadId, helperThreadId: helperId,
     status: 'cancelled', reason: 'session_changed', message: 'synthetic-sensitive-native-error',
     parametersSummary: 'synthetic-sensitive-parameters' });
   await until(() => f.hub.work.some(item => item.snapshot?.background_tasks?.some(task =>
-    task.id === helperId && /会话身份|代次/.test(task.result ?? ''))));
+    task.id === helperId && /会话身份|代次|session identity or generation/i.test(task.result ?? ''))));
   const task = f.hub.work.findLast(item => item.snapshot?.background_tasks?.some(task => task.id === helperId))
     .snapshot.background_tasks.find(task => task.id === helperId);
   assert.equal(task.status, 'running', 'a cancelled tool request is not a fabricated task cancellation');
-  assert.match(task.latest_activity, /会话身份|代次/);
+  assert.match(task.latest_activity, /会话身份|代次|session identity or generation/i);
   assert.ok(!JSON.stringify(f.hub.work).includes('synthetic-sensitive-'), 'fixed activity reasons must not copy native tool arguments or error text');
 });
 

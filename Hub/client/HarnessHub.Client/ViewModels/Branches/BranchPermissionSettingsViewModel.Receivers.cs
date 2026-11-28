@@ -4,6 +4,7 @@ using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Branches;
 
@@ -45,17 +46,17 @@ public sealed partial class BranchPermissionSettingsViewModel
     {
         get
         {
-            const string selectedMeaning = "高亮表示已保存的权限设置，实际应用状态单独显示。";
-            if (!UsesReceiverPermissions) return "对支持的好友应用此权限；不支持的好友保留原权限。" + selectedMeaning;
-            var hint = "仅修改当前可用好友的会话权限；不支持、离线或未开启会话的好友会跳过。关闭的会话下次开启生效。升级服务后可保存会话共同默认权限。" + selectedMeaning;
+            var selectedMeaning = Loc.T("Settings.0190");
+            if (!UsesReceiverPermissions) return Loc.T("Settings.0191") + selectedMeaning;
+            var hint = Loc.T("Settings.0192") + selectedMeaning;
             var targets = ReceiverTargets().Where(target => target.Problem is null).ToArray();
             if (ReceiverSnapshotReady && targets.Select(target => ConfiguredMode(target.Member) ?? ObservedMode(target.Member)).Distinct().Count() > 1)
-                hint += "\n当前好友设置不同：" + string.Join("；", targets.Select(target => target.Member.Name + "：" +
+                hint += Loc.T("Settings.0193") + string.Join("；", targets.Select(target => target.Member.Name + "：" +
                     ((ConfiguredMode(target.Member) ?? ObservedMode(target.Member)) switch
                     {
-                        ReceiverPermissionModes.WorkspaceWrite => "工作区可写",
-                        ReceiverPermissionModes.FullAccess => "完全权限",
-                        _ => "尚未确认"
+                        ReceiverPermissionModes.WorkspaceWrite => Loc.T("Settings.0194"),
+                        ReceiverPermissionModes.FullAccess => Loc.T("Settings.0195"),
+                        _ => Loc.T("Settings.0196")
                     })));
             return hint;
         }
@@ -65,24 +66,24 @@ public sealed partial class BranchPermissionSettingsViewModel
     {
         if (!UsesReceiverPermissions || !ReceiverSnapshotReady) return null;
         if (isSubmitting && receiverSave is { } saving && saving.Branch == BranchId
-            && saving.Generation == gateway.Generation && saving.Mode == mode) return "保存中";
+            && saving.Generation == gateway.Generation && saving.Mode == mode) return Loc.T("Settings.0197");
         var targets = ReceiverTargets().Where(target => target.Problem is null).ToArray();
         if (SelectedMode != mode)
             return SelectedMode is null && targets.Any(target => (ConfiguredMode(target.Member) ?? ObservedMode(target.Member)) == mode)
-                ? "部分好友" : null;
-        if (writeOutcomeUnknown && writeErrorMode == mode) return "保存结果未确认";
-        if (readError is not null) return "状态未更新";
+                ? Loc.T("Settings.0198") : null;
+        if (writeOutcomeUnknown && writeErrorMode == mode) return Loc.T("Settings.0199");
+        if (readError is not null) return Loc.T("Settings.0200");
         var failed = targets.Count(target => target.Member.Workspace is { } workspace
             && workspace.PermissionChange is { State: "failed" } change && change.Revision == workspace.PermissionRevision);
-        if (failed > 0) return failed == targets.Length ? "应用失败" : "部分失败";
+        if (failed > 0) return failed == targets.Length ? Loc.T("Settings.0201") : Loc.T("Settings.0202");
         var closed = targets.Count(target => branches.IsPermissionSessionClosed(BranchId!.Value, target.Member.MembershipId));
-        if (closed == targets.Length) return "下次开启生效";
+        if (closed == targets.Length) return Loc.T("Settings.0203");
         if (targets.Any(target => target.Member.Workspace is { } workspace
-            && workspace.PermissionChange is { State: "deferred" } change && change.Revision == workspace.PermissionRevision)) return "下一轮生效";
+            && workspace.PermissionChange is { State: "deferred" } change && change.Revision == workspace.PermissionRevision)) return Loc.T("Settings.0204");
         if (targets.Any(target => target.Member.Workspace is { } workspace
-            && workspace.PermissionChange is { State: "applying" } change && change.Revision == workspace.PermissionRevision)) return "应用中";
-        if (closed > 0) return "部分下次开启生效";
-        return targets.All(target => ObservedMode(target.Member) == mode) ? "已应用" : "等待应用";
+            && workspace.PermissionChange is { State: "applying" } change && change.Revision == workspace.PermissionRevision)) return Loc.T("Settings.0205");
+        if (closed > 0) return Loc.T("Settings.0206");
+        return targets.All(target => ObservedMode(target.Member) == mode) ? Loc.T("Settings.0207") : Loc.T("Settings.0208");
     }
 
     private static string? ConfiguredMode(MemberView member) => member.Workspace?.PermissionMode is
@@ -119,7 +120,7 @@ public sealed partial class BranchPermissionSettingsViewModel
                 if (isCurrent?.Invoke() == false || lifetime.IsCancellationRequested) return;
                 if (gateway.Generation != generation || branch is null || BranchId != branch || !gateway.SupportsBranchPermissionSettings)
                 {
-                    WriteError("当前连接或会话已变化，请重新打开权限菜单。", null, permissionMode: mode);
+                    WriteError(Loc.T("Settings.0209"), null, permissionMode: mode);
                     return;
                 }
                 if (version is { } revision) await SelectAsync(branch.Value, revision, null, mode, idempotencyKey);
@@ -158,14 +159,14 @@ public sealed partial class BranchPermissionSettingsViewModel
 
     private string? ReceiverProblem(MemberView member, Guid branch)
     {
-        if (member.ParticipationConnectorId is null) return "未选择接入端";
-        if (member.Receiver?.Capabilities is not { } capabilities) return "接入端尚未报告权限能力";
-        if (!capabilities.TryGetValue(ReceiverCapabilityKeys.LivePermissionModes, out var capability)) return "接入端尚未报告原位切换权限能力";
-        if (capability.State != ReceiverCapabilityStates.Supported) return "接入端不支持原位切换权限";
+        if (member.ParticipationConnectorId is null) return Loc.T("Settings.0210");
+        if (member.Receiver?.Capabilities is not { } capabilities) return Loc.T("Settings.0211");
+        if (!capabilities.TryGetValue(ReceiverCapabilityKeys.LivePermissionModes, out var capability)) return Loc.T("Settings.0212");
+        if (capability.State != ReceiverCapabilityStates.Supported) return Loc.T("Settings.0213");
         if (branches.PermissionModeUnavailableReason(branch, member) is { } problem) return problem;
         if (branches.IsPermissionSessionClosed(branch, member.MembershipId)
             && (!capabilities.TryGetValue(ReceiverCapabilityKeys.SessionPermissionModes, out var nextSession)
-                || nextSession.State != ReceiverCapabilityStates.Supported)) return "接入端不支持下次会话的权限预设";
+                || nextSession.State != ReceiverCapabilityStates.Supported)) return Loc.T("Settings.0214");
         return null;
     }
 
@@ -225,12 +226,12 @@ public sealed partial class BranchPermissionSettingsViewModel
         if (lifetime.IsCancellationRequested || isSubmitting || isCurrent?.Invoke() == false) return;
         if (branch is null || BranchId != branch || generation != gateway.Generation || !UsesReceiverPermissions)
         {
-            WriteError("当前连接或会话已变化，请重新打开权限菜单。", null, permissionMode: mode);
+            WriteError(Loc.T("Settings.0209"), null, permissionMode: mode);
             return;
         }
         if (!CanEdit || mode is not (ReceiverPermissionModes.WorkspaceWrite or ReceiverPermissionModes.FullAccess))
         {
-            WriteError(DisabledReason ?? "权限设置正在保存", null, permissionMode: mode);
+            WriteError(DisabledReason ?? Loc.T("Settings.0215"), null, permissionMode: mode);
             return;
         }
         if (selections.Length == 0) return;
@@ -250,13 +251,13 @@ public sealed partial class BranchPermissionSettingsViewModel
             foreach (var selection in selections)
             {
                 if (lifetime.IsCancellationRequested || isCurrent?.Invoke() == false || branch != BranchId || generation != gateway.Generation) break;
-                if (!group.CanManageConversation) { problems.Add("没有管理此会话的权限"); break; }
+                if (!group.CanManageConversation) { problems.Add(Loc.T("Settings.0216")); break; }
                 if (selection.Completed) continue;
                 var target = ReceiverTargets().FirstOrDefault(target => target.Member.MembershipId == selection.Command.MembershipId);
                 if (target is null || target.Problem is not null
                     || !SameRoute(selection.Command, CommandFor(target.Member, branch.Value, mode), includeRevision: !selection.OutcomeUnknown))
                 {
-                    problems.Add(selection.Name + "：" + (target?.Problem ?? "会话状态已变化，请重新打开权限菜单"));
+                    problems.Add(selection.Name + "：" + (target?.Problem ?? Loc.T("Settings.0217")));
                     continue;
                 }
                 try
@@ -279,7 +280,7 @@ public sealed partial class BranchPermissionSettingsViewModel
                         else unknownReceiverSelections[selection.Command.MembershipId] = selection;
                     }
                     unknown |= !knownFailure;
-                    problems.Add(selection.Name + "：" + (!knownFailure ? "结果未确认，重新选择时核对原请求；" : string.Empty) + UiError.From(exception).Message);
+                    problems.Add(selection.Name + "：" + (!knownFailure ? Loc.T("Settings.0218") : string.Empty) + UiError.From(exception).Message);
                 }
             }
             if (branch == BranchId && generation == gateway.Generation && !lifetime.IsCancellationRequested && problems.Count > 0)

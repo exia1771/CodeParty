@@ -1,4 +1,5 @@
 import type { ProgramDownloadReceipt, ProgramProxyMode, ProgramProxySettings, ProgramTransferProgress } from '../types.ts';
+import { langMsg, type Lang } from './i18n.ts';
 
 export function formatBytes(bytes: number): string {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -13,19 +14,23 @@ function nonnegative(value: unknown): value is number {
 
 /** An npm-cache measurement is not the actual number of network bytes or a
  * known total. Never infer percent/speed from elapsed time or from a phase. */
-export function transferProgressView(progress: ProgramTransferProgress | null | undefined) {
+export function transferProgressView(progress: ProgramTransferProgress | null | undefined, lang: Lang = 'zh-CN') {
   const received = nonnegative(progress?.bytes_received) ? progress.bytes_received : null;
   const total = nonnegative(progress?.total_bytes) && progress.total_bytes > 0 && received !== null ? progress.total_bytes : null;
   const speed = nonnegative(progress?.bytes_per_second) ? progress.bytes_per_second : null;
   const cache = progress?.metric === 'npm_cache_bytes';
   const phases: Record<string, string> = {
-    staging: '准备安装包', installing: '安装中', verifying: '复核中', downloading: '下载中',
-    packing: '获取程序包', pack: '获取程序包',
+    staging: langMsg('准备安装包', 'Preparing package', lang),
+    installing: langMsg('安装中', 'Installing', lang),
+    verifying: langMsg('复核中', 'Verifying', lang),
+    downloading: langMsg('下载中', 'Downloading', lang),
+    packing: langMsg('获取程序包', 'Fetching package', lang),
+    pack: langMsg('获取程序包', 'Fetching package', lang),
   };
-  const phase = progress?.phase ? phases[progress.phase] || progress.phase : '等待进度';
-  const amount = received === null ? '' : (cache ? '缓存增量 ' : '') + formatBytes(received)
+  const phase = progress?.phase ? phases[progress.phase] || progress.phase : langMsg('等待进度', 'Waiting for progress', lang);
+  const amount = received === null ? '' : (cache ? langMsg('缓存增量 ', 'Cache delta ', lang) : '') + formatBytes(received)
     + (total !== null ? ' / ' + formatBytes(total) : '');
-  const rate = speed === null ? '速度待测' : (cache ? '估计 ' : '') + formatBytes(speed) + '/s';
+  const rate = speed === null ? langMsg('速度待测', 'Measuring rate', lang) : (cache ? langMsg('估计 ', 'est. ', lang) : '') + formatBytes(speed) + '/s';
   return {
     total, value: total === null || received === null ? undefined : Math.min(total, received),
     rate, text: [phase, amount, rate].filter(Boolean).join(' · '),

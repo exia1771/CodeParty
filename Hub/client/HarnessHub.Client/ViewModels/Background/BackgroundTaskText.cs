@@ -1,6 +1,7 @@
 using System.Globalization;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Background;
 
@@ -22,12 +23,12 @@ public static class BackgroundTaskText
 
     public static string StatusLabel(string key) => key switch
     {
-        ReceiverWorkItemStatuses.Running => "运行中",
-        ReceiverWorkItemStatuses.Completed => "完成",
-        ReceiverWorkItemStatuses.Failed => "失败",
-        ReceiverWorkItemStatuses.Cancelled => "已取消",
-        Unconfirmed => "状态未确认",
-        _ => "状态未知"
+        ReceiverWorkItemStatuses.Running => Loc.T("Background.0027"),
+        ReceiverWorkItemStatuses.Completed => Loc.T("Background.0028"),
+        ReceiverWorkItemStatuses.Failed => Loc.T("Ui.0061"),
+        ReceiverWorkItemStatuses.Cancelled => Loc.T("Ui.0064"),
+        Unconfirmed => Loc.T("Background.0029"),
+        _ => Loc.T("Usage.0037")
     };
 
     public static string StatusIcon(string key) => key switch
@@ -48,9 +49,9 @@ public static class BackgroundTaskText
 
     public static string KindLabel(string kind) => kind switch
     {
-        ReceiverBackgroundTaskKinds.Subagent => "帮手",
-        ReceiverBackgroundTaskKinds.Command => "后台命令",
-        _ => "后台任务"
+        ReceiverBackgroundTaskKinds.Subagent => Loc.T("Background.0030"),
+        ReceiverBackgroundTaskKinds.Command => Loc.T("Background.0031"),
+        _ => Loc.T("Background.0032")
     };
 
     /// <summary>Normalised kind key for the views (unknown kinds render as "other").</summary>
@@ -60,20 +61,147 @@ public static class BackgroundTaskText
     /// <summary>"小岚的帮手" / "小岚 · 后台命令": ownership is always explicit.</summary>
     public static string OwnerLine(string kind, string owner) => kind switch
     {
-        ReceiverBackgroundTaskKinds.Subagent => $"{owner}的帮手",
-        ReceiverBackgroundTaskKinds.Command => $"{owner} · 后台命令",
-        _ => $"{owner} · 后台任务"
+        ReceiverBackgroundTaskKinds.Subagent => Loc.F("Background.0033", owner),
+        ReceiverBackgroundTaskKinds.Command => Loc.F("Background.0034", owner),
+        _ => Loc.F("Background.0035", owner)
     };
 
-    public static string Title(string kind, string? title, string? detail, string? agentLabel = null)
+    public static string Title(string kind, string? title, string? detail, string? agentLabel = null, string? titleKey = null)
     {
-        if (FirstLine(title) is { } named) return named;
+        if (!string.IsNullOrWhiteSpace(titleKey))
+        {
+            var localizedKey = titleKey.Trim() switch
+            {
+                "background_subagent" => Loc.T("Background.Sys.Subagent"),
+                "background_command" => Loc.T("Background.Sys.Command"),
+                _ => null
+            };
+            if (localizedKey is not null) return localizedKey;
+        }
+
+        if (FirstLine(title) is { } named)
+        {
+            if (kind == ReceiverBackgroundTaskKinds.Subagent && named is "后台子代理" or "Background subagent")
+                return Loc.T("Background.Sys.Subagent");
+            if (kind == ReceiverBackgroundTaskKinds.Command && named is "后台命令" or "Background command")
+                return Loc.T("Background.Sys.Command");
+            return named;
+        }
+
         return kind switch
         {
-            ReceiverBackgroundTaskKinds.Subagent => HelperName(agentLabel) ?? "未命名的帮手",
-            ReceiverBackgroundTaskKinds.Command => FirstLine(detail) ?? "后台命令",
-            _ => FirstLine(detail) ?? "后台任务"
+            ReceiverBackgroundTaskKinds.Subagent => HelperName(agentLabel) ?? Loc.T("Background.0036"),
+            ReceiverBackgroundTaskKinds.Command => FirstLine(detail) ?? Loc.T("Background.0031"),
+            _ => FirstLine(detail) ?? Loc.T("Background.0032")
         };
+    }
+
+    private static readonly Dictionary<string, string> LegacyApprovalReasonToKey = new(StringComparer.Ordinal)
+    {
+        ["会话权限策略已切换，旧审批已取消"] = "permission_mode_changed",
+        ["Session permission policy changed; previous approval was cancelled."] = "permission_mode_changed",
+        ["后台子代理正在等待用户审批工具操作"] = "awaiting_user",
+        ["Background subagent is waiting for tool approval."] = "awaiting_user",
+        ["后台子代理工具操作已获批准"] = "approved",
+        ["Background subagent tool operation was approved."] = "approved",
+        ["后台子代理工具操作未获批准"] = "permission_denied",
+        ["Background subagent tool operation was denied."] = "permission_denied",
+        ["用户拒绝了后台子代理的这次工具操作"] = "user_rejected",
+        ["User rejected this background subagent tool operation."] = "user_rejected",
+        ["后台子代理工具审批已超时，本次操作未执行"] = "approval_timeout",
+        ["Background subagent tool approval timed out; action was not executed."] = "approval_timeout",
+        ["后台子代理工具审批卡已关闭"] = "approval_closed",
+        ["Background subagent tool approval card was closed."] = "approval_closed",
+        ["无法提供可核实的工具审查内容，本次操作未执行"] = "review_unavailable",
+        ["Could not provide verifiable tool review details; action was not executed."] = "review_unavailable",
+        ["工具审查内容超出审批卡限制，本次操作未执行"] = "review_too_long",
+        ["Tool review exceeds approval card limits; action was not executed."] = "review_too_long",
+        ["批准的新建文件目标已存在，本次操作未覆盖文件"] = "new_file_exists",
+        ["Approved target file already exists; existing file was not overwritten."] = "new_file_exists",
+        ["后台子代理当前没有可用于公开消息或附件的回合，等待接收端唤醒后汇报"] = "no_active_action",
+        ["Background subagent has no active turn to post public messages or attachments; waiting for receiver wakeup to report."] = "no_active_action",
+        ["工具审批未通过服务端校验，本次操作未执行"] = "approval_validation_failed",
+        ["Tool approval failed Hub server validation; action was not executed."] = "approval_validation_failed",
+        ["工具审批通道失败，本次操作未执行"] = "approval_failed",
+        ["Tool approval channel failed; action was not executed."] = "approval_failed",
+        ["接收端已取消这次工具审批"] = "approval_cancelled",
+        ["Receiver cancelled this tool approval."] = "approval_cancelled",
+        ["原生端撤销了这次工具审批请求"] = "native_request_aborted",
+        ["Native runtime aborted this tool approval request."] = "native_request_aborted",
+        ["原生工具审批请求已失效"] = "native_request_expired",
+        ["Native tool approval request expired."] = "native_request_expired",
+        ["主回合已结束，这次主线程审批已失效"] = "turn_ended",
+        ["Main turn ended; this main-thread approval expired."] = "turn_ended",
+        ["原生会话当前不可用于审批"] = "session_unavailable",
+        ["Native session is unavailable for approval."] = "session_unavailable",
+        ["原生会话身份或代次已变化，旧审批已取消"] = "session_changed",
+        ["Native session identity or generation changed; previous approval was cancelled."] = "session_changed",
+        ["原生会话已关闭，旧审批已取消"] = "session_closed",
+        ["Native session closed; previous approval was cancelled."] = "session_closed",
+        ["原生会话已挂起，旧审批已取消"] = "session_suspended",
+        ["Native session suspended; previous approval was cancelled."] = "session_suspended",
+        ["接收端已停止，旧审批已取消"] = "receiver_stopped",
+        ["Receiver stopped; previous approval was cancelled."] = "receiver_stopped",
+        ["原生会话进程已退出，旧审批已取消"] = "process_exited",
+        ["Native session process exited; previous approval was cancelled."] = "process_exited",
+        ["接收端租约已失效，旧审批已取消"] = "lease_expired",
+        ["Receiver lease expired; previous approval was cancelled."] = "lease_expired",
+        ["原生工具权限已撤销，旧审批已取消"] = "permission_revoked",
+        ["Native tool permission was revoked; previous approval was cancelled."] = "permission_revoked",
+        ["主回合操作范围已变化，旧审批已取消"] = "operation_changed",
+        ["Main turn operation scope changed; previous approval was cancelled."] = "operation_changed",
+        ["已收到用户停止指令，工具审批已取消"] = "user_stop",
+        ["User stop received; tool approval was cancelled."] = "user_stop"
+    };
+
+    private static readonly HashSet<string> KnownApprovalReasonKeys = new(LegacyApprovalReasonToKey.Values, StringComparer.Ordinal);
+
+    public static string? LatestActivity(string? latestActivity, string? latestActivityKey)
+    {
+        if (!string.IsNullOrWhiteSpace(latestActivityKey))
+        {
+            var key = latestActivityKey.Trim();
+            if (KnownApprovalReasonKeys.Contains(key))
+            {
+                return Loc.T("Background.Reason." + key);
+            }
+        }
+
+        if (FirstLine(latestActivity) is not { } line) return null;
+        return LegacyApprovalReasonToKey.TryGetValue(line, out var matchedKey)
+            ? Loc.T("Background.Reason." + matchedKey)
+            : line;
+    }
+
+    public static string? Result(string? result, string? resultKey)
+    {
+        if (!string.IsNullOrWhiteSpace(resultKey))
+        {
+            var key = resultKey.Trim();
+            if (key == "native_command_cancelled")
+            {
+                return Loc.T("Background.Result.NativeCommandCancelled");
+            }
+            if (KnownApprovalReasonKeys.Contains(key))
+            {
+                return Loc.T("Background.Reason." + key);
+            }
+        }
+
+        if (string.IsNullOrEmpty(result)) return null;
+        var trimmed = result.Trim();
+        if (trimmed is "原生后台命令已取消" or "Native background command cancelled")
+        {
+            return Loc.T("Background.Result.NativeCommandCancelled");
+        }
+        return result;
+    }
+
+    public static string Times(DateTimeOffset startedAt, DateTimeOffset? endedAt, string statusKey)
+    {
+        var ended = endedAt is { } end ? FullTime(end)
+            : statusKey == ReceiverWorkItemStatuses.Running ? Loc.T("Background.0005") : Loc.T("Background.0006");
+        return $"{FullTime(startedAt)} → {ended}";
     }
 
     // Codex reports named helper paths in agent_label even when no spawn prompt/title is available.
@@ -89,23 +217,23 @@ public static class BackgroundTaskText
 
     public static string DetailLabel(string kind) => kind switch
     {
-        ReceiverBackgroundTaskKinds.Subagent => "交给帮手的说明",
-        ReceiverBackgroundTaskKinds.Command => "命令",
-        _ => "详情"
+        ReceiverBackgroundTaskKinds.Subagent => Loc.T("Background.0037"),
+        ReceiverBackgroundTaskKinds.Command => Loc.T("Settings.0171"),
+        _ => Loc.T("Chat.0047")
     };
 
     public static string FieldLabel(string field) => field switch
     {
-        BackgroundTaskSearchFields.Title => "标题",
-        BackgroundTaskSearchFields.Detail => "说明 / 命令",
-        BackgroundTaskSearchFields.Result => "结果",
-        BackgroundTaskSearchFields.LatestActivity => "最近活动",
-        BackgroundTaskSearchFields.AgentLabel => "帮手类型",
-        _ => "记录"
+        BackgroundTaskSearchFields.Title => Loc.T("Background.0038"),
+        BackgroundTaskSearchFields.Detail => Loc.T("Background.0039"),
+        BackgroundTaskSearchFields.Result => Loc.T("Background.0040"),
+        BackgroundTaskSearchFields.LatestActivity => Loc.T("Background.0041"),
+        BackgroundTaskSearchFields.AgentLabel => Loc.T("Background.0042"),
+        _ => Loc.T("Background.0043")
     };
 
     /// <summary>"12 次操作"; null when the harness did not report it (never "0 次" for unknown).</summary>
-    public static string? Activity(int? count) => count is { } known ? $"{Presentation.MetricText.Readable(known)} 次操作" : null;
+    public static string? Activity(int? count) => count is { } known ? Loc.F("Background.0044", Presentation.MetricText.Readable(known)) : null;
 
     /// <summary>Stopwatch style: 0:42, 3:12, 1:02:03.</summary>
     public static string Clock(TimeSpan span)
@@ -193,7 +321,7 @@ public static class BackgroundTaskText
 
     public static string OperationCategoryLabel(string? tool) => OperationCategoryKey(tool) switch
     {
-        ReceiverBackgroundTaskKinds.Subagent => "帮手",
+        ReceiverBackgroundTaskKinds.Subagent => Loc.T("Background.0030"),
         var kind => WorkText.KindLabel(kind)
     };
 
@@ -227,7 +355,7 @@ public static class BackgroundTaskText
         durationMs is { } ms ? WorkText.Duration(TimeSpan.FromMilliseconds(Math.Max(0, ms))) : null;
 
     public static string? OperationExitCode(int? exitCode) =>
-        exitCode is { } code ? "退出码 " + code.ToString(CultureInfo.InvariantCulture) : null;
+        exitCode is { } code ? Loc.T("Background.0045") + code.ToString(CultureInfo.InvariantCulture) : null;
 
     /// <summary>Normalised file-target kind key from <c>ReceiverBackgroundTaskOperationFile.Kind</c>.</summary>
     public static string OperationFileKindKey(string? kind)
@@ -254,25 +382,25 @@ public static class BackgroundTaskText
     public static string OperationFileKindLabel(string kindKey, bool confirmedCompleted) => confirmedCompleted
         ? kindKey switch
         {
-            "read" => "读取",
-            "list" => "列目录",
-            "search" => "搜索",
-            "added" => "新增",
-            "modified" => "修改",
-            "deleted" => "删除",
-            "renamed" => "重命名",
-            _ => "文件"
+            "read" => Loc.T("Background.0046"),
+            "list" => Loc.T("Background.0047"),
+            "search" => Loc.T("Background.0048"),
+            "added" => Loc.T("Background.0049"),
+            "modified" => Loc.T("Background.0050"),
+            "deleted" => Loc.T("Common.Delete"),
+            "renamed" => Loc.T("Background.0051"),
+            _ => Loc.T("Background.0052")
         }
         : kindKey switch
         {
-            "read" => "目标 · 读取",
-            "list" => "目标 · 列目录",
-            "search" => "目标 · 搜索",
-            "added" => "目标 · 新增",
-            "modified" => "目标 · 修改",
-            "deleted" => "目标 · 删除",
-            "renamed" => "目标 · 重命名",
-            _ => "目标文件"
+            "read" => Loc.T("Background.0053"),
+            "list" => Loc.T("Background.0054"),
+            "search" => Loc.T("Background.0055"),
+            "added" => Loc.T("Background.0056"),
+            "modified" => Loc.T("Background.0057"),
+            "deleted" => Loc.T("Background.0058"),
+            "renamed" => Loc.T("Background.0059"),
+            _ => Loc.T("Background.0060")
         };
 
     public static string OperationFilePathText(string path, string? previousPath) =>

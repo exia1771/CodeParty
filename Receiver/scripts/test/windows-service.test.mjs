@@ -269,7 +269,7 @@ test('Windows connection settings reject a stale revision and restart with only 
       assert.equal(JSON.parse(await cli(directory, [targetName, 'status', '--json'], env)).active, 'active');
       const stale = await actions.connection({ ...settings, token: secondToken });
       assert.equal(stale.ok, false);
-      assert.match(stale.output, /重新载入/);
+      assert.match(stale.output, /重新载入|reload/i);
       await cli(directory, [targetName, 'restart'], env);
       await until(() => second.calls >= 2);
       assert.equal(second.rejected, 0);

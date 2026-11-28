@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Windows.Input;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -183,7 +184,7 @@ public sealed class ThreadViewModel : ObservableObject
     public bool IsEmpty => !IsLoading && !HasReplies;
 
     /// <summary>"3 条回复" when the full count is known, otherwise just "回复".</summary>
-    public string CountText => Root.ReplyCount is { } total ? $"{total} 条回复" : "回复";
+    public string CountText => Root.ReplyCount is { } total ? Loc.F("Chat.0318", total) : Loc.T("Chat.0063");
 
     public ICommand SendCommand { get; }
 
@@ -207,9 +208,9 @@ public sealed class ThreadViewModel : ObservableObject
 
     public string? ReplyPreview => ReplyTarget is { } target ? QuoteOf(target) : null;
 
-    public string ComposerHint => ReplyTarget is { } target ? $"回复 {target.AuthorName}…" : "回复这条话题…";
+    public string ComposerHint => ReplyTarget is { } target ? Loc.F("Chat.0502", target.AuthorName) : Loc.T("Chat.0503");
 
-    public string AccessibleName => $"话题：{Root.AuthorName}：{Root.Body}";
+    public string AccessibleName => Loc.F("Chat.0504", Root.AuthorName, Root.Body);
 
     /// <summary>Replaces the page, retaining local sends that the read could have missed.</summary>
     public void Reset(HistoryEdgeViewModel edge, IEnumerable<MessageItemViewModel> replies, IReadOnlySet<Guid>? beforeRead = null)
@@ -370,9 +371,9 @@ public sealed class ThreadViewModel : ObservableObject
         }
 
         var target = Replies.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == targetId);
-        reply.ReplyToText = target is not null ? QuoteOf(target) : "回复一条更早的回复";
+        reply.ReplyToText = target is not null ? QuoteOf(target) : Loc.T("Chat.0505");
     }
 
     private static string QuoteOf(MessageItemViewModel target) =>
-        $"回复 {target.AuthorName}：{(target.Body.Length > 40 ? target.Body[..40] + "…" : target.Body)}";
+        Loc.F("Shell.0045", target.AuthorName, (target.Body.Length > 40 ? target.Body[..40] + "…" : target.Body));
 }

@@ -7,6 +7,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -230,7 +231,7 @@ public static class ChatScroll
                 }
                 await Task.Delay(16, cancellationToken);
             }
-            throw new InvalidOperationException("无法定位此消息，请重试");
+            throw new InvalidOperationException(Loc.T("Chat.0001"));
         }
         finally { if (navigation is null) state?.EndReveal(operation); }
     }

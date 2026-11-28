@@ -1,4 +1,5 @@
-import { isRunning, restart, start, stop } from '../actions.tsx';
+import { isRunning, restart, restartLabel, start, startLabel, stop, stopLabel } from '../actions.tsx';
+import { resolvedLang, t } from '../i18n.ts';
 import { busy, run, selectTab, tab, TABS } from '../store.ts';
 import type { Integration, Target } from '../types.ts';
 import { Icon } from './icons.tsx';
@@ -15,6 +16,7 @@ export function availableTabs(integration: Integration, target: Target) {
 }
 
 export function Header({ integration, target }: { integration: Integration; target: Target }) {
+  const lang = resolvedLang.value;
   const running = isRunning(target);
   const tabs = availableTabs(integration, target);
   const experimental = target.experimental || integration.experimental;
@@ -34,27 +36,27 @@ export function Header({ integration, target }: { integration: Integration; targ
           <p class="instance-meta">
             <span>{integration.description}</span>
             <span class="mono">{target.service}</span>
-            <span>上次事件 {relativeTime(target.lastEventAt)}</span>
-            {experimental && <span class="tag tag-warn" title={experimental}>实验性</span>}
+            <span>{t('上次事件', 'Last event')} {relativeTime(target.lastEventAt, lang)}</span>
+            {experimental && <span class="tag tag-warn" title={experimental}>{t('实验性', 'Experimental')}</span>}
           </p>
         </div>
         <div class="instance-actions">
           {typeof target.autostart === 'boolean' && (
             <Button disabled={Boolean(busy.value)} onClick={() => void run(
-              target.autostart ? '关闭开机启动' : '开启开机启动', '/api/action',
+              target.autostart ? t('关闭开机启动', 'Disable autostart') : t('开启开机启动', 'Enable autostart'), '/api/action',
               { target: target.target, action: target.autostart ? 'autostart-disable' : 'autostart-enable' },
-            )}>{target.autostart ? '关闭开机启动' : '开机时启动'}</Button>
+            )}>{target.autostart ? t('关闭开机启动', 'Disable autostart') : t('开机时启动', 'Start on boot')}</Button>
           )}
           {running
-            ? <Button icon="stop" onClick={() => stop(target)} busy={busy.value === `停止 ${target.target}`}>停止</Button>
-            : <Button icon="play" variant="primary" onClick={() => start(target)} busy={busy.value === `启动 ${target.target}`}>启动</Button>}
-          <Button icon="restart" onClick={() => restart(target)} busy={busy.value === `重启 ${target.target}`}>重启</Button>
+            ? <Button icon="stop" onClick={() => stop(target)} busy={busy.value === stopLabel(target)}>{t('停止', 'Stop')}</Button>
+            : <Button icon="play" variant="primary" onClick={() => start(target)} busy={busy.value === startLabel(target)}>{t('启动', 'Start')}</Button>}
+          <Button icon="restart" onClick={() => restart(target)} busy={busy.value === restartLabel(target)}>{t('重启', 'Restart')}</Button>
         </div>
       </div>
-      <nav class="tabs" role="tablist" aria-label="实例页面">
+      <nav class="tabs" role="tablist" aria-label={t('实例页面', 'Instance tabs')}>
         {tabs.map(item => (
           <button type="button" role="tab" aria-selected={tab.value === item.id} class={tab.value === item.id ? 'is-active' : ''}
-            onClick={() => selectTab(item.id)} title={`${item.label}（${item.key}）`}>
+            onClick={() => selectTab(item.id)} title={`${item.label} (${item.key})`}>
             <Icon name={TAB_ICON[item.id]} size={16} />
             <span>{item.label}</span>
           </button>

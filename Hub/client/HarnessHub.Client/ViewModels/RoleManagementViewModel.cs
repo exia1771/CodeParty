@@ -9,6 +9,7 @@ using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Security;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -199,7 +200,7 @@ public sealed class RoleManagementViewModel : ObservableObject
     {
         if (teamId is not { } team)
         {
-            editor.Fail("还没有团队，先发现好友或新建群。", conflict: false);
+            editor.Fail(Loc.T("Settings.0091"), conflict: false);
             return false;
         }
 
@@ -238,7 +239,7 @@ public sealed class RoleManagementViewModel : ObservableObject
     {
         if (teamId is not { } team || editor.Saved is not { } basis)
         {
-            editor.Fail("还没有团队，先发现好友或新建群。", conflict: false);
+            editor.Fail(Loc.T("Settings.0091"), conflict: false);
             return false;
         }
 
@@ -277,7 +278,7 @@ public sealed class RoleManagementViewModel : ObservableObject
                 {
                     editor.Rebase(latest);
                     editor.Fail(
-                        $"这个角色刚在别处改过（现在叫「{latest.DisplayName}」）。你的输入还在：再点保存会用它覆盖；点「重新载入」改用最新内容。",
+                        Loc.F("Settings.0092", latest.DisplayName),
                         conflict: true);
                 }
                 else
@@ -331,7 +332,7 @@ public sealed class RoleManagementViewModel : ObservableObject
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.RoleInUse)
         {
             var count = AgentCount(exception);
-            item.Fail(count is { } n ? $"有 {n} 位好友在用这个角色，先给他们换角色。" : "还有好友在用这个角色，先给他们换角色。");
+            item.Fail(count is { } n ? Loc.F("Settings.0093", n) : Loc.T("Settings.0094"));
             await ReloadAfterChangeAsync();
         }
         catch (Exception exception)
@@ -348,13 +349,13 @@ public sealed class RoleManagementViewModel : ObservableObject
     private static string? NameError(Exception exception) =>
         exception is HarnessHubBusinessException { Code: BusinessErrorCodes.ValidationError } business &&
         business.Details?.GetValueOrDefault("field") is "display_name"
-            ? $"名字要 1–{NameLimit} 个字，而且不能和别的角色重名。"
+            ? Loc.F("Settings.0095", NameLimit)
             : null;
 
     private static string? PermissionError(Exception exception) =>
         exception is HarnessHubBusinessException { Code: BusinessErrorCodes.ValidationError } business &&
         business.Details?.GetValueOrDefault("field") is "permissions"
-            ? "这个权限设置不被支持，请只选择聊天或执行。"
+            ? Loc.T("Settings.0096")
             : null;
 
     private static int? AgentCount(HarnessHubBusinessException exception) =>
@@ -396,7 +397,7 @@ public sealed class RoleItem : ObservableObject
 
     public int AgentCount => role.AgentCount;
 
-    public string UsageText => AgentCount == 0 ? "还没有好友在用" : $"{AgentCount} 位好友在用";
+    public string UsageText => AgentCount == 0 ? Loc.T("Settings.0097") : Loc.F("Settings.0098", AgentCount);
 
     /// <summary>A compact permission line for the collapsed and expanded card.</summary>
     public string PermissionSummary => PermissionSets.Summary(role.Permissions);
@@ -409,7 +410,7 @@ public sealed class RoleItem : ObservableObject
 
     public bool HasPrompt => role.Prompt.Length > 0;
 
-    public string PromptText => HasPrompt ? role.Prompt : "还没有写角色提示词";
+    public string PromptText => HasPrompt ? role.Prompt : Loc.T("Settings.0099");
 
     /// <summary>Each card opens and closes on its own; the state survives a refresh of the list.</summary>
     public bool IsExpanded
@@ -432,10 +433,10 @@ public sealed class RoleItem : ObservableObject
     /// <summary>The header toggle's name; says the expanded state in words too.</summary>
     public string HeaderAccessibleName => string.Join("，", new[]
     {
-        DisplayName, PermissionSummary, UsageText, IsExpanded ? "已展开" : "已收起"
+        DisplayName, PermissionSummary, UsageText, IsExpanded ? Loc.T("Settings.0100") : Loc.T("Settings.0101")
     });
 
-    public string EditAccessibleName => $"编辑 {DisplayName}";
+    public string EditAccessibleName => Loc.F("Settings.0102", DisplayName);
 
     public bool IsBusy
     {
@@ -462,7 +463,7 @@ public sealed class RoleItem : ObservableObject
     public bool ShowsDelete => true;
 
     /// <summary>Why 删除 is not offered, in words; null when it is.</summary>
-    public string? DeleteUnavailableText => AgentCount > 0 ? $"有 {AgentCount} 位好友在用，先给他们换角色。" : null;
+    public string? DeleteUnavailableText => AgentCount > 0 ? Loc.F("Settings.0103", AgentCount) : null;
 
     public bool IsConfirmingDelete
     {
@@ -477,9 +478,9 @@ public sealed class RoleItem : ObservableObject
         }
     }
 
-    public string DeleteText => IsConfirmingDelete ? (IsBusy ? "正在删除…" : "确认删除") : "删除角色";
+    public string DeleteText => IsConfirmingDelete ? (IsBusy ? Loc.T("Ui.0157") : Loc.T("Settings.0104")) : Loc.T("Settings.0105");
 
-    public string DeleteAccessibleName => IsConfirmingDelete ? $"确认删除角色 {DisplayName}" : $"删除角色 {DisplayName}";
+    public string DeleteAccessibleName => IsConfirmingDelete ? Loc.F("Settings.0106", DisplayName) : Loc.F("Settings.0107", DisplayName);
 
     public ICommand EditCommand { get; }
 
@@ -599,7 +600,7 @@ public sealed class RoleEditorViewModel : ObservableObject
 
     internal TeamRoleView? Saved => saved;
 
-    public string WindowTitle => saved is null ? "新建角色" : $"编辑角色 · {saved.DisplayName}";
+    public string WindowTitle => saved is null ? Loc.T("Settings.0108") : Loc.F("Settings.0109", saved.DisplayName);
 
     public string MessagesPermissionName => PermissionSets.Name(PermissionNames.MessagesSend);
 
@@ -669,7 +670,7 @@ public sealed class RoleEditorViewModel : ObservableObject
     /// <summary>Shown before saving an existing role: how many friends follow this role, archived included.</summary>
     public string ImpactText => saved is null
         ? string.Empty
-        : $"将影响 {saved.HolderCount} 位好友（含归档），并同步他们的有效权限。";
+        : Loc.F("Settings.0110", saved.HolderCount);
 
     /// <summary>The added / removed permission names for an existing role.</summary>
     public string PermissionImpactText
@@ -691,12 +692,12 @@ public sealed class RoleEditorViewModel : ObservableObject
                 .ToList();
             if (added.Count == 0 && removed.Count == 0)
             {
-                return "权限没有变化。";
+                return Loc.T("Settings.0111");
             }
 
             var parts = new List<string>(2);
-            if (added.Count > 0) parts.Add($"新增：{string.Join("、", added)}");
-            if (removed.Count > 0) parts.Add($"移除：{string.Join("、", removed)}");
+            if (added.Count > 0) parts.Add(Loc.F("Settings.0112", string.Join("、", added)));
+            if (removed.Count > 0) parts.Add(Loc.F("Settings.0113", string.Join("、", removed)));
             return string.Join("；", parts) + "。";
         }
     }
@@ -740,15 +741,15 @@ public sealed class RoleEditorViewModel : ObservableObject
             var trimmed = Name.Trim();
             if (trimmed.Length == 0)
             {
-                return IsCreate ? null : "名字不能为空。";
+                return IsCreate ? null : Loc.T("Settings.0114");
             }
 
             if (trimmed.Length > RoleManagementViewModel.NameLimit)
             {
-                return $"名字最多 {RoleManagementViewModel.NameLimit} 个字。";
+                return Loc.F("Settings.0115", RoleManagementViewModel.NameLimit);
             }
 
-            return owner.IsNameTaken(trimmed, RoleKey) ? $"已经有叫「{trimmed}」的角色了。" : null;
+            return owner.IsNameTaken(trimmed, RoleKey) ? Loc.F("Settings.0116", trimmed) : null;
         }
     }
 
@@ -779,10 +780,10 @@ public sealed class RoleEditorViewModel : ObservableObject
     }
 
     public string SaveText => IsCreate
-        ? (IsBusy ? "正在创建…" : "创建")
-        : (IsBusy ? "正在保存…" : "保存");
+        ? (IsBusy ? Loc.T("Settings.0117") : Loc.T("Settings.0118"))
+        : (IsBusy ? Loc.T("Settings.0119") : Loc.T("Common.Save"));
 
-    public string SaveAccessibleName => IsCreate ? "创建角色" : $"保存角色 {saved?.DisplayName}";
+    public string SaveAccessibleName => IsCreate ? Loc.T("Settings.0120") : Loc.F("Settings.0121", saved?.DisplayName);
 
     public string? Error
     {
@@ -892,7 +893,7 @@ public sealed class RoleEditorViewModel : ObservableObject
     internal void MarkGone()
     {
         isGone = true;
-        Error = "这个角色已经被删除了，不能再保存。";
+        Error = Loc.T("Settings.0122");
         HasConflict = false;
         RaiseAll();
     }

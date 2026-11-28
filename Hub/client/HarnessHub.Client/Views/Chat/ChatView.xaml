@@ -1,6 +1,7 @@
 <!-- 连续会话工作区：紧凑身份行、可选正文与按需操作。 -->
 <UserControl x:Class="HarnessHub.Client.Views.Chat.ChatView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:sys="clr-namespace:System;assembly=System.Runtime"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
@@ -26,7 +27,7 @@
                             </StackPanel>
                         </Button>
                         <StackPanel>
-                            <TextBlock Text="正在读取回复…" Style="{StaticResource Text.Caption}" Margin="2,2,0,4"
+                            <TextBlock Text="{loc:T Chat.0586}" Style="{StaticResource Text.Caption}" Margin="2,2,0,4"
                                        Visibility="{Binding InlineThread.IsLoading, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                             <TextBlock Text="{Binding InlineThread.Error}" FontSize="12.5" Margin="2,2,0,4" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
                                        behaviors:LiveRegion.IsLive="True"
@@ -56,19 +57,19 @@
                         </StackPanel>
                         </DockPanel>
                     </Button>
-                    <ItemsControl ItemsSource="{Binding VisibleCards}" Margin="0,8,0,0" AutomationProperties.Name="审批记录详情" />
+                    <ItemsControl ItemsSource="{Binding VisibleCards}" Margin="0,8,0,0" AutomationProperties.Name="{loc:T Chat.0587}" />
                 </StackPanel>
             </Border>
         </DataTemplate>
 
         <!-- 消息菜单：键盘用户在选中消息上按菜单键 / Shift+F10 打开 -->
         <ContextMenu x:Key="MessageMenu" x:Shared="False">
-<MenuItem Header="重新发送" Command="{x:Static chatViews:ChatView.RetryMessageCommand}" CommandParameter="{Binding}"
+<MenuItem Header="{loc:T Chat.0588}" Command="{x:Static chatViews:ChatView.RetryMessageCommand}" CommandParameter="{Binding}"
                       CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                       Visibility="{Binding IsFailed, Converter={StaticResource VisibleWhen}}" />
-            <MenuItem Header="回复" Command="{Binding PlacementTarget.Tag.ReplyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
+            <MenuItem Header="{loc:T Chat.0063}" Command="{Binding PlacementTarget.Tag.ReplyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding ShowsReplyAction, Converter={StaticResource VisibleWhen}}" />
-            <MenuItem Header="复制全部" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
+            <MenuItem Header="{loc:T Chat.0064}" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
             <MenuItem Header="{Binding ThreadToggleText}" Command="{Binding PlacementTarget.Tag.ToggleThreadCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}" />
         </ContextMenu>
@@ -262,7 +263,7 @@
              已用 / 窗口 + 占用条；系统 / 工具 / 消息三段构成条 + 图例数值；未上报时写原因，不画 0。 -->
 
         <ToolTip x:Key="RuntimeTip" x:Shared="False" Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0"
-                 Template="{StaticResource RuntimeCardTemplate}" controls:HoverCard.Hint="点头像查看完整详情">
+                 Template="{StaticResource RuntimeCardTemplate}" controls:HoverCard.Hint="{loc:T Chat.0589}">
             <!-- 与全景坞头像共用同一份 MemberRuntimeCardViewModel / MemberRuntimeCardTemplate（Themes/HoverCards.xaml） -->
             <StackPanel TextElement.Foreground="{DynamicResource Brush.Text}">
                 <TextBlock FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,6"><Run Text="{Binding AuthorName, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding TimeText, Mode=OneWay}"/></TextBlock>
@@ -287,12 +288,12 @@
         <!-- 消息气泡的右键菜单（2026-11-02 用户：不要悬浮工具条，右键里有回复和全部复制）。
              放在气泡上：正文里没有选中文字时右键也打开它；选中文字时仍是原生的复制选中文字菜单。Tag = 当前群。 -->
         <ContextMenu x:Key="BubbleMenu" x:Shared="False">
-<MenuItem Header="重新发送" Command="{x:Static chatViews:ChatView.RetryMessageCommand}" CommandParameter="{Binding}"
+<MenuItem Header="{loc:T Chat.0588}" Command="{x:Static chatViews:ChatView.RetryMessageCommand}" CommandParameter="{Binding}"
                       CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                       Visibility="{Binding IsFailed, Converter={StaticResource VisibleWhen}}" />
-            <MenuItem Header="回复" Command="{Binding PlacementTarget.Tag.ReplyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
+            <MenuItem Header="{loc:T Chat.0063}" Command="{Binding PlacementTarget.Tag.ReplyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding ShowsReplyAction, Converter={StaticResource VisibleWhen}}" InputGestureText="Enter" />
-            <MenuItem Header="复制全部" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
+            <MenuItem Header="{loc:T Chat.0064}" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
             <MenuItem Header="{Binding ThreadToggleText}" Command="{Binding PlacementTarget.Tag.ToggleThreadCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}" />
         </ContextMenu>
@@ -367,7 +368,7 @@
                                             ContextMenu="{StaticResource AvatarMenu}" Tag="{Binding DataContext.SelectedGroup, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                             CommandParameter="{Binding Author}" ToolTip="{StaticResource RuntimeTip}" ToolTipService.InitialShowDelay="250"
                                             AutomationProperties.Name="{Binding Author.AccessibleSummary}"
-                                            AutomationProperties.HelpText="Enter 查看详情；聚焦时显示运行信息卡，Esc 关闭"
+                                            AutomationProperties.HelpText="{loc:T Chat.0590}"
                                             behaviors:DoubleClick.Command="{Binding DataContext.PopOutCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                             behaviors:DoubleClick.Parameter="{Binding Author}">
                                         <!-- 好友详情在聊天所在的窗口打开：宿主（主窗口 / 弹出窗口）有 OpenMemberCommand 就用它，否则退回群的命令 -->
@@ -383,7 +384,7 @@
                                     </Button>
                                     <Border x:Name="MineAvatar" Width="48" Height="48" CornerRadius="24" Margin="0,0,10,0" VerticalAlignment="Center"
                                             Background="{DynamicResource Brush.Hover}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Visibility="Collapsed" IsHitTestVisible="False">
-                                        <TextBlock Text="我" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        <TextBlock Text="{loc:T Shell.0003}" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     </Border>
                                     <TextBlock x:Name="AuthorText" Text="{Binding AuthorName}" FontFamily="{StaticResource Font.Display}" FontWeight="Bold" FontSize="14.5" MaxWidth="220"
                                                TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
@@ -394,7 +395,7 @@
                                     <TextBlock Text="{Binding TimeText}" FontSize="11.5" Margin="8,1,0,0" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
                                     <!-- 提及你：好友在正文写了 @称呼（全部设置 → 我），2026-11-07 用户：“这样就能让好友@我了” -->
                                     <Border x:Name="MentionsYou" CornerRadius="7" Padding="6,1" Margin="8,1,0,0" VerticalAlignment="Center"
-                                            Background="{DynamicResource Brush.Mention}" AutomationProperties.Name="提及你">
+                                            Background="{DynamicResource Brush.Mention}" AutomationProperties.Name="{loc:T Chat.0591}">
                                         <Border.Visibility>
                                             <MultiBinding Converter="{StaticResource MentionsSelfVisible}">
                                                 <Binding Path="Body" />
@@ -402,7 +403,7 @@
                                                 <Binding Path="DataContext.SelectedGroup.UserCallName" RelativeSource="{RelativeSource AncestorType=ListBox}" />
                                             </MultiBinding>
                                         </Border.Visibility>
-                                        <TextBlock Text="提及你" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Brush.MentionText}" />
+                                        <TextBlock Text="{loc:T Chat.0591}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Brush.MentionText}" />
                                     </Border>
                                 </StackPanel>
 
@@ -434,7 +435,7 @@
 
                                 <!-- 正文完整显示，不限高、不折叠（2026-11-08 用户：“这个展开就不要了，默认直接展开，也不用收缩了”） -->
                                     <StackPanel>
-                                        <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}" behaviors:RichText.Text="{Binding Body}" AutomationProperties.Name="消息正文" FocusVisualStyle="{x:Null}"
+                                        <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}" behaviors:RichText.Text="{Binding Body}" AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
                                                    behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                    behaviors:RichText.SelfName="{Binding DataContext.SelectedGroup.UserSelfName, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                    behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}"
@@ -446,7 +447,7 @@
                                                 Padding="12,8" Visibility="{Binding HasCode, Converter={StaticResource VisibleWhen}}">
                                             <StackPanel>
                                                 <TextBlock Text="{Binding CodeLanguage}" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                                <controls:SelectableMessage x:Name="Code" Text="{Binding CodeBlock}" AutomationProperties.Name="消息代码" FontFamily="{StaticResource Font.Code}"
+                                                <controls:SelectableMessage x:Name="Code" Text="{Binding CodeBlock}" AutomationProperties.Name="{loc:T Chat.0593}" FontFamily="{StaticResource Font.Code}"
                                                            FontSize="12.5" LineHeight="19" Foreground="{DynamicResource Brush.Text}" FocusVisualStyle="{x:Null}" />
                                             </StackPanel>
                                         </Border>
@@ -458,10 +459,10 @@
                     <StackPanel x:Name="Status" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,4,4,0"
                                 Visibility="{Binding StatusText, Converter={StaticResource VisibleWhen}}">
                         <TextBlock x:Name="StatusText" Text="{Binding StatusText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                        <Button Style="{StaticResource CardSecondaryButton}" Content="取消上传" Margin="8,0,0,0" MinHeight="26" Padding="12,3"
+                        <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Chat.0594}" Margin="8,0,0,0" MinHeight="26" Padding="12,3"
                                 Command="{Binding CancelAttachmentUploadCommand}"
                                 Visibility="{Binding CanCancelAttachmentUpload, Converter={StaticResource VisibleWhen}}" />
-                        <Button Style="{StaticResource CardSecondaryButton}" Content="重试" Margin="8,0,0,0" MinHeight="26" Padding="12,3"
+                        <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Chat.0595}" Margin="8,0,0,0" MinHeight="26" Padding="12,3"
                                 Command="{x:Static chatViews:ChatView.RetryMessageCommand}" CommandParameter="{Binding}"
                                 Visibility="{Binding IsFailed, Converter={StaticResource VisibleWhen}}" />
                     </StackPanel>
@@ -481,7 +482,7 @@
                             </StackPanel>
                         </Button>
                         <StackPanel>
-                            <TextBlock Text="正在读取回复…" Style="{StaticResource Text.Caption}" Margin="2,2,0,4"
+                            <TextBlock Text="{loc:T Chat.0586}" Style="{StaticResource Text.Caption}" Margin="2,2,0,4"
                                        Visibility="{Binding InlineThread.IsLoading, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                             <TextBlock Text="{Binding InlineThread.Error}" FontSize="12.5" Margin="2,2,0,4" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
                                        behaviors:LiveRegion.IsLive="True"
@@ -635,8 +636,8 @@
                                 <!-- 说明：放进子卡片，可选中复制 -->
                                 <Border Style="{StaticResource SubCard}" Margin="0,8,0,0" Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel>
-                                        <TextBox Text="{Binding PlainBody, Mode=OneWay}" Style="{StaticResource SelectableText}" AutomationProperties.Name="请求说明" Visibility="{Binding IsMarkdownBody, Converter={StaticResource CollapsedWhen}}"/>
-                                        <controls:SelectableMessage behaviors:RichText.Text="{Binding MarkdownBody}" Foreground="{DynamicResource Brush.Text}" FontSize="14" AutomationProperties.Name="请求Markdown说明" Visibility="{Binding IsMarkdownBody, Converter={StaticResource VisibleWhen}}"
+                                        <TextBox Text="{Binding PlainBody, Mode=OneWay}" Style="{StaticResource SelectableText}" AutomationProperties.Name="{loc:T Chat.0596}" Visibility="{Binding IsMarkdownBody, Converter={StaticResource CollapsedWhen}}"/>
+                                        <controls:SelectableMessage behaviors:RichText.Text="{Binding MarkdownBody}" Foreground="{DynamicResource Brush.Text}" FontSize="14" AutomationProperties.Name="{loc:T Chat.0597}" Visibility="{Binding IsMarkdownBody, Converter={StaticResource VisibleWhen}}"
                                             behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                    behaviors:RichText.SelfName="{Binding DataContext.SelectedGroup.UserSelfName, RelativeSource={RelativeSource AncestorType=ListBox}}" behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}"/>
                                     </StackPanel>
@@ -663,7 +664,7 @@
                                         <DockPanel>
                                             <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
                                                 <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26" Margin="0,-4,-6,0"
-                                                        Click="OnCopyApprovalCommand" ToolTip="复制命令" AutomationProperties.Name="复制命令">
+                                                        Click="OnCopyApprovalCommand" ToolTip="{loc:T Chat.0598}" AutomationProperties.Name="{loc:T Chat.0598}">
                                                     <controls:HubIcon Kind="Copy" Width="13" Height="13" />
                                                 </Button>
                                                 <controls:HubIcon Kind="Terminal" Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
@@ -672,25 +673,25 @@
                                             <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                                                 <TextBlock x:Name="ApprovalCommand" behaviors:CommandHighlight.Text="{Binding ActionCommandText}" TextWrapping="Wrap"
                                                            FontFamily="{StaticResource Font.Code}" FontSize="12.5" LineHeight="19" Foreground="{DynamicResource Brush.Text}"
-                                                           AutomationProperties.Name="{Binding ActionCommandText, StringFormat=命令内容：{0}}" />
+                                                           AutomationProperties.Name="{loc:F Chat.0599, Path=ActionCommandText}" />
                                             </ScrollViewer>
                                         </DockPanel>
                                     </Border>
                                     <!-- 非命令操作的一句话摘要 -->
                                     <TextBox Text="{Binding ActionSummary, Mode=OneWay}" Style="{StaticResource SelectableText}" Margin="2,0,0,0"
-                                             FontWeight="SemiBold" AutomationProperties.Name="操作内容"
+                                             FontWeight="SemiBold" AutomationProperties.Name="{loc:T Chat.0600}"
                                              Visibility="{Binding IsCommandAction, Converter={StaticResource CollapsedWhen}}" />
                                     <!-- 受影响范围 / 文件 -->
                                     <DockPanel Margin="2,8,0,0">
                                         <TextBlock x:Name="ScopeIcon" Text="&#xE83D;" Style="{StaticResource Text.Icon}" FontSize="13" Margin="0,2,8,0" VerticalAlignment="Top"
                                                    Foreground="{DynamicResource Brush.TextMuted}" />
                                         <TextBox x:Name="Scope" Text="{Binding ActionScope, Mode=OneWay}" Style="{StaticResource SelectableText}"
-                                                 FontSize="12.5" AutomationProperties.Name="影响范围" />
+                                                 FontSize="12.5" AutomationProperties.Name="{loc:T Chat.0264}" />
                                     </DockPanel>
                                 </StackPanel>
 
                                 <!-- 选项：小卡片，选中描边打勾；没有默认选项 -->
-                                <ItemsControl ItemsSource="{Binding Options}" Margin="0,10,0,0" Focusable="False" AutomationProperties.Name="选项"
+                                <ItemsControl ItemsSource="{Binding Options}" Margin="0,10,0,0" Focusable="False" AutomationProperties.Name="{loc:T Chat.0601}"
                                               Visibility="{Binding IsSingleChoice, Converter={StaticResource VisibleWhen}}"
                                               IsEnabled="{Binding IsPending}">
                                     <ItemsControl.ItemTemplate>
@@ -707,7 +708,7 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
-                                <ItemsControl ItemsSource="{Binding Options}" Margin="0,10,0,0" Focusable="False" AutomationProperties.Name="选项"
+                                <ItemsControl ItemsSource="{Binding Options}" Margin="0,10,0,0" Focusable="False" AutomationProperties.Name="{loc:T Chat.0601}"
                                               Visibility="{Binding IsMultiChoice, Converter={StaticResource VisibleWhen}}"
                                               IsEnabled="{Binding IsPending}">
                                     <ItemsControl.ItemTemplate>
@@ -722,7 +723,7 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
-                                <ItemsControl ItemsSource="{Binding Options}" Margin="0,10,0,0" Focusable="False" AutomationProperties.Name="有序选项"
+                                <ItemsControl ItemsSource="{Binding Options}" Margin="0,10,0,0" Focusable="False" AutomationProperties.Name="{loc:T Chat.0602}"
                                               Visibility="{Binding IsOrderedMultiChoice, Converter={StaticResource VisibleWhen}}"
                                               IsEnabled="{Binding IsPending}">
                                     <ItemsControl.ItemTemplate>
@@ -741,7 +742,7 @@
 
                                 <!-- 多步骤卡片：往返步骤并保留未提交编辑，最后统一提交 step_answers -->
                                 <StackPanel Margin="0,10,0,0" Visibility="{Binding IsMultiStep, Converter={StaticResource VisibleWhen}}">
-                                    <ItemsControl ItemsSource="{Binding Steps}" Focusable="False" AutomationProperties.Name="步骤导航">
+                                    <ItemsControl ItemsSource="{Binding Steps}" Focusable="False" AutomationProperties.Name="{loc:T Chat.0603}">
                                         <ItemsControl.ItemsPanel>
                                             <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
                                         </ItemsControl.ItemsPanel>
@@ -781,16 +782,16 @@
                                                                 Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}">
                                                             <StackPanel>
                                                                 <TextBox Text="{Binding PlainBody, Mode=OneWay}" Style="{StaticResource SelectableText}"
-                                                                         AutomationProperties.Name="步骤说明" Visibility="{Binding IsMarkdownBody, Converter={StaticResource CollapsedWhen}}" />
+                                                                         AutomationProperties.Name="{loc:T Chat.0604}" Visibility="{Binding IsMarkdownBody, Converter={StaticResource CollapsedWhen}}" />
                                                                 <controls:SelectableMessage behaviors:RichText.Text="{Binding MarkdownBody}" Foreground="{DynamicResource Brush.Text}" FontSize="13.5"
-                                                                                            AutomationProperties.Name="步骤Markdown说明" Visibility="{Binding IsMarkdownBody, Converter={StaticResource VisibleWhen}}"
+                                                                                            AutomationProperties.Name="{loc:T Chat.0605}" Visibility="{Binding IsMarkdownBody, Converter={StaticResource VisibleWhen}}"
                                                                                             behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                                                             behaviors:RichText.SelfName="{Binding DataContext.SelectedGroup.UserSelfName, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                                                             behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}" />
                                                             </StackPanel>
                                                         </Border>
 
-                                                        <ItemsControl ItemsSource="{Binding Options}" Focusable="False" AutomationProperties.Name="步骤单选选项"
+                                                        <ItemsControl ItemsSource="{Binding Options}" Focusable="False" AutomationProperties.Name="{loc:T Chat.0606}"
                                                                       Visibility="{Binding IsSingleChoice, Converter={StaticResource VisibleWhen}}"
                                                                       IsEnabled="{Binding IsInteractive}">
                                                             <ItemsControl.ItemTemplate>
@@ -808,7 +809,7 @@
                                                             </ItemsControl.ItemTemplate>
                                                         </ItemsControl>
 
-                                                        <ItemsControl ItemsSource="{Binding Options}" Focusable="False" AutomationProperties.Name="步骤多选选项"
+                                                        <ItemsControl ItemsSource="{Binding Options}" Focusable="False" AutomationProperties.Name="{loc:T Chat.0607}"
                                                                       Visibility="{Binding IsMultiChoice, Converter={StaticResource VisibleWhen}}"
                                                                       IsEnabled="{Binding IsInteractive}">
                                                             <ItemsControl.ItemTemplate>
@@ -824,7 +825,7 @@
                                                             </ItemsControl.ItemTemplate>
                                                         </ItemsControl>
 
-                                                        <ItemsControl ItemsSource="{Binding Options}" Focusable="False" AutomationProperties.Name="步骤有序多选选项"
+                                                        <ItemsControl ItemsSource="{Binding Options}" Focusable="False" AutomationProperties.Name="{loc:T Chat.0608}"
                                                                       Visibility="{Binding IsOrderedMultiChoice, Converter={StaticResource VisibleWhen}}"
                                                                       IsEnabled="{Binding IsInteractive}">
                                                             <ItemsControl.ItemTemplate>
@@ -844,12 +845,12 @@
                                                         <StackPanel Visibility="{Binding IsConfirm, Converter={StaticResource VisibleWhen}}"
                                                                     IsEnabled="{Binding IsInteractive}">
                                                             <ToggleButton Style="{StaticResource OptionTile}" IsChecked="{Binding IsConfirmedDecision, Mode=OneWay}"
-                                                                          Command="{Binding SelectConfirmCommand}" AutomationProperties.Name="按这个方案来">
-                                                                <TextBlock Text="按这个方案来" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
+                                                                          Command="{Binding SelectConfirmCommand}" AutomationProperties.Name="{loc:T Chat.0286}">
+                                                                <TextBlock Text="{loc:T Chat.0286}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
                                                             </ToggleButton>
                                                             <ToggleButton Style="{StaticResource OptionTile}" IsChecked="{Binding IsDeclinedDecision, Mode=OneWay}"
-                                                                          Command="{Binding SelectDeclineCommand}" AutomationProperties.Name="不同意这个方案">
-                                                                <TextBlock Text="不同意" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
+                                                                          Command="{Binding SelectDeclineCommand}" AutomationProperties.Name="{loc:T Chat.0609}">
+                                                                <TextBlock Text="{loc:T Chat.0288}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
                                                             </ToggleButton>
                                                         </StackPanel>
 
@@ -880,26 +881,26 @@
 
                                 <!-- 答复按钮：有描边、带图标；不预选、不自动提交 -->
                                 <WrapPanel Margin="0,12,0,0" Visibility="{Binding IsPending, Converter={StaticResource VisibleWhen}}">
-                                    <Button Content="同意验收" Style="{StaticResource CardPrimaryButton}" Command="{Binding ApproveCommand}" AutomationProperties.Name="同意验收当前成果"
+                                    <Button Content="{loc:T Chat.0282}" Style="{StaticResource CardPrimaryButton}" Command="{Binding ApproveCommand}" AutomationProperties.Name="{loc:T Chat.0610}"
                                             Visibility="{Binding IsTaskAcceptance, Converter={StaticResource VisibleWhen}}" Margin="0,0,8,6"/>
-                                    <Button Content="继续修改" Style="{StaticResource CardSecondaryButton}" Command="{Binding RejectCommand}" AutomationProperties.Name="要求继续修改当前成果"
+                                    <Button Content="{loc:T Chat.0283}" Style="{StaticResource CardSecondaryButton}" Command="{Binding RejectCommand}" AutomationProperties.Name="{loc:T Chat.0611}"
                                             Visibility="{Binding IsTaskAcceptance, Converter={StaticResource VisibleWhen}}" Margin="0,0,0,6"/>
-                                    <Button Content="上一步" Style="{StaticResource CardSecondaryButton}" Command="{Binding PrevStepCommand}"
-                                            behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="上一步"
+                                    <Button Content="{loc:T Chat.0612}" Style="{StaticResource CardSecondaryButton}" Command="{Binding PrevStepCommand}"
+                                            behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{loc:T Chat.0612}"
                                             Visibility="{Binding CanGoPrevStep, Converter={StaticResource VisibleWhen}}" Margin="0,0,8,6"/>
                                     <Button Content="{Binding NextStepLabel}" Style="{StaticResource CardSecondaryButton}" Command="{Binding NextStepCommand}"
                                             behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding NextStepLabel}"
                                             Visibility="{Binding CanGoNextStep, Converter={StaticResource VisibleWhen}}" Margin="0,0,8,6"/>
-                                    <Button Style="{StaticResource CardPrimaryButton}" Command="{Binding SubmitCommand}" AutomationProperties.Name="提交答复"
+                                    <Button Style="{StaticResource CardPrimaryButton}" Command="{Binding SubmitCommand}" AutomationProperties.Name="{loc:T Chat.0613}"
                                             Visibility="{Binding ShowsSubmitButton, Converter={StaticResource VisibleWhen}}" Margin="0,0,0,6">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="&#xE724;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,1,7,0" />
-                                            <TextBlock Text="提交答复" />
+                                            <TextBlock Text="{loc:T Chat.0613}" />
                                         </StackPanel>
                                     </Button>
                                     <Button Style="{StaticResource CardPrimaryButton}" Margin="0,0,8,6" Command="{Binding ApproveOperationCommand}"
                                             AutomationProperties.Name="{Binding OperationApprovalAccessibleText}" Visibility="{Binding HasOperationOption, Converter={StaticResource VisibleWhen}}">
-                                        <TextBlock Text="批准本次操作" />
+                                        <TextBlock Text="{loc:T Chat.0614}" />
                                     </Button>
                                     <Button Style="{StaticResource CardSecondaryButton}" Margin="0,0,8,6" Command="{Binding ApproveCommand}"
                                             AutomationProperties.Name="{Binding OnceApprovalAccessibleText}" Visibility="{Binding IsToolApproval, Converter={StaticResource VisibleWhen}}">
@@ -909,36 +910,36 @@
                                         </StackPanel>
                                     </Button>
                                     <Button Style="{StaticResource CardSecondaryButton}" Margin="0,0,0,6" Command="{Binding RejectCommand}"
-                                            AutomationProperties.Name="不批准这次操作" Visibility="{Binding IsToolApproval, Converter={StaticResource VisibleWhen}}">
+                                            AutomationProperties.Name="{loc:T Chat.0615}" Visibility="{Binding IsToolApproval, Converter={StaticResource VisibleWhen}}">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="&#xE711;" Style="{StaticResource Text.Icon}" FontSize="11" Margin="0,1,7,0" />
-                                            <TextBlock Text="不批准" />
+                                            <TextBlock Text="{loc:T Chat.0285}" />
                                         </StackPanel>
                                     </Button>
                                     <Button Style="{StaticResource CardPrimaryButton}" Margin="0,0,8,0" Command="{Binding ConfirmCommand}"
-                                            AutomationProperties.Name="按这个方案来" Visibility="{Binding IsConfirm, Converter={StaticResource VisibleWhen}}">
+                                            AutomationProperties.Name="{loc:T Chat.0286}" Visibility="{Binding IsConfirm, Converter={StaticResource VisibleWhen}}">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="&#xE73E;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,1,7,0" />
-                                            <TextBlock Text="按这个方案来" />
+                                            <TextBlock Text="{loc:T Chat.0286}" />
                                         </StackPanel>
                                     </Button>
                                     <Button Style="{StaticResource CardSecondaryButton}" Command="{Binding DeclineCommand}"
-                                            AutomationProperties.Name="不同意这个方案" Visibility="{Binding IsConfirm, Converter={StaticResource VisibleWhen}}">
+                                            AutomationProperties.Name="{loc:T Chat.0609}" Visibility="{Binding IsConfirm, Converter={StaticResource VisibleWhen}}">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="&#xE711;" Style="{StaticResource Text.Icon}" FontSize="11" Margin="0,1,7,0" />
-                                            <TextBlock Text="不同意" />
+                                            <TextBlock Text="{loc:T Chat.0288}" />
                                         </StackPanel>
                                     </Button>
                                 </WrapPanel>
                                 <ItemsControl ItemsSource="{Binding ApprovalOptions}" Margin="0,8,0,0" Focusable="False"
-                                              AutomationProperties.Name="原生会话批准范围"
+                                              AutomationProperties.Name="{loc:T Chat.0616}"
                                               Visibility="{Binding ShowsApprovalOptions, Converter={StaticResource VisibleWhen}}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border Style="{StaticResource SubCard}" Margin="0,0,0,6">
                                                 <StackPanel>
                                                     <TextBox Text="{Binding Description, Mode=OneWay}" Style="{StaticResource SelectableText}"
-                                                             AutomationProperties.Name="批准范围说明" />
+                                                             AutomationProperties.Name="{loc:T Chat.0617}" />
                                                     <Button Style="{StaticResource CardSecondaryButton}" Margin="0,8,0,0" HorizontalAlignment="Left"
                                                             Command="{Binding ApproveCommand}" AutomationProperties.Name="{Binding AccessibleText}">
                                                         <TextBlock Text="{Binding Label}" TextWrapping="Wrap" MaxWidth="420" />
@@ -953,15 +954,15 @@
                                         Visibility="{Binding HasOperationNotice, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel>
                                         <TextBox Text="{Binding OperationScopeDescription, Mode=OneWay}" Style="{StaticResource SelectableText}"
-                                                 AutomationProperties.Name="本次操作批准范围说明" />
+                                                 AutomationProperties.Name="{loc:T Chat.0618}" />
                                         <TextBlock Text="{Binding OperationStateText}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,8,0,0"
                                                    behaviors:LiveRegion.IsLive="True" AutomationProperties.Name="{Binding OperationStateText}" />
                                         <TextBlock Text="{Binding OperationStepsText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
                                                    behaviors:LiveRegion.IsLive="True" />
                                         <Button Style="{StaticResource CardSecondaryButton}" Margin="0,8,0,0" HorizontalAlignment="Left"
-                                                Command="{Binding RevokeOperationCommand}" AutomationProperties.Name="停止本次操作的后续自动批准，已批准或已开始的步骤不会撤回"
+                                                Command="{Binding RevokeOperationCommand}" AutomationProperties.Name="{loc:T Chat.0619}"
                                                 Visibility="{Binding ShowsRevokeOperationAction, Converter={StaticResource VisibleWhen}}">
-                                            <TextBlock Text="停止后续自动批准" TextWrapping="Wrap" />
+                                            <TextBlock Text="{loc:T Chat.0620}" TextWrapping="Wrap" />
                                         </Button>
                                     </StackPanel>
                                 </Border>
@@ -972,29 +973,29 @@
                                         <TextBlock Text="&#xE8BD;" Style="{StaticResource Text.Icon}" FontSize="13" Margin="0,1,8,0" VerticalAlignment="Top"
                                                    Foreground="{DynamicResource Brush.TextMuted}" />
                                         <TextBox Text="{Binding AnswerSummary, Mode=OneWay}" Style="{StaticResource SelectableText}" FontSize="12.5"
-                                                 AutomationProperties.Name="你的答复" />
+                                                 AutomationProperties.Name="{loc:T Chat.0621}" />
                                     </DockPanel>
                                 </Border>
                                 <Border Style="{StaticResource SubCard}" Margin="0,8,0,0"
                                         Visibility="{Binding HasApprovalSessionNotice, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel>
                                         <TextBox Text="{Binding SelectedApprovalDescription, Mode=OneWay}" Style="{StaticResource SelectableText}"
-                                                 AutomationProperties.Name="已选择的原生批准范围" />
+                                                 AutomationProperties.Name="{loc:T Chat.0622}" />
                                         <TextBlock Text="{Binding ApprovalSessionNotice}" Style="{StaticResource Text.Caption}" Margin="0,6,0,0"
                                                    TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True" />
                                         <Button Style="{StaticResource CardSecondaryButton}" Margin="0,8,0,0" HorizontalAlignment="Left"
-                                                Command="{Binding RequestResetCommand}" AutomationProperties.Name="新开会话并撤销会话授权"
+                                                Command="{Binding RequestResetCommand}" AutomationProperties.Name="{loc:T Chat.0623}"
                                                 Visibility="{Binding ShowsResetAction, Converter={StaticResource VisibleWhen}}">
-                                            <TextBlock Text="新开会话并撤销授权" TextWrapping="Wrap" />
+                                            <TextBlock Text="{loc:T Chat.0624}" TextWrapping="Wrap" />
                                         </Button>
                                         <StackPanel Margin="0,8,0,0" Visibility="{Binding IsResetConfirmationVisible, Converter={StaticResource VisibleWhen}}">
-                                            <TextBlock Text="这会重置这位好友在当前聊天中的原生上下文，清除本会话的授权。聊天历史和文件仍保留。等待接入端确认后才算完成。"
+                                            <TextBlock Text="{loc:T Chat.0625}"
                                                        Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" />
                                             <WrapPanel Margin="0,8,0,0">
                                                 <Button Style="{StaticResource CardSecondaryButton}" Command="{Binding ConfirmResetCommand}"
-                                                        Content="确认新开会话并撤销" Margin="0,0,8,0" AutomationProperties.Name="确认新开会话并撤销授权" />
+                                                        Content="{loc:T Chat.0626}" Margin="0,0,8,0" AutomationProperties.Name="{loc:T Chat.0627}" />
                                                 <Button Style="{StaticResource CardSecondaryButton}" Command="{Binding CancelResetCommand}"
-                                                        Content="保留当前会话" AutomationProperties.Name="取消撤销，保留当前原生会话" />
+                                                        Content="{loc:T Chat.0628}" AutomationProperties.Name="{loc:T Chat.0629}" />
                                             </WrapPanel>
                                         </StackPanel>
                                     </StackPanel>
@@ -1081,7 +1082,7 @@
                                         <controls:Avatar Size="32" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}" EndColor="{Binding Author.EndColor}"
                                                          ImageSource="{Binding Author.AvatarImage}" Margin="0,0,7,0"/>
                                         <TextBlock Text="{Binding AuthorName}" FontWeight="Bold" FontSize="12.5" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center"/>
-                                        <TextBlock Text="历史提案（旧功能，已停用）" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{loc:T Chat.0630}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" VerticalAlignment="Center"/>
                                         <TextBlock Text="{Binding TimeText}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" Margin="0,4,0,0"
@@ -1093,9 +1094,9 @@
                             </Grid>
                         </Button>
                         <StackPanel x:Name="CardBody" Margin="14,10,14,12">
-                            <TextBox Text="{Binding Description, Mode=OneWay}" Style="{StaticResource SelectableText}" AutomationProperties.Name="历史提案说明"
+                            <TextBox Text="{Binding Description, Mode=OneWay}" Style="{StaticResource SelectableText}" AutomationProperties.Name="{loc:T Chat.0631}"
                                      Visibility="{Binding HasDescription, Converter={StaticResource VisibleWhen}}"/>
-                            <ItemsControl ItemsSource="{Binding Acceptance}" Focusable="False" AutomationProperties.Name="历史验收条件" Margin="0,8,0,0"
+                            <ItemsControl ItemsSource="{Binding Acceptance}" Focusable="False" AutomationProperties.Name="{loc:T Chat.0632}" Margin="0,8,0,0"
                                           Visibility="{Binding HasAcceptance, Converter={StaticResource VisibleWhen}}">
                                 <ItemsControl.ItemTemplate><DataTemplate>
                                     <TextBlock Text="{Binding}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" Margin="0,2,0,0"/>
@@ -1131,7 +1132,7 @@
                                         <controls:Avatar Size="32" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}" EndColor="{Binding Author.EndColor}"
                                                          ImageSource="{Binding Author.AvatarImage}" Margin="0,0,7,0"/>
                                         <TextBlock Text="{Binding AuthorName}" FontWeight="Bold" FontSize="12.5" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center"/>
-                                        <TextBlock Text="历史执行申请（旧功能，已停用）" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{loc:T Decision.0014}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" VerticalAlignment="Center"/>
                                         <TextBlock Text="{Binding TimeText}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <TextBlock Text="{Binding TaskTitle}" FontSize="15" FontWeight="SemiBold" Margin="0,4,0,0"
@@ -1143,7 +1144,7 @@
                             </Grid>
                         </Button>
                         <StackPanel x:Name="CardBody" Margin="14,10,14,12">
-                            <TextBox Text="{Binding RequestNote, Mode=OneWay}" Style="{StaticResource SelectableText}" AutomationProperties.Name="历史执行申请说明"
+                            <TextBox Text="{Binding RequestNote, Mode=OneWay}" Style="{StaticResource SelectableText}" AutomationProperties.Name="{loc:T Chat.0633}"
                                      Visibility="{Binding HasRequestNote, Converter={StaticResource VisibleWhen}}"/>
                         </StackPanel>
                     </StackPanel>
@@ -1166,7 +1167,7 @@
                      VirtualizingPanel.CacheLength="0" VirtualizingPanel.CacheLengthUnit="Item"
                      ItemsSource="{Binding SelectedGroup.TimelineItems}"
                      behaviors:ChatScroll.IsEnabled="True"
-                     AutomationProperties.Name="聊天记录">
+                     AutomationProperties.Name="{loc:T Chat.0634}">
                 <ListBox.ItemContainerStyle>
                     <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -1175,7 +1176,7 @@
                         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
                         <Setter Property="Tag" Value="{Binding DataContext.SelectedGroup, RelativeSource={RelativeSource AncestorType=ListBox}}" />
                         <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleText}" />
-                        <Setter Property="AutomationProperties.HelpText" Value="Enter 执行主要操作，菜单键打开更多操作" />
+                        <Setter Property="AutomationProperties.HelpText" Value="{loc:T Chat.0635}" />
                         <EventSetter Event="KeyDown" Handler="OnChatItemKeyDown" />
                         <Setter Property="Template">
                             <Setter.Value>
@@ -1280,20 +1281,20 @@
                 <FrameworkElement Height="{Binding (controls:CaptionArea.Inset), RelativeSource={RelativeSource Self}, Converter={StaticResource CaptionSpacer}}" IsHitTestVisible="False" />
                 <StackPanel x:Name="HeaderTools" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,2" WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button x:Name="EditGroupButton" Style="{StaticResource IconButton}" Width="34" Height="34"
-                            ToolTip="编辑群信息" AutomationProperties.Name="编辑群信息" Command="{Binding OpenGroupSettingsCommand}"
+                            ToolTip="{loc:T Shell.0122}" AutomationProperties.Name="{loc:T Shell.0122}" Command="{Binding OpenGroupSettingsCommand}"
                             Visibility="{Binding ShowsGroupTools, Converter={StaticResource VisibleWhen}}">
                         <controls:HubIcon Kind="Edit" />
                     </Button>
                     <Button x:Name="ExtensionsButton" Style="{StaticResource IconButton}" Width="34" Height="34"
-                            Click="OnOpenExtensions" ToolTip="会话扩展（旧版 Hub 兼容）" AutomationProperties.Name="会话扩展"
+                            Click="OnOpenExtensions" ToolTip="{loc:T Chat.0636}" AutomationProperties.Name="{loc:T Chat.0637}"
                             Visibility="{Binding SelectedGroup.ShowsLegacySessionExtensions, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                         <controls:HubIcon Kind="Extensions" />
                     </Button>
                     <!-- 新窗口（2026-11-05 用户：“这个新窗口放在左边好丑啊，放右边按钮组里面去”）：把正在看的会话分支弹到独立窗口，
                          两个窗口的会话各自运行。分支窗口本身已固定在一个分支上，不显示。 -->
-                    <Button x:Name="BranchPopOutButton" Width="34" Height="34" ToolTip="在新窗口打开这个会话分支"
+                    <Button x:Name="BranchPopOutButton" Width="34" Height="34" ToolTip="{loc:T Chat.0638}"
                             Command="{Binding SelectedGroup.Branches.OpenWindowCommand}" CommandParameter="{Binding SelectedGroup.Branches.ViewedBranch}"
-                            AutomationProperties.Name="在新窗口打开当前会话分支">
+                            AutomationProperties.Name="{loc:T Chat.0639}">
                         <Button.Style>
                             <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
                                 <Setter Property="Visibility" Value="Collapsed" />
@@ -1311,14 +1312,14 @@
                         <controls:HubIcon Kind="PopOut" />
                     </Button>
                     <Button x:Name="BrowserPreviewButton" Style="{StaticResource IconButton}" Width="34" Height="34"
-                            Click="OnOpenBrowserPreviews" ToolTip="Browser Use · 独立窗口"
-                            AutomationProperties.Name="查看好友的浏览器"
+                            Click="OnOpenBrowserPreviews" ToolTip="{loc:T Chat.0640}"
+                            AutomationProperties.Name="{loc:T Chat.0641}"
                             Visibility="{Binding SelectedGroup.Branches.SupportsBrowserPreviews, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                         <controls:HubIcon Kind="Globe" />
                     </Button>
                     <!-- 2026-11-24：主窗口和会话弹出窗统一只切换磁贴显隐，聊天宽度不变。 -->
                     <ToggleButton x:Name="PanelToggleButton" Style="{StaticResource IconToggleButton}" Width="34" Height="34"
-                                  Click="OnTogglePanel" ToolTip="显示 / 隐藏概览磁贴" AutomationProperties.Name="概览磁贴" Visibility="Collapsed">
+                                  Click="OnTogglePanel" ToolTip="{loc:T Chat.0642}" AutomationProperties.Name="{loc:T Chat.0643}" Visibility="Collapsed">
                         <controls:HubIcon Kind="Tiles" />
                     </ToggleButton>
                 </StackPanel>
@@ -1356,9 +1357,9 @@
                         </StackPanel>
                         <Border x:Name="BranchWindowTag" CornerRadius="8" Padding="7,1,7,1" Margin="0,0,6,0" VerticalAlignment="Center"
                                 Background="{DynamicResource Brush.InfoSoft}" BorderBrush="{DynamicResource Brush.Info}" BorderThickness="0.75"
-                                AutomationProperties.Name="独立窗口"
+                                AutomationProperties.Name="{loc:T Chat.0644}"
                                 Visibility="{Binding SelectedGroup.Branches.IsPinned, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                            <TextBlock Text="独立窗口" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Info}" />
+                            <TextBlock Text="{loc:T Chat.0644}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Info}" />
                         </Border>
                         <!-- 其他会话的新消息（规则 7：沿用消息提醒，不自动弹窗）；数字 + 读屏名称，不只靠颜色 -->
                         <Border x:Name="BranchUnreadBadge" CornerRadius="8" MinWidth="16" Height="16" Padding="5,0" Margin="0,0,6,0" VerticalAlignment="Center"
@@ -1389,12 +1390,12 @@
                             <TextBlock x:Name="DirectStatusText" FontSize="13" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
-                                        <Setter Property="Text" Value="{Binding SelectedGroup.DirectFriend.ChatStatusText, TargetNullValue=状态未知, FallbackValue=正在读取好友…}"/>
+                                        <Setter Property="Text" Value="{loc:Fallback Path=SelectedGroup.DirectFriend.ChatStatusText, NullKey=Usage.0037, FallbackKey=Shell.0040}"/>
                                         <Style.Triggers>
                                             <MultiDataTrigger><MultiDataTrigger.Conditions>
                                                 <Condition Binding="{Binding SelectedGroup.TurnControls.IsCompactVisible}" Value="True"/>
-                                                <Condition Binding="{Binding SelectedGroup.TurnControls.CompactStateText}" Value="等待回应"/>
-                                            </MultiDataTrigger.Conditions><Setter Property="Text" Value="等待回应"/></MultiDataTrigger>
+                                                <Condition Binding="{Binding SelectedGroup.TurnControls.IsCompactWaitingResponse}" Value="True"/>
+                                            </MultiDataTrigger.Conditions><Setter Property="Text" Value="{loc:T Member.0062}"/></MultiDataTrigger>
                                         </Style.Triggers>
                                     </Style>
                                 </TextBlock.Style>
@@ -1439,15 +1440,15 @@
                 <!-- 第一次使用：还没有群 -->
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="360" Panel.ZIndex="2"
                             Visibility="{Binding ShowFirstRun, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="12">
-                    <TextBlock Text="还没有群" FontFamily="{StaticResource Font.Display}" FontSize="24" FontWeight="Bold"
+                    <TextBlock Text="{loc:T Chat.0645}" FontFamily="{StaticResource Font.Display}" FontSize="24" FontWeight="Bold"
                                HorizontalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
-                    <TextBlock Text="建一个群，拉几位 AI 伙伴进来，就可以开始聊了。" Style="{StaticResource Text.Caption}" FontSize="13"
+                    <TextBlock Text="{loc:T Chat.0646}" Style="{StaticResource Text.Caption}" FontSize="13"
                                HorizontalAlignment="Center" TextAlignment="Center" Margin="0,6,0,16" />
-                    <Button Style="{StaticResource SoftButton}" HorizontalAlignment="Center" Content="创建第一个群"
+                    <Button Style="{StaticResource SoftButton}" HorizontalAlignment="Center" Content="{loc:T Chat.0647}"
                             Command="{Binding OpenCreateGroupCommand}" />
                 </StackPanel>
 
-                <TextBlock Text="正在读取…" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"
                            Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
 
                 <!-- 新建的会话分支还没有消息：说明一下，并指向分支按钮（2026-11-04） -->
@@ -1460,24 +1461,24 @@
 
                 <StackPanel x:Name="NoBranchesHint" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" Panel.ZIndex="2"
                             Visibility="{Binding SelectedGroup.Branches.HasNoBranches, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                    <TextBlock Text="还没有会话" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" />
-                    <Button Style="{StaticResource SoftButton}" Content="新建会话" Margin="0,12,0,0" HorizontalAlignment="Center"
+                    <TextBlock Text="{loc:T Chat.0648}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" />
+                    <Button Style="{StaticResource SoftButton}" Content="{loc:T Shell.0120}" Margin="0,12,0,0" HorizontalAlignment="Center"
                             Command="{Binding SelectedGroup.Branches.CreateCommand}" />
                 </StackPanel>
 
                 <!-- 还没连上服务、也没有可显示的群（2026-11-08 服务端 / 客户端拆分）：说明原因，直接去 全部设置 → 连接服务 -->
                 <StackPanel x:Name="ServerSetupCard" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="380" Panel.ZIndex="2"
                             Visibility="{Binding ShowServerSetup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" behaviors:Motion.RevealOffsetY="12">
-                    <TextBlock Text="还没连上服务" FontFamily="{StaticResource Font.Display}" FontSize="24" FontWeight="Bold"
+                    <TextBlock Text="{loc:T Chat.0649}" FontFamily="{StaticResource Font.Display}" FontSize="24" FontWeight="Bold"
                                HorizontalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
                     <TextBlock Text="{Binding Server.StatusText}" Style="{StaticResource Text.Caption}" FontSize="13" TextWrapping="Wrap"
                                HorizontalAlignment="Center" TextAlignment="Center" Margin="0,6,0,16" behaviors:LiveRegion.IsLive="True" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                        <Button Style="{StaticResource SoftButton}" Content="检查更新" Margin="0,0,8,0"
+                        <Button Style="{StaticResource SoftButton}" Content="{loc:T Chat.0650}" Margin="0,0,8,0"
                                 Visibility="{Binding Server.IsIncompatible, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
-                                Command="{Binding OpenUpdateSettingsCommand}" AutomationProperties.Name="检查应用更新" />
-                        <Button Style="{StaticResource SoftButton}" Content="连接服务设置" Command="{Binding OpenServerSettingsCommand}" AutomationProperties.Name="打开连接服务设置" />
-                        <Button Style="{StaticResource GhostButton}" Content="重新连接" Margin="8,0,0,0" Command="{Binding ReconnectServerCommand}" AutomationProperties.Name="重新连接服务" />
+                                Command="{Binding OpenUpdateSettingsCommand}" AutomationProperties.Name="{loc:T Chat.0651}" />
+                        <Button Style="{StaticResource SoftButton}" Content="{loc:T Chat.0652}" Command="{Binding OpenServerSettingsCommand}" AutomationProperties.Name="{loc:T Chat.0653}" />
+                        <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.0654}" Margin="8,0,0,0" Command="{Binding ReconnectServerCommand}" AutomationProperties.Name="{loc:T Chat.0655}" />
                     </StackPanel>
                 </StackPanel>
 
@@ -1503,11 +1504,11 @@
                             <TextBlock Text="&#xE783;" Style="{StaticResource Text.Icon}" FontSize="12" Foreground="{DynamicResource Brush.Warning}" />
                             <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Server.StatusText}" FontSize="12.5" Margin="8,0,10,0" VerticalAlignment="Center"
                                        Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" MaxWidth="420" />
-                            <Button Style="{StaticResource GhostButton}" Content="检查更新"
+                            <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.0650}"
                                     Visibility="{Binding Server.IsIncompatible, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
-                                    Command="{Binding OpenUpdateSettingsCommand}" AutomationProperties.Name="检查应用更新" />
-                            <Button Style="{StaticResource GhostButton}" Content="重新连接" Command="{Binding ReconnectServerCommand}" AutomationProperties.Name="重新连接服务" />
-                            <Button Style="{StaticResource GhostButton}" Content="设置" Command="{Binding OpenServerSettingsCommand}" AutomationProperties.Name="打开连接服务设置" />
+                                    Command="{Binding OpenUpdateSettingsCommand}" AutomationProperties.Name="{loc:T Chat.0651}" />
+                            <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.0654}" Command="{Binding ReconnectServerCommand}" AutomationProperties.Name="{loc:T Chat.0655}" />
+                            <Button Style="{StaticResource GhostButton}" Content="{loc:T Shell.0109}" Command="{Binding OpenServerSettingsCommand}" AutomationProperties.Name="{loc:T Chat.0653}" />
                         </StackPanel>
                     </Border>
 
@@ -1519,7 +1520,7 @@
                             <TextBlock Text="&#xE7BA;" Style="{StaticResource Text.Icon}" FontSize="12" Foreground="{DynamicResource Brush.Warning}" />
                             <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding ServiceErrorText}" FontSize="12.5" Margin="8,0,10,0" VerticalAlignment="Center"
                                        Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" MaxWidth="420" />
-                            <Button Style="{StaticResource GhostButton}" Content="重试" Command="{Binding RetryCommand}" />
+                            <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.0595}" Command="{Binding RetryCommand}" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -1545,7 +1546,7 @@
                     <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
                         <DockPanel Margin="4">
                             <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Click="OnStickyFold"
-                                    ToolTip="收起回复" AutomationProperties.Name="收起回复">
+                                    ToolTip="{loc:T Chat.0321}" AutomationProperties.Name="{loc:T Chat.0321}">
                                 <controls:HubIcon Kind="ChevronDown" Width="16" Height="16" RenderTransformOrigin="0.5,0.5">
                                     <controls:HubIcon.RenderTransform><RotateTransform Angle="180" /></controls:HubIcon.RenderTransform>
                                 </controls:HubIcon>
@@ -1554,7 +1555,7 @@
                                  （2026-11-08 Exia：“只需要显示一行就够了”“重新排版一下，现在高高下下的好丑”） -->
                             <Button x:Name="StickyJump" Style="{StaticResource ThreadToggleButton}" HorizontalAlignment="Stretch" Click="OnStickyJump"
                                     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" MinHeight="30"
-                                    AutomationProperties.Name="{Binding AuthorName, StringFormat=回到被回复的消息：{0}}">
+                                    AutomationProperties.Name="{loc:F Chat.0656, Path=AuthorName}">
                                 <Grid VerticalAlignment="Center" TextBlock.FontSize="13">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -1585,7 +1586,7 @@
                 <Border x:Name="ConversationLoadingCover" Panel.ZIndex="4" Grid.RowSpan="2"
                         Background="{DynamicResource Brush.Surface.ReadingSolid}"
                         Visibility="{Binding IsPreparing, ElementName=MessageHistory, Converter={StaticResource VisibleWhen}}"
-                        AutomationProperties.Name="正在打开会话" Focusable="False">
+                        AutomationProperties.Name="{loc:T Chat.0657}" Focusable="False">
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
                         <TextBlock Text="&#xE895;" Style="{StaticResource Text.Icon}" FontSize="24" HorizontalAlignment="Center"
                                    Foreground="{DynamicResource Brush.AccentStrong}" />
@@ -1596,7 +1597,7 @@
                                     <Setter Property="Text" Value="" />
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding IsPreparing, ElementName=MessageHistory}" Value="True">
-                                            <Setter Property="Text" Value="正在打开会话…" />
+                                            <Setter Property="Text" Value="{loc:T Chat.0658}" />
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
@@ -1607,13 +1608,13 @@
 
                 <Button x:Name="NewMessagesButton" Style="{StaticResource SoftButton}" VerticalAlignment="Bottom" HorizontalAlignment="Center"
                         Margin="0,0,0,14" Click="OnNewMessagesClick"
-                        AutomationProperties.Name="{Binding ActiveUnseenCount, ElementName=MessageHistory, StringFormat={}{0} 条新消息，跳到最新}"
+                        AutomationProperties.Name="{loc:F Chat.NewMessagesJumpFormat, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}"
                         Background="{DynamicResource Brush.Glass.FillDense}"
                         Visibility="{Binding ActiveUnseenCount, ElementName=MessageHistory, Converter={StaticResource VisibleWhen}}"
                         behaviors:Motion.RevealOffsetY="12">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="&#xE74B;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,6,0" />
-                        <TextBlock Text="{Binding ActiveUnseenCount, ElementName=MessageHistory, StringFormat={}{0} 条新消息}" />
+                        <TextBlock Text="{loc:F Branch.0161, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}" />
                     </StackPanel>
                 </Button>
                 <!-- Transient in-chat webpage drafts: at the latest-message edge, never a sidebar or persisted message. -->
@@ -1652,7 +1653,7 @@
                             <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding DirectSetupText}" FontSize="12.5" TextWrapping="Wrap"
                                        Foreground="{DynamicResource Brush.Text}" />
                         </DockPanel>
-                        <ItemsControl ItemsSource="{Binding DirectConnectors}" Margin="20,8,0,0" Focusable="False" AutomationProperties.Name="可选的接入端">
+                        <ItemsControl ItemsSource="{Binding DirectConnectors}" Margin="20,8,0,0" Focusable="False" AutomationProperties.Name="{loc:T Chat.0659}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <WrapPanel />
@@ -1662,7 +1663,7 @@
                                 <DataTemplate>
                                     <Button Style="{StaticResource CardSecondaryButton}" Margin="0,0,8,6" FontSize="12.5" MinHeight="30" Padding="12,5"
                                             Command="{Binding DataContext.ChooseDirectConnectorCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                            CommandParameter="{Binding}" AutomationProperties.Name="{Binding Label, StringFormat=用这个接入端：{0}}">
+                                            CommandParameter="{Binding}" AutomationProperties.Name="{loc:F Chat.0660, Path=Label}">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="&#xE703;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,1,6,0" />
                                             <TextBlock Text="{Binding Label}" />
@@ -1672,11 +1673,11 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                         <Button Style="{StaticResource CardPrimaryButton}" HorizontalAlignment="Left" Margin="20,8,0,0" FontSize="12.5" MinHeight="30" Padding="12,5"
-                                Command="{Binding SetUpDirectAccessCommand}" AutomationProperties.Name="为这位好友设置接入"
+                                Command="{Binding SetUpDirectAccessCommand}" AutomationProperties.Name="{loc:T Chat.0661}"
                                 Visibility="{Binding DirectNeedsAccess, Converter={StaticResource VisibleWhen}}">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE8D7;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,1,6,0" />
-                                <TextBlock Text="设置接入" />
+                                <TextBlock Text="{loc:T Chat.0662}" />
                             </StackPanel>
                         </Button>
                         <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding DirectError}" FontSize="12.5" Margin="20,6,0,0" TextWrapping="Wrap"
@@ -1694,8 +1695,8 @@
                      不再单独占一行；不阻止发送。 -->
                 <!-- 输入区 -->
                 <StackPanel x:Name="ComposerArea">
-                <Expander Header="事件处理失败" IsExpanded="True" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" HorizontalAlignment="Center" Margin="0,0,0,8"
-                          AutomationProperties.Name="接入端事件处理失败与继续"
+                <Expander Header="{loc:T Chat.0663}" IsExpanded="True" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" HorizontalAlignment="Center" Margin="0,0,0,8"
+                          AutomationProperties.Name="{loc:T Chat.0664}"
                           Visibility="{Binding SelectedGroup.ReceiverFailures.HasItems, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                     <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <ItemsControl ItemsSource="{Binding SelectedGroup.ReceiverFailures.Items}">
@@ -1704,8 +1705,8 @@
                                     <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Card.Rim}" BorderThickness="1" Padding="12" Margin="0,4,0,0"
                                             AutomationProperties.Name="{Binding AccessibleText}">
                                         <DockPanel>
-                                            <Button DockPanel.Dock="Right" Content="继续" Style="{StaticResource CardSecondaryButton}" Margin="12,0,0,0" VerticalAlignment="Top"
-                                                    Command="{Binding RetryCommand}" IsEnabled="{Binding CanRetry}" AutomationProperties.Name="重新投递失败事件" />
+                                            <Button DockPanel.Dock="Right" Content="{loc:T Chat.0665}" Style="{StaticResource CardSecondaryButton}" Margin="12,0,0,0" VerticalAlignment="Top"
+                                                    Command="{Binding RetryCommand}" IsEnabled="{Binding CanRetry}" AutomationProperties.Name="{loc:T Chat.0666}" />
                                             <StackPanel>
                                                 <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
                                                 <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
@@ -1755,7 +1756,7 @@
                         </StackPanel>
                 <Border x:Name="ActivityBar" Width="{Binding ActivityLayout.BandWidth, ElementName=Root, FallbackValue={x:Static sys:Double.NaN}, TargetNullValue={x:Static sys:Double.NaN}}"
                         MaxWidth="{Binding ActivityWidth, ElementName=Root}" HorizontalAlignment="Center" Margin="0,0,0,10" Background="Transparent"
-                        AutomationProperties.Name="{Binding SelectedGroup.Activity.AccessibleText, StringFormat=成员与活动：{0}}">
+                        AutomationProperties.Name="{loc:F Chat.0667, Path=SelectedGroup.Activity.AccessibleText}">
                     <Border.Resources>
                         <Style x:Key="ActivityBarCircleButton" TargetType="Button">
                             <Setter Property="Width" Value="40" />
@@ -1843,7 +1844,7 @@
                                             Visibility="{Binding Content.Member, ElementName=PillCardContent, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                         <DockPanel>
                                             <controls:HubIcon DockPanel.Dock="Left" Kind="Person" Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center" />
-                                            <TextBlock Text="查看好友资料与权限" FontSize="12" VerticalAlignment="Center" />
+                                            <TextBlock Text="{loc:T Chat.0668}" FontSize="12" VerticalAlignment="Center" />
                                         </DockPanel>
                                     </Button>
                                 </StackPanel>
@@ -1854,7 +1855,7 @@
                             <chatViews:ActivityFlyoutView x:Name="ActivityFlyoutContent" />
                         </Popup>
                         <ItemsControl x:Name="ActivityRows" ItemsSource="{Binding ActivityLayout.Rows, ElementName=Root}" Focusable="False"
-                                      AutomationProperties.Name="会话成员与活动状态">
+                                      AutomationProperties.Name="{loc:T Chat.0669}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <UniformGrid Rows="1" Columns="{Binding ActivityLayout.Columns, ElementName=Root, FallbackValue=1}" />
@@ -1892,9 +1893,9 @@
                                                     Click="OnActivityWhoClick"
                                                     ToolTipOpening="OnPillMemberTipOpening" ToolTipService.InitialShowDelay="250" ToolTipService.ShowDuration="60000"
                                                     AutomationProperties.Name="{Binding Name}"
-                                                    AutomationProperties.HelpText="打开好友详情；右键或 Shift+F10 查看详情、换模型、重开原生会话">
+                                                    AutomationProperties.HelpText="{loc:T Chat.0670}">
                                                 <Button.ToolTip>
-                                                    <ToolTip Template="{StaticResource RuntimeCardTemplate}" controls:HoverCard.Hint="点击打开好友详情 · 右键可重开原生会话" />
+                                                    <ToolTip Template="{StaticResource RuntimeCardTemplate}" controls:HoverCard.Hint="{loc:T Chat.0671}" />
                                                 </Button.ToolTip>
                                                 <Button.ContextMenu>
                                                     <ContextMenu Opened="OnPillMemberMenuOpened" />
@@ -1904,7 +1905,7 @@
                                                                           Value="{Binding Member.ChatRuntime.ContextRingValue, FallbackValue=NaN}"
                                                                           TrackBrush="{DynamicResource Brush.Ring.Track}"
                                                                           IsSwitchingModel="{Binding IsSwitchingModel}" SwitchBrush="{DynamicResource Brush.AccentStrong}"
-                                                                          AutomationProperties.Name="{Binding Member.ChatRuntime.ContextAccessibleText, FallbackValue=上下文未提供}"
+                                                                          AutomationProperties.Name="{loc:Fallback Path=Member.ChatRuntime.ContextAccessibleText, FallbackKey=Member.0294}"
                                                                           AutomationProperties.ItemStatus="{Binding ModelSwitchStatus}"
                                                                           Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
                                                     <controls:Avatar x:Name="ActivityAvatar" Size="48" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
@@ -1936,8 +1937,8 @@
                                                 <Button x:Name="ActivityNow" Grid.Column="2" Style="{StaticResource PillSegment}" Padding="2,2"
                                                         HorizontalContentAlignment="Stretch" Click="OnActivityNowClick"
                                                         ToolTip="{Binding TipText}"
-                                                        AutomationProperties.Name="{Binding InlineText, StringFormat=活动，{0}, TargetNullValue=活动}"
-                                                        AutomationProperties.HelpText="查看活动">
+                                                        AutomationProperties.Name="{loc:F Chat.0672, Path=InlineText, NullKey=Chat.0673}"
+                                                        AutomationProperties.HelpText="{loc:T Chat.0674}">
                                                     <DockPanel>
                                                         <controls:HubIcon x:Name="RowIcon" DockPanel.Dock="Left" Kind="{Binding InlineIcon}" Width="13" Height="13" Margin="0,0,5,0"
                                                                           VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}"
@@ -1957,7 +1958,7 @@
                                                     <Button x:Name="ActivityStep" DockPanel.Dock="Left" Style="{StaticResource PillSegment}" Padding="2,1" Margin="0,0,5,0"
                                                             HorizontalContentAlignment="Stretch" VerticalAlignment="Center" Click="OnActivityStepClick"
                                                             ToolTip="{Binding StepTip}"
-                                                            AutomationProperties.Name="{Binding StepBadge, StringFormat=任务清单，{0}}" AutomationProperties.HelpText="查看任务清单"
+                                                            AutomationProperties.Name="{loc:F Chat.0675, Path=StepBadge}" AutomationProperties.HelpText="{loc:T Chat.0676}"
                                                             Visibility="{Binding HasStep, Converter={StaticResource VisibleWhen}}">
                                                         <controls:FitChoicePanel x:Name="StepFit" Reserve="68" VerticalAlignment="Center">
                                                             <TextBlock x:Name="StepFull" Text="{Binding StepBadge}" FontSize="12" FontWeight="SemiBold" FontFamily="{StaticResource Font.Code}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
@@ -2068,7 +2069,7 @@
                                 <DockPanel Margin="10,4,4,4">
                                     <Button x:Name="CancelReplyButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26" VerticalAlignment="Center"
                                             Click="OnComposerActionClick" LostKeyboardFocus="OnComposerActionLostFocus"
-                                            Command="{Binding SelectedGroup.CancelReplyCommand}" ToolTip="取消回复（Esc）" AutomationProperties.Name="取消回复">
+                                            Command="{Binding SelectedGroup.CancelReplyCommand}" ToolTip="{loc:T Chat.0677}" AutomationProperties.Name="{loc:T Chat.0678}">
                                         <controls:HubIcon Kind="Close" Width="14" Height="14" />
                                     </Button>
                                     <TextBlock Text="&#xE97A;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" />
@@ -2081,7 +2082,7 @@
                             <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="8,2,0,2">
                                 <!-- @扩展引用 chips（MCP / Skill）：结构化传递 ID+版本，不唤醒好友 -->
                                 <ItemsControl x:Name="ComposerExtensionRefs" Focusable="False" ItemsSource="{Binding SelectedGroup.ExtensionReferences}"
-                                              KeyboardNavigation.TabNavigation="Local" AutomationProperties.Name="引用的 MCP 与 Skill 扩展"
+                                              KeyboardNavigation.TabNavigation="Local" AutomationProperties.Name="{loc:T Chat.0679}"
                                               Visibility="{Binding SelectedGroup.HasExtensionReferences, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
@@ -2102,7 +2103,7 @@
                                                     </StackPanel>
                                                 </Border>
                                                 <Button Style="{StaticResource IconButton}" Width="22" Height="22" Margin="0,0,3,0" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                        Focusable="False" ToolTip="移除扩展引用" AutomationProperties.Name="{Binding DisplayName, StringFormat=移除扩展引用 {0}}"
+                                                        Focusable="False" ToolTip="{loc:T Chat.0680}" AutomationProperties.Name="{loc:F Chat.0681, Path=DisplayName}"
                                                         Command="{Binding DataContext.SelectedGroup.RemoveExtensionReferenceCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                         CommandParameter="{Binding}">
                                                     <controls:HubIcon Kind="Close" Width="10" Height="10" />
@@ -2114,7 +2115,7 @@
                             <StackPanel x:Name="ComposerBranchArea"
                                         Visibility="{Binding SelectedGroup.Branches.IsSupported, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                 <ItemsControl x:Name="ComposerBranchRefs" Focusable="False" ItemsSource="{Binding SelectedGroup.BranchReferences}"
-                                              KeyboardNavigation.TabNavigation="Local" AutomationProperties.Name="引用的会话分支"
+                                              KeyboardNavigation.TabNavigation="Local" AutomationProperties.Name="{loc:T Chat.0682}"
                                               Visibility="{Binding SelectedGroup.HasBranchReferences, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
@@ -2135,7 +2136,7 @@
                                                     </Border>
                                                 </Button>
                                                 <Button Style="{StaticResource IconButton}" Width="22" Height="22" Margin="0,0,3,0" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                        Focusable="False" ToolTip="移除引用" AutomationProperties.Name="{Binding Title, StringFormat=移除引用 {0}}"
+                                                        Focusable="False" ToolTip="{loc:T Chat.0683}" AutomationProperties.Name="{loc:F Chat.0684, Path=Title}"
                                                         Command="{Binding DataContext.SelectedGroup.RemoveBranchReferenceCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                         CommandParameter="{Binding}">
                                                     <controls:HubIcon Kind="Close" Width="10" Height="10" />
@@ -2151,7 +2152,7 @@
                                            Visibility="{Binding SelectedGroup.HasBranchNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                     <Button x:Name="DismissBranchNoticeButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="24" Height="24" VerticalAlignment="Top"
                                             Click="OnComposerActionClick" LostKeyboardFocus="OnComposerActionLostFocus"
-                                            Command="{Binding SelectedGroup.DismissBranchNoticeCommand}" ToolTip="知道了" AutomationProperties.Name="关闭分支提示">
+                                            Command="{Binding SelectedGroup.DismissBranchNoticeCommand}" ToolTip="{loc:T Chat.0685}" AutomationProperties.Name="{loc:T Chat.0686}">
                                         <controls:HubIcon Kind="Close" Width="10" Height="10" />
                                     </Button>
                                     <controls:HubIcon Kind="Branch" Width="13" Height="13" Margin="0,2,6,0" VerticalAlignment="Top" Foreground="{DynamicResource Brush.Warning}" />
@@ -2160,7 +2161,7 @@
                                 </DockPanel>
                                 <DockPanel Margin="0,2,0,2"
                                            Visibility="{Binding SelectedGroup.HasDetachedAttachmentSends, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                    <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" Content="确认发送结果"
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" Content="{loc:T Chat.0687}"
                                             Margin="8,0,0,0" MinHeight="26" Padding="12,3"
                                             Command="{Binding SelectedGroup.RetryDetachedAttachmentSendsCommand}" />
                                     <TextBlock FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}" VerticalAlignment="Center"
@@ -2180,13 +2181,13 @@
                                 <Button x:Name="ComposerAttachmentsLeftButton" Grid.Column="0" Style="{StaticResource AttachmentStripArrowButton}"
                                         Margin="0,0,4,0" Visibility="Collapsed" IsEnabled="False"
                                         Click="OnComposerAttachmentsScrollLeft"
-                                        ToolTip="向左查看待发送附件" AutomationProperties.Name="向左滚动待发送附件">
+                                        ToolTip="{loc:T Chat.0688}" AutomationProperties.Name="{loc:T Chat.0689}">
                                     <controls:HubIcon Kind="ChevronLeft" Width="13" Height="13" />
                                 </Button>
                                 <ItemsControl x:Name="ComposerAttachments" Grid.Column="1" Margin="4,0,0,0" Focusable="False"
                                               ItemsSource="{Binding SelectedGroup.Composer.Items}" ItemTemplate="{StaticResource ComposerAttachmentTemplate}"
                                               behaviors:ComposerAttachmentInput.ReturnFocus="{Binding ElementName=Composer}"
-                                              KeyboardNavigation.TabNavigation="Local" AutomationProperties.Name="待发送的图片和文件"
+                                              KeyboardNavigation.TabNavigation="Local" AutomationProperties.Name="{loc:T Chat.0690}"
                                               ScrollViewer.ScrollChanged="OnComposerAttachmentsScrollChanged"
                                               PreviewMouseWheel="OnComposerAttachmentsPreviewMouseWheel"
                                               SizeChanged="OnComposerAttachmentsStripLayoutChanged">
@@ -2208,7 +2209,7 @@
                                 <Button x:Name="ComposerAttachmentsRightButton" Grid.Column="2" Style="{StaticResource AttachmentStripArrowButton}"
                                         Margin="4,0,0,0" Visibility="Collapsed" IsEnabled="False"
                                         Click="OnComposerAttachmentsScrollRight"
-                                        ToolTip="向右查看待发送附件" AutomationProperties.Name="向右滚动待发送附件">
+                                        ToolTip="{loc:T Chat.0691}" AutomationProperties.Name="{loc:T Chat.0692}">
                                     <controls:HubIcon Kind="ChevronRight" Width="13" Height="13" />
                                 </Button>
                             </Grid>
@@ -2230,14 +2231,14 @@
                                              behaviors:MentionPicker.BranchSource="{Binding SelectedGroup}"
                                              behaviors:ResourceMentionDrag.Folder="{Binding SelectedGroup.ResourceFolder}"
                                              behaviors:ComposerAttachmentInput.PasteTarget="{Binding SelectedGroup.Composer}"
-                                             AutomationProperties.Name="输入消息" AutomationProperties.HelpText="{Binding Settings.SendHint}" />
+                                             AutomationProperties.Name="{loc:T Chat.0693}" AutomationProperties.HelpText="{Binding Settings.SendHint}" />
                                     <TextBlock x:Name="ComposerPlaceholder" IsHitTestVisible="False" VerticalAlignment="Center" Margin="12,6,10,6"
                                                Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
                                                Visibility="{Binding Text, ElementName=Composer, Converter={StaticResource CollapsedWhen}}">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
                                                 <Setter Property="FontSize" Value="15" />
-                                                <Setter Property="Text" Value="{Binding SelectedGroup.ComposerHint, StringFormat={}{0} · 可粘贴或拖入文件}" />
+                                                <Setter Property="Text" Value="{loc:F Chat.ComposerHintDropFormat, Path=SelectedGroup.ComposerHint}" />
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding SelectedGroup.Branches.HasSendHint, FallbackValue=False}" Value="True">
                                                         <Setter Property="Text" Value="{Binding SelectedGroup.Branches.SendHint}" />
@@ -2260,8 +2261,8 @@
                                                   IsChecked="{Binding SelectedGroup.Branches.ViewedNotifyUnmentioned, Mode=TwoWay}"
                                                   IsEnabled="{Binding SelectedGroup.Branches.CanEditNotify, FallbackValue=False}"
                                                   ToolTip="{Binding SelectedGroup.Branches.NotifyToggleTip}" ToolTipService.ShowOnDisabled="True"
-                                                  AutomationProperties.Name="群消息参与"
-                                                  AutomationProperties.HelpText="广播：只对当前会话生效。开启后，未提及好友的新消息也会通知本会话里的好友。">
+                                                  AutomationProperties.Name="{loc:T Chat.0694}"
+                                                  AutomationProperties.HelpText="{loc:T Chat.0695}">
                                         <controls:HubIcon Width="20" Height="20">
                                             <controls:HubIcon.Style>
                                                 <Style TargetType="controls:HubIcon">
@@ -2282,17 +2283,17 @@
                                             IsEnabled="{Binding (behaviors:ChatInput.IsComposing), ElementName=Composer, Converter={StaticResource Not}}">
                                         <Button x:Name="SendButton" Style="{StaticResource AccentButton}" Width="43" Height="43" FontSize="16"
                                                 Click="OnComposerActionClick" LostKeyboardFocus="OnComposerActionLostFocus"
-                                                Command="{Binding ComposerSendCommand, ElementName=Root}" ToolTip="发送"
-                                                AutomationProperties.Name="发送"><controls:HubIcon Kind="Send" Width="18" Height="18" /></Button>
+                                                Command="{Binding ComposerSendCommand, ElementName=Root}" ToolTip="{loc:T Chat.0696}"
+                                                AutomationProperties.Name="{loc:T Chat.0696}"><controls:HubIcon Kind="Send" Width="18" Height="18" /></Button>
                                     </Border>
                                 </StackPanel>
                                 <StackPanel x:Name="ComposerLeftSlot" Orientation="Horizontal" VerticalAlignment="Center" Margin="0">
                                     <!-- 统一模型与思考级别入口（v5）：替代发送旁的双段胶囊，群聊和私聊共用。 -->
                                     <Button x:Name="ModelButton" Margin="0,0,8,0" VerticalAlignment="Center" Click="OnModelButtonClick"
                                             Visibility="{Binding SelectedGroup.HasModelPicker, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
-                                            AutomationProperties.Name="模型与思考级别"
-                                            AutomationProperties.HelpText="打开模型与思考级别选择面板，可按当前分支为好友切换模型和思考级别"
-                                            ToolTip="模型与思考级别（仅当前分支）">
+                                            AutomationProperties.Name="{loc:T Chat.0345}"
+                                            AutomationProperties.HelpText="{loc:T Chat.0697}"
+                                            ToolTip="{loc:T Chat.0698}">
                                         <Button.Style>
                                             <Style TargetType="Button">
                                                 <Setter Property="Height" Value="30" />
@@ -2331,12 +2332,12 @@
                                         </Button.Style>
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                             <controls:HubIcon Kind="Settings" Width="14" Height="14" VerticalAlignment="Center" />
-                                            <TextBlock Text="模型" FontSize="12.5" FontWeight="Medium" Margin="6,0,0,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="{loc:T Chat.0433}" FontSize="12.5" FontWeight="Medium" Margin="6,0,0,0" VerticalAlignment="Center" />
                                             <controls:HubIcon Kind="ChevronDown" Width="11" Height="11" Margin="5,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
                                         </StackPanel>
                                     </Button>
                                     <Button x:Name="SessionPermissionsButton" Style="{StaticResource IconButton}" Width="38" Height="38" Margin="0,0,4,0"
-                                            Click="OnOpenSessionPermissions" ToolTip="会话共同权限" AutomationProperties.Name="会话共同权限"
+                                            Click="OnOpenSessionPermissions" ToolTip="{loc:T Settings.0243}" AutomationProperties.Name="{loc:T Settings.0243}"
                                             Visibility="{Binding SelectedGroup.Branches.IsSupported, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                         <controls:HubIcon Kind="Shield" Width="22" Height="22" />
                                     </Button>
@@ -2350,7 +2351,7 @@
                             Visibility="{Binding IsKeyboardFocusWithin, ElementName=InputField, Converter={StaticResource VisibleWhen}}" />
                     <!-- 拖动卡片上沿调高输入框（2026-11-07 用户：“允许拖拽改变高度，现在的作为最低高度”）；双击恢复。
                          整条上沿都是上下箭头光标，中间的小把手悬停 / 拖动时出现；逻辑在 ChatView.ComposerResize.cs -->
-                    <Thumb x:Name="ComposerResizeGrip" Height="10" Margin="14,-5,14,0" VerticalAlignment="Top" Cursor="SizeNS" Focusable="False" AutomationProperties.Name="调整输入框高度">
+                    <Thumb x:Name="ComposerResizeGrip" Height="10" Margin="14,-5,14,0" VerticalAlignment="Top" Cursor="SizeNS" Focusable="False" AutomationProperties.Name="{loc:T Chat.0699}">
                         <Thumb.Template>
                             <ControlTemplate TargetType="Thumb">
                                 <Grid Background="Transparent">
@@ -2383,10 +2384,10 @@
                         Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1.5">
                     <StackPanel>
                         <controls:HubIcon Kind="Attach" Width="26" Height="26" Foreground="{DynamicResource Brush.AccentStrong}" HorizontalAlignment="Center" />
-                        <TextBlock Text="松开即可添加到输入框" FontSize="15" FontWeight="SemiBold" Margin="0,8,0,2" HorizontalAlignment="Center"
+                        <TextBlock Text="{loc:T Chat.0700}" FontSize="15" FontWeight="SemiBold" Margin="0,8,0,2" HorizontalAlignment="Center"
                                    Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" TextAlignment="Center" />
-                        <TextBlock Text="图片显示为缩略图，其他文件以链接附上" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
-                        <TextBlock x:Name="DropLimitText" Text="{Binding SelectedGroup.Composer.DropLimitText, FallbackValue='一条消息最多 4 个，每个不超过 10 MB'}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
+                        <TextBlock Text="{loc:T Chat.0701}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
+                        <TextBlock x:Name="DropLimitText" Text="{loc:Fallback Path=SelectedGroup.Composer.DropLimitText, FallbackKey=Chat.0702}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
                     </StackPanel>
                 </Border>
             </Grid>

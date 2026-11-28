@@ -9,6 +9,7 @@ using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using Microsoft.Win32;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Overview;
 
@@ -201,8 +202,8 @@ public partial class OverviewPanel : UserControl
         var branchId = group.Branches?.ViewedBranchId;
         var picker = new OpenFolderDialog
         {
-            Title = group.ViewedWorkspaceBranch is not null ? "选择此会话的文件夹"
-                : group.IsDirect ? "选择聊天文件夹（更换后新开会话）" : "选择群文件夹（更换后为好友新开会话）",
+            Title = group.ViewedWorkspaceBranch is not null ? Loc.T("Work.0191")
+                : group.IsDirect ? Loc.T("Work.0192") : Loc.T("Work.0193"),
             Multiselect = false
         };
         var initial = group.Resources.IsRemote ? null

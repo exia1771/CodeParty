@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using HarnessHub.Application.Localization;
 using HarnessHub.Contracts.Decisions;
 
 namespace HarnessHub.Application.Decisions;
@@ -48,7 +49,7 @@ public interface IDecisionSecretProtector
 public sealed class DecisionProviderException : Exception
 {
     public DecisionProviderException(string code, string message, bool retryable = false, int? retryAfterSeconds = null)
-        : base(message)
+        : base(ServerText.LocalizeError(message))
     {
         Code = code;
         Retryable = retryable;

@@ -5,6 +5,7 @@ using System.Windows.Interop;
 using System.Windows.Threading;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -189,7 +190,7 @@ public partial class ChatWindow : Window
 
             focusBeforeDetail = Keyboard.FocusedElement;
             var view = new Members.MemberDetailView();
-            var window = new Shell.DialogHostWindow(this, "好友详情", view, ViewModel, 640, 680, 460, 420,
+            var window = new Shell.DialogHostWindow(this, Loc.T("Shell.0119"), view, ViewModel, 640, 680, 460, 420,
                 canClose: null,
                 onUserClose: () => ViewModel.DetailMember = null,
                 focusInitial: view.FocusFirst);

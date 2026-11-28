@@ -34,6 +34,7 @@ DTO：`shared/HarnessHub.Contracts/Receivers/WorkDtos.cs`；服务接口：`IRec
 - Hub：`meta.entries.receiver_work = true`。
 - Receiver：只有看到该 meta 才同步；旧 Hub 下行为与此前完全一致。旧 Receiver 不同步时桌面显示空状态，不伪造。
 - Hub 另声明 `meta.entries.receiver_work_unplanned_activity = true` 时，Receiver 可在快照增加 `unplanned_activity`。字段缺省或为 null 表示未上报；旧 Receiver 的快照仍有效。
+- 跨端展示元数据（`meta.entries.receiver_display_metadata = true` / 桌面请求头 `X-HarnessHub-Receiver-Display-Metadata: 1`）：`ReceiverWorkItem` 可附带可选 `system_label`（`waiting`、`thought`、`reply`、`plan`、`tool_preparation`）与 `system_detail`；未协商该能力时两端均省略这些字段。
 
 ## 3. 同步通道
 

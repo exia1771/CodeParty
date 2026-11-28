@@ -1,6 +1,7 @@
 // Model catalog, cost prices and the local initial model as an editable form, and back.
 import type { ModelEntry, ModelSpeed, PriceEntry, Settings } from '../types.ts';
 import type { DraftKind } from './draft.ts';
+import { langMsg, type Lang } from './i18n.ts';
 
 export const PRICE_FIELDS = [
   ['input_per_million', '输入'],
@@ -9,6 +10,15 @@ export const PRICE_FIELDS = [
   ['cache_write_per_million', '缓存写'],
 ] as const;
 export type PriceField = typeof PRICE_FIELDS[number][0];
+
+export function priceFieldLabel(field: PriceField, lang: Lang = 'zh-CN'): string {
+  switch (field) {
+    case 'input_per_million': return langMsg('输入', 'Input', lang);
+    case 'output_per_million': return langMsg('输出', 'Output', lang);
+    case 'cache_read_per_million': return langMsg('缓存读', 'Cache Read', lang);
+    case 'cache_write_per_million': return langMsg('缓存写', 'Cache Write', lang);
+  }
+}
 
 export interface ModelRow { key: string; provider: string; model_id: string; efforts: string[]; noEffort: boolean }
 export interface PriceRow { key: string; model_id: string; currency: string; amounts: Record<PriceField, string> }
@@ -42,10 +52,10 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 let counter = 0;
 export const rowKey = () => `r${++counter}`;
 
-export const effortLabel = (effort: string) => effort === '' ? '提供方默认' : effort;
-export function speedLabel(tier: string | null): string {
-  if (tier === null) return '沿用原生默认';
-  if (tier === 'default') return '标准';
+export const effortLabel = (effort: string, lang: Lang = 'zh-CN') => effort === '' ? langMsg('提供方默认', 'Provider default', lang) : effort;
+export function speedLabel(tier: string | null, lang: Lang = 'zh-CN'): string {
+  if (tier === null) return langMsg('沿用原生默认', 'Use native default', lang);
+  if (tier === 'default') return langMsg('标准', 'Standard', lang);
   return tier === 'priority' || tier === 'fast' ? 'Fast' : tier === 'ultrafast' ? 'Ultrafast' : tier;
 }
 
@@ -97,39 +107,40 @@ export const settingsKind: DraftKind<Settings | null, SettingsForm> = {
 export interface Problem { where: string; message: string }
 
 /** Problems a person can fix before saving; the server validates again either way. */
-export function settingsProblems(form: SettingsForm): Problem[] {
+export function settingsProblems(form: SettingsForm, lang: Lang = 'zh-CN'): Problem[] {
   const problems: Problem[] = [];
   const ids = new Map<string, number>();
   form.models.forEach((row, index) => {
     const id = row.model_id.trim();
-    const where = `模型第 ${index + 1} 行`;
+    const where = langMsg(`模型第 ${index + 1} 行`, `Model row ${index + 1}`, lang);
     const identity = JSON.stringify([row.provider || null, id]);
     if (row.provider && (!row.provider.trim() || row.provider.length > 128 || CONTROL.test(row.provider))) {
-      problems.push({ where, message: 'Provider 过长、为空白或含控制字符' });
+      problems.push({ where, message: langMsg('Provider 过长、为空白或含控制字符', 'Provider is too long, blank, or contains control characters', lang) });
     }
-    if (!id) problems.push({ where, message: '模型 ID 不能为空' });
-    else if (id.length > 512 || CONTROL.test(id)) problems.push({ where, message: '模型 ID 过长或含控制字符' });
-    else if (ids.has(identity)) problems.push({ where, message: `与第 ${ids.get(identity)! + 1} 行重复` });
+    if (!id) problems.push({ where, message: langMsg('模型 ID 不能为空', 'Model ID cannot be empty', lang) });
+    else if (id.length > 512 || CONTROL.test(id)) problems.push({ where, message: langMsg('模型 ID 过长或含控制字符', 'Model ID is too long or contains control characters', lang) });
+    else if (ids.has(identity)) problems.push({ where, message: langMsg(`与第 ${ids.get(identity)! + 1} 行重复`, `Duplicates row ${ids.get(identity)! + 1}`, lang) });
     else ids.set(identity, index);
-    if (!row.noEffort && row.efforts.length === 0) problems.push({ where, message: '至少勾选一个级别，或标为无可调级别' });
-    if (row.efforts.length > 16) problems.push({ where, message: '最多 16 个级别' });
+    if (!row.noEffort && row.efforts.length === 0) problems.push({ where, message: langMsg('至少勾选一个级别，或标为无可调级别', 'Select at least one effort level or mark as no adjustable efforts', lang) });
+    if (row.efforts.length > 16) problems.push({ where, message: langMsg('最多 16 个级别', 'At most 16 effort levels', lang) });
   });
-  if (form.models.length > MAX_MODELS) problems.push({ where: '模型目录', message: `最多 ${MAX_MODELS} 个模型` });
+  if (form.models.length > MAX_MODELS) problems.push({ where: langMsg('模型目录', 'Model catalog', lang), message: langMsg(`最多 ${MAX_MODELS} 个模型`, `At most ${MAX_MODELS} models`, lang) });
   const priced = new Set<string>();
   form.prices.forEach((row, index) => {
-    const where = `价格第 ${index + 1} 行`;
+    const where = langMsg(`价格第 ${index + 1} 行`, `Price row ${index + 1}`, lang);
     const id = row.model_id.trim();
-    if (!id) problems.push({ where, message: '模型 ID 不能为空' });
-    else if (priced.has(id)) problems.push({ where, message: '同一模型只能有一组价格' });
+    if (!id) problems.push({ where, message: langMsg('模型 ID 不能为空', 'Model ID cannot be empty', lang) });
+    else if (priced.has(id)) problems.push({ where, message: langMsg('同一模型只能有一组价格', 'Only one price entry per model', lang) });
     priced.add(id);
-    if (!CURRENCY.test(row.currency.trim().toUpperCase())) problems.push({ where, message: '币种是三位字母代码，例如 USD' });
-    for (const [field, label] of PRICE_FIELDS) {
+    if (!CURRENCY.test(row.currency.trim().toUpperCase())) problems.push({ where, message: langMsg('币种是三位字母代码，例如 USD', 'Currency must be a 3-letter code such as USD', lang) });
+    for (const [field] of PRICE_FIELDS) {
       const value = row.amounts[field].trim();
-      if (value && !DECIMAL.test(value)) problems.push({ where, message: `${label}单价应为非负小数（最多 6 位小数）` });
+      const label = priceFieldLabel(field, lang);
+      if (value && !DECIMAL.test(value)) problems.push({ where, message: langMsg(`${label}单价应为非负小数（最多 6 位小数）`, `${label} unit price must be a non-negative decimal (up to 6 decimal places)`, lang) });
     }
   });
-  if (form.prices.length > MAX_PRICES) problems.push({ where: '价格', message: `最多 ${MAX_PRICES} 组价格` });
-  if (form.effortMode === 'custom' && !form.effort.trim()) problems.push({ where: '本机初始配置', message: '请填写思考级别，或改为沿用原生配置' });
+  if (form.prices.length > MAX_PRICES) problems.push({ where: langMsg('价格', 'Pricing', lang), message: langMsg(`最多 ${MAX_PRICES} 组价格`, `At most ${MAX_PRICES} price entries`, lang) });
+  if (form.effortMode === 'custom' && !form.effort.trim()) problems.push({ where: langMsg('本机初始配置', 'Local defaults', lang), message: langMsg('请填写思考级别，或改为沿用原生配置', 'Enter a reasoning effort or switch to inherit native default', lang) });
   return problems;
 }
 
@@ -158,36 +169,36 @@ export function settingsToJson(form: SettingsForm): string {
 }
 
 /** Parses the raw-JSON editor; the result replaces the form. */
-export function jsonToSettingsForm(text: string, section: Settings['section']): { form?: SettingsForm; error?: string } {
+export function jsonToSettingsForm(text: string, section: Settings['section'], lang: Lang = 'zh-CN'): { form?: SettingsForm; error?: string } {
   let value: unknown;
-  try { value = JSON.parse(text); } catch (error) { return { error: `JSON 格式有误：${(error as Error).message}` }; }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: '顶层应是对象：{ "model", "reasoning_effort", "models", "prices" }' };
+  try { value = JSON.parse(text); } catch (error) { return { error: langMsg(`JSON 格式有误：${(error as Error).message}`, `Invalid JSON: ${(error as Error).message}`, lang) }; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: langMsg('顶层应是对象：{ "model", "reasoning_effort", "models", "prices" }', 'Top-level value must be an object: { "model", "reasoning_effort", "models", "prices" }', lang) };
   const raw = value as Record<string, unknown>;
   const allowed = ['model', 'reasoning_effort', 'models', 'prices'];
   if (section === 'codex') allowed.push('service_tier', 'model_speeds', 'default_speed');
   const unknown = Object.keys(raw).filter(key => !allowed.includes(key));
-  if (unknown.length) return { error: `不认识的字段：${unknown.join('、')}` };
-  if (raw.model !== undefined && raw.model !== null && typeof raw.model !== 'string') return { error: 'model 应是文本或 null' };
-  if (raw.reasoning_effort !== undefined && raw.reasoning_effort !== null && typeof raw.reasoning_effort !== 'string') return { error: 'reasoning_effort 应是文本或 null' };
+  if (unknown.length) return { error: langMsg(`不认识的字段：${unknown.join('、')}`, `Unknown fields: ${unknown.join(', ')}`, lang) };
+  if (raw.model !== undefined && raw.model !== null && typeof raw.model !== 'string') return { error: langMsg('model 应是文本或 null', 'model must be a string or null', lang) };
+  if (raw.reasoning_effort !== undefined && raw.reasoning_effort !== null && typeof raw.reasoning_effort !== 'string') return { error: langMsg('reasoning_effort 应是文本或 null', 'reasoning_effort must be a string or null', lang) };
   const models = raw.models ?? [];
   const prices = raw.prices ?? [];
   if (!Array.isArray(models) || !models.every(item => item && typeof item.model_id === 'string' && (item.provider == null || typeof item.provider === 'string') && Array.isArray(item.reasoning_efforts) && item.reasoning_efforts.every((e: unknown) => typeof e === 'string'))) {
-    return { error: 'models 应是 [{ "model_id": "…", "reasoning_efforts": ["…"] }] 数组' };
+    return { error: langMsg('models 应是 [{ "model_id": "…", "reasoning_efforts": ["…"] }] 数组', 'models must be an array of { "model_id": "…", "reasoning_efforts": ["…"] }', lang) };
   }
   if (!Array.isArray(prices) || !prices.every(item => item && typeof item.model_id === 'string')) {
-    return { error: 'prices 应是 [{ "model_id": "…", "currency": "USD", … }] 数组' };
+    return { error: langMsg('prices 应是 [{ "model_id": "…", "currency": "USD", … }] 数组', 'prices must be an array of { "model_id": "…", "currency": "USD", … }', lang) };
   }
-  if (raw.service_tier != null && typeof raw.service_tier !== 'string') return { error: 'service_tier 应是文本或 null' };
+  if (raw.service_tier != null && typeof raw.service_tier !== 'string') return { error: langMsg('service_tier 应是文本或 null', 'service_tier must be a string or null', lang) };
   if (raw.default_speed != null && (typeof raw.default_speed !== 'string' || !raw.default_speed
     || raw.default_speed !== raw.default_speed.trim() || raw.default_speed.length > 64 || CONTROL.test(raw.default_speed))) {
-    return { error: 'default_speed 应是有效的速度档位或 null' };
+    return { error: langMsg('default_speed 应是有效的速度档位或 null', 'default_speed must be a valid speed tier or null', lang) };
   }
   const speeds = raw.model_speeds;
   if (speeds !== undefined && (!Array.isArray(speeds) || !speeds.every(item => item && typeof item.model_id === 'string'
     && (item.provider == null || typeof item.provider === 'string') && Array.isArray(item.service_tiers)
     && item.service_tiers.every((tier: unknown) => typeof tier === 'string')
     && (item.default_service_tier == null || typeof item.default_service_tier === 'string')))) {
-    return { error: 'model_speeds 应是包含 model_id 和 service_tiers 的数组' };
+    return { error: langMsg('model_speeds 应是包含 model_id 和 service_tiers 的数组', 'model_speeds must be an array containing model_id and service_tiers', lang) };
   }
   const settings: Settings = {
     section, version: null,

@@ -1,4 +1,5 @@
 using HarnessHub.Contracts.Security;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
 
@@ -16,25 +17,25 @@ public static class PermissionSets
     /// <summary>A short name for one permission ("聊天" / "执行"); retired keys say so.</summary>
     public static string Label(string permission) => permission switch
     {
-        PermissionNames.MessagesSend => "聊天",
-        PermissionNames.RunsExecute => "执行",
-        _ => $"{permission}（已停用）"
+        PermissionNames.MessagesSend => Loc.T("Member.0339"),
+        PermissionNames.RunsExecute => Loc.T("Member.0340"),
+        _ => Loc.F("Member.0341", permission)
     };
 
     /// <summary>The permission's row title in the role editor.</summary>
     public static string Name(string permission) => permission switch
     {
-        PermissionNames.MessagesSend => "聊天发言",
-        PermissionNames.RunsExecute => "执行回合",
-        _ => "旧权限"
+        PermissionNames.MessagesSend => Loc.T("Member.0342"),
+        PermissionNames.RunsExecute => Loc.T("Member.0343"),
+        _ => Loc.T("Member.0344")
     };
 
     /// <summary>One sentence on what the permission allows.</summary>
     public static string Description(string permission) => permission switch
     {
-        PermissionNames.MessagesSend => "在群聊和私聊里发言、提问",
-        PermissionNames.RunsExecute => "执行回合、上报运行信息与处理工具审批",
-        _ => "已停用的旧权限，只对历史数据生效"
+        PermissionNames.MessagesSend => Loc.T("Member.0345"),
+        PermissionNames.RunsExecute => Loc.T("Member.0346"),
+        _ => Loc.T("Member.0347")
     };
 
     /// <summary>A compact summary for a role card.</summary>
@@ -42,10 +43,10 @@ public static class PermissionSets
     {
         var set = keys as ICollection<string> ?? keys.ToList();
         var parts = new List<string>();
-        if (set.Contains(PermissionNames.MessagesSend)) parts.Add("聊天");
-        if (set.Contains(PermissionNames.RunsExecute)) parts.Add("执行");
-        if (set.Any(key => !PermissionNames.IsActive(key))) parts.Add("旧权限");
-        return parts.Count == 0 ? "没有权限" : string.Join(" + ", parts);
+        if (set.Contains(PermissionNames.MessagesSend)) parts.Add(Loc.T("Member.0339"));
+        if (set.Contains(PermissionNames.RunsExecute)) parts.Add(Loc.T("Member.0340"));
+        if (set.Any(key => !PermissionNames.IsActive(key))) parts.Add(Loc.T("Member.0344"));
+        return parts.Count == 0 ? Loc.T("Member.0348") : string.Join(" + ", parts);
     }
 
     /// <summary>The full sentence under the summary; never hides retired keys.</summary>
@@ -59,10 +60,10 @@ public static class PermissionSets
         var hasRetired = set.Any(key => !PermissionNames.IsActive(key));
         if (hasRetired)
         {
-            descriptions.Add("另含已停用的旧权限");
+            descriptions.Add(Loc.T("Member.0349"));
         }
 
-        return descriptions.Count == 0 ? "这个角色不授予任何权限。" : string.Join("；", descriptions) + "。";
+        return descriptions.Count == 0 ? Loc.T("Member.0350") : string.Join("；", descriptions) + "。";
     }
 
     public static bool HasRetired(IEnumerable<string> keys) => keys.Any(key => !PermissionNames.IsActive(key));

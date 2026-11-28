@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using HarnessHub.Client.ViewModels;
 using Microsoft.Win32;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Shell;
 
@@ -27,8 +28,8 @@ public partial class GroupSettingsDialog : UserControl
 
         var dialog = new OpenFileDialog
         {
-            Title = "选择群头像图片",
-            Filter = "图片（PNG、JPEG）|*.png;*.jpg;*.jpeg|所有文件|*.*",
+            Title = Loc.T("Settings.0522"),
+            Filter = Loc.T("Member.0610"),
             Multiselect = false,
             CheckFileExists = true
         };
@@ -48,7 +49,7 @@ public partial class GroupSettingsDialog : UserControl
             return;
         }
 
-        var dialog = new OpenFolderDialog { Title = "选择群文件夹", Multiselect = false };
+        var dialog = new OpenFolderDialog { Title = Loc.T("Settings.0537"), Multiselect = false };
         if (!string.IsNullOrWhiteSpace(form.Folder) && System.IO.Directory.Exists(form.Folder))
         {
             dialog.InitialDirectory = form.Folder;

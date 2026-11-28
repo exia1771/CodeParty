@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -120,7 +121,7 @@ public partial class AttachmentGallery : UserControl
         PageText.Text = string.Create(CultureInfo.InvariantCulture, $"{page + 1}/{PageCount}");
         PrevButton.IsEnabled = page > 0;
         NextButton.IsEnabled = page < PageCount - 1;
-        System.Windows.Automation.AutomationProperties.SetName(Pager, $"图片第 {page + 1} 批，共 {PageCount} 批，{images.Length} 张");
+        System.Windows.Automation.AutomationProperties.SetName(Pager, Loc.F("Chat.0562", page + 1, PageCount, images.Length));
     }
 
     private void OnPrevious(object sender, RoutedEventArgs args)

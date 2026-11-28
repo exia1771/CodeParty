@@ -117,6 +117,21 @@ public sealed record ReceiverBackgroundTask
     [JsonPropertyName("operations")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ReceiverBackgroundTaskOperation>? Operations { get; init; }
+
+    /// <summary>Optional structured key for system-generated task titles.</summary>
+    [JsonPropertyName("title_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TitleKey { get; init; }
+
+    /// <summary>Optional structured key for system-generated latest activity text.</summary>
+    [JsonPropertyName("latest_activity_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LatestActivityKey { get; init; }
+
+    /// <summary>Optional structured key for system-generated terminal result summaries.</summary>
+    [JsonPropertyName("result_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ResultKey { get; init; }
 }
 
 /// <summary>One tool action observed by the receiver, without arguments, prompts or results.</summary>

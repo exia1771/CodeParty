@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Controls;
 
@@ -111,8 +112,8 @@ public sealed class GroupAvatar : Control
         Show("InitialText", !hasImage && !hasCells);
 
         var name = hasCells
-            ? "群头像：" + string.Join("、", cells!.Select(cell => cell.AccessibleName))
-            : string.IsNullOrEmpty(Initial) ? "群头像" : "群头像：" + Initial;
+            ? Loc.T("Shell.0001") + string.Join("、", cells!.Select(cell => cell.AccessibleName))
+            : string.IsNullOrEmpty(Initial) ? Loc.T("Shell.0002") : Loc.T("Shell.0001") + Initial;
         AutomationProperties.SetName(this, name);
     }
 

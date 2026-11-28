@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using HarnessHub.Client.ViewModels;
 using Microsoft.Win32;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Shell;
 
@@ -24,7 +25,7 @@ public partial class InviteDialog : UserControl
 
         if (connector.IsLocalWindows)
         {
-            var dialog = new OpenFolderDialog { Title = $"选择 {choice.Friend.Name} 的本机目录", Multiselect = false };
+            var dialog = new OpenFolderDialog { Title = Loc.F("Shell.0173", choice.Friend.Name), Multiselect = false };
             if (!string.IsNullOrWhiteSpace(choice.WorkspacePath) && Directory.Exists(choice.WorkspacePath))
             {
                 dialog.InitialDirectory = choice.WorkspacePath;

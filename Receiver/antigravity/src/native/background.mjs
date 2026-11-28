@@ -1,4 +1,5 @@
 import { readBackgroundArtifacts, backgroundInputDigest } from './background-artifacts.mjs';
+import { msg } from '../../../common/locale.mjs';
 import { BACKGROUND_LIMITS } from '../../../common/work-log.mjs';
 import { randomUUID } from 'node:crypto';
 
@@ -113,8 +114,9 @@ export class AntigravityBackground {
     for (const message of [...snapshot.messages].sort((a, b) => a.timestamp.localeCompare(b.timestamp))) {
       if (message.kind !== 'command' || !unknown.has(message.taskId) || !terminal(message.status)
         || work.taskInfo(message.taskId)?.status !== 'unknown') continue;
-      work.task(message.taskId, { create: false, status: message.status, result: message.result, exitCode: message.exitCode,
-        resultTruncated: message.resultTruncated });
+      work.task(message.taskId, { create: false, status: message.status, result: message.result,
+        ...(message.resultKey ? { resultKey: message.resultKey } : {}),
+        exitCode: message.exitCode, resultTruncated: message.resultTruncated });
     }
   }
 
@@ -240,7 +242,7 @@ export class AntigravityBackground {
     const task = record.task;
     this.#operations(task, child);
     finishIdle(task, idle(task));
-    if (child.state === 'SUBAGENT_STATE_KILLED') this.#endChild(task, 'cancelled', Date.now(), '原生子代理已终止');
+    if (child.state === 'SUBAGENT_STATE_KILLED') this.#endChild(task, 'cancelled', Date.now(), msg('原生子代理已终止', 'Native subagent terminated'));
   }
 
   start(id, owner, { kind, stepIndex, startedAt = null, agentLabel = null, title = null }) {
@@ -256,8 +258,9 @@ export class AntigravityBackground {
     const task = { id, turn: owner.turn, callId: owner.call.id, kind, stepIndex,
       startedAt: startedAt ? Date.parse(startedAt) : owner.observedAt, status: 'running' };
     this.tasks.set(id, task);
-    this.publish(task, { kind, status: 'running', title: title ?? (kind === 'command'
-      ? owner.call.rawInput.toolSummary || '后台命令' : owner.call.rawInput.Role || '后台子代理'),
+    this.publish(task, { kind, status: 'running', ...(title ? { title } : kind === 'command'
+      ? (owner.call.rawInput.toolSummary ? { title: owner.call.rawInput.toolSummary } : { title: msg('后台命令', 'Background command'), titleKey: 'background_command' })
+      : (owner.call.rawInput.Role ? { title: owner.call.rawInput.Role } : { title: msg('后台子代理', 'Background subagent'), titleKey: 'background_subagent' })),
       ...(agentLabel ? { agentLabel } : {}),
       ...(kind === 'command' ? { detail: owner.call.rawInput.CommandLine } : {}) },
     kind === 'subagent' ? task.startedAt : undefined);
@@ -314,6 +317,7 @@ export class AntigravityBackground {
             { kind: 'command', stepIndex: message.stepIndex });
           if (!task || task.callId !== message.toolCallId || task.stepIndex !== message.stepIndex) continue;
           this.publish(task, { status: message.status, result: message.result,
+            ...(message.resultKey ? { resultKey: message.resultKey } : {}),
             ...(message.resultTruncated ? { resultTruncated: true } : {}),
             ...(Number.isSafeInteger(message.exitCode) ? { exitCode: message.exitCode } : {}) });
         }

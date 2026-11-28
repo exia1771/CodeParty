@@ -7,6 +7,7 @@ using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Collaboration;
 using HarnessHub.Contracts.Security;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -133,9 +134,9 @@ public sealed class ConnectorOption
                 && !string.IsNullOrWhiteSpace(PathKind)
                 && !string.IsNullOrWhiteSpace(DefaultWorkspace)));
     public string LocationBadge => IsLocalWindows
-        ? "本机"
-        : PathKindLabel ?? (BrowseRoots.Count > 0 ? "远程" : "未上报设备");
-    public string BrowseButtonText => IsLocalWindows ? "选择本机目录" : "浏览远程目录";
+        ? Loc.T("Ui.0158")
+        : PathKindLabel ?? (BrowseRoots.Count > 0 ? Loc.T("Ui.0159") : Loc.T("Ui.0160"));
+    public string BrowseButtonText => IsLocalWindows ? Loc.T("Ui.0161") : Loc.T("Ui.0162");
 
     public override string ToString() => Label;
 }
@@ -154,7 +155,7 @@ public sealed record OutsideRootConfirmationItem(
 {
     public string DisplayLine => VerifiedByReceiver
         ? $"{FriendName}（{ConnectorLabel}）：{CanonicalPath}"
-        : $"{FriendName}（{ConnectorLabel}）：{RequestedPath}（旧版服务端或接收端暂不支持在线核对）";
+        : Loc.F("Ui.0163", FriendName, ConnectorLabel, RequestedPath);
 }
 
 /// <summary>One-time confirmation armed before creating/inviting with manually entered out-of-root paths.</summary>
@@ -167,8 +168,8 @@ public sealed class OutsideRootConfirmation
     public bool AllVerified => Items.All(item => item.VerifiedByReceiver);
 
     public string Summary => AllVerified
-        ? "以上目录不在接收端已开放的浏览根目录内。接收端已只读核对目录存在且可读可遍历（未检查写入权限，实际执行权限仍由接收端和原生 Harness 决定）。仅本次会话使用，不会新增浏览根目录。"
-        : "以上目录尚未完成在线核对（旧版服务端或接收端暂不支持该能力），将沿用原有工作区流程（实际可用性与执行权限仍由接收端和原生 Harness 决定）。仅本次会话使用，不会新增浏览根目录。";
+        ? Loc.T("Ui.0164")
+        : Loc.T("Ui.0165");
 
     public static string ComputeFingerprint(IEnumerable<FriendChoice> choices) => string.Join(
         "\n",
@@ -247,7 +248,7 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
 
     public bool CanInvite => Connectors.Count > 0;
     public bool CanBrowseWorkspace => SelectedConnector is { } connector && (connector.IsLocalWindows || connector.CanBrowseRemote);
-    public string BrowseButtonText => SelectedConnector?.BrowseButtonText ?? "选择目录";
+    public string BrowseButtonText => SelectedConnector?.BrowseButtonText ?? Loc.T("Ui.0166");
     public string LocationBadge => SelectedConnector?.LocationBadge ?? string.Empty;
 
     private static bool IsWindowsAbsolutePath(string path) =>
@@ -323,41 +324,41 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
         {
             if (SelectedConnector is not { } connector)
             {
-                return "选择接收端后可设置工作目录。";
+                return Loc.T("Ui.0167");
             }
 
             if (!CanBrowseWorkspace)
             {
                 return connector.PathKind is null
-                    ? "尚未收到接收端的目录信息。更新接收端并重连后可刷新。可手填该机器的绝对路径，留空使用默认工作区。"
-                    : "接收端未开放可浏览目录。可手填该机器的绝对路径，提交前需接收端按规范路径只读核对并单次确认；留空使用默认工作区。";
+                    ? Loc.T("Ui.0168")
+                    : Loc.T("Ui.0169");
             }
 
             if (!string.IsNullOrWhiteSpace(workspacePath))
             {
                 if (IsPickedFromRemoteDirectoryPicker)
                 {
-                    return $"已从远程目录选择器选中（{connector.LocationBadge}）";
+                    return Loc.F("Ui.0170", connector.LocationBadge);
                 }
 
                 if (RequiresRemoteDirectoryVerification)
                 {
-                    return "手填路径将在提交前由接收端按规范路径只读核对；若实际位于已开放根目录之外，需单次确认（不会新增浏览根目录）。";
+                    return Loc.T("Ui.0171");
                 }
 
                 return connector.IsLocalFolder && !hasCustomWorkspace && !string.IsNullOrWhiteSpace(localDefaultFolder)
-                    ? "已把底部公共目录作为候选填入，提交前由接收端验证，可单独修改。"
-                    : $"目录类型：{connector.LocationBadge}";
+                    ? Loc.T("Ui.0172")
+                    : Loc.F("Ui.0173", connector.LocationBadge);
             }
 
             if (connector.IsLocalFolder && !string.IsNullOrWhiteSpace(localDefaultFolder))
             {
-                return $"留空将使用接收端默认目录；也可填入公共目录候选：{localDefaultFolder}，由接收端验证。";
+                return Loc.F("Ui.0174", localDefaultFolder);
             }
 
             return connector.DefaultWorkspace is { Length: > 0 } def
-                ? $"留空将使用接收端默认目录：{def}"
-                : $"留空将使用该接收端（{connector.LocationBadge}）的默认工作区。";
+                ? Loc.F("Ui.0175", def)
+                : Loc.F("Ui.0176", connector.LocationBadge);
         }
     }
 
@@ -383,8 +384,8 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
     }
 
     public string ParticipationHint => SelectedConnector is { } connector
-        ? $"{connector.LocationBadge} · 入群后锁定此接收端"
-        : "暂无可用接收端";
+        ? Loc.F("Ui.0177", connector.LocationBadge)
+        : Loc.T("Ui.0178");
 
     public bool IsSelected
     {
@@ -500,7 +501,7 @@ public sealed class InviteFriendsViewModel : FormViewModel
     }
 
     public bool HasHiddenUnavailable => hiddenUnavailableCount > 0;
-    public string HiddenUnavailableText => $"已隐藏 {hiddenUnavailableCount} 位当前无可用在线接收端的好友。";
+    public string HiddenUnavailableText => Loc.F("Ui.0179", hiddenUnavailableCount);
 
     public IReadOnlyList<Guid> SelectedIds => Choices.Where(choice => choice.IsSelected).Select(choice => choice.Friend.AgentId!.Value).ToList();
 
@@ -658,7 +659,7 @@ public sealed class CreateGroupViewModel : FormViewModel
     }
 
     public bool HasHiddenUnavailable => hiddenUnavailableCount > 0;
-    public string HiddenUnavailableText => $"已隐藏 {hiddenUnavailableCount} 位当前无可用在线接收端的好友。";
+    public string HiddenUnavailableText => Loc.F("Ui.0179", hiddenUnavailableCount);
 
     public IReadOnlyList<Guid> SelectedIds => Choices.Where(choice => choice.IsSelected).Select(choice => choice.Friend.AgentId!.Value).ToList();
 
@@ -882,10 +883,10 @@ public sealed class GroupSettingsViewModel : FormViewModel
     public ICommand RestoreDefaultAvatarCommand { get; }
 
     public string AvatarSummary => avatarCleared
-        ? "恢复默认：保存后按群里的好友重新拼接"
-        : chosenAvatar is not null ? "已选择新图片，保存后生效"
-        : HasCustomAvatar ? "正在使用自定义头像"
-        : "默认头像：按好友名字取前四位拼接";
+        ? Loc.T("Ui.0180")
+        : chosenAvatar is not null ? Loc.T("Ui.0181")
+        : HasCustomAvatar ? Loc.T("Ui.0182")
+        : Loc.T("Ui.0183");
 
     /// <summary>
     /// The <c>avatar_ref</c> to send: a new reference, "" to clear and fall back to the montage, or null
@@ -966,7 +967,7 @@ public sealed class GroupSettingsViewModel : FormViewModel
     public int IdleCloseMinutes { get => idleCloseMinutes; set => SetProperty(ref idleCloseMinutes, value); }
 
     public IReadOnlyList<IdleCloseChoice> IdleCloseChoices { get; } =
-        new[] { 5, 10, 15, 20, 30 }.Select(minutes => new IdleCloseChoice(minutes, $"{minutes} 分钟")).ToArray();
+        new[] { 5, 10, 15, 20, 30 }.Select(minutes => new IdleCloseChoice(minutes, Loc.F("Ui.0184", minutes))).ToArray();
     private string name = string.Empty;
     private string folder = string.Empty;
     private bool isDirect;
@@ -1209,8 +1210,8 @@ public sealed class EditFriendViewModel : FormViewModel
             var nextPermissions = role.Key.Length == 0 ? PermissionNames.BaseRolePermissions : role.Permissions;
             var next = PermissionSets.Summary(nextPermissions);
             return next == currentPermissionSummary
-                ? $"有效权限不变（都是「{next}」），角色提示词换成「{role.DisplayName}」的。"
-                : $"有效权限会随角色改变：从「{currentPermissionSummary}」变为「{next}」。";
+                ? Loc.F("Ui.0185", next, role.DisplayName)
+                : Loc.F("Ui.0186", currentPermissionSummary, next);
         }
     }
 
@@ -1227,7 +1228,7 @@ public sealed class EditFriendViewModel : FormViewModel
         }
     }
 
-    public string SaveText => IsConfirmingRoleChange ? "确认更换并保存" : "保存";
+    public string SaveText => IsConfirmingRoleChange ? Loc.T("Ui.0187") : Loc.T("Common.Save");
 
     /// <summary>Extra prompt for this friend only, sent to the Harness after the role prompt.</summary>
     public string ExtraPrompt
@@ -1252,13 +1253,13 @@ public sealed class EditFriendViewModel : FormViewModel
         set => SetProperty(ref isExtraPromptExpanded, value);
     }
 
-    public string ExtraPromptSummary => ExtraPrompt.Length == 0 ? "未填写" : $"已填写 {ExtraPrompt.Length} 字";
+    public string ExtraPromptSummary => ExtraPrompt.Length == 0 ? Loc.T("Ui.0188") : Loc.F("Ui.0189", ExtraPrompt.Length);
 
     public string ExtraPromptCounter => $"{ExtraPrompt.Length} / {ExtraPromptLimit}";
 
-    public string ExtraPromptAccessibleName => $"扩充提示词（可选），{ExtraPromptSummary}";
+    public string ExtraPromptAccessibleName => Loc.F("Ui.0190", ExtraPromptSummary);
 
-    public string ExtraPromptCaption => $"在「{Roles.Selected?.DisplayName ?? originalRoleName}」的角色提示词之外，只对这位好友生效";
+    public string ExtraPromptCaption => Loc.F("Ui.0191", Roles.Selected?.DisplayName ?? originalRoleName);
 
     /// <summary>The <c>responsibilities</c> to send: the edited text ("" clears), or null when unchanged.</summary>
     public string? ResponsibilitiesChange => ExtraPrompt == originalExtraPrompt ? null : ExtraPrompt;
