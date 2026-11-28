@@ -22,6 +22,7 @@ import { commandApprovalDescription, commandReview, dshInstallationVersion, KNOW
 import { applySessionSettings } from '../session-settings.mjs';
 import { cacheCoversTurn, costCounters, readProjectionCache, sessionCounters, statsDelta, turnCostCounters, turnCounters } from '../session-cache.mjs';
 import { fetchDeepSeekBalance } from '../quotas.mjs';
+import { parseNativeModelValue } from '../model-provider.mjs';
 import { RouteRuntime, ThoughtBuffer, runtimeBlock, turnOutcome } from '../runtime.mjs';
 import { recoverableTurnFailure } from '../upstream-recovery.mjs';
 import { AcpWorkAdapter } from '../work-activity.mjs';
@@ -381,7 +382,12 @@ export class DshNativeRuntime extends EventEmitter {
       const stats = await resolveDshPlugin(this.config.executable, '@deepseek-ai/dsh-session-stats');
       const helperSelection = await subagentModelSelectionPatch({ executable: this.config.executable,
         version: this.installationVersion, models: this.config.models, model: this.config.model });
-      await writeFile(permissionPatch, JSON.stringify([...helperSelection, { insert: [
+      // ACP constructs and resolves an Agent before the receiver can set a session
+      // option. Seed the configured local default so a fresh session does not first
+      // bootstrap the bundled provider. Native resume still owns the recorded selection.
+      const model = this.installationVersion === '0.2.2-rc.5' ? parseNativeModelValue(this.config.model) : null;
+      const acpDefaults = model ? [{ id: 'acp', config: { provider: model.provider, model: model.model_id } }] : [];
+      await writeFile(permissionPatch, JSON.stringify([...helperSelection, ...acpDefaults, { insert: [
         { id: 'harnesshub-extension-inventory', name: plugin },
         { id: 'session-stats', name: stats ?? '@deepseek-ai/dsh-session-stats' },
         { id: 'harnesshub-projection-flush', name: flush },
@@ -616,7 +622,7 @@ export class DshNativeRuntime extends EventEmitter {
     return route.isBranchSession && route.branchId ? `${route.projectId}:${route.branchId}` : route.projectId;
   }
 
-  async #scopedProcess(route, extensions) {
+  async #scopedProcess(route, extensions, checkpoint) {
     const projectId = this.#routeKey(route);
     let scoped = this.scoped.get(projectId);
     let prepared = null;
@@ -630,18 +636,22 @@ export class DshNativeRuntime extends EventEmitter {
         cwd: route.cwd ?? this.config.workspace, resumeSessionId: route.savedThreadId ?? null,
         environment: { ...process.env, ...this.config.extraEnv } });
     }
+    checkpoint?.('profileMs');
     if (scoped && !scoped.peer.closed && scoped.extensions?.home === prepared?.home
       && scoped.extensions?.cwd === prepared?.cwd
       && extensionSignature(scoped.intent) === extensionSignature(extensions)) return scoped;
     if (scoped) await this.#stopScoped(projectId);
+    checkpoint?.('previousProcessStopMs');
     const nativeProcess = new AcpProcess({ ...this.config, permissionPatch: this.permissionPatch,
       ...(prepared ? { home: prepared.home, profile: prepared.profile, workspace: prepared.cwd, extensionInventory: true } : {}) });
     const { peer } = await nativeProcess.start();
+    checkpoint?.('processStartMs');
     this.#learnSecrets(nativeProcess);
     scoped = { process: nativeProcess, peer, extensions: prepared, intent: extensions, route, restarting: false };
     this.scoped.set(projectId, scoped);
     this.#watch(nativeProcess, peer, projectId);
     const info = await nativeProcess.initialize(CLIENT);
+    checkpoint?.('acpInitializeMs');
     if (info.agentInfo?.name !== this.agentInfo?.name || info.agentInfo?.version !== this.agentInfo?.version
       || info.agentCapabilities?.mcpCapabilities?.http !== true) {
       await this.#stopScoped(projectId);
@@ -665,14 +675,23 @@ export class DshNativeRuntime extends EventEmitter {
 
   async open({ savedThreadId = null, cwd = null, settings = null, extensions = null, permissionMode = null, route = {} } = {}) {
     if (this.stopped) throw fault('CONNECTOR_STOPPED');
+    const started = performance.now();
+    let checkpointAt = started;
+    const timings = {};
+    const checkpoint = phase => {
+      const now = performance.now();
+      timings[phase] = Math.round(now - checkpointAt);
+      checkpointAt = now;
+    };
     if (!extensions && this.globalRecovery) await this.globalRecovery;
+    checkpoint('recoveryMs');
     if (this.stopped) throw fault('CONNECTOR_STOPPED');
     const projectId = this.#routeKey(route);
     if (!projectId) throw fault('CONFIG_INVALID', 'route.projectId is required');
     // Controlled extensions need a private process/home for each route. Legacy
     // ACP sessions without that capability keep their shared peer and FIFO.
     const target = extensions
-      ? await this.#scopedProcess({ ...route, savedThreadId }, extensions)
+      ? await this.#scopedProcess({ ...route, savedThreadId }, extensions, checkpoint)
       : { peer: this.globalPeer, process: this.globalProcess, extensions: null };
     const peer = target.peer;
     const saved = savedThreadId ? this.sessions.get(savedThreadId) ?? this.idle.get(savedThreadId) : null;
@@ -680,6 +699,7 @@ export class DshNativeRuntime extends EventEmitter {
     await setAttachmentPermissionMode(attachmentPermissionState, 'workspace_write');
     let builtinServers = this.#mcpServers(route, cwd ?? this.config.workspace, permissionMode, attachmentPermissionState);
     let mcpServers = [...builtinServers, ...(target.extensions?.servers ?? [])];
+    checkpoint('attachmentBindingMs');
     let sessionId = savedThreadId;
     let configOptions = null;
     let resumed = false;
@@ -700,6 +720,7 @@ export class DshNativeRuntime extends EventEmitter {
         sessionId = null;
       }
     } else if (savedThreadId) { resumeError = 'unsupported'; sessionId = null; }
+    if (savedThreadId) checkpoint('sessionResumeMs');
     if (!sessionId) {
       if (saved?.attachmentPermissionState === attachmentPermissionState) {
         attachmentPermissionState = await createAttachmentPermissionState(this.config.stateDir, 'workspace_write');
@@ -709,6 +730,7 @@ export class DshNativeRuntime extends EventEmitter {
       const created = await peer.request('session/new', { cwd: cwd ?? this.config.workspace, mcpServers }, 120000);
       sessionId = created.sessionId;
       configOptions = created.configOptions ?? null;
+      checkpoint('sessionNewMs');
     }
     try {
       // Native configuration defaults (dsh.model / dsh.reasoningEffort) are the open-time
@@ -717,12 +739,15 @@ export class DshNativeRuntime extends EventEmitter {
         ...(this.config.reasoningEffort != null ? { reasoningEffort: this.config.reasoningEffort } : {}),
         ...(this.#nativeSettings(settings) ?? {}) };
       configOptions = await applySessionSettings(peer, sessionId, configOptions, openSettings);
+      checkpoint('settingsMs');
       if (target.extensions && extensions) {
         target.extensions.receipt = await new DshExtensions(this.config.extensions ?? []).verify(
           target.process, sessionId, target.extensions, extensions, builtinServers.map(server => server.name));
       }
+      checkpoint('inventoryMs');
       if (permissionMode) await target.process.applyPermissionMode(sessionId, cwd ?? this.config.workspace, permissionMode);
       await setAttachmentPermissionMode(attachmentPermissionState, permissionMode === 'full_access' ? 'full_access' : 'workspace_write');
+      checkpoint('permissionMs');
     } catch (error) {
       await peer.request('session/close', { sessionId }, 5000).catch(() => {});
       throw error;
@@ -738,7 +763,7 @@ export class DshNativeRuntime extends EventEmitter {
     this.#runtimeOf(projectId).setMetadata({ configOptions, model, reasoningEffort });
     if (this.#sessionUsageEnabled() || this.#runtimeV2Enabled() || this.#costEnabled()) await this.#primeUsage(projectId, sessionId);
     this.emit('metadata', { threadId: sessionId, configOptions, model, reasoningEffort });
-    this.log.info('session-ready', { projectId, resumed });
+    this.log.info('session-ready', { projectId, resumed, elapsedMs: Math.round(performance.now() - started), ...timings });
     return sessionId;
   }
 
