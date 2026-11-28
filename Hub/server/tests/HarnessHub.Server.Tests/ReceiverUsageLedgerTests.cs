@@ -8,6 +8,7 @@ using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
 using HarnessHub.Contracts.Telemetry;
@@ -19,6 +20,7 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
 {
     private const string Endpoint = "/api/v1/receiver-usage/sync";
     private IAdminService Admin => fixture.GetService<IAdminService>();
+    private ICommandService Commands => fixture.GetService<ICommandService>();
     private IQueryService Queries => fixture.GetService<IQueryService>();
 
     [Fact]
@@ -50,6 +52,59 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
 
         using var mismatchedEntry = await Send(receiver, entry with { EntryId = Sha("not-the-same-turn") });
         Assert.Equal(HttpStatusCode.UnprocessableEntity, mismatchedEntry.StatusCode);
+    }
+
+    [Fact]
+    public async Task Legacy_usage_without_branch_is_replayed_using_its_scoped_inbox_delivery()
+    {
+        var receiver = await CreateAsync();
+        await Admin.InviteProjectMembersAsync(receiver.ProjectId, new InviteProjectMembersCommand
+        {
+            Members = [new InviteMemberSelection { AgentId = receiver.AgentId, ConnectorId = receiver.ConnectorId }]
+        }, fixture.Options());
+        var project = (await Queries.GetProjectsAsync()).Projects.Single(item => item.ProjectId == receiver.ProjectId);
+        await Admin.UpdateProjectAsync(receiver.ProjectId, new()
+        {
+            ExpectedVersion = project.Version,
+            NotifyUnmentionedMembers = true
+        }, fixture.Options());
+        var branches = await Queries.GetConversationBranchesAsync(receiver.ProjectId);
+        var created = await Admin.CreateConversationBranchAsync(receiver.ProjectId, new()
+        {
+            ExpectedBranchRevision = branches.BranchRevision,
+            ExpectedActiveBranchId = branches.ActiveBranchId,
+            CreateOnly = true,
+            Title = "Other usage branch"
+        }, fixture.Options());
+        var otherBranch = created.Data.Branches.Single(item => item.BranchId != branches.ActiveBranchId);
+        await Renew(receiver);
+
+        await Commands.SendMessageAsync(receiver.ProjectId, new()
+        {
+            Body = "Synthetic usage input",
+            ClientMessageId = Guid.NewGuid().ToString("N")
+        }, fixture.Options());
+        using var inbox = await fixture.GetJsonAsync(receiver.Client, $"/api/v1/projects/{receiver.ProjectId}/inbox?after=0");
+        var delivery = Assert.Single(inbox.RootElement.GetProperty("data").GetProperty("items").EnumerateArray(),
+            item => item.GetProperty("event_type").GetString() == "message.created");
+        Assert.Equal(branches.ActiveBranchId, delivery.GetProperty("branch_id").GetGuid());
+        var legacy = Entry(receiver, "legacy-branch", 100, 50, fixture.Clock.UtcNow) with
+        {
+            SourceEventId = delivery.GetProperty("event_id").GetGuid()
+        };
+
+        using var wrongBranch = await Send(receiver, legacy with { BranchId = otherBranch.BranchId });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, wrongBranch.StatusCode);
+        using var error = JsonDocument.Parse(await wrongBranch.Content.ReadAsStringAsync());
+        var details = error.RootElement.GetProperty("error");
+        Assert.Equal(BusinessErrorCodes.ValidationError, details.GetProperty("code").GetString());
+        Assert.Equal("entries.branch_id", details.GetProperty("details").GetProperty("field").GetString());
+        await Accept(receiver, legacy);
+        await Accept(receiver, legacy with { BranchId = branches.ActiveBranchId });
+        await Accept(receiver, legacy);
+        var dashboard = await Admin.GetUsageDashboardAsync(receiver.TeamId, new());
+        Assert.Equal(1, dashboard.TurnCount);
+        Assert.Equal(150, dashboard.TotalTokens.Value);
     }
 
     [Fact]
@@ -219,7 +274,6 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         });
         await Accept(nested, Entry(nested, "nested", 5, 20, now, model: "clone-model") with
         {
-            BranchId = cloneBranch.BranchId,
             TurnDurationMs = 6000,
             OutputThroughput = Throughput("nested-sample", 20, 6000)
         });

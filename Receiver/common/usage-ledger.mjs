@@ -224,12 +224,12 @@ export class UsageLedger {
    * Record one finished native turn. The same turn (same opaque key) is kept once, and an
    * already acknowledged turn is never resurrected. Returns the stored entry or null.
    */
-  async recordTurn({ hubInstanceId, connectorId = null, projectId, membershipId, branchId = null,
+  async recordTurn({ hubInstanceId, connectorId = null, projectId, membershipId, branchId = null, sessionBranchId = branchId,
     nativeSessionId, nativeTurnId = null, sourceEventId = null, sourceMessageId = null,
     model, usage, cost = null, occurredAt = null, turnDurationMs = null, outputThroughput = null,
     observedAt = new Date() }) {
     await this.load();
-    const sessionKey = usageSessionKey({ hubInstanceId, connectorId, projectId, membershipId, branchId, nativeSessionId });
+    const sessionKey = usageSessionKey({ hubInstanceId, connectorId, projectId, membershipId, branchId: sessionBranchId, nativeSessionId });
     const session = this.#state.sessions[sessionKey] ?? { nextTurnSequence: 0 };
     let sequence = null;
     if (typeof nativeTurnId !== 'string' || nativeTurnId.length === 0) {

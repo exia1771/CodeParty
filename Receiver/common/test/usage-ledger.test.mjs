@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Connector } from '../connector.mjs';
 import {
   UsageLedger, UsageSync, usageCounters, usageEntryId, usageSessionKey, usageTurnKey, usageWireEntry,
 } from '../usage-ledger.mjs';
@@ -142,6 +143,37 @@ test('occurred_at null and a null provider with a known model id are preserved',
   assert.equal(wire.model.provider, null);
   assert.equal(wire.model.model_id, 'rerouted-model');
   assert.equal(wire.branch_id, branchId);
+});
+
+test('completed turns retain the original delivery branch and fall back to the route branch', async t => {
+  const { ledger } = await setup(t);
+  const { entry: legacy } = await record(ledger, { nativeTurnId: 'already-recorded' });
+  const workspaceBranch = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const connector = {
+    usageSync: { enabled: true, ...owner },
+    usageLedger: ledger,
+    costLedger: { prices: [] },
+    branchId: () => undefined, // The primary route omits branch_id from receiver reports.
+  };
+  const threadId = 'native-session-1';
+  const route = {
+    threadId,
+    binding: { project: { project_id: projectId }, membershipId, workspace: { branch_id: workspaceBranch } },
+    currentSource: { item: { payload: { branch_id: workspaceBranch } } },
+    nativeSources: new Map([['delivered', { source: { item: { eventId: sourceEventId, payload: { branch_id: branchId } } } }]]),
+    insights: { usageLedgerSample: () => ({ counters: { input: 10, output: 5 } }) },
+  };
+  await Connector.prototype.recordUsageTurn.call(connector, route, { threadId, turnId: 'delivered' });
+  await Connector.prototype.recordUsageTurn.call(connector, route, { threadId, turnId: 'already-recorded' });
+  route.currentSource = null;
+  await Connector.prototype.recordUsageTurn.call(connector, route, { threadId, turnId: 'workspace-branch' });
+  route.binding.workspace = null;
+  route.binding.scopeBranchId = branchId;
+  await Connector.prototype.recordUsageTurn.call(connector, route, { threadId, turnId: 'clone-branch' });
+  const pending = await ledger.pending(owner);
+  assert.deepEqual(pending.map(entry => usageWireEntry(entry).branch_id), [null, branchId, workspaceBranch, branchId]);
+  assert.equal(pending[0].entry_id, legacy.entry_id);
+  assert.equal(pending[1].source_event_id, sourceEventId);
 });
 
 test('a turn with usable counters but no known model is kept for the Hub unknown-model bucket', async t => {

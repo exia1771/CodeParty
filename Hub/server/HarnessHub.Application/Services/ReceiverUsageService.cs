@@ -81,15 +81,12 @@ public sealed class ReceiverUsageService(IDataSessionFactory sessions, IPrincipa
                 ?? throw Fail.NotFound("Project");
             if (project.TeamId != agent.TeamId)
                 throw Fail.NotFound("Project");
-            if (entry.BranchId is { } branchId &&
-                !session.Query<ConversationBranch>().Any(item => item.BranchId == branchId && item.ProjectId == project.Id))
+            if (entry.BranchId is { } requestedBranchId &&
+                !session.Query<ConversationBranch>().Any(item => item.BranchId == requestedBranchId && item.ProjectId == project.Id))
                 throw Fail.Validation("branch_id does not belong to project_id.", "entries.branch_id");
 
             var member = session.Query<ProjectMember>().SingleOrDefault(item =>
                 item.ProjectId == entry.ProjectId && item.MembershipId == entry.MembershipId && item.AgentId == agent.Id);
-            if (member?.ScopeBranchId is { } scoped && entry.BranchId != scoped)
-                throw Fail.Validation("A branch-scoped clone must report its own branch.", "entries.branch_id");
-
             EventRecord? sourceEvent = null;
             InboxEntry? delivery = null;
             if (entry.SourceEventId is { } eventId)
@@ -106,7 +103,12 @@ public sealed class ReceiverUsageService(IDataSessionFactory sessions, IPrincipa
             if (member is null && delivery is null)
                 throw new BusinessException(BusinessErrorCodes.ParticipationStale,
                     "The membership is no longer current and no inbox delivery proves the historical attribution.");
-            if (delivery?.BranchId is { } deliveryBranch && entry.BranchId != deliveryBranch)
+            // Older receivers omitted the base route's branch. Recover it from durable
+            // route evidence rather than using whichever branch is currently active.
+            var branchId = entry.BranchId ?? member?.ScopeBranchId ?? delivery?.BranchId;
+            if (member?.ScopeBranchId is { } scoped && branchId != scoped)
+                throw Fail.Validation("A branch-scoped clone must report its own branch.", "entries.branch_id");
+            if (delivery?.BranchId is { } deliveryBranch && branchId != deliveryBranch)
                 throw Fail.Validation("branch_id does not match the delivery branch.", "entries.branch_id");
             var attribution = delivery is not null ? "inbox_history" : "membership";
 
@@ -123,7 +125,7 @@ public sealed class ReceiverUsageService(IDataSessionFactory sessions, IPrincipa
                 if (!string.Equals(existing.SessionKey, entry.SessionKey, StringComparison.Ordinal) ||
                     !string.Equals(existing.TurnKey, entry.TurnKey, StringComparison.Ordinal) ||
                     existing.ProjectId != entry.ProjectId || existing.MembershipId != entry.MembershipId ||
-                    existing.BranchId != entry.BranchId || existing.SourceEventId != entry.SourceEventId ||
+                    existing.BranchId != branchId || existing.SourceEventId != entry.SourceEventId ||
                     existing.OccurredAt != occurredAt || existing.ModelProvider != entry.Model?.Provider ||
                     existing.ModelId != entry.Model?.ModelId || existing.UsageJson != usageJson ||
                     existing.CostJson != costJson)
@@ -142,7 +144,7 @@ public sealed class ReceiverUsageService(IDataSessionFactory sessions, IPrincipa
 
             session.Add(ReceiverUsageEntryState.Create(
                 connectorId, entry.EntryId, entry.SessionKey, entry.TurnKey, agent.Id, agent.TeamId,
-                entry.ProjectId, entry.MembershipId, entry.BranchId, project.ConversationKind,
+                entry.ProjectId, entry.MembershipId, branchId, project.ConversationKind,
                 entry.SourceEventId, occurredAt, entry.ObservedAt.ToUniversalTime(), now,
                 entry.Model?.Provider, entry.Model?.ModelId, usageJson, costJson, entry.TurnDurationMs, throughputJson,
                 attribution, coveredByRun));

@@ -114,6 +114,7 @@ const OPEN_STAGES = new Set(['model_catalog', 'extensions_prepare', 'thread_resu
   'extensions_verify', 'skills_inventory', 'extensions_config', 'mcp_inventory', 'permissions_prepare']);
 const OPEN_METHODS = new Set(['model/list', 'skills/list', 'skills/extraRoots/set', 'config/read',
   'thread/start', 'thread/resume', 'mcpServerStatus/list']);
+const USAGE_VALIDATION_FIELD = /^entries(?:\.(?:entry_id|session_key|turn_key|branch_id|observed_at|turn_duration_ms|model\.(?:model_id|provider)|(?:cost|output_throughput)(?:\.[a-z_]+){0,2}|usage(?:\.[a-z_]+){0,2}))?$/;
 
 export async function acquireStateLock(dir) {
   const file = path.join(dir, 'connector.lock');
@@ -2698,6 +2699,8 @@ export class Connector {
     if (!sample) return;
     const source = (data.turnId ? route.nativeSources?.get(data.turnId)?.source : null) ?? route.currentSource;
     const sourceEventId = UUID.test(source?.item?.eventId ?? '') ? source.item.eventId : null;
+    const branchId = [source?.item?.payload?.branch_id, route.binding.scopeBranchId, route.binding.workspace?.branch_id]
+      .find(id => UUID.test(id ?? '') && id !== '00000000-0000-0000-0000-000000000000') ?? null;
     const sourceMessageId = UUID.test(source?.item?.payload?.message_id ?? '')
       ? source.item.payload.message_id : UUID.test(route.sourceMessage?.message_id ?? '') ? route.sourceMessage.message_id : null;
     // A turn with usable counters but no known model is still a real turn: keep model null
@@ -2716,7 +2719,9 @@ export class Connector {
       connectorId: this.usageSync.connectorId ?? route.binding.connectorId,
       projectId: route.binding.project.project_id,
       membershipId: route.binding.membershipId,
-      branchId: this.branchId(route) ?? null,
+      branchId,
+      // Keep the existing native session key so previously queued and acknowledged turns deduplicate.
+      sessionBranchId: this.branchId(route) ?? null,
       nativeSessionId: data.threadId,
       nativeTurnId: data.turnId ?? null,
       sourceEventId,
@@ -2736,7 +2741,11 @@ export class Connector {
     try { await this.usageSync.sync({ hub: this.hub, renew: () => this.renew() }); }
     catch (error) {
       if (error?.status === 401) throw error;
-      this.log.warn('usage-sync-failed', { code: safeCode(error) });
+      const field = typeof error?.validationField === 'string'
+        ? error.validationField.replace(/^entries\[[a-f0-9]{64}\]/, 'entries') : null;
+      this.log.warn('usage-sync-failed', { code: safeCode(error),
+        ...(Number.isInteger(error?.status) ? { status: error.status } : {}),
+        ...(field && USAGE_VALIDATION_FIELD.test(field) ? { field } : {}) });
     }
   }
 
