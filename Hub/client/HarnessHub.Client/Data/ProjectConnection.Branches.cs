@@ -110,8 +110,9 @@ public sealed partial class ProjectConnection
         foreach (var entry in memberModelPickers.Values) entry.Picker.SetBranch(ShownBranchId);
         if (branchMembersCache is { } cached && cached.BranchId != ShownBranchId)
             branchMembersCache = null;
-        var kept = group.Members.Where(member => member.ScopeBranchId is null || member.ScopeBranchId == ShownBranchId).ToList();
+        var kept = group.Members.Where(member => !member.IsClone || (ShownBranchId is not null && member.ScopeBranchId == ShownBranchId)).ToList();
         if (kept.Count != group.Members.Count) group.Members = kept;
+        group.WorkspaceSessions?.PruneToViewedBranch();
         group.RefreshMentionScope();
         group.NotifyRouteModelPickersChanged();
         group.Thinking.Reset();
@@ -325,10 +326,10 @@ public sealed partial class ProjectConnection
     private IReadOnlyList<MemberView> EffectiveBranchMembers(IReadOnlyList<MemberView> snapshotMembers, long snapshotReadOrder)
     {
         if (!branches.IsSupported || ShownBranchId is not { } branchId)
-            return snapshotMembers.Where(member => member.ScopeBranchId is null).ToArray();
+            return snapshotMembers.Where(MemberVisibility.IsOrdinary).ToArray();
 
         var scopedSnapshot = snapshotMembers
-            .Where(member => member.ScopeBranchId is null || member.ScopeBranchId == branchId)
+            .Where(member => MemberVisibility.InBranch(member, branchId))
             .ToArray();
         if (branchMembersCache is not { } cached || cached.BranchId != branchId)
             return scopedSnapshot;
@@ -340,7 +341,7 @@ public sealed partial class ProjectConnection
         var seen = new HashSet<Guid>();
         foreach (var cachedMember in cached.Members)
         {
-            if (cachedMember.ScopeBranchId is { } scope && scope != branchId) continue;
+            if (!MemberVisibility.InBranch(cachedMember, branchId)) continue;
             if (byAgent.TryGetValue(cachedMember.AgentId, out var snapMember))
             {
                 merged.Add(IsFresherMember(snapMember, cachedMember, snapshotReadOrder > cached.ReadOrder)

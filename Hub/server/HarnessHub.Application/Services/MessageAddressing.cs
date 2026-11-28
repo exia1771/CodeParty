@@ -11,6 +11,7 @@ internal static class MessageAddressing
     public static void Validate(
         CommandContext context,
         Project project,
+        Guid branchId,
         string body,
         IReadOnlyList<Guid> mentions,
         Message? replyTarget)
@@ -18,7 +19,7 @@ internal static class MessageAddressing
         if (context.Principal.IsAdmin || project.IsDirect || !body.AsSpan().TrimStart().StartsWith("@", StringComparison.Ordinal)) return;
 
         var memberIds = context.Session.QueryNoTracking<ProjectMember>()
-            .Where(member => member.ProjectId == project.Id)
+            .Where(member => member.ProjectId == project.Id && (member.ScopeBranchId == null || member.ScopeBranchId == branchId))
             .Select(member => member.AgentId).ToArray();
         var members = context.Session.QueryNoTracking<Agent>()
             .Where(agent => agent.TeamId == project.TeamId && memberIds.Contains(agent.Id) && !agent.Archived)

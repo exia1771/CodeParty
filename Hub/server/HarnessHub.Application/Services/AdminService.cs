@@ -194,6 +194,10 @@ public sealed partial class AdminService : IAdminService
                 {
                     throw Fail.Validation("An archived member cannot open a direct conversation.", "agent_id");
                 }
+                if (IsBranchClone(context.Session, agent.Id))
+                {
+                    throw Fail.Validation("A temporary branch clone cannot open a direct conversation.", "agent_id");
+                }
 
                 Connector? connector = null;
                 if (command.ConnectorId is { } connectorId)
@@ -363,6 +367,10 @@ public sealed partial class AdminService : IAdminService
                     if (agent.TeamId != team.Id || agent.Archived)
                     {
                         throw Fail.Validation("members must reference active agents of the project's team.", "members");
+                    }
+                    if (IsBranchClone(context.Session, agent.Id))
+                    {
+                        throw Fail.Validation("Temporary branch clones cannot be added to a project.", "members");
                     }
 
                     var connector = context.Session.Query<Connector>()
@@ -1297,6 +1305,10 @@ public sealed partial class AdminService : IAdminService
                     {
                         throw Fail.Validation("Archived agents cannot be invited to a project.", "agent_ids");
                     }
+                    if (IsBranchClone(context.Session, agent.Id))
+                    {
+                        throw Fail.Validation("Temporary branch clones cannot be added to a project.", "agent_ids");
+                    }
 
                     var membership = ProjectMember.Create(
                         project.Id,
@@ -1374,6 +1386,10 @@ public sealed partial class AdminService : IAdminService
                     if (agent.Archived)
                     {
                         throw Fail.Validation("Archived agents cannot be invited to a project.", "members");
+                    }
+                    if (IsBranchClone(context.Session, agent.Id))
+                    {
+                        throw Fail.Validation("Temporary branch clones cannot be invited to a project.", "members");
                     }
 
                     var connector = context.Session.Query<Connector>()
@@ -1557,8 +1573,8 @@ public sealed partial class AdminService : IAdminService
         var roles = session.QueryNoTracking<TeamRole>()
             .Where(role => role.TeamId == teamId)
             .ToList();
-        var counts = CountActiveAgentsByRole(session, teamId);
-        var holderCounts = CountAgentsByRole(session, teamId);
+        var counts = CountOrdinaryActiveAgentsByRole(session, teamId);
+        var holderCounts = CountOrdinaryAgentsByRole(session, teamId);
 
         return new TeamRolesResult
         {
@@ -1653,8 +1669,8 @@ public sealed partial class AdminService : IAdminService
                     }
                 }
 
-                return Task.FromResult(ToRoleView(role, CountActiveAgents(context.Session, teamId, role.RoleKey),
-                    CountAgents(context.Session, teamId, role.RoleKey)));
+                return Task.FromResult(ToRoleView(role, CountOrdinaryActiveAgents(context.Session, teamId, role.RoleKey),
+                    CountOrdinaryAgents(context.Session, teamId, role.RoleKey)));
             },
             cancellationToken: cancellationToken);
     }
@@ -1871,10 +1887,16 @@ public sealed partial class AdminService : IAdminService
         _ = session.QueryNoTracking<Team>().SingleOrDefault(team => team.Id == teamId)
             ?? throw Fail.NotFound("Team");
 
+        // A branch clone has its own Connector for authentication and launch, not a
+        // team friend receiver. Keep it out of every team-level receiver picker/catalog.
+        // The FriendCloneState survives retirement, so offline and retired clones
+        // cannot reappear in global settings either.
+        var branchCloneIds = session.QueryNoTracking<FriendCloneState>().Where(clone => clone.TeamId == teamId)
+            .Select(clone => clone.AgentId);
         var rows = (
             from connector in session.QueryNoTracking<Connector>()
             join agent in session.QueryNoTracking<Agent>() on connector.AgentId equals agent.Id
-            where agent.TeamId == teamId
+            where agent.TeamId == teamId && !branchCloneIds.Contains(agent.Id)
             orderby agent.Name, connector.EntryType
             select new { Connector = connector, AgentName = agent.Name })
             .ToList();
@@ -1983,8 +2005,11 @@ public sealed partial class AdminService : IAdminService
     {
         if (memberAgentIds is null)
         {
+            var branchCloneIds = context.Session.QueryNoTracking<FriendCloneState>()
+                .Where(clone => clone.TeamId == teamId)
+                .Select(clone => clone.AgentId);
             return context.Session.Query<Agent>()
-                .Where(agent => agent.TeamId == teamId && !agent.Archived)
+                .Where(agent => agent.TeamId == teamId && !agent.Archived && !branchCloneIds.Contains(agent.Id))
                 .OrderBy(agent => agent.Name)
                 .ToList();
         }
@@ -2010,6 +2035,11 @@ public sealed partial class AdminService : IAdminService
             if (agent.Archived)
             {
                 throw Fail.Validation("Archived agents cannot be added to a project.", "member_agent_ids");
+            }
+
+            if (IsBranchClone(context.Session, agent.Id))
+            {
+                throw Fail.Validation("Temporary branch clones cannot be added to a project.", "member_agent_ids");
             }
 
             agents.Add(agent);
@@ -2109,30 +2139,52 @@ public sealed partial class AdminService : IAdminService
         }
     }
 
+    private static bool IsBranchClone(IDataSession session, Guid agentId) =>
+        session.QueryNoTracking<FriendCloneState>().Any(clone => clone.AgentId == agentId);
+
     private static int CountActiveAgents(IDataSession session, Guid teamId, string roleKey)
     {
         return session.Query<Agent>().Count(agent => agent.TeamId == teamId && agent.Role == roleKey && !agent.Archived);
     }
 
-    private static Dictionary<string, int> CountActiveAgentsByRole(IDataSession session, Guid teamId)
+    private static int CountOrdinaryActiveAgents(IDataSession session, Guid teamId, string roleKey)
     {
+        var branchCloneIds = session.QueryNoTracking<FriendCloneState>()
+            .Where(clone => clone.TeamId == teamId)
+            .Select(clone => clone.AgentId);
+        return session.Query<Agent>()
+            .Count(agent => agent.TeamId == teamId && agent.Role == roleKey && !agent.Archived && !branchCloneIds.Contains(agent.Id));
+    }
+
+    private static Dictionary<string, int> CountOrdinaryActiveAgentsByRole(IDataSession session, Guid teamId)
+    {
+        var branchCloneIds = session.QueryNoTracking<FriendCloneState>()
+            .Where(clone => clone.TeamId == teamId)
+            .Select(clone => clone.AgentId);
         return session.QueryNoTracking<Agent>()
-            .Where(agent => agent.TeamId == teamId && !agent.Archived)
+            .Where(agent => agent.TeamId == teamId && !agent.Archived && !branchCloneIds.Contains(agent.Id))
             .GroupBy(agent => agent.Role)
             .Select(group => new { Role = group.Key, Count = group.Count() })
             .ToList()
             .ToDictionary(item => item.Role, item => item.Count, StringComparer.Ordinal);
     }
 
-    private static int CountAgents(IDataSession session, Guid teamId, string roleKey)
+    private static int CountOrdinaryAgents(IDataSession session, Guid teamId, string roleKey)
     {
-        return session.Query<Agent>().Count(agent => agent.TeamId == teamId && agent.Role == roleKey);
+        var branchCloneIds = session.QueryNoTracking<FriendCloneState>()
+            .Where(clone => clone.TeamId == teamId)
+            .Select(clone => clone.AgentId);
+        return session.Query<Agent>()
+            .Count(agent => agent.TeamId == teamId && agent.Role == roleKey && !branchCloneIds.Contains(agent.Id));
     }
 
-    private static Dictionary<string, int> CountAgentsByRole(IDataSession session, Guid teamId)
+    private static Dictionary<string, int> CountOrdinaryAgentsByRole(IDataSession session, Guid teamId)
     {
+        var branchCloneIds = session.QueryNoTracking<FriendCloneState>()
+            .Where(clone => clone.TeamId == teamId)
+            .Select(clone => clone.AgentId);
         return session.QueryNoTracking<Agent>()
-            .Where(agent => agent.TeamId == teamId)
+            .Where(agent => agent.TeamId == teamId && !branchCloneIds.Contains(agent.Id))
             .GroupBy(agent => agent.Role)
             .Select(group => new { Role = group.Key, Count = group.Count() })
             .ToList()

@@ -28,9 +28,12 @@ internal static class BranchTokenEstimates
 
         foreach (var branch in branches)
         {
+            var branchMembers = members
+                .Where(member => member.ScopeBranchId is null || member.ScopeBranchId == branch.BranchId)
+                .ToList();
             long sum = 0;
-            var complete = members.Count > 0;
-            foreach (var member in members)
+            var complete = branchMembers.Count > 0;
+            foreach (var member in branchMembers)
             {
                 if (member.ParticipationConnectorId is not { } connectorId)
                 {

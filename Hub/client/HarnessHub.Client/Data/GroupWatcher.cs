@@ -78,7 +78,7 @@ public sealed class GroupWatcher : IDisposable
                     group.SetIdleCloseMinutes(project.IdleCloseMinutes);
                     group.SetUserCallName(project.UserCallName);
                     // The default group avatar composes these friends; fill it before the group is ever opened.
-                    group.SetAvatarMembers(snapshot.Members.Where(member => !member.Archived)
+                    group.SetAvatarMembers(snapshot.Members.Where(member => !member.Archived && MemberVisibility.IsOrdinary(member))
                         .Select(member => ContractMapping.ToMember(member, [], avatars)).ToArray());
                 });
                 if (snapshot.RecentMessages.MaxBy(message => message.CreatedAt) is { } latest)
@@ -205,7 +205,7 @@ public sealed class GroupWatcher : IDisposable
                 await Task.Delay(CoalesceDelay, Lifetime);
                 Interlocked.Exchange(ref membersScheduled, 0);
                 var page = await gateway.QueryAsync((queries, token) => queries.GetMembersAsync(projectId, token), Lifetime);
-                Post(() => group.SetAvatarMembers(page.Members.Where(member => !member.Archived)
+                Post(() => group.SetAvatarMembers(page.Members.Where(member => !member.Archived && MemberVisibility.IsOrdinary(member))
                     .Select(member => ContractMapping.ToMember(member, [], avatars)).ToArray()));
             }
             catch

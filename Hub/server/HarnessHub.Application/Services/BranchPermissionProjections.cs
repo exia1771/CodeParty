@@ -10,7 +10,9 @@ internal static class BranchPermissionProjections
     {
         var overrides = session.Query<BranchPermissionOverride>().Where(item => item.BranchId == branch.BranchId).ToList().ToDictionary(item => item.MembershipId, item => item.PermissionMode);
         var views = new List<BranchMemberPermissionSettingView>();
-        foreach (var member in session.Query<ProjectMember>().Where(item => item.ProjectId == project.Id).ToList())
+        foreach (var member in session.Query<ProjectMember>()
+            .Where(item => item.ProjectId == project.Id && (item.ScopeBranchId == null || item.ScopeBranchId == branch.BranchId))
+            .ToList())
         {
             var agent = session.Query<Agent>().SingleOrDefault(item => item.Id == member.AgentId && !item.Archived);
             if (agent is null) continue;

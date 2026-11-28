@@ -223,7 +223,7 @@ public sealed partial class CommandService
 
                 // Keep historical client-message replays above unchanged. Only new sends
                 // must not appear successful while omitting an explicitly addressed friend.
-                MessageAddressing.Validate(context, project, body, mentions, replyTarget);
+                MessageAddressing.Validate(context, project, targetBranch, body, mentions, replyTarget);
                 var resolvedExtensionMentions = SharedSkillRules.ResolveMessageMentions(context.Session, project.TeamId, command.ExtensionMentions);
 
                 var authorConnector = !context.Principal.IsAdmin && context.Principal.ConnectorId is { } connectorId
@@ -248,7 +248,7 @@ public sealed partial class CommandService
                 if (resolvedExtensionMentions is { Count: > 0 })
                     message.ReferenceExtensions(ReceiverModelSettingsRules.Json(resolvedExtensionMentions));
                 var threadId = parentMessageId ?? message.Id;
-                var recipients = ResolveMessageRecipients(context, project, replyTarget, threadId, mentions, effectiveTaskId);
+                var recipients = ResolveMessageRecipients(context, project, branch.BranchId, replyTarget, threadId, mentions, effectiveTaskId);
                 ConversationReceivers.PrepareDelivery(context, project, branch, recipients);
 
                 // Bytes go to the content-addressed store before any row: an orphan file after a
@@ -369,6 +369,7 @@ public sealed partial class CommandService
     private static IReadOnlyList<Guid> ResolveMessageRecipients(
         CommandContext context,
         Project project,
+        Guid branchId,
         Message? replyTarget,
         Guid threadId,
         IReadOnlyList<Guid> mentions,
@@ -428,7 +429,7 @@ public sealed partial class CommandService
         }
 
         return recipients
-            .Where(agentId => ProjectMembership.IsActiveMember(context.Session, project.Id, agentId))
+            .Where(agentId => ProjectMembership.IsActiveMember(context.Session, project.Id, agentId, branchId))
             .ToArray();
     }
 
@@ -475,7 +476,8 @@ public sealed partial class CommandService
             from member in context.Session.QueryNoTracking<ProjectMember>()
             join agent in context.Session.QueryNoTracking<Agent>() on member.AgentId equals agent.Id
             join connector in context.Session.QueryNoTracking<Connector>() on member.ParticipationConnectorId equals (Guid?)connector.Id
-            where member.ProjectId == project.Id && !agent.Archived && agent.TeamId == project.TeamId &&
+            where member.ProjectId == project.Id && (member.ScopeBranchId == null || member.ScopeBranchId == branch.BranchId) &&
+                  !agent.Archived && agent.TeamId == project.TeamId &&
                   connector.AgentId == agent.Id && connector.RevokedAt == null
             select new { AgentId = agent.Id, Member = member, Connector = connector })
             .ToList();

@@ -35,6 +35,7 @@ public sealed class ConversationExtensionsViewModel : ObservableObject
     public ICommand RefreshCommand { get; }
     public Action<Guid, ReceiverWorkspaceView>? WorkspaceChanged { get; set; }
     public Func<bool>? IsReadOnly { get; set; }
+    internal Func<Guid?>? ViewedBranchId { get; set; }
     public bool HasMembers => Members.Count > 0;
     public bool HasMemberChoices => Members.Count > 1;
     public bool IsLoading => loading;
@@ -84,8 +85,21 @@ public sealed class ConversationExtensionsViewModel : ObservableObject
         }
     }
     public void UpdateMembers(IReadOnlyList<MemberView> members) => UpdateMembers(members, true);
+    internal void PruneToViewedBranch()
+    {
+        var branchId = ViewedBranchId?.Invoke();
+        var stale = Members.Where(item => !MemberVisibility.InBranch(item.Member, branchId)).ToArray();
+        if (stale.Length == 0) return;
+        updatingMembers = true;
+        foreach (var item in stale) Members.Remove(item);
+        if (selectedMember is null || !Members.Contains(selectedMember)) SelectedMember = Members.FirstOrDefault();
+        updatingMembers = false;
+        Changed();
+    }
     private void UpdateMembers(IReadOnlyList<MemberView> members, bool refreshAfterChange)
     {
+        var branchId = ViewedBranchId?.Invoke();
+        members = members.Where(member => MemberVisibility.InBranch(member, branchId)).ToArray();
         var before = epoch;
         updatingMembers = true;
         var previous = selectedMember?.Member;
