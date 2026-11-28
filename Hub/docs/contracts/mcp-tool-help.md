@@ -2,6 +2,8 @@
 
 本契约定义 Hub MCP 固定只读帮助工具 `tool_help`、能力位 `meta.entries.tool_help` 的 opt-in 协商方式，以及既有 25 个 MCP 工具在阶段 A 中的兼容约束。
 
+关于未来工具描述、注册与提示设计和测量，另见 [MCP 工具设计与上下文减负指南](../mcp-tool-design.md)。
+
 ## 1. 能力协商与向后兼容
 
 - **能力位**：`MetaEntriesView.ToolHelp` → JSON 字段 `meta.entries.tool_help`（布尔值，带 `JsonIgnoreCondition.WhenWritingDefault`，默认 `false` 时不序列化）。

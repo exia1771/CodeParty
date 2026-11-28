@@ -2,6 +2,8 @@
 
 本目录是文档契约，不是 Harness 驱动，也不是已实现的服务。运行状态 Schema、私聊、交互卡片、自动参与和协作权限都以本目录文件为准。
 
+新增或调整 MCP 工具时，先参考 [MCP 工具设计与上下文减负指南](../mcp-tool-design.md)；`tool_help` 的实际协议见下表。
+
 | 文件 | 用途 |
 | --- | --- |
 | decision-api.md | Hub Decision API v1：租户单活 Provider、命名预设、群规则与独立代理、桌面管理/RPC、MCP 封闭判定及兼容/错误语义 |
