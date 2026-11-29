@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,18 +34,29 @@ test('only provider routes and the credentials location are taken from the follo
   assert.deepEqual(result.rows.map(row => row.id), ['llm-pi-ai', 'llm-pi-ai'], 'profile layer, then home layer, nothing else');
   assert.deepEqual(result.providers, ['opencode-go', 'other']);
   assert.equal(result.credentials, path.join(home, '.credentials.yaml'));
-  assert.equal(result.credentialState, 'ok');
+  const windows = process.platform === 'win32';
+  // Node's Windows stat mode cannot prove that a credential file has a private
+  // ACL. Until native ACL validation is supported, the existing guard fails closed.
+  assert.equal(result.credentialState, windows ? 'insecure' : 'ok');
 
   const state = await mkdtemp(path.join(os.tmpdir(), 'hh-follow-state-'));
+  if (windows) {
+    await assert.rejects(writeFollowPatch({ follow: { home, profile: 'web' }, executable: '/unused', stateDir: state, keyName: 'DEEPSEEK_API_KEY', dialect: json }),
+      { code: 'NATIVE_FOLLOW_CREDENTIALS_INSECURE' });
+    assert.equal(existsSync(path.join(state, 'native-follow.patch.yml')), false);
+    // With no credentials file, platform-independent provider routing still works.
+    await unlink(path.join(home, '.credentials.yaml'));
+    assert.equal((await followRows({ home, profile: 'web' }, json)).credentialState, 'missing');
+  }
   const written = await writeFollowPatch({ follow: { home, profile: 'web' }, executable: '/unused', stateDir: state, keyName: 'DEEPSEEK_API_KEY', dialect: json });
   const overlay = JSON.parse(await readFile(written.file, 'utf8'));
-  assert.deepEqual(overlay.map(row => row.id), ['llm-pi-ai', 'llm-pi-ai', 'credentials']);
-  assert.deepEqual(overlay.at(-1).config, { path: path.join(home, '.credentials.yaml') });
+  assert.deepEqual(overlay.map(row => row.id), windows ? ['llm-pi-ai', 'llm-pi-ai'] : ['llm-pi-ai', 'llm-pi-ai', 'credentials']);
+  if (!windows) assert.deepEqual(overlay.at(-1).config, { path: path.join(home, '.credentials.yaml') });
   assert.equal(JSON.stringify(overlay).includes('mcp-local'), false, 'extensions of the source are never carried over');
   assert.equal(JSON.stringify(overlay).includes(SYNTHETIC_KEY), false, 'the overlay names the store, it never holds a key');
-  assert.equal((await stat(written.file)).mode & 0o777, 0o600);
-  assert.equal(written.key, SYNTHETIC_KEY, 'the default provider key can come from the followed store');
-  assert.deepEqual(written.secrets.sort(), ['SYNTHETIC_OTHER', SYNTHETIC_KEY].sort(), 'every stored value joins the receiver\'s redaction set');
+  if (!windows) assert.equal((await stat(written.file)).mode & 0o777, 0o600);
+  assert.equal(written.key, windows ? null : SYNTHETIC_KEY, 'only an approved credential store may supply a key');
+  assert.deepEqual(written.secrets.sort(), windows ? [] : ['SYNTHETIC_OTHER', SYNTHETIC_KEY].sort(), 'every stored value joins the receiver\'s redaction set');
   const absent = await writeFollowPatch({ follow: { home, profile: 'web' }, executable: '/unused', stateDir: state, keyName: 'NOT_STORED', dialect: json });
   assert.equal(absent.key, null);
 });
@@ -71,20 +82,22 @@ test('detection lists every profile of a local DSH home, providers first, never 
   const sources = await detectSources({ executable: '/unused', receiverHome: receiver, homes: [home, receiver], dialect: json });
   assert.deepEqual(sources.map(item => item.profile), ['web', 'tui']);
   assert.deepEqual(sources[0].providers, ['opencode-go', 'other']);
-  assert.equal(sources[0].credentials, 'ok');
+  assert.equal(sources[0].credentials, process.platform === 'win32' ? 'insecure' : 'ok');
   assert.deepEqual(sources[1].providers, ['other'], 'the home layer applies to every profile');
   assert.deepEqual(await detectSources({ executable: '/unused', receiverHome: home, homes: [home], dialect: json }), []);
 });
 
 test('following relaxes the receiver key requirement and rejects malformed sources', () => {
-  const base = { dsh: { executable: '/usr/bin/dsh', home: '/tmp/hh-receiver-home' } };
+  const home = path.join(os.tmpdir(), 'hh-receiver-home');
+  const sourceHome = path.join(os.tmpdir(), 'hh-native-source');
+  const base = { dsh: { executable: path.join(os.tmpdir(), 'dsh'), home } };
   assert.throws(() => dshSection(base, {}), { code: 'CONFIG_INVALID' });
-  const followed = dshSection({ ...base, native_follow: { home: '/home/u/.dsh', profile: 'web' } }, {});
-  assert.deepEqual(followed.dsh.follow, { home: '/home/u/.dsh', profile: 'web' });
+  const followed = dshSection({ ...base, native_follow: { home: sourceHome, profile: 'web' } }, {});
+  assert.deepEqual(followed.dsh.follow, { home: sourceHome, profile: 'web' });
   assert.equal(followed.dsh.apiKeyOptional, true);
-  assert.equal(followed.dsh.followDir, '/tmp/hh-receiver-home/connector-state');
+  assert.equal(followed.dsh.followDir, path.join(home, 'connector-state'));
   assert.throws(() => dshSection({ ...base, native_follow: { home: 'relative' } }, {}), { code: 'CONFIG_INVALID' });
-  assert.throws(() => dshSection({ ...base, native_follow: { home: '/x', profile: 'Bad Name' } }, {}), { code: 'CONFIG_INVALID' });
+  assert.throws(() => dshSection({ ...base, native_follow: { home: sourceHome, profile: 'Bad Name' } }, {}), { code: 'CONFIG_INVALID' });
 });
 
 const installed = process.env.DSH_EXECUTABLE ?? path.join(path.dirname(process.execPath), 'dsh');

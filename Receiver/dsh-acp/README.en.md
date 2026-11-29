@@ -81,6 +81,7 @@ To run multiple DSH friends on the same machine, use named instances (e.g., `bas
   - **Full Access (`full_access`)**: Maps to the native `danger-full-access` preset and `never` approval policy.
 - **Tool & Operation-Level Approvals**: Native `session/request_permission` requests become Hub `tool_approval` cards (`allow_once` / `reject_once`). On verified versions with structured `bash`/`pwsh` commands and explicit absolute working directories, selecting **Approve This Operation** on the first Hub card authorizes subsequent matching commands within the same turn.
 - **Follow Local DSH Config (`native_follow`)**: Overlays a read-only patch at startup to reuse `llm-pi-ai` provider routing and `.credentials.yaml` (must be mode `0600`) from a target `~/.dsh` profile while keeping the receiver instance's sessions and workspace isolated.
+  - Native Windows cannot yet verify the credential file's ACL through POSIX mode bits, so the existing check rejects that file. Disable following and use the receiver's own credentials until native ACL validation supports following stored keys.
 - **Model Providers, Live Work Panel & Balance Sync**: Reports `["provider", "model-id"]` tuples and switches models by provider, syncs `live.work.v1` streaming updates, subagents, and background jobs, and polls account balance via `https://api.deepseek.com/user/balance`.
 
 ## Configuration Example & Exit Codes

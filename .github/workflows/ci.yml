@@ -232,10 +232,11 @@ jobs:
         run: |
           node --test common/test/*.test.mjs
           node --test ui/test/*.test.mjs
-          npm --prefix codex-app-server test
+          # The adapter package scripts also run common tests; CI runs those once above.
+          (cd codex-app-server && node --test test/*.mjs)
           npm --prefix claude-code test
           npm --prefix antigravity test
-          npm --prefix dsh-acp test
+          (cd dsh-acp && node --test test/*.test.mjs)
           node --test scripts/test/*.test.mjs
 
       - name: Upload Receiver UI dist on main
@@ -250,7 +251,8 @@ jobs:
   receiver-windows:
     name: Receiver (Windows Node 24)
     runs-on: windows-latest
-    timeout-minutes: 20
+    # DSH's serial real-process fixtures need more than the previous combined 20m budget.
+    timeout-minutes: 30
     defaults:
       run:
         shell: pwsh
@@ -324,7 +326,7 @@ jobs:
 
           Invoke-NodeTestSuite -Name 'common' -Directory '.' -RelativePatterns @('common/test/*.test.mjs') -Serial
           Invoke-NodeTestSuite -Name 'scripts' -Directory '.' -RelativePatterns @('scripts/test/*.test.mjs')
-          Invoke-NodeTestSuite -Name 'codex-app-server' -Directory 'codex-app-server' -RelativePatterns @('test/*.mjs', '../common/test/*.test.mjs') -Serial
+          Invoke-NodeTestSuite -Name 'codex-app-server' -Directory 'codex-app-server' -RelativePatterns @('test/*.mjs') -Serial
           npm.cmd --prefix antigravity test
           if ($LASTEXITCODE -ne 0) { throw "antigravity tests failed with exit code $LASTEXITCODE" }
-          Invoke-NodeTestSuite -Name 'dsh-acp' -Directory 'dsh-acp' -RelativePatterns @('test/*.test.mjs', '../common/test/*.test.mjs') -Serial
+          Invoke-NodeTestSuite -Name 'dsh-acp' -Directory 'dsh-acp' -RelativePatterns @('test/*.test.mjs') -Serial

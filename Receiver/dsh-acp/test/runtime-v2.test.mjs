@@ -346,8 +346,10 @@ test('a failed tool is counted once and each new turn starts tool activity from 
 
     const boundary = Date.now();
     h.state.events = 2;
-    assert.ok(await h.until(() => h.store.event(eventIds[1])?.state === 'completed'), JSON.stringify(h.logs));
-    const second = h.state.reports.find(report => report.runtime?.turn && Date.parse(report.runtime.turn.started_at) >= boundary);
+    const completedSecondReport = () => h.state.reports.find(report => report.runtime?.turn?.outcome === 'completed'
+      && Date.parse(report.runtime.turn.started_at) >= boundary);
+    assert.ok(await h.until(() => h.store.event(eventIds[1])?.state === 'completed' && completedSecondReport()), JSON.stringify(h.logs));
+    const second = completedSecondReport();
     assert.ok(second, 'the second turn reported');
     assert.deepEqual(second.runtime.tools, {
       calls: { value: 0, quality: 'reported', source: 'acp.tool_call' },

@@ -81,6 +81,7 @@ DSH 的 ACP 接口不提供交互式账号登录（`authMethods` 为空），需
   - **完全权限（`full_access`）**：映射为原生 `danger-full-access` 预设与 `never` 策略。
 - **工具审批与操作级审批**：原生 `session/request_permission` 转换为 Hub `tool_approval` 卡片（`allow_once` / `reject_once`）。对已核验版本与显式绝对工作目录的结构化 `bash`/`pwsh` 命令，支持在 Hub 卡片上选择「批准本次操作」以复用首卡完成同次输入的后续命令鉴权。
 - **跟随本机 DSH 配置（`native_follow`）**：启用后，接收端在启动 DSH 时叠加只读补丁，复用目标 `~/.dsh` profile 中的 `llm-pi-ai` provider 路由及 `.credentials.yaml`（需 `0600` 权限），而会话与工作区仍保持接收端实例独立。
+  - 原生 Windows 暂不能通过 POSIX 权限位确认凭据文件的 ACL 安全性；现有检查会拒绝该凭据文件。可暂时关闭跟随、使用接收端自有凭据，待原生 ACL 检查支持后再跟随已保存的 Key。
 - **模型 Provider、实时工作台与余额同步**：支持上报 `["provider", "model-id"]` 并按 Provider 切换模型、同步 `live.work.v1` 实时流、子代理与后台作业状态，以及通过 `https://api.deepseek.com/user/balance` 同步账户余额。
 
 ## 配置示例与退出码说明

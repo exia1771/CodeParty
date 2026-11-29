@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -7,6 +8,7 @@ using System.Text.Json;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Desktop;
@@ -41,11 +43,17 @@ internal static class ServerConnectionChecks
         Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, null);
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
 
-        CheckAddressRule();
+        var originalLanguage = AppLocalization.Current.Choice;
+        var originalSystemCulture = AppLocalization.Current.SystemCulture;
         var directory = Path.Combine(Path.GetTempPath(), "HarnessHub-connection-checks-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
         {
+            // These checks assert Chinese connection messages. Models with a fresh
+            // preference directory follow the simulated system language, not the CI host.
+            AppLocalization.Current.SetSystemCultureForTesting(CultureInfo.GetCultureInfo("zh-CN"));
+            AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+            CheckAddressRule();
             CheckStore(directory);
             CheckNotConfigured(Path.Combine(directory, "empty"));
             CheckStatesAndSwitching(Path.Combine(directory, "live"));
@@ -60,6 +68,8 @@ internal static class ServerConnectionChecks
         }
         finally
         {
+            AppLocalization.Current.SetSystemCultureForTesting(originalSystemCulture);
+            AppLocalization.Current.Apply(originalLanguage);
             try { Directory.Delete(directory, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
 

@@ -20,10 +20,11 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace HarnessHub.Server.Tests;
 
-public sealed class DesktopProxyTests
+public sealed class DesktopProxyTests(ITestOutputHelper output)
 {
     [Theory]
     [InlineData(" http://PROXY.example:8080/ ", "http://proxy.example:8080")]
@@ -225,21 +226,52 @@ public sealed class DesktopProxyTests
         var queried = await remote.Create<IQueryService>().GetMessageAsync(project.Data.ProjectId, sent.Data.MessageId);
         Assert.Equal(png, await remote.DownloadAttachmentAsync(project.Data.ProjectId, Assert.Single(queried.Attachments).StorageRef));
 
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         await using var events = remote.Events.ReadAsync(project.Data.ProjectId, 0, cancellation.Token).GetAsyncEnumerator();
         Assert.True(await events.MoveNextAsync());
         var cursor = events.Current.Seq;
-        // Keep this very same enumerator/connection alive beyond both the 10s connect and 30s request deadlines.
-        await Task.Delay(TimeSpan.FromSeconds(31), cancellation.Token);
-        var later = await commands.SendMessageAsync(project.Data.ProjectId,
-            new SendMessageCommand { Body = "Later event", ClientMessageId = Guid.NewGuid().ToString("N") }, Command());
-        while (await events.MoveNextAsync())
+        // Drain the persisted replay before measuring the live stream lifetime.
+        while (cursor < sent.EventCursor)
         {
+            Assert.True(await events.MoveNextAsync());
             Assert.True(events.Current.Seq > cursor);
             cursor = events.Current.Seq;
-            if (events.Current.EntityId == later.Data.MessageId) break;
         }
-        Assert.Equal(later.Data.MessageId, events.Current.EntityId);
+
+        // Keep the same connection actively reading server heartbeats throughout the
+        // 31-second delay, as the desktop normally does. No reconnect or retry is allowed.
+        async Task<Guid> PublishLaterAsync()
+        {
+            await Task.Delay(TimeSpan.FromSeconds(31), cancellation.Token);
+            var later = await commands.SendMessageAsync(project.Data.ProjectId,
+                new SendMessageCommand { Body = "Later event", ClientMessageId = Guid.NewGuid().ToString("N") }, Command(), cancellation.Token);
+            return later.Data.MessageId;
+        }
+
+        var laterMessage = PublishLaterAsync();
+        async Task ConsumeLaterAsync()
+        {
+            while (await events.MoveNextAsync())
+            {
+                Assert.True(events.Current.Seq > cursor);
+                cursor = events.Current.Seq;
+                if (events.Current.Type != "message.created") continue;
+                Assert.Equal(await laterMessage, events.Current.EntityId);
+                return;
+            }
+            Assert.Fail("The original event stream ended before the delayed message arrived.");
+        }
+
+        var consumption = ConsumeLaterAsync();
+        var first = await Task.WhenAny(laterMessage, consumption);
+        if (!first.IsCompletedSuccessfully) cancellation.Cancel();
+        try { await Task.WhenAll(laterMessage, consumption); }
+        catch
+        {
+            output.WriteLine("SSE fixture diagnostics (types/status only): " + world.DiagnosticSummary());
+            throw;
+        }
+        Assert.Single(world.Requests, r => r.Path.EndsWith("/events", StringComparison.Ordinal));
         await using var resumed = remote.Events.ReadAsync(project.Data.ProjectId, cursor, cancellation.Token).GetAsyncEnumerator();
         var next = resumed.MoveNextAsync().AsTask();
         var last = await commands.SendMessageAsync(project.Data.ProjectId,
@@ -247,6 +279,7 @@ public sealed class DesktopProxyTests
         Assert.True(await next.WaitAsync(cancellation.Token));
         Assert.Equal(last.Data.MessageId, resumed.Current.EntityId);
         Assert.True(resumed.Current.Seq > cursor);
+        Assert.Equal(2, world.Requests.Count(r => r.Path.EndsWith("/events", StringComparison.Ordinal)));
         Assert.Contains(world.Requests, r => r.Path.EndsWith("/session/renew", StringComparison.Ordinal));
         Assert.All(world.Requests, r => Assert.Equal("Bearer " + ServerTestFixture.DesktopToken, r.Authorization));
         Assert.All(world.Proxy.ConnectHeaders, h => Assert.DoesNotContain(ServerTestFixture.DesktopToken, h));
@@ -254,6 +287,39 @@ public sealed class DesktopProxyTests
     }
 
     private static CommandOptions Command() => new() { IdempotencyKey = Guid.NewGuid().ToString("N") };
+
+    // Deliberately omit exception messages, request details, payloads and credentials.
+    private static string FailureKind(Exception? exception)
+    {
+        var kinds = new List<string>();
+        for (var current = exception; current is not null && kinds.Count < 5; current = current.InnerException)
+        {
+            kinds.Add(current switch
+            {
+                SocketException socket => $"{socket.GetType().Name}:{socket.SocketErrorCode}",
+                HttpIOException http => $"{http.GetType().Name}:{http.HttpRequestError}",
+                Microsoft.Data.Sqlite.SqliteException sqlite => $"{sqlite.GetType().Name}:{sqlite.SqliteErrorCode}",
+                _ => current.GetType().Name
+            });
+        }
+        return kinds.Count == 0 ? "none" : string.Join("/", kinds);
+    }
+
+    private sealed class ProxyDiagnosticLogProvider(ConcurrentQueue<string> entries) : ILoggerProvider
+    {
+        public ILogger CreateLogger(string categoryName) => new Sink(categoryName, entries);
+        public void Dispose() { }
+
+        private sealed class Sink(string category, ConcurrentQueue<string> entries) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel level) => level is >= LogLevel.Warning and < LogLevel.None;
+            public void Log<TState>(LogLevel level, EventId id, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                if (IsEnabled(level)) entries.Enqueue($"{level} {category} #{id.Id} {FailureKind(exception)}");
+            }
+        }
+    }
 
     private sealed class DisposalRaceHandler : HttpMessageHandler
     {
@@ -282,6 +348,8 @@ public sealed class DesktopProxyTests
         public string HttpAddress { get; private set; } = "";
         private int tlsPort;
         public ConcurrentQueue<(string Path, string Authorization)> Requests { get; } = new();
+        private ConcurrentQueue<string> Warnings { get; } = new();
+        public string DiagnosticSummary() => string.Join(" | ", Warnings.Concat(Proxy.Terminations).TakeLast(24));
 
         private ProxyWorld()
         {
@@ -316,6 +384,7 @@ public sealed class DesktopProxyTests
             {
                 var builder = WebApplication.CreateBuilder();
                 builder.Logging.ClearProviders();
+                builder.Logging.AddProvider(new ProxyDiagnosticLogProvider(world.Warnings));
                 builder.WebHost.ConfigureKestrel(server =>
                 {
                     server.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(world.leaf));
@@ -396,6 +465,7 @@ public sealed class DesktopProxyTests
         private int response;
         private readonly ConcurrentBag<TcpClient> sockets = [];
         public ConcurrentQueue<string> ConnectHeaders { get; } = new();
+        public ConcurrentQueue<string> Terminations { get; } = new();
         public string Address { get; }
 
         public ConnectProxy(int upstreamPort, int response = 200)
@@ -456,13 +526,14 @@ public sealed class DesktopProxyTests
                     using var pumping = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
                     var a = stream.CopyToAsync(upstream.GetStream(), pumping.Token);
                     var b = upstream.GetStream().CopyToAsync(stream, pumping.Token);
-                    await Task.WhenAny(a, b);
+                    var ended = await Task.WhenAny(a, b);
+                    Terminations.Enqueue($"CONNECT {(ended == a ? "client-to-server" : "server-to-client")} {ended.Status} {FailureKind(ended.Exception)}");
                     pumping.Cancel();
                     try { await Task.WhenAll(a, b); } catch (OperationCanceledException) { }
                 }
                 catch (OperationCanceledException) { }
-                catch (IOException) { }
-                catch (SocketException) { }
+                catch (IOException exception) { Terminations.Enqueue("CONNECT I/O " + FailureKind(exception)); }
+                catch (SocketException exception) { Terminations.Enqueue("CONNECT socket " + FailureKind(exception)); }
                 catch (ObjectDisposedException) { }
             }
         }
