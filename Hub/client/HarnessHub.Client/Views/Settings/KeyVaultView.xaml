@@ -15,6 +15,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <Grid x:Name="TopGrid" Grid.Row="0" Margin="0,0,0,12">
             <Grid.ColumnDefinitions>
@@ -175,7 +176,15 @@
                 </Grid>
 
                 <TextBlock Text="{Binding SelectedEntry.Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,8,0,0" />
-                <TextBlock Text="{loc:T KeyVault.Grants}" FontWeight="SemiBold" Margin="0,16,0,6" />
+                <Grid Margin="0,16,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="{loc:T KeyVault.Grants}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Grant.Add}"
+                            Command="{Binding NewGrantCommand}" Padding="8,3" MinHeight="26" FontSize="11.5" />
+                </Grid>
                 <TextBlock Text="{loc:T KeyVault.NoGrants}" Style="{StaticResource Text.Caption}"
                            Visibility="{Binding HasGrants, Converter={StaticResource CollapsedWhen}}" />
                 <ItemsControl ItemsSource="{Binding Grants}">
@@ -188,9 +197,14 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <Button Grid.Column="1" Margin="8,0,0,0" Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.RevokeGrant}"
-                                            Command="{Binding DataContext.RevokeGrantCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                            CommandParameter="{Binding}" Padding="8,3" MinHeight="26" FontSize="11.5" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0,0,0" VerticalAlignment="Center">
+                                        <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Grant.Edit}"
+                                                Command="{Binding DataContext.EditGrantCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}" Padding="8,3" MinHeight="26" FontSize="11.5" Margin="0,0,4,0" />
+                                        <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.RevokeGrant}"
+                                                Command="{Binding DataContext.RevokeGrantCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}" Padding="8,3" MinHeight="26" FontSize="11.5" />
+                                    </StackPanel>
                                     <StackPanel Grid.Column="0">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="{Binding AgentLabel}" FontWeight="SemiBold" />
@@ -201,6 +215,8 @@
                                                    Margin="0,2,0,0" TextWrapping="Wrap" />
                                         <TextBlock Text="{Binding Note}" Style="{StaticResource Text.Caption}"
                                                    Margin="0,2,0,0" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding ExpiresLabel}" Style="{StaticResource Text.Caption}"
+                                                   Margin="0,2,0,0" />
                                     </StackPanel>
                                 </Grid>
                             </Border>
@@ -323,6 +339,75 @@
                             Command="{Binding DataContext.CancelEditorCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                     <Button Style="{StaticResource CardPrimaryButton}" Content="{loc:T KeyVault.Save}"
                             Command="{Binding DataContext.SaveEntryCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Border x:Name="GrantEditorPanel" Grid.Row="9" Margin="0,12,0,0" Style="{StaticResource Secondary.SectionFlushPanel}"
+                Visibility="{Binding IsGrantEditorOpen, Converter={StaticResource VisibleWhen}}">
+            <StackPanel Margin="16,12,16,14" DataContext="{Binding GrantEditor}">
+                <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" />
+                <TextBlock Text="{loc:T KeyVault.GrantEditor.Note}" Style="{StaticResource Text.Caption}" Margin="0,3,0,10" TextWrapping="Wrap" />
+
+                <TextBlock Text="{loc:T KeyVault.GrantEditor.Friend}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
+                <ComboBox ItemsSource="{Binding Friends}" DisplayMemberPath="DisplayName" SelectedItem="{Binding Friend}"
+                          Style="{StaticResource Secondary.ComboBox}" />
+                <TextBlock Text="{loc:T KeyVault.GrantEditor.NoFriends}" Margin="0,4,0,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Friends.Count}" Value="0">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+
+                <TextBlock Text="{loc:T KeyVault.GrantEditor.Scope}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                <ComboBox SelectedValuePath="Tag" SelectedValue="{Binding ScopeKind}" Style="{StaticResource Secondary.ComboBox}">
+                    <ComboBoxItem Content="{loc:T KeyVault.Scope.AnySession}" Tag="any_authorized_session" />
+                    <ComboBoxItem Content="{loc:T KeyVault.Scope.ProjectUnknown}" Tag="project" />
+                    <ComboBoxItem Content="{loc:T KeyVault.Scope.Branch}" Tag="branch" />
+                </ComboBox>
+
+                <StackPanel Visibility="{Binding IsProjectScope, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock Text="{loc:T KeyVault.GrantEditor.ProjectId}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                    <TextBox Text="{Binding ProjectIdText, UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+                <StackPanel Visibility="{Binding IsBranchScope, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock Text="{loc:T KeyVault.GrantEditor.ProjectId}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                    <TextBox Text="{Binding ProjectIdText, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Text="{loc:T KeyVault.GrantEditor.BranchId}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                    <TextBox Text="{Binding BranchIdText, UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+
+                <TextBlock Text="{loc:T KeyVault.GrantEditor.Purposes}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                <TextBox Text="{Binding PurposesText, UpdateSourceTrigger=PropertyChanged}" />
+                <Grid Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                        <TextBlock Text="{loc:T KeyVault.GrantEditor.Consumer}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
+                        <TextBox Text="{Binding ConsumerKey, UpdateSourceTrigger=PropertyChanged}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                        <TextBlock Text="{loc:T KeyVault.GrantEditor.Expires}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
+                        <DatePicker SelectedDate="{Binding ExpiresDate}" />
+                    </StackPanel>
+                </Grid>
+                <TextBlock Text="{loc:T KeyVault.GrantEditor.NoteLabel}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                <TextBox Text="{Binding Note, UpdateSourceTrigger=PropertyChanged}" MaxLength="240" />
+                <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Brush.Warning}" FontSize="11.5"
+                           Margin="0,8,0,0" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                    <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Cancel}" Margin="0,0,6,0"
+                            Command="{Binding DataContext.CancelGrantEditorCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                    <Button Style="{StaticResource CardPrimaryButton}" Content="{loc:T KeyVault.Save}"
+                            Command="{Binding DataContext.SaveGrantCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                 </StackPanel>
             </StackPanel>
         </Border>

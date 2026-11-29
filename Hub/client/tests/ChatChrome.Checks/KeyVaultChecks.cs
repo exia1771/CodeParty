@@ -20,25 +20,26 @@ internal static class KeyVaultChecks
         CheckCatalogAndEditor(screenshots);
         CheckSettingsIntegration();
         CheckUnavailable();
-        Console.WriteLine("PASS: Key Vault settings page loads metadata, shows non-consumable entries honestly, edits/rotates without exposing secrets, and revokes entries/grants/leases");
+        Console.WriteLine("PASS: Key Vault settings page loads metadata, creates/edits/revokes entries and grants with friend/scope/expiry, shows non-consumable state honestly, and clears unsaved credentials on hide while retaining them only for a failed retry");
     }
 
     private static void CheckCatalogAndEditor(string? screenshots)
     {
         var source = new FakeSource();
+        var friend = new KeyVaultFriendItem(Guid.NewGuid(), "合成好友");
         var entry = Entry("合成 Token", KeyVaultKinds.Token, KeyVaultStatuses.Active, consumable: false);
         entry = entry with
         {
             Grants =
             [
-                new KeyVaultGrantItem(Guid.NewGuid(), entry.EntryId, 1, Guid.NewGuid(), "合成好友",
+                new KeyVaultGrantItem(Guid.NewGuid(), entry.EntryId, 1, friend.AgentId, friend.DisplayName,
                     KeyVaultGrantScopes.AnyAuthorizedSession, null, null, null, ["chat"], null, "合成说明",
                     "active", null, DateTimeOffset.UtcNow)
             ],
             ActiveLeaseCount = 1
         };
         var pending = Entry("待批准 API", KeyVaultKinds.ApiKey, KeyVaultStatuses.PendingApproval, consumable: false);
-        source.Snapshot = new KeyVaultSnapshot(true, null, [], [entry, pending],
+        source.Snapshot = new KeyVaultSnapshot(true, null, [], [friend], [entry, pending],
             [new KeyVaultUsageItem(Guid.NewGuid(), entry.EntryId, entry.DisplayName, entry.Kind, "合成好友", null,
                 "chat", "in_use", null, true, DateTimeOffset.UtcNow, null)],
             [new KeyVaultUsageItem(Guid.NewGuid(), entry.EntryId, entry.DisplayName, entry.Kind, "合成好友", null,
@@ -80,6 +81,36 @@ internal static class KeyVaultChecks
                 && source.Drafts[0].Purposes.SequenceEqual(["chat", "code"]) && model.Editor is null,
                 "saving did not pass the write-only secret draft or close the editor");
 
+            model.SelectedEntry = model.Entries.First(item => item.EntryId == entry.EntryId);
+            model.NewGrantCommand.Execute(null);
+            Assert(model.IsGrantEditorOpen && model.GrantEditor is { Friends.Count: 1 }, "the grant editor did not open with friends");
+            Drain();
+            ((FrameworkElement)view.FindName("GrantEditorPanel")).BringIntoView();
+            Drain();
+            Save(view, screenshots, "key-vault-grant-editor.png");
+            var grantEditor = model.GrantEditor!;
+            grantEditor.Friend = friend;
+            grantEditor.ScopeKind = KeyVaultGrantScopes.Project;
+            grantEditor.ProjectIdText = Guid.NewGuid().ToString();
+            grantEditor.PurposesText = "chat, code";
+            grantEditor.ExpiresDate = DateTime.Today.AddDays(7);
+            Pump(model.SaveGrantAsync());
+            Assert(source.SavedGrants.Count == 1
+                && source.SavedGrants[0].ScopeKind == KeyVaultGrantScopes.Project
+                && source.SavedGrants[0].Purposes.SequenceEqual(["chat", "code"])
+                && source.SavedGrants[0].ExpiresAt is not null,
+                "saving a grant did not pass the selected friend/scope/purposes/expiry");
+
+            model.SelectedEntry = model.Entries.First(item => item.EntryId == entry.EntryId);
+            model.EditGrantCommand.Execute(entry.Grants[0]);
+            Assert(model.GrantEditor is { GrantId: not null }, "editing an existing grant did not open its editor");
+            var editGrant = model.GrantEditor!;
+            Assert(editGrant.PurposesText == "chat", "editing an existing grant did not load its values");
+            editGrant.PurposesText = "chat, review";
+            Pump(model.SaveGrantAsync());
+            Assert(source.SavedGrants.Count == 2 && source.SavedGrants[1].Purposes.SequenceEqual(["chat", "review"]),
+                "updating an existing grant did not reach the source");
+
             model.SelectedEntry = model.Entries.First(item => item.EntryId == pending.EntryId);
             Pump(model.ApproveAsync());
             Assert(source.Approved.Contains(pending.EntryId), "approving the pending entry did not reach the source");
@@ -92,6 +123,32 @@ internal static class KeyVaultChecks
             Assert(source.RevokedGrants.Count == 1, "revoking a grant did not reach the source");
             Pump(model.RevokeLeaseAsync(model.ActiveSessions[0]));
             Assert(source.RevokedLeases.Count == 1, "revoking an active use did not reach the source");
+
+            model.NewEntryCommand.Execute(null);
+            model.Editor!.DisplayName = "失败重试";
+            model.Editor.Token = "retry-secret";
+            source.FailSave = true;
+            Pump(model.SaveEntryAsync());
+            Assert(model.Editor is not null && model.Editor.Token == "retry-secret" && model.Editor.Error is { Length: > 0 },
+                "a failed save discarded the in-progress credential input instead of allowing retry");
+            source.FailSave = false;
+
+            model.NewEntryCommand.Execute(null);
+            var tokenBox = (PasswordBox)view.FindName("TokenBox");
+            tokenBox.Password = "synthetic-sensitive-value";
+            Assert(model.Editor?.Token == "synthetic-sensitive-value", "typing a secret did not reach the editor draft");
+            view.Visibility = Visibility.Collapsed;
+            Drain();
+            Assert(model.Editor is null && tokenBox.Password.Length == 0,
+                "hiding the settings page left an unsaved credential draft or PasswordBox value");
+
+            view.Visibility = Visibility.Visible;
+            model.NewEntryCommand.Execute(null);
+            tokenBox.Password = "unload-secret";
+            window.Content = null;
+            Drain();
+            Assert(model.Editor is null && tokenBox.Password.Length == 0,
+                "unloading the settings page left an unsaved credential draft or PasswordBox value");
         }
         finally
         {
@@ -155,17 +212,20 @@ internal static class KeyVaultChecks
         public object ScopeIdentity { get; } = new();
         public long Generation => 3;
         public bool IsSupported => true;
-        public KeyVaultSnapshot Snapshot { get; set; } = new(true, null, [], [], [], [], []);
+        public KeyVaultSnapshot Snapshot { get; set; } = new(true, null, [], [], [], [], [], []);
         public List<KeyVaultEntryDraft> Drafts { get; } = [];
         public List<Guid> Approved { get; } = [];
         public List<Guid> Revoked { get; } = [];
         public List<Guid> RevokedGrants { get; } = [];
         public List<Guid> RevokedLeases { get; } = [];
+        public List<KeyVaultGrantDraft> SavedGrants { get; } = [];
+        public bool FailSave { get; set; }
 
         public Task<KeyVaultSnapshot> GetAsync(CancellationToken cancellationToken) => Task.FromResult(Snapshot);
 
         public Task SaveEntryAsync(KeyVaultEntryDraft draft, Guid? entryId, int expectedVersion, CancellationToken cancellationToken)
         {
+            if (FailSave) throw new InvalidOperationException("synthetic save failure");
             Drafts.Add(draft);
             return Task.CompletedTask;
         }
@@ -185,6 +245,12 @@ internal static class KeyVaultChecks
         public Task RotateEntryAsync(Guid entryId, int expectedVersion, int expectedSecretVersion, KeyVaultEntryDraft draft, CancellationToken cancellationToken)
         {
             Drafts.Add(draft);
+            return Task.CompletedTask;
+        }
+
+        public Task SaveGrantAsync(Guid entryId, Guid? grantId, int expectedVersion, KeyVaultGrantDraft draft, CancellationToken cancellationToken)
+        {
+            SavedGrants.Add(draft);
             return Task.CompletedTask;
         }
 

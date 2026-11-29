@@ -87,6 +87,9 @@ public sealed record KeyVaultGrantItem(
     public string StatusLabel => Loc.T("KeyVault.GrantStatus." + Status);
     public string AgentLabel => AgentDisplayName ?? AgentId.ToString("N")[..8];
     public string PurposesText => string.Join(", ", Purposes);
+    public string ExpiresLabel => ExpiresAt is { } value
+        ? Loc.F("KeyVault.Grant.Expires", value.ToLocalTime().ToString("yyyy-MM-dd"))
+        : string.Empty;
     public string ScopeLabel => ScopeKind switch
     {
         KeyVaultGrantScopes.Project => ProjectName is { Length: > 0 } name ? Loc.F("KeyVault.Scope.Project", name) : Loc.T("KeyVault.Scope.ProjectUnknown"),
@@ -131,10 +134,24 @@ public sealed record KeyVaultAuditItem(
 
 public sealed record KeyVaultConsumerItem(string ConsumerKey, string DisplayName, IReadOnlyList<string> SupportedKinds);
 
+/// <summary>Non-wire friend option used by the grant editor; the gateway adapter maps team members later.</summary>
+public sealed record KeyVaultFriendItem(Guid AgentId, string DisplayName);
+
+public sealed record KeyVaultGrantDraft(
+    Guid AgentId,
+    string ScopeKind,
+    Guid? ProjectId,
+    Guid? BranchId,
+    IReadOnlyList<string> Purposes,
+    string? ConsumerKey,
+    string? Note,
+    DateTimeOffset? ExpiresAt);
+
 public sealed record KeyVaultSnapshot(
     bool Supported,
     string? UnavailableReason,
     IReadOnlyList<KeyVaultConsumerItem> Consumers,
+    IReadOnlyList<KeyVaultFriendItem> Friends,
     IReadOnlyList<KeyVaultEntryItem> Entries,
     IReadOnlyList<KeyVaultUsageItem> ActiveSessions,
     IReadOnlyList<KeyVaultUsageItem> Usage,
@@ -172,6 +189,8 @@ public interface IKeyVaultSource
     Task RevokeEntryAsync(Guid entryId, int expectedVersion, string? reason, CancellationToken cancellationToken);
 
     Task RotateEntryAsync(Guid entryId, int expectedVersion, int expectedSecretVersion, KeyVaultEntryDraft draft, CancellationToken cancellationToken);
+
+    Task SaveGrantAsync(Guid entryId, Guid? grantId, int expectedVersion, KeyVaultGrantDraft draft, CancellationToken cancellationToken);
 
     Task RevokeGrantAsync(Guid entryId, Guid grantId, CancellationToken cancellationToken);
 
@@ -227,6 +246,14 @@ public sealed class KeyVaultEntryEditor : ObservableObject
     public bool IsToken => Kind == KeyVaultKinds.Token;
     public bool IsApiKey => Kind == KeyVaultKinds.ApiKey;
     public bool IsUsernamePassword => Kind == KeyVaultKinds.UsernamePassword;
+
+    public void ClearSensitive()
+    {
+        Token = null;
+        ApiKey = null;
+        Username = null;
+        Password = null;
+    }
 
     public void Reset(KeyVaultEntryItem? entry, string kind, bool rotate)
     {
@@ -306,12 +333,160 @@ public sealed class KeyVaultEntryEditor : ObservableObject
     }
 }
 
+public sealed class KeyVaultGrantEditor : ObservableObject
+{
+    private IReadOnlyList<KeyVaultFriendItem> friends = [];
+    private KeyVaultFriendItem? friend;
+    private string scopeKind = KeyVaultGrantScopes.AnyAuthorizedSession;
+    private string projectIdText = string.Empty;
+    private string branchIdText = string.Empty;
+    private string purposesText = string.Empty;
+    private string? consumerKey;
+    private string? note;
+    private DateTime? expiresDate;
+    private string? error;
+    private bool isSaving;
+
+    public Guid EntryId { get; private set; }
+    public Guid? GrantId { get; private set; }
+    public int ExpectedVersion { get; private set; }
+
+    public IReadOnlyList<KeyVaultFriendItem> Friends { get => friends; private set => SetProperty(ref friends, value); }
+    public KeyVaultFriendItem? Friend { get => friend; set => SetProperty(ref friend, value); }
+    public string ScopeKind
+    {
+        get => scopeKind;
+        set
+        {
+            if (!SetProperty(ref scopeKind, value)) return;
+            OnPropertyChanged(nameof(IsProjectScope));
+            OnPropertyChanged(nameof(IsBranchScope));
+        }
+    }
+    public string ProjectIdText { get => projectIdText; set => SetProperty(ref projectIdText, value); }
+    public string BranchIdText { get => branchIdText; set => SetProperty(ref branchIdText, value); }
+    public string PurposesText { get => purposesText; set => SetProperty(ref purposesText, value); }
+    public string? ConsumerKey { get => consumerKey; set => SetProperty(ref consumerKey, value); }
+    public string? Note { get => note; set => SetProperty(ref note, value); }
+    public DateTime? ExpiresDate { get => expiresDate; set => SetProperty(ref expiresDate, value); }
+    public string? Error { get => error; set => SetProperty(ref error, value); }
+    public bool IsSaving { get => isSaving; set => SetProperty(ref isSaving, value); }
+
+    public bool IsProjectScope => ScopeKind == KeyVaultGrantScopes.Project;
+    public bool IsBranchScope => ScopeKind == KeyVaultGrantScopes.Branch;
+    public string Title => GrantId is null ? Loc.T("KeyVault.GrantEditor.CreateTitle") : Loc.T("KeyVault.GrantEditor.EditTitle");
+
+    public void Reset(Guid entryId, int expectedVersion, KeyVaultGrantItem? grant, IReadOnlyList<KeyVaultFriendItem> availableFriends)
+    {
+        EntryId = entryId;
+        ExpectedVersion = grant?.Version ?? expectedVersion;
+        GrantId = grant?.GrantId;
+        Friends = availableFriends;
+        Friend = grant is null ? null : availableFriends.FirstOrDefault(friend => friend.AgentId == grant.AgentId);
+        ScopeKind = grant?.ScopeKind ?? KeyVaultGrantScopes.AnyAuthorizedSession;
+        ProjectIdText = grant?.ProjectId?.ToString() ?? string.Empty;
+        BranchIdText = grant?.BranchId?.ToString() ?? string.Empty;
+        PurposesText = grant is null ? string.Empty : string.Join(", ", grant.Purposes);
+        ConsumerKey = grant?.ConsumerKey;
+        Note = grant?.Note;
+        ExpiresDate = grant?.ExpiresAt?.ToLocalTime().Date;
+        Error = null;
+        OnPropertyChanged(nameof(Title));
+    }
+
+    public bool TryBuildDraft(out KeyVaultGrantDraft draft)
+    {
+        if (Friend is not { } friend)
+        {
+            Error = Loc.T("KeyVault.GrantEditor.FriendRequired");
+            draft = null!;
+            return false;
+        }
+
+        var purposes = PurposesText
+            .Split([',', ';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (purposes.Length is < 1 or > 16 || purposes.Any(purpose => purpose.Length > 80))
+        {
+            Error = Loc.T("KeyVault.GrantEditor.PurposesRequired");
+            draft = null!;
+            return false;
+        }
+
+        if (!TryParseOptionalId(ProjectIdText, out var projectId) || !TryParseOptionalId(BranchIdText, out var branchId))
+        {
+            Error = Loc.T("KeyVault.GrantEditor.IdInvalid");
+            draft = null!;
+            return false;
+        }
+
+        if (ScopeKind == KeyVaultGrantScopes.Project && projectId is null)
+        {
+            Error = Loc.T("KeyVault.GrantEditor.ProjectRequired");
+            draft = null!;
+            return false;
+        }
+
+        if (ScopeKind == KeyVaultGrantScopes.Branch && branchId is null)
+        {
+            Error = Loc.T("KeyVault.GrantEditor.BranchRequired");
+            draft = null!;
+            return false;
+        }
+
+        DateTimeOffset? expiresAt = null;
+        if (ExpiresDate is { } date)
+        {
+            var end = new DateTimeOffset(DateTime.SpecifyKind(date.Date.AddDays(1).AddTicks(-1), DateTimeKind.Local));
+            if (end <= DateTimeOffset.Now)
+            {
+                Error = Loc.T("KeyVault.GrantEditor.ExpiryInvalid");
+                draft = null!;
+                return false;
+            }
+            expiresAt = end;
+        }
+
+        Error = null;
+        draft = new KeyVaultGrantDraft(
+            friend.AgentId,
+            ScopeKind,
+            ScopeKind == KeyVaultGrantScopes.AnyAuthorizedSession ? null : projectId,
+            ScopeKind == KeyVaultGrantScopes.Branch ? branchId : null,
+            purposes,
+            string.IsNullOrWhiteSpace(ConsumerKey) ? null : ConsumerKey.Trim(),
+            string.IsNullOrWhiteSpace(Note) ? null : Note.Trim(),
+            expiresAt);
+        return true;
+    }
+
+    private static bool TryParseOptionalId(string text, out Guid? id)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            id = null;
+            return true;
+        }
+
+        if (Guid.TryParse(text.Trim(), out var parsed))
+        {
+            id = parsed;
+            return true;
+        }
+
+        id = null;
+        return false;
+    }
+}
+
 public sealed class KeyVaultViewModel : ObservableObject
 {
     private readonly IKeyVaultSource? source;
     private KeyVaultSnapshot? snapshot;
     private KeyVaultEntryItem? selectedEntry;
     private KeyVaultEntryEditor? editor;
+    private KeyVaultGrantEditor? grantEditor;
     private string statusText = string.Empty;
     private string? notice;
     private bool busy;
@@ -336,6 +511,13 @@ public sealed class KeyVaultViewModel : ObservableObject
         {
             if (parameter is KeyVaultUsageItem usage) _ = RevokeLeaseAsync(usage);
         });
+        NewGrantCommand = new RelayCommand(StartNewGrant, () => SelectedEntry is { Status: KeyVaultStatuses.Active } && !busy);
+        EditGrantCommand = new RelayCommand(parameter =>
+        {
+            if (parameter is KeyVaultGrantItem grant) StartEditGrant(grant);
+        }, parameter => parameter is KeyVaultGrantItem && !busy);
+        SaveGrantCommand = new RelayCommand(() => _ = SaveGrantAsync(), () => GrantEditor is { IsSaving: false });
+        CancelGrantEditorCommand = new RelayCommand(CloseGrantEditor, () => GrantEditor is { IsSaving: false });
         ObserveLanguage();
     }
 
@@ -348,6 +530,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     public ObservableCollection<KeyVaultUsageItem> Usage { get; } = [];
     public ObservableCollection<KeyVaultAuditItem> Audit { get; } = [];
     public IReadOnlyList<KeyVaultConsumerItem> Consumers => snapshot?.Consumers ?? [];
+    public IReadOnlyList<KeyVaultFriendItem> Friends => snapshot?.Friends ?? [];
 
     public KeyVaultEntryItem? SelectedEntry
     {
@@ -376,6 +559,8 @@ public sealed class KeyVaultViewModel : ObservableObject
 
     public KeyVaultEntryEditor? Editor { get => editor; private set { if (SetProperty(ref editor, value)) OnPropertyChanged(nameof(IsEditorOpen)); } }
     public bool IsEditorOpen => Editor is not null;
+    public KeyVaultGrantEditor? GrantEditor { get => grantEditor; private set { if (SetProperty(ref grantEditor, value)) OnPropertyChanged(nameof(IsGrantEditorOpen)); } }
+    public bool IsGrantEditorOpen => GrantEditor is not null;
     public string StatusText { get => statusText; private set => SetProperty(ref statusText, value); }
     public string? Notice { get => notice; private set => SetProperty(ref notice, value); }
     public bool HasNotice => !string.IsNullOrWhiteSpace(Notice);
@@ -391,6 +576,10 @@ public sealed class KeyVaultViewModel : ObservableObject
     public ICommand RevokeEntryCommand { get; }
     public ICommand RevokeGrantCommand { get; }
     public ICommand RevokeLeaseCommand { get; }
+    public ICommand NewGrantCommand { get; }
+    public ICommand EditGrantCommand { get; }
+    public ICommand SaveGrantCommand { get; }
+    public ICommand CancelGrantEditorCommand { get; }
 
     public async Task OpenAsync()
     {
@@ -465,6 +654,7 @@ public sealed class KeyVaultViewModel : ObservableObject
         OnPropertyChanged(nameof(IsUnavailable));
         OnPropertyChanged(nameof(UnavailableText));
         OnPropertyChanged(nameof(Consumers));
+        OnPropertyChanged(nameof(Friends));
         OnPropertyChanged(nameof(HasEntries));
         OnPropertyChanged(nameof(HasGrants));
         OnPropertyChanged(nameof(HasActiveSessions));
@@ -495,7 +685,64 @@ public sealed class KeyVaultViewModel : ObservableObject
     private void CloseEditor()
     {
         if (Editor is { IsSaving: true }) return;
-        Editor = null;
+        DiscardEditor();
+    }
+
+    private void DiscardEditor()
+    {
+        if (Editor is { } editor)
+        {
+            editor.ClearSensitive();
+            Editor = null;
+        }
+    }
+
+    /// <summary>Drops any unsaved credential input when the page is hidden or the window closes.</summary>
+    public void ClearSensitiveDraft()
+    {
+        DiscardEditor();
+        GrantEditor = null;
+    }
+
+    private void StartNewGrant()
+    {
+        if (SelectedEntry is not { Status: KeyVaultStatuses.Active } entry) return;
+        GrantEditor = new KeyVaultGrantEditor();
+        GrantEditor.Reset(entry.EntryId, entry.Version, grant: null, Friends);
+    }
+
+    private void StartEditGrant(KeyVaultGrantItem grant)
+    {
+        if (SelectedEntry is not { } entry || entry.EntryId != grant.EntryId) return;
+        GrantEditor = new KeyVaultGrantEditor();
+        GrantEditor.Reset(entry.EntryId, entry.Version, grant, Friends);
+    }
+
+    private void CloseGrantEditor()
+    {
+        if (GrantEditor is { IsSaving: true }) return;
+        GrantEditor = null;
+    }
+
+    internal async Task SaveGrantAsync()
+    {
+        if (source is null || GrantEditor is not { } editor || !editor.TryBuildDraft(out var draft)) return;
+        editor.IsSaving = true;
+        Notice = null;
+        try
+        {
+            await source.SaveGrantAsync(editor.EntryId, editor.GrantId, editor.ExpectedVersion, draft, CancellationToken.None);
+            GrantEditor = null;
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            editor.Error = Loc.T("KeyVault.Error.SaveGrant");
+        }
+        finally
+        {
+            editor.IsSaving = false;
+        }
     }
 
     internal async Task SaveEntryAsync()
@@ -509,7 +756,8 @@ public sealed class KeyVaultViewModel : ObservableObject
                 await source.RotateEntryAsync(rotateId, editor.ExpectedVersion, editor.ExpectedSecretVersion, draft, CancellationToken.None);
             else
                 await source.SaveEntryAsync(draft, editor.EntryId, editor.ExpectedVersion, CancellationToken.None);
-            Editor = null;
+            editor.ClearSensitive();
+            DiscardEditor();
             await RefreshAsync();
         }
         catch (Exception)

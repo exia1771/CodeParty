@@ -13,11 +13,20 @@ public partial class KeyVaultView : UserControl
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
-        Unloaded += (_, _) => Detach();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible) model?.ClearSensitiveDraft();
+        };
+        Unloaded += (_, _) =>
+        {
+            model?.ClearSensitiveDraft();
+            Detach();
+        };
     }
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
     {
+        model?.ClearSensitiveDraft();
         Detach();
         model = args.NewValue as KeyVaultViewModel;
         if (model is null) return;

@@ -422,6 +422,8 @@ public sealed class AllSettingsViewModel : ObservableObject
     {
         if (value)
         {
+            if (Category == SettingsCategory.KeyVault && target != SettingsCategory.KeyVault)
+                KeyVault?.ClearSensitiveDraft();
             Category = target;
         }
     }
