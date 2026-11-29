@@ -294,30 +294,89 @@ public sealed class DesktopTransportTests(ServerTestFixture fixture) : IClassFix
         {
             Content = new StreamContent(pipe.Reader.AsStream())
         }));
+        var clock = new StepIdleTimeProvider();
         using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
         {
             ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken
-        }, client, TimeSpan.FromSeconds(1));
+        }, client, TimeSpan.FromSeconds(1), clock);
         await using var iterator = remote.Events.ReadAsync(item.ProjectId, 0).GetAsyncEnumerator();
         var firstEvent = iterator.MoveNextAsync().AsTask();
-        await writer.WriteAsync(": connected\n\n"u8.ToArray());
+        var timer = await clock.NextTimerAsync();
         for (var index = 0; index < 5; index++)
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(250));
-            await writer.WriteAsync(": heartbeat\n\n"u8.ToArray());
+            // Five intervals exceed one idle window in total; each received comment
+            // must arm a fresh deadline. Advance only after the reader is ready.
+            timer.Advance(TimeSpan.FromMilliseconds(250));
+            await writer.WriteAsync(": heartbeat\n"u8.ToArray());
+            timer = await clock.NextTimerAsync();
         }
 
         Assert.False(firstEvent.IsCompleted);
-        await writer.WriteAsync(Encoding.UTF8.GetBytes("data: " + JsonSerializer.Serialize(item, HarnessJson.Options) + "\n\n"));
-        Assert.True(await firstEvent.WaitAsync(TimeSpan.FromSeconds(3)));
+        await writer.WriteAsync(Encoding.UTF8.GetBytes("data: " + JsonSerializer.Serialize(item, HarnessJson.Options) + "\n"));
+        Assert.True(await firstEvent.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal(item.EventId, iterator.Current.EventId);
 
+        var silent = iterator.MoveNextAsync().AsTask();
+        timer = await clock.NextTimerAsync();
+        timer.Advance(TimeSpan.FromMilliseconds(999));
+        Assert.False(silent.IsCompleted);
+        timer.Advance(TimeSpan.FromMilliseconds(1));
         var error = await Assert.ThrowsAsync<DesktopTransportException>(async () =>
-        {
-            await iterator.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
-        });
+            await silent.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal(DesktopTransportError.Timeout, error.Error);
         Assert.True(error.Retryable);
+    }
+
+    // The SSE reader owns one one-shot timer per input line. Expose each timer
+    // to the test so virtual time advances independently of the CI thread pool.
+    private sealed class StepIdleTimeProvider : TimeProvider
+    {
+        private readonly global::System.Threading.Channels.Channel<StepTimer> timers =
+            global::System.Threading.Channels.Channel.CreateUnbounded<StepTimer>();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new StepTimer(callback, state);
+            timer.Change(dueTime, period);
+            timers.Writer.TryWrite(timer);
+            return timer;
+        }
+
+        public Task<StepTimer> NextTimerAsync() => timers.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        public sealed class StepTimer(TimerCallback callback, object? state) : ITimer
+        {
+            private readonly object gate = new();
+            private TimeSpan remaining;
+            private bool disposed;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                Assert.Equal(Timeout.InfiniteTimeSpan, period);
+                lock (gate)
+                {
+                    if (disposed) return false;
+                    remaining = dueTime;
+                    return true;
+                }
+            }
+
+            public void Advance(TimeSpan elapsed)
+            {
+                lock (gate)
+                {
+                    Assert.False(disposed);
+                    Assert.NotEqual(Timeout.InfiniteTimeSpan, remaining);
+                    remaining -= elapsed;
+                    if (remaining > TimeSpan.Zero) return;
+                    remaining = Timeout.InfiniteTimeSpan;
+                }
+                callback(state);
+            }
+
+            public void Dispose() { lock (gate) disposed = true; }
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+        }
     }
 
     [Theory]

@@ -49,11 +49,12 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
     internal RemoteServiceFactory(DesktopConnectionOptions options, TimeSpan connectTimeout, X509Certificate2? trustedRoot = null)
         : this(options, null, connectTimeout, trustedRoot, DefaultEventStreamIdleTimeout) { }
 
-    internal RemoteServiceFactory(DesktopConnectionOptions options, HttpClient client, TimeSpan eventStreamIdleTimeout)
-        : this(options, client, TimeSpan.FromSeconds(10), null, eventStreamIdleTimeout) { }
+    internal RemoteServiceFactory(DesktopConnectionOptions options, HttpClient client, TimeSpan eventStreamIdleTimeout,
+        TimeProvider? eventClock = null)
+        : this(options, client, TimeSpan.FromSeconds(10), null, eventStreamIdleTimeout, eventClock) { }
 
     private RemoteServiceFactory(DesktopConnectionOptions options, HttpClient? client,
-        TimeSpan connectTimeout, X509Certificate2? trustedRoot, TimeSpan eventStreamIdleTimeout)
+        TimeSpan connectTimeout, X509Certificate2? trustedRoot, TimeSpan eventStreamIdleTimeout, TimeProvider? eventClock = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         var language = HarnessLanguage.Normalize(options.LanguageProvider?.Invoke() ?? options.Language);
@@ -89,7 +90,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
             }
             this.client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         }
-        Events = new RemoteEvents(this, eventStreamIdleTimeout);
+        Events = new RemoteEvents(this, eventStreamIdleTimeout, eventClock ?? TimeProvider.System);
     }
 
     public IEventStreamService Events { get; }
@@ -537,7 +538,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         finally { foregroundGate.Release(); }
     }
 
-    private sealed class RemoteEvents(RemoteServiceFactory owner, TimeSpan idleTimeout) : IEventStreamService
+    private sealed class RemoteEvents(RemoteServiceFactory owner, TimeSpan idleTimeout, TimeProvider clock) : IEventStreamService
     {
         public async IAsyncEnumerable<ProjectEventView> ReadAsync(Guid projectId, long after,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -547,10 +548,9 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
                 DesktopProtocol.Path + $"/projects/{projectId}/events?after={after}", null, linked.Token, streaming: true);
             await using var stream = await response.Content.ReadAsStreamAsync(linked.Token);
             using var reader = new StreamReader(stream);
-            using var readLifetime = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
             while (true)
             {
-                var line = await ReadLineAsync(reader, readLifetime, linked.Token);
+                var line = await ReadLineAsync(reader, linked.Token);
                 if (line is null) throw owner.Unreachable();
                 if (!line.StartsWith("data: ", StringComparison.Ordinal)) continue;
                 var item = JsonSerializer.Deserialize<ProjectEventView>(line.AsSpan(6), HarnessJson.Options)
@@ -559,17 +559,17 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
             }
         }
 
-        private async ValueTask<string?> ReadLineAsync(StreamReader reader, CancellationTokenSource readLifetime,
-            CancellationToken cancellationToken)
+        private async ValueTask<string?> ReadLineAsync(StreamReader reader, CancellationToken cancellationToken)
         {
-            // The server sends comment heartbeats during quiet periods. Every received line resets the deadline.
-            readLifetime.CancelAfter(idleTimeout);
+            // Every received line (including a heartbeat) begins a fresh idle window.
+            // The public factory always uses the system clock; tests can advance it deterministically.
+            using var idle = new CancellationTokenSource(idleTimeout, clock);
+            using var readLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, idle.Token);
             try { return await reader.ReadLineAsync(readLifetime.Token); }
-            catch (OperationCanceledException) when (readLifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (idle.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             { throw owner.TimedOut(); }
             catch (IOException) { cancellationToken.ThrowIfCancellationRequested(); throw owner.Unreachable(); }
             catch (HttpRequestException exception) { cancellationToken.ThrowIfCancellationRequested(); throw owner.TransportFailure(exception); }
-            finally { readLifetime.CancelAfter(Timeout.InfiniteTimeSpan); }
         }
     }
 
