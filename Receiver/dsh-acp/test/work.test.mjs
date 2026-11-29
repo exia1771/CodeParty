@@ -20,6 +20,11 @@ const eventIds = ['55555555-5555-4555-8555-555555555551', '55555555-5555-4555-85
 const FAKE_TOKEN = 'FAKE-WORK-TOKEN-VALUE-77';
 const THOUGHT = 'FAKE-THOUGHT-甲';
 const SLEEP = ms => new Promise(resolve => setTimeout(resolve, ms));
+// These native snapshot integration fixtures use Socket(fd: 3), like the existing
+// private-channel tests. Node's inherited duplex pipe cannot be opened this way
+// on native Windows; the ACP child exits before initialize. Run them in Linux/WSL.
+const nativeSnapshotTest = { skip: process.platform === 'win32'
+  ? 'Native Socket(fd3) duplex fixture requires Unix pipes; covered by Linux/WSL.' : false };
 
 const AGENT = `#!${process.execPath}
 import { createInterface } from 'node:readline';
@@ -420,7 +425,7 @@ test('native settlement syncs a background job after the ACP turn ends without m
   }
 });
 
-test('resuming a receiver restores a previously missed background terminal without prompting the model', async () => {
+test('resuming a receiver restores a previously missed background terminal without prompting the model', nativeSnapshotTest, async () => {
   const entries = { receiver_work: true, receiver_background_tasks: true };
   const first = await harness({ entries, nativeSnapshot: true, plan: [backgroundTurn.slice(2, 4)] });
   try {
@@ -458,7 +463,7 @@ test('subagent activation terminal syncs after the turn, including cancellation 
   } finally { await h.connector.stop(); await rm(h.dir, { recursive: true, force: true }); }
 });
 
-test('resuming a receiver corrects a stale subagent from native evidence without a model prompt', async () => {
+test('resuming a receiver corrects a stale subagent from native evidence without a model prompt', nativeSnapshotTest, async () => {
   const entries = { receiver_work: true, receiver_background_tasks: true };
   const first = await harness({ entries, nativeSnapshot: true, plan: [backgroundTurn.slice(0, 2)] });
   try {

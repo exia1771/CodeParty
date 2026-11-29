@@ -631,7 +631,14 @@ internal static class LocalizationChecks
     {
         AppLocalization.Current.Apply(LanguageChoice.ZhCn);
         var tempDir = Path.Combine(Path.GetTempPath(), "HarnessHub-i18n-cache-" + Guid.NewGuid().ToString("N"));
+        // Creating a model reloads its language preference. Seed the isolated
+        // directory so an English OS cannot reset this Chinese-start fixture.
+        var seedStore = new LanguagePreferencesStore(tempDir);
+        seedStore.SaveAsync(LanguageChoice.ZhCn).GetAwaiter().GetResult();
+        seedStore.WaitForPendingSavesAsync().GetAwaiter().GetResult();
         var vm = CreateSyntheticModel(tempDir);
+        Assert(vm.Settings.Language == LanguageChoice.ZhCn && !AppLocalization.Current.IsEnglish,
+            "the cached-singleton fixture must start in Chinese");
         var usage = vm.UsageDashboard;
         var placeholderNode = new FileNodeViewModel("placeholder", string.Empty, isDirectory: true);
 
