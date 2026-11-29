@@ -1302,6 +1302,8 @@ public sealed class KeyVaultTests : IAsyncLifetime
                 Assert.False(item.TryGetProperty("category", out _));
                 Assert.False(item.TryGetProperty("site_domain", out _));
                 Assert.False(item.TryGetProperty("site_origin", out _));
+                Assert.False(item.TryGetProperty("username_hint", out _));
+                Assert.False(item.TryGetProperty("last_used_at", out _));
                 foreach (var grant in item.GetProperty("grants").EnumerateArray())
                     Assert.False(grant.TryGetProperty("site_origin", out _));
             }
@@ -1325,6 +1327,8 @@ public sealed class KeyVaultTests : IAsyncLifetime
             Assert.False(entryJson.TryGetProperty("category", out _));
             Assert.False(entryJson.TryGetProperty("site_domain", out _));
             Assert.False(entryJson.TryGetProperty("site_origin", out _));
+            Assert.False(entryJson.TryGetProperty("username_hint", out _));
+            Assert.False(entryJson.TryGetProperty("last_used_at", out _));
             Assert.False(entryJson.GetProperty("grants")[0].TryGetProperty("site_origin", out _));
         }
 
@@ -1341,6 +1345,8 @@ public sealed class KeyVaultTests : IAsyncLifetime
             var data = listDoc.RootElement.GetProperty("data");
             Assert.Equal(1, data.GetProperty("website_domains").GetArrayLength());
             Assert.Equal("https://example.com", data.GetProperty("entries")[0].GetProperty("site_origin").GetString());
+            // Friend endpoints never expose masked username_hint or raw usernames.
+            Assert.True(data.GetProperty("entries")[0].GetProperty("username_hint").ValueKind == JsonValueKind.Null);
         }
         using var secretProbe = await optedConnector.GetAsync($"/api/v1/key-vault/entries/{siteEntry.EntryId}/secret");
         Assert.Equal(HttpStatusCode.NotFound, secretProbe.StatusCode);
@@ -1437,6 +1443,8 @@ public sealed class KeyVaultTests : IAsyncLifetime
         Assert.Equal(KeyVaultEntryCategories.General, legacy.Category);
         Assert.Null(legacy.SiteDomain);
         Assert.Null(legacy.SiteOrigin);
+        Assert.Null(legacy.UsernameHint);
+        Assert.NotNull(legacy.LastUsedAt);
         Assert.True(legacy.HasUsername);
         Assert.True(legacy.HasPassword);
         var legacyGrant = Assert.Single(legacy.Grants);
@@ -1515,6 +1523,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
                 new CreateKeyVaultEntryCommand
                 {
                     DisplayName = "Invalid Origin Test",
+                    AccountLabel = "test-acct",
                     Kind = KeyVaultCredentialKinds.UsernamePassword,
                     Category = KeyVaultEntryCategories.WebsiteAccount,
                     SiteOrigin = badOrigin,
@@ -1527,11 +1536,28 @@ public sealed class KeyVaultTests : IAsyncLifetime
             Assert.Equal(BusinessErrorCodes.ValidationError, ex.Code);
         }
 
-        // Reject mismatched site_domain, unsupported kind on website_account, site_origin on general, and secret in origin/label.
+        // Reject missing account_label on website_account, mismatched site_domain, unsupported kind, site_origin on general, and secret in origin/label.
+        var missingLabelEx = await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.CreateKeyVaultEntryAsync(
+            new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "Missing Label",
+                AccountLabel = "   ",
+                Kind = KeyVaultCredentialKinds.UsernamePassword,
+                Category = KeyVaultEntryCategories.WebsiteAccount,
+                SiteOrigin = "https://example.com",
+                Credentials = new()
+                {
+                    Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
+                    Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+                }
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, missingLabelEx.Code);
+
         await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.CreateKeyVaultEntryAsync(
             new CreateKeyVaultEntryCommand
             {
                 DisplayName = "Spoofed Domain",
+                AccountLabel = "test-acct",
                 Kind = KeyVaultCredentialKinds.UsernamePassword,
                 Category = KeyVaultEntryCategories.WebsiteAccount,
                 SiteDomain = "github.com",
@@ -1547,6 +1573,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
             new CreateKeyVaultEntryCommand
             {
                 DisplayName = "Token Not Password",
+                AccountLabel = "test-acct",
                 Kind = KeyVaultCredentialKinds.Token,
                 Category = KeyVaultEntryCategories.WebsiteAccount,
                 SiteOrigin = "https://example.com",
@@ -1557,6 +1584,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
             new CreateKeyVaultEntryCommand
             {
                 DisplayName = "General Cannot Bind Origin",
+                AccountLabel = "test-acct",
                 Kind = KeyVaultCredentialKinds.UsernamePassword,
                 Category = KeyVaultEntryCategories.General,
                 SiteOrigin = "https://example.com",
@@ -1571,6 +1599,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
             new CreateKeyVaultEntryCommand
             {
                 DisplayName = "Username Leak In Origin",
+                AccountLabel = "test-acct",
                 Kind = KeyVaultCredentialKinds.UsernamePassword,
                 Category = KeyVaultEntryCategories.WebsiteAccount,
                 SiteOrigin = $"https://{SyntheticUsername}.example.com",
@@ -1592,7 +1621,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
             AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
             Credentials = new()
             {
-                Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
+                Username = new() { Action = KeyVaultSecretActions.Replace, Value = "alice.bot@example.com" },
                 Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
             }
         }, fixture.Options())).Data;
@@ -1607,7 +1636,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
             AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
             Credentials = new()
             {
-                Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername + "_qa" },
+                Username = new() { Action = KeyVaultSecretActions.Replace, Value = "ops" },
                 Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticRotatedPassword }
             }
         }, fixture.Options())).Data;
@@ -1628,6 +1657,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
         var acctIdn = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
         {
             DisplayName = "IDN Portal",
+            AccountLabel = "idn-main",
             Kind = KeyVaultCredentialKinds.UsernamePassword,
             Category = KeyVaultEntryCategories.WebsiteAccount,
             SiteOrigin = "https://例子.测试",
@@ -1639,12 +1669,44 @@ public sealed class KeyVaultTests : IAsyncLifetime
             }
         }, fixture.Options())).Data;
 
+        // Same-domain duplicate account_label (case-insensitive) must reject on create and update, even across origins on the same domain.
+        var dupCreate = await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.CreateKeyVaultEntryAsync(
+            new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "Duplicate Label On Same Domain",
+                AccountLabel = "PRIMARY-OPS",
+                Kind = KeyVaultCredentialKinds.UsernamePassword,
+                Category = KeyVaultEntryCategories.WebsiteAccount,
+                SiteOrigin = "https://example.com:8443",
+                Credentials = new()
+                {
+                    Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername + "_dup" },
+                    Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+                }
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, dupCreate.Code);
+
+        var dupUpdate = await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.UpdateKeyVaultEntryAsync(
+            acct2.EntryId,
+            new UpdateKeyVaultEntryCommand
+            {
+                ExpectedVersion = acct2.Version,
+                DisplayName = acct2.DisplayName,
+                AccountLabel = "Primary-Ops",
+                AllowedPurposes = acct2.AllowedPurposes
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, dupUpdate.Code);
+
         Assert.Equal("example.com", acct1.SiteDomain);
         Assert.Equal("https://example.com", acct1.SiteOrigin);
+        Assert.Equal("a••••@••••", acct1.UsernameHint);
+        Assert.Null(acct1.LastUsedAt);
         Assert.Equal("example.com", acct2.SiteDomain);
         Assert.Equal("https://example.com", acct2.SiteOrigin);
+        Assert.Equal("••••", acct2.UsernameHint);
         Assert.Equal("example.com", acct3.SiteDomain);
         Assert.Equal("https://example.com:8443", acct3.SiteOrigin);
+        Assert.Equal("s••••t", acct3.UsernameHint);
         Assert.Equal("xn--fsqu00a.xn--0zwm56d", acctIdn.SiteDomain);
         Assert.Equal("https://xn--fsqu00a.xn--0zwm56d", acctIdn.SiteOrigin);
 
@@ -1653,12 +1715,14 @@ public sealed class KeyVaultTests : IAsyncLifetime
         var exampleGroup = Assert.Single(catalog.WebsiteDomains, d => d.SiteDomain == "example.com");
         Assert.Equal(3, exampleGroup.TotalAccounts);
         Assert.Equal(3, exampleGroup.ActiveAccounts);
+        Assert.Null(exampleGroup.LatestUsedAt);
         Assert.Equal(["https://example.com", "https://example.com:8443"], exampleGroup.Origins);
         Assert.Contains(acct1.EntryId, exampleGroup.EntryIds);
         Assert.Contains(acct2.EntryId, exampleGroup.EntryIds);
         Assert.Contains(acct3.EntryId, exampleGroup.EntryIds);
 
         var catalogJson = JsonSerializer.Serialize(catalog, HarnessJson.Options);
+        Assert.DoesNotContain("alice.bot@example.com", catalogJson, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(SyntheticUsername, catalogJson, StringComparison.Ordinal);
         Assert.DoesNotContain(SyntheticPassword, catalogJson, StringComparison.Ordinal);
         Assert.DoesNotContain(SyntheticRotatedPassword, catalogJson, StringComparison.Ordinal);
@@ -1782,11 +1846,19 @@ public sealed class KeyVaultTests : IAsyncLifetime
         var visible = Assert.Single(devCatalog!.Entries);
         Assert.Equal(appGranted.EntryId, visible.EntryId);
         Assert.Equal("https://app.example.org", visible.SiteOrigin);
+        Assert.Null(visible.UsernameHint);
+        Assert.Null(visible.LastUsedAt);
         var devGroup = Assert.Single(devCatalog.WebsiteDomains);
         Assert.Equal("app.example.org", devGroup.SiteDomain);
         Assert.Equal(1, devGroup.TotalAccounts);
         Assert.Equal(1, devGroup.GrantedFriendsCount);
+        Assert.Null(devGroup.LatestUsedAt);
         Assert.Equal([appGranted.EntryId], devGroup.EntryIds);
+        Assert.Equal("s••••e", appGranted.UsernameHint);
+
+        // Metadata read must not advance last_used_at.
+        var afterReadEntry = await admin.GetKeyVaultEntryAsync(appGranted.EntryId);
+        Assert.Null(afterReadEntry.LastUsedAt);
 
         var domainFiltered = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp,
             $"/api/v1/key-vault/entries?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}&category=website_account&site_domain=app.example.org");
@@ -1866,6 +1938,99 @@ public sealed class KeyVaultTests : IAsyncLifetime
         Assert.Equal("site_origin_changed", revokedAudit.SanitizedNote);
         Assert.Equal("app.example.org", revokedAudit.SiteDomainSnapshot);
         Assert.Equal("https://app.example.org", revokedAudit.SiteOriginSnapshot);
+
+        // Trusted execution records last_used_at / latest_used_at only on non-denied executions.
+        var consumer = new TestKeyVaultConsumer();
+        var execDir = Path.Combine(tempRoot, "web-exec");
+        await using var execFixture = new ServerTestFixture
+        {
+            ConfigureServices = services =>
+            {
+                var options = (HarnessHubServerOptions)services
+                    .Single(item => item.ServiceType == typeof(HarnessHubServerOptions))
+                    .ImplementationInstance!;
+                options.DecisionSecretKeyFile = Path.Combine(execDir, "decision.key");
+                options.KeyVaultSecretKeyFile = Path.Combine(execDir, "kv.key");
+                services.AddSingleton<IKeyVaultConsumer>(consumer);
+            }
+        };
+        await execFixture.InitializeAsync();
+        try
+        {
+            var execWorld = await execFixture.CreateWorldAsync();
+            var execAdmin = execFixture.GetService<IAdminService>();
+            var kvService = execFixture.GetService<KeyVaultService>();
+            var accessor = execFixture.GetService<IPrincipalAccessor>();
+            var devPrincipal = await execFixture.GetService<IConnectorAuthenticator>()
+                .AuthenticateAsync(execWorld.Developer.Token, CancellationToken.None);
+
+            var execSite = (await execAdmin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "Exec Site",
+                AccountLabel = "exec-acct",
+                Kind = KeyVaultCredentialKinds.UsernamePassword,
+                Category = KeyVaultEntryCategories.WebsiteAccount,
+                SiteOrigin = "https://exec.example.org",
+                AllowedPurposes = ["ci_sync"],
+                Credentials = new()
+                {
+                    Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
+                    Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+                }
+            }, execFixture.Options())).Data;
+            await execAdmin.SaveKeyVaultGrantAsync(execSite.EntryId, new SaveKeyVaultGrantCommand
+            {
+                AgentId = execWorld.Developer.Agent.AgentId,
+                ScopeKind = KeyVaultScopeKinds.Project,
+                ProjectId = execWorld.Project.ProjectId,
+                AllowedPurposes = ["ci_sync"],
+                ConsumerKey = "test_consumer"
+            }, execFixture.Options());
+
+            using (accessor.Push(devPrincipal))
+            {
+                await Assert.ThrowsAsync<BusinessException>(() => kvService.ExecuteWithCredentialAsync(new KeyVaultConsumeRequest
+                {
+                    EntryId = execSite.EntryId,
+                    ConsumerKey = "test_consumer",
+                    Purpose = "deploy_prod",
+                    ProjectId = execWorld.Project.ProjectId
+                }));
+            }
+            Assert.Null((await execAdmin.GetKeyVaultEntryAsync(execSite.EntryId)).LastUsedAt);
+
+            using (accessor.Push(devPrincipal))
+            {
+                var ok = await kvService.ExecuteWithCredentialAsync(new KeyVaultConsumeRequest
+                {
+                    EntryId = execSite.EntryId,
+                    ConsumerKey = "test_consumer",
+                    Purpose = "ci_sync",
+                    ProjectId = execWorld.Project.ProjectId
+                });
+                Assert.Equal(KeyVaultUsageStatuses.Succeeded, ok.Status);
+            }
+
+            var execCatalog = await execAdmin.GetKeyVaultCatalogAsync();
+            var usedEntry = Assert.Single(execCatalog.Entries, e => e.EntryId == execSite.EntryId);
+            Assert.NotNull(usedEntry.LastUsedAt);
+            var usedDomain = Assert.Single(execCatalog.WebsiteDomains, d => d.SiteDomain == "exec.example.org");
+            Assert.Equal(usedEntry.LastUsedAt, usedDomain.LatestUsedAt);
+
+            var filteredUsage = await execAdmin.GetKeyVaultUsageHistoryAsync(new KeyVaultAuditQuery
+            {
+                Category = KeyVaultEntryCategories.WebsiteAccount,
+                SiteOrigin = "https://exec.example.org",
+                Status = KeyVaultUsageStatuses.Succeeded
+            });
+            var usageRow = Assert.Single(filteredUsage.Items);
+            Assert.Equal("exec.example.org", usageRow.SiteDomain);
+            Assert.Equal("https://exec.example.org", usageRow.SiteOrigin);
+        }
+        finally
+        {
+            await execFixture.DisposeAsync();
+        }
     }
 
     private async Task<T?> GetDataAsync<T>(HttpClient client, string path)

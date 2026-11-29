@@ -43,10 +43,13 @@
 
 - **能力协商与向后兼容**：
   - 请求头 `X-HarnessHub-Key-Vault-Website-Accounts: 1`（`DesktopProtocol.KeyVaultWebsiteAccountsHeader`），与 `X-HarnessHub-Key-Vault: 1` 协同工作。
-  - 携带该头时 `/desktop/v1/connection` 与 `/api/v1/meta` 的 `entries.key_vault_website_accounts` 返回 `true`，且列表、条目、授权、历史及审计 DTO 包含 `category`、`site_domain`、`site_origin`、`website_domains`、`site_domain_snapshot`、`site_origin_snapshot`；未携带该头的旧端省略全部新增字段，确保严格 JSON 反序列化兼容。
+  - 携带该头时 `/desktop/v1/connection` 与 `/api/v1/meta` 的 `entries.key_vault_website_accounts` 返回 `true`，且列表、条目、授权、历史及审计 DTO 包含 `category`、`site_domain`、`site_origin`、`username_hint`、`last_used_at`、`website_domains`（含 `latest_used_at`）、`site_domain_snapshot`、`site_origin_snapshot`；未携带该头的旧端省略全部新增字段，确保严格 JSON 反序列化兼容。
 - **分类与域名/起源模型**：
   - 条目分类 `category` ∈ `{ "general", "website_account" }`；既有无网站绑定的 `token`、`api_key`、`username_password` 旧条目默认为 `general`（`site_domain = null`、`site_origin = null`），迁移后保留原有密文 `secret_version` 与管理/授权能力，不得为其附加网站起源。
-  - `website_account` 条目强制为 `kind = "username_password"`，只写加密存储真实 `username` 与 `password`；`account_label` 仍保持非敏感区分标签语义，禁止把真实用户名或密码明文写入 `display_name`、`account_label`、`description`、`site_domain` 或 `site_origin`。
+  - `website_account` 条目强制为 `kind = "username_password"`，只写加密存储真实 `username` 与 `password`：
+    - `account_label` 对 `website_account` 为**必填**且非敏感区分标签（`1..120` 字符），**在同一归一化 `site_domain` 下忽略大小写唯一**（重复按 `422 VALIDATION_ERROR` 拒绝），禁止填入真实用户名或密码明文；`general` 旧条目保持 `account_label` 可选且无唯一性约束。
+    - `username_hint` 为写入或轮换 `username` 时生成的不可逆固定掩码提示（例如 `a••••@••••`、`o••••1` 或短值 `••••`），仅持久化于条目元数据并在桌面端返回；**绝不**在好友端暴露 `username_hint`、原始用户名或密文。
+    - `last_used_at` 与域名分组 `latest_used_at` 仅统计非 `denied` 的实际消费会话时间（无实际消费记录时为 `null`）；好友列表与元数据读取绝不推进 `last_used_at`。
   - **明确 HTTPS 起源绑定（`site_origin` + `site_domain`）**：
     - `site_origin` 必须为规范 HTTPS 起源（`https://<ascii-host>[:port]`）：仅允许 `https` 协议，域名经 IDN 转 ASCII 小写，剥离默认 `:443` 端口，禁止通配符（`*`）、路径、查询串、片段、userinfo（`@`）、反斜杠、控制字符、空白、显式 `:80` 端口、裸 IPv4/IPv6 字面量、`localhost` 与 `.local`/`.localhost`/`.internal`/`.home.arpa` 本地域名，长度 `<= 270`。
     - `site_domain` 为归一化小写 ASCII 域名主机（`<= 253` 字符）；若调用方显式提交 `site_domain`，必须与 `site_origin` 的解析主机精确一致，否则按 `VALIDATION_ERROR`（422）拒绝。

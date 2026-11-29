@@ -88,6 +88,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
 
         var leaseCounts = activeUsages.GroupBy(u => u.EntryId).ToDictionary(g => g.Key, g => g.Count());
         var grantMap = grants.GroupBy(g => g.EntryId).ToDictionary(g => g.Key, g => (IReadOnlyList<KeyVaultGrant>)g.ToArray());
+        var lastUsedByEntry = LoadLastUsedAtByEntry(session, entryIds);
 
         return new KeyVaultCatalogView
         {
@@ -96,11 +97,13 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 entry,
                 grantMap.GetValueOrDefault(entry.Id, Array.Empty<KeyVaultGrant>()),
                 leaseCounts.GetValueOrDefault(entry.Id, 0),
+                lastUsedByEntry.GetValueOrDefault(entry.Id),
+                includeUsernameHint: true,
                 agentNames,
                 projectNames,
                 now)).ToArray(),
             ActiveSessions = activeUsages.Select(u => ToUsageView(u, agentNames, projectNames, now)).ToArray(),
-            WebsiteDomains = BuildWebsiteDomainGroups(entries, grantMap, leaseCounts, now, friendOnlyAgentId: null)
+            WebsiteDomains = BuildWebsiteDomainGroups(entries, grantMap, leaseCounts, lastUsedByEntry, now, friendOnlyAgentId: null)
         };
     }
 
@@ -121,9 +124,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
             .Where(item => item.EntryId == entryId && item.Status == KeyVaultUsageStatuses.InUse)
             .ToList()
             .Count(item => IsEffectivelyActive(item, now));
+        var lastUsedAt = LoadLastUsedAtByEntry(session, [entry.Id]).GetValueOrDefault(entry.Id);
         var agentNames = LoadAgentNames(session, grants.Select(g => (Guid?)g.AgentId).Append(entry.OwnerAgentId));
         var projectNames = LoadProjectNames(session, grants.Select(g => g.ProjectId));
-        return ToEntryView(entry, grants, activeCount, agentNames, projectNames, now);
+        return ToEntryView(entry, grants, activeCount, lastUsedAt, includeUsernameHint: true, agentNames, projectNames, now);
     }
 
     public Task<CommandResult<KeyVaultEntryView>> CreateAdminEntryAsync(
@@ -184,7 +188,9 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     siteOrigin: command.SiteOrigin);
 
                 var displayName = KeyVaultSanitizer.ValidateDisplayName(command.DisplayName);
-                var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(command.AccountLabel);
+                var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(
+                    command.AccountLabel,
+                    required: entry.Category == KeyVaultEntryCategories.WebsiteAccount);
                 var description = KeyVaultSanitizer.NormalizeDescription(command.Description);
                 var purposes = KeyVaultSanitizer.NormalizePurposes(command.AllowedPurposes, requireNonEmpty: false, "allowed_purposes");
 
@@ -223,6 +229,12 @@ public sealed partial class KeyVaultService : IKeyVaultService
                         }
                     }
 
+                    EnsureUniqueWebsiteAccountLabel(
+                        context.Session,
+                        entry.Category,
+                        nextSiteDomain,
+                        accountLabel,
+                        excludeEntryId: entry.Id);
                     originChanged = !string.Equals(previousSiteOrigin, nextSiteOrigin, StringComparison.Ordinal);
                 }
 
@@ -1050,6 +1062,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
         var agentNames = LoadAgentNames(session, visible.Select(e => e.OwnerAgentId).Append(caller.Agent.Id));
         var projectNames = LoadProjectNames(session, grantsByEntry.Values.SelectMany(g => g).Select(g => g.ProjectId));
         var emptyLeases = new Dictionary<Guid, int>();
+        var lastUsedByEntry = LoadLastUsedAtByEntry(session, visible.Select(e => e.Id).ToArray());
         var catalog = new KeyVaultFriendCatalogView
         {
             Consumers = ConsumerViews(),
@@ -1057,10 +1070,12 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 entry,
                 grantsByEntry.GetValueOrDefault(entry.Id, Array.Empty<KeyVaultGrant>()),
                 activeLeaseCount: 0,
+                lastUsedByEntry.GetValueOrDefault(entry.Id),
+                includeUsernameHint: false,
                 agentNames,
                 projectNames,
                 now)).ToArray(),
-            WebsiteDomains = BuildWebsiteDomainGroups(visible, grantsByEntry, emptyLeases, now, friendOnlyAgentId: caller.Agent.Id)
+            WebsiteDomains = BuildWebsiteDomainGroups(visible, grantsByEntry, emptyLeases, lastUsedByEntry, now, friendOnlyAgentId: caller.Agent.Id)
         };
 
         if (visible.Count > 0)
@@ -1125,7 +1140,8 @@ public sealed partial class KeyVaultService : IKeyVaultService
 
         var agentNames = LoadAgentNames(session, new[] { entry.OwnerAgentId, caller.Agent.Id });
         var projectNames = LoadProjectNames(session, grants.Select(g => g.ProjectId));
-        var view = ToEntryView(entry, grants, activeLeaseCount: 0, agentNames, projectNames, now);
+        var lastUsedAt = LoadLastUsedAtByEntry(session, [entry.Id]).GetValueOrDefault(entry.Id);
+        var view = ToEntryView(entry, grants, activeLeaseCount: 0, lastUsedAt, includeUsernameHint: false, agentNames, projectNames, now);
 
         await session.SaveChangesAsync(cancellationToken);
         await session.CommitAsync(cancellationToken);
@@ -1209,9 +1225,18 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     command.AllowedPurposes);
 
                 var displayName = KeyVaultSanitizer.ValidateDisplayName(command.DisplayName);
-                var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(command.AccountLabel);
+                var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(
+                    command.AccountLabel,
+                    required: entry.Category == KeyVaultEntryCategories.WebsiteAccount);
                 var description = KeyVaultSanitizer.NormalizeDescription(command.Description);
                 var purposes = KeyVaultSanitizer.NormalizePurposes(command.AllowedPurposes, requireNonEmpty: false, "allowed_purposes");
+
+                EnsureUniqueWebsiteAccountLabel(
+                    context.Session,
+                    entry.Category,
+                    entry.SiteDomain,
+                    accountLabel,
+                    excludeEntryId: entry.Id);
 
                 entry.UpdateMetadata(displayName, accountLabel, description, purposes, context.Now);
                 context.Session.Add(KeyVaultAuditLog.Create(
@@ -1361,9 +1386,13 @@ public sealed partial class KeyVaultService : IKeyVaultService
             command.SiteOrigin,
             command.SiteDomain);
         var displayName = KeyVaultSanitizer.ValidateDisplayName(command.DisplayName);
-        var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(command.AccountLabel);
+        var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(
+            command.AccountLabel,
+            required: category == KeyVaultEntryCategories.WebsiteAccount);
         var description = KeyVaultSanitizer.NormalizeDescription(command.Description);
         var purposes = KeyVaultSanitizer.NormalizePurposes(command.AllowedPurposes, requireNonEmpty: false, "allowed_purposes");
+
+        EnsureUniqueWebsiteAccountLabel(session, category, siteDomain, accountLabel);
 
         if (createdInProjectId is { } pid)
         {
@@ -1551,6 +1580,11 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 plainValues.GetValueOrDefault("api_key") ?? (nextHasApiKey ? entry.SecretHint : null),
                 nextHasUsername,
                 nextHasPassword);
+            var usernameHint = nextHasUsername
+                ? (plainValues.TryGetValue("username", out var nextPlainUsername)
+                    ? KeyVaultSanitizer.ComputeUsernameHint(nextPlainUsername)
+                    : entry.UsernameHint)
+                : null;
             var health = HasRequiredFieldsFlags(entry.Kind, nextHasToken, nextHasApiKey, nextHasUsername, nextHasPassword)
                 ? KeyVaultSecretHealthStates.Ok
                 : KeyVaultSecretHealthStates.Missing;
@@ -1562,6 +1596,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 nextHasUsername,
                 nextHasPassword,
                 hint,
+                usernameHint,
                 health,
                 isRotation,
                 now,
@@ -1868,6 +1903,34 @@ public sealed partial class KeyVaultService : IKeyVaultService
         entry.Category != KeyVaultEntryCategories.WebsiteAccount ||
         string.Equals(grant.SiteOrigin, entry.SiteOrigin, StringComparison.Ordinal);
 
+    private static void EnsureUniqueWebsiteAccountLabel(
+        IDataSession session,
+        string category,
+        string? siteDomain,
+        string? accountLabel,
+        Guid? excludeEntryId = null)
+    {
+        if (category != KeyVaultEntryCategories.WebsiteAccount ||
+            string.IsNullOrEmpty(siteDomain) ||
+            string.IsNullOrEmpty(accountLabel))
+        {
+            return;
+        }
+
+        var query = session.QueryNoTracking<KeyVaultEntry>()
+            .Where(e => e.DeletedAt == null &&
+                        e.Category == KeyVaultEntryCategories.WebsiteAccount &&
+                        e.SiteDomain == siteDomain &&
+                        e.AccountLabel != null);
+        if (excludeEntryId is { } eid) query = query.Where(e => e.Id != eid);
+
+        var duplicate = query.Select(e => e.AccountLabel!)
+            .ToList()
+            .Any(existing => string.Equals(existing.Trim(), accountLabel, StringComparison.OrdinalIgnoreCase));
+        if (duplicate)
+            throw Fail.Validation("Another website account with this account_label already exists for this domain.", "account_label");
+    }
+
     private KeyVaultEntryView BuildAdminEntryView(IDataSession session, KeyVaultEntry entry, DateTimeOffset now)
     {
         var grants = session.Query<KeyVaultGrant>()
@@ -1879,9 +1942,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
             .Where(u => u.EntryId == entry.Id && u.Status == KeyVaultUsageStatuses.InUse)
             .ToList()
             .Count(u => IsEffectivelyActive(u, now));
+        var lastUsedAt = LoadLastUsedAtByEntry(session, [entry.Id]).GetValueOrDefault(entry.Id);
         var agentNames = LoadAgentNames(session, grants.Select(g => (Guid?)g.AgentId).Append(entry.OwnerAgentId));
         var projectNames = LoadProjectNames(session, grants.Select(g => g.ProjectId));
-        return ToEntryView(entry, grants, activeCount, agentNames, projectNames, now);
+        return ToEntryView(entry, grants, activeCount, lastUsedAt, includeUsernameHint: true, agentNames, projectNames, now);
     }
 
     private KeyVaultEntryView BuildFriendEntryView(
@@ -1899,9 +1963,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
                         GrantMatchesEntryBinding(g, entry) &&
                         GrantMatchesSessionScope(g, sessionProjectId, sessionBranchId))
             .ToArray();
+        var lastUsedAt = LoadLastUsedAtByEntry(session, [entry.Id]).GetValueOrDefault(entry.Id);
         var agentNames = LoadAgentNames(session, new[] { entry.OwnerAgentId, (Guid?)agentId });
         var projectNames = LoadProjectNames(session, grants.Select(g => g.ProjectId));
-        return ToEntryView(entry, grants, activeLeaseCount: 0, agentNames, projectNames, now);
+        return ToEntryView(entry, grants, activeLeaseCount: 0, lastUsedAt, includeUsernameHint: false, agentNames, projectNames, now);
     }
 
     private IReadOnlyList<KeyVaultConsumerCapabilityView> ConsumerViews() =>
@@ -1920,6 +1985,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
         IReadOnlyList<KeyVaultEntry> entries,
         IReadOnlyDictionary<Guid, IReadOnlyList<KeyVaultGrant>> grantsByEntry,
         IReadOnlyDictionary<Guid, int> leaseCounts,
+        IReadOnlyDictionary<Guid, DateTimeOffset?> lastUsedByEntry,
         DateTimeOffset now,
         Guid? friendOnlyAgentId)
     {
@@ -1943,6 +2009,9 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     .Select(g => g.AgentId)
                     .Distinct()
                     .Count();
+                DateTimeOffset? latestUsedAt = orderedAccounts
+                    .Select(e => lastUsedByEntry.GetValueOrDefault(e.Id))
+                    .Max();
 
                 return new KeyVaultWebsiteDomainGroupView
                 {
@@ -1959,7 +2028,8 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     GrantedFriendsCount = grantedFriends,
                     ActiveLeaseCount = orderedAccounts.Sum(e => leaseCounts.GetValueOrDefault(e.Id, 0)),
                     EntryIds = orderedAccounts.Select(e => e.Id).ToArray(),
-                    LatestUpdatedAt = orderedAccounts.Max(e => e.UpdatedAt)
+                    LatestUpdatedAt = orderedAccounts.Max(e => e.UpdatedAt),
+                    LatestUsedAt = latestUsedAt
                 };
             })
             .OrderByDescending(g => g.LatestUpdatedAt)
@@ -1971,6 +2041,8 @@ public sealed partial class KeyVaultService : IKeyVaultService
         KeyVaultEntry entry,
         IReadOnlyList<KeyVaultGrant> grants,
         int activeLeaseCount,
+        DateTimeOffset? lastUsedAt,
+        bool includeUsernameHint,
         IReadOnlyDictionary<Guid, string> agentNames,
         IReadOnlyDictionary<Guid, string> projectNames,
         DateTimeOffset now)
@@ -2007,6 +2079,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
             HasUsername = entry.HasUsername,
             HasPassword = entry.HasPassword,
             SecretHint = entry.SecretHint,
+            UsernameHint = includeUsernameHint ? entry.UsernameHint : null,
             Consumable = consumable,
             ConsumptionStatus = consumable ? KeyVaultConsumptionStatuses.Supported : KeyVaultConsumptionStatuses.NoRegisteredConsumer,
             SupportedConsumers = supportingConsumers,
@@ -2015,8 +2088,22 @@ public sealed partial class KeyVaultService : IKeyVaultService
             CreatedAt = entry.CreatedAt,
             UpdatedAt = entry.UpdatedAt,
             RotatedAt = entry.RotatedAt,
-            RevokedAt = entry.RevokedAt
+            RevokedAt = entry.RevokedAt,
+            LastUsedAt = lastUsedAt == default(DateTimeOffset) ? null : lastUsedAt
         };
+    }
+
+    private static Dictionary<Guid, DateTimeOffset?> LoadLastUsedAtByEntry(
+        IDataSession session,
+        IReadOnlyCollection<Guid> entryIds)
+    {
+        if (entryIds.Count == 0) return new Dictionary<Guid, DateTimeOffset?>();
+        return session.QueryNoTracking<KeyVaultUsageLog>()
+            .Where(u => entryIds.Contains(u.EntryId) && u.Status != KeyVaultUsageStatuses.Denied)
+            .Select(u => new { u.EntryId, u.StartedAt })
+            .ToList()
+            .GroupBy(u => u.EntryId)
+            .ToDictionary(g => g.Key, g => (DateTimeOffset?)g.Max(u => u.StartedAt));
     }
 
     private static KeyVaultGrantView ToGrantView(

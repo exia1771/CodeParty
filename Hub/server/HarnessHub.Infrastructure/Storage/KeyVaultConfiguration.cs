@@ -40,6 +40,7 @@ internal sealed class KeyVaultEntryConfiguration : IEntityTypeConfiguration<KeyV
         builder.Property(x => x.HasUsername).HasColumnName("has_username").IsRequired();
         builder.Property(x => x.HasPassword).HasColumnName("has_password").IsRequired();
         builder.Property(x => x.SecretHint).HasColumnName("secret_hint").HasMaxLength(64);
+        builder.Property(x => x.UsernameHint).HasColumnName("username_hint").HasMaxLength(64);
         builder.Property(x => x.SecretHealth).HasColumnName("secret_health").HasMaxLength(16).IsRequired();
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();

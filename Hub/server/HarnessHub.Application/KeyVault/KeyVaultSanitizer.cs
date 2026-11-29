@@ -218,10 +218,15 @@ internal static partial class KeyVaultSanitizer
         return normalized;
     }
 
-    public static string? NormalizeAccountLabel(string? value)
+    public static string? NormalizeAccountLabel(string? value, bool required = false)
     {
         var normalized = value?.Trim();
-        if (string.IsNullOrEmpty(normalized)) return null;
+        if (string.IsNullOrEmpty(normalized))
+        {
+            if (required)
+                throw Fail.Validation("account_label is required for website_account entries.", "account_label");
+            return null;
+        }
         if (normalized.Length > KeyVaultContract.MaxAccountLabelChars || normalized.Any(char.IsControl))
         {
             throw Fail.Validation(
@@ -455,6 +460,24 @@ internal static partial class KeyVaultSanitizer
         KeyVaultCredentialKinds.UsernamePassword => hasUsername && hasPassword ? "••••••••" : null,
         _ => null
     };
+
+    public static string? ComputeUsernameHint(string? username)
+    {
+        if (string.IsNullOrWhiteSpace(username)) return null;
+        var trimmed = username.Trim();
+        if (trimmed.Length < 4) return "••••";
+
+        var atIndex = trimmed.IndexOf('@');
+        if (atIndex > 0 && atIndex < trimmed.Length - 1 && trimmed.IndexOf('@', atIndex + 1) < 0)
+        {
+            var local = trimmed[..atIndex];
+            return local.Length >= 2 ? $"{local[0]}••••@••••" : "••••@••••";
+        }
+
+        return trimmed.Length >= 6
+            ? $"{trimmed[0]}••••{trimmed[^1]}"
+            : $"{trimmed[0]}••••";
+    }
 
     private static string? MaskTokenHint(string? value)
     {

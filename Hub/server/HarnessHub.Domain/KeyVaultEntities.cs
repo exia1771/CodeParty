@@ -31,6 +31,7 @@ public sealed class KeyVaultEntry
     public bool HasUsername { get; private set; }
     public bool HasPassword { get; private set; }
     public string? SecretHint { get; private set; }
+    public string? UsernameHint { get; private set; }
     public string SecretHealth { get; private set; } = "ok";
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
@@ -110,6 +111,7 @@ public sealed class KeyVaultEntry
         bool hasUsername,
         bool hasPassword,
         string? secretHint,
+        string? usernameHint,
         string secretHealth,
         bool isRotation,
         DateTimeOffset now,
@@ -121,6 +123,7 @@ public sealed class KeyVaultEntry
         HasUsername = hasUsername;
         HasPassword = hasPassword;
         SecretHint = secretHint;
+        UsernameHint = usernameHint;
         SecretHealth = secretHealth;
         if (isRotation) RotatedAt = now;
         if (bumpVersion) Version = checked(Version + 1);
@@ -160,6 +163,7 @@ public sealed class KeyVaultEntry
         HasUsername = false;
         HasPassword = false;
         SecretHint = null;
+        UsernameHint = null;
         SecretHealth = "missing";
         DeletedAt ??= now;
         Version = checked(Version + 1);

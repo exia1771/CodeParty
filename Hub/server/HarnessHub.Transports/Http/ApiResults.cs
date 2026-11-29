@@ -37,7 +37,7 @@ internal static class ApiResults
     {
         [typeof(KeyVaultCatalogView)] = ["website_domains"],
         [typeof(KeyVaultFriendCatalogView)] = ["website_domains"],
-        [typeof(KeyVaultEntryView)] = ["category", "site_domain", "site_origin"],
+        [typeof(KeyVaultEntryView)] = ["category", "site_domain", "site_origin", "username_hint", "last_used_at"],
         [typeof(KeyVaultGrantView)] = ["site_origin"],
         [typeof(KeyVaultUsageRecordView)] = ["category", "site_domain", "site_origin"],
         [typeof(KeyVaultAccessLogView)] = ["category", "site_domain_snapshot", "site_origin_snapshot"]

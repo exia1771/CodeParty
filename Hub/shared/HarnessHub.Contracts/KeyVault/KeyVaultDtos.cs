@@ -293,6 +293,9 @@ public sealed record KeyVaultEntryView
     [JsonPropertyName("secret_hint")]
     public string? SecretHint { get; init; }
 
+    [JsonPropertyName("username_hint")]
+    public string? UsernameHint { get; init; }
+
     [JsonPropertyName("consumable")]
     public required bool Consumable { get; init; }
 
@@ -319,6 +322,9 @@ public sealed record KeyVaultEntryView
 
     [JsonPropertyName("revoked_at")]
     public DateTimeOffset? RevokedAt { get; init; }
+
+    [JsonPropertyName("last_used_at")]
+    public DateTimeOffset? LastUsedAt { get; init; }
 }
 
 public sealed record KeyVaultUsageRecordView
@@ -501,6 +507,9 @@ public sealed record KeyVaultWebsiteDomainGroupView
 
     [JsonPropertyName("latest_updated_at")]
     public required DateTimeOffset LatestUpdatedAt { get; init; }
+
+    [JsonPropertyName("latest_used_at")]
+    public DateTimeOffset? LatestUsedAt { get; init; }
 }
 
 public sealed record KeyVaultCatalogView
