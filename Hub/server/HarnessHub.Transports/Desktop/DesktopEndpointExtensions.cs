@@ -506,7 +506,11 @@ public static class DesktopEndpointExtensions
             {
                 using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 var tick = Task.Delay(TimeSpan.FromSeconds(15), heartbeat.Token);
-                if (await Task.WhenAny(moveNext, tick) == tick)
+                var winner = await Task.WhenAny(moveNext, tick);
+                // A cancelled delay is also a completed Task. Shutdown must not
+                // turn cancellation into a final heartbeat or event write.
+                lifetime.Token.ThrowIfCancellationRequested();
+                if (winner == tick)
                 {
                     await context.Response.WriteAsync(": heartbeat\n\n", lifetime.Token);
                     await context.Response.Body.FlushAsync(lifetime.Token);

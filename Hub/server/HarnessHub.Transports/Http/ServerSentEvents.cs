@@ -39,7 +39,9 @@ internal static class ServerSentEvents
                 moveNext = enumerator.MoveNextAsync().AsTask();
                 while (!moveNext.IsCompleted)
                 {
-                    if (await Task.WhenAny(moveNext, Task.Delay(TimeSpan.FromSeconds(15), lifetime.Token)) == moveNext) break;
+                    var winner = await Task.WhenAny(moveNext, Task.Delay(TimeSpan.FromSeconds(15), lifetime.Token));
+                    lifetime.Token.ThrowIfCancellationRequested();
+                    if (winner == moveNext) break;
                     await WriteAsync(context.Response.BodyWriter, ": heartbeat\n\n", lifetime.Token);
                 }
                 if (!await moveNext) break;
@@ -90,6 +92,9 @@ internal static class ServerSentEvents
                 using var heartbeatCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 var heartbeat = Task.Delay(TimeSpan.FromSeconds(15), heartbeatCancellation.Token);
                 var winner = await Task.WhenAny(moveNext, heartbeat);
+                // WhenAny can select the cancelled delay during host shutdown.
+                // A cancelled timer is not a heartbeat.
+                lifetime.Token.ThrowIfCancellationRequested();
 
                 if (winner == heartbeat)
                 {
