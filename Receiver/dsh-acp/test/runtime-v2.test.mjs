@@ -333,7 +333,9 @@ test('a failed tool is counted once and each new turn starts tool activity from 
   });
   try {
     h.state.events = 1;
-    assert.ok(await h.until(() => h.store.event(eventIds[0])?.state === 'completed' && h.lastReport()?.runtime?.tools?.calls?.value === 2), JSON.stringify(h.logs));
+    assert.ok(await h.until(() => h.store.event(eventIds[0])?.state === 'completed'
+      && h.lastReport()?.runtime?.turn?.outcome === 'completed'
+      && h.lastReport()?.runtime?.tools?.calls?.value === 2), JSON.stringify(h.logs));
     const first = h.lastReport().runtime.tools;
     assert.equal(first.failed.value, 1);
     assert.equal(first.last.kind, 'search');

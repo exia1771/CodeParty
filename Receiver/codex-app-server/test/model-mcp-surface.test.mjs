@@ -36,7 +36,12 @@ function createStubRuntime(stateDir, handler, log = undefined) {
   runtime.ready = true;
   runtime.version = '0.172.0';
   runtime.defaultModelProvider = 'openai';
-  runtime._request = handler;
+  runtime._request = (method, params) => {
+    // Native Windows reads the sandbox configuration before opening a thread.
+    // This fixture exercises surface selection, not sandbox configuration.
+    if (method === 'config/read') return Promise.resolve({ config: { windows: { sandbox: 'unelevated' } } });
+    return handler(method, params);
+  };
   return runtime;
 }
 

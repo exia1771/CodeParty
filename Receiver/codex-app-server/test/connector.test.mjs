@@ -1879,7 +1879,7 @@ async function operationFixture(t, { concurrent = false, selected = 'operation',
   f.run = async ({ event: source = eventId, seq = 1, ...options } = {}) => {
     hub.message({ ...options, event: source, seq });
     await until(() => ['completed', 'unknown'].includes(f.store.event(source)?.state)).catch(error => {
-      throw new Error(`Operation fixture did not settle (seq=${seq}, state=${f.store.event(source)?.state}, responses=${responses.map(item => item.value)}, cursor=${f.store.cursor(projectId)})`, { cause: error });
+      throw new Error(`Operation fixture did not settle (seq=${seq}, state=${f.store.event(source)?.state}, reason=${f.store.event(source)?.reason ?? 'none'}, responses=${responses.map(item => item.value)}, cursor=${f.store.cursor(projectId)})`, { cause: error });
     });
     await until(() => f.store.cursor(projectId) >= seq);
   };
@@ -2063,14 +2063,19 @@ for (const concurrent of [false, true]) test(`one operation aggregates ten disti
   assert.deepEqual(commands('interactions.approval_finish')[0].payload, { interaction_id: commands('interactions.approval_use')[0].payload.interaction_id,
     receiver_context: first.receiver_context, operation_context: first.operation_context, state: 'completed' });
   assert.equal(f.store.binding(projectId).sessionApproval, undefined);
-  const persisted = await readFile(f.store.file, 'utf8');
-  assert.equal(persisted.includes(first.operation_context.operation_id), false, 'operation grants are never persisted/recovered');
   await f.run({ event: ids[7], source: ids[8], seq: 2 });
   assert.equal(commands('interactions.create').length, 2);
   assert.equal(commands('interactions.approval_use').length, 20);
   assert.notEqual(commands('interactions.create')[1].payload.operation_context.operation_id, first.operation_context.operation_id);
   assert.equal(commands('interactions.create')[1].payload.operation_context.source_event_id, ids[7]);
   for (const item of f.hub.commands) assert.ok(item.key.length <= 128);
+  // On Windows reading state.json while the live connector replaces it can block
+  // the atomic rename. Inspect the persisted state once polling and writes stop.
+  await f.instance.stop();
+  const persisted = await readFile(f.store.file, 'utf8');
+  for (const card of commands('interactions.create')) {
+    assert.equal(persisted.includes(card.payload.operation_context.operation_id), false, 'operation grants are never persisted/recovered');
+  }
 });
 
 test('one explicit operation grant spans only its publication reminder and is finished afterwards', async t => {
@@ -3495,7 +3500,11 @@ test('one completed Codex turn writes exactly one usage ledger entry with its ac
   assert.ok(Date.parse(entry.occurred_at) >= sentAt && Date.parse(entry.occurred_at) <= Date.parse(entry.observed_at),
     JSON.stringify({ sentAt, occurred_at: entry.occurred_at, observed_at: entry.observed_at }));
   assert.equal(entry.cost, null);
-  await eventually(async () => await (await UsageLedger.open(f.store.dir)).count({ hubInstanceId: ids[15], connectorId }) === 0);
+  // Wait on the live ledger, then reopen only after its writer has stopped.
+  // Repeatedly opening the disk file races atomic rename on Windows.
+  await eventually(async () => await f.instance.usageLedger.count({ hubInstanceId: ids[15], connectorId }) === 0);
+  await f.instance.stop();
+  assert.equal(await (await UsageLedger.open(f.store.dir)).count({ hubInstanceId: ids[15], connectorId }), 0);
   const file = await readFile(path.join(f.store.dir, 'usage-ledger.json'), 'utf8');
   assert.ok(!file.includes('ledger-turn') && !file.includes('synthetic-thread') && !file.includes(eventId));
 });

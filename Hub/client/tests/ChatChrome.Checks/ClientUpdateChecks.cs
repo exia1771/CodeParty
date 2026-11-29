@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -18,6 +19,7 @@ using HarnessHub.Client.Appearance;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Data.Updates;
+using HarnessHub.Client.Localization;
 using HarnessHub.Contracts.Updates;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.Views.Chat;
@@ -839,8 +841,11 @@ internal static class ClientUpdateChecks
     private static void CheckWpfUiAndThemes(string? screenshots)
     {
         var root = CreateTempDirectory("wpf-ui");
+        var originalLanguage = AppLocalization.Current.Choice;
+        var originalSystemCulture = AppLocalization.Current.SystemCulture;
         try
         {
+            AppLocalization.Current.SetSystemCultureForTesting(CultureInfo.GetCultureInfo("en-US"));
             var payload = Encoding.UTF8.GetBytes("wpf-check-installer-binary");
             var payloadSha = Convert.ToHexStringLower(SHA256.HashData(payload));
             var uiTenantId = Guid.NewGuid();
@@ -871,6 +876,9 @@ internal static class ClientUpdateChecks
             try
             {
                 var clientDir = Path.Combine(root, "client");
+                // This fixture asserts Chinese captions and automation names. Do not
+                // inherit the runner's OS language from an empty client directory.
+                RunAsync(() => new LanguagePreferencesStore(clientDir).SaveAsync(LanguageChoice.ZhCn));
                 UpdateStorage.SavePreferences(clientDir, new UpdatePreferences { AutoCheck = true, Source = UpdateSourceMode.HubServer });
                 var store = new ServerConnectionStore(clientDir);
                 RunAsync(() => store.SaveAsync(new ServerEndpoint(server.BaseUrl, "hht." + uiTenantId.ToString("N") + ".abcdefghijklmnopqrstuvwxyz01234567", uiTenantId, "LocalTest")));
@@ -878,6 +886,7 @@ internal static class ClientUpdateChecks
                 var launcher = new FakeLauncher();
                 var connection = new ServerConnection(store, Dispatcher.CurrentDispatcher);
                 var model = new MainWindowViewModel(connection, new AvatarStore(clientDir), updateLauncher: launcher);
+                Assert(AppLocalization.Current.EffectiveLanguage == "zh-CN", "isolated WPF fixture did not apply its Chinese language preference");
                 model.Settings.IsReducedMotion = true;
                 model.Settings.Theme = ThemeChoice.Light;
                 model.Update.SetExitHandler(() => launcher.ExitRequested = true);
@@ -1001,6 +1010,8 @@ internal static class ClientUpdateChecks
         }
         finally
         {
+            AppLocalization.Current.SetSystemCultureForTesting(originalSystemCulture);
+            AppLocalization.Current.Apply(originalLanguage);
             TryDeleteDirectory(root);
         }
     }

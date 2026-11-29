@@ -145,8 +145,10 @@ for (const mode of ['sequential', 'parallel']) test(`DSH ${mode} ten commands sh
   const replies = (await state.trace()).filter(item => item.rpc);
   assert.equal(replies.length, 10);
   assert.ok(replies.every(item => item.outcome.optionId === 'EXACT_ALLOW_ONCE'));
-  const finish = state.commands.findIndex(item => item.operation === 'interactions.approval_finish');
   await until(() => state.commands.some(item => item.operation === 'inbox.ack' && item.payload.through_event_cursor >= 1));
+  // Event completion is visible before the asynchronous Finish/ACK sequence.
+  // Inspect both indices only once ACK has arrived, preserving the ordering check.
+  const finish = state.commands.findIndex(item => item.operation === 'interactions.approval_finish');
   const ack = state.commands.findIndex(item => item.operation === 'inbox.ack' && item.payload.through_event_cursor >= 1);
   assert.ok(finish >= 0 && finish < ack, JSON.stringify(state.commands.map(item => [item.operation, item.payload.through_event_cursor])));
   assert.equal(state.commands[finish].payload.state, 'completed');
