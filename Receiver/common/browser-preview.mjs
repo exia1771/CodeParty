@@ -6,9 +6,9 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { packWebArtifact, validWebArtifactPath } from './web-artifacts.mjs';
 import { msg } from './locale.mjs';
+import { BrowserPreviewStream, DEFAULT_STREAM_SETTINGS, MAX_FRAME_BYTES, jpegQualityFor, qualityLadder } from './browser-frame-stream.mjs';
 
 const WIDTH = 1280, HEIGHT = 720;
-const MAX_FRAME_BYTES = 768 * 1024;
 const IDLE_INTERVAL_MS = 5000, HEARTBEAT_MS = 20000;
 const DRAFT_INTERVAL_MS = 1500, MAX_DRAFT_SOURCE_BYTES = 64 * 1024;
 const MAX_DRAFTS_PER_ROUTE = 4;
@@ -275,30 +275,35 @@ async function checkDocument(preview) {
 async function captureFrame(preview, signal) {
   cancelled(signal);
   await checkDocument(preview);
-  for (const quality of [70, 50, 30, 15]) {
+  for (const quality of preview.qualityLadder ?? qualityLadder(DEFAULT_STREAM_SETTINGS.quality)) {
     cancelled(signal);
     const bytes = await preview.page.screenshot({ type: 'jpeg', quality, scale: 'css', fullPage: false, timeout: ACTION_TIMEOUT_MS });
-    if (Buffer.isBuffer(bytes) && bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes.length <= MAX_FRAME_BYTES)
+    if (Buffer.isBuffer(bytes) && bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes.length <= MAX_FRAME_BYTES) {
+      preview.lastFrameQuality = quality;
       return bytes;
+    }
   }
   throw new BrowserPreviewError('BROWSER_PREVIEW_FRAME_FAILED', '无法捕获符合大小上限的真实浏览器画面。');
 }
 
-function reportedResult(preview, action, state = 'open', frame = true) {
+function reportedResult(preview, action, state = 'open', frame = true, viewport = null) {
+  viewport = viewport ?? preview.viewport ?? { width: WIDTH, height: HEIGHT };
   return { preview_id: preview.id, state, sequence: preview.sequence, title: preview.title, entry: preview.entry,
-    action, reported: true, ...(frame ? { width: WIDTH, height: HEIGHT } : {}),
+    action, reported: true, ...(frame ? { width: viewport.width, height: viewport.height } : {}),
     ...(preview.kind === 'web-draft' ? { kind: preview.kind,
       ...(state === 'open' ? { rendered: frame, source_truncated: preview.source.source_truncated, render_error: preview.renderError ?? null } : {}) } : {}) };
 }
 
-async function report(preview, action, { signal, frame = null, closed = false } = {}) {
+async function report(preview, action, { signal, frame = null, closed = false, viewport } = {}) {
   cancelled(signal);
   const webDraft = preview.kind === 'web-draft';
   if (!closed && !webDraft && !frame) throw invalid('普通浏览器预览需要真实画面。');
+  const size = viewport ?? preview.viewport ?? { width: WIDTH, height: HEIGHT };
   const body = { ...preview.binding.identity, preview_id: preview.id, state: closed ? 'closed' : 'open',
     sequence: ++preview.sequence, title: preview.title, entry: preview.entry, action,
     ...(webDraft ? { kind: 'web-draft', ...(!closed ? preview.source : {}) } : {}),
-    ...(!closed && frame ? { width: WIDTH, height: HEIGHT, frame_type: 'image/jpeg', frame_base64: frame.toString('base64') } : {}) };
+    ...(!closed && frame ? { width: size.width, height: size.height,
+      frame_type: 'image/jpeg', frame_base64: frame.toString('base64') } : {}) };
   const deadline = AbortSignal.timeout(REPORT_TIMEOUT_MS);
   const reportSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   try {
@@ -322,14 +327,17 @@ async function report(preview, action, { signal, frame = null, closed = false } 
     preview.reportedWithFrame = Boolean(frame);
     if (frame) preview.renderError = null;
   }
-  return reportedResult(preview, action, closed ? 'closed' : 'open', !closed && Boolean(frame));
+  return reportedResult(preview, action, closed ? 'closed' : 'open', !closed && Boolean(frame), viewport);
 }
 
 async function captureAndReport(preview, action, signal, heartbeatMs = HEARTBEAT_MS) {
-  const frame = await captureFrame(preview, signal);
+  const captured = await withPreviewPage(preview, async () => ({
+    frame: await captureFrame(preview, signal),
+    viewport: { ...(preview.viewport ?? { width: WIDTH, height: HEIGHT }) },
+  }));
   if (action === 'idle' && Date.now() - preview.reportedAt < heartbeatMs
-    && createHash('sha256').update(frame).digest('hex') === preview.reportedHash) return null;
-  return await report(preview, action, { frame, signal });
+    && createHash('sha256').update(captured.frame).digest('hex') === preview.reportedHash) return null;
+  return await report(preview, action, { frame: captured.frame, viewport: captured.viewport, signal });
 }
 
 async function serialize(key, operation) {
@@ -343,7 +351,9 @@ async function serialize(key, operation) {
 async function disposePreview(preview) {
   if (preview.closed) return;
   preview.closed = true;
-  clearInterval(preview.timer);
+  stopIdle(preview);
+  try { preview.stream?.stop(); } catch { /* socket already gone */ }
+  preview.stream = null;
   preview.abort.abort();
   if (installed.get(preview.binding.key) === preview) installed.delete(preview.binding.key);
   if (preview.draftKey && drafts.get(preview.draftKey) === preview) drafts.delete(preview.draftKey);
@@ -373,6 +383,7 @@ async function closePreview(preview, signal) {
 }
 
 function startIdle(preview, intervalMs, heartbeatMs) {
+  if (preview.closed || preview.timer) return;
   preview.timer = setInterval(() => {
     if (preview.closed || pending.has(preview.binding.key)) return;
     void serialize(preview.binding.key, async () => {
@@ -382,6 +393,27 @@ function startIdle(preview, intervalMs, heartbeatMs) {
     });
   }, intervalMs);
   preview.timer.unref?.();
+}
+
+function stopIdle(preview) {
+  if (!preview.timer) return;
+  clearInterval(preview.timer);
+  preview.timer = null;
+}
+
+/** One page-level mutex: screenshots, viewport changes and AI actions never interleave. */
+function createPageMutex() {
+  let tail = Promise.resolve();
+  return operation => {
+    const previous = tail;
+    let release;
+    tail = new Promise(resolve => { release = resolve; });
+    return previous.then(operation).finally(release);
+  };
+}
+
+function withPreviewPage(preview, operation) {
+  return preview.withPage ? preview.withPage(operation) : operation();
 }
 
 /** Same isolated Chromium boundary for Browser Use and draft rendering. */
@@ -404,7 +436,7 @@ async function initializeRenderer(preview, launchEngine, signal) {
     } else { void closePreview(preview).catch(() => {}); }
   });
   cancelled(signal);
-  preview.context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 1,
+  preview.context = await browser.newContext({ viewport: { ...(preview.viewport ?? { width: WIDTH, height: HEIGHT }) }, deviceScaleFactor: 1,
     offline: true, serviceWorkers: 'block', acceptDownloads: false, javaScriptEnabled: true, bypassCSP: false,
     permissions: [] });
   cancelled(signal);
@@ -427,10 +459,75 @@ async function initializeRenderer(preview, launchEngine, signal) {
   cancelled(signal);
 }
 
-async function openPreview(bridge, binding, request, { launchEngine, signal, idleIntervalMs, heartbeatMs }) {
+async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heartbeatMs }) {
+  if (preview.bridge?.meta?.entries?.receiver_browser_preview_stream !== true) return false;
+  const cfg = preview.binding.cfg;
+  if (typeof cfg.baseUrl !== 'string' || typeof cfg.token !== 'string' || !cfg.token) return false;
+  let url;
+  try {
+    const parsed = new URL(cfg.baseUrl);
+    parsed.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+    parsed.pathname = `/api/v1/projects/${cfg.projectId}/browser-previews/stream`;
+    parsed.search = '';
+    parsed.hash = '';
+    url = parsed.toString();
+  } catch { return false; }
+  const stream = new BrowserPreviewStream({
+    url,
+    token: cfg.token,
+    previewId: preview.id,
+    openedAt: preview.openedAt,
+    hello: preview.binding.identity,
+    socketFactory: webSocketFactory ?? ((socketUrl, socketOptions) => new globalThis.WebSocket(socketUrl, socketOptions)),
+    viewport: () => preview.viewport,
+    withPage: preview.withPage,
+    jpegQuality: () => preview.lastFrameQuality ?? jpegQualityFor(preview.streamSettings.quality),
+    capture: async () => {
+      if (preview.closed || !preview.page) return null;
+      // An explicit MCP action currently owns the page; skip this frame instead of queueing it.
+      if (pending.has(preview.binding.key)) return null;
+      const bytes = await captureFrame(preview, preview.abort.signal);
+      return { bytes, width: preview.viewport.width, height: preview.viewport.height,
+        quality: preview.lastFrameQuality ?? jpegQualityFor(preview.streamSettings.quality) };
+    },
+    applySettings: async settings => {
+      if (preview.closed || !preview.page) return { ...preview.viewport, quality: preview.streamSettings.quality };
+      const height = settings.height === 1080 ? 1080 : 720;
+      const next = { width: height === 1080 ? 1920 : 1280, height };
+      // Only a successful native resize is committed; a failed one keeps the old frame geometry.
+      if (!preview.viewport || preview.viewport.width !== next.width || preview.viewport.height !== next.height)
+        await preview.page.setViewportSize(next);
+      preview.streamSettings = { ...settings };
+      preview.qualityLadder = qualityLadder(settings.quality);
+      preview.viewport = next;
+      preview.reportedHash = null;
+      return { ...next, quality: settings.quality };
+    },
+    onViewers: count => {
+      // Modern observers want the binary stream; with none, old Desktop polling still needs
+      // the low-frequency HTTP snapshot (5s idle) so it never freezes on the first frame.
+      if (count > 0) stopIdle(preview);
+      else startIdle(preview, idleIntervalMs, heartbeatMs);
+    },
+    onState: ({ state }) => {
+      if (state === 'degraded') startIdle(preview, idleIntervalMs, heartbeatMs);
+    },
+    onTerminate: () => {
+      // Authorization loss is not a transport outage: never keep uploading HTTP snapshots afterwards.
+      void disposePreview(preview).catch(() => {});
+    },
+  });
+  preview.stream = stream;
+  stream.start();
+  return true;
+}
+
+async function openPreview(bridge, binding, request, { launchEngine, signal, idleIntervalMs, heartbeatMs, webSocketFactory }) {
   cancelled(signal);
   const preview = { ...request, id: randomUUID(), binding, bridge, sequence: 0, closed: false, abort: new AbortController(),
-    reportedAt: 0, reportedHash: null };
+    reportedAt: 0, reportedHash: null, openedAt: performance.now(), viewport: { width: WIDTH, height: HEIGHT },
+    streamSettings: { ...DEFAULT_STREAM_SETTINGS }, qualityLadder: qualityLadder(DEFAULT_STREAM_SETTINGS.quality), stream: null,
+    withPage: createPageMutex() };
   const scopedSignal = signal ? AbortSignal.any([signal, preview.abort.signal]) : preview.abort.signal;
   preview.origin = `https://preview-${preview.id}.harnesshub.invalid`;
   opening.add(preview);
@@ -445,6 +542,8 @@ async function openPreview(bridge, binding, request, { launchEngine, signal, idl
     cancelled(scopedSignal);
     installed.set(binding.key, preview);
     startIdle(preview, idleIntervalMs, heartbeatMs);
+    try { await startStreaming(preview, { webSocketFactory, idleIntervalMs, heartbeatMs }); }
+    catch { /* stay on the HTTP snapshot path */ }
     return receipt;
   } catch (error) {
     await closePreview(preview).catch(() => {});
@@ -628,7 +727,8 @@ export async function closeWebDraftForArtifact(bridge, { root, entry } = {}) {
 
 /** The only model-callable actions; no generic Playwright API, eval, URL navigation or shell. */
 export async function callBrowserPreviewTool(bridge, name, args, { signal, launchEngine = launchBrowserPreviewEngine,
-  idleIntervalMs = IDLE_INTERVAL_MS, heartbeatMs = HEARTBEAT_MS, draftIntervalMs = DRAFT_INTERVAL_MS } = {}) {
+  idleIntervalMs = IDLE_INTERVAL_MS, heartbeatMs = HEARTBEAT_MS, draftIntervalMs = DRAFT_INTERVAL_MS,
+  webSocketFactory } = {}) {
   const webDraft = isWebDraftTool(name);
   if (!isBrowserPreviewTool(name) && !webDraft) throw invalid('未知浏览器预览工具。');
   cancelled(signal);
@@ -644,7 +744,8 @@ export async function callBrowserPreviewTool(bridge, name, args, { signal, launc
   }
   return await serialize(binding.key, async () => {
     cancelled(signal);
-    if (name === 'browser_open') return await openPreview(bridge, binding, request, { launchEngine, signal, idleIntervalMs, heartbeatMs });
+    if (name === 'browser_open') return await openPreview(bridge, binding, request,
+      { launchEngine, signal, idleIntervalMs, heartbeatMs, webSocketFactory });
     const preview = installed.get(binding.key);
     if (!preview || preview.closed || preview.id !== request.preview_id) throw noPreview();
     preview.bridge = bridge;
@@ -652,26 +753,40 @@ export async function callBrowserPreviewTool(bridge, name, args, { signal, launc
     const action = name.slice('browser_'.length);
     const scopedSignal = signal ? AbortSignal.any([signal, preview.abort.signal]) : preview.abort.signal;
     try {
-      if (name !== 'browser_reload') await checkDocument(preview);
-      switch (name) {
-        case 'browser_click':
-          if (request.selector) await preview.page.locator(request.selector).click({ timeout: ACTION_TIMEOUT_MS });
-          else await preview.page.mouse.click(request.x, request.y);
-          break;
-        case 'browser_fill': await preview.page.locator(request.selector).fill(request.value, { timeout: ACTION_TIMEOUT_MS }); break;
-        case 'browser_scroll': await preview.page.mouse.wheel(request.delta_x, request.delta_y); break;
-        case 'browser_reload':
-          await snapshotTree(preview, binding.cfg, scopedSignal);
-          await navigateEntry(preview);
-          break;
-        case 'browser_snapshot': break;
-      }
-      return await captureAndReport(preview, action, scopedSignal);
+      // The action and its confirmation frame are one page-locked unit: a concurrent settings
+      // resize can never land between the click and the screenshot.
+      const captured = await withPreviewPage(preview, async () => {
+        if (name !== 'browser_reload') await checkDocument(preview);
+        switch (name) {
+          case 'browser_click':
+            if (request.selector) await preview.page.locator(request.selector).click({ timeout: ACTION_TIMEOUT_MS });
+            else {
+              const viewport = preview.viewport ?? { width: WIDTH, height: HEIGHT };
+              await preview.page.mouse.click(Math.round(request.x * viewport.width / WIDTH),
+                Math.round(request.y * viewport.height / HEIGHT));
+            }
+            break;
+          case 'browser_fill': await preview.page.locator(request.selector).fill(request.value, { timeout: ACTION_TIMEOUT_MS }); break;
+          case 'browser_scroll': {
+            const viewport = preview.viewport ?? { width: WIDTH, height: HEIGHT };
+            await preview.page.mouse.wheel(Math.round(request.delta_x * viewport.width / WIDTH),
+              Math.round(request.delta_y * viewport.height / HEIGHT));
+            break;
+          }
+          case 'browser_reload':
+            await snapshotTree(preview, binding.cfg, scopedSignal);
+            await navigateEntry(preview);
+            break;
+          case 'browser_snapshot': break;
+        }
+        return { frame: await captureFrame(preview, scopedSignal), viewport: { ...preview.viewport } };
+      });
+      return await report(preview, action, { frame: captured.frame, viewport: captured.viewport, signal: scopedSignal });
     } catch (error) {
       cancelled(scopedSignal);
       if (error instanceof BrowserPreviewError || /^WEB_ARTIFACT_[A-Z_]+$/.test(error?.code ?? '')) throw error;
       // Playwright can surface the blocked navigation as a locator error; restore before returning.
-      if (!allowedDocument(preview)) await checkDocument(preview);
+      if (!allowedDocument(preview)) await withPreviewPage(preview, () => checkDocument(preview));
       throw new BrowserPreviewError('BROWSER_PREVIEW_ACTION_FAILED', '浏览器操作未完成；请确认本地页面上的目标仍可用。');
     }
   });

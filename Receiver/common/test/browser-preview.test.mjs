@@ -44,8 +44,13 @@ function fakeEngine() {
       click: async (x, y) => { calls.push(['mouse', x, y]); engine.frameCounter += 1; },
       wheel: async (x, y) => { calls.push(['wheel', x, y]); engine.frameCounter += 1; },
     },
+    async setViewportSize(size) {
+      if (engine.viewportDelayMs) await delay(engine.viewportDelayMs);
+      calls.push(['viewport', size.width, size.height, this.viewportSize?.width ?? null]);
+      this.viewportSize = size;
+    },
     async screenshot(options) {
-      calls.push(['screenshot', options]);
+      calls.push(['screenshot', options, this.viewportSize?.width ?? null]);
       return engine.frameBytes ?? Buffer.from([0xff, 0xd8, engine.frameCounter % 256, 0xff, 0xd9]);
     },
   };
@@ -367,4 +372,213 @@ test('actual isolated Chromium/Edge preview smoke (explicit opt-in)', {
   assert.notEqual(hash(reloaded), hash(second));
   await callBrowserPreviewTool(f.bridge, 'browser_close', local, idleLong);
   assert.equal(f.hub.reports.at(-1).body.state, 'closed');
+});
+
+
+test('opt-in stream opens one websocket after the open report and then stops HTTP idle snapshots', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const sockets = [];
+  class TestSocket {
+    constructor(url, options) {
+      this.url = url; this.options = options; this.readyState = 0; this.bufferedAmount = 0;
+      this.sent = []; this.listeners = new Map(); sockets.push(this);
+    }
+    addEventListener(name, handler) {
+      if (!this.listeners.has(name)) this.listeners.set(name, []);
+      this.listeners.get(name).push(handler);
+    }
+    emit(name, event = {}) { for (const handler of this.listeners.get(name) ?? []) handler(event); }
+    send(data) { this.sent.push(data); }
+    close(code = 1000, reason = '') { this.readyState = 3; this.emit('close', { code, reason }); }
+    control() { return this.sent.filter(item => typeof item === 'string').map(item => JSON.parse(item)); }
+  }
+  const bridge = { ...f.bridge,
+    meta: { entries: { receiver_browser_previews: true, receiver_browser_preview_stream: true } },
+    config: { ...f.bridge.config, baseUrl: 'https://hub.example.test', token: 'synthetic-token' } };
+  const receipt = await callBrowserPreviewTool(bridge, 'browser_open', openArgs, {
+    idleIntervalMs: 40, heartbeatMs: 40, launchEngine: engine.launch,
+    webSocketFactory: (url, options) => new TestSocket(url, options),
+  });
+  assert.equal(receipt.reported, true);
+  assert.equal(f.hub.reports.length, 1, 'the open report is still the discovery/lifecycle path');
+  const socket = sockets[0];
+  assert.equal(socket.url, 'wss://hub.example.test/api/v1/projects/' + PROJECT + '/browser-previews/stream');
+  assert.equal(socket.options.headers.Authorization, 'Bearer synthetic-token');
+  assert.deepEqual(socket.options.protocols, ['harnesshub.browser-frame.v1']);
+
+  socket.readyState = 1;
+  socket.emit('open', {});
+  const hello = socket.control().find(item => item.type === 'hello');
+  assert.equal(hello.preview_id, receipt.preview_id);
+  assert.equal(hello.generation, 4);
+
+  socket.emit('message', { data: JSON.stringify({ type: 'welcome', stream_id: 'stream', viewer_count: 1,
+    settings: { revision: 1, fps: 30, height: 1080, quality: 'sharp' } }) });
+  await delay(160);
+  assert.equal(engine.page.viewportSize.width, 1920);
+  assert.equal(engine.page.viewportSize.height, 1080);
+  const frame = socket.sent.find(item => Buffer.isBuffer(item));
+  assert.ok(frame, 'a binary frame reaches the Hub');
+  assert.equal(frame.readUInt16BE(16), 1920);
+  assert.equal(frame.readUInt16BE(18), 1080);
+  const reportsWhileStreaming = f.hub.reports.length;
+  await delay(120);
+  assert.equal(f.hub.reports.length, reportsWhileStreaming, 'no HTTP idle snapshot while a modern viewer is active');
+
+  socket.emit('message', { data: JSON.stringify({ type: 'settings', revision: 2, fps: 5, height: 720, quality: 'auto' }) });
+  await delay(60);
+  assert.equal(engine.page.viewportSize.width, 1280);
+  assert.equal(engine.page.viewportSize.height, 720);
+
+  await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, { launchEngine: engine.launch });
+  assert.equal(socket.readyState, 3);
+  assert.equal(f.hub.reports.at(-1).body.action, 'close', 'close still uses the HTTP lifecycle report');
+});
+
+test('stream without modern viewers keeps the low-frequency HTTP snapshot for old Desktop', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const sockets = [];
+  class TestSocket {
+    constructor(url, options) {
+      this.url = url; this.options = options; this.readyState = 0; this.bufferedAmount = 0;
+      this.sent = []; this.listeners = new Map(); sockets.push(this);
+    }
+    addEventListener(name, handler) {
+      if (!this.listeners.has(name)) this.listeners.set(name, []);
+      this.listeners.get(name).push(handler);
+    }
+    emit(name, event = {}) { for (const handler of this.listeners.get(name) ?? []) handler(event); }
+    send(data) { this.sent.push(data); }
+    close(code = 1000, reason = '') { this.readyState = 3; this.emit('close', { code, reason }); }
+    control() { return this.sent.filter(item => typeof item === 'string').map(item => JSON.parse(item)); }
+  }
+  const bridge = { ...f.bridge,
+    meta: { entries: { receiver_browser_previews: true, receiver_browser_preview_stream: true } },
+    config: { ...f.bridge.config, baseUrl: 'https://hub.example.test', token: 'synthetic-token' } };
+  const receipt = await callBrowserPreviewTool(bridge, 'browser_open', openArgs, {
+    idleIntervalMs: 30, heartbeatMs: 30, launchEngine: engine.launch,
+    webSocketFactory: (url, options) => new TestSocket(url, options),
+  });
+  const socket = sockets[0];
+  socket.readyState = 1;
+  socket.emit('open', {});
+  socket.emit('message', { data: JSON.stringify({ type: 'welcome', stream_id: 'stream', viewer_count: 0,
+    settings: { revision: 1, fps: 30, height: 720, quality: 'auto' } }) });
+  await delay(120);
+  const withZero = f.hub.reports.length;
+  assert.ok(withZero >= 2, 'old Desktop polling still gets fresh HTTP snapshots while no modern viewer exists');
+  assert.equal(socket.sent.filter(item => Buffer.isBuffer(item)).length, 0, 'no high-frequency WS capture with zero viewers');
+
+  socket.emit('message', { data: JSON.stringify({ type: 'viewers', count: 1 }) });
+  await delay(120);
+  const highFrequencyFrom = f.hub.reports.length;
+  assert.ok(socket.sent.filter(item => Buffer.isBuffer(item)).length > 0, 'modern viewer starts the binary stream');
+  await delay(80);
+  assert.equal(f.hub.reports.length, highFrequencyFrom, 'HTTP idle stops once a modern viewer is active');
+
+  socket.emit('message', { data: JSON.stringify({ type: 'viewers', count: 0 }) });
+  await delay(120);
+  assert.ok(f.hub.reports.length > highFrequencyFrom, 'HTTP idle resumes when the last modern viewer leaves');
+
+  const beforeDrop = f.hub.reports.length;
+  socket.emit('close', { code: 1006, reason: 'transport' });
+  await delay(120);
+  assert.ok(f.hub.reports.length > beforeDrop, 'a transport drop keeps the HTTP lifecycle snapshot alive');
+  await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, { launchEngine: engine.launch });
+});
+
+
+test('a settings resize and a concurrent AI action share one page lock', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  engine.viewportDelayMs = 80;
+  const sockets = [];
+  class TestSocket {
+    constructor(url, options) {
+      this.url = url; this.options = options; this.readyState = 0; this.bufferedAmount = 0;
+      this.sent = []; this.listeners = new Map(); sockets.push(this);
+    }
+    addEventListener(name, handler) {
+      if (!this.listeners.has(name)) this.listeners.set(name, []);
+      this.listeners.get(name).push(handler);
+    }
+    emit(name, event = {}) { for (const handler of this.listeners.get(name) ?? []) handler(event); }
+    send(data) { this.sent.push(data); }
+    close(code = 1000, reason = '') { this.readyState = 3; this.emit('close', { code, reason }); }
+    control() { return this.sent.filter(item => typeof item === 'string').map(item => JSON.parse(item)); }
+  }
+  const bridge = { ...f.bridge,
+    meta: { entries: { receiver_browser_previews: true, receiver_browser_preview_stream: true } },
+    config: { ...f.bridge.config, baseUrl: 'https://hub.example.test', token: 'synthetic-token' } };
+  const open = await callBrowserPreviewTool(bridge, 'browser_open', openArgs, {
+    idleIntervalMs: 60000, heartbeatMs: 60000, launchEngine: engine.launch,
+    webSocketFactory: (url, options) => new TestSocket(url, options),
+  });
+  const socket = sockets[0];
+  socket.readyState = 1;
+  socket.emit('open', {});
+  socket.emit('message', { data: JSON.stringify({ type: 'welcome', stream_id: 's', viewer_count: 1,
+    settings: { revision: 1, fps: 5, height: 720, quality: 'auto' } }) });
+  await delay(40);
+  engine.viewportDelayMs = 80;
+  const from = engine.calls.length;
+  socket.emit('message', { data: JSON.stringify({ type: 'settings', revision: 2, fps: 5, height: 1080, quality: 'sharp' }) });
+  await delay(15);
+  const receipt = await callBrowserPreviewTool(bridge, 'browser_click', { preview_id: open.preview_id, x: 640, y: 360 },
+    { launchEngine: engine.launch });
+  assert.equal(receipt.width, 1920);
+  assert.equal(receipt.height, 1080);
+  const slice = engine.calls.slice(from);
+  const viewport = slice.findIndex(call => call[0] === 'viewport' && call[1] === 1920);
+  const mouse = slice.findIndex(call => call[0] === 'mouse');
+  const shot = slice.findIndex(call => call[0] === 'screenshot' && call[2] === 1920);
+  assert.ok(viewport >= 0 && mouse > viewport, 'the click waits for the committed 1080p viewport');
+  assert.deepEqual(slice[mouse].slice(1, 3), [960, 540], 'coordinates use the committed viewport');
+  assert.ok(shot > viewport, 'the confirmation frame is captured after the resize');
+  await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: open.preview_id }, { launchEngine: engine.launch });
+});
+
+test('HTTP fallback captures never straddle a viewport resize', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const sockets = [];
+  class TestSocket {
+    constructor(url, options) {
+      this.url = url; this.options = options; this.readyState = 0; this.bufferedAmount = 0;
+      this.sent = []; this.listeners = new Map(); sockets.push(this);
+    }
+    addEventListener(name, handler) {
+      if (!this.listeners.has(name)) this.listeners.set(name, []);
+      this.listeners.get(name).push(handler);
+    }
+    emit(name, event = {}) { for (const handler of this.listeners.get(name) ?? []) handler(event); }
+    send(data) { this.sent.push(data); }
+    close(code = 1000, reason = '') { this.readyState = 3; this.emit('close', { code, reason }); }
+    control() { return this.sent.filter(item => typeof item === 'string').map(item => JSON.parse(item)); }
+  }
+  const bridge = { ...f.bridge,
+    meta: { entries: { receiver_browser_previews: true, receiver_browser_preview_stream: true } },
+    config: { ...f.bridge.config, baseUrl: 'https://hub.example.test', token: 'synthetic-token' } };
+  const open = await callBrowserPreviewTool(bridge, 'browser_open', openArgs, {
+    idleIntervalMs: 25, heartbeatMs: 25, launchEngine: engine.launch,
+    webSocketFactory: (url, options) => new TestSocket(url, options),
+  });
+  const socket = sockets[0];
+  socket.readyState = 1;
+  socket.emit('open', {});
+  socket.emit('message', { data: JSON.stringify({ type: 'welcome', stream_id: 's', viewer_count: 0,
+    settings: { revision: 1, fps: 30, height: 720, quality: 'auto' } }) });
+  await delay(80);
+  engine.viewportDelayMs = 60;
+  const from = engine.calls.length;
+  socket.emit('message', { data: JSON.stringify({ type: 'settings', revision: 2, fps: 30, height: 1080, quality: 'auto' }) });
+  await delay(200);
+  const slice = engine.calls.slice(from);
+  const viewport = slice.findIndex(call => call[0] === 'viewport' && call[1] === 1920);
+  const shotsAfter = slice.slice(viewport + 1).filter(call => call[0] === 'screenshot');
+  assert.ok(viewport >= 0, 'the resize happened');
+  assert.ok(shotsAfter.length > 0, 'idle fallback keeps capturing after the resize');
+  assert.ok(shotsAfter.every(call => call[2] === 1920), 'no idle screenshot is taken at the old geometry after resize');
+  const last = f.hub.reports.at(-1).body;
+  assert.equal(last.width, 1920);
+  assert.equal(last.height, 1080);
+  await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: open.preview_id }, { launchEngine: engine.launch });
 });
