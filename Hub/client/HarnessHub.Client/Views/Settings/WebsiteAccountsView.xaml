@@ -62,8 +62,8 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0">
-                                <TextBlock Text="{Binding Domain}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{Binding Origin}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding DisplayOrigin}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding Domain}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                             <TextBlock Grid.Column="1" Text="{Binding CountLabel}" Style="{StaticResource Text.Caption}"
                                        VerticalAlignment="Center" Margin="8,0,0,0" />

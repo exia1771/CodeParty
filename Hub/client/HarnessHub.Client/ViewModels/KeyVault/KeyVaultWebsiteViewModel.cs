@@ -27,6 +27,12 @@ public sealed record KeyVaultWebsiteAccount(
 public sealed record KeyVaultWebsiteGroup(string Origin, IReadOnlyList<KeyVaultWebsiteAccount> Accounts)
 {
     public string Domain => Uri.TryCreate(Origin, UriKind.Absolute, out var uri) ? uri.Host : Origin;
+
+    /// <summary>Full normalized HTTPS origin; a non-default port stays visible.</summary>
+    public string DisplayOrigin => Uri.TryCreate(Origin, UriKind.Absolute, out var uri)
+        ? uri.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped)
+        : Origin;
+
     public string CountLabel => Loc.F("KeyVault.Website.AccountCount", Accounts.Count);
 }
 
@@ -34,6 +40,8 @@ public sealed record KeyVaultWebsiteGroup(string Origin, IReadOnlyList<KeyVaultW
 public interface IKeyVaultWebsiteSource
 {
     bool IsSupported { get; }
+    long Generation { get; }
+    object ScopeIdentity { get; }
     Task<IReadOnlyList<KeyVaultWebsiteGroup>> GetAsync(CancellationToken cancellationToken);
 }
 
@@ -45,10 +53,14 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     private string statusText = string.Empty;
     private bool busy;
     private bool opened;
+    private long currentGeneration;
+    private object? currentScope;
 
     public KeyVaultWebsiteViewModel(IKeyVaultWebsiteSource? source = null)
     {
         this.source = source;
+        currentGeneration = source?.Generation ?? 0;
+        currentScope = source?.ScopeIdentity;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
         ObserveLanguage();
     }
@@ -102,10 +114,13 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             return;
         }
 
+        var generation = source.Generation;
+        var scope = source.ScopeIdentity;
         IsBusy = true;
         try
         {
             var groups = await source.GetAsync(CancellationToken.None);
+            if (!IsCurrent(generation, scope)) return;
             Groups.Clear();
             foreach (var group in groups) Groups.Add(group);
             SelectedGroup = Groups.FirstOrDefault();
@@ -114,23 +129,42 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         }
         catch (Exception)
         {
-            StatusText = Loc.T("KeyVault.Website.LoadFailed");
+            if (IsCurrent(generation, scope)) StatusText = Loc.T("KeyVault.Website.LoadFailed");
         }
         finally
         {
-            IsBusy = false;
+            if (IsCurrent(generation, scope)) IsBusy = false;
         }
     }
 
     public void OnConnectionChanged()
     {
+        var nextGeneration = source?.Generation ?? 0;
+        var nextScope = source?.ScopeIdentity;
+        var changed = nextGeneration != currentGeneration || !ReferenceEquals(nextScope, currentScope);
+        if (!changed && IsSupported)
+        {
+            OnPropertyChanged(nameof(IsSupported));
+            OnPropertyChanged(nameof(IsUnavailable));
+            if (opened && Groups.Count == 0) _ = RefreshAsync();
+            return;
+        }
+
+        currentGeneration = nextGeneration;
+        currentScope = nextScope;
+        IsBusy = false;
         Groups.Clear();
         SelectedGroup = null;
         SelectedAccount = null;
         StatusText = IsSupported ? string.Empty : UnavailableText;
+        OnPropertyChanged(nameof(IsSupported));
+        OnPropertyChanged(nameof(IsUnavailable));
         OnPropertyChanged(nameof(HasGroups));
         OnPropertyChanged(nameof(HasAccounts));
         OnPropertyChanged(nameof(HasSelection));
         if (IsSupported && opened) _ = RefreshAsync();
     }
+
+    private bool IsCurrent(long generation, object? scope) =>
+        source is not null && generation == source.Generation && ReferenceEquals(scope, source.ScopeIdentity);
 }

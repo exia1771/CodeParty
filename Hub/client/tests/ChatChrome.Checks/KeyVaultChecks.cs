@@ -26,7 +26,7 @@ internal static class KeyVaultChecks
         CheckGatewayMapping();
         CheckSettingsIntegration();
         CheckUnavailable();
-        Console.WriteLine("PASS: Key Vault settings maps the shared catalog/commands, previews website accounts by domain with same-domain selection, isolates generation/scope on tenant switch, drops late loads/pages and old save receipts, paginates usage, and clears unsaved credentials on hide while retaining failed retry input");
+        Console.WriteLine("PASS: Key Vault settings maps the shared catalog/commands, previews website accounts by full origin including non-default ports with same-domain selection, isolates website and credential generation/scope on tenant switch, drops late loads/pages and old save receipts, paginates usage, and clears unsaved credentials on hide while retaining failed retry input");
     }
 
     private static void CheckCatalogAndEditor(string? screenshots)
@@ -190,6 +190,10 @@ internal static class KeyVaultChecks
         source.Snapshot = new KeyVaultSnapshot(true, null, [], [], [], [], [], []);
         var model = new KeyVaultViewModel(source, new KeyVaultWebsiteViewModel(websiteSource));
         Pump(model.Websites.OpenAsync());
+        var withPort = new KeyVaultWebsiteGroup("https://example.com:8443",
+            [new KeyVaultWebsiteAccount(Guid.NewGuid(), "端口", null, KeyVaultStatuses.Active, true, 0, null)]);
+        Assert(withPort.DisplayOrigin == "https://example.com:8443" && withPort.DisplayOrigin != model.Websites.Groups[0].DisplayOrigin,
+            "non-default HTTPS port was not visible in the normalized origin");
         Assert(model.Websites.Groups.Count == 2 && model.Websites.SelectedGroup?.Domain == "example.com"
             && model.Websites.HasAccounts && model.Websites.SelectedAccount?.Label == "工作"
             && model.Websites.SelectedAccount.UsernameHint == "work@example.com",
@@ -198,6 +202,20 @@ internal static class KeyVaultChecks
         model.Websites.SelectedGroup = model.Websites.Groups[1];
         Assert(!model.Websites.HasAccounts && model.Websites.SelectedAccount is null,
             "selecting a domain without accounts kept another domain's account selected");
+
+        var oldWebsiteGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        websiteSource.GetGate = oldWebsiteGate;
+        var staleWebsite = model.Websites.RefreshAsync();
+        websiteSource.Generation = 7;
+        websiteSource.ScopeIdentity = new object();
+        websiteSource.Groups = [new KeyVaultWebsiteGroup("https://new.example", [])];
+        websiteSource.GetGate = null;
+        model.Websites.OnConnectionChanged();
+        WaitFor(() => model.Websites.Groups.Count == 1 && model.Websites.Groups[0].DisplayOrigin == "https://new.example", "new website catalog");
+        oldWebsiteGate.SetResult(true);
+        Pump(staleWebsite);
+        Assert(model.Websites.Groups.Count == 1 && model.Websites.Groups[0].DisplayOrigin == "https://new.example",
+            "a late website directory response overwrote the new connection");
 
         model.Websites.SelectedGroup = model.Websites.Groups[0];
         var view = new KeyVaultView { DataContext = model, Width = 584 };
@@ -450,8 +468,16 @@ internal static class KeyVaultChecks
     private sealed class FakeWebsiteSource : IKeyVaultWebsiteSource
     {
         public bool IsSupported => true;
+        public long Generation { get; set; } = 1;
+        public object ScopeIdentity { get; set; } = new();
+        public TaskCompletionSource<bool>? GetGate { get; set; }
         public IReadOnlyList<KeyVaultWebsiteGroup> Groups { get; set; } = [];
-        public Task<IReadOnlyList<KeyVaultWebsiteGroup>> GetAsync(CancellationToken cancellationToken) => Task.FromResult(Groups);
+        public async Task<IReadOnlyList<KeyVaultWebsiteGroup>> GetAsync(CancellationToken cancellationToken)
+        {
+            var gate = GetGate;
+            if (gate is not null) await gate.Task;
+            return Groups;
+        }
     }
 
     private sealed class FakeSource : IKeyVaultSource
