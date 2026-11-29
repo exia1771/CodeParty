@@ -384,12 +384,15 @@ public sealed class TelemetryTests : IClassFixture<ServerTestFixture>
     {
         var (world, run) = await CreateRunAsync();
         var options = fixture.GetService<HarnessHubServerOptions>();
+        var previousFrozen = fixture.Clock.FrozenUtcNow;
         options.TelemetryRateLimitEnabled = true;
         options.TelemetryMaxPerSpanPerSecond = 1;
         options.TelemetryMaxPerConnectorPerSecond = 10;
 
         try
         {
+            fixture.Clock.FrozenUtcNow = fixture.Clock.UtcNow;
+
             await fixture.SendCommandAsync<ReportTelemetryResult>(
                 world.Lead.Client,
                 world.Project.ProjectId,
@@ -410,6 +413,7 @@ public sealed class TelemetryTests : IClassFixture<ServerTestFixture>
         }
         finally
         {
+            fixture.Clock.FrozenUtcNow = previousFrozen;
             options.TelemetryRateLimitEnabled = false;
             options.TelemetryMaxPerSpanPerSecond = 1;
             options.TelemetryMaxPerConnectorPerSecond = 10;

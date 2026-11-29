@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Windows;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Data.Local;
@@ -34,6 +35,7 @@ public partial class App : System.Windows.Application
     private EventWaitHandle? activationEvent;
     private Thread? activationThread;
     private TrayIcon? trayIcon;
+    private MentionAttentionCoordinator? mentionAttention;
     private string clientDirectory = string.Empty;
     private bool exitOnClose;
     private bool explicitExit;
@@ -83,7 +85,6 @@ public partial class App : System.Windows.Application
                 try
                 {
                     trayIcon = new TrayIcon(ShowMainWindow, ExitApplication);
-                    viewModel.UserMentioned += OnUserMentioned;
                 }
                 catch
                 {
@@ -91,6 +92,10 @@ public partial class App : System.Windows.Application
                     trayIcon = null;
                 }
             }
+
+            // Always attach mention attention (taskbar flash + optional tray balloon), even without a tray icon.
+            mentionAttention = new MentionAttentionCoordinator(window, viewModel, NotifyTrayMention, RevealMainWindow);
+            viewModel.UserMentioned += OnUserMentioned;
 
             StartActivationListener();
             // Connect in the background; the window already works (settings, demo) without the service.
@@ -149,20 +154,15 @@ public partial class App : System.Windows.Application
     }
 
     /// <summary>
-    /// A friend's new message mentions the user (“@称呼”, 全部设置 → 我): a tray balloon when no window of the app is active;
-    /// clicking it opens that conversation. The preview is shown to the user only (never logged).
+    /// A friend's new message mentions the user (“@称呼”, 全部设置 → 我): flashes the target conversation window's
+    /// taskbar icon (3 times then steady highlight until activated) and shows a tray balloon when the target
+    /// conversation does not have focus. The preview is shown to the user only (never logged).
     /// </summary>
-    private void OnUserMentioned(GroupViewModel group, MessageItemViewModel message)
-    {
-        if (trayIcon is null || Windows.OfType<Window>().Any(window => window.IsActive)) return;
-        var preview = message.Body.ReplaceLineEndings(" ").Trim();
-        if (preview.Length > 80) preview = preview[..80] + "…";
-        trayIcon.NotifyMention(Loc.F("Host.0003", message.AuthorName, group.Name), preview, () =>
-        {
-            RevealMainWindow(restoreLastChat: false);
-            if (MainWindow?.DataContext is MainWindowViewModel model && model.SelectedGroup != group) model.SelectedGroup = group;
-        });
-    }
+    private void OnUserMentioned(GroupViewModel group, MessageItemViewModel message) =>
+        mentionAttention?.HandleMention(group, message);
+
+    private void NotifyTrayMention(string title, string preview, Action onClick) =>
+        trayIcon?.NotifyMention(title, preview, onClick);
 
     private void ShowMainWindow() => RevealMainWindow(restoreLastChat: true);
 
@@ -297,6 +297,8 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs eventArgs)
     {
+        mentionAttention?.Dispose();
+        mentionAttention = null;
         trayIcon?.Dispose();
         trayIcon = null;
         activationEvent?.Dispose();
@@ -318,6 +320,8 @@ public partial class App : System.Windows.Application
     /// <summary>Closing the client only drops its connection (and desktop session); the service keeps running.</summary>
     private async void OnMainWindowClosed(object? sender, EventArgs eventArgs)
     {
+        mentionAttention?.Dispose();
+        mentionAttention = null;
         trayIcon?.Dispose();
         trayIcon = null;
         try

@@ -47,6 +47,10 @@ public sealed class MessageItemViewModel : ChatItemViewModel
 
     public bool IsMine => Author is null;
 
+    // Attention events must identify the message's actual branch, not whichever branch happens to be on screen.
+    internal bool HasAttentionBranch { get; set; }
+    internal Guid? AttentionBranchId { get; set; }
+
     public override bool CanReply => true;
 
     /// <summary>Replies inside a thread cannot be replied to again (threads are one level deep).</summary>

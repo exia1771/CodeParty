@@ -86,8 +86,8 @@ public partial class ChatView : UserControl
 
     private void OnOpenBrowserPreviews(object sender, RoutedEventArgs args)
     {
-        if (ObservedGroup is { ProjectId: { } projectId, Branches: { ViewedBranchId: { } branchId } branches } group
-            && branches.SupportsBrowserPreviews)
+        if ((DataContext as IChatHost)?.IsBrowserUseEnabled == true
+            && ObservedGroup is { ProjectId: { } projectId, Branches: { ViewedBranchId: { } branchId, SupportsBrowserPreviews: true } branches } group)
             Preview.BrowserPreviewWindow.Open(branches.BrowserPreviewGateway, projectId, branchId,
                 group.HeaderTitle, Window.GetWindow(this));
     }
@@ -204,19 +204,29 @@ public partial class ChatView : UserControl
         {
             PropertyChangedEventManager.RemoveHandler(tileHost, OnTileHostChanged, nameof(IChatHost.IsTilesVisible));
             PropertyChangedEventManager.RemoveHandler(tileHost, OnTileHostChanged, nameof(IChatHost.ShowsTilesToggle));
+            PropertyChangedEventManager.RemoveHandler(tileHost, OnTileHostChanged, nameof(IChatHost.IsBrowserUseEnabled));
         }
         tileHost = DataContext as INotifyPropertyChanged;
         if (tileHost is not null)
         {
             PropertyChangedEventManager.AddHandler(tileHost, OnTileHostChanged, nameof(IChatHost.IsTilesVisible));
             PropertyChangedEventManager.AddHandler(tileHost, OnTileHostChanged, nameof(IChatHost.ShowsTilesToggle));
+            PropertyChangedEventManager.AddHandler(tileHost, OnTileHostChanged, nameof(IChatHost.IsBrowserUseEnabled));
         }
         var host = DataContext as IChatHost;
         PanelToggleButton.Visibility = host?.ShowsTilesToggle == true ? Visibility.Visible : Visibility.Collapsed;
         UpdatePanelToggle();
+        UpdateBrowserPreviewButton();
     }
 
     private void OnTileHostChanged(object? sender, PropertyChangedEventArgs args) => SyncPanelToggle();
+
+    private void UpdateBrowserPreviewButton()
+    {
+        var enabled = (DataContext as IChatHost)?.IsBrowserUseEnabled == true
+            && ObservedGroup?.Branches?.SupportsBrowserPreviews == true;
+        BrowserPreviewButton.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     private void UpdatePanelToggle()
     {
@@ -287,6 +297,7 @@ public partial class ChatView : UserControl
     {
         ObserveBranches(ObservedGroup);
         RefreshWebDraftScope();
+        UpdateBrowserPreviewButton();
     }
 
     public static readonly DependencyProperty SearchProperty = DependencyProperty.Register(
@@ -475,6 +486,7 @@ public partial class ChatView : UserControl
         composerSendCommand.RaiseCanExecuteChanged();
         ObserveBranches(next);
         RefreshWebDraftScope();
+        UpdateBrowserPreviewButton();
         ObserveAttachmentItems(next?.Composer.Items);
         if (FindAttachmentScroller() is { } scroller) scroller.ScrollToHorizontalOffset(0);
         ScheduleAttachmentStripUpdate();

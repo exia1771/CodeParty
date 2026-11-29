@@ -125,6 +125,7 @@ public sealed partial class MainWindowViewModel
         if (source.ExtensionsLoaded) view.SetAvailableExtensions(source.AvailableExtensions);
         // A branch window shares the conversation's service generation; read the same handshake value.
         view.Composer.ApplyLimit(gateway.AttachmentsPerMessageLimit);
+        view.UserMentioned += message => UserMentioned?.Invoke(view, message);
         view.BranchReadChanged += (readBranch, seq) =>
         {
             if (readBranch == branchId && HasVisiblePopOut(view) && live.TryGetValue(view, out var entry) && entry.Connection.IsLoaded)

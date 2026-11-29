@@ -2,6 +2,7 @@ using HarnessHub.Application.Abstractions;
 using HarnessHub.Application.Errors;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Decisions;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Serialization;
 using HarnessHub.Domain;
 using System.Text.Json;
@@ -112,11 +113,27 @@ public sealed partial class DecisionService
             RequireVersion(command.ExpectedVersion, existing?.Version ?? 0);
             if (command.Mode is not ("merge" or "replace"))
                 throw Fail.Validation("Import mode must be merge or replace.", "mode");
-            var rules = command.Mode == "merge" ? ReadRules(existing?.RulesJson).ToList() : [];
+            var existingRules = ReadRules(existing?.RulesJson);
+            var presetRules = ReadRules(preset.RulesJson);
+            if (!DecisionClientCapabilityContext.SupportsRuleTargets)
+            {
+                if (command.Mode == "replace" && existingRules.Any(rule => rule.AgentId == Guid.Empty))
+                {
+                    throw new BusinessException(BusinessErrorCodes.UnsupportedCapability,
+                        "This group has free-text friend targets that cannot be overwritten by an older desktop client. Upgrade the desktop client before replacing rules.");
+                }
+
+                if (presetRules.Any(rule => rule.AgentId == Guid.Empty))
+                {
+                    throw new BusinessException(BusinessErrorCodes.UnsupportedCapability,
+                        "This preset contains free-text friend targets. Upgrade the desktop client before importing it.");
+                }
+            }
+            var rules = command.Mode == "merge" ? existingRules.ToList() : [];
             var existingKeys = rules.Select(rule => rule.TaskText.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var added = 0;
             var skipped = 0;
-            foreach (var entry in ReadRules(preset.RulesJson))
+            foreach (var entry in presetRules)
             {
                 if (!existingKeys.Add(entry.TaskText.Trim())) { skipped++; continue; }
                 rules.Add(entry with { Id = Guid.NewGuid() });
@@ -179,6 +196,13 @@ public sealed partial class DecisionService
     {
         if (drafts is null || drafts.Count > DecisionContract.MaxRules)
             throw Fail.Validation("Too many Decision rules.", "rules");
+        if (!DecisionClientCapabilityContext.SupportsRuleTargets
+            && (previous.Any(rule => rule.AgentId == Guid.Empty)
+                || drafts.Any(draft => draft is not null && (draft.AgentId == Guid.Empty || draft.TargetText is not null))))
+        {
+            throw new BusinessException(BusinessErrorCodes.UnsupportedCapability,
+                "This rule set contains free-text friend targets. Upgrade the desktop client before editing it.");
+        }
         var previousById = previous.ToDictionary(rule => rule.Id);
         var ids = new HashSet<Guid>();
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -193,10 +217,27 @@ public sealed partial class DecisionService
             if (draft.Id != Guid.Empty && old is null)
                 throw Fail.Validation("The rule id does not belong to this rule set; use an empty id for new rows.", "rules");
             if (!ids.Add(ruleId)) throw Fail.Validation("Duplicate rule id.", "rules");
-            // Preserve a previously imported/removed target without allowing new arbitrary identities.
-            if ((old is null || old.AgentId != draft.AgentId) && scope.State(draft.AgentId).State != "available")
-                throw Fail.Validation("Select a friend available in this rule scope.", "agent_id");
-            result.Add(new DecisionRuleDraft { Id = ruleId, TaskText = taskText, AgentId = draft.AgentId });
+            if (draft.AgentId == Guid.Empty)
+            {
+                var targetText = RequiredText(draft.TargetText, "target_text", DecisionContract.MaxTargetTextChars);
+                if (scope.TryMatchUniqueAvailable(targetText, out var matchedAgentId))
+                {
+                    result.Add(new DecisionRuleDraft { Id = ruleId, TaskText = taskText, AgentId = matchedAgentId });
+                }
+                else
+                {
+                    result.Add(new DecisionRuleDraft { Id = ruleId, TaskText = taskText, AgentId = Guid.Empty, TargetText = targetText });
+                }
+            }
+            else
+            {
+                if (draft.TargetText is not null)
+                    throw Fail.Validation("A rule cannot specify both agent_id and target_text.", "target_text");
+                // Preserve a previously imported/removed target without allowing new arbitrary identities.
+                if ((old is null || old.AgentId != draft.AgentId) && scope.State(draft.AgentId).State != "available")
+                    throw Fail.Validation("Select a friend available in this rule scope.", "agent_id");
+                result.Add(new DecisionRuleDraft { Id = ruleId, TaskText = taskText, AgentId = draft.AgentId });
+            }
         }
         return result.ToArray();
     }
@@ -212,7 +253,7 @@ public sealed partial class DecisionService
                     return new DecisionPresetSummary
                     {
                         PresetId = row.Id, Name = row.Name, Version = row.Version, RuleCount = rules.Length,
-                        InvalidRuleCount = rules.Count(rule => scope.State(rule.AgentId).State != "available")
+                        InvalidRuleCount = rules.Count(rule => rule.AgentId == Guid.Empty || scope.State(rule.AgentId).State != "available")
                     };
                 }).ToArray()
         };
@@ -235,6 +276,19 @@ public sealed partial class DecisionService
     private static DecisionRuleView[] RulesView(IEnumerable<DecisionRuleDraft> rules, CandidateScope scope)
         => rules.Select(rule =>
         {
+            if (rule.AgentId == Guid.Empty)
+            {
+                return new DecisionRuleView
+                {
+                    Id = rule.Id,
+                    TaskText = rule.TaskText,
+                    AgentId = Guid.Empty,
+                    AgentDisplayName = rule.TargetText,
+                    TargetText = rule.TargetText,
+                    AgentState = "unbound"
+                };
+            }
+
             var (state, name) = scope.State(rule.AgentId);
             return new DecisionRuleView
             {
@@ -280,5 +334,21 @@ public sealed partial class DecisionService
             .Select(agent => new DecisionAgentOption(agent.Id, agent.Name,
                 clones.ContainsKey(agent.Id) || (members?.GetValueOrDefault(agent.Id)?.ScopeBranchId is not null)))
             .ToArray();
+
+        public bool TryMatchUniqueAvailable(string targetText, out Guid agentId)
+        {
+            var matches = Options
+                .Where(option => string.Equals(option.DisplayName.Trim(), targetText, StringComparison.OrdinalIgnoreCase))
+                .Take(2)
+                .ToArray();
+            if (matches.Length == 1)
+            {
+                agentId = matches[0].AgentId;
+                return true;
+            }
+
+            agentId = Guid.Empty;
+            return false;
+        }
     }
 }

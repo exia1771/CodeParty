@@ -44,6 +44,38 @@ using HarnessHub.Contracts.Telemetry;
 /// </summary>
 internal static partial class ConversationBranchChecks
 {
+    internal static void CheckMentionEventDelivery()
+    {
+        using var hub = new BranchHub();
+        hub.UserCallName = "Exia";
+        var group = new GroupViewModel("合成通知群", "", [], [], new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+        { ProjectId = hub.ProjectId };
+        using var attention = new IncomingMentionReader(hub.Gateway, Dispatcher.CurrentDispatcher, candidate => ReferenceEquals(candidate, group));
+        var alerts = new List<MessageItemViewModel>();
+        group.UserMentioned += alerts.Add;
+        // The watcher was stopped at cursor zero; this message arrived before the live snapshot.
+        hub.EmitFriendMessage("小岚", hub.B2, "@Exia watcher 交接期间");
+        using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { },
+            incomingMention: attention.Enqueue, attentionReplayAfter: 0);
+        Pump(connection.StartAsync());
+        WaitFor(() => alerts.Count == 1, "watcher-to-live new mention during snapshot handoff");
+        Assert(alerts[0].AttentionBranchId == hub.B2, "handoff replay lost actual branch");
+        alerts.Clear();
+        var hidden = hub.B2;
+        var viewed = group.Branches!.ViewedBranchId;
+        if (hidden == viewed) hidden = hub.B3;
+        connection.SetBackground(true);
+        hub.EmitFriendMessage("小岚", hidden, "@Exia 后台分支线程回复", reply: true);
+        WaitFor(() => alerts.Count == 1, "live background hidden-branch reply mention");
+        Assert(alerts[0].HasAttentionBranch && alerts[0].AttentionBranchId == hidden && alerts[0].IsReply,
+            "actual incoming message source branch/reply was lost in attention pipeline");
+        Assert(group.Branches.ViewedBranchId == viewed, "incoming mention unexpectedly switched the displayed branch");
+        hub.EmitFriendMessage("小岚", hidden, "普通消息不提醒");
+        hub.EmitFriendMessage("小岚", hidden, "@Exia 后台分支主楼");
+        WaitFor(() => alerts.Count == 2, "live background hidden-branch top-level mention");
+        Assert(alerts.All(message => message.AttentionBranchId == hidden), "attention used displayed instead of source branch");
+    }
+
     public static void Run(string? screenshots)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
@@ -1909,6 +1941,7 @@ internal static partial class ConversationBranchChecks
                 nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
                 nameof(IQueryService.GetSnapshotAsync) => Task.FromResult(Snapshot()),
                 nameof(IQueryService.GetMessagesAsync) => Task.FromResult(Page()),
+                nameof(IQueryService.GetMessageAsync) => Task.FromResult(Messages.Values.SelectMany(items => items).Single(message => message.MessageId == (Guid)args![1]!)),
                 nameof(IQueryService.GetBranchMessagesAsync) => ReadBranchPage((Guid)args![1]!),
                 nameof(IQueryService.GetConversationBranchesAsync) => ReadBranchList(),
                 nameof(IQueryService.SearchMessagesAsync) => Task.FromResult(Search()),
@@ -2686,11 +2719,16 @@ internal static partial class ConversationBranchChecks
         public Guid Agent(string name) => members.Single(member => member.Name == name).AgentId;
 
         /// <summary>A friend's line lands in <paramref name="branch"/> (message.created carries author_agent_id and branch_id).</summary>
-        public void EmitFriendMessage(string name, Guid branch)
+        public void EmitFriendMessage(string name, Guid branch, string? body = null, bool reply = false)
         {
-            var message = Message(branch, $"固定好友在{Branches.Single(item => item.BranchId == branch).Title}的新消息", DateTimeOffset.UtcNow) with { AuthorAgentId = Agent(name) };
+            var message = Message(branch, body ?? $"固定好友在{Branches.Single(item => item.BranchId == branch).Title}的新消息", DateTimeOffset.UtcNow) with { AuthorAgentId = Agent(name), AuthorName = name };
+            if (reply)
+            {
+                var root = Messages[branch].First();
+                message = message with { ThreadId = root.MessageId, ParentMessageId = root.MessageId };
+            }
             Messages[branch].Add(message);
-            Emit("message.created", message.MessageId, $"{{\"author_agent_id\":\"{Agent(name)}\",\"branch_id\":\"{branch}\"}}");
+            Emit("message.created", message.MessageId, JsonSerializer.Serialize(new { author_agent_id = Agent(name), branch_id = branch, message_id = message.MessageId, thread_id = message.ThreadId }));
         }
 
         /// <summary>Another window deleted a branch.</summary>
@@ -2742,6 +2780,8 @@ internal static partial class ConversationBranchChecks
             AuthorName = "我", Excerpt = message.Body, MatchStart = message.Body.IndexOf(keyword, StringComparison.Ordinal), MatchLength = keyword.Length
         };
 
+        public string? UserCallName { get; set; }
+
         private ProjectSnapshotView Snapshot()
         {
             List<MemberView> copy;
@@ -2751,7 +2791,7 @@ internal static partial class ConversationBranchChecks
                 Project = new ProjectView
                 {
                     ProjectId = ProjectId, TeamId = Guid.NewGuid(), Name = "合成分支群", ConversationKind = ConversationKinds.Group, Version = 1, DispatchPaused = false,
-                    CreatedAt = start, ActiveBranchId = Active, BranchRevision = Revision
+                    CreatedAt = start, ActiveBranchId = Active, BranchRevision = Revision, UserCallName = UserCallName
                 },
                 Members = copy, RecentMessages = [], Tasks = [], ActiveRuns = [],
                 Usage = new UsageSummaryView { Scope = UsageScopes.Project, CostByCurrency = [], InputTokens = Metric(), OutputTokens = Metric(), TotalTokens = Metric() },

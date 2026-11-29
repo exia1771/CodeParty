@@ -465,6 +465,31 @@ public sealed class ReceiverExtensionsTests(ServerTestFixture fixture) : IClassF
         Assert.Equal("path", invalid.Details?["field"]);
     }
 
+    [Fact]
+    public async Task Archived_friend_and_revoked_connector_are_rejected_with_localized_message()
+    {
+        var route = await RouteAsync();
+        await AcceptSyncAsync(route, Catalog());
+
+        // Archiving the friend keeps its connector unrevoked by design, yet extension/skill reads still enforce TokenRevoked.
+        var agentId = route.World.Developer.Agent.AgentId;
+        var version = route.World.Developer.Agent.Version;
+        await Admin.UpdateAgentAsync(agentId, new UpdateAgentCommand { Archived = true, ExpectedVersion = version }, fixture.Options());
+        var extError = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.GetReceiverExtensionsAsync(route.ConnectorId));
+        Assert.Equal(BusinessErrorCodes.TokenRevoked, extError.Code);
+        var skillError = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.GetReceiverSkillRequestsAsync(route.ConnectorId));
+        Assert.Equal(BusinessErrorCodes.TokenRevoked, skillError.Code);
+
+        // Localized zh-CN error copy translates the server message instead of returning raw English.
+        Assert.Equal("该接入端或好友已停用。", HarnessHub.Application.Localization.ServerText.LocalizeError(extError.Message, "zh-CN"));
+
+        // Restoring the friend and revoking the connector still rejects reads with TokenRevoked.
+        await Admin.UpdateAgentAsync(agentId, new UpdateAgentCommand { Archived = false, ExpectedVersion = version + 1 }, fixture.Options());
+        await Admin.RevokeConnectorAsync(route.ConnectorId, fixture.Options());
+        var revokedError = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.GetReceiverExtensionsAsync(route.ConnectorId));
+        Assert.Equal(BusinessErrorCodes.TokenRevoked, revokedError.Code);
+    }
+
     private async Task<ReceiverSkillRequestsView> PendingSkillsAsync(Route route)
     {
         using var json = await fixture.GetJsonAsync(route.Client,

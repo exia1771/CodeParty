@@ -14,7 +14,8 @@ public sealed class LabPreferencesStore(string dataDirectory)
     public const string FileName = "client-labs.json";
 
     public sealed record Preferences(
-        [property: JsonPropertyName("decision_api_enabled")] bool DecisionApiEnabled = false);
+        [property: JsonPropertyName("decision_api_enabled")] bool DecisionApiEnabled = false,
+        [property: JsonPropertyName("browser_use_enabled")] bool BrowserUseEnabled = false);
 
     public string FilePath { get; } = Path.Combine(dataDirectory, FileName);
 
@@ -29,6 +30,9 @@ public sealed class LabPreferencesStore(string dataDirectory)
 
     public Task SaveDecisionApiEnabledAsync(bool enabled) =>
         UpdateAsync(preferences => preferences with { DecisionApiEnabled = enabled });
+
+    public Task SaveBrowserUseEnabledAsync(bool enabled) =>
+        UpdateAsync(preferences => preferences with { BrowserUseEnabled = enabled });
 
     public Task UpdateAsync(Func<Preferences, Preferences> change)
     {

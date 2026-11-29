@@ -17,6 +17,7 @@ C# DTO 位于 `shared/HarnessHub.Contracts/Decisions/`，使用既有 HarnessJso
 | GetDecisionProviderCatalogAsync | 本租户目录 version、active_provider_id（可空）、types、providers；enabled 从 active 指针派生 |
 | SaveDecisionProviderAsync | provider_id 为空新建，非空编辑；expected_version、draft；返回完整目录 |
 | SetActiveDecisionProviderAsync | provider_id 为 null 全停；expected_version；一次事务原子切换，返回目录 |
+| DeleteDecisionProviderAsync | provider_id、expected_version；事务内删除目标 Provider 及其密文凭据；若正处于激活态则原子清空 active_provider_id（不自动切换其他 Provider），返回最新目录；经 `meta.ui_capabilities` 宣告 `decision-provider-delete/1` |
 | TestDecisionProviderAsync | 已存 provider_id 或含 draft 的临时配置；返回 ok/error_kind/elapsed_ms/message/usage，不保存、不启停 |
 | GetDecisionPresetsAsync(teamId) | 命名预设摘要、规则数、无效数、团队可选好友 |
 | GetDecisionPresetAsync(teamId,presetId) | 详情、规则、版本和候选 |
@@ -35,11 +36,16 @@ Provider 类型描述（type_key、display_name、experimental、documentation_u
 
 ## 3. 规则、成员与代理
 
-一套预设在团队内有唯一名称（去首尾空白、不区分大小写），规则为 `{id, task_text, agent_id}`。新规则使用空 UUID，服务生成稳定 ID。每规则集最多 256 行，同一任务键去首尾空白后不区分大小写唯一。全局候选是非归档且非临时分支克隆的常驻团队好友。群规则以 project_id 保存，读取时按明确 branch_id 投影；当前分支可显式选择临时好友。使用团队级 AgentId，不用 MembershipId 或显示名；好友改名实时解析，移除后重新加入同一 AgentId 可恢复可用。
+一套预设在团队内有唯一名称（去首尾空白、不区分大小写），规则为 `{id, task_text, agent_id, target_text?}`。新规则使用空 UUID，服务生成稳定 ID。每规则集最多 256 行，同一任务键去首尾空白后不区分大小写唯一。全局候选是非归档且非临时分支克隆的常驻团队好友。群规则以 project_id 保存，读取时按明确 branch_id 投影；当前分支可显式选择临时好友。使用团队级 AgentId，不用 MembershipId 或显示名；好友改名实时解析，移除后重新加入同一 AgentId 可恢复可用。
 
-状态 `available / archived / not_in_project / not_in_branch / unknown` 由服务计算，和路由使用同一候选解析。不可用规则保留（已有同一规则/好友绑定可编辑文本），不允许任意新增不可用好友。删除分支后拒绝该分支查询/调用；已退役克隆不参与路由。
+- **自由文本推荐好友与能力协商（`decision-rule-targets/1`）**：服务在 `meta.ui_capabilities` 额外宣告 `decision-rule-targets/1`，桌面端经 `X-HarnessHub-Decision-Rule-Targets: 1` 请求头声明支持。规则目标为互斥二选一：
+  - 显式选择好友：`agent_id != 00000000-0000-0000-0000-000000000000` 且 `target_text` 省略（null），保留精确 ID 语义，不因重名好友改绑。
+  - 自由文本目标：`agent_id == 00000000-0000-0000-0000-000000000000` 且提供 `target_text`（1–100 字符、无控制字符）。保存时仅在当前作用域的 `available` 候选中按去首尾空白、忽略大小写精确匹配：恰好唯一匹配 1 位有效好友时安全解析为该 `agent_id` 并清除 `target_text`；0 匹配或重名歧义时原样保存为未绑定提示（`agent_state = "unbound"`、`agent_display_name = target_text`），不伪造好友、不绕过候选范围，且**永不进入 `decision_route` 候选或推荐结果**。
+- **旧版兼容**：未携带 `X-HarnessHub-Decision-Rule-Targets: 1` 的旧客户端读取时，服务端省略 `target_text` 并将 `"unbound"` 降级为 `"unknown"`（保留 `agent_display_name`），满足旧端严格 `UnmappedMemberHandling.Disallow`；旧客户端试图保存已包含自由文本规则的规则集、提交 `agent_id == Guid.Empty`，或在导入预设时导入含自由文本的预设（`merge`/`replace`）或以 `replace` 覆盖已有自由文本群规则时，服务端均以 `UNSUPPORTED_CAPABILITY` 拒绝，防止未知导入或覆盖丢失。新版客户端连旧 Hub（无 `decision-rule-targets/1`）时不发送 `target_text`。
 
-导入是事务内复制，merge 默认只添加不存在的任务键，保留本群同键；replace 整份复制。复制独立于源预设版本之后的变更，源/目标写入均用版本检查。群规则写入发 `decision.routing_rules.changed` 项目事件，只含版本，不发给好友作为任务/消息。全局目录在打开/重连/写入刷新，不新增租户级 SSE。
+状态 `available / archived / not_in_project / not_in_branch / unbound / unknown` 由服务计算，和路由使用同一候选解析。不可用与未绑定规则保留（已有同一规则/好友绑定可编辑文本），不允许任意新增不可用好友。删除分支后拒绝该分支查询/调用；已退役克隆不参与路由。
+
+导入是事务内复制，merge 默认只添加不存在的任务键，保留本群同键；replace 整份复制，未绑定自由文本原样保留。复制独立于源预设版本之后的变更，源/目标写入均用版本检查。群规则写入发 `decision.routing_rules.changed` 项目事件，只含版本，不发给好友作为任务/消息。全局目录在打开/重连/写入刷新，不新增租户级 SSE。
 
 客户端代理仍为本机 connection.json / DesktopProxyOptions，抽出 UI 入口但不改变持久化或 loopback 直连行为；服务端代理独立，复用 `Contracts.Network.HttpProxyAddress.TryNormalize` 地址检查，直接指定 direct 或 HTTP host:port，不读取环境代理、不隐式直连回落。Provider 选择继承服务端代理或直连，不能将客户端 localhost 代理自动复制去远端 Hub。独立传输保持 TLS 校验、禁止重定向、总体超时与 4 MiB 响应限制。
 
@@ -84,4 +90,4 @@ Route 合并同一好友的有效规则，以内部别名与工作描述而非�
 - 桌面客户端在全部设置 → **实验室**提供本地持久化的 `Decision API` 开关（存于本机应用数据目录 `client-labs.json`，默认关闭，不影响其他端与远端配置）。
 - 开关关闭或所连 Hub 未声明 `decision-api/1` 时：隐藏左侧 Decision 导航与搜索结果、隐藏聊天工具栏的群聊 Decision 规则按钮，并在网络设置中隐藏仅用于 Decision 的服务端出站代理卡片；**本机连接代理**始终保留可用。
 - 关闭实验室开关仅隐藏桌面入口，不删除已保存的 Provider/预设/群规则/服务端代理配置，也不自动停用服务端已激活的 Provider。
-- Provider 新建/编辑弹窗中的类型下拉由服务端 `Catalog.Types` 动态驱动，不支持删除 Provider（沿用单活启停契约）。
+- Provider 新建/编辑弹窗中的类型下拉由服务端 `Catalog.Types` 动态驱动；当服务端宣告 `decision-provider-delete/1` 时，Provider 列表支持行内二次确认删除（与预设列表一致），旧版 Hub 下隐藏删除入口并拒绝猜测调用。

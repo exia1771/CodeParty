@@ -494,6 +494,57 @@
         </Setter>
     </Style>
 
+    <!-- 主题感知可编辑下拉建议框：允许自由输入文本，下拉候选仅作建议，无弹出动画，浅/深色光标与聚焦描边与 FormTextBox 对齐 -->
+    <Style x:Key="Secondary.EditableComboBox" TargetType="ComboBox">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="Padding" Value="6,2" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="IsEditable" Value="True" />
+        <Setter Property="IsTextSearchEnabled" Value="False" />
+        <Setter Property="StaysOpenOnEdit" Value="True" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="ItemContainerStyle" Value="{DynamicResource Secondary.ComboBoxItem}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBox">
+                    <Grid MinHeight="{TemplateBinding MinHeight}">
+                        <!-- Use exactly the normal single-line input template, not nested padded chrome.
+                             The editable part owns the border and focus state so its text host has a full line. -->
+                        <TextBox x:Name="PART_EditableTextBox" Style="{DynamicResource FormTextBox}"
+                                 Background="{TemplateBinding Background}"
+                                 Foreground="{TemplateBinding Foreground}"
+                                 FontFamily="{TemplateBinding FontFamily}"
+                                 FontSize="{TemplateBinding FontSize}"
+                                 Padding="{TemplateBinding Padding}" MinHeight="{TemplateBinding MinHeight}"
+                                 Height="32" VerticalAlignment="Center" VerticalContentAlignment="Center"
+                                 HorizontalContentAlignment="Left" IsReadOnly="{TemplateBinding IsReadOnly}"
+                                 Focusable="True" MaxLength="100" />
+                        <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
+                               AllowsTransparency="True" Focusable="False" PopupAnimation="None">
+                            <Border Margin="0,4,0,0" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                    CornerRadius="7" Background="{DynamicResource Brush.Surface.Card}"
+                                    BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1" Padding="2">
+                                <ScrollViewer SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
+                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                                </ScrollViewer>
+                            </Border>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.55" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- 通用分段切换项样式（通过 ContentPresenter 显示，由调用端决定 DisplayMemberPath / ItemTemplate / UIA 名称） -->
     <Style x:Key="Secondary.SegmentedListItem" TargetType="ListBoxItem">
         <Setter Property="Cursor" Value="Hand" />

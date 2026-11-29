@@ -49,6 +49,7 @@ public partial class MainWindow : Window
         ["overview"] = "Shell.0126"
     };
     private readonly HashSet<string> pendingDialogs = [];
+    private readonly Dictionary<string, Window> preferredDialogOwners = new(StringComparer.Ordinal);
 
     public MainWindow(MainWindowViewModel viewModel)
     {
@@ -157,6 +158,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             pendingDialogs.Clear();
+            preferredDialogOwners.Clear();
             foreach (var window in dialogWindows.Values.ToList())
             {
                 window.ForceClose();
@@ -317,14 +319,41 @@ public partial class MainWindow : Window
         };
         window.Activated += (_, _) => viewModel.NotePopOutOpened(group);
         window.Closing += (_, _) => viewModel.SaveLastChatWindow();
+        void OnGroupSettingsRequested() => preferredDialogOwners["group-settings"] = window;
+        context.GroupSettingsRequested += OnGroupSettingsRequested;
         window.Closed += (_, _) =>
         {
+            context.GroupSettingsRequested -= OnGroupSettingsRequested;
+            if (preferredDialogOwners.TryGetValue("group-settings", out var preferred) && ReferenceEquals(preferred, window))
+            {
+                preferredDialogOwners.Remove("group-settings");
+            }
             chatWindows.Remove(group);
             viewModel.DetachPopOut(context);
         };
         chatWindows[group] = window;
+        ChatWindowOpened?.Invoke(window);
         window.Show();
     }
+
+    internal bool IsClosed => isClosed;
+
+    internal IReadOnlyCollection<ChatWindow> OpenChatWindows => chatWindows.Values;
+
+    internal Shell.DialogHostWindow? FindOpenDialogWindow(string key) =>
+        dialogWindows.TryGetValue(key, out var window) ? window : null;
+
+    internal event Action<ChatWindow>? ChatWindowOpened;
+
+    internal ChatWindow? FindOpenChatWindow(GroupViewModel group) =>
+        chatWindows.TryGetValue(group, out var window) ? window : null;
+
+    internal ChatWindow? FindOpenBranchWindow(Guid projectId, Guid branchId) =>
+        chatWindows.Values.FirstOrDefault(window =>
+            !window.IsClosed
+            && window.ViewModel.SelectedGroup is { IsBranchView: true, ProjectId: { } p, PinnedBranchId: { } b }
+            && p == projectId
+            && b == branchId);
 
     public Task RestoreLastChatWindowAsync() => viewModel.ReopenLastPopOutAsync();
 
@@ -650,6 +679,7 @@ public partial class MainWindow : Window
         if (!getIsOpen())
         {
             pendingDialogs.Remove(key);
+            preferredDialogOwners.Remove(key);
             if (dialogWindows.Remove(key, out var closing))
             {
                 closing.ForceClose();
@@ -660,6 +690,14 @@ public partial class MainWindow : Window
 
         if (dialogWindows.TryGetValue(key, out var existing))
         {
+            if (preferredDialogOwners.Remove(key, out var preferred)
+                && !modal
+                && IsUsableDialogOwner(preferred)
+                && !ReferenceEquals(existing.Owner, preferred))
+            {
+                existing.Owner = preferred;
+            }
+
             if (existing.WindowState == WindowState.Minimized)
             {
                 existing.WindowState = WindowState.Normal;
@@ -675,8 +713,12 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
         {
             pendingDialogs.Remove(key);
-            if (isClosed || !getIsOpen() || dialogWindows.ContainsKey(key)) return;
-            var owner = modal ? ActiveModalOwner() : this;
+            if (isClosed || !getIsOpen() || dialogWindows.ContainsKey(key))
+            {
+                preferredDialogOwners.Remove(key);
+                return;
+            }
+            var owner = ResolveDialogOwner(key, modal);
             var (view, focus) = create();
             var window = CreateDialogHost(key, owner, title, view, width, height, minWidth, minHeight, canClose, onUserClose, focus);
             window.ShowInTaskbar = !modal;
@@ -686,13 +728,33 @@ public partial class MainWindow : Window
         });
     }
 
-    private Window ActiveModalOwner() =>
-        (Window?)dialogWindows.Values.FirstOrDefault(window => window.IsVisible && window.IsActive && window.WindowState != WindowState.Minimized)
-            ?? this;
+    private Window? ResolveDialogOwner(string key, bool modal)
+    {
+        if (modal)
+        {
+            preferredDialogOwners.Remove(key);
+            return ActiveModalOwner();
+        }
+
+        if (preferredDialogOwners.Remove(key, out var preferred) && IsUsableDialogOwner(preferred))
+        {
+            return preferred;
+        }
+
+        return IsUsableDialogOwner(this) ? this : null;
+    }
+
+    private static bool IsUsableDialogOwner(Window? candidate) =>
+        candidate is { IsLoaded: true, IsVisible: true, WindowState: not WindowState.Minimized };
+
+    private Window? ActiveModalOwner() =>
+        (Window?)dialogWindows.Values.FirstOrDefault(window => IsUsableDialogOwner(window) && window.IsActive)
+            ?? (Window?)chatWindows.Values.FirstOrDefault(window => !window.IsClosed && IsUsableDialogOwner(window) && window.IsActive)
+            ?? (IsUsableDialogOwner(this) ? this : null);
 
     private Shell.DialogHostWindow CreateDialogHost(
         string key,
-        Window owner,
+        Window? owner,
         string title,
         UIElement view,
         double width,

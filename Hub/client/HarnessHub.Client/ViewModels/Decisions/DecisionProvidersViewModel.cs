@@ -4,6 +4,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Decisions;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Decisions;
@@ -11,25 +12,27 @@ namespace HarnessHub.Client.ViewModels.Decisions;
 /// <summary>
 /// 全部设置 → Decision API → Provider: the tenant's provider catalog. Only one provider is active at a time; the switch
 /// is one server transaction (<see cref="SetActiveDecisionProviderCommand"/>) that returns the whole catalog, so this
-/// page never stops one and starts another in two calls. Creating and editing happen in a separate window.
+/// page never stops one and starts another in two calls. Creating and editing happen in a separate window; deleting asks
+/// for inline confirmation on the card when the connected Hub advertises <see cref="DecisionContract.ProviderDeleteCapability"/>.
 /// </summary>
 public sealed class DecisionProvidersViewModel : ObservableObject
 {
     private readonly ServiceGateway gateway;
     private readonly List<DecisionProviderEditorViewModel> editors = [];
     private DecisionProviderCatalogView? catalog;
-    private bool opened, loading, switching;
-    private long epoch;
+    private bool opened, loading, switching, deleting;
+    private long epoch, mutationEpoch, connectionGeneration;
     private string? error;
 
     public DecisionProvidersViewModel(ServiceGateway gateway)
     {
         this.gateway = gateway;
-        NewCommand = new RelayCommand(() => OpenEditor(null), () => catalog is { Types.Count: > 0 } && !loading);
-        RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => opened && !loading && IsSupported);
-        DeactivateAllCommand = new RelayCommand(() => _ = SetActiveAsync(null), () => catalog?.ActiveProviderId is not null && !switching);
+        connectionGeneration = gateway.Generation;
+        NewCommand = new RelayCommand(() => OpenEditor(null), () => catalog is { Types.Count: > 0 } && !loading && !IsBusy);
+        RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => opened && !loading && !IsBusy && IsSupported);
+        DeactivateAllCommand = new RelayCommand(() => _ = SetActiveAsync(null), () => catalog?.ActiveProviderId is not null && !IsBusy);
         DismissErrorCommand = new RelayCommand(() => Error = null);
-        ShowTypePickerCommand = new RelayCommand(() => IsChoosingType = !IsChoosingType, () => catalog is { Types.Count: > 0 } && !loading);
+        ShowTypePickerCommand = new RelayCommand(() => IsChoosingType = !IsChoosingType, () => catalog is { Types.Count: > 0 } && !loading && !IsBusy);
         ChooseTypeCommand = new RelayCommand(parameter =>
         {
             if (parameter is not DecisionProviderTypeView type) return;
@@ -65,6 +68,7 @@ public sealed class DecisionProvidersViewModel : ObservableObject
     public event Action<DecisionProviderEditorViewModel>? EditorRequested;
 
     public bool IsSupported => gateway.SupportsDecisionApi;
+    public bool SupportsProviderDelete => gateway.SupportsDecisionProviderDelete;
     public bool IsUnsupported => !IsSupported;
     public string UnsupportedText => DecisionText.UnsupportedNotice;
     public bool IsLoading => loading && catalog is null;
@@ -74,6 +78,7 @@ public sealed class DecisionProvidersViewModel : ObservableObject
         ? Loc.F("Decision.0063", active.Name)
         : Loc.T("Decision.0064");
     public bool IsSwitching => switching;
+    public bool IsBusy => switching || deleting;
 
     public string? Error
     {
@@ -102,11 +107,24 @@ public sealed class DecisionProvidersViewModel : ObservableObject
         epoch++;
         loading = false;
         IsChoosingType = false;
+        CancelAllConfirmations();
         Changed();
     }
 
     public void OnConnectionChanged()
     {
+        var currentGeneration = gateway.Generation;
+        if (currentGeneration != connectionGeneration)
+        {
+            epoch++;
+            mutationEpoch++;
+            connectionGeneration = currentGeneration;
+            loading = false;
+            switching = false;
+            deleting = false;
+        }
+        CancelAllConfirmations();
+        foreach (var item in Items) item.Refresh();
         Changed();
         if (opened && IsSupported) _ = RefreshAsync();
     }
@@ -114,8 +132,11 @@ public sealed class DecisionProvidersViewModel : ObservableObject
     public void Reset()
     {
         epoch++;
+        mutationEpoch++;
+        connectionGeneration = gateway.Generation;
         loading = false;
         switching = false;
+        deleting = false;
         IsChoosingType = false;
         catalog = null;
         Items.Clear();
@@ -132,23 +153,25 @@ public sealed class DecisionProvidersViewModel : ObservableObject
             return;
         }
 
+        var generation = gateway.Generation;
         var owner = ++epoch;
+        connectionGeneration = generation;
         loading = true;
         Changed();
         try
         {
             var value = await gateway.AdminAsync(admin => admin.GetDecisionProviderCatalogAsync());
-            if (owner != epoch) return;
+            if (owner != epoch || gateway.Generation != generation) return;
             Apply(value);
             Error = null;
         }
         catch (Exception exception)
         {
-            if (owner == epoch) Error = UiError.From(exception).Message;
+            if (owner == epoch && gateway.Generation == generation) Error = UiError.From(exception).Message;
         }
         finally
         {
-            if (owner == epoch)
+            if (owner == epoch && gateway.Generation == generation)
             {
                 loading = false;
                 Changed();
@@ -160,6 +183,7 @@ public sealed class DecisionProvidersViewModel : ObservableObject
     internal void Apply(DecisionProviderCatalogView value)
     {
         if (catalog is not null && value.Version < catalog.Version) return;
+        var versionChanged = catalog is not null && value.Version != catalog.Version;
         catalog = value;
         foreach (var stale in Items.Where(item => value.Providers.All(provider => provider.ProviderId != item.ProviderId)).ToArray())
         {
@@ -178,6 +202,7 @@ public sealed class DecisionProvidersViewModel : ObservableObject
             }
             else
             {
+                if (versionChanged) row.CancelConfirmation();
                 row.Update(provider, type, active);
                 var current = Items.IndexOf(row);
                 if (current != index && index < Items.Count) Items.Move(current, index);
@@ -189,19 +214,27 @@ public sealed class DecisionProvidersViewModel : ObservableObject
 
     internal async Task SetActiveAsync(Guid? providerId)
     {
-        if (catalog is null || switching) return;
+        if (catalog is null || IsBusy) return;
+        CancelAllConfirmations();
+        var generation = gateway.Generation;
+        var mutation = ++mutationEpoch;
+        connectionGeneration = generation;
         switching = true;
         Error = null;
+        foreach (var item in Items) item.Refresh();
         Changed();
+        bool IsSameGeneration() => gateway.Generation == generation && mutationEpoch == mutation;
         try
         {
             var command = new SetActiveDecisionProviderCommand { ProviderId = providerId, ExpectedVersion = catalog.Version };
             var result = await gateway.AdminAsync(admin => admin.SetActiveDecisionProviderAsync(
                 command, new CommandOptions { IdempotencyKey = "decision-provider-active-" + Guid.NewGuid().ToString("N") }));
+            if (!IsSameGeneration()) return;
             Apply(result.Data);
         }
         catch (Exception exception)
         {
+            if (!IsSameGeneration()) return;
             var failure = UiError.From(exception);
             Error = failure.IsVersionConflict ? Loc.T("Decision.0065") : failure.Message;
             switching = false;
@@ -209,15 +242,97 @@ public sealed class DecisionProvidersViewModel : ObservableObject
         }
         finally
         {
-            switching = false;
-            foreach (var item in Items) item.Refresh();
-            Changed();
+            if (IsSameGeneration())
+            {
+                switching = false;
+                foreach (var item in Items) item.Refresh();
+                Changed();
+            }
+        }
+    }
+
+    internal async Task DeleteAsync(DecisionProviderItem item)
+    {
+        if (catalog is null || IsBusy || item.IsBusy || !Items.Contains(item)) return;
+        if (!SupportsProviderDelete)
+        {
+            item.CancelConfirmation();
+            item.Error = Loc.T("Decision.0185");
+            return;
+        }
+
+        if (!item.IsConfirmingDelete)
+        {
+            CancelAllConfirmations(except: item);
+            item.BeginConfirmation();
+            return;
+        }
+
+        var targetId = item.ProviderId;
+        var generation = gateway.Generation;
+        var mutation = ++mutationEpoch;
+        connectionGeneration = generation;
+        deleting = true;
+        item.SetBusy(true);
+        item.Error = null;
+        Error = null;
+        foreach (var row in Items) row.Refresh();
+        Changed();
+        bool IsSameGeneration() => gateway.Generation == generation && mutationEpoch == mutation;
+        try
+        {
+            var command = new DeleteDecisionProviderCommand
+            {
+                ProviderId = targetId,
+                ExpectedVersion = catalog.Version
+            };
+            var result = await gateway.AdminAsync(admin => admin.DeleteDecisionProviderAsync(
+                command, new CommandOptions { IdempotencyKey = item.DeleteKey }));
+            if (!IsSameGeneration()) return;
+            Apply(result.Data);
+        }
+        catch (Exception exception)
+        {
+            if (!IsSameGeneration()) return;
+            var failure = UiError.From(exception);
+            if (exception is NotSupportedException
+                || string.Equals(failure.Code, BusinessErrorCodes.UnsupportedCapability, StringComparison.Ordinal))
+            {
+                item.CancelConfirmation();
+                item.Error = Loc.T("Decision.0185");
+            }
+            else if (failure.IsVersionConflict)
+            {
+                var conflictMessage = Loc.T("Decision.0184");
+                item.CancelConfirmation();
+                deleting = false;
+                item.SetBusy(false);
+                await RefreshAsync();
+                if (!IsSameGeneration()) return;
+                var refreshed = Items.FirstOrDefault(candidate => candidate.ProviderId == targetId);
+                if (refreshed is not null) refreshed.Error = conflictMessage;
+                else Error = conflictMessage;
+            }
+            else
+            {
+                item.Error = failure.Message;
+            }
+        }
+        finally
+        {
+            if (IsSameGeneration())
+            {
+                deleting = false;
+                item.SetBusy(false);
+                foreach (var row in Items) row.Refresh();
+                Changed();
+            }
         }
     }
 
     internal void OpenEditor(DecisionProviderItem? item, DecisionProviderTypeView? initialType = null)
     {
-        if (catalog is null) return;
+        if (catalog is null || IsBusy) return;
         var editor = editors.FirstOrDefault(candidate => candidate.ProviderId == item?.ProviderId);
         if (editor is null)
         {
@@ -237,12 +352,20 @@ public sealed class DecisionProvidersViewModel : ObservableObject
         EditorRequested?.Invoke(editor);
     }
 
+    private void CancelAllConfirmations(DecisionProviderItem? except = null)
+    {
+        foreach (var item in Items)
+        {
+            if (!ReferenceEquals(item, except)) item.CancelConfirmation();
+        }
+    }
+
     private void Changed()
     {
         foreach (var name in new[]
                  {
-                     nameof(IsSupported), nameof(IsUnsupported), nameof(IsLoading), nameof(IsEmpty), nameof(HasActive),
-                     nameof(ActiveSummary), nameof(IsSwitching), nameof(ProviderTypes)
+                     nameof(IsSupported), nameof(SupportsProviderDelete), nameof(IsUnsupported), nameof(IsLoading), nameof(IsEmpty),
+                     nameof(HasActive), nameof(ActiveSummary), nameof(IsSwitching), nameof(IsBusy), nameof(ProviderTypes)
                  })
         {
             OnPropertyChanged(name);
@@ -252,12 +375,13 @@ public sealed class DecisionProvidersViewModel : ObservableObject
     }
 }
 
-/// <summary>One provider card: name, type, experimental tag, status and the single-active switch.</summary>
+/// <summary>One provider card: name, type, experimental tag, status, single-active switch, edit and inline delete confirmation.</summary>
 public sealed class DecisionProviderItem : ObservableObject
 {
     private readonly DecisionProvidersViewModel owner;
     private DecisionProviderTypeView? type;
-    private bool active;
+    private bool active, busy, confirming;
+    private string? error;
 
     public DecisionProviderItem(DecisionProvidersViewModel owner, DecisionProviderView view, DecisionProviderTypeView? type, bool active)
     {
@@ -265,7 +389,9 @@ public sealed class DecisionProviderItem : ObservableObject
         View = view;
         this.type = type;
         this.active = active;
-        EditCommand = new RelayCommand(() => owner.OpenEditor(this), () => !owner.IsSwitching);
+        EditCommand = new RelayCommand(() => owner.OpenEditor(this), () => CanInteract);
+        DeleteCommand = new RelayCommand(() => _ = owner.DeleteAsync(this), () => owner.SupportsProviderDelete && CanInteract);
+        CancelDeleteCommand = new RelayCommand(CancelConfirmation, () => !busy);
     }
 
     public DecisionProviderView View { get; private set; }
@@ -276,7 +402,23 @@ public sealed class DecisionProviderItem : ObservableObject
     public string ProxyText => DecisionText.ProxyModeLabel(View.ProxyMode);
     public string StatusText => active ? Loc.T("Settings.0080") : Loc.T("Decision.0064");
     public string AccessibleName => $"{Name}，{TypeName}{(IsExperimental ? Loc.T("Decision.0066") : "")}，{StatusText}";
+    public string DeleteAccessibleName => Loc.F("Decision.0180", Name);
+    public string ConfirmDeleteAccessibleName => Loc.F("Decision.0183", Name);
+    public string DeleteConfirmationText => active ? Loc.F("Decision.0182", Name) : Loc.F("Decision.0181", Name);
+    public bool IsBusy => busy;
+    public bool CanInteract => !owner.IsBusy && !busy;
+    public bool IsConfirmingDelete => confirming;
+    public bool ShowsDeleteButton => owner.SupportsProviderDelete && !confirming;
+    public string DeleteKey { get; private set; } = NewDeleteKey();
     public ICommand EditCommand { get; }
+    public ICommand DeleteCommand { get; }
+    public ICommand CancelDeleteCommand { get; }
+
+    public string? Error
+    {
+        get => error;
+        set => SetProperty(ref error, value);
+    }
 
     /// <summary>The toggle shows the server state; changing it asks the service to switch and then re-reads the result.</summary>
     public bool IsActive
@@ -299,15 +441,45 @@ public sealed class DecisionProviderItem : ObservableObject
         Refresh();
     }
 
+    internal void BeginConfirmation()
+    {
+        confirming = true;
+        Error = null;
+        DeleteKey = NewDeleteKey();
+        OnPropertyChanged(nameof(IsConfirmingDelete));
+        OnPropertyChanged(nameof(ShowsDeleteButton));
+        OnPropertyChanged(nameof(DeleteConfirmationText));
+    }
+
+    internal void CancelConfirmation()
+    {
+        if (!confirming) return;
+        confirming = false;
+        OnPropertyChanged(nameof(IsConfirmingDelete));
+        OnPropertyChanged(nameof(ShowsDeleteButton));
+    }
+
+    internal void SetBusy(bool value)
+    {
+        if (busy == value) return;
+        busy = value;
+        OnPropertyChanged(nameof(IsBusy));
+        OnPropertyChanged(nameof(CanInteract));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
     internal void Refresh()
     {
         foreach (var name in new[]
                  {
                      nameof(Name), nameof(TypeName), nameof(IsExperimental), nameof(ProxyText), nameof(StatusText), nameof(AccessibleName),
-                     nameof(IsActive)
+                     nameof(DeleteAccessibleName), nameof(ConfirmDeleteAccessibleName), nameof(DeleteConfirmationText),
+                     nameof(IsActive), nameof(CanInteract), nameof(IsConfirmingDelete), nameof(ShowsDeleteButton)
                  })
         {
             OnPropertyChanged(name);
         }
     }
+
+    private static string NewDeleteKey() => "decision-provider-delete-" + Guid.NewGuid().ToString("N");
 }

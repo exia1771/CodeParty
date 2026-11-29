@@ -1313,8 +1313,7 @@
                     </Button>
                     <Button x:Name="BrowserPreviewButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                             Click="OnOpenBrowserPreviews" ToolTip="{loc:T Chat.0640}"
-                            AutomationProperties.Name="{loc:T Chat.0641}"
-                            Visibility="{Binding SelectedGroup.Branches.SupportsBrowserPreviews, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                            AutomationProperties.Name="{loc:T Chat.0641}" Visibility="Collapsed">
                         <controls:HubIcon Kind="Globe" />
                     </Button>
                     <!-- 2026-11-24：主窗口和会话弹出窗统一只切换磁贴显隐，聊天宽度不变。 -->

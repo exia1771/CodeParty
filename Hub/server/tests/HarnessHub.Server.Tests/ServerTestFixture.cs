@@ -460,7 +460,9 @@ public sealed class TestClock : IClock
 
     public TimeSpan Offset { get; set; }
 
-    public DateTimeOffset UtcNow => system.UtcNow + Offset;
+    public DateTimeOffset? FrozenUtcNow { get; set; }
+
+    public DateTimeOffset UtcNow => FrozenUtcNow ?? (system.UtcNow + Offset);
 }
 
 public sealed record World(TeamView Team, ProjectView Project, Member Lead, Member? Reviewer, Member Developer);

@@ -114,6 +114,8 @@ public partial class ChatWindow : Window
 
     public ChatWindowViewModel ViewModel { get; }
 
+    internal bool IsClosed => isClosed;
+
     /// <summary>Floating tiles overlay the chat instead of docking a separate column.</summary>
     public bool IsOverviewDocked => false;
 

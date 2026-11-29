@@ -5,8 +5,10 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Client.Localization;
+using HarnessHub.Remote;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -132,9 +134,11 @@ public sealed class AddSkillViewModel : ObservableObject
         loading = true; Changed();
         try
         {
+            var agents = (await gateway.AdminAsync(admin => admin.GetTeamAgentsAsync(teamId))).Agents;
+            var activeAgentIds = agents.Where(agent => !agent.Archived).Select(agent => agent.AgentId).ToHashSet();
             var connectors = (await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(teamId))).Connectors;
             var values = new List<SkillTarget>();
-            foreach (var connector in connectors)
+            foreach (var connector in connectors.Where(item => activeAgentIds.Contains(item.AgentId)))
             {
                 var active = connector.RevokedAt is null;
                 var online = false;
@@ -146,6 +150,10 @@ public sealed class AddSkillViewModel : ObservableObject
                         var view = await gateway.AdminAsync(admin => admin.GetReceiverExtensionsAsync(connector.ConnectorId));
                         online = view.Online;
                         supports = view.SkillRequestsSupported;
+                    }
+                    catch (HarnessHubBusinessException exception) when (exception.Code is BusinessErrorCodes.TokenRevoked or BusinessErrorCodes.NotFound)
+                    {
+                        continue;
                     }
                     catch (Exception) { online = false; supports = false; }
                 }

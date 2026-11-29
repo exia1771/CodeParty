@@ -12,6 +12,7 @@ using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Attachments;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Decisions;
 using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
@@ -289,6 +290,8 @@ public static class DesktopEndpointExtensions
             arguments[index] = argument.Deserialize(parameter.ParameterType, HarnessJson.Options);
         }
 
+        var supportsDecisionRuleTargets = context.Request.Headers[DesktopProtocol.DecisionRuleTargetsHeader] == DesktopProtocol.Version;
+        using var decisionTargetScope = Application.Decisions.DecisionClientCapabilityContext.BeginScope(supportsDecisionRuleTargets);
         object? result;
         if (contract == typeof(IAdminService) && method.Name == nameof(IAdminService.SetForegroundBranchesAsync))
         {
@@ -414,8 +417,33 @@ public static class DesktopEndpointExtensions
                 _ => result
             };
         }
+        if (!supportsDecisionRuleTargets)
+        {
+            result = WithoutDecisionRuleTargets(result);
+        }
         return Results.Json(result, responseOptions);
     }
+
+    private static object? WithoutDecisionRuleTargets(object? result) => result switch
+    {
+        DecisionPresetView view => view with { Rules = WithoutDecisionRuleTargets(view.Rules) },
+        DecisionProjectRulesView view => view with { Rules = WithoutDecisionRuleTargets(view.Rules) },
+        DecisionPresetImportResult import => import with { Rules = import.Rules with { Rules = WithoutDecisionRuleTargets(import.Rules.Rules) } },
+        CommandResult<DecisionPresetView> command => command with { Data = command.Data with { Rules = WithoutDecisionRuleTargets(command.Data.Rules) } },
+        CommandResult<DecisionProjectRulesView> command => command with { Data = command.Data with { Rules = WithoutDecisionRuleTargets(command.Data.Rules) } },
+        CommandResult<DecisionPresetImportResult> command => command with
+        {
+            Data = command.Data with { Rules = command.Data.Rules with { Rules = WithoutDecisionRuleTargets(command.Data.Rules.Rules) } }
+        },
+        _ => result
+    };
+
+    private static DecisionRuleView[] WithoutDecisionRuleTargets(IReadOnlyList<DecisionRuleView> rules) =>
+        rules.Select(rule => rule with
+        {
+            TargetText = null,
+            AgentState = rule.AgentState == "unbound" ? "unknown" : rule.AgentState
+        }).ToArray();
 
     private static ReceiverModelSettingsView WithoutServiceTiers(ReceiverModelSettingsView view) => view with
     {

@@ -575,6 +575,22 @@
                                        Visibility="{Binding ShowsDecisionLabHubUnsupported, Converter={StaticResource VisibleWhen}}" />
                             <TextBlock Text="{loc:T Settings.0356}" Style="{StaticResource Text.Caption}" Margin="2,8,0,0"
                                        Visibility="{Binding HasDecision, Converter={StaticResource CollapsedWhen}}" />
+                            <Border Style="{StaticResource Secondary.SectionFlushPanel}" Margin="0,12,0,0">
+                                <DockPanel Margin="16,12,12,12">
+                                    <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
+                                        <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE774;" />
+                                    </Border>
+                                    <CheckBox x:Name="BrowserUseToggle" DockPanel.Dock="Right" Style="{StaticResource RowSwitch}"
+                                              IsChecked="{Binding IsBrowserUseEnabled}"
+                                              AutomationProperties.Name="{loc:T Settings.0547}" AutomationProperties.HelpText="{loc:T Settings.0548}" />
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="Browser Use" Style="{StaticResource DirectoryName}" />
+                                        <TextBlock Text="{loc:T Settings.0549}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <TextBlock x:Name="BrowserUseLabHubUnsupportedNote" Text="{loc:T Settings.0550}" Style="{StaticResource Text.Caption}" Margin="2,8,0,0"
+                                       Visibility="{Binding ShowsBrowserUseLabHubUnsupported, Converter={StaticResource VisibleWhen}}" />
                         </StackPanel>
 
                         <!-- Decision API → Provider：首行为当前状态与主操作；新建先选择服务端已注册的类型，编辑在独立窗口 -->
@@ -677,30 +693,46 @@
                                             <DataTemplate>
                                                 <Grid AutomationProperties.Name="{Binding AccessibleName}">
                                                     <Border Style="{StaticResource DirectoryDivider}" />
-                                                    <DockPanel Margin="16,12,10,12">
-                                                        <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
-                                                            <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE774;" />
-                                                        </Border>
-                                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                            <CheckBox Style="{StaticResource RowSwitch}" IsChecked="{Binding IsActive}" ToolTip="{Binding StatusText}"
-                                                                      IsEnabled="{Binding DataContext.DecisionProviders.IsSwitching, ElementName=LayoutRoot, Converter={StaticResource Not}}"
-                                                                      AutomationProperties.Name="{loc:F Settings.0331, Path=Name}"
-                                                                      AutomationProperties.HelpText="{loc:T Settings.0369}" />
-                                                            <Button Style="{StaticResource ToolbarIconButton}" Content="&#xE70F;" Margin="8,0,0,0" Command="{Binding EditCommand}" ToolTip="{loc:T Common.Edit}"
-                                                                    AutomationProperties.Name="{loc:F Settings.0370, Path=Name}" />
-                                                        </StackPanel>
-                                                        <StackPanel VerticalAlignment="Center">
-                                                            <StackPanel Orientation="Horizontal">
-                                                                <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" />
-                                                                <Border Style="{StaticResource Tag}" Visibility="{Binding IsExperimental, Converter={StaticResource VisibleWhen}}">
-                                                                    <TextBlock Text="{loc:T Settings.0365}" Style="{StaticResource TagText}" />
-                                                                </Border>
+                                                    <StackPanel Margin="16,12,10,12">
+                                                        <DockPanel>
+                                                            <Border Style="{StaticResource DirectoryIconTile}" DockPanel.Dock="Left">
+                                                                <TextBlock Style="{StaticResource DirectoryIconGlyph}" Text="&#xE774;" />
+                                                            </Border>
+                                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <CheckBox Style="{StaticResource RowSwitch}" IsChecked="{Binding IsActive}" ToolTip="{Binding StatusText}"
+                                                                          IsEnabled="{Binding CanInteract}"
+                                                                          AutomationProperties.Name="{loc:F Settings.0331, Path=Name}"
+                                                                          AutomationProperties.HelpText="{loc:T Settings.0369}" />
+                                                                <Button Style="{StaticResource ToolbarIconButton}" Content="&#xE70F;" Margin="8,0,0,0" Command="{Binding EditCommand}" ToolTip="{loc:T Common.Edit}"
+                                                                        AutomationProperties.Name="{loc:F Settings.0370, Path=Name}" />
+                                                                <Button Style="{StaticResource ToolbarIconButton}" Content="&#xE74D;" Command="{Binding DeleteCommand}" ToolTip="{loc:T Common.Delete}"
+                                                                        AutomationProperties.Name="{Binding DeleteAccessibleName}"
+                                                                        Visibility="{Binding ShowsDeleteButton, Converter={StaticResource VisibleWhen}}" />
                                                             </StackPanel>
-                                                            <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
-                                                                <Run Text="{Binding TypeName, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding ProxyText, Mode=OneWay}" />
-                                                            </TextBlock>
-                                                        </StackPanel>
-                                                    </DockPanel>
+                                                            <StackPanel VerticalAlignment="Center">
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <TextBlock Text="{Binding Name}" Style="{StaticResource DirectoryName}" />
+                                                                    <Border Style="{StaticResource Tag}" Visibility="{Binding IsExperimental, Converter={StaticResource VisibleWhen}}">
+                                                                        <TextBlock Text="{loc:T Settings.0365}" Style="{StaticResource TagText}" />
+                                                                    </Border>
+                                                                </StackPanel>
+                                                                <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
+                                                                    <Run Text="{Binding TypeName, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding ProxyText, Mode=OneWay}" />
+                                                                </TextBlock>
+                                                            </StackPanel>
+                                                        </DockPanel>
+                                                        <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="50,10,0,0"
+                                                                Visibility="{Binding IsConfirmingDelete, Converter={StaticResource VisibleWhen}}">
+                                                            <DockPanel>
+                                                                <Button DockPanel.Dock="Right" Content="{loc:T Settings.0104}" Command="{Binding DeleteCommand}" Style="{StaticResource DangerGhostButton}"
+                                                                        AutomationProperties.Name="{Binding ConfirmDeleteAccessibleName}" />
+                                                                <Button DockPanel.Dock="Right" Content="{loc:T Common.Cancel}" Command="{Binding CancelDeleteCommand}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,6,0" />
+                                                                <TextBlock Text="{Binding DeleteConfirmationText}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                                            </DockPanel>
+                                                        </Border>
+                                                        <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="50,6,0,0" TextWrapping="Wrap"
+                                                                   Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+                                                    </StackPanel>
                                                 </Grid>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
@@ -790,44 +822,77 @@
                                                                 <Button DockPanel.Dock="Right" Content="{loc:T Settings.0104}" Command="{Binding DeleteCommand}" Style="{StaticResource DangerGhostButton}"
                                                                         AutomationProperties.Name="{loc:F Settings.0377, Path=DeleteAccessibleName}" />
                                                                 <Button DockPanel.Dock="Right" Content="{loc:T Common.Cancel}" Command="{Binding CancelDeleteCommand}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,6,0" />
-                                                                <TextBlock Text="{loc:T Settings.0378}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                                                <TextBlock Text="{Binding DeleteConfirmationText}" VerticalAlignment="Center" TextWrapping="Wrap" />
                                                             </DockPanel>
                                                         </Border>
                                                         <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="10,4,0,0"
                                                                    Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
-                                                        <StackPanel Margin="34,4,0,6" Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
+                                                        <StackPanel Margin="28,6,0,6" Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
                                                             <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Visibility="{Binding IsLoadingDetail, Converter={StaticResource VisibleWhen}}" />
                                                             <TextBlock Text="{loc:T Settings.0379}" Style="{StaticResource Text.Caption}" Visibility="{Binding HasNoRules, Converter={StaticResource VisibleWhen}}" />
-                                                            <ItemsControl ItemsSource="{Binding Rules}" Focusable="False" AutomationProperties.Name="{loc:F Settings.PresetRulesFormat, Path=Name}">
-                                                                <ItemsControl.ItemTemplate>
-                                                                    <DataTemplate>
-                                                                        <Grid Margin="0,3" AutomationProperties.Name="{Binding AccessibleName}">
+                                                            <Border x:Name="PresetRulesTable" CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}"
+                                                                    Background="{DynamicResource Brush.Surface.ReadingSolid}"
+                                                                    Visibility="{Binding Rules.Count, Converter={StaticResource VisibleWhen}}">
+                                                                <StackPanel Grid.IsSharedSizeScope="True">
+                                                                    <Border Background="{DynamicResource Brush.Surface.Sunken}" CornerRadius="7,7,0,0"
+                                                                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="12,6,12,6">
+                                                                        <Grid x:Name="PresetRulesTableHeader">
                                                                             <Grid.ColumnDefinitions>
                                                                                 <ColumnDefinition Width="*" />
-                                                                                <ColumnDefinition Width="Auto" />
+                                                                                <ColumnDefinition Width="0.30*" MinWidth="88" MaxWidth="148" />
+                                                                                <ColumnDefinition Width="Auto" SharedSizeGroup="PresetRuleState" />
                                                                             </Grid.ColumnDefinitions>
-                                                                        <TextBlock Text="{Binding TaskText}" Style="{StaticResource Text.Body}" TextWrapping="Wrap" Margin="0,0,12,0" />
-                                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                                                                            <TextBlock Text="{Binding AgentName}" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
-                                                                            <TextBlock Text="{Binding StateGlyph}" FontSize="12" Margin="8,2,4,0">
-                                                                                <TextBlock.Style>
-                                                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
-                                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                                                                        <Style.Triggers>
-                                                                                            <DataTrigger Binding="{Binding IsAvailable}" Value="True">
-                                                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Work.Done}" />
-                                                                                            </DataTrigger>
-                                                                                        </Style.Triggers>
-                                                                                    </Style>
-                                                                                </TextBlock.Style>
-                                                                            </TextBlock>
-                                                                            <TextBlock Text="{Binding StateText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                                                                        </StackPanel>
-                                                                    </Grid>
-                                                                </DataTemplate>
-                                                            </ItemsControl.ItemTemplate>
-                                                        </ItemsControl>
-                                                    </StackPanel>
+                                                                            <TextBlock Grid.Column="0" Text="{loc:T Decision.0187}" Style="{StaticResource Text.Caption}" FontWeight="SemiBold"
+                                                                                       TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
+                                                                            <TextBlock Grid.Column="1" Text="{loc:T Decision.0163}" Style="{StaticResource Text.Caption}" FontWeight="SemiBold"
+                                                                                       TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
+                                                                            <TextBlock Grid.Column="2" Text="{loc:T Member.0064}" Style="{StaticResource Text.Caption}" FontWeight="SemiBold"
+                                                                                       MinWidth="68" TextTrimming="CharacterEllipsis" />
+                                                                        </Grid>
+                                                                    </Border>
+                                                                    <ItemsControl ItemsSource="{Binding Rules}" Focusable="False" AutomationProperties.Name="{loc:F Settings.PresetRulesFormat, Path=Name}">
+                                                                        <ItemsControl.ItemTemplate>
+                                                                            <DataTemplate>
+                                                                                <Grid AutomationProperties.Name="{Binding AccessibleName}">
+                                                                                    <Border Style="{StaticResource DirectoryDivider}" />
+                                                                                    <Grid Margin="12,8,12,8">
+                                                                                        <Grid.ColumnDefinitions>
+                                                                                            <ColumnDefinition Width="*" />
+                                                                                            <ColumnDefinition Width="0.30*" MinWidth="88" MaxWidth="148" />
+                                                                                            <ColumnDefinition Width="Auto" SharedSizeGroup="PresetRuleState" />
+                                                                                        </Grid.ColumnDefinitions>
+                                                                                        <TextBlock Grid.Column="0" Text="{Binding TaskText}" Style="{StaticResource Text.Body}"
+                                                                                                   LineHeight="19" LineStackingStrategy="BlockLineHeight" MaxHeight="38"
+                                                                                                   TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                                                                                   VerticalAlignment="Top" Margin="0,0,12,0"
+                                                                                                   ToolTip="{Binding TaskText}" ToolTipService.ShowDuration="15000" />
+                                                                                        <TextBlock Grid.Column="1" Text="{Binding AgentName}" Style="{StaticResource Text.Body}" FontWeight="SemiBold"
+                                                                                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                                                                                   VerticalAlignment="Top" Margin="0,0,12,0"
+                                                                                                   ToolTip="{Binding AgentName}" />
+                                                                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top" MinWidth="68">
+                                                                                            <TextBlock Text="{Binding StateGlyph}" FontSize="12" Margin="0,2,4,0" VerticalAlignment="Top">
+                                                                                                <TextBlock.Style>
+                                                                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
+                                                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                                                                        <Style.Triggers>
+                                                                                                            <DataTrigger Binding="{Binding IsAvailable}" Value="True">
+                                                                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Work.Done}" />
+                                                                                                            </DataTrigger>
+                                                                                                        </Style.Triggers>
+                                                                                                    </Style>
+                                                                                                </TextBlock.Style>
+                                                                                            </TextBlock>
+                                                                                            <TextBlock Text="{Binding StateText}" Style="{StaticResource Text.Caption}" TextWrapping="NoWrap" VerticalAlignment="Center" />
+                                                                                        </StackPanel>
+                                                                                    </Grid>
+                                                                                </Grid>
+                                                                            </DataTemplate>
+                                                                        </ItemsControl.ItemTemplate>
+                                                                    </ItemsControl>
+                                                                </StackPanel>
+                                                            </Border>
+                                                        </StackPanel>
                                                 </StackPanel>
                                                     </Grid>
                                         </DataTemplate>
