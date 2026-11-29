@@ -188,6 +188,7 @@ export class HubClient {
         'X-HarnessHub-Background-Task-Details': '1',
         'X-HarnessHub-Background-Task-Targets': '1',
         'X-HarnessHub-Browser-Previews': '1',
+        'X-HarnessHub-Browser-Preview-Stream': '1',
         'X-HarnessHub-Unified-Extensions': '1',
         'X-HarnessHub-Tool-Help': '1',
         'X-HarnessHub-Receiver-Display-Metadata': '1',
