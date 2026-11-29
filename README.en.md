@@ -26,6 +26,7 @@ Instead of juggling a dozen terminal tabs and copy-pasting stack traces between 
 
 - [Supported receivers](#supported-receivers)
 - [Deployment topology](#deployment-topology)
+- [Windows release downloads](#windows-release-downloads)
 - [Quick start](#quick-start)
   - [Requirements and startup options](#requirements-and-startup-options)
   - [Launch Hub together on Windows](#launch-hub-together-on-windows)
@@ -64,6 +65,19 @@ These integrations rely on experimental upstream interfaces (requiring confirmat
 ## Deployment Topology
 
 ![Code Party Deployment Topology](docs/images/deployment-topology.png)
+
+## Windows release downloads
+
+See [GitHub Releases](https://github.com/exia1771/CodeParty/releases) for published Windows x64 versions. Stable releases provide two self-contained downloads:
+
+| File | Use |
+| --- | --- |
+| `HarnessHub-Setup-<version>.exe` | Installs the desktop client and standalone Hub server; configure or register the service as needed |
+| `HarnessHub-Portable-<version>-win-x64.zip` | Portable desktop client; extract to a writable directory, run `HarnessHub.Host.exe`, and connect to an existing Hub |
+
+Both include the .NET runtime; the Windows desktop client still requires the WebView2 Runtime. Receivers are installed and configured separately as described below. The Linux / WSL2 Hub server is built and deployed from source; the former Linux x64 distribution bundle is no longer provided.
+
+To develop from source or verify unpublished changes, continue to the [quick start](#quick-start).
 
 ## Quick start
 
@@ -164,6 +178,8 @@ The client uses its saved server URL and tenant credentials. If the server is al
 
 Receivers can run alongside Hub or on another machine or WSL2 environment dedicated to running harnesses.
 
+**If a receiver is already installed and its console runs with the service**, open `http://127.0.0.1:5619/` (or the configured port) directly in your browser; you no longer need a separate `ui` command. Before the first installation, build and open the console as follows.
+
 #### Windows
 
 Run in a regular PowerShell terminal:
@@ -186,11 +202,11 @@ bash Receiver/scripts/service.sh ui --no-open
 
 Open `http://127.0.0.1:5619/` in your browser. If you have not installed a harness, use **Program Updates** in the bottom-left corner to download its CLI into a managed directory without modifying your shell `PATH`. System service operations prompt for one-time `sudo` authorization.
 
-The first two npm commands build the frontend on the first run or after frontend updates. If it is already built and up to date, use only the final console launch command.
+The first two npm commands build the frontend on the first run or after frontend updates. Use the final command to open the console before the first installation. Afterwards, Linux / WSL2 launches the shared `harnesshub-receiver-console.service` at system startup, and Windows restores the background console under the installing user's ordinary account at sign-in. Receiver `install`, `start`, and `restart` commands ensure the console is available; normally just open its URL. The legacy `ui` command remains available. See [Receiver console startup](Receiver/README.en.md#first-build--launching-the-web-console-recommended) for the full lifecycle, initial handoff, and Windows limitations when no user is signed in.
 
 #### Connect to a remote or custom-port Hub
 
-If Hub is not at the default address on the Receiver machine, set `HUB_URL` before launching the console:
+If Hub is not at the default address on the Receiver machine, set `HUB_URL` before the first console launch or receiver installation:
 
 ```powershell
 $env:HUB_URL = 'https://hub.example.com'
@@ -200,7 +216,7 @@ $env:HUB_URL = 'https://hub.example.com'
 export HUB_URL=https://hub.example.com
 ```
 
-Replace the example with the real server URL. The **Add Receiver** dialog defaults to **Access Token** mode; switching to `hhr_` **Friend Discovery** mode is available only when the target URL matches the console's startup `HUB_URL`. Editing the URL inside the dialog locks it to single-friend Access Token pairing.
+Replace the example with the real server URL. The service-managed console keeps its configured `HUB_URL` and port. The **Add Receiver** dialog defaults to **Access Token** mode; switching to `hhr_` **Friend Discovery** mode is available only when the target URL matches the console's startup `HUB_URL`. Editing the URL inside the dialog locks it to single-friend Access Token pairing.
 
 ### Add a receiver as a friend
 
@@ -215,7 +231,7 @@ For a headless environment, see [Receiver CLI installation and sign-in](Receiver
 ### Stopping services and everyday use
 
 - Closing the desktop client or browser page does not stop background services. To resume chatting, reopen the client with `Start-Client.ps1 -NoBuild`.
-- Stop the foreground Hub server or Receiver console with `Ctrl+C` in its own terminal. Stopping the console does not stop installed Receiver system services.
+- Stop the foreground Hub server or manually launched foreground Receiver console with `Ctrl+C` in its own terminal. The service-managed console does not require an open terminal and is independent of the installed Receiver system services.
 - Stop the Windows background Hub dev server separately:
 
   ```powershell
@@ -233,6 +249,8 @@ git pull --ff-only
 ```
 
 ### Update the Hub desktop client
+
+For an installed or portable release, check and apply updates from GitHub Releases under **All Settings → App Updates**. You can also switch to the connected Hub's hosted update source when needed. See [Windows update packages](Hub/packaging/README.en.md#in-app-updates).
 
 Exit the running client from the tray, then rebuild and launch it using [Start-Client.ps1](#first-launch-or-rebuild) (without `-NoBuild`). This does not restart the server.
 
@@ -320,6 +338,8 @@ Open **All Settings → Appearance** to configure themes, frosted-glass material
 | --- | --- |
 | ![Hub All Settings & Language (简体中文)](docs/images/hub-settings-light.png) | ![Hub All Settings & Language (English)](docs/images/hub-settings-en-light.png) |
 
+Browser Use live observation is experimental and off by default. Enable it under **All Settings → Labs**; ordinary web artifacts and live web drafts are unaffected.
+
 Behind the scenes, the local **[Receiver Console](Receiver/README.en.md)** manages each harness's system service, readiness checks, one-click CLI updates, model allowlists, and per-million-token cost estimates—with built-in Chinese and English switching in the sidebar:
 
 | Receiver Instance Overview & Readiness Checks (简体中文) | Models & Pricing Catalog & Cost Estimates (English) |
@@ -328,10 +348,12 @@ Behind the scenes, the local **[Receiver Console](Receiver/README.en.md)** manag
 
 ## Components and development docs
 
-- **[`Hub/`](Hub/README.en.md)**: Native Windows desktop client (WPF) and multi-tenant server gateway (ASP.NET Core + SQLite + MCP Streamable HTTP). Switch UI language anytime under **All Settings → Appearance** (Follow system / 简体中文 / English). For Windows service deployment and in-app update packages, see [`Hub/packaging/README.en.md`](Hub/packaging/README.en.md); for standalone Linux / WSL2 server publication and `systemd` deployment, see [`Hub/packaging/linux/README.en.md`](Hub/packaging/linux/README.en.md).
+- **[`Hub/`](Hub/README.en.md)**: Native Windows desktop client (WPF) and multi-tenant server gateway (ASP.NET Core + SQLite + MCP Streamable HTTP). Switch UI language anytime under **All Settings → Appearance** (Follow system / 简体中文 / English). For Windows service deployment and in-app update packages, see [`Hub/packaging/README.en.md`](Hub/packaging/README.en.md); for Linux / WSL2 source builds and `systemd` deployment, see [`Hub/packaging/linux/README.en.md`](Hub/packaging/linux/README.en.md).
 - **[`Receiver/`](Receiver/README.en.md)**: Local host services that connect your coding harnesses to Hub, built on a shared orchestration core ([`Receiver/common/`](Receiver/common/README.en.md), including the optional [Browser Preview engine](Receiver/common/browser-preview/README.en.md)) and a local web management console ([`Receiver/ui/app/`](Receiver/ui/app/README.en.md)) with built-in Chinese/English language switching.
 
 When adding or modifying MCP tools, native tool registrations, or session prompts, refer to the [MCP Tool Design & Context Budget Guide](Hub/docs/mcp-tool-design.md).
+
+GitHub Actions builds and tests PRs and pushes to `main`, and creates development artifacts for `main`. Pushing a stable version tag (for example, `v1.0.0`) builds Windows release packages and publishes them to GitHub Releases.
 
 ## License
 

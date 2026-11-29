@@ -26,6 +26,7 @@
 
 - [支持的接收端](#支持的接收端)
 - [部署拓扑](#部署拓扑)
+- [Windows 发行版下载](#windows-发行版下载)
 - [快速开始](#快速开始)
   - [环境准备与启动方式](#环境准备与启动方式)
   - [Windows 同机一键启动 Hub](#windows-同机一键启动-hub)
@@ -64,6 +65,19 @@
 ## 部署拓扑
 
 ![Code Party 部署拓扑图](docs/images/deployment-topology.png)
+
+## Windows 发行版下载
+
+已发布的 Windows x64 版本见 [GitHub Releases](https://github.com/exia1771/CodeParty/releases)。正式版本提供两种自包含下载包：
+
+| 文件 | 用途 |
+| --- | --- |
+| `HarnessHub-Setup-<版本>.exe` | 安装桌面客户端及独立 Hub 服务端；按需配置或注册服务 |
+| `HarnessHub-Portable-<版本>-win-x64.zip` | 便携桌面客户端，解压到当前用户可写目录后运行 `HarnessHub.Host.exe`，连接已有 Hub |
+
+两者均包含 .NET 运行时，Windows 桌面端仍需要 WebView2 Runtime。Receiver 仍按下面的教程独立安装和配置。Linux / WSL2 Hub 服务端从源代码构建及部署，不提供旧版 Linux x64 发布包。
+
+有兴趣从源码开发或验证未发布版本时，请继续阅读[快速开始](#快速开始)。
 
 ## 快速开始
 
@@ -164,6 +178,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Clie
 
 Receiver 可以与 Hub 同机，也可以放在专门运行 Harness 的其他机器或 WSL2 中。
 
+**已安装接收端且管理页随服务运行时**，直接在浏览器访问 `http://127.0.0.1:5619/`（或已配置的端口），无需再运行 `ui` 命令。首次安装前仍可按下面方式构建并打开管理页。
+
 #### Windows
 
 在普通 PowerShell 中执行：
@@ -186,11 +202,11 @@ bash Receiver/scripts/service.sh ui --no-open
 
 在浏览器打开 `http://127.0.0.1:5619/`。若尚未安装 Harness，可从管理页左下角 **「程序更新」**（**Program Updates**）下载所需 CLI；管理页会将其安装到独立目录，不修改终端 `PATH`。系统服务操作会请求单次 `sudo` 授权。
 
-上面的前两条 npm 命令用于首次构建或前端更新；已有最新构建产物时，只需执行最后的管理页启动命令。
+上面的前两条 npm 命令用于首次构建或前端更新。首次安装可使用最后一条命令打开管理页；安装后，Linux / WSL2 由共享 `harnesshub-receiver-console.service` 随系统启动，Windows 由安装账号的普通用户后台进程在登录时恢复。后续执行 Receiver 的 `install`、`start` 或 `restart` 命令会确保管理页启动；直接访问浏览器即可。旧 `ui` 命令仍保留，详细生命周期、首次安装接管及 Windows 无人登录时的限制参见 [Receiver 启动管理页](Receiver/README.md#首次构建与启动管理页推荐)。
 
 #### 连接远程或自定义端口的 Hub
 
-如果 Hub 不在 Receiver 所在机器的默认地址，请在启动管理页前设置 `HUB_URL`：
+如果 Hub 不在 Receiver 所在机器的默认地址，请在首次启动管理页或安装接收端前设置 `HUB_URL`：
 
 ```powershell
 $env:HUB_URL = 'https://hub.example.com'
@@ -200,7 +216,7 @@ $env:HUB_URL = 'https://hub.example.com'
 export HUB_URL=https://hub.example.com
 ```
 
-将示例地址换成实际服务端地址。「添加接收端」默认选中「接入 Token」模式，只有目标地址与管理页启动时的 `HUB_URL` 一致时，才能切换到 `hhr_`「发现好友」模式；在对话框内手动修改地址会锁定为单好友「接入 Token」模式。
+将示例地址换成实际服务端地址。管理页随服务运行时保留已配置的 `HUB_URL` 和端口。「添加接收端」默认选中「接入 Token」模式，只有目标地址与管理页启动时的 `HUB_URL` 一致时，才能切换到 `hhr_`「发现好友」模式；在对话框内手动修改地址会锁定为单好友「接入 Token」模式。
 
 ### 添加接收端并加为好友
 
@@ -215,7 +231,7 @@ export HUB_URL=https://hub.example.com
 ### 停止服务与日常使用
 
 - 关闭桌面客户端或浏览器页面不会停止后台服务；只需聊天时，使用 `Start-Client.ps1 -NoBuild` 重新打开客户端即可。
-- 前台 Hub 服务端和 Receiver 管理页可在各自终端按 `Ctrl+C` 停止。停止管理页不会同时停止已安装的 Receiver 系统服务。
+- 前台 Hub 服务端和手动前台 Receiver 管理页可在各自终端按 `Ctrl+C` 停止；随服务运行的管理页无需保持终端打开，也不影响已安装的 Receiver 系统服务。
 - Windows 后台 Hub 开发服务可单独停止：
 
   ```powershell
@@ -233,6 +249,8 @@ git pull --ff-only
 ```
 
 ### 更新 Hub 桌面客户端
+
+使用已安装或便携发行版时，可在 **「全部设置 → 应用更新」** 从 GitHub Releases 检查并更新；也可按需切换到当前连接的 Hub 托管更新源。详见 [Windows 更新包](Hub/packaging/README.md#应用内更新in-app-updates)。
 
 若已运行客户端，请先从系统托盘退出，再使用 [Start-Client.ps1](#首次启动或重新构建)（不加 `-NoBuild`）重新编译并启动，不会重启服务端。
 
@@ -320,6 +338,8 @@ bash Receiver/scripts/service.sh all restart
 | --- | --- |
 | ![Hub 全部设置与语言选项（简体中文）](docs/images/hub-settings-light.png) | ![Hub All Settings & Language (English)](docs/images/hub-settings-en-light.png) |
 
+Browser Use 实时观察为默认关闭的实验性功能，可在 **「全部设置 → 实验室」** 启用；普通网页作品与网页草稿的预览不受此开关影响。
+
 而在幕后，本机 **[Receiver 接收端驿站](Receiver/README.md)** 负责打理每位 Harness 好友的系统服务、就绪自检、程序更新，以及允许向 Hub 暴露的模型目录与 Token 费用估算单价（同样支持中英文随时切换）：
 
 | Receiver 实例概览与就绪自检（简体中文） | Models & Pricing 模型目录与单价估算（English） |
@@ -328,10 +348,12 @@ bash Receiver/scripts/service.sh all restart
 
 ## 组件与开发文档
 
-- **[`Hub/`](Hub/README.md)**：Windows 原生桌面客户端（WPF）与多租户服务端网关（ASP.NET Core + SQLite + MCP Streamable HTTP）。在 **「全部设置 → 外观」** 可切换界面语言（跟随系统 / 简体中文 / English）。Windows 服务化部署与应用内更新包见 [`Hub/packaging/README.md`](Hub/packaging/README.md)；Linux / WSL2 独立服务端发布与 `systemd` 部署见 [`Hub/packaging/linux/README.md`](Hub/packaging/linux/README.md)。
+- **[`Hub/`](Hub/README.md)**：Windows 原生桌面客户端（WPF）与多租户服务端网关（ASP.NET Core + SQLite + MCP Streamable HTTP）。在 **「全部设置 → 外观」** 可切换界面语言（跟随系统 / 简体中文 / English）。Windows 服务化部署与应用内更新包见 [`Hub/packaging/README.md`](Hub/packaging/README.md)；Linux / WSL2 源码构建与 `systemd` 部署见 [`Hub/packaging/linux/README.md`](Hub/packaging/linux/README.md)。
 - **[`Receiver/`](Receiver/README.md)**：驻留本机连接 Hub 的接收端服务、公共编排核心（[`Receiver/common/`](Receiver/common/README.md)，含可选 [Browser Preview 引擎](Receiver/common/browser-preview/README.md)）与本地管理页（[`Receiver/ui/app/`](Receiver/ui/app/README.md)）。管理页同样支持跟随浏览器语言或手动切换中英文。
 
 开发或调整 MCP 工具、原生注册和会话提示时，请参考 [MCP 工具设计与上下文减负指南](Hub/docs/mcp-tool-design.md)。
+
+GitHub Actions 对 PR 与 `main` 推送执行自动构建和测试，并为 `main` 生成开发版构建产物；推送正式版本标签（例如 `v1.0.0`）时生成 Windows 发行包，发布到 GitHub Releases。
 
 ## 许可证
 
