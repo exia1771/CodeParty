@@ -18,6 +18,7 @@ import { normalizeExtensions, extensionConfigVersion, extensionSecretNames } fro
 import { readSharedMcpCache, sharedDefinitions, normalizeSharedBindings, sharedBindingsVersion, stateDirOf } from '../common/shared-mcp.mjs';
 import { followOf, followVersion, normalizeFollow } from '../common/native-harness.mjs';
 import { accessToken, connectionSettings } from '../common/connection-settings.mjs';
+import { readCustomEnvState, validateCustomEnvInput } from '../common/custom-env.mjs';
 import { configuredBrowseRootsState, inspectBrowseRoots, normalizeConfiguredBrowseRoots, PROFILE_ROOTS_MAX, readEndpointProfileSnapshot } from '../common/endpoint-profile.mjs';
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
 import { HarnessUpdateManager } from '../common/harness-updates.mjs';
@@ -554,10 +555,11 @@ async function inspectTarget(target, integration, credentialSaved, env, manager)
   const followingNativeHome = Boolean(follow && ['codex-app-server', 'claude-code'].includes(integration.name));
   const names = envNames(secretsText);
   const configFile = path.join(target.configDir, 'config.json');
-  const [sharedMcp, login, browseRoots] = await Promise.all([
+  const [sharedMcp, login, browseRoots, customEnv] = await Promise.all([
     config ? readSharedMcpCache(config, { configFile }) : [],
     integration.login.length && !followingNativeHome ? loginStatusOf(target.target, env) : null,
     config ? browseRootsOf(config, SETTINGS_SECTION[integration.name], env, { targetKey: target.target, active, mainPid, waitDiagnostics: false }) : null,
+    readCustomEnvState(configFile),
   ]);
   const extensionSecrets = extensionSecretsOf(config, sharedMcp);
   const mode = hasToken ? 'token' : credentialSaved ? 'discovery' : 'none';
@@ -594,6 +596,7 @@ async function inspectTarget(target, integration, credentialSaved, env, manager)
     proxy: proxyOf(proxyText),
     // Units written before proxy.env existed; saving a proxy rewrites them.
     proxyReady: unit === '' || unit.includes('proxy.env'),
+    customEnv,
     experimental: config?.experimental?.note ? (integration.experimental || config.experimental.note) : null,
     executable,
     workspace: config?.codex?.workspace ?? config?.dsh?.workspace ?? config?.claude?.workspace ?? config?.antigravity?.workspace ?? null,
@@ -1317,6 +1320,33 @@ export function createActions({ env = process.env, platform = process.platform, 
       return steps([[[body.target, 'proxy', 'set'], `${url}\n${noProxy}\n`]]);
     }),
 
+    customEnv: body => serial(async () => {
+      const integration = await installedTarget(body.target);
+      if (typeof body.expectedVersion !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedVersion)) {
+        throw badRequest(msg('请重新载入环境变量配置后保存。', 'Reload custom environment variables before saving.'));
+      }
+      const target = integration.targets.find(item => item.target === body.target);
+      const configFile = path.join(target.configDir, 'config.json');
+      let config = null;
+      try { config = JSON.parse(await readFile(configFile, 'utf8')); } catch { /* default keys only */ }
+      const shared = config ? await readSharedMcpCache(config, { configFile }) : [];
+      const declaredSecrets = [
+        ...integration.secrets,
+        ...extensionSecretsOf(config, shared),
+        ...(config?.hub?.token_env ? [config.hub.token_env] : []),
+        ...(config?.hub?.credential_env ? [config.hub.credential_env] : []),
+        ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : []),
+        ...(integration.name === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
+      ];
+      let entries;
+      try {
+        entries = validateCustomEnvInput({ entries: body.entries }, { declaredSecrets });
+      } catch (error) {
+        throw badRequest(error.message);
+      }
+      return steps([[[body.target, 'env', 'set', body.expectedVersion], JSON.stringify({ entries }) + '\n']]);
+    }),
+
     /** api_key runs to completion; device and browser start a sign-in the page follows. */
     login: async body => {
       const integration = await installedTarget(body.target);
@@ -1534,7 +1564,7 @@ export function createServer({ port, token = randomBytes(24).toString('base64url
           const name = url.pathname.slice('/api/'.length);
           const posts = {
             credential: 'credential', install: 'install', connection: 'connection', 'browse-roots': 'browseRoots',
-            migrate: 'migrate', secret: 'secret', token: 'token', action: 'action', proxy: 'proxy',
+            migrate: 'migrate', secret: 'secret', token: 'token', action: 'action', proxy: 'proxy', 'custom-env': 'customEnv',
             settings: 'settings', extensions: 'extensions', 'shared-bindings': 'sharedBindings',
             login: 'login', 'login-code': 'loginCode', 'login-cancel': 'loginCancel', 'native-follow': 'nativeFollow',
             'harness-update-check': 'harnessUpdateCheck', 'harness-update-check-all': 'harnessUpdateCheckAll',

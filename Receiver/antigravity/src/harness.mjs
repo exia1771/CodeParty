@@ -98,7 +98,8 @@ export const ANTIGRAVITY_HARNESS = Object.freeze({
         passthrough_env: ['GEMINI_API_KEY', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
           'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'NODE_USE_ENV_PROXY', 'NODE_EXTRA_CA_CERTS',
           'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'HARNESSHUB_MANAGED_HUB_URL',
-          'HARNESSHUB_MEMORY_STATE_DIR', 'XDG_STATE_HOME', 'LOCALAPPDATA'],
+          'HARNESSHUB_MEMORY_STATE_DIR', 'XDG_STATE_HOME', 'LOCALAPPDATA',
+          ...(config.customEnv?.names ?? [])],
         ready_timeout_ms: 120_000,
       },
     }, { sourceToken: config.hub.token });

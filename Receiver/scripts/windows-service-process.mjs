@@ -8,6 +8,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { msg } from '../common/locale.mjs';
+import { readRuntimeCustomEnv } from '../common/custom-env.mjs';
 import { collectSecretValues, secretRedactor } from '../common/secret-redaction.mjs';
 import { failure, manager, privateDirectory, readJson, receiverEnvironment, writeJson } from './windows-service-config.mjs';
 
@@ -32,9 +33,9 @@ function log(instance, event, code, level = 'info') {
   journal(instance, { ts: new Date().toISOString(), level, event, ...(code ? { code } : {}) });
 }
 
-function trackJournal(instance, stream, env) {
+function trackJournal(instance, stream, env, extraSecrets = []) {
   const decoder = new StringDecoder('utf8');
-  const redact = secretRedactor(collectSecretValues({ envs: [env] }));
+  const redact = secretRedactor(collectSecretValues({ values: extraSecrets, envs: [env] }));
   let tail = '';
   let skipped = false;
   stream.on('data', chunk => {
@@ -122,9 +123,11 @@ export async function supervise(instance) {
     process.stdout.write('ready\n');
     while (!abort.signal.aborted) {
       let env;
+      let customSecretValues = [];
       try {
         const config = await readJson(instance.configFile);
         env = await receiverEnvironment(instance, config);
+        customSecretValues = (await readRuntimeCustomEnv(instance.configFile, { env })).secretValues;
       } catch (error) {
         const code = error.code === 'AUTH_MISSING' ? 'AUTH_MISSING' : 'CONFIG_INVALID';
         log(instance, 'startup-failed', code, 'error');
@@ -136,7 +139,7 @@ export async function supervise(instance) {
         env, execArgv: [], windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       });
       child.stdout.resume();
-      trackJournal(instance, child.stderr, env);
+      trackJournal(instance, child.stderr, env, customSecretValues);
       exitStatus = await new Promise(resolve => {
         child.once('error', () => { log(instance, 'startup-failed', 'PROCESS_EXIT', 'error'); resolve(1); });
         child.once('close', code => resolve(code ?? 1));

@@ -10,6 +10,7 @@ import { normalizeSharedBindings } from '../../common/shared-mcp.mjs';
 import { requireManagedHubScope } from '../../common/hub-auth-scope.mjs';
 import { resolveFollowedHome } from '../../common/native-home.mjs';
 import { normalizeConfiguredBrowseRoots } from '../../common/endpoint-profile.mjs';
+import { readRuntimeCustomEnv } from '../../common/custom-env.mjs';
 import { CLAUDE_HARNESS } from './harness.mjs';
 
 function fail(message) { throw Object.assign(new Error(message), { code: 'CONFIG_INVALID' }); }
@@ -155,13 +156,20 @@ export async function loadConfig(file, environment = process.env) {
     permissionTimeoutMs: positive(poll.permission_timeout_ms, 'poll.permission_timeout_ms', 600000),
   };
   if (!token && !credential) throw Object.assign(new Error('A Hub access token or receiver credential environment variable is required.'), { code: 'AUTH_MISSING' });
+  const customEnv = await readRuntimeCustomEnv(file, {
+    declaredSecrets: [tokenEnv, credentialEnv, ...extensionSecretNames(extensions, [tokenEnv, credentialEnv])],
+    env: environment,
+  });
   return {
     harness: CLAUDE_HARNESS,
     hub: { baseUrl: parsed.origin + parsed.pathname.replace(/\/$/, ''), mode: token ? 'token' : 'discovery', token, tokenEnv, credential, credentialEnv, suggestedName, browseRoots },
     // scrubEnv: the receiver's own Hub secrets are never passed to Claude Code (whose shell the model drives).
     claude: { executable, home, workspace, model: followedHome ? null : model, reasoningEffort: followedHome ? null : reasoningEffort,
       sandboxAutoAllow, workspaceApprovalMode, windows: null, attachmentReadRoots,
+      ...(customEnv.names.length ? { customEnvNames: customEnv.names } : {}),
+      ...(customEnv.secretValues.length ? { secretValues: customEnv.secretValues } : {}),
       scrubEnv: [tokenEnv, credentialEnv].filter(Boolean), ...(followedHome ? { followedHome } : {}) },
+    customEnv,
     stateDir,
     poll: normalizedPoll,
     experimental,

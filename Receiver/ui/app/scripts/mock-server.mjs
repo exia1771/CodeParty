@@ -39,7 +39,7 @@ const settings = (section, extra = {}) => ({
 
 const target = (lang, over) => ({
   instance: null, active: 'active', mode: 'discovery', secrets: {}, extensionSecrets: [], needsMigration: false, login: null,
-  proxy: null, proxyReady: true, experimental: null, executable: null, workspace: null, hubUrl: 'http://127.0.0.1:5617',
+  proxy: null, proxyReady: true, customEnv: { entries: [], version: V('1'), invalid: false }, experimental: null, executable: null, workspace: null, hubUrl: 'http://127.0.0.1:5617',
   settings: null, extensions: null, sharedMcp: { entries: [], bindings: {}, version: V('0') },
   status: { tone: 'ok', text: pick(lang, '工作中', 'Working') }, lastEventAt: ago(3), ...over,
 });
@@ -57,6 +57,14 @@ function buildState(lang) {
           target(lang, {
             target: 'codex-app-server', service: 'harnesshub-codex-connector', experimental: codexExperimental,
             login: { state: 'signed_in', summary: pick(lang, 'ChatGPT 账号', 'ChatGPT account') }, proxy: { url: 'http://127.0.0.1:7890', noProxy: '127.0.0.1,localhost,::1' },
+            customEnv: {
+              version: V('2'),
+              invalid: false,
+              entries: [
+                { name: 'DO_NOT_TRACK', secret: false, value: '1', hasValue: true },
+                { name: 'CUSTOM_TELEMETRY_TOKEN', secret: true, value: null, hasValue: true },
+              ],
+            },
             executable: '/mnt/c/Users/demo/AppData/Local/Programs/Codex/codex.exe', workspace: '/home/demo/projects/code-party',
             settings: settings('codex'), extensionSecrets: ['DOCS_MCP_TOKEN'], secrets: { DOCS_MCP_TOKEN: true },
             extensions: { version: V('b'), exclusive: true, definitions: [
@@ -133,6 +141,7 @@ const actions = {
   secret: ok('已保存并重启。', 'Saved and restarted.'),
   token: ok('已保存接入 Token 并重启。', 'Saved access token and restarted.'),
   proxy: ok('已保存代理并重启。', 'Saved proxy and restarted.'),
+  customEnv: ok('已保存环境变量并重启。', 'Saved environment variables and restarted.'),
   settings: ok('已保存模型设置；空闲时重启后生效。', 'Saved model settings; applied after an idle restart.'),
   extensions: ok('已保存扩展目录。', 'Saved extensions catalog.'),
   sharedBindings: ok('已保存本机绑定。', 'Saved local bindings.'),

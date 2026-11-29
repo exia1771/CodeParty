@@ -322,7 +322,7 @@ export class DshNativeRuntime extends EventEmitter {
   }
 
   #secretValues() {
-    return collectSecretValues({ values: [this.config.token, this.apiKey, ...this.followedSecrets],
+    return collectSecretValues({ values: [this.config.token, this.apiKey, ...this.followedSecrets, ...(this.config.customSecretValues ?? [])],
       envs: [process.env, this.config.extraEnv ?? {}] });
   }
 

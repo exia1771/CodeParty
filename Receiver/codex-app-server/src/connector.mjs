@@ -45,7 +45,8 @@ export const CODEX_HARNESS = Object.freeze({
         copy_home_files: copyHomeFiles,
         passthrough_env: ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
           'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'NODE_USE_ENV_PROXY',
-          'HARNESSHUB_MEMORY_STATE_DIR', 'XDG_STATE_HOME', 'LOCALAPPDATA'],
+          'HARNESSHUB_MEMORY_STATE_DIR', 'XDG_STATE_HOME', 'LOCALAPPDATA',
+          ...(config.customEnv?.names ?? [])],
         ready_timeout_ms: 120_000,
       },
     }, { sourceToken: config.hub.token });

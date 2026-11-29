@@ -11,6 +11,7 @@ import { extensionConfigVersion, normalizeExtensions, saveExtensions } from '../
 import { configuredSettings, saveSettings, settingsVersion } from '../common/runtime-settings.mjs';
 import { saveSharedBindings } from '../common/shared-mcp.mjs';
 import { saveBrowseRoots } from '../common/browse-roots-cli.mjs';
+import { readCustomEnvState, saveCustomEnv } from '../common/custom-env.mjs';
 import { configuredBrowseRootsState } from '../common/endpoint-profile.mjs';
 import { followOf, followVersion, normalizeNativeModels, normalizeSources, saveFollow } from '../common/native-harness.mjs';
 import { antigravityEnvironment } from '../antigravity/src/native/environment.mjs';
@@ -506,7 +507,7 @@ async function targetCommand(instance, action, args, defaultUrl, environment) {
     case 'uninstall': {
       await removeService(instance);
       await removeFile(instance.unitFile);
-      if (args[0] === '--purge') await Promise.all([instance.configFile, instance.tokenFile, instance.secretsFile, instance.proxyFile].map(removeFile));
+      if (args[0] === '--purge') await Promise.all([instance.configFile, instance.tokenFile, instance.secretsFile, instance.proxyFile, instance.customEnvFile, instance.customEnvDataFile].map(removeFile));
       if (await installedCount(instance.root) === 0) {
         await removeRunEntry();
         write(msg('已卸载接收端。管理页的登录自启也已移除（正在运行的页面不会被打断）。', 'Receiver uninstalled. The console sign-in entry was removed too (a running page is left untouched).'));
@@ -525,6 +526,30 @@ async function targetCommand(instance, action, args, defaultUrl, environment) {
       return write(msg('已切换到发现模式。', 'Switched to discovery mode.'));
     }
     case 'proxy': return configureProxy(instance, args[0]);
+    case 'env': {
+      if (args[0] === 'set') {
+        const declared = [
+          ...await secretNames(instance, config),
+          ...(config?.hub?.token_env ? [config.hub.token_env] : []),
+          ...(config?.hub?.credential_env ? [config.hub.credential_env] : []),
+          ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : []),
+          ...(integration.section === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
+        ];
+        let payload;
+        try { payload = JSON.parse(await stdin()); }
+        catch { throw failure('CONFIG_INVALID', msg('环境变量格式无效。', 'Invalid custom environment JSON.')); }
+        try {
+          await saveCustomEnv(instance.configFile, args[1], payload, { declaredSecrets: declared });
+        } catch (error) {
+          if (error.code === 'SETTINGS_CONFLICT' || error.status === 409) throw failure('SETTINGS_CONFLICT', error.message);
+          throw failure('CONFIG_INVALID', error.message);
+        }
+        await refreshRunning(instance);
+        return write(msg('环境变量已保存。', 'Custom environment variables saved.'));
+      }
+      if (!args[0] || args[0] === 'show') return printJson(await readCustomEnvState(instance.configFile));
+      break;
+    }
     case 'connection':
       if (args[0] === 'set') return updateConnection(instance, args[1], JSON.parse(await stdin()));
       break;

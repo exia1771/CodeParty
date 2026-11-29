@@ -21,6 +21,8 @@
 #                                     saves without restarting; native application is checked later
 #   service.sh <target> proxy [show|set|clear]   the instance's proxy; set reads the proxy URL and
 #                                     an optional extra NO_PROXY line on stdin, then restarts
+#   service.sh <target> env [show|set <version>]   per-instance custom environment variables (plain
+#                                     and secret); set reads JSON on stdin, saves 0600, then restarts
 #   service.sh <target> follow [show|set <version>]   follow a local standalone Harness setup (its
 #                                     providers and stored keys); set reads {"home","profile"} or null
 #                                     on stdin, saves without restarting (INTEGRATION_NATIVE has follow)
@@ -119,6 +121,7 @@ service.sh <target> logout        退出此实例的 Harness 登录
 service.sh <target> login-status  输出登录状态（tab 分隔：signed_in / signed_out / none）
 service.sh <target> settings [show|set]   查看或保存模型/思考/速度/价格配置
 service.sh <target> proxy [show|set|clear]   查看、设置或清除此实例代理
+service.sh <target> env [show|set <version>]   查看或保存此实例自定义环境变量并重启
 service.sh <target> follow [show|set <version>]   查看或设置跟随本机 Harness 配置
 service.sh <target> native-models 输出原生可用模型 JSON
 service.sh <name> candidates      列出探测到的 Harness 可执行文件
@@ -217,6 +220,8 @@ load_target() {
   TOKEN_ENV="$INTEGRATION_TOKEN_ENV"
   SECRETS_FILE="$CONFIG_DIR/secrets.env"
   PROXY_FILE="$CONFIG_DIR/proxy.env"
+  CUSTOM_ENV_FILE="$CONFIG_DIR/custom-env.json"
+  CUSTOM_ENV_DATA_FILE="$CONFIG_DIR/custom-env.env"
   UNIT_FILE="$UNIT_DIR/$SERVICE_NAME.service"
   if [ -e "$UNIT_FILE" ] && [ "${INVENTORY:-}" != 1 ] && ! owned_unit "$UNIT_FILE"; then
     die "$(t_msg "同名系统服务已由其他实例或账号使用：$SERVICE_NAME。" "A system service named $SERVICE_NAME already belongs to another instance or account.")"
@@ -830,6 +835,90 @@ mark_experimental() {
   '
 }
 
+# ----- custom environment variables ----------------------------------------------------------
+is_reserved_custom_env() {
+  local upper="${1^^}"
+  case "$upper" in
+    HARNESSHUB_*|LD_*|DYLD_*) return 0 ;;
+    PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|COMSPEC|WINDIR|\
+    TEMP|TMP|TMPDIR|HOME|USERPROFILE|HOMEPATH|HOMEDRIVE|\
+    APPDATA|LOCALAPPDATA|PROGRAMFILES|\
+    USERNAME|USERDOMAIN|USER|LOGNAME|SHELL|PWD|OLDPWD|SHLVL|\
+    IFS|ENV|BASH_ENV|PROMPT_COMMAND|CDPATH|SHELLOPTS|BASHOPTS|GLOBIGNORE|FPATH|ZDOTDIR|\
+    SUDO_ASKPASS|SUDO_USER|SUDO_UID|SUDO_GID|SUDO_COMMAND|\
+    WSLENV|WSL_INTEROP|WSL_DISTRO_NAME|\
+    XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_STATE_HOME|XDG_CACHE_HOME|XDG_RUNTIME_DIR|\
+    DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|SSH_AUTH_SOCK|\
+    LANG|LC_ALL|LC_MESSAGES|LANGUAGE|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|\
+    NODE_OPTIONS|NODE_PATH|NODE_REDIRECT_WARNINGS|\
+    NODE_EXTRA_CA_CERTS|NODE_USE_SYSTEM_CA|SSL_CERT_FILE|SSL_CERT_DIR|\
+    OPENSSL_CONF|OPENSSL_ENGINES|OPENSSL_MODULES|\
+    PYTHONSTARTUP|PYTHONPATH|RUBYOPT|PERL5OPT|PERL5LIB|\
+    JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|\
+    DOTNET_STARTUP_HOOKS|CORECLR_PROFILER|CORECLR_PROFILER_PATH|COR_PROFILER|COR_PROFILER_PATH|\
+    GCONV_PATH|LOCPATH|HOSTALIASES|RES_OPTIONS|MALLOC_CHECK_|\
+    HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|NODE_USE_ENV_PROXY|\
+    CODEX_HOME|CODEX_BIN|CODEX_INTERNAL_ORIGINATOR_OVERRIDE|\
+    CLAUDE_CONFIG_DIR|CLAUDE_BIN|CLAUDE_CODE_OAUTH_TOKEN|\
+    CLAUDE_CODE_ENTRYPOINT|CLAUDE_AGENT_SDK_CLIENT_APP|CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS|DISABLE_AUTOUPDATER|\
+    DSH_HOME|DSH_BIN|DSH_BUNDLED_SKILL_DIR|DSH_STDOUT_GUARD_TAGS|\
+    ANTIGRAVITY_BIN|ANTIGRAVITY_GEMINI_DIR|ANTIGRAVITY_APP_DATA_DIR|ANTIGRAVITY_CONFIG_REL_DIR|AGY_ACCOUNT)
+      return 0 ;;
+  esac
+  return 1
+}
+
+CUSTOM_ENV_EXPORTED_NAMES=()
+
+use_custom_env() {
+  CUSTOM_ENV_EXPORTED_NAMES=()
+  if [ ! -e "$CUSTOM_ENV_FILE" ] && [ ! -L "$CUSTOM_ENV_FILE" ] && [ ! -e "$CUSTOM_ENV_DATA_FILE" ] && [ ! -L "$CUSTOM_ENV_DATA_FILE" ]; then
+    return 0
+  fi
+  local node_bin="${RUNTIME_BIN:-$(command -v node 2>/dev/null || true)}"
+  if [ -z "$node_bin" ]; then
+    die "$(t_msg "自定义环境变量配置文件损坏或版本/分类不一致，请重新保存或清理后重试。" "Custom environment files are corrupted or out of sync; re-save or clear them and retry.")"
+  fi
+  # Validate and stream NUL-delimited KEY=value records from ONE in-memory snapshot (no second disk read).
+  local -a custom_records=()
+  local entry export_pid
+  exec 3< <("$node_bin" "$ROOT/common/custom-env-cli.mjs" export "$CONFIG_FILE" "$INTEGRATION_SECRETS" 2>/dev/null)
+  export_pid=$!
+  while IFS= read -r -d '' entry <&3; do
+    custom_records+=("$entry")
+  done
+  exec 3<&-
+  if ! wait "$export_pid"; then
+    die "$(t_msg "自定义环境变量配置文件损坏或版本/分类不一致，请重新保存或清理后重试。" "Custom environment files are corrupted or out of sync; re-save or clear them and retry.")"
+  fi
+  for entry in "${custom_records[@]}"; do
+    [[ "$entry" =~ ^([A-Za-z_][A-Za-z0-9_]*)=.+$ ]] || continue
+    if is_reserved_custom_env "${BASH_REMATCH[1]}"; then continue; fi
+    export "$entry"
+    CUSTOM_ENV_EXPORTED_NAMES+=("${BASH_REMATCH[1]}")
+  done
+  return 0
+}
+
+cmd_env() {
+  [ -f "$CONFIG_FILE" ] || die "$(t_msg "还没有配置 $TARGET。" "$TARGET is not configured yet.")"
+  resolve_runtime
+  case "${1:-show}" in
+    show)
+      "$RUNTIME_BIN" "$ROOT/common/custom-env-cli.mjs" show "$CONFIG_FILE"
+      ;;
+    set)
+      local status=0
+      "$RUNTIME_BIN" "$ROOT/common/custom-env-cli.mjs" set "$CONFIG_FILE" "${2:-}" "$INTEGRATION_SECRETS" || status=$?
+      if [ "$status" -ne 0 ]; then exit "$status"; fi
+      restart_if_installed
+      ;;
+    *)
+      die "$(t_msg "用法：$HINT env [show|set <version>]" "Usage: $HINT env [show|set <version>]")"
+      ;;
+  esac
+}
+
 # ----- proxy ---------------------------------------------------------------------------------
 PROXY_VARS="HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy NODE_USE_ENV_PROXY"
 
@@ -978,6 +1067,7 @@ cmd_login() {
   resolve_runtime
   ensure_config
   if follows_harness_home; then die "$(t_msg "当前使用本机 Harness 配置，请在 Harness 自身管理登录。" "Using local Harness configuration; manage sign-in directly inside the Harness.")"; fi
+  use_custom_env
   use_proxy_env
   proxy_note
   integration_login "$method" || die "$(t_msg "登录没有完成。" "Sign-in did not complete.")"
@@ -990,6 +1080,7 @@ cmd_logout() {
   [ -f "$CONFIG_FILE" ] || die "$(t_msg "$TARGET 还没有配置，无需退出登录。" "$TARGET is not configured yet; nothing to sign out of.")"
   resolve_runtime
   if follows_harness_home; then die "$(t_msg "当前使用本机 Harness 配置，请在 Harness 自身管理登录。" "Using local Harness configuration; manage sign-in directly inside the Harness.")"; fi
+  use_custom_env
   use_proxy_env
   integration_logout || die "$(t_msg "退出登录失败。" "Sign-out failed.")"
   say "$(t_msg "已退出登录；服务下次启动会提示需要登录。" "Signed out; the service will ask for sign-in on next start.")"
@@ -1001,6 +1092,7 @@ cmd_login_status() {
   if [ ! -f "$CONFIG_FILE" ]; then printf 'signed_out\t%s\n' "$(t_msg "还没有配置" "Not configured")"; return 0; fi
   resolve_runtime
   if follows_harness_home; then printf 'none\t%s\n' "$(t_msg "跟随本机配置" "Follow native setup")"; return 0; fi
+  use_custom_env
   use_proxy_env
   local summary state=signed_in
   summary="$(integration_login_status 2>/dev/null)" || state=signed_out
@@ -1176,8 +1268,8 @@ cmd_uninstall() {
     say "$(t_msg "没有安装服务 $SERVICE_NAME。" "Service $SERVICE_NAME is not installed.")"
   fi
   if [ "${1:-}" = "--purge" ]; then
-    rm -f "$TOKEN_FILE" "$CONFIG_FILE" "$SECRETS_FILE" "$PROXY_FILE"
-    say "$(t_msg "已删除配置、Token、密钥与代理设置（运行数据 $DATA_DIR 与 Harness 自己的登录目录保留，需要时手动删除；共用的接收端凭证 $CREDENTIAL_FILE 保留）。" "Removed config, token, secrets, and proxy settings (runtime data $DATA_DIR and Harness sign-in data are preserved for manual removal; shared credential $CREDENTIAL_FILE is preserved).")"
+    rm -f "$TOKEN_FILE" "$CONFIG_FILE" "$SECRETS_FILE" "$PROXY_FILE" "$CUSTOM_ENV_FILE" "$CUSTOM_ENV_DATA_FILE"
+    say "$(t_msg "已删除配置、Token、密钥、环境变量与代理设置（运行数据 $DATA_DIR 与 Harness 自己的登录目录保留，需要时手动删除；共用的接收端凭证 $CREDENTIAL_FILE 保留）。" "Removed config, token, secrets, custom environment variables, and proxy settings (runtime data $DATA_DIR and Harness sign-in data are preserved for manual removal; shared credential $CREDENTIAL_FILE is preserved).")"
   fi
   retire_console_if_unused
 }
@@ -1231,9 +1323,10 @@ require_native() {
   resolve_runtime
 }
 
-# The instance's own environment, as its service sees it: keys from secrets.env and its proxy.
+# The instance's own environment, as its service sees it: custom env, then keys from secrets.env and its proxy.
 use_instance_env() {
   local key value name
+  use_custom_env
   use_proxy_env
   for name in $INTEGRATION_SECRETS GEMINI_API_KEY GOOGLE_API_KEY; do unset "$name"; done
   [ -f "$SECRETS_FILE" ] || return 0
@@ -1308,6 +1401,7 @@ run_target() {
       "$RUNTIME_BIN" "$ROOT/common/browse-roots-cli.mjs" set "$CONFIG_FILE" "${2:-}"
       ;;
     proxy) cmd_proxy "${1:-show}" ;;
+    env) cmd_env "${1:-show}" "${2:-}" ;;
     candidates) cmd_candidates ;;
     status) require_installed; systemctl status "$SERVICE_NAME.service" --no-pager ;;
     logs) journalctl -u "$SERVICE_NAME.service" -n 50 --no-pager "$@" ;;
