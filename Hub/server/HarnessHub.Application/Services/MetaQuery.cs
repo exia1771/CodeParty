@@ -117,7 +117,8 @@ public sealed class MetaQuery : IMetaQuery
                 AttachmentStaging = true,
                 ReceiverMessageAttachments = true,
                 ReceiverDisplayMetadata = true,
-                KeyVault = true
+                KeyVault = true,
+                KeyVaultWebsiteAccounts = true
             },
             Limits = new MetaLimits
             {

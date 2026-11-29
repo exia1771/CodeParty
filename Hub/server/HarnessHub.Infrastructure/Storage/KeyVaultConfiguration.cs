@@ -23,6 +23,9 @@ internal sealed class KeyVaultEntryConfiguration : IEntityTypeConfiguration<KeyV
         builder.Property(x => x.DisplayName).HasColumnName("display_name").HasMaxLength(100).IsRequired();
         builder.Property(x => x.AccountLabel).HasColumnName("account_label").HasMaxLength(120);
         builder.Property(x => x.Kind).HasColumnName("kind").HasMaxLength(32).IsRequired();
+        builder.Property(x => x.Category).HasColumnName("category").HasMaxLength(32).HasDefaultValue("general").IsRequired();
+        builder.Property(x => x.SiteDomain).HasColumnName("site_domain").HasMaxLength(253);
+        builder.Property(x => x.SiteOrigin).HasColumnName("site_origin").HasMaxLength(270);
         builder.Property(x => x.OwnerKind).HasColumnName("owner_kind").HasMaxLength(16).IsRequired();
         builder.Property(x => x.OwnerAgentId).HasColumnName("owner_agent_id");
         builder.Property(x => x.CreatedByPrincipalId).HasColumnName("created_by_principal_id").HasMaxLength(128).IsRequired();
@@ -46,6 +49,8 @@ internal sealed class KeyVaultEntryConfiguration : IEntityTypeConfiguration<KeyV
 
         builder.HasIndex(x => x.OwnerAgentId);
         builder.HasIndex(x => new { x.DeletedAt, x.UpdatedAt });
+        builder.HasIndex(x => new { x.Category, x.SiteDomain, x.DeletedAt, x.UpdatedAt });
+        builder.HasIndex(x => new { x.SiteOrigin, x.DeletedAt });
         builder.HasIndex(x => x.CreatedByConnectorId);
         builder.HasIndex(x => x.CreatedInProjectId);
 
@@ -94,6 +99,7 @@ internal sealed class KeyVaultGrantConfiguration : IEntityTypeConfiguration<KeyV
         builder.Property(x => x.BranchId).HasColumnName("branch_id");
         builder.Property(x => x.AllowedPurposes).HasColumnName("allowed_purposes_json").IsRequired().HasJsonList();
         builder.Property(x => x.ConsumerKey).HasColumnName("consumer_key").HasMaxLength(80);
+        builder.Property(x => x.SiteOrigin).HasColumnName("site_origin").HasMaxLength(270);
         builder.Property(x => x.Note).HasColumnName("note").HasMaxLength(240);
         builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(16).IsRequired();
         builder.Property(x => x.ExpiresAt).HasColumnName("expires_at");
@@ -126,6 +132,9 @@ internal sealed class KeyVaultUsageLogConfiguration : IEntityTypeConfiguration<K
         builder.Property(x => x.EntryId).HasColumnName("entry_id").IsRequired();
         builder.Property(x => x.EntryDisplayNameSnapshot).HasColumnName("entry_display_name_snapshot").HasMaxLength(100).IsRequired();
         builder.Property(x => x.CredentialKindSnapshot).HasColumnName("credential_kind_snapshot").HasMaxLength(32).IsRequired();
+        builder.Property(x => x.CategorySnapshot).HasColumnName("category_snapshot").HasMaxLength(32).HasDefaultValue("general").IsRequired();
+        builder.Property(x => x.SiteDomainSnapshot).HasColumnName("site_domain_snapshot").HasMaxLength(253);
+        builder.Property(x => x.SiteOriginSnapshot).HasColumnName("site_origin_snapshot").HasMaxLength(270);
         builder.Property(x => x.GrantId).HasColumnName("grant_id");
         builder.Property(x => x.SecretVersion).HasColumnName("secret_version").IsRequired();
         builder.Property(x => x.ConsumerKey).HasColumnName("consumer_key").HasMaxLength(80);
@@ -149,6 +158,7 @@ internal sealed class KeyVaultUsageLogConfiguration : IEntityTypeConfiguration<K
         builder.HasIndex(x => new { x.Status, x.StartedAt });
         builder.HasIndex(x => new { x.EntryId, x.StartedAt });
         builder.HasIndex(x => new { x.AgentId, x.StartedAt });
+        builder.HasIndex(x => new { x.CategorySnapshot, x.SiteDomainSnapshot, x.StartedAt });
         builder.HasIndex(x => x.GrantId);
         builder.HasIndex(x => x.StartedAt);
 
@@ -170,6 +180,9 @@ internal sealed class KeyVaultAuditLogConfiguration : IEntityTypeConfiguration<K
         builder.Property(x => x.Id).HasColumnName("id");
         builder.Property(x => x.EntryId).HasColumnName("entry_id").IsRequired();
         builder.Property(x => x.EntryDisplayNameSnapshot).HasColumnName("entry_display_name_snapshot").HasMaxLength(100).IsRequired();
+        builder.Property(x => x.CategorySnapshot).HasColumnName("category_snapshot").HasMaxLength(32).HasDefaultValue("general").IsRequired();
+        builder.Property(x => x.SiteDomainSnapshot).HasColumnName("site_domain_snapshot").HasMaxLength(253);
+        builder.Property(x => x.SiteOriginSnapshot).HasColumnName("site_origin_snapshot").HasMaxLength(270);
         builder.Property(x => x.GrantId).HasColumnName("grant_id");
         builder.Property(x => x.UsageId).HasColumnName("usage_id");
         builder.Property(x => x.Action).HasColumnName("action").HasMaxLength(32).IsRequired();
@@ -187,6 +200,7 @@ internal sealed class KeyVaultAuditLogConfiguration : IEntityTypeConfiguration<K
         builder.Property(x => x.OccurredAt).HasColumnName("occurred_at").IsRequired();
 
         builder.HasIndex(x => new { x.EntryId, x.OccurredAt });
+        builder.HasIndex(x => new { x.CategorySnapshot, x.SiteDomainSnapshot, x.OccurredAt });
         builder.HasIndex(x => x.OccurredAt);
 
         builder.HasOne<KeyVaultEntry>().WithMany().HasForeignKey(x => x.EntryId).OnDelete(DeleteBehavior.Restrict);

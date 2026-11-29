@@ -1225,6 +1225,649 @@ public sealed class KeyVaultTests : IAsyncLifetime
         });
     }
 
+    [Fact]
+    public async Task Website_accounts_opt_in_header_gates_meta_and_preserves_legacy_wire_compatibility()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+
+        using var optedAdminHttp = fixture.App.GetTestClient();
+        await using var optedRemote = new RemoteServiceFactory(new DesktopConnectionOptions
+        {
+            ServerUrl = "http://localhost",
+            AccessToken = ServerTestFixture.DesktopToken
+        }, optedAdminHttp);
+        var admin = optedRemote.Create<IAdminService>();
+
+        var probe = await optedRemote.ProbeAsync();
+        Assert.True(probe.Meta.Entries.KeyVault);
+        Assert.True(probe.Meta.Entries.KeyVaultWebsiteAccounts);
+
+        var general = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "Legacy Token",
+            Kind = KeyVaultCredentialKinds.Token,
+            AllowedPurposes = ["ci"],
+            Credentials = new() { Token = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticToken } }
+        }, fixture.Options())).Data;
+        var siteEntry = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "Example Ops Account",
+            AccountLabel = "ops-bot",
+            Kind = KeyVaultCredentialKinds.UsernamePassword,
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteOrigin = "https://Example.COM/",
+            AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+            Credentials = new()
+            {
+                Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
+                Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+            }
+        }, fixture.Options())).Data;
+        await admin.SaveKeyVaultGrantAsync(siteEntry.EntryId, new SaveKeyVaultGrantCommand
+        {
+            AgentId = world.Developer.Agent.AgentId,
+            ScopeKind = KeyVaultScopeKinds.Project,
+            ProjectId = world.Project.ProjectId,
+            AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin]
+        }, fixture.Options());
+
+        // Legacy desktop client without X-HarnessHub-Key-Vault-Website-Accounts must not receive new wire keys.
+        using var legacyDesktop = fixture.App.GetTestClient();
+        legacyDesktop.DefaultRequestHeaders.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
+        legacyDesktop.DefaultRequestHeaders.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+        legacyDesktop.DefaultRequestHeaders.Add(DesktopProtocol.KeyVaultHeader, DesktopProtocol.Version);
+
+        var legacyDesktopMetaJson = await legacyDesktop.GetStringAsync(DesktopProtocol.Path + "/connection");
+        using (var doc = JsonDocument.Parse(legacyDesktopMetaJson))
+        {
+            var entries = doc.RootElement.GetProperty("meta").GetProperty("entries");
+            Assert.True(entries.GetProperty("key_vault").GetBoolean());
+            Assert.False(entries.TryGetProperty("key_vault_website_accounts", out _));
+        }
+
+        using var rpcResp = await legacyDesktop.PostAsJsonAsync(DesktopProtocol.Path + "/rpc/admin",
+            new DesktopCall
+            {
+                Method = DesktopProtocol.MethodKey(typeof(IAdminService).GetMethod(nameof(IAdminService.GetKeyVaultCatalogAsync))!),
+                Arguments = Array.Empty<JsonElement>()
+            }, HarnessJson.Options);
+        rpcResp.EnsureSuccessStatusCode();
+        var legacyCatalogJson = await rpcResp.Content.ReadAsStringAsync();
+        using (var doc = JsonDocument.Parse(legacyCatalogJson))
+        {
+            Assert.False(doc.RootElement.TryGetProperty("website_domains", out _));
+            foreach (var item in doc.RootElement.GetProperty("entries").EnumerateArray())
+            {
+                Assert.False(item.TryGetProperty("category", out _));
+                Assert.False(item.TryGetProperty("site_domain", out _));
+                Assert.False(item.TryGetProperty("site_origin", out _));
+                foreach (var grant in item.GetProperty("grants").EnumerateArray())
+                    Assert.False(grant.TryGetProperty("site_origin", out _));
+            }
+        }
+
+        // Connector endpoints similarly gate new fields and expose zero secret-reading routes.
+        using var legacyConnector = fixture.CreateClient(world.Developer.Token);
+        legacyConnector.DefaultRequestHeaders.Add(DesktopProtocol.KeyVaultHeader, DesktopProtocol.Version);
+        using (var metaDoc = JsonDocument.Parse(await legacyConnector.GetStringAsync("/api/v1/meta")))
+        {
+            var entries = metaDoc.RootElement.GetProperty("data").GetProperty("entries");
+            Assert.True(entries.GetProperty("key_vault").GetBoolean());
+            Assert.False(entries.TryGetProperty("key_vault_website_accounts", out _));
+        }
+        using (var listDoc = JsonDocument.Parse(await legacyConnector.GetStringAsync(
+            $"/api/v1/key-vault/entries?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}")))
+        {
+            var data = listDoc.RootElement.GetProperty("data");
+            Assert.False(data.TryGetProperty("website_domains", out _));
+            var entryJson = Assert.Single(data.GetProperty("entries").EnumerateArray());
+            Assert.False(entryJson.TryGetProperty("category", out _));
+            Assert.False(entryJson.TryGetProperty("site_domain", out _));
+            Assert.False(entryJson.TryGetProperty("site_origin", out _));
+            Assert.False(entryJson.GetProperty("grants")[0].TryGetProperty("site_origin", out _));
+        }
+
+        using var optedConnector = fixture.CreateClient(world.Developer.Token);
+        optedConnector.DefaultRequestHeaders.Add(DesktopProtocol.KeyVaultHeader, DesktopProtocol.Version);
+        optedConnector.DefaultRequestHeaders.Add(DesktopProtocol.KeyVaultWebsiteAccountsHeader, DesktopProtocol.Version);
+        using (var metaDoc = JsonDocument.Parse(await optedConnector.GetStringAsync("/api/v1/meta")))
+        {
+            Assert.True(metaDoc.RootElement.GetProperty("data").GetProperty("entries").GetProperty("key_vault_website_accounts").GetBoolean());
+        }
+        using (var listDoc = JsonDocument.Parse(await optedConnector.GetStringAsync(
+            $"/api/v1/key-vault/entries?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}")))
+        {
+            var data = listDoc.RootElement.GetProperty("data");
+            Assert.Equal(1, data.GetProperty("website_domains").GetArrayLength());
+            Assert.Equal("https://example.com", data.GetProperty("entries")[0].GetProperty("site_origin").GetString());
+        }
+        using var secretProbe = await optedConnector.GetAsync($"/api/v1/key-vault/entries/{siteEntry.EntryId}/secret");
+        Assert.Equal(HttpStatusCode.NotFound, secretProbe.StatusCode);
+        Assert.Equal(KeyVaultEntryCategories.General, general.Category);
+        Assert.False(siteEntry.Consumable);
+        Assert.Equal(KeyVaultConsumptionStatuses.NoRegisteredConsumer, siteEntry.ConsumptionStatus);
+    }
+
+    [Fact]
+    public async Task Migration_upgrade_from_add_key_vault_preserves_legacy_entries_secrets_grants_and_logs()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var database = new HarnessHubServerOptions { AppDataDirectory = fixture.DataDirectory }.ResolveDatabasePath();
+
+        var legacyEntryId = Guid.NewGuid();
+        var legacyGrantId = Guid.NewGuid();
+        var legacyUsageId = Guid.NewGuid();
+        var legacyAuditId = Guid.NewGuid();
+        var nowText = DateTimeOffset.UtcNow.AddMinutes(-5)
+            .ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        var protector = new KeyVaultSecretProtector(KeyVaultKeyPath);
+        var encUser = protector.Protect(legacyEntryId, 1, "username", SyntheticUsername);
+        var encPass = protector.Protect(legacyEntryId, 1, "password", SyntheticPassword);
+
+        await using (var connection = new SqliteConnection($"Data Source={database};Pooling=False"))
+        {
+            await connection.OpenAsync();
+            await using var context = new HarnessHubDbContext(
+                new DbContextOptionsBuilder<HarnessHubDbContext>().UseSqlite(connection).Options);
+
+            Assert.False(context.Database.HasPendingModelChanges());
+
+            var migrator = context.GetService<IMigrator>();
+            await migrator.MigrateAsync("20261129170000_AddKeyVault");
+
+            await using (var cmd = connection.CreateCommand())
+            {
+                cmd.CommandText = """
+                    INSERT INTO key_vault_entries (
+                        id, version, secret_version, display_name, account_label, kind, owner_kind,
+                        owner_agent_id, created_by_principal_id, created_by_connector_id,
+                        created_in_project_id, created_in_branch_id, description, allowed_purposes_json,
+                        status, has_token, has_api_key, has_username, has_password, secret_hint, secret_health,
+                        created_at, updated_at, rotated_at, revoked_at, deleted_at
+                    ) VALUES (
+                        @eid, 1, 1, 'Legacy Portal UP', 'legacy-acct', 'username_password', 'user',
+                        NULL, 'desktop-admin', NULL, NULL, NULL, 'Pre-website legacy credential', '["portal"]',
+                        'active', 0, 0, 1, 1, '••••••••', 'ok', @ts, @ts, NULL, NULL, NULL
+                    );
+                    INSERT INTO key_vault_secrets (entry_id, field_key, secret_version, ciphertext, updated_at)
+                    VALUES (@eid, 'username', 1, @eu, @ts), (@eid, 'password', 1, @ep, @ts);
+                    INSERT INTO key_vault_grants (
+                        id, entry_id, version, agent_id, scope_kind, project_id, branch_id,
+                        allowed_purposes_json, consumer_key, note, status, expires_at, created_at, updated_at, revoked_at
+                    ) VALUES (
+                        @gid, @eid, 1, @aid, 'any_authorized_session', NULL, NULL, '["portal"]', NULL, 'Legacy grant', 'active', NULL, @ts, @ts, NULL
+                    );
+                    INSERT INTO key_vault_usage_logs (
+                        id, entry_id, entry_display_name_snapshot, credential_kind_snapshot, grant_id, secret_version,
+                        consumer_key, agent_id, agent_display_name_snapshot, membership_id, connector_id,
+                        project_id, project_name_snapshot, branch_id, native_session_ref, purpose, sanitized_note,
+                        status, outcome_code, started_at, completed_at, expires_at, revoked_at
+                    ) VALUES (
+                        @uid, @eid, 'Legacy Portal UP', 'username_password', @gid, 1,
+                        'legacy_consumer', @aid, 'Developer', NULL, NULL,
+                        NULL, NULL, NULL, NULL, 'portal', 'Legacy usage', 'succeeded', 'ok', @ts, @ts, NULL, NULL
+                    );
+                    INSERT INTO key_vault_audit_logs (
+                        id, entry_id, entry_display_name_snapshot, grant_id, usage_id, action, actor_kind,
+                        actor_agent_id, actor_display_name_snapshot, target_agent_id, target_display_name_snapshot,
+                        project_id, branch_id, purpose_snapshot, fixed_summary, sanitized_note, status, occurred_at
+                    ) VALUES (
+                        @auid, @eid, 'Legacy Portal UP', @gid, NULL, 'entry_created', 'user',
+                        NULL, NULL, @aid, 'Developer', NULL, NULL, 'portal', 'Legacy created', NULL, 'active', @ts
+                    );
+                    """;
+                cmd.Parameters.AddWithValue("@eid", legacyEntryId.ToString("D"));
+                cmd.Parameters.AddWithValue("@gid", legacyGrantId.ToString("D"));
+                cmd.Parameters.AddWithValue("@uid", legacyUsageId.ToString("D"));
+                cmd.Parameters.AddWithValue("@auid", legacyAuditId.ToString("D"));
+                cmd.Parameters.AddWithValue("@aid", world.Developer.Agent.AgentId.ToString("D"));
+                cmd.Parameters.AddWithValue("@eu", encUser);
+                cmd.Parameters.AddWithValue("@ep", encPass);
+                cmd.Parameters.AddWithValue("@ts", nowText);
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            await migrator.MigrateAsync();
+        }
+
+        var catalog = await Admin.GetKeyVaultCatalogAsync();
+        Assert.Empty(catalog.WebsiteDomains);
+        var legacy = Assert.Single(catalog.Entries, e => e.EntryId == legacyEntryId);
+        Assert.Equal(KeyVaultEntryCategories.General, legacy.Category);
+        Assert.Null(legacy.SiteDomain);
+        Assert.Null(legacy.SiteOrigin);
+        Assert.True(legacy.HasUsername);
+        Assert.True(legacy.HasPassword);
+        var legacyGrant = Assert.Single(legacy.Grants);
+        Assert.Null(legacyGrant.SiteOrigin);
+
+        var usagePage = await Admin.GetKeyVaultUsageHistoryAsync(new KeyVaultAuditQuery { EntryId = legacyEntryId });
+        var usageItem = Assert.Single(usagePage.Items);
+        Assert.Equal(KeyVaultEntryCategories.General, usageItem.Category);
+        Assert.Null(usageItem.SiteDomain);
+
+        // Legacy entry refuses website site_origin mutation, yet still allows metadata update, rotation (decrypting old ciphertext), and friend read.
+        var badAttach = await Assert.ThrowsAsync<BusinessException>(() => Admin.UpdateKeyVaultEntryAsync(legacy.EntryId,
+            new UpdateKeyVaultEntryCommand
+            {
+                ExpectedVersion = legacy.Version,
+                DisplayName = legacy.DisplayName,
+                SiteOrigin = "https://example.com"
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, badAttach.Code);
+
+        var rotated = (await Admin.RotateKeyVaultEntryAsync(legacy.EntryId, new RotateKeyVaultEntryCommand
+        {
+            ExpectedVersion = legacy.Version,
+            ExpectedSecretVersion = legacy.SecretVersion,
+            Note = "Post-migration rotation",
+            Credentials = new()
+            {
+                Username = new() { Action = KeyVaultSecretActions.Keep },
+                Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticRotatedPassword }
+            }
+        }, fixture.Options())).Data;
+        Assert.Equal(2, rotated.SecretVersion);
+
+        using var devHttp = fixture.CreateClient(world.Developer.Token);
+        devHttp.DefaultRequestHeaders.Add(DesktopProtocol.KeyVaultHeader, DesktopProtocol.Version);
+        devHttp.DefaultRequestHeaders.Add(DesktopProtocol.KeyVaultWebsiteAccountsHeader, DesktopProtocol.Version);
+        var friendCatalog = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp, "/api/v1/key-vault/entries");
+        Assert.Contains(friendCatalog!.Entries, e => e.EntryId == legacy.EntryId && e.Category == KeyVaultEntryCategories.General);
+    }
+
+    [Fact]
+    public async Task Website_accounts_group_by_domain_support_multiple_accounts_and_reject_unsafe_origins()
+    {
+        using var desktopHttp = fixture.App.GetTestClient();
+        await using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
+        {
+            ServerUrl = "http://localhost",
+            AccessToken = ServerTestFixture.DesktopToken
+        }, desktopHttp);
+        var admin = remote.Create<IAdminService>();
+
+        var invalidOrigins = new[]
+        {
+            "",
+            "http://example.com",
+            "javascript:alert(1)",
+            "https://127.0.0.1",
+            "https://169.254.169.254",
+            "https://[::1]",
+            "https://localhost",
+            "https://portal.local",
+            "https://intranet.internal",
+            "https://*.example.com",
+            "https://user:pass@example.com",
+            "https://example.com/login",
+            "https://example.com?next=dashboard",
+            "https://example.com#frag",
+            "https://evil.com\\@example.com",
+            "https://example.com:80",
+            "https://example.com."
+        };
+
+        foreach (var badOrigin in invalidOrigins)
+        {
+            var ex = await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.CreateKeyVaultEntryAsync(
+                new CreateKeyVaultEntryCommand
+                {
+                    DisplayName = "Invalid Origin Test",
+                    Kind = KeyVaultCredentialKinds.UsernamePassword,
+                    Category = KeyVaultEntryCategories.WebsiteAccount,
+                    SiteOrigin = badOrigin,
+                    Credentials = new()
+                    {
+                        Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
+                        Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+                    }
+                }, fixture.Options()));
+            Assert.Equal(BusinessErrorCodes.ValidationError, ex.Code);
+        }
+
+        // Reject mismatched site_domain, unsupported kind on website_account, site_origin on general, and secret in origin/label.
+        await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.CreateKeyVaultEntryAsync(
+            new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "Spoofed Domain",
+                Kind = KeyVaultCredentialKinds.UsernamePassword,
+                Category = KeyVaultEntryCategories.WebsiteAccount,
+                SiteDomain = "github.com",
+                SiteOrigin = "https://evil-phish.example",
+                Credentials = new()
+                {
+                    Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
+                    Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+                }
+            }, fixture.Options()));
+
+        await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.CreateKeyVaultEntryAsync(
+            new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "Token Not Password",
+                Kind = KeyVaultCredentialKinds.Token,
+                Category = KeyVaultEntryCategories.WebsiteAccount,
+                SiteOrigin = "https://example.com",
+                Credentials = new() { Token = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticToken } }
+            }, fixture.Options()));
+
+        await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.CreateKeyVaultEntryAsync(
+            new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "General Cannot Bind Origin",
+                Kind = KeyVaultCredentialKinds.UsernamePassword,
+                Category = KeyVaultEntryCategories.General,
+                SiteOrigin = "https://example.com",
+                Credentials = new()
+                {
+                    Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
+                    Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+                }
+            }, fixture.Options()));
+
+        await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.CreateKeyVaultEntryAsync(
+            new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "Username Leak In Origin",
+                Kind = KeyVaultCredentialKinds.UsernamePassword,
+                Category = KeyVaultEntryCategories.WebsiteAccount,
+                SiteOrigin = $"https://{SyntheticUsername}.example.com",
+                Credentials = new()
+                {
+                    Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
+                    Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+                }
+            }, fixture.Options()));
+
+        // Create multiple dedicated accounts sharing one website domain/origin, plus non-443 port and IDN domain.
+        var acct1 = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "Example Primary",
+            AccountLabel = "primary-ops",
+            Kind = KeyVaultCredentialKinds.UsernamePassword,
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteOrigin = "https://Example.COM/",
+            AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+            Credentials = new()
+            {
+                Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
+                Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+            }
+        }, fixture.Options())).Data;
+        var acct2 = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "Example QA Readonly",
+            AccountLabel = "qa-readonly",
+            Kind = KeyVaultCredentialKinds.UsernamePassword,
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteOrigin = "https://example.com:443",
+            SiteDomain = "EXAMPLE.COM",
+            AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+            Credentials = new()
+            {
+                Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername + "_qa" },
+                Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticRotatedPassword }
+            }
+        }, fixture.Options())).Data;
+        var acct3 = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "Example Alt Port",
+            AccountLabel = "admin-8443",
+            Kind = KeyVaultCredentialKinds.UsernamePassword,
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteOrigin = "https://example.com:8443",
+            AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+            Credentials = new()
+            {
+                Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername + "_port" },
+                Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+            }
+        }, fixture.Options())).Data;
+        var acctIdn = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "IDN Portal",
+            Kind = KeyVaultCredentialKinds.UsernamePassword,
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteOrigin = "https://例子.测试",
+            AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+            Credentials = new()
+            {
+                Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername + "_idn" },
+                Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+            }
+        }, fixture.Options())).Data;
+
+        Assert.Equal("example.com", acct1.SiteDomain);
+        Assert.Equal("https://example.com", acct1.SiteOrigin);
+        Assert.Equal("example.com", acct2.SiteDomain);
+        Assert.Equal("https://example.com", acct2.SiteOrigin);
+        Assert.Equal("example.com", acct3.SiteDomain);
+        Assert.Equal("https://example.com:8443", acct3.SiteOrigin);
+        Assert.Equal("xn--fsqu00a.xn--0zwm56d", acctIdn.SiteDomain);
+        Assert.Equal("https://xn--fsqu00a.xn--0zwm56d", acctIdn.SiteOrigin);
+
+        var catalog = await admin.GetKeyVaultCatalogAsync();
+        Assert.Equal(2, catalog.WebsiteDomains.Count);
+        var exampleGroup = Assert.Single(catalog.WebsiteDomains, d => d.SiteDomain == "example.com");
+        Assert.Equal(3, exampleGroup.TotalAccounts);
+        Assert.Equal(3, exampleGroup.ActiveAccounts);
+        Assert.Equal(["https://example.com", "https://example.com:8443"], exampleGroup.Origins);
+        Assert.Contains(acct1.EntryId, exampleGroup.EntryIds);
+        Assert.Contains(acct2.EntryId, exampleGroup.EntryIds);
+        Assert.Contains(acct3.EntryId, exampleGroup.EntryIds);
+
+        var catalogJson = JsonSerializer.Serialize(catalog, HarnessJson.Options);
+        Assert.DoesNotContain(SyntheticUsername, catalogJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(SyntheticPassword, catalogJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(SyntheticRotatedPassword, catalogJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Website_accounts_enforce_origin_pinned_grants_origin_change_revocation_and_friend_isolation()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: true);
+        using var desktopHttp = fixture.App.GetTestClient();
+        await using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
+        {
+            ServerUrl = "http://localhost",
+            AccessToken = ServerTestFixture.DesktopToken
+        }, desktopHttp);
+        var admin = remote.Create<IAdminService>();
+
+        var appGranted = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "App Org Granted",
+            AccountLabel = "dev-bot",
+            Kind = KeyVaultCredentialKinds.UsernamePassword,
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteOrigin = "https://app.example.org",
+            AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+            Credentials = new()
+            {
+                Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
+                Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+            }
+        }, fixture.Options())).Data;
+        var appHidden = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "App Org Admin Only",
+            AccountLabel = "root-admin",
+            Kind = KeyVaultCredentialKinds.UsernamePassword,
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteOrigin = "https://app.example.org",
+            AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+            Credentials = new()
+            {
+                Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername + "_admin" },
+                Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+            }
+        }, fixture.Options())).Data;
+        var otherSite = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "Other Site Reviewer",
+            AccountLabel = "reviewer-bot",
+            Kind = KeyVaultCredentialKinds.UsernamePassword,
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteOrigin = "https://other.example.org",
+            AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+            Credentials = new()
+            {
+                Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername + "_rev" },
+                Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+            }
+        }, fixture.Options())).Data;
+        var generalEntry = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "General Token",
+            Kind = KeyVaultCredentialKinds.Token,
+            AllowedPurposes = ["ci"],
+            Credentials = new() { Token = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticToken } }
+        }, fixture.Options())).Data;
+
+        // Cross-origin grant or site_origin on general grant rejects cleanly.
+        var badOriginGrant = await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.SaveKeyVaultGrantAsync(
+            appGranted.EntryId,
+            new SaveKeyVaultGrantCommand
+            {
+                AgentId = world.Developer.Agent.AgentId,
+                ScopeKind = KeyVaultScopeKinds.Project,
+                ProjectId = world.Project.ProjectId,
+                AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+                SiteOrigin = "https://other.example.org"
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, badOriginGrant.Code);
+
+        var badGeneralGrant = await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.SaveKeyVaultGrantAsync(
+            generalEntry.EntryId,
+            new SaveKeyVaultGrantCommand
+            {
+                AgentId = world.Developer.Agent.AgentId,
+                ScopeKind = KeyVaultScopeKinds.Project,
+                ProjectId = world.Project.ProjectId,
+                AllowedPurposes = ["ci"],
+                SiteOrigin = "https://app.example.org"
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, badGeneralGrant.Code);
+
+        // Bind Developer to appGranted in Project 1 / ActiveBranchId, and Reviewer to otherSite.
+        var grantSaved = (await admin.SaveKeyVaultGrantAsync(appGranted.EntryId, new SaveKeyVaultGrantCommand
+        {
+            AgentId = world.Developer.Agent.AgentId,
+            ScopeKind = KeyVaultScopeKinds.Branch,
+            ProjectId = world.Project.ProjectId,
+            BranchId = world.Project.ActiveBranchId,
+            AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+            SiteOrigin = "https://APP.EXAMPLE.ORG:443/"
+        }, fixture.Options())).Data;
+        var devGrant = Assert.Single(grantSaved.Grants);
+        Assert.Equal("https://app.example.org", devGrant.SiteOrigin);
+
+        await admin.SaveKeyVaultGrantAsync(otherSite.EntryId, new SaveKeyVaultGrantCommand
+        {
+            AgentId = world.Reviewer!.Agent.AgentId,
+            ScopeKind = KeyVaultScopeKinds.Project,
+            ProjectId = world.Project.ProjectId,
+            AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin]
+        }, fixture.Options());
+
+        // Developer sees strictly appGranted and its single entry in WebsiteDomains (neither appHidden nor otherSite leaks).
+        using var devHttp = fixture.CreateClient(world.Developer.Token);
+        devHttp.DefaultRequestHeaders.Add(DesktopProtocol.KeyVaultHeader, DesktopProtocol.Version);
+        devHttp.DefaultRequestHeaders.Add(DesktopProtocol.KeyVaultWebsiteAccountsHeader, DesktopProtocol.Version);
+
+        var devCatalog = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp,
+            $"/api/v1/key-vault/entries?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}");
+        var visible = Assert.Single(devCatalog!.Entries);
+        Assert.Equal(appGranted.EntryId, visible.EntryId);
+        Assert.Equal("https://app.example.org", visible.SiteOrigin);
+        var devGroup = Assert.Single(devCatalog.WebsiteDomains);
+        Assert.Equal("app.example.org", devGroup.SiteDomain);
+        Assert.Equal(1, devGroup.TotalAccounts);
+        Assert.Equal(1, devGroup.GrantedFriendsCount);
+        Assert.Equal([appGranted.EntryId], devGroup.EntryIds);
+
+        var domainFiltered = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp,
+            $"/api/v1/key-vault/entries?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}&category=website_account&site_domain=app.example.org");
+        Assert.Single(domainFiltered!.Entries);
+
+        var otherDomainFiltered = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp,
+            $"/api/v1/key-vault/entries?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}&site_domain=other.example.org");
+        Assert.Empty(otherDomainFiltered!.Entries);
+        Assert.Empty(otherDomainFiltered.WebsiteDomains);
+
+        using var hiddenResp = await devHttp.GetAsync(
+            $"/api/v1/key-vault/entries/{appHidden.EntryId}?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}");
+        Assert.Equal(HttpStatusCode.NotFound, hiddenResp.StatusCode);
+
+        // Developer can submit a website_account entry (starts pending_approval) and update its label while origin remains immutable.
+        var submitted = await PostCommandAsync<KeyVaultEntryView>(devHttp, HttpMethod.Post, "/api/v1/key-vault/entries",
+            new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "Friend Portal Draft",
+                AccountLabel = "contrib-bot",
+                Kind = KeyVaultCredentialKinds.UsernamePassword,
+                Category = KeyVaultEntryCategories.WebsiteAccount,
+                SiteOrigin = "https://contrib.example.org",
+                ProjectId = world.Project.ProjectId,
+                BranchId = world.Project.ActiveBranchId,
+                AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+                Credentials = new()
+                {
+                    Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername + "_friend" },
+                    Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+                }
+            }, "kv-web-submit-1");
+        Assert.Equal(HttpStatusCode.OK, submitted.Status);
+        Assert.Equal(KeyVaultEntryStatuses.PendingApproval, submitted.Result!.Data.Status);
+        Assert.Equal("https://contrib.example.org", submitted.Result.Data.SiteOrigin);
+
+        var friendEdited = await PostCommandAsync<KeyVaultEntryView>(devHttp, HttpMethod.Patch,
+            $"/api/v1/key-vault/entries/{submitted.Result.Data.EntryId}",
+            new UpdateKeyVaultEntryMetadataCommand
+            {
+                ExpectedVersion = submitted.Result.Data.Version,
+                DisplayName = "Friend Portal Draft Renamed",
+                AccountLabel = "contrib-bot-v2",
+                AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin]
+            }, "kv-web-patch-1");
+        Assert.Equal(HttpStatusCode.OK, friendEdited.Status);
+        Assert.Equal("https://contrib.example.org", friendEdited.Result!.Data.SiteOrigin);
+
+        // Admin changing appGranted's site_origin immediately revokes existing grants bound to the old origin!
+        var updatedEntry = (await admin.UpdateKeyVaultEntryAsync(appGranted.EntryId, new UpdateKeyVaultEntryCommand
+        {
+            ExpectedVersion = grantSaved.Version,
+            DisplayName = appGranted.DisplayName,
+            AccountLabel = appGranted.AccountLabel,
+            SiteOrigin = "https://v2.example.org",
+            AllowedPurposes = appGranted.AllowedPurposes
+        }, fixture.Options())).Data;
+        Assert.Equal("v2.example.org", updatedEntry.SiteDomain);
+        Assert.Equal("https://v2.example.org", updatedEntry.SiteOrigin);
+        var revokedOldGrant = Assert.Single(updatedEntry.Grants);
+        Assert.Equal(KeyVaultGrantStatuses.Revoked, revokedOldGrant.Status);
+        Assert.Equal("https://app.example.org", revokedOldGrant.SiteOrigin);
+
+        var afterOriginChange = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp,
+            $"/api/v1/key-vault/entries?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}&category=website_account");
+        Assert.Single(afterOriginChange!.Entries); // only friend-created pending contrib.example.org remains visible
+        Assert.DoesNotContain(afterOriginChange.Entries, e => e.EntryId == appGranted.EntryId);
+
+        // Usage & Audit query filters support category, site_domain, site_origin snapshots.
+        var auditForOldOrigin = await admin.GetKeyVaultAuditLogsAsync(new KeyVaultAuditQuery
+        {
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteOrigin = "https://app.example.org",
+            Action = KeyVaultAuditActions.GrantRevoked
+        });
+        var revokedAudit = Assert.Single(auditForOldOrigin.Items);
+        Assert.Equal("site_origin_changed", revokedAudit.SanitizedNote);
+        Assert.Equal("app.example.org", revokedAudit.SiteDomainSnapshot);
+        Assert.Equal("https://app.example.org", revokedAudit.SiteOriginSnapshot);
+    }
+
     private async Task<T?> GetDataAsync<T>(HttpClient client, string path)
     {
         var raw = await client.GetStringAsync(path);

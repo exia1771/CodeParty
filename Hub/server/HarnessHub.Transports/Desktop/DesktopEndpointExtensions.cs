@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
@@ -50,31 +51,14 @@ public static class DesktopEndpointExtensions
 
     // Desktop responses can nest these DTOs inside snapshots, search results, threads, command results and message receipts.
     // Suppress optional capability fields by DTO type so every nested envelope uses the same compatibility rules.
-    private static readonly JsonSerializerOptions LegacyReceiverGroupWorkflowResponses =
-        CreateSuppressedOptions(omitReceiverGroupWorkflows: true, omitUnifiedExtensions: false, omitReceiverDisplayMetadata: true);
-
-    private static readonly JsonSerializerOptions LegacyUnifiedExtensionsResponses =
-        CreateSuppressedOptions(omitReceiverGroupWorkflows: false, omitUnifiedExtensions: true, omitReceiverDisplayMetadata: true);
-
-    private static readonly JsonSerializerOptions LegacyReceiverWorkflowAndUnifiedResponses =
-        CreateSuppressedOptions(omitReceiverGroupWorkflows: true, omitUnifiedExtensions: true, omitReceiverDisplayMetadata: true);
-
-    private static readonly JsonSerializerOptions LegacyDisplayMetadataResponses =
-        CreateSuppressedOptions(omitReceiverGroupWorkflows: false, omitUnifiedExtensions: false, omitReceiverDisplayMetadata: true);
-
-    private static readonly JsonSerializerOptions WorkflowsDisplayMetadataEnabledResponses =
-        CreateSuppressedOptions(omitReceiverGroupWorkflows: true, omitUnifiedExtensions: false, omitReceiverDisplayMetadata: false);
-
-    private static readonly JsonSerializerOptions UnifiedDisplayMetadataEnabledResponses =
-        CreateSuppressedOptions(omitReceiverGroupWorkflows: false, omitUnifiedExtensions: true, omitReceiverDisplayMetadata: false);
-
-    private static readonly JsonSerializerOptions BothDisplayMetadataEnabledResponses =
-        CreateSuppressedOptions(omitReceiverGroupWorkflows: true, omitUnifiedExtensions: true, omitReceiverDisplayMetadata: false);
+    private static readonly ConcurrentDictionary<(bool Workflows, bool Unified, bool DisplayMetadata, bool WebsiteAccounts), JsonSerializerOptions>
+        DesktopJsonOptionsCache = new();
 
     private static JsonSerializerOptions CreateSuppressedOptions(
         bool omitReceiverGroupWorkflows,
         bool omitUnifiedExtensions,
-        bool omitReceiverDisplayMetadata) =>
+        bool omitReceiverDisplayMetadata,
+        bool omitKeyVaultWebsiteAccounts) =>
         new(HarnessJson.Options)
         {
             TypeInfoResolver = new DefaultJsonTypeInfoResolver
@@ -83,22 +67,14 @@ public static class DesktopEndpointExtensions
                 {
                     info =>
                     {
-                        if (omitReceiverGroupWorkflows) OmitFields(info, ReceiverGroupWorkflowFields);
-                        if (omitUnifiedExtensions) OmitFields(info, UnifiedExtensionFields);
+                        if (omitReceiverGroupWorkflows) ApiResults.OmitFields(info, ReceiverGroupWorkflowFields);
+                        if (omitUnifiedExtensions) ApiResults.OmitFields(info, UnifiedExtensionFields);
                         if (omitReceiverDisplayMetadata) ApiResults.OmitReceiverDisplayMetadata(info);
+                        if (omitKeyVaultWebsiteAccounts) ApiResults.OmitKeyVaultWebsiteAccounts(info);
                     }
                 }
             }
         };
-
-    private static void OmitFields(JsonTypeInfo info, IReadOnlyDictionary<Type, string[]> fieldsByType)
-    {
-        if (!fieldsByType.TryGetValue(info.Type, out var fields)) return;
-        for (var index = info.Properties.Count - 1; index >= 0; index--)
-        {
-            if (fields.Contains(info.Properties[index].Name, StringComparer.Ordinal)) info.Properties.RemoveAt(index);
-        }
-    }
 
     private static bool SupportsUnifiedExtensions(HttpContext context) =>
         context.Request.Headers[DesktopProtocol.UnifiedExtensionsHeader] == DesktopProtocol.Version;
@@ -106,22 +82,24 @@ public static class DesktopEndpointExtensions
     private static bool SupportsReceiverDisplayMetadata(HttpContext context) =>
         context.Request.Headers[DesktopProtocol.ReceiverDisplayMetadataHeader] == DesktopProtocol.Version;
 
+    private static bool SupportsKeyVaultWebsiteAccounts(HttpContext context) =>
+        context.Request.Headers[DesktopProtocol.KeyVaultWebsiteAccountsHeader] == DesktopProtocol.Version;
+
     private static JsonSerializerOptions ResponseOptions(HttpContext context)
     {
         var workflows = context.Request.Headers[DesktopProtocol.ReceiverGroupWorkflowsHeader] == DesktopProtocol.Version;
         var unified = SupportsUnifiedExtensions(context);
         var displayMetadata = SupportsReceiverDisplayMetadata(context);
-        return (workflows, unified, displayMetadata) switch
-        {
-            (true, true, true) => HarnessJson.Options,
-            (false, true, true) => WorkflowsDisplayMetadataEnabledResponses,
-            (true, false, true) => UnifiedDisplayMetadataEnabledResponses,
-            (false, false, true) => BothDisplayMetadataEnabledResponses,
-            (true, true, false) => LegacyDisplayMetadataResponses,
-            (false, true, false) => LegacyReceiverGroupWorkflowResponses,
-            (true, false, false) => LegacyUnifiedExtensionsResponses,
-            (false, false, false) => LegacyReceiverWorkflowAndUnifiedResponses
-        };
+        var websiteAccounts = SupportsKeyVaultWebsiteAccounts(context);
+        if (workflows && unified && displayMetadata && websiteAccounts)
+            return HarnessJson.Options;
+
+        return DesktopJsonOptionsCache.GetOrAdd((workflows, unified, displayMetadata, websiteAccounts),
+            static key => CreateSuppressedOptions(
+                omitReceiverGroupWorkflows: !key.Workflows,
+                omitUnifiedExtensions: !key.Unified,
+                omitReceiverDisplayMetadata: !key.DisplayMetadata,
+                omitKeyVaultWebsiteAccounts: !key.WebsiteAccounts));
     }
 
     public static IServiceCollection AddHarnessHubDesktopServer(this IServiceCollection services, string accessToken)
@@ -241,6 +219,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { ReceiverDisplayMetadata = false } };
         if (context.Request.Headers[DesktopProtocol.KeyVaultHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { KeyVault = false } };
+        if (!SupportsKeyVaultWebsiteAccounts(context))
+            meta = meta with { Entries = meta.Entries with { KeyVaultWebsiteAccounts = false } };
         if (context.Request.Headers[DesktopProtocol.ModelMcpSurfaceHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ModelMcpSurface = false } };
         if (context.Request.Headers[DesktopProtocol.ReceiverDirectoryV2Header] != DesktopProtocol.Version)

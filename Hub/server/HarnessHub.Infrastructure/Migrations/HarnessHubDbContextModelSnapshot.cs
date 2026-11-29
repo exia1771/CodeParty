@@ -1593,6 +1593,14 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("branch_id");
 
+                    b.Property<string>("CategorySnapshot")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("general")
+                        .HasColumnName("category_snapshot");
+
                     b.Property<string>("EntryDisplayNameSnapshot")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -1633,6 +1641,16 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("sanitized_note");
 
+                    b.Property<string>("SiteDomainSnapshot")
+                        .HasMaxLength(253)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_domain_snapshot");
+
+                    b.Property<string>("SiteOriginSnapshot")
+                        .HasMaxLength(270)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_origin_snapshot");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -1658,6 +1676,8 @@ namespace HarnessHub.Infrastructure.Migrations
 
                     b.HasIndex("EntryId", "OccurredAt");
 
+                    b.HasIndex("CategorySnapshot", "SiteDomainSnapshot", "OccurredAt");
+
                     b.ToTable("key_vault_audit_logs", null, t =>
                         {
                             t.HasCheckConstraint("ck_key_vault_audit_actor_kind", "actor_kind IN ('user', 'agent', 'system')");
@@ -1680,6 +1700,14 @@ namespace HarnessHub.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT")
                         .HasColumnName("allowed_purposes_json");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("general")
+                        .HasColumnName("category");
 
                     b.Property<string>("CreatedAt")
                         .IsRequired()
@@ -1774,6 +1802,16 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("INTEGER")
                         .HasColumnName("secret_version");
 
+                    b.Property<string>("SiteDomain")
+                        .HasMaxLength(253)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_domain");
+
+                    b.Property<string>("SiteOrigin")
+                        .HasMaxLength(270)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_origin");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(24)
@@ -1798,6 +1836,10 @@ namespace HarnessHub.Infrastructure.Migrations
                     b.HasIndex("OwnerAgentId");
 
                     b.HasIndex("DeletedAt", "UpdatedAt");
+
+                    b.HasIndex("SiteOrigin", "DeletedAt");
+
+                    b.HasIndex("Category", "SiteDomain", "DeletedAt", "UpdatedAt");
 
                     b.ToTable("key_vault_entries", null, t =>
                         {
@@ -1871,6 +1913,11 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("TEXT")
                         .HasColumnName("scope_kind");
+
+                    b.Property<string>("SiteOrigin")
+                        .HasMaxLength(270)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_origin");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -1960,6 +2007,14 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("branch_id");
 
+                    b.Property<string>("CategorySnapshot")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("general")
+                        .HasColumnName("category_snapshot");
+
                     b.Property<string>("CompletedAt")
                         .HasColumnType("TEXT")
                         .HasColumnName("completed_at");
@@ -2040,6 +2095,16 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("INTEGER")
                         .HasColumnName("secret_version");
 
+                    b.Property<string>("SiteDomainSnapshot")
+                        .HasMaxLength(253)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_domain_snapshot");
+
+                    b.Property<string>("SiteOriginSnapshot")
+                        .HasMaxLength(270)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_origin_snapshot");
+
                     b.Property<string>("StartedAt")
                         .IsRequired()
                         .HasColumnType("TEXT")
@@ -2062,6 +2127,8 @@ namespace HarnessHub.Infrastructure.Migrations
                     b.HasIndex("EntryId", "StartedAt");
 
                     b.HasIndex("Status", "StartedAt");
+
+                    b.HasIndex("CategorySnapshot", "SiteDomainSnapshot", "StartedAt");
 
                     b.ToTable("key_vault_usage_logs", null, t =>
                         {
