@@ -93,8 +93,9 @@ internal sealed class TenantWorkers(
         start.Environment.Remove("HARNESSHUB_DESKTOP_TOKEN_FILE");
         start.Environment.Remove("HARNESSHUB_ALLOWED_HOSTS");
         // Each tenant must resolve its own key; a gateway-wide key file would make one
-        // leaked key decrypt every tenant's stored Decision credentials.
+        // leaked key decrypt every tenant's stored Decision / Key Vault credentials.
         start.Environment.Remove("HARNESSHUB_DECISION_SECRET_KEY_FILE");
+        start.Environment.Remove("HARNESSHUB_KEY_VAULT_SECRET_KEY_FILE");
         try
         {
             var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start a tenant worker.");

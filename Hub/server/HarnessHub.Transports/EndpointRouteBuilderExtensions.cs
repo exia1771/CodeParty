@@ -9,6 +9,7 @@ using HarnessHub.Contracts.Collaboration;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Interactions;
+using HarnessHub.Contracts.KeyVault;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
@@ -85,6 +86,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { ReceiverDisplayMetadata = false } };
                 if (context.Request.Headers[DesktopProtocol.ModelMcpSurfaceHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { ModelMcpSurface = false } };
+                if (context.Request.Headers[DesktopProtocol.KeyVaultHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { KeyVault = false } };
                 return ApiResults.Data(context, view);
             });
 
@@ -99,6 +102,49 @@ public static class EndpointRouteBuilderExtensions
         var api = endpoints.MapGroup("/api/v1");
         api.AddEndpointFilter<ConnectorAuthenticationFilter>();
         api.MapAttachmentUploads();
+
+        // Key Vault HTTP endpoints expose metadata and friend entry submission/metadata updates only.
+        // Neither decrypted secret reads nor generic outbound HTTP proxying are exposed here.
+        api.MapGet("/key-vault/entries",
+            (Guid? project_id, Guid? branch_id, IKeyVaultService vault, HttpContext context) => ApiResults.RunAsync(context, async () =>
+                ApiResults.Data(context, await vault.ListVisibleEntriesAsync(project_id, branch_id, context.RequestAborted))));
+
+        api.MapGet("/key-vault/entries/{entryId:guid}",
+            (Guid entryId, Guid? project_id, Guid? branch_id, IKeyVaultService vault, HttpContext context) => ApiResults.RunAsync(context, async () =>
+                ApiResults.Data(context, await vault.GetVisibleEntryAsync(entryId, project_id, branch_id, context.RequestAborted))));
+
+        api.MapPost("/key-vault/entries",
+            (IKeyVaultService vault, HttpContext context) => ApiResults.RunAsync(context, async () =>
+            {
+                var options = RequireIdempotencyOptions(context);
+                RequestBodyLimit.Apply(context, BusinessLimits.CommandBodyBytes);
+                var command = await JsonSerializer.DeserializeAsync<CreateKeyVaultEntryCommand>(
+                    context.Request.Body, HarnessJson.Options, context.RequestAborted)
+                    ?? throw Fail.Validation("The Key Vault entry payload is required.");
+                return ApiResults.Command(context, await vault.CreateFriendEntryAsync(command, options, context.RequestAborted));
+            }));
+
+        api.MapPatch("/key-vault/entries/{entryId:guid}",
+            (Guid entryId, IKeyVaultService vault, HttpContext context) => ApiResults.RunAsync(context, async () =>
+            {
+                var options = RequireIdempotencyOptions(context);
+                RequestBodyLimit.Apply(context, BusinessLimits.CommandBodyBytes);
+                var command = await JsonSerializer.DeserializeAsync<UpdateKeyVaultEntryMetadataCommand>(
+                    context.Request.Body, HarnessJson.Options, context.RequestAborted)
+                    ?? throw Fail.Validation("The Key Vault metadata update payload is required.");
+                return ApiResults.Command(context, await vault.UpdateFriendEntryMetadataAsync(entryId, command, options, context.RequestAborted));
+            }));
+
+        api.MapPost("/key-vault/entries/{entryId:guid}/revoke",
+            (Guid entryId, IKeyVaultService vault, HttpContext context) => ApiResults.RunAsync(context, async () =>
+            {
+                var options = RequireIdempotencyOptions(context);
+                RequestBodyLimit.Apply(context, BusinessLimits.CommandBodyBytes);
+                var command = await JsonSerializer.DeserializeAsync<RevokeKeyVaultEntryCommand>(
+                    context.Request.Body, HarnessJson.Options, context.RequestAborted)
+                    ?? throw Fail.Validation("The Key Vault revocation payload is required.");
+                return ApiResults.Command(context, await vault.RevokeOwnPendingEntryAsync(entryId, command, options, context.RequestAborted));
+            }));
 
         api.MapPost("/receiver-costs/sync",
             (IReceiverCostService costs, HttpContext context) => ApiResults.RunAsync(context, async () =>
@@ -397,6 +443,16 @@ public static class EndpointRouteBuilderExtensions
         }
 
         return endpoints;
+    }
+
+    private static CommandOptions RequireIdempotencyOptions(HttpContext context)
+    {
+        var idempotencyKey = context.Request.Headers["Idempotency-Key"].ToString();
+        if (string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            throw new BusinessException(BusinessErrorCodes.ValidationError, "The Idempotency-Key header is required.");
+        }
+        return new CommandOptions { IdempotencyKey = idempotencyKey };
     }
 
     private static async Task<IResult> HandleCommandAsync(Guid projectId, ICommandService commands, HttpContext context)

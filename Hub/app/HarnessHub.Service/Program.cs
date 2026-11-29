@@ -12,14 +12,14 @@ try
     if (args.Contains("--help", StringComparer.Ordinal))
     {
         Console.WriteLine(ServiceText.Pick(
-            "用法：HarnessHub.Service [--urls URL] [--data-dir 路径] [--desktop-token-file 路径] [--decision-secret-key-file 路径] [--lang auto|zh-CN|en]",
-            "HarnessHub.Service [--urls URL] [--data-dir PATH] [--desktop-token-file PATH] [--decision-secret-key-file PATH] [--lang auto|zh-CN|en]"));
+            "用法：HarnessHub.Service [--urls URL] [--data-dir 路径] [--desktop-token-file 路径] [--decision-secret-key-file 路径] [--key-vault-secret-key-file 路径] [--lang auto|zh-CN|en]",
+            "HarnessHub.Service [--urls URL] [--data-dir PATH] [--desktop-token-file PATH] [--decision-secret-key-file PATH] [--key-vault-secret-key-file PATH] [--lang auto|zh-CN|en]"));
         Console.WriteLine(ServiceText.Pick(
             "默认以多租户网关模式运行。根令牌仅用于授权客户端注册。",
             "Default: multi-tenant gateway. The root token authorizes client enrollment only."));
         Console.WriteLine(ServiceText.Pick(
-            "环境变量：HARNESSHUB_SERVER_URL、HARNESSHUB_DATA_DIR、HARNESSHUB_DESKTOP_TOKEN_FILE、HARNESSHUB_DECISION_SECRET_KEY_FILE、HARNESSHUB_LANG。",
-            "Environment: HARNESSHUB_SERVER_URL, HARNESSHUB_DATA_DIR, HARNESSHUB_DESKTOP_TOKEN_FILE, HARNESSHUB_DECISION_SECRET_KEY_FILE, HARNESSHUB_LANG."));
+            "环境变量：HARNESSHUB_SERVER_URL、HARNESSHUB_DATA_DIR、HARNESSHUB_DESKTOP_TOKEN_FILE、HARNESSHUB_DECISION_SECRET_KEY_FILE、HARNESSHUB_KEY_VAULT_SECRET_KEY_FILE、HARNESSHUB_LANG。",
+            "Environment: HARNESSHUB_SERVER_URL, HARNESSHUB_DATA_DIR, HARNESSHUB_DESKTOP_TOKEN_FILE, HARNESSHUB_DECISION_SECRET_KEY_FILE, HARNESSHUB_KEY_VAULT_SECRET_KEY_FILE, HARNESSHUB_LANG."));
         Console.WriteLine(ServiceText.Pick(
             "维护操作：--backup-database 路径（仅用于显式旧版数据库备份）；--stop。",
             "Maintenance: --backup-database PATH (explicit legacy backup only); --stop."));
@@ -92,6 +92,7 @@ try
             options.AppDataDirectory = settings.DataDirectory;
             options.AllowedHosts = settings.AllowedHosts;
             options.DecisionSecretKeyFile = settings.DecisionSecretKeyFile;
+            options.KeyVaultSecretKeyFile = settings.KeyVaultSecretKeyFile;
         });
         builder.Services.AddSingleton<IAccessTokenGenerator>(new TenantAccessTokenGenerator(tenantId));
         builder.Services.AddHarnessHubDesktopServer(token);
