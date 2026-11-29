@@ -23,6 +23,12 @@ public sealed class HarnessHubServerOptions
     /// </summary>
     public string? DecisionSecretKeyFile { get; set; }
 
+    /// <summary>
+    /// Explicit path to this tenant's Key Vault protection key. Separate from both the tenant
+    /// data directory and the Decision key path; never shares key material with Decision API.
+    /// </summary>
+    public string? KeyVaultSecretKeyFile { get; set; }
+
     public string DatabaseFileName { get; set; } = "harnesshub.db";
 
     /// <summary>Stable identity used for desktop administrator commands and idempotency.</summary>
@@ -83,7 +89,49 @@ public sealed class HarnessHubServerOptions
     /// An explicit path inside the tenant data directory is rejected so a database or
     /// database-directory backup cannot silently include the key.
     /// </summary>
-    public string ResolveDecisionSecretKeyPath()
+    public string ResolveDecisionSecretKeyPath() =>
+        ResolveSiblingKeyPath(
+            DecisionSecretKeyFile,
+            "harnesshub-decision-keys",
+            "The Decision credential key");
+
+    /// <summary>
+    /// Resolve the tenant-local Key Vault protection key path. Strictly separated from both the
+    /// tenant data directory and the Decision credential key path/directory.
+    /// </summary>
+    public string ResolveKeyVaultSecretKeyPath()
+    {
+        var dataDirectory = RequireDataDirectoryParent();
+        var path = ResolveSiblingKeyPath(
+            KeyVaultSecretKeyFile,
+            "harnesshub-key-vault-keys",
+            "The Key Vault protection key");
+
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var parent = Path.GetDirectoryName(dataDirectory)!;
+        var defaultDecisionDirectory = Path.Combine(parent, "harnesshub-decision-keys");
+        if (IsInsideDirectory(path, defaultDecisionDirectory))
+        {
+            throw new InvalidOperationException(
+                "The Key Vault protection key must be separate from Decision credential keys.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(DecisionSecretKeyFile))
+        {
+            var decisionPath = Path.GetFullPath(DecisionSecretKeyFile);
+            if (string.Equals(path, decisionPath, comparison) ||
+                IsInsideDirectory(path, decisionPath) ||
+                IsInsideDirectory(decisionPath, path))
+            {
+                throw new InvalidOperationException(
+                    "The Key Vault protection key must not share a file with Decision credentials.");
+            }
+        }
+
+        return path;
+    }
+
+    private string RequireDataDirectoryParent()
     {
         var dataDirectory = Path.GetFullPath(ResolveDataDirectory());
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -91,38 +139,40 @@ public sealed class HarnessHubServerOptions
         if (root is null || string.Equals(
                 dataDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
                 root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                comparison))
+                comparison) ||
+            string.IsNullOrEmpty(Path.GetDirectoryName(dataDirectory)))
         {
             throw new InvalidOperationException(
-                "The Decision credential key requires a tenant data directory with a parent directory.");
+                "Secret protection keys require a tenant data directory with a parent directory.");
         }
 
-        if (!string.IsNullOrWhiteSpace(DecisionSecretKeyFile))
+        return dataDirectory;
+    }
+
+    private string ResolveSiblingKeyPath(string? explicitFile, string defaultFolderName, string label)
+    {
+        var dataDirectory = RequireDataDirectoryParent();
+
+        if (!string.IsNullOrWhiteSpace(explicitFile))
         {
-            var explicitPath = Path.GetFullPath(DecisionSecretKeyFile);
+            var explicitPath = Path.GetFullPath(explicitFile);
             if (IsInsideDirectory(explicitPath, dataDirectory))
             {
                 throw new InvalidOperationException(
-                    "The Decision credential key must be stored outside the tenant data directory.");
+                    $"{label} must be stored outside the tenant data directory.");
             }
 
             return explicitPath;
         }
 
-        var parent = Path.GetDirectoryName(dataDirectory);
-        if (string.IsNullOrEmpty(parent))
-        {
-            throw new InvalidOperationException(
-                "The Decision credential key requires a tenant data directory with a parent directory.");
-        }
-
+        var parent = Path.GetDirectoryName(dataDirectory)!;
         var name = new DirectoryInfo(dataDirectory).Name;
         if (string.IsNullOrEmpty(name)) name = "harnesshub";
-        var path = Path.Combine(parent, "harnesshub-decision-keys", name + ".key");
+        var path = Path.Combine(parent, defaultFolderName, name + ".key");
         if (IsInsideDirectory(path, dataDirectory))
         {
             throw new InvalidOperationException(
-                "The Decision credential key must be stored outside the tenant data directory.");
+                $"{label} must be stored outside the tenant data directory.");
         }
 
         return path;

@@ -2,6 +2,7 @@ using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Decisions;
+using HarnessHub.Contracts.KeyVault;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Sessions;
@@ -276,4 +277,19 @@ public interface IAdminService
 
     /// <summary>Pending and dismissed discoveries of the team, most recently seen first.</summary>
     Task<DiscoveredReceiversResult> GetDiscoveredReceiversAsync(Guid teamId, CancellationToken cancellationToken = default);
+
+    // Tenant-scoped Key Vault administration. Defaults preserve source compatibility with older clients/test doubles.
+    Task<KeyVaultCatalogView> GetKeyVaultCatalogAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<KeyVaultEntryView> GetKeyVaultEntryAsync(Guid entryId, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<CommandResult<KeyVaultEntryView>> CreateKeyVaultEntryAsync(CreateKeyVaultEntryCommand command, CommandOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<CommandResult<KeyVaultEntryView>> UpdateKeyVaultEntryAsync(Guid entryId, UpdateKeyVaultEntryCommand command, CommandOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<CommandResult<KeyVaultEntryView>> ApproveKeyVaultEntryAsync(Guid entryId, ApproveKeyVaultEntryCommand command, CommandOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<CommandResult<KeyVaultEntryView>> RotateKeyVaultEntryAsync(Guid entryId, RotateKeyVaultEntryCommand command, CommandOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<CommandResult<KeyVaultEntryView>> RevokeKeyVaultEntryAsync(Guid entryId, RevokeKeyVaultEntryCommand command, CommandOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<CommandResult<OkResult>> DeleteKeyVaultEntryAsync(Guid entryId, DeleteKeyVaultEntryCommand command, CommandOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<CommandResult<KeyVaultEntryView>> SaveKeyVaultGrantAsync(Guid entryId, SaveKeyVaultGrantCommand command, CommandOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<CommandResult<KeyVaultEntryView>> RevokeKeyVaultGrantAsync(Guid entryId, Guid grantId, RevokeKeyVaultGrantCommand command, CommandOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<CommandResult<KeyVaultUsageRecordView>> RevokeKeyVaultLeaseAsync(Guid usageId, RevokeKeyVaultLeaseCommand command, CommandOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<PageResult<KeyVaultUsageRecordView>> GetKeyVaultUsageHistoryAsync(KeyVaultAuditQuery query, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+    Task<PageResult<KeyVaultAccessLogView>> GetKeyVaultAuditLogsAsync(KeyVaultAuditQuery query, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
 }

@@ -336,6 +336,11 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverDisplayMetadata { get; init; }
 
+    /// <summary>Tenant-scoped Key Vault credential metadata, grants and audit ledger. Opt-in via <c>X-HarnessHub-Key-Vault: 1</c>.</summary>
+    [JsonPropertyName("key_vault")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KeyVault { get; init; }
+
 }
 
 public sealed record MetaView
