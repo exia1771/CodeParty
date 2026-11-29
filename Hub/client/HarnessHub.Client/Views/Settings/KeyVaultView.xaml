@@ -3,7 +3,35 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:local="clr-namespace:HarnessHub.Client.Views.Settings"
              FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}">
+    <TabControl x:Name="Sections" Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch">
+        <TabControl.Resources>
+            <Style TargetType="TabItem">
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="TabItem">
+                            <Border x:Name="TabBorder" Background="Transparent" BorderThickness="0,0,0,2"
+                                    BorderBrush="Transparent" Padding="0,2,14,6">
+                                <ContentPresenter ContentSource="Header" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter TargetName="TabBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                </Trigger>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </TabControl.Resources>
+        <TabItem Header="{loc:T KeyVault.Website.Title}" HorizontalContentAlignment="Stretch" Padding="0">
+            <local:WebsiteAccountsView DataContext="{Binding Websites}" />
+        </TabItem>
+        <TabItem Header="{loc:T KeyVault.OtherCredentials}" HorizontalContentAlignment="Stretch" Padding="0">
     <Grid Margin="0,0,8,0">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -418,4 +446,6 @@
             </StackPanel>
         </Border>
     </Grid>
+        </TabItem>
+    </TabControl>
 </UserControl>

@@ -518,9 +518,10 @@ public sealed class KeyVaultViewModel : ObservableObject
     private long currentGeneration;
     private object? currentScope;
 
-    public KeyVaultViewModel(IKeyVaultSource? source = null)
+    public KeyVaultViewModel(IKeyVaultSource? source = null, KeyVaultWebsiteViewModel? websites = null)
     {
         this.source = source;
+        Websites = websites ?? new KeyVaultWebsiteViewModel();
         currentGeneration = source?.Generation ?? 0;
         currentScope = source?.ScopeIdentity;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
@@ -550,6 +551,8 @@ public sealed class KeyVaultViewModel : ObservableObject
         LoadMoreAuditCommand = new RelayCommand(() => _ = LoadMoreAuditAsync(), () => HasMoreAudit && !busy);
         ObserveLanguage();
     }
+
+    public KeyVaultWebsiteViewModel Websites { get; }
 
     public bool IsSupported => source?.IsSupported == true;
     public bool IsUnavailable => !IsSupported;
@@ -620,6 +623,7 @@ public sealed class KeyVaultViewModel : ObservableObject
         if (opened) return;
         opened = true;
         await RefreshAsync();
+        await Websites.OpenAsync();
     }
 
     public void OnConnectionChanged()
@@ -666,6 +670,7 @@ public sealed class KeyVaultViewModel : ObservableObject
         OnPropertyChanged(nameof(HasMoreUsage));
         OnPropertyChanged(nameof(HasMoreAudit));
 
+        Websites.OnConnectionChanged();
         if (IsSupported && opened) _ = RefreshAsync();
     }
 

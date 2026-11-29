@@ -21,11 +21,12 @@ internal static class KeyVaultChecks
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckCatalogAndEditor(screenshots);
+        CheckWebsiteStructure(screenshots);
         CheckConnectionIsolation();
         CheckGatewayMapping();
         CheckSettingsIntegration();
         CheckUnavailable();
-        Console.WriteLine("PASS: Key Vault settings maps the shared catalog/commands, isolates generation/scope on tenant switch, drops late loads/pages and old save receipts, paginates usage, and clears unsaved credentials on hide while retaining failed retry input");
+        Console.WriteLine("PASS: Key Vault settings maps the shared catalog/commands, previews website accounts by domain with same-domain selection, isolates generation/scope on tenant switch, drops late loads/pages and old save receipts, paginates usage, and clears unsaved credentials on hide while retaining failed retry input");
     }
 
     private static void CheckCatalogAndEditor(string? screenshots)
@@ -68,6 +69,9 @@ internal static class KeyVaultChecks
         window.Show();
         try
         {
+            Drain();
+            var sections = (TabControl)view.FindName("Sections");
+            sections.SelectedIndex = 1;
             Drain();
             var list = (ListBox)view.FindName("EntryList");
             Assert(list.Items.Count == 2 && list.IsVisible, "the Key Vault entry list did not render");
@@ -166,6 +170,55 @@ internal static class KeyVaultChecks
         {
             window.Close();
         }
+    }
+
+    private static void CheckWebsiteStructure(string? screenshots)
+    {
+        var websiteSource = new FakeWebsiteSource
+        {
+            Groups =
+            [
+                new KeyVaultWebsiteGroup("https://example.com",
+                [
+                    new KeyVaultWebsiteAccount(Guid.NewGuid(), "工作", "work@example.com", KeyVaultStatuses.Active, true, 2, DateTimeOffset.UtcNow),
+                    new KeyVaultWebsiteAccount(Guid.NewGuid(), "个人", null, KeyVaultStatuses.Active, true, 0, null)
+                ]),
+                new KeyVaultWebsiteGroup("https://example.org", [])
+            ]
+        };
+        var source = new FakeSource();
+        source.Snapshot = new KeyVaultSnapshot(true, null, [], [], [], [], [], []);
+        var model = new KeyVaultViewModel(source, new KeyVaultWebsiteViewModel(websiteSource));
+        Pump(model.Websites.OpenAsync());
+        Assert(model.Websites.Groups.Count == 2 && model.Websites.SelectedGroup?.Domain == "example.com"
+            && model.Websites.HasAccounts && model.Websites.SelectedAccount?.Label == "工作"
+            && model.Websites.SelectedAccount.UsernameHint == "work@example.com",
+            "website groups or same-domain account selection did not load");
+
+        model.Websites.SelectedGroup = model.Websites.Groups[1];
+        Assert(!model.Websites.HasAccounts && model.Websites.SelectedAccount is null,
+            "selecting a domain without accounts kept another domain's account selected");
+
+        model.Websites.SelectedGroup = model.Websites.Groups[0];
+        var view = new KeyVaultView { DataContext = model, Width = 584 };
+        var window = new Window { Content = view, Width = 680, Height = 760, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            Drain();
+            var sections = (TabControl)view.FindName("Sections");
+            Assert(sections.Items.Count == 2 && sections.SelectedIndex == 0,
+                "the Key Vault page did not default to the website-account section");
+            Save(view, screenshots, "key-vault-website-accounts.png");
+        }
+        finally
+        {
+            window.Close();
+        }
+
+        var unavailable = new KeyVaultWebsiteViewModel();
+        Assert(unavailable.IsUnavailable && unavailable.Groups.Count == 0,
+            "website accounts were presented as available without a contract source");
     }
 
     private static void CheckConnectionIsolation()
@@ -393,6 +446,13 @@ internal static class KeyVaultChecks
         SecretHint: "••••••••", Consumable: consumable,
         ConsumptionStatus: consumable ? "supported" : "no_registered_consumer", ActiveLeaseCount: 0,
         Grants: [], UpdatedAt: DateTimeOffset.UtcNow, RotatedAt: null, RevokedAt: null);
+
+    private sealed class FakeWebsiteSource : IKeyVaultWebsiteSource
+    {
+        public bool IsSupported => true;
+        public IReadOnlyList<KeyVaultWebsiteGroup> Groups { get; set; } = [];
+        public Task<IReadOnlyList<KeyVaultWebsiteGroup>> GetAsync(CancellationToken cancellationToken) => Task.FromResult(Groups);
+    }
 
     private sealed class FakeSource : IKeyVaultSource
     {
