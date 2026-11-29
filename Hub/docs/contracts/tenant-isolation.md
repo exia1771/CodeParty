@@ -31,7 +31,7 @@
 
 ## Linux / WSL
 
-`scripts/Publish-LinuxServer.ps1` 使用 Windows SDK 只发布 Service 的 linux-x64 自包含包，不构建 WPF，也无需更换 global.json。复制完整产物到 Linux 原生目录，给 `HarnessHub.Service` 执行权限。systemd 示例为 `packaging/linux/harnesshub-server.service`（名称不能与 apphost 仅大小写不同，否则 Windows 发布会覆盖文件）。
+Linux / WSL2 上只从源码构建并运行 `HarnessHub.Service`（使用 `scripts/update-server.sh` 或 `dotnet publish app/HarnessHub.Service/HarnessHub.Service.csproj -c Release -r linux-x64 --self-contained true -p:NuGetLockFilePath=obj/packages.linux-x64.lock.json`），不构建 WPF，也无需更换 global.json，也不再发布预构建 Linux Release 发行包。将产物置于 Linux 原生目录并给 `HarnessHub.Service` 执行权限。systemd 示例为 `packaging/linux/harnesshub-server.service`（名称不能与 apphost 仅大小写不同，否则 Windows builds 会覆盖文件）。
 
 新数据目录 0700，令牌文件 0600；`Type=simple`、私有 StateDirectory、SIGTERM 和 restart-on-failure。配置和实际安装步骤见 [Linux 说明](../../packaging/linux/README.md)。Windows 客户端通常连接 `http://127.0.0.1:5617`；WSL 自启/存活由系统环境负责，未在本轮安装 systemd 或改 WSL 配置。
 

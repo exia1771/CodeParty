@@ -94,6 +94,12 @@ $isccCandidates = @(
 
 $iscc = $isccCandidates | Select-Object -First 1
 if (-not $iscc) {
+    $isccCommand = Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue
+    if ($isccCommand) {
+        $iscc = $isccCommand.Source
+    }
+}
+if (-not $iscc) {
     throw 'Inno Setup 6 was not found. Install it with: winget install --id JRSoftware.InnoSetup -e'
 }
 

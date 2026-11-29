@@ -165,6 +165,25 @@ public sealed class UpdateHostingTests(ServerTestFixture fixture) : IClassFixtur
         Assert.Equal(HttpStatusCode.NotFound, arbitrary.StatusCode);
     }
 
+    [Fact]
+    public void Official_release_source_pins_repository_and_rejects_untrusted_urls()
+    {
+        Assert.Equal(
+            "https://github.com/exia1771/CodeParty/releases/latest/download/latest.json",
+            OfficialUpdateSource.GetLatestManifestUri(portable: false).AbsoluteUri);
+        Assert.Equal(
+            "https://github.com/exia1771/CodeParty/releases/latest/download/portable-latest.json",
+            OfficialUpdateSource.GetLatestManifestUri(portable: true).AbsoluteUri);
+        Assert.True(OfficialUpdateSource.TryGetVersionAssetUri("1.0.3", "HarnessHub-Portable-1.0.3-win-x64.zip", out var assetUri));
+        Assert.Equal(
+            "https://github.com/exia1771/CodeParty/releases/download/v1.0.3/HarnessHub-Portable-1.0.3-win-x64.zip",
+            assetUri.AbsoluteUri);
+        Assert.False(OfficialUpdateSource.TryGetVersionAssetUri("1.0.3", "../HarnessHub-Setup-1.0.3.exe", out _));
+        Assert.False(OfficialUpdateSource.IsAllowedDownloadUri(new Uri("https://github.com/other/CodeParty/releases/latest/download/latest.json")));
+        Assert.False(OfficialUpdateSource.IsAllowedDownloadUri(new Uri("http://objects.githubusercontent.com/asset")));
+        Assert.True(OfficialUpdateSource.IsOfficialReleasePageUri(OfficialUpdateSource.GetReleasePageUri("1.0.3")));
+    }
+
     private async Task WritePortableReleaseAsync(UpdateManifest manifest)
     {
         var updates = Path.Combine(fixture.DataDirectory, "updates");

@@ -6,10 +6,49 @@ using System.Text.Json.Serialization;
 
 namespace HarnessHub.Client.Data.Updates;
 
+public enum UpdateSourceMode
+{
+    GitHubReleases = 0,
+    HubServer = 1
+}
+
+internal sealed class UpdateSourceModeJsonConverter : JsonConverter<UpdateSourceMode>
+{
+    public override UpdateSourceMode Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            var value = reader.GetString()?.Trim();
+            return value?.ToLowerInvariant() switch
+            {
+                "hub_server" or "hubserver" or "hub" => UpdateSourceMode.HubServer,
+                "github_releases" or "githubreleases" or "github" => UpdateSourceMode.GitHubReleases,
+                _ => UpdateSourceMode.GitHubReleases
+            };
+        }
+
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var number))
+        {
+            return number == (int)UpdateSourceMode.HubServer
+                ? UpdateSourceMode.HubServer
+                : UpdateSourceMode.GitHubReleases;
+        }
+
+        return UpdateSourceMode.GitHubReleases;
+    }
+
+    public override void Write(Utf8JsonWriter writer, UpdateSourceMode value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value == UpdateSourceMode.HubServer ? "hub_server" : "github_releases");
+}
+
 public sealed record UpdatePreferences
 {
     [JsonPropertyName("auto_check")]
     public bool AutoCheck { get; init; } = true;
+
+    [JsonPropertyName("source")]
+    [JsonConverter(typeof(UpdateSourceModeJsonConverter))]
+    public UpdateSourceMode Source { get; init; } = UpdateSourceMode.GitHubReleases;
 }
 
 public sealed record PendingUpdateInstall
@@ -65,17 +104,19 @@ public static class UpdateStorage
     public static string PendingInstallPath(string clientDirectory) =>
         Path.Combine(UpdatesDirectory(clientDirectory), PendingFileName);
 
-    public static UpdatePreferences LoadPreferences(string clientDirectory)
+    public static UpdatePreferences LoadPreferences(string clientDirectory, UpdateSourceMode? defaultSource = null)
     {
+        var fallbackSource = defaultSource ?? UpdateSourceMode.GitHubReleases;
         try
         {
             var path = Path.Combine(clientDirectory, PreferencesFileName);
-            if (!File.Exists(path)) return new UpdatePreferences();
-            return JsonSerializer.Deserialize<UpdatePreferences>(File.ReadAllText(path)) ?? new UpdatePreferences();
+            if (!File.Exists(path)) return new UpdatePreferences { Source = fallbackSource };
+            return JsonSerializer.Deserialize<UpdatePreferences>(File.ReadAllText(path))
+                ?? new UpdatePreferences { Source = fallbackSource };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            return new UpdatePreferences();
+            return new UpdatePreferences { Source = fallbackSource };
         }
     }
 

@@ -392,7 +392,7 @@ public sealed class SettingsNavFilter : ObservableObject
         new(SettingsCategory.Proxy, "代理", "Proxy", null, ["HTTP", "直连", "proxy", "direct"]),
         new(SettingsCategory.Server, "连接服务", "Server", null, ["服务器地址", "令牌", "token", "租户", "设备", "重新连接", "server", "connection", "tenant", "reconnect"]),
         new(SettingsCategory.Lab, "实验室", "Labs", null, ["实验", "实验性", "Decision API", "lab", "labs", "experimental"]),
-        new(SettingsCategory.Update, "应用更新", "App Updates", null, ["版本", "更新", "安装", "update", "updates", "version", "install"])
+        new(SettingsCategory.Update, "应用更新", "App Updates", null, ["版本", "更新", "安装", "GitHub", "Release", "Releases", "update", "updates", "version", "install"])
     ];
 
     private static readonly Dictionary<string, (string Zh, string En)> GroupTitles = new(StringComparer.Ordinal)

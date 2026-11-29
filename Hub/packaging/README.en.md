@@ -11,9 +11,17 @@ Publish with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Pu
 
 ## In-App Updates
 
-The installed desktop checks `GET /updates/latest.json` and the portable desktop checks `GET /updates/portable/latest.json`. Both download their versioned package from `/updates/packages/...`. The service and gateway serve these files from an `updates/` directory beside their deployed executable. Update checks never start a tenant worker or require a credential.
+By default, the desktop client checks and downloads self-contained installer or portable ZIP releases from official GitHub Releases (`exia1771/CodeParty`), or can be switched under **All Settings → App Updates** to check the **Connected Hub** server (`/updates/...`). A safe browser jump to the official GitHub Releases page is always available as a fallback. GitHub requests never carry Hub credentials and enforce a strict official host/path redirect allowlist alongside size, SHA-256, and package validation.
 
-Build a complete update source with one command:
+When hosting updates on a Hub server, the installed desktop checks `GET /updates/latest.json` and the portable desktop checks `GET /updates/portable/latest.json`. Both download their versioned package from `/updates/packages/...`. The service and gateway serve these files from an `updates/` directory beside their deployed executable. Update checks never start a tenant worker or require a credential.
+
+Generate the complete flat set of self-contained GitHub Release assets (installer, portable ZIP, `latest.json`, `portable-latest.json`, and `SHA256SUMS.txt`) with:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-ReleaseAssets.ps1 -Version 1.0.3
+```
+
+Build a complete Hub-hosted update source with one command:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-Update.ps1 `

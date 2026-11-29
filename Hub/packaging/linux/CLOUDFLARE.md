@@ -10,7 +10,7 @@
 
 固定公网主机名使用一级子域名，例如 `hub.example.com`。等待域名状态 Active 和 [Universal SSL](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/) 证书可用。公网 HTTPS 证书由 Cloudflare 提供，WSL 仍只监听本机 HTTP；此方案无需另买 ECS 或公网 IP。Tunnel 有免费方案，域名注册和续费单独计费，购买时核对续费价格。[Tunnel 官方说明](https://developers.cloudflare.com/tunnel/)
 
-家中 Windows 必须保持开机、联网，WSL 与 Hub 服务必须持续运行。先按 [Linux/WSL 服务说明](README.md) 发布和启动服务，状态目录放在 Linux 原生文件系统。不要重建或替换现有服务的数据目录。
+家中 Windows 必须保持开机、联网，WSL 与 Hub 服务必须持续运行。先按 [Linux/WSL 服务说明](README.md) 从源码构建并启动服务，状态目录放在 Linux 原生文件系统。不要重建或替换现有服务的数据目录。
 
 在 **家中目标 WSL** 检查本机服务，不附带任何令牌：
 

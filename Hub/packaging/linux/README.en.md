@@ -4,9 +4,12 @@
 
 Only `HarnessHub.Service` runs on Linux and WSL2. It acts as a multi-tenant gateway to isolated per-computer tenants: each enrolled desktop client receives durable friend configurations, chats, groups, and sessions in a private directory and an independent worker process. The native WPF desktop client remains a Windows application and connects through **All Settings → Server** (**「全部设置 → 连接服务」**). No cross-tenant synchronization is implemented.
 
-## Option 1: Build and Run Directly from Source on Linux / WSL2
+> [!NOTE]
+> The Linux / WSL2 server is **built, run, and updated directly from source** (prebuilt Linux release archives and `.deb` / `.rpm` packages are not distributed through GitHub Releases).
 
-If .NET SDK 10.0.103+ is installed inside your Linux or WSL2 environment, run the built-in script from `Hub/` to build and launch the server in the foreground (or hot-restart an existing dev server using the same data directory):
+## Build and Run Directly from Source on Linux / WSL2
+
+With [.NET SDK 10.0.103+](https://dotnet.microsoft.com/download/dotnet/10.0) installed inside your Linux or WSL2 environment, run the built-in script from `Hub/` to build and launch the server in the foreground (or hot-restart an existing dev server using the same data directory):
 
 ```bash
 cd Hub
@@ -15,33 +18,24 @@ bash scripts/update-server.sh
 
 By default, it uses `~/.local/state/harnesshub` as the data directory and listens on `http://127.0.0.1:5617` (override with `HARNESSHUB_DATA_DIR` and `HARNESSHUB_SERVER_URL`). Press `Ctrl+C` or send `SIGTERM` to gracefully stop the gateway and its owned tenant workers.
 
-## Option 2: Cross-Publish a Self-Contained Linux Bundle from Windows
-
-From `Hub/` in Windows PowerShell:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-LinuxServer.ps1
-```
-
-The script uses the Windows .NET SDK to publish only `app/HarnessHub.Service/HarnessHub.Service.csproj` for `linux-x64`. Its default output is `artifacts/publish/linux-x64-service-self-contained`, including the Linux apphost, managed/native dependencies, and the `systemd` unit example. It does not build WPF or require a Linux SDK. Pass `-FrameworkDependent` for a smaller bundle when the .NET 10 ASP.NET Core runtime is already installed on the target Linux host. Other CPU architectures and musl-based distributions are not covered by this package.
-
-Copy the complete directory to a **Linux-native filesystem** (never a Windows-mounted `/mnt/c` or `/mnt/d` path), then make the apphost executable:
-
-```sh
-chmod 0755 /path/to/server/HarnessHub.Service
-umask 077
-/path/to/server/HarnessHub.Service --data-dir "$HOME/.local/state/harnesshub" --urls http://127.0.0.1:5617
-```
-
 - **Permissions & Locking**: Newly created state directories use mode `0700`; the generated `desktop-access-token` uses mode `0600` (existing token files readable or writable by other users are rejected). An exclusive instance lock prevents two gateway processes from owning the same state directory.
 - **Tenant Isolation & Ephemeral Certificates**: The root stores only its private enrollment credential and tenant registry. All business data lives under `tenants/<tenant-id>/`; the gateway never opens or auto-migrates a legacy `harnesshub.db` in its root. Internal workers use ephemeral self-signed HTTPS certificates whose exact fingerprints are pinned by the gateway, and private keys travel only through the inherited process environment without being persisted to disk.
 
 ## Optional systemd Deployment
 
-`harnesshub-server.service` is an example unit, not an automatically installed service. Its name deliberately differs from the `HarnessHub.Service` apphost so Windows publication does not overwrite it on a case-insensitive filesystem. Review paths and network configuration before installing it as an administrator. Place the published application in `/opt/harnesshub-server`, with files readable and the apphost executable by the service identity, then install and enable the service:
+`harnesshub-server.service` is an example unit, not an automatically installed service. Its name deliberately differs from the `HarnessHub.Service` apphost so Windows builds do not overwrite it on a case-insensitive filesystem. Review paths and network configuration before installing it as an administrator. From `Hub/` on Linux / WSL2, publish from source to a Linux-native directory such as `/opt/harnesshub-server`, then install and enable the service:
 
 ```sh
-sudo install -m 0644 harnesshub-server.service /etc/systemd/system/harnesshub-server.service
+cd Hub
+dotnet publish app/HarnessHub.Service/HarnessHub.Service.csproj \
+  -c Release -r linux-x64 --self-contained true \
+  -o /tmp/harnesshub-server-publish \
+  -p:PublishSingleFile=false -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false \
+  -p:NuGetLockFilePath=obj/packages.linux-x64.lock.json
+sudo install -d -m 0755 /opt/harnesshub-server
+sudo cp -R --remove-destination /tmp/harnesshub-server-publish/. /opt/harnesshub-server/
+sudo chmod 0755 /opt/harnesshub-server/HarnessHub.Service
+sudo install -m 0644 packaging/linux/harnesshub-server.service /etc/systemd/system/harnesshub-server.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now harnesshub-server.service
 sudo systemctl status harnesshub-server.service
@@ -65,8 +59,24 @@ The `desktop-access-token` remains private to the service identity and administr
 
 ## Runtime Validation
 
-`scripts/Test-LinuxServer.py <publish-directory>` runs an isolated Linux test with a temporary native state directory and a dynamically selected loopback port (never touching port 5617 or an existing user state directory). `--windows-loopback-probe` additionally checks Windows-to-WSL localhost forwarding.
+After building from source on Linux / WSL2, run the isolated verification scripts with temporary native state directories and dynamic loopback ports (never touching port 5617 or an existing user state directory):
 
-`scripts/Test-TenantIsolation.py --executable /native/path/HarnessHub.Service --output-dir /private/test-results` runs the complete two-tenant isolation and persistence suite on Linux. Keep its private runtime directories out of shared artifacts; publish only `result.json`.
+```bash
+cd Hub
+dotnet publish app/HarnessHub.Service/HarnessHub.Service.csproj \
+  -c Release -r linux-x64 --self-contained true \
+  -o /tmp/hub-linux-test -p:NuGetLockFilePath=obj/packages.linux-x64.lock.json
+cp packaging/linux/harnesshub-server.service /tmp/hub-linux-test/
+python3 scripts/Test-LinuxServer.py /tmp/hub-linux-test
+python3 scripts/Test-TenantIsolation.py --executable /tmp/hub-linux-test/HarnessHub.Service --output-dir /tmp/hub-isolation-test
+```
+
+You can also run the platform-neutral server and ACP test suites directly from source:
+
+```bash
+cd Hub
+dotnet test server/tests/HarnessHub.Server.Tests/HarnessHub.Server.Tests.csproj -c Release
+dotnet test connectors/acp/tests/HarnessHub.Acp.Tests/HarnessHub.Acp.Tests.csproj -c Release
+```
 
 References: [.NET publishing](https://learn.microsoft.com/en-us/dotnet/core/deploying/), [systemd state directories and dynamic users](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).

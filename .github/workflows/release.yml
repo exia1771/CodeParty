@@ -1,0 +1,214 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semantic version without leading v (e.g. 1.0.3) for dry-run packaging verification'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package-and-verify:
+    name: Build, Test & Package Windows x64 Release
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: powershell
+        working-directory: Hub
+    outputs:
+      version: ${{ steps.resolve-version.outputs.version }}
+      is_prerelease: ${{ steps.resolve-version.outputs.is_prerelease }}
+      release_notes_path: ${{ steps.resolve-version.outputs.release_notes_path }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Resolve and validate release version
+        id: resolve-version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $raw = [string]$env:INPUT_VERSION
+            if ($raw.StartsWith('v', [StringComparison]::OrdinalIgnoreCase)) {
+              $raw = $raw.Substring(1)
+            }
+          } else {
+            $refName = [string]$env:GITHUB_REF_NAME
+            if (-not $refName.StartsWith('v', [StringComparison]::Ordinal)) {
+              throw "Release tag must start with lowercase 'v': $refName"
+            }
+            $raw = $refName.Substring(1)
+          }
+
+          $raw = $raw.Trim()
+          if ($raw -cnotmatch '\A(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?\z') {
+            throw "Invalid semantic version '$raw'. Expected MAJOR.MINOR.PATCH[-prerelease]."
+          }
+
+          $core = ($raw -split '-', 2)[0]
+          foreach ($part in $core.Split('.')) {
+            if ([int]$part -gt 65534) {
+              throw "Version numeric component '$part' exceeds Windows/portable limit 65534."
+            }
+          }
+
+          $isPrerelease = if ($raw.Contains('-')) { 'true' } else { 'false' }
+          $notesCandidate = Join-Path $PWD "docs\releases\$raw.md"
+          $notesRel = if (Test-Path -LiteralPath $notesCandidate -PathType Leaf) { "Hub/docs/releases/$raw.md" } else { '' }
+
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$raw"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "is_prerelease=$isPrerelease"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "release_notes_path=$notesRel"
+
+      - name: Setup latest stable .NET 10 SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Verify Windows PowerShell, .NET SDK, and Inno Setup 6
+        run: |
+          Write-Host "PowerShell version: $($PSVersionTable.PSVersion)"
+          dotnet --info
+          dotnet --list-sdks
+          $candidates = @(
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+          $iscc = $candidates | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            Write-Host 'Inno Setup 6 not found on runner; installing via winget...'
+            winget install --id JRSoftware.InnoSetup -e --silent --accept-package-agreements --accept-source-agreements
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install Inno Setup 6 (exit code $LASTEXITCODE)." }
+          } else {
+            Write-Host "Found ISCC: $iscc"
+          }
+
+      - name: Restore, build, and verify before packaging
+        run: |
+          dotnet restore HarnessHub.slnx --locked-mode
+          if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed with exit code $LASTEXITCODE." }
+          dotnet build HarnessHub.slnx -c Release --no-restore
+          if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE." }
+          $global:LASTEXITCODE = 0
+          & (Join-Path $PWD 'scripts\Test-Architecture.ps1')
+          if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Test-Architecture.ps1 failed with exit code $LASTEXITCODE." }
+          dotnet test server/tests/HarnessHub.Server.Tests/HarnessHub.Server.Tests.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw "HarnessHub.Server.Tests failed with exit code $LASTEXITCODE." }
+          dotnet test connectors/acp/tests/HarnessHub.Acp.Tests/HarnessHub.Acp.Tests.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw "HarnessHub.Acp.Tests failed with exit code $LASTEXITCODE." }
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'release-smoke'
+          $global:LASTEXITCODE = 0
+          & (Join-Path $PWD 'scripts\Test-Smoke.ps1') -Configuration Release -OutputDirectory $smokeDir
+          $smokeExit = $LASTEXITCODE
+          if (Test-Path -LiteralPath $smokeDir) { Remove-Item -LiteralPath $smokeDir -Recurse -Force -ErrorAction SilentlyContinue }
+          if ($null -ne $smokeExit -and $smokeExit -ne 0) { throw "Test-Smoke.ps1 failed with exit code $smokeExit." }
+          dotnet run --project client/tests/ChatChrome.Checks/ChatChrome.Checks.csproj -c Release --no-build -- --client-update-only
+          if ($LASTEXITCODE -ne 0) { throw "ChatChrome.Checks (--client-update-only) failed with exit code $LASTEXITCODE." }
+          dotnet run --project client/tests/ChatChrome.Checks/ChatChrome.Checks.csproj -c Release --no-build -- --localization-only
+          if ($LASTEXITCODE -ne 0) { throw "ChatChrome.Checks (--localization-only) failed with exit code $LASTEXITCODE." }
+
+      - name: Build self-contained Windows x64 installer and portable ZIP
+        env:
+          RELEASE_VERSION: ${{ steps.resolve-version.outputs.version }}
+          RELEASE_NOTES_PATH: ${{ steps.resolve-version.outputs.release_notes_path }}
+          IS_PRERELEASE: ${{ steps.resolve-version.outputs.is_prerelease }}
+        run: |
+          $version = [string]$env:RELEASE_VERSION
+          $releaseDir = Join-Path $env:RUNNER_TEMP 'release-assets'
+          $stageDir = Join-Path $env:RUNNER_TEMP 'release-stage'
+          $params = @{
+            Version = $version
+            OutputDirectory = $releaseDir
+            StageDirectory = $stageDir
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_NOTES_PATH)) {
+            $params.ReleaseNotesFile = Join-Path $PWD ("docs\releases\$version.md")
+          }
+          if ($env:IS_PRERELEASE -eq 'true') {
+            $params.SkipPortable = $true
+          }
+          $global:LASTEXITCODE = 0
+          & (Join-Path $PWD 'scripts\Publish-ReleaseAssets.ps1') @params
+          if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Publish-ReleaseAssets.ps1 failed with exit code $LASTEXITCODE." }
+          Get-ChildItem -LiteralPath $releaseDir -File | Format-Table Name, Length -AutoSize
+
+      - name: Upload verified release assets artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: codeparty-release-${{ steps.resolve-version.outputs.version }}
+          path: ${{ runner.temp }}/release-assets/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: package-and-verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository (for release notes)
+        uses: actions/checkout@v5
+
+      - name: Download verified release assets
+        uses: actions/download-artifact@v7
+        with:
+          name: codeparty-release-${{ needs.package-and-verify.outputs.version }}
+          path: release-assets
+
+      - name: Verify release asset checksums and hygiene
+        run: |
+          cd release-assets
+          sha256sum -c SHA256SUMS.txt
+          for forbidden in *.db *.sqlite *.key *.pem *.pfx *.env desktop-access-token tenants.json; do
+            if compgen -G "$forbidden" > /dev/null; then
+              echo "Forbidden file found in release assets: $forbidden" >&2
+              exit 1
+            fi
+          done
+          ls -la
+
+      - name: Create GitHub Release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES_PATH: ${{ needs.package-and-verify.outputs.release_notes_path }}
+          IS_PRERELEASE: ${{ needs.package-and-verify.outputs.is_prerelease }}
+        run: |
+          args=(release create "$GITHUB_REF_NAME" --verify-tag --title "Code Party $GITHUB_REF_NAME")
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          if [[ -n "$RELEASE_NOTES_PATH" && -f "$RELEASE_NOTES_PATH" ]]; then
+            args+=(--notes-file "$RELEASE_NOTES_PATH")
+          else
+            args+=(--generate-notes)
+          fi
+
+          shopt -s nullglob
+          assets=(release-assets/*)
+          if (( ${#assets[@]} == 0 )); then
+            echo "No release assets found to upload." >&2
+            exit 1
+          fi
+          gh "${args[@]}" "${assets[@]}"

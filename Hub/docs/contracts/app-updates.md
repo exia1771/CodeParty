@@ -82,3 +82,10 @@
 
 - 绿色版使用独立清单。清单缺失时在设置页显示当前服务未托管绿色更新。
 - 更新辅助进程按普通用户权限运行。当前目录可写时，校验并暂存 ZIP，等待桌面退出后仅替换桌面程序文件，再从原目录启动。个人配置和独立的 `service/` 子目录保留。
+
+## 7. 官方 GitHub Releases 渠道（2026-11-29 增补）
+
+- 客户端默认支持从官方仓库 `exia1771/CodeParty` 的 GitHub Releases 检查与下载更新，也可在「全部设置 → 应用更新」切换为「当前连接的 Hub」（`/updates/...`）。
+- Tag `vX.Y.Z` 发布工作流生成 Windows x64 自包含安装器（`HarnessHub-Setup-<version>.exe`）、便携版桌面 ZIP（`HarnessHub-Portable-<version>-win-x64.zip`，预发布版跳过）、`latest.json`、`portable-latest.json` 与 `SHA256SUMS.txt`；不分发 Linux 发布包、凭据或测试状态。
+- 客户端硬编码官方仓库地址 `https://github.com/exia1771/CodeParty/releases/latest/download/{latest.json|portable-latest.json}` 与版本化资源 `.../download/v<version>/<file_name>`，不读取、不接受任意清单 URL 或外部仓库。
+- GitHub 请求使用独立 HTTP 客户端（禁用 Cookie、禁用自动重定向、绝不发送 Hub 令牌/ClientId/Hub 请求头），仅允许 HTTPS 且经固定 GitHub 发布域名白名单（`github.com/exia1771/CodeParty/releases/...`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`、`github-releases.githubusercontent.com`）校验后的有限次跳转；下载后仍执行完整的大小、SHA-256、安装参数常量与便携 ZIP 白名单校验，并始终提供安全的官方 Release 页面浏览器跳转作为兜底入口。

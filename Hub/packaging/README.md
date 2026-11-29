@@ -11,9 +11,17 @@ Windows 发布包包含两个生命周期相互独立的应用程序（以下脚
 
 ## 应用内更新（In-App Updates）
 
-安装版桌面端检查 `GET /updates/latest.json`，便携版桌面端检查 `GET /updates/portable/latest.json`，两者均从 `/updates/packages/...` 下载对应版本的安装包。服务端网关从其部署可执行文件旁的 `updates/` 目录提供这些静态文件；检查更新不会唤醒租户工作进程，也无需携带凭据。
+客户端默认从官方 GitHub Releases（`exia1771/CodeParty`）检查并下载对应版本的自包含安装包或便携版 ZIP（也可在 **「全部设置 → 应用更新」** 切换回 **「当前连接的 Hub」**），并始终提供安全的官方 Release 页面浏览器跳转入口。GitHub 请求绝不携带 Hub 凭据，且只允许经官方域名白名单与完整 SHA-256 / 大小校验后的资产下载。
 
-一条命令构建完整更新源：
+当使用 Hub 服务端托管更新源时，安装版桌面端检查 `GET /updates/latest.json`，便携版桌面端检查 `GET /updates/portable/latest.json`，两者均从 `/updates/packages/...` 下载对应版本的安装包。服务端网关从其部署可执行文件旁的 `updates/` 目录提供这些静态文件；检查更新不会唤醒租户工作进程，也无需携带凭据。
+
+一键生成面向 GitHub Releases 的完整自包含发布资产（安装器 + 便携 ZIP + `latest.json` + `portable-latest.json` + `SHA256SUMS.txt`）：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-ReleaseAssets.ps1 -Version 1.0.3
+```
+
+一条命令构建 Hub 托管更新源：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-Update.ps1 `
