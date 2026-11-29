@@ -5,7 +5,8 @@
 # <name>/service.conf (format in README.md).
 #
 #   service.sh [list]                 every integration and instance, installed or not
-#   service.sh ui [--no-open]         local web page for everything below (http://127.0.0.1:5619)
+#   service.sh ui [--no-open] [--foreground]   local web page for everything below (http://127.0.0.1:5619);
+#                                     install/start also runs it as harnesshub-receiver-console
 #   service.sh credential             store the team's receiver credential, shared by every instance
 #   service.sh <target> install [--accept-experimental]   create or upgrade config, ask for missing
 #                                     secrets, enable + start (experimental integrations need the flag)
@@ -50,6 +51,7 @@ ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 # How the user called us, for hints: the bare name when it came from PATH (e.g. the symlink).
 SELF="$0"
 [ "$(command -v "$(basename "$0")" 2>/dev/null)" = "$0" ] && SELF="$(basename "$0")"
+HUB_URL_EXPLICIT="${HUB_URL:-}"
 HUB_URL="${HUB_URL:-http://127.0.0.1:5617}"
 UNIT_DIR="/etc/systemd/system"
 # One receiver credential per machine, shared by every instance (Hub contract receiver-discovery §2).
@@ -106,9 +108,9 @@ usage() {
   if [ "${RECEIVER_LANG:-en}" = "zh-CN" ]; then
     cat <<'EOF'
 service.sh [list]                 查看全部接入与实例（含未安装）
-service.sh ui [--no-open]         启动本机管理网页（http://127.0.0.1:5619）
+service.sh ui [--no-open] [--foreground]   打开管理网页（默认随接收端服务运行；--foreground 在前台启动）
 service.sh credential             保存团队共用的接收端凭证
-service.sh <target> install [--accept-experimental]   创建或更新配置、填写密钥并启用自启
+service.sh <target> install [--accept-experimental]   创建或更新配置、填写密钥、启用自启并启动管理页服务
 service.sh <target> token         保存接入 Token（手动模式）并重启服务
 service.sh <target> discover      清除接入 Token，改回接收端凭证发现模式
 service.sh <target> secret [NAME] 更新已保存的模型或扩展密钥并重启
@@ -444,6 +446,290 @@ retire_legacy_unit() {
   systemctl --user daemon-reload || die "$(t_msg "重新加载旧服务目录失败。" "Failed to reload legacy user systemd units.")"
 }
 
+# ----- the one management console shared by every instance ---------------------------------------
+# The page is a per-machine singleton, not part of an instance unit: each Harness instance has its
+# own service account/config, while the page must act as the installing user and keep the existing
+# loopback + per-run token + one-shot sudo checks. One console unit also means instances never race
+# for the same port. It is a system unit (so it starts with WSL) that still runs as that user.
+CONSOLE_SERVICE="harnesshub-receiver-console"
+CONSOLE_OWNER="# Code Party Receiver console uid=$(id -u)"
+
+console_unit_file() { printf '%s/%s.service\n' "$UNIT_DIR" "$CONSOLE_SERVICE"; }
+
+console_owned() { [ -f "$1" ] && grep -Fxq "$CONSOLE_OWNER" "$1"; }
+
+console_port_of() { sed -n 's/^Environment="UI_PORT=\([0-9][0-9]*\)"$/\1/p' "$1" 2>/dev/null | tail -n 1; }
+
+console_env_of() {
+  sed -n "s/^Environment=\"$1=\(.*\)\"$/\1/p" "$2" 2>/dev/null | tail -n 1
+}
+
+console_active() {
+  local file
+  file="$(console_unit_file)"
+  console_owned "$file" || return 1
+  [ "$(systemctl is-active "$CONSOLE_SERVICE.service" 2>/dev/null || true)" = active ]
+}
+
+console_enabled() {
+  local file
+  file="$(console_unit_file)"
+  console_owned "$file" || return 1
+  [ "$(systemctl is-enabled "$CONSOLE_SERVICE.service" 2>/dev/null || true)" = enabled ]
+}
+
+console_listening() {
+  local port="$1"
+  [[ "$port" =~ ^[0-9]+$ ]] || return 1
+  (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null
+}
+
+# A foreground `ui` started by the same product answers the fixed health marker. Anything else on
+# the port must be left alone; a page title is not an application identity.
+console_page_is_ours() {
+  local port="$1" body
+  command -v curl >/dev/null 2>&1 || return 1
+  body="$(curl -s --noproxy "$NOPROXY" -m 2 "http://127.0.0.1:$port/api/health" 2>/dev/null || true)"
+  printf '%s' "$body" | grep -Fq '"app":"code-party-receiver-console"'
+}
+
+normalize_hub_value() {
+  local value="$1" runtime
+  [ -n "$value" ] || return 1
+  runtime="${RUNTIME_BIN:-${node:-$(command -v node || true)}}"
+  [ -n "$runtime" ] || return 1
+  "$runtime" "$ROOT/common/connection-settings-cli.mjs" hub-url "" "$value" 2>/dev/null
+}
+
+console_handoff_note() {
+  local port="$1"
+  say "$(t_msg "端口 $port 上是本项目自己的前台管理页：已登记并启用管理页服务，没有结束当前页面。关闭那个前台页面后，systemd 会自动接管：http://127.0.0.1:$port/。" "Port $port is served by this project's own foreground console: the service unit is registered and enabled, and the current page was not stopped. After you close that foreground page, systemd takes over automatically: http://127.0.0.1:$port/.")"
+}
+
+is_temporary_checkout() {
+  # ROOT is the Receiver/ directory. A linked worktree has a .git file at the repository top,
+  # i.e. one level above Receiver/; check that, the Git top-level (for worktrees checked out
+  # elsewhere) and the old direct location. Release archives and normal clones have a .git
+  # directory (or no .git at all).
+  local top
+  [ -f "$ROOT/.git" ] && return 0
+  [ -f "$(dirname "$ROOT")/.git" ] && return 0
+  if command -v git >/dev/null 2>&1; then
+    top="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null || true)"
+    [ -n "$top" ] && [ -f "$top/.git" ] && return 0
+  fi
+  case "$ROOT" in
+    /tmp/*|/var/tmp/*) return 0 ;;
+  esac
+  return 1
+}
+
+open_console_url() {
+  local url="$1" opener
+  for opener in explorer.exe wslview xdg-open; do
+    command -v "$opener" >/dev/null 2>&1 || continue
+    "$opener" "$url" >/dev/null 2>&1 &
+    return 0
+  done
+  return 0
+}
+
+# Creates or refreshes the singleton console and starts it. Best effort on purpose: a page problem
+# must never fail installing or starting the receiver itself.
+ensure_console() (
+  local file requested existing port node entry path temporary arg
+  local existing_hub hub_url lang existing_lang config_hub
+  [ "${HARNESSHUB_RECEIVER_CONSOLE:-1}" != "0" ] || return 0
+  if is_temporary_checkout && [ "${HARNESSHUB_RECEIVER_CONSOLE_ALLOW_WORKTREE:-0}" != 1 ]; then
+    say "$(t_msg "当前是临时检出或 Git worktree：不注册长期管理页服务（入口会随检出删除）。用 $SELF ui 前台打开，或从稳定检出安装。" "This is a temporary checkout or Git worktree: no long-lived console unit was registered (its paths would disappear). Run $SELF ui in the foreground, or install from a stable checkout.")"
+    return 0
+  fi
+  # The page must keep acting as the installing user; a root console would bypass the sudo prompt.
+  if [ "$(id -u)" = 0 ]; then
+    say "$(t_msg "当前是 root：不创建管理页服务（避免网页请求绕过 sudo）。请用安装账号运行 $SELF ui。" "Running as root: no console unit was created (so page actions cannot bypass sudo). Run $SELF ui as the install user.")"
+    return 0
+  fi
+  file="$(console_unit_file)"
+  if [ -f "$file" ] && ! console_owned "$file"; then
+    say "$(t_msg "同名管理页服务不属于当前账号，未改动：$file" "A management console unit owned by another account already exists; left untouched: $file")"
+    return 0
+  fi
+  requested="${UI_PORT:-}"
+  existing=""
+  existing_hub=""
+  existing_lang=""
+  if [ -f "$file" ]; then
+    existing="$(console_port_of "$file")"
+    existing_hub="$(console_env_of HUB_URL "$file")"
+    existing_lang="$(console_env_of HARNESSHUB_LANG "$file")"
+  fi
+  # A remote Hub and a non-default language are part of the page's startup contract: persist the
+  # value that was effective at install time and restore it on later upgrades when the environment
+  # does not override it. Otherwise the console would silently go back to 127.0.0.1 and break hhr_
+  # discovery for a remote Hub.
+  config_hub=""
+  if [ -n "${CONFIG_FILE:-}" ] && [ -f "$CONFIG_FILE" ]; then
+    local hub_cli="${RUNTIME_BIN:-$(command -v node || true)}"
+    if [ -n "$hub_cli" ]; then
+      config_hub="$("$hub_cli" "$ROOT/common/connection-settings-cli.mjs" hub-url "$CONFIG_FILE" "$HUB_URL" 2>/dev/null || true)"
+    fi
+  fi
+  # The built-in loopback default needs no Environment entry; writing it would make every start
+  # look like a configuration change and restart the page.
+  if [ -z "$HUB_URL_EXPLICIT" ] && [ "$config_hub" = "http://127.0.0.1:5617" ]; then config_hub=""; fi
+  hub_url="${HUB_URL_EXPLICIT:-${existing_hub:-$config_hub}}"
+  lang="${existing_lang:-$RECEIVER_LANG}"
+  case "$lang" in zh-CN|en) ;; *) lang="$RECEIVER_LANG" ;; esac
+  if [ -n "$EXPLICIT_LANG_PREF" ]; then lang="$RECEIVER_LANG"; fi
+  port="${requested:-${existing:-5619}}"
+  if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+    say "$(t_msg "UI_PORT 无效（$port），管理页未随服务启动。" "Invalid UI_PORT ($port); the management console was not started with the service.")"
+    return 0
+  fi
+  node="$(resolve_bin node "${RUNTIME_BIN:-}" 2>/dev/null || true)"
+  entry="$ROOT/ui/server.mjs"
+  if [ -z "$node" ] || [ ! -f "$entry" ]; then
+    say "$(t_msg "找不到 node 或 $entry，管理页未随服务启动；可用 $SELF ui 手动打开。" "Could not find node or $entry; the console was not started with the service. Run $SELF ui instead.")"
+    return 0
+  fi
+  # Persist only the validator's normalized address; it rejects credentials, query strings and
+  # fragments. An invalid override must not be written into a long-lived unit.
+  if [ -n "$hub_url" ]; then
+    local normalized_hub
+    normalized_hub="$(normalize_hub_value "$hub_url" || true)"
+    if [ -z "$normalized_hub" ]; then
+      say "$(t_msg "HUB_URL 无效：未写入管理页服务。请使用不带账号、查询参数或片段的 HTTP/HTTPS 地址。" "Invalid HUB_URL: the console unit was not written. Use an HTTP/HTTPS address without credentials, query parameters, or fragments.")"
+      return 0
+    fi
+    hub_url="$normalized_hub"
+  fi
+  if [ -z "$node" ] || [ ! -f "$entry" ]; then
+    say "$(t_msg "找不到 node 或 $entry，管理页未随服务启动；可用 $SELF ui 手动打开。" "Could not find node or $entry; the console was not started with the service. Run $SELF ui instead.")"
+    return 0
+  fi
+  local handoff=0
+  if console_listening "$port"; then
+    if console_page_is_ours "$port"; then
+      handoff=1
+    else
+      say "$(t_msg "端口 $port 已被其他程序占用；没有结束它，也没有另建管理页。可打开 http://127.0.0.1:$port/ 确认，或设置 UI_PORT=<端口> 后重新 install。" "Port $port is already used by another program; it was left running and no second console was created. Open http://127.0.0.1:$port/ to check, or set UI_PORT=<port> and install again.")"
+      return 0
+    fi
+  fi
+  if [ -f "$file" ] && [ "$existing" = "$port" ] && [ "$existing_hub" = "$hub_url" ] \
+    && [ "$existing_lang" = "$lang" ] && grep -Fq "$entry" "$file" && grep -Fq "$node" "$file"; then
+    if ! console_active; then
+      if [ "$handoff" = 1 ]; then
+        admin systemctl enable "$CONSOLE_SERVICE.service" >/dev/null 2>&1 || true
+        admin systemctl start --no-block "$CONSOLE_SERVICE.service" >/dev/null 2>&1 || true
+        console_handoff_note "$port"
+      else
+        admin systemctl enable --now "$CONSOLE_SERVICE.service" >/dev/null 2>&1 \
+          || say "$(t_msg "管理页服务已存在但启动失败；用 $SELF ui --foreground 查看原因。" "The console unit exists but did not start; run $SELF ui --foreground to see why.")"
+      fi
+    fi
+    return 0
+  fi
+  path="$(dirname "$node"):/usr/local/bin:/usr/bin:/bin"
+  for arg in "$HOME" "$path" "$node" "$entry" "$hub_url"; do
+    [ -z "$arg" ] || unit_arg "$arg" >/dev/null || return 0
+  done
+  temporary="$(mktemp)" || return 0
+  trap 'rm -f -- "$temporary"' EXIT
+  {
+    cat <<EOF
+$CONSOLE_OWNER
+[Unit]
+Description=Code Party Receiver management console ($CONSOLE_SERVICE)
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=$(id -u)
+Group=$(id -g)
+Environment=$(unit_arg "HOME=$HOME")
+Environment=$(unit_arg "PATH=$path")
+Environment="UI_PORT=$port"
+Environment="UI_NO_OPEN=1"
+Environment="HARNESSHUB_LANG=$lang"
+EOF
+    if [ -n "$hub_url" ]; then printf 'Environment=%s\n' "$(unit_arg "HUB_URL=$hub_url")"; fi
+    cat <<EOF
+WorkingDirectory=$(dirname "$entry" | sed 's/%/%%/g')/
+EOF
+    printf 'ExecStart=:'
+    unit_arg "$node"
+    printf ' '
+    unit_arg "$entry"
+    printf ' --no-open\n'
+    cat <<EOF
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  } > "$temporary"
+  admin install -m 0644 -- "$temporary" "$file" || {
+    say "$(t_msg "写入管理页服务失败；接收端本身不受影响，可用 $SELF ui 手动打开。" "Could not write the console unit; the receiver is unaffected. Run $SELF ui to open the page manually.")"
+    return 0
+  }
+  if ! admin systemctl daemon-reload >/dev/null 2>&1 || ! admin systemctl enable "$CONSOLE_SERVICE.service" >/dev/null 2>&1; then
+    say "$(t_msg "管理页服务已写入但未能启用：$file" "The console unit was written but could not be enabled: $file")"
+    return 0
+  fi
+  if [ "$handoff" = 1 ]; then
+    # Keep the foreground page alive (this install request is being served by it) and let
+    # Restart=always take the port over once it closes.
+    admin systemctl start --no-block "$CONSOLE_SERVICE.service" >/dev/null 2>&1 || true
+    console_handoff_note "$port"
+    return 0
+  fi
+  if ! admin systemctl restart "$CONSOLE_SERVICE.service" >/dev/null 2>&1; then
+    say "$(t_msg "管理页服务已写入但未能启动：$file" "The console unit was written but did not start: $file")"
+    return 0
+  fi
+  [ -f "$ROOT/ui/dist/index.html" ] || say "$(t_msg "管理页前端还未构建：按 Receiver/README.md 运行 npm --prefix ui/app ci && npm --prefix ui/app run build。" "The page front end is not built yet: run npm --prefix ui/app ci && npm --prefix ui/app run build as described in Receiver/README.md.")"
+  say "$(t_msg "管理页已随服务启动：http://127.0.0.1:$port/（随系统启动；旧命令 $SELF ui 仍会打开它）。" "Management console started with the service: http://127.0.0.1:$port/ (starts with the system; $SELF ui still opens it).")"
+)
+
+# A receiver unit can predate this checkout: the current system marker, the old HarnessHub-Receivers
+# comment, or an unmigrated user unit with the same legacy comment all count as an installed
+# instance. Keeping the console running for any of them avoids breaking a still-used page.
+looks_like_receiver_unit() {
+  local file="$1"
+  grep -Fq "# Code Party Receiver uid=$(id -u) target=" "$file" 2>/dev/null && return 0
+  grep -Fq "# Written by HarnessHub-Receivers bin/service.sh for " "$file" 2>/dev/null && return 0
+  grep -Fq "# Written by Code Party Receiver bin/service.sh for " "$file" 2>/dev/null && return 0
+  return 1
+}
+
+# The console is shared, so it is disabled only after the last receiver unit disappears. The unit
+# file stays for a quick reinstall; no other process is stopped or killed here.
+retire_console_if_unused() {
+  local file dir unit found=0
+  file="$(console_unit_file)"
+  console_owned "$file" || return 0
+  for dir in "$UNIT_DIR" "$HOME/.config/systemd/user"; do
+    for unit in "$dir"/*.service; do
+      [ -f "$unit" ] || continue
+      [ "$unit" = "$file" ] && continue
+      if looks_like_receiver_unit "$unit"; then
+        found=1
+      elif [ "$dir" = "$HOME/.config/systemd/user" ]; then
+        case "$(basename "$unit")" in harnesshub-*.service) found=1 ;; esac
+      fi
+      [ "$found" = 0 ] || break 2
+    done
+  done
+  [ "$found" = 0 ] || return 0
+  admin systemctl disable --now "$CONSOLE_SERVICE.service" >/dev/null 2>&1 || true
+  say "$(t_msg "管理页服务已随最后一个实例停用（unit 保留）：需要时运行 $SELF ui，或重新 install 恢复随服务启动。" "The console was disabled after the last receiver was removed (unit kept): run $SELF ui, or install again to restore it with the service.")"
+}
+
 require_installed() {
   [ -f "$UNIT_FILE" ] || die "$(t_msg "还没有安装 $TARGET，先执行 $HINT install。" "$TARGET is not installed yet; run $HINT install first.")"
 }
@@ -770,6 +1056,7 @@ cmd_install() {
   admin systemctl daemon-reload
   admin systemctl enable --now "$SERVICE_NAME.service" >/dev/null
   say "$(t_msg "已安装并启动：$SERVICE_NAME（随系统自动启动；Hub 没开时会等它）。" "Installed and started: $SERVICE_NAME (autostarts with systemd; waits if Hub is offline).")"
+  ensure_console
   if [ "$mode" = token ]; then
     say "$(t_msg "使用已保存的接入 Token（要更换用 $HINT token）。" "Using saved connector token (replace with $HINT token).")"
   else
@@ -855,9 +1142,27 @@ cmd_describe() {
 }
 
 cmd_ui() {
-  local node
+  local node arg foreground=0 no_open=0 port file
+  local -a args=()
+  for arg in "$@"; do
+    case "$arg" in
+      --foreground) foreground=1 ;;
+      --no-open) no_open=1; args+=("$arg") ;;
+      *) args+=("$arg") ;;
+    esac
+  done
+  file="$(console_unit_file)"
+  # The console owns the default port after install. Reuse it instead of failing on EADDRINUSE;
+  # --foreground keeps the old terminal-only behaviour for debugging.
+  if [ "$foreground" = 0 ] && { console_active || console_enabled; }; then
+    port="$(console_port_of "$file")"
+    port="${port:-5619}"
+    say "$(t_msg "管理页已随接收端服务运行：http://127.0.0.1:$port/（停止它用 sudo systemctl stop $CONSOLE_SERVICE.service）。" "The management console is already running with the receiver service: http://127.0.0.1:$port/ (stop it with sudo systemctl stop $CONSOLE_SERVICE.service).")"
+    [ "$no_open" = 1 ] || open_console_url "http://127.0.0.1:$port/"
+    return 0
+  fi
   node="$(resolve_bin node "${RUNTIME_BIN:-}")"
-  exec "$node" "$ROOT/ui/server.mjs" "$@"
+  exec "$node" "$ROOT/ui/server.mjs" "${args[@]}"
 }
 
 cmd_uninstall() {
@@ -874,6 +1179,7 @@ cmd_uninstall() {
     rm -f "$TOKEN_FILE" "$CONFIG_FILE" "$SECRETS_FILE" "$PROXY_FILE"
     say "$(t_msg "已删除配置、Token、密钥与代理设置（运行数据 $DATA_DIR 与 Harness 自己的登录目录保留，需要时手动删除；共用的接收端凭证 $CREDENTIAL_FILE 保留）。" "Removed config, token, secrets, and proxy settings (runtime data $DATA_DIR and Harness sign-in data are preserved for manual removal; shared credential $CREDENTIAL_FILE is preserved).")"
   fi
+  retire_console_if_unused
 }
 
 cmd_list() {
@@ -896,6 +1202,11 @@ cmd_list() {
       done
     )
   done
+  if console_active; then
+    say "$(t_msg "管理页    http://127.0.0.1:$(console_port_of "$(console_unit_file)")/（随服务运行）" "console    http://127.0.0.1:$(console_port_of "$(console_unit_file)")/ (runs with the service)")"
+  else
+    say "$(t_msg "管理页    未随服务运行；用 $SELF ui 打开（安装实例后会自动随服务启动）。" "console    not running with the service; run $SELF ui (an installed receiver starts it automatically).")"
+  fi
 }
 
 cmd_settings() {
@@ -1010,11 +1321,13 @@ run_target() {
       require_installed
       start_system_service start
       say "$(t_msg "已启动 $SERVICE_NAME。" "Started $SERVICE_NAME.")"
+      ensure_console
       ;;
     restart)
       require_installed
       start_system_service restart
       say "$(t_msg "已重启 $SERVICE_NAME。" "Restarted $SERVICE_NAME.")"
+      ensure_console
       ;;
     uninstall) cmd_uninstall "${1:-}" ;;
     *) usage; exit 1 ;;

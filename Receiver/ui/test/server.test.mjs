@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import {
   browseRootsOf, createActions, createServer, describeStatus, envNames, failureHint, maskProxy, parseDescribe, parseLoginStatus, proxyOf, settingsOf, summarizeJournal, terminalProxyOf,
-  extensionsOf, extensionSecretsOf, CSP,
+  extensionsOf, extensionSecretsOf, resolveUiOptions, HEALTH_APP, CSP,
 } from '../server.mjs';
 import { saveBrowseRoots } from '../../common/browse-roots-cli.mjs';
 import { configuredBrowseRootsState, writeEndpointProfileSnapshot } from '../../common/endpoint-profile.mjs';
@@ -211,6 +211,11 @@ test('the server only answers loopback hosts and token-bearing API calls', async
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
+
+  const health = await request(port, '/api/health');
+  assert.equal(health.status, 200);
+  assert.deepEqual(JSON.parse(health.text), { app: HEALTH_APP });
+  assert.equal((await request(port, '/api/health', { host: 'evil.example:80' })).status, 403);
 
   const page = await request(port, '/');
   assert.equal(page.status, 200);
@@ -883,5 +888,20 @@ test('createServer isolates X-UI-Lang and Accept-Language across concurrent HTTP
     assert.deepEqual(zhAction, { ok: true, lang: 'zh-CN', output: 'stop:已完成' });
   } finally {
     await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('the console CLI persists port and Hub URL and keeps the old environment defaults', () => {
+  assert.deepEqual(resolveUiOptions([], {}), { port: 5619, hubUrl: null, noOpen: false, args: [] });
+  assert.deepEqual(resolveUiOptions([], { UI_PORT: '5620', UI_NO_OPEN: '1' }),
+    { port: 5620, hubUrl: null, noOpen: true, args: [] });
+  assert.deepEqual(
+    resolveUiOptions(['--port', '5621', '--hub-url', 'https://hub.example.com/', '--no-open'], {}),
+    { port: 5621, hubUrl: 'https://hub.example.com', noOpen: true, args: [] },
+  );
+  assert.deepEqual(resolveUiOptions(['--port=5622', '--hub-url=https://hub.example.com'], {}),
+    { port: 5622, hubUrl: 'https://hub.example.com', noOpen: false, args: [] });
+  for (const args of [['--port'], ['--port', '0'], ['--port', '65536'], ['--port', 'abc'], ['--hub-url'], ['--hub-url', 'https://user:pass@hub.example.com']]) {
+    assert.ok(resolveUiOptions(args, {}).error, `${args.join(' ')} is rejected`);
   }
 });

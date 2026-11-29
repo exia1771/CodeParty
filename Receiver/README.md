@@ -41,27 +41,39 @@
   npm --prefix ui/app run build
   ```
 
-Windows 与 WSL2 共用同一份源码目录时，任意一侧构建出的 `ui/dist/` 均可直接使用。哪个系统启动了管理页，它就管理哪个系统上的实例与程序；若想同时打开两侧管理页，可让 Windows 使用默认端口 `5619`，在 WSL2 运行 `UI_PORT=5620 bash scripts/service.sh ui --no-open` 并访问 `http://127.0.0.1:5620/`。
+Windows 与 WSL2 共用同一份源码目录时，任意一侧构建出的 `ui/dist/` 均可直接使用。哪个系统启动了管理页，它就管理哪个系统上的实例与程序；若想同时打开两侧管理页，可让 Windows 使用默认端口 `5619`，在 WSL2 首次 `install` 前设置 `UI_PORT=5620`（或手动运行 `UI_PORT=5620 bash scripts/service.sh ui --no-open`）并访问 `http://127.0.0.1:5620/`。
 
-### 2. 启动本机管理页与 `HUB_URL` 规则
+### 2. 启动管理页与 `HUB_URL` 规则
 
-管理页默认以 `http://127.0.0.1:5617` 作为目标 Hub 地址，仅监听本机 `http://127.0.0.1:5619/`（关闭网页不会停止后台运行中的接收端服务）：
+管理页只监听本机 `http://127.0.0.1:5619/`，默认以 `http://127.0.0.1:5617` 为目标 Hub，并**随第一个接收端实例的服务一起启动**，通常不需要再单独运行 `ui`：
 
-- **Windows PowerShell**（管理页本身以普通用户启动，仅在注册或启停 Windows 系统服务时请求管理员授权）：
-  ```powershell
-  # 如需连接非默认或远程 Hub 并使用 hhr_ 发现好友，先取消下一行注释并设好地址：
-  # $env:HUB_URL = 'https://hub.example.com'
-  node .\scripts\windows-service.mjs ui
-  ```
-- **Linux / WSL2 Bash**：
-  ```bash
-  # 如需连接非默认或远程 Hub 并使用 hhr_ 发现好友，先取消下一行注释并设好地址：
-  # export HUB_URL=https://hub.example.com
-  bash scripts/service.sh ui --no-open
-  ```
+- **Linux / WSL2**：`install` 会创建并启用 `harnesshub-receiver-console.service`。它是随系统启动的 systemd system unit，但以**安装账号**（`User=<uid>`）运行，不是 root；因此不需要先登录、也不会因为服务化而让网页操作绕过 `sudo`。若端口上是你自己刚用 `ui` 打开的前台页面，unit 仍会登记并启用，系统服务在前台页关闭后由 `Restart=always` 自动接管，不结束当前页面。
+- **Windows**：`node .\scripts\windows-service.mjs <目标> install|start|restart`（以及 `all restart`）会登记当前用户的登录启动项，并在页面未运行时启动一个后台管理页；重新登录后自动恢复，不需要手动执行 `ui`。它是**当前用户的普通进程，不是 Windows 服务**：直接 `sc.exe start` / `services.msc` 启停接收端服务不会拉起管理页；无人登录时也没有页面；从管理员 PowerShell 安装时只登记登录自启、不立即拉起升权页面（避免绕过 UAC），可普通权限运行 `ui` 或下次登录后再用。如果安装请求正由你自己刚用 `ui` 打开的前台页面承载，会登记登录自启并启动一次**最多 5 分钟的延迟接管**：关闭该前台页面后由后台页面接管，不会结束当前页面；超时或端口被无关程序占用则放弃并保留登录自启。识别只使用固定的 `/api/health` 应用标识，不依赖页面标题。
+- **多实例**：全机（Windows 为每用户）只有一个管理页。安装第二个实例只复用已有页面，不会为每个 Harness 各开一个端口；端口被占用时只提示，不结束已有进程（可能是你自己前台运行的页面）。
+- **首次安装前或调试**：仍可手动运行 `ui`。服务管理页已在运行时，`ui` 会直接打开它的地址而不再绑定同一端口；需要旧的前台终端模式时用 `ui --foreground`（先停掉服务管理页）。
+
+`HUB_URL`、`UI_PORT` 和界面语言会在第一次 `install` 时写入管理页的 unit / Windows 启动项，之后 `install`、`start`、`restart` 在环境变量未显式设置时沿用已保存的值，避免远端 Hub 用户重新安装后回到 `127.0.0.1` 而无法使用 `hhr_` 发现好友。要更换 Hub 地址或端口，先设置环境变量再执行一次 `install`：
+
+```bash
+# Linux / WSL2：在首次 install 前设置；远端 Hub 必须在这里指定
+export HUB_URL=https://hub.example.com
+# 可选：换端口（默认 5619）
+export UI_PORT=5620
+bash scripts/service.sh <接入名> install --accept-experimental
+```
+
+```powershell
+# Windows PowerShell：同样在首次 install 前设置
+$env:HUB_URL = 'https://hub.example.com'
+# $env:UI_PORT = '5620'
+node .\scripts\windows-service.mjs <接入名> install --accept-experimental
+```
+
+> [!NOTE]
+> 从 Git worktree 或临时目录执行 `install` 时，为避免长期 unit 指向随后会被删除的路径，不会注册管理页服务；请用 `ui` 前台打开，或从稳定检出安装。回退到不包含管理页服务的新旧版本时，先执行 `sudo systemctl disable --now harnesshub-receiver-console.service`，否则旧版 `ui` 会因端口已占用而无法启动。
 
 > [!IMPORTANT]
-> **`hhr_` 发现好友 vs 自定义地址接入 Token**：「添加接收端」对话框默认选中「接入 Token」模式，且仅在目标地址等于**启动管理页时的默认 `HUB_URL`** 时允许选择 `hhr_`「发现好友」模式；一旦在对话框里手改地址，界面会锁定为单好友「接入 Token」配对模式。因此，使用 `hhr_` 凭证添加接收端时，请在对话框中**将配对模式选为「发现好友」**；若连接远程或自定义端口的 Hub，请务必在启动管理页前先设置环境变量 `HUB_URL`。
+> **`hhr_` 发现好友 vs 自定义地址接入 Token**：「添加接收端」对话框默认选中「接入 Token」模式，且仅在目标地址等于**启动管理页时的默认 `HUB_URL`** 时允许选择 `hhr_`「发现好友」模式；一旦在对话框里手改地址，界面会锁定为单好友「接入 Token」配对模式。因此，使用 `hhr_` 凭证添加接收端时，请在对话框中**将配对模式选为「发现好友」**；若连接远程或自定义端口的 Hub，请务必在首次 `install`（或手动启动管理页）前先设置环境变量 `HUB_URL`。
 
 ### 3. 安装或选择 Harness 程序
 
@@ -88,6 +100,7 @@ Windows 与 WSL2 共用同一份源码目录时，任意一侧构建出的 `ui/d
 | `codex-app-server` | `harnesshub-codex-app-server` | `harnesshub-codex-app-server.service` |
 | `claude-code` | **仅支持 Linux / WSL2** | `harnesshub-claude-code.service` |
 | `antigravity` | `harnesshub-antigravity` | `harnesshub-antigravity.service` |
+| 管理页（全机唯一） | 当前用户后台进程 + 登录启动项，非 SCM 服务 | `harnesshub-receiver-console.service`（`User=<安装账号>`） |
 
 - **Linux / WSL2 服务管理与网页 sudo 授权**：unit 文件位于 `/etc/systemd/system/`。在管理页执行安装、重启或卸载时，网页会弹出「需要 Linux 管理员授权」对话框，输入运行管理页的 Linux 账号密码即可经本机管理服务单次传给 `sudo`（密码不落盘、不记日志）。WSL2 的开机自启在发行版启动时触发。
   ```bash
@@ -121,7 +134,7 @@ Windows 与 WSL2 共用同一份源码目录时，任意一侧构建出的 `ui/d
 
 首次从同一源码目录重启已安装服务时，脚本会自动同步注册表中的程序路径，并保留所有实例名、配置、凭据与自启动设置。若只需操作单个实例，把 `all` 替换为接入名或命名实例（如 `codex-app-server` 或 `dsh-acp@work`）。
 
-管理页前端代码更新后，在 `Receiver/` 下重新运行 `npm --prefix ui/app run build`（Windows 用 `npm.cmd`）并刷新浏览器；管理页后台脚本更新后，在运行 `ui` 的终端按 `Ctrl+C` 并重新启动。
+管理页前端代码更新后，在 `Receiver/` 下重新运行 `npm --prefix ui/app run build`（Windows 用 `npm.cmd`）并刷新浏览器，不需要重启管理页。管理页后台脚本（`ui/server.mjs`）更新后需要重载页面进程：Linux / WSL2 执行 `sudo systemctl restart harnesshub-receiver-console.service`；Windows 先结束正在运行的 `node .../ui/server.mjs` 进程，再执行一次 `node .\scripts\windows-service.mjs <目标> start`（或重新登录），服务管理页会自动恢复。
 
 ## Linux / WSL2 命令行管理
 
@@ -140,7 +153,7 @@ bash scripts/service.sh codex-app-server logs -f                        # 跟随
 
 ```bash
 bash scripts/service.sh                                                 # 列出所有接入与已安装实例状态
-bash scripts/service.sh ui [--no-open]                                  # 启动本地管理页 (http://127.0.0.1:5619/)
+bash scripts/service.sh ui [--no-open] [--foreground]                  # 打开管理页；服务管理页已在运行时复用 (http://127.0.0.1:5619/)
 bash scripts/service.sh <接入名> candidates                             # 列出本机检测到的可选 Harness 可执行文件
 bash scripts/service.sh <目标> install [--accept-experimental]          # 生成/升级配置、询问缺失密钥、注册并启动系统服务
 bash scripts/service.sh <目标> login [方式]                             # Harness 官方登录，完成后自动重启运行中实例
