@@ -4,8 +4,10 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Client.Localization;
+using HarnessHub.Remote;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -146,9 +148,13 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
                 }
             }
 
+            var agents = team is { } agentTeam ? (await gateway.AdminAsync(admin => admin.GetTeamAgentsAsync(agentTeam))).Agents : [];
+            if (!Current(owner)) return;
+            var activeAgentIds = agents.Where(agent => !agent.Archived).Select(agent => agent.AgentId).ToHashSet();
+
             var connectors = team is { } id ? (await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(id))).Connectors : [];
             if (!Current(owner)) return;
-            var active = connectors.Where(item => item.RevokedAt is null).ToArray();
+            var active = connectors.Where(item => item.RevokedAt is null && activeAgentIds.Contains(item.AgentId)).ToArray();
             var sharedIds = shared.Select(item => item.ExtensionId).ToHashSet(StringComparer.Ordinal);
             var values = new List<ExtensionCatalogSource>();
             var failures = new List<string>();
@@ -161,6 +167,11 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
                 {
                     view = await gateway.AdminAsync(admin => admin.GetReceiverExtensionsAsync(connector.ConnectorId));
                     if (!Current(owner)) return;
+                }
+                catch (HarnessHubBusinessException exception) when (exception.Code is BusinessErrorCodes.TokenRevoked or BusinessErrorCodes.NotFound)
+                {
+                    if (!Current(owner)) return;
+                    continue;
                 }
                 catch (Exception exception)
                 {
@@ -175,6 +186,11 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
                 {
                     requests = (await gateway.AdminAsync(admin => admin.GetReceiverSkillRequestsAsync(connector.ConnectorId))).Requests;
                     if (!Current(owner)) return;
+                }
+                catch (HarnessHubBusinessException exception) when (exception.Code is BusinessErrorCodes.TokenRevoked or BusinessErrorCodes.NotFound)
+                {
+                    if (!Current(owner)) return;
+                    if (readError is null) continue;
                 }
                 catch (Exception)
                 {

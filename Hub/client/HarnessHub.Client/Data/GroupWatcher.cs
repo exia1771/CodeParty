@@ -25,17 +25,20 @@ public sealed class GroupWatcher : IDisposable
     private readonly Dispatcher dispatcher;
     private readonly IReadOnlySet<Guid> alreadyRead;
     private readonly AvatarStore? avatars;
+    private readonly Action<GroupViewModel, ProjectEventView, long>? incomingMention;
     private readonly CancellationTokenSource lifetime = new();
     private int previewScheduled;
     private int membersScheduled;
     private long cursor;
+    private long attentionAfter;
 
     public GroupWatcher(ServiceGateway gateway, GroupViewModel group, Dispatcher dispatcher, IReadOnlySet<Guid>? alreadyRead = null,
-        AvatarStore? avatars = null)
+        AvatarStore? avatars = null, Action<GroupViewModel, ProjectEventView, long>? incomingMention = null)
     {
         this.gateway = gateway;
         this.group = group;
         this.avatars = avatars;
+        this.incomingMention = incomingMention;
         projectId = group.ProjectId ?? throw new ArgumentException("Only service-backed groups can be watched.", nameof(group));
         this.dispatcher = dispatcher;
         this.alreadyRead = alreadyRead ?? new HashSet<Guid>();
@@ -46,9 +49,16 @@ public sealed class GroupWatcher : IDisposable
     /// <summary>Last project-event sequence this watcher has handled; the shell records it when the conversation is opened.</summary>
     public long Cursor => Volatile.Read(ref cursor);
 
+    /// <summary>The last event covered by the live attention baseline, even if unread replay started earlier.</summary>
+    internal long? AttentionCursor => Volatile.Read(ref attentionAfter) is var baseline && baseline != long.MaxValue
+        ? Math.Max(Cursor, baseline) : null;
+
     /// <param name="after">Last event the user has seen; null reads the current end from a snapshot.</param>
     public void Start(long? after)
     {
+        // A replay for unread badges is not a new message notification. When starting without a live cursor,
+        // the initial snapshot supplies the attention baseline separately from the persisted unread position.
+        attentionAfter = after ?? long.MaxValue;
         // Opening a conversation clears its badge and records ReadThroughSeq. A watcher resumed from an older
         // ProjectConnection.SeenCursor must not count those already-read events again (2026-11-08).
         var from = after is { } value ? group.BranchReadThrough.Count > 0
@@ -69,6 +79,7 @@ public sealed class GroupWatcher : IDisposable
                 // that arrived while the client was closed still raise the badge; never past the current end.
                 var readThrough = group.BranchReplayCursor;
                 after = readThrough > 0 && readThrough < snapshot.EventCursor ? readThrough : snapshot.EventCursor;
+                attentionAfter = snapshot.EventCursor;
                 var project = snapshot.Project;
                 Post(() =>
                 {
@@ -109,10 +120,11 @@ public sealed class GroupWatcher : IDisposable
         {
             try
             {
+                var streamGeneration = gateway.Generation;
                 await foreach (var projectEvent in gateway.Events.ReadAsync(projectId, Cursor, cancellationToken))
                 {
+                    Handle(projectEvent, streamGeneration);
                     Volatile.Write(ref cursor, projectEvent.Seq);
-                    Handle(projectEvent);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -134,7 +146,7 @@ public sealed class GroupWatcher : IDisposable
         }
     }
 
-    private void Handle(ProjectEventView projectEvent)
+    private void Handle(ProjectEventView projectEvent, long streamGeneration)
     {
         // The user opened this conversation through an event that was already counted (or a replay started before it):
         // never raise the badge again for anything at or before that point.
@@ -148,6 +160,7 @@ public sealed class GroupWatcher : IDisposable
                 if (!projectEvent.Payload.TryGetProperty("retry_of_event_id", out _) && !alreadyRead.Contains(projectEvent.EntityId) &&
                     projectEvent.Payload.TryGetProperty("author_agent_id", out var author) && author.ValueKind == JsonValueKind.String)
                 {
+                    if (projectEvent.Seq > attentionAfter) incomingMention?.Invoke(group, projectEvent, streamGeneration);
                     var branchId = projectEvent.Payload.TryGetProperty("branch_id", out var branch) && branch.ValueKind == JsonValueKind.String
                         && branch.TryGetGuid(out var id) ? id : (Guid?)null;
                     Post(() =>

@@ -5,16 +5,21 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using HarnessHub.Client.Appearance;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Decisions;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Decisions;
+using HarnessHub.Client.Views.Preview;
 using HarnessHub.Client.Views.Settings;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
@@ -22,6 +27,7 @@ using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Decisions;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Receivers;
 
 internal static class DecisionChecks
 {
@@ -30,10 +36,12 @@ internal static class DecisionChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckOldHubDegradation();
         CheckLabPersistence();
+        CheckBrowserUseLabGate(screenshots);
         CheckProvidersAndPresets(screenshots);
+        CheckPresetFreeTextAlignmentAndLegacyHub(screenshots);
         CheckServerProxy();
         CheckGroupRulesAndImport(screenshots);
-        Console.WriteLine("PASS: settings search/always-expanded navigation/persistent lab gate, provider type picker, Decision old-Hub degradation, Provider CRUD/test/single-active, presets, proxy, group rules/SSE & import preview");
+        Console.WriteLine("PASS: settings search/always-expanded navigation/persistent lab gate (Decision API + Browser Use), provider type picker, Decision old-Hub degradation, Provider CRUD/test/single-active, vertical presets & arrowless friend suggestions, proxy, group rules/SSE & import preview");
     }
 
     private static void CheckOldHubDegradation()
@@ -105,6 +113,369 @@ internal static class DecisionChecks
                 "disabling the experiment was not persisted across re-creation");
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    private static void CheckBrowserUseLabGate(string? screenshots)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "HarnessHub-browser-lab-check-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new LabPreferencesStore(directory);
+            Assert(!store.Current.BrowserUseEnabled, "fresh client preferences did not default Browser Use off");
+
+            // 1. Default off, search hits Lab, UIA toggle persists across restarts, and gates ChatView main + pop-out + session switch + open observer windows.
+            using (var f = new Fixture(supportsDecisionApi: true, supportsBrowserPreviews: true, dataDirectory: directory))
+            {
+                var all = f.Main.AllSettings;
+                Assert(!all.IsBrowserUseEnabled && !f.Main.IsBrowserUseEnabled && !all.ShowsBrowserUseLabHubUnsupported,
+                    "Browser Use did not default off on a capable Hub");
+
+                var group1 = CreateSyntheticGroup(f.Team, isDirect: false, f.ProjectId, f.BranchId, f.AgentA);
+                var branches1 = new ConversationBranchesViewModel(f.Main.GatewayForTest, f.ProjectId, group1, f.BranchId);
+                group1.SetBranches(branches1);
+                var group2 = CreateSyntheticGroup(f.Team, isDirect: false, Guid.NewGuid(), Guid.NewGuid(), f.AgentA);
+                var branches2 = new ConversationBranchesViewModel(f.Main.GatewayForTest, group2.ProjectId!.Value, group2, group2.PinnedBranchId!.Value);
+                group2.SetBranches(branches2);
+                f.Main.SelectedGroup = group1;
+
+                var mainChat = new ChatView { DataContext = f.Main };
+                var mainHost = new Window { Content = mainChat, Width = 760, Height = 520, ShowActivated = false, ShowInTaskbar = false };
+                mainHost.Show();
+                Drain();
+                var mainBtn = (Button)mainChat.FindName("BrowserPreviewButton");
+                Assert(mainBtn.Visibility == Visibility.Collapsed, "BrowserPreviewButton must stay collapsed while Browser Use lab is off");
+
+                var popOutVm = new ChatWindowViewModel(f.Main, group1);
+                var popChat = new ChatView { DataContext = popOutVm };
+                var popHost = new Window { Content = popChat, Width = 640, Height = 480, ShowActivated = false, ShowInTaskbar = false };
+                popHost.Show();
+                Drain();
+                var popBtn = (Button)popChat.FindName("BrowserPreviewButton");
+                Assert(popBtn.Visibility == Visibility.Collapsed, "pop-out BrowserPreviewButton must stay collapsed while Browser Use lab is off");
+
+                // Switch conversation while off: button stays collapsed.
+                f.Main.SelectedGroup = group2;
+                Drain();
+                Assert(mainBtn.Visibility == Visibility.Collapsed, "switching conversations exposed BrowserPreviewButton while lab is off");
+                f.Main.SelectedGroup = group1;
+                Drain();
+
+                // Open AllSettings -> search "Browser Use" -> toggle via UIA -> persists and reveals buttons.
+                all.Category = SettingsCategory.Appearance;
+                var settingsWindow = new AllSettingsWindow(f.Main, _ => { }) { ShowActivated = false, ShowInTaskbar = false };
+                settingsWindow.Show();
+                Drain();
+                var search = (TextBox)settingsWindow.FindName("SettingsSearchBox");
+                search.SetCurrentValue(TextBox.TextProperty, "Browser Use");
+                Drain();
+                var lab = (RadioButton)settingsWindow.FindName("LabCategory");
+                Assert(lab.IsVisible, "searching 'Browser Use' did not match Labs");
+                Invoke((Button)settingsWindow.FindName("ClearSearchButton"));
+                Select(lab);
+                var toggle = (CheckBox)settingsWindow.FindName("BrowserUseToggle");
+                Assert(toggle.IsVisible && toggle.IsChecked == false, "BrowserUseToggle is not visible or initially off");
+                ((IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)!).Toggle();
+                Drain();
+                Until(() => new LabPreferencesStore(directory).Load().BrowserUseEnabled);
+                Assert(all.IsBrowserUseEnabled && f.Main.IsBrowserUseEnabled && popOutVm.IsBrowserUseEnabled,
+                    "enabling Browser Use lab did not update main and pop-out hosts");
+                Assert(mainBtn.Visibility == Visibility.Visible && popBtn.Visibility == Visibility.Visible,
+                    "enabling Browser Use lab did not reveal BrowserPreviewButton");
+                Save(settingsWindow, screenshots, "settings-lab-browser-use.png");
+
+                // Open a BrowserPreviewWindow bound to the same gateway, plus an independent static WebPreviewWindow.
+                var previewWin = BrowserPreviewWindow.OpenWithSource(
+                    new GatewayBrowserPreviewSource(f.Main.GatewayForTest),
+                    f.ProjectId, f.BranchId, group1.HeaderTitle, mainHost, autoPoll: false);
+                Drain();
+                Assert(BrowserPreviewWindow.OpenCount == 1 && previewWin.IsVisible, "BrowserPreviewWindow failed to open when enabled");
+
+                var htmlPath = Path.Combine(directory, "static-artifact.html");
+                var htmlBytes = System.Text.Encoding.UTF8.GetBytes("<!doctype html><html><body><h1>Static Artifact</h1></body></html>");
+                File.WriteAllBytes(htmlPath, htmlBytes);
+                var staticTarget = new SingleHtmlPreviewTarget("synthetic-static-artifact", "Static Artifact", "static-artifact.html", htmlPath, null, htmlBytes.LongLength);
+                var staticWin = WebPreviewWindow.Open(staticTarget, options: null, opener: mainHost);
+                Drain();
+                Assert(staticWin is not null && staticWin.IsVisible, "static WebPreviewWindow did not open");
+
+                // Turning Browser Use off immediately closes open BrowserPreviewWindow and hides both buttons without closing WebPreviewWindow.
+                ((IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)!).Toggle();
+                Drain();
+                Until(() => !new LabPreferencesStore(directory).Load().BrowserUseEnabled);
+                Assert(BrowserPreviewWindow.OpenCount == 0 && !previewWin.IsVisible,
+                    "disabling Browser Use did not close already open BrowserPreviewWindow");
+                Assert(mainBtn.Visibility == Visibility.Collapsed && popBtn.Visibility == Visibility.Collapsed,
+                    "disabling Browser Use did not hide BrowserPreviewButton");
+                Assert(staticWin!.IsVisible, "disabling Browser Use closed an unrelated static WebPreviewWindow");
+
+                // Re-enable to verify persistence across restart.
+                all.IsBrowserUseEnabled = true;
+                Until(() => new LabPreferencesStore(directory).Load().BrowserUseEnabled);
+
+                staticWin.Close();
+                settingsWindow.Close();
+                popHost.Close();
+                popOutVm.Detach();
+                mainHost.Close();
+                branches1.Dispose();
+                branches2.Dispose();
+            }
+
+            // 2. Old Hub without receiver_browser_previews keeps saved preference, shows Hub unsupported note, and hides chat button.
+            using (var oldHub = new Fixture(supportsDecisionApi: true, supportsBrowserPreviews: false, dataDirectory: directory))
+            {
+                Assert(oldHub.Main.AllSettings.IsBrowserUseEnabled && !oldHub.Main.IsBrowserUseEnabled
+                    && oldHub.Main.AllSettings.ShowsBrowserUseLabHubUnsupported,
+                    "old Hub did not degrade Browser Use lab safely");
+                oldHub.Main.AllSettings.Category = SettingsCategory.Lab;
+                var settingsWindow = new AllSettingsWindow(oldHub.Main, _ => { }) { ShowActivated = false, ShowInTaskbar = false };
+                settingsWindow.Show();
+                Drain();
+                Assert(((FrameworkElement)settingsWindow.FindName("BrowserUseLabHubUnsupportedNote")).IsVisible,
+                    "BrowserUseLabHubUnsupportedNote was not shown on old Hub");
+                settingsWindow.Close();
+            }
+
+            // 3. Reopening on capable Hub restores persisted enabled state.
+            using (var reopened = new Fixture(supportsDecisionApi: true, supportsBrowserPreviews: true, dataDirectory: directory))
+            {
+                Assert(reopened.Main.AllSettings.IsBrowserUseEnabled && reopened.Main.IsBrowserUseEnabled,
+                    "persisted Browser Use preference did not restore after restart");
+            }
+        }
+        finally
+        {
+            BrowserPreviewWindow.CloseAll();
+            WebPreviewWindow.CloseAll();
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static void CheckPresetFreeTextAlignmentAndLegacyHub(string? screenshots)
+    {
+        // 1. Modern Hub: multiline task, compact single-line friend input, no arrow/remove buttons, suggestions and free text.
+        using (var f = new Fixture(supportsDecisionApi: true, supportsRuleTargets: true))
+        {
+            f.Main.AllSettings.IsDecisionApiEnabled = true;
+            f.Main.AllSettings.Category = SettingsCategory.DecisionPresets;
+            var settingsWindow = new AllSettingsWindow(f.Main, _ => { }) { ShowActivated = false, ShowInTaskbar = false };
+            settingsWindow.Show();
+            Until(() => f.PresetReads >= 1 && !f.Main.AllSettings.DecisionPresets!.IsLoading);
+
+            f.Main.AllSettings.DecisionPresets!.NewCommand.Execute(null);
+            var editWindow = settingsWindow.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Single();
+            var editor = (DecisionRuleSetEditorViewModel)editWindow.DataContext;
+            Drain();
+            editWindow.UpdateLayout();
+
+            void AssertRowLayout(string stage)
+            {
+                editWindow.UpdateLayout();
+                var ruleRows = (ItemsControl)editWindow.FindName("RuleRows");
+                var taskBoxes = Descendants<TextBox>(ruleRows).Where(b => b.Name == "TaskBox").ToArray();
+                var friendBoxes = Descendants<ComboBox>(ruleRows).Where(c => c.Name == "FriendBox").ToArray();
+                Assert(taskBoxes.Length == editor.Rows.Count && friendBoxes.Length == editor.Rows.Count && taskBoxes.Length > 0,
+                    $"[{stage}] rule editor row controls missing");
+                for (var i = 0; i < taskBoxes.Length; i++)
+                {
+                    var taskBox = taskBoxes[i];
+                    var friendBox = friendBoxes[i];
+                    Assert(taskBox.AcceptsReturn && taskBox.TextWrapping == TextWrapping.Wrap,
+                        $"[{stage}] TaskBox must be a multiline wrapping TextArea");
+                    Assert(friendBox.IsEditable && !friendBox.IsTextSearchEnabled,
+                        $"[{stage}] FriendBox must be an editable suggestion ComboBox");
+                    Assert(taskBox.ActualHeight >= 31 && taskBox.Padding.Top <= 2 && friendBox.ActualHeight <= 34,
+                        $"[{stage}] row {i} friend field is not compact: {friendBox.ActualHeight:F1}");
+                    var taskOrigin = taskBox.TransformToAncestor(editWindow).Transform(new Point(0, 0));
+                    var friendOrigin = friendBox.TransformToAncestor(editWindow).Transform(new Point(0, 0));
+                    Assert(friendOrigin.Y >= taskOrigin.Y + taskBox.ActualHeight && Math.Abs(taskOrigin.X - friendOrigin.X) <= 1.0
+                        && Math.Abs(taskBox.ActualWidth - friendBox.ActualWidth) <= 1.0,
+                        $"[{stage}] row {i} fields must be stacked at the same width");
+                    Assert(friendBox.Template.FindName("DropToggle", friendBox) is null,
+                        $"[{stage}] friend suggestion field must not render a dropdown button");
+                }
+                Assert(!Descendants<Button>(ruleRows).Any(b => editor.Rows.Any(r => r.RemoveCommand == b.Command)),
+                    $"[{stage}] remove button still occupies a rule row");
+            }
+
+            AssertRowLayout("empty");
+            var firstTask = Descendants<TextBox>((ItemsControl)editWindow.FindName("RuleRows")).Single(b => b.Name == "TaskBox");
+            var grip = Descendants<Thumb>((ItemsControl)editWindow.FindName("RuleRows")).Single(b => b.Name == "TaskResizeGrip");
+            Assert(Math.Abs(firstTask.ActualHeight - 32) <= 1 && grip.Cursor == Cursors.SizeNS,
+                "task input should start at one compact line with a resize grip");
+            grip.RaiseEvent(new DragDeltaEventArgs(0, 80) { RoutedEvent = Thumb.DragDeltaEvent });
+            Drain();
+            Assert(Math.Abs(firstTask.ActualHeight - 112) <= 1, "dragging down must enlarge the task input");
+            grip.RaiseEvent(new DragDeltaEventArgs(0, -1000) { RoutedEvent = Thumb.DragDeltaEvent });
+            Drain();
+            Assert(Math.Abs(firstTask.ActualHeight - 32) <= 1, "dragging up must clamp at one line");
+            Save(editWindow, screenshots, "decision-preset-vertical-empty.png");
+
+            // Fill multiline task + free text + second free text + explicit dropdown pick.
+            editor.Name = "自由文本与多行预设";
+            editor.Rows[0].TaskText = "第一行：UI 视觉审查\n第二行：窄窗与深浅主题核对";
+            editor.Rows[0].AgentInputText = "外部视觉顾问";
+            grip.RaiseEvent(new DragDeltaEventArgs(0, 44) { RoutedEvent = Thumb.DragDeltaEvent });
+            Drain();
+            Save(editWindow, screenshots, "decision-preset-vertical-filled.png");
+            editor.AddRowCommand.Execute(null);
+            Drain();
+            editor.Rows[1].TaskText = "安全审计与依赖检查";
+            editor.Rows[1].AgentInputText = "安全同学";
+            editor.AddRowCommand.Execute(null);
+            Drain();
+            editor.Rows[2].TaskText = "接口契约联调";
+            editor.Rows[2].SelectedAgent = editor.Choices.First(c => c.AgentId == f.AgentA);
+            Drain();
+
+            // Verify stacked fields at default width (Light), narrow MinWidth (Light), and Dark theme.
+            AssertRowLayout("light-default");
+            Save(editWindow, screenshots, "decision-preset-multiline-light.png");
+
+            var savedWidth = editWindow.Width;
+            editWindow.Width = editWindow.MinWidth;
+            Drain();
+            AssertRowLayout("light-narrow");
+            editWindow.Width = savedWidth;
+            Drain();
+
+            var appearance = new AppearanceManager(editWindow);
+            appearance.Apply(ThemeChoice.Dark, false, false);
+            Drain();
+            AssertRowLayout("dark-default");
+            Save(editWindow, screenshots, "decision-preset-multiline-dark.png");
+            appearance.Apply(ThemeChoice.Light, false, false);
+            Drain();
+
+            // Verify Esc closes an open dropdown without closing the window.
+            var firstFriendBox = Descendants<ComboBox>((ItemsControl)editWindow.FindName("RuleRows")).First(c => c.Name == "FriendBox");
+            var editable = (TextBox)firstFriendBox.Template.FindName("PART_EditableTextBox", firstFriendBox);
+            editable.Focus();
+            editable.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.PreviewMouseDownEvent
+            });
+            Drain();
+            Assert(firstFriendBox.IsDropDownOpen, "clicking the arrowless friend field must offer suggestions");
+            // Focused real text rendering: both text and caret must fit a full line,
+            // including while the suggestion popup is open.
+            editable.SelectAll();
+            TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, editable, "实际输入AB"));
+            Drain();
+            Assert(editable.Text == "实际输入AB" && editor.Rows[0].AgentInputText == "实际输入AB",
+                $"typing into the focused friend editor did not reach the input: '{editable.Text}'");
+            var textRect = editable.GetRectFromCharacterIndex(0);
+            var caretRect = editable.GetRectFromCharacterIndex(editable.Text.Length);
+            var host = (ScrollViewer)editable.Template.FindName("PART_ContentHost", editable);
+            Assert(!textRect.IsEmpty && textRect.Height >= editable.FontSize && caretRect.Height >= editable.FontSize
+                && host.ViewportHeight >= editable.FontSize && textRect.Bottom <= editable.ActualHeight,
+                $"friend input text/caret clipped: text={textRect}, caret={caretRect}, viewport={host.ViewportHeight:F1}");
+            Save(editWindow, screenshots, "decision-preset-focused-typing.png");
+            var escapeArgs = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editWindow)!, 0, Key.Escape)
+            {
+                RoutedEvent = UIElement.PreviewKeyDownEvent
+            };
+            editWindow.RaiseEvent(escapeArgs);
+            Drain();
+            Assert(!firstFriendBox.IsDropDownOpen && editWindow.IsVisible,
+                "Esc with open suggestion dropdown closed the window instead of collapsing the dropdown");
+            firstFriendBox.SelectedItem = editor.Choices.First(c => c.AgentId == f.AgentA);
+            Drain();
+            Assert(editor.Rows[0].SelectedAgent?.AgentId == f.AgentA,
+                "selecting an arrowless suggestion must retain the exact friend binding");
+            editable.Text = "外部视觉顾问";
+            Drain();
+            Assert(editor.Rows[0].SelectedAgent is null && editor.Rows[0].AgentInputText == "外部视觉顾问",
+                "editing after a suggestion must keep custom text and release the explicit binding");
+
+            // Removing a rule remains available through the card context menu, not a visible button.
+            editor.AddRowCommand.Execute(null);
+            Drain();
+            var lastCard = Descendants<Border>((ItemsControl)editWindow.FindName("RuleRows")).Last(b => b.Name == "RuleCard");
+            var remove = (MenuItem)lastCard.ContextMenu.Items[0];
+            lastCard.ContextMenu.PlacementTarget = lastCard;
+            lastCard.ContextMenu.IsOpen = true;
+            Drain();
+            Assert(remove.Command?.CanExecute(null) == true, "card context menu must offer removal");
+            remove.Command!.Execute(null);
+            lastCard.ContextMenu.IsOpen = false;
+            Drain();
+            Assert(editor.Rows.Count == 3, "card context menu did not remove the intended row");
+
+            // Save and reopen to verify two distinct unbound free-text rows round-trip without colliding on Guid.Empty.
+            editor.SaveCommand.Execute(null);
+            Until(() => f.Presets.Count == 1 && !editWindow.IsVisible);
+            var savedPreset = f.Presets.Single();
+            Assert(savedPreset.Rules.Count == 3
+                && savedPreset.Rules[0].AgentId == Guid.Empty && savedPreset.Rules[0].TargetText == "外部视觉顾问" && savedPreset.Rules[0].AgentState == "unbound"
+                && savedPreset.Rules[1].AgentId == Guid.Empty && savedPreset.Rules[1].TargetText == "安全同学" && savedPreset.Rules[1].AgentState == "unbound"
+                && savedPreset.Rules[2].AgentId == f.AgentA && savedPreset.Rules[2].AgentState == "available",
+                "preset save did not preserve distinct unbound free-text rows alongside explicit bound row");
+
+            var presetItem = f.Main.AllSettings.DecisionPresets.Items.Single();
+            presetItem.EditCommand.Execute(null);
+            Until(() => settingsWindow.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Count() == 1);
+            var reopenWin = settingsWindow.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Single();
+            var reopenEditor = (DecisionRuleSetEditorViewModel)reopenWin.DataContext;
+            Assert(reopenEditor.Rows.Count == 3
+                && reopenEditor.Rows[0].SelectedAgent is null && reopenEditor.Rows[0].AgentInputText == "外部视觉顾问"
+                && reopenEditor.Rows[1].SelectedAgent is null && reopenEditor.Rows[1].AgentInputText == "安全同学"
+                && reopenEditor.Rows[2].SelectedAgent?.AgentId == f.AgentA,
+                "reopening preset mixed up distinct unbound free-text rows");
+            Assert(reopenEditor.Choices.All(c => c.AgentId != Guid.Empty), "unbound Guid.Empty must never enter dropdown Choices");
+            reopenWin.Close();
+            settingsWindow.Close();
+
+            // Verify import preview preserves unbound free-text label and counts it as unavailable.
+            var group = CreateSyntheticGroup(f.Team, isDirect: false, f.ProjectId, f.BranchId, f.AgentA);
+            var projectRulesVm = new DecisionProjectRulesViewModel(f.Main.GatewayForTest, f.ProjectId, f.Team, group.Name, () => f.BranchId);
+            Wait(projectRulesVm.RefreshAsync());
+            DecisionImportViewModel? importVm = null;
+            projectRulesVm.ImportRequested += vm => importVm = vm;
+            projectRulesVm.ImportCommand.Execute(null);
+            Assert(importVm is not null, "import VM did not open");
+            Wait(importVm!.LoadAsync());
+            Until(() => importVm.PreviewRules.Count == 3);
+            Assert(importVm.PreviewRules[0].AgentName == "外部视觉顾问" && !importVm.PreviewRules[0].IsAvailable
+                && importVm.PreviewRules[0].StateText.Contains("未绑定"),
+                "import preview did not display unbound free-text target");
+        }
+
+        // 2. Old Hub (decision-api/1 only, without decision-rule-targets/1): blocks arbitrary free text cleanly, allows unique name match without sending target_text.
+        using (var legacyHub = new Fixture(supportsDecisionApi: true, supportsRuleTargets: false))
+        {
+            var editor = new DecisionRuleSetEditorViewModel(
+                "旧 Hub 预设", hasName: true, "旧 Hub", [],
+                [new DecisionAgentOption(legacyHub.AgentA, "好友甲")],
+                "note",
+                (_, rules, _) =>
+                {
+                    Assert(rules.All(r => r.TargetText is null && r.AgentId != Guid.Empty),
+                        "client sent target_text or Guid.Empty to an old Hub without decision-rule-targets/1");
+                    return Task.CompletedTask;
+                },
+                allowFreeTextTarget: false);
+            var legacyWindow = new DecisionRuleSetEditWindow(editor) { ShowInTaskbar = false };
+            legacyWindow.Show();
+            Drain();
+            var legacyRows = (ItemsControl)legacyWindow.FindName("RuleRows");
+            Assert(!Descendants<ComboBox>(legacyRows).Any(), "legacy Hub must not render a dropdown or suggestion popup");
+            var legacyInput = Descendants<TextBox>(legacyRows).Single(b => b.Name == "LegacyFriendBox");
+            Assert(legacyInput.IsVisible && ((TextBlock)legacyWindow.FindName("CandidateNoteText")).Text.Contains("不支持自由文本"),
+                "legacy Hub must display a text field and the explicit unsupported-service note");
+            Save(legacyWindow, screenshots, "decision-preset-vertical-legacy.png");
+            editor.Rows[0].TaskText = "未匹配任务";
+            editor.Rows[0].AgentInputText = "不存在的人";
+            editor.SaveCommand.Execute(null);
+            Drain();
+            Assert(editor.Error is not null && editor.Error.Contains("不支持自由文本"),
+                "old Hub editor did not reject arbitrary free text before RPC");
+
+            editor.Rows[0].AgentInputText = "好友甲";
+            editor.SaveCommand.Execute(null);
+            Drain();
+            Assert(editor.Error is null, $"unique available name on old Hub should resolve locally without target_text: {editor.Error}");
+        }
     }
 
     private static void CheckProvidersAndPresets(string? screenshots)
@@ -505,7 +876,8 @@ internal static class DecisionChecks
 
         private readonly bool alternateProvider;
 
-        public Fixture(bool supportsDecisionApi, bool alternateProvider = false, string? dataDirectory = null)
+        public Fixture(bool supportsDecisionApi, bool alternateProvider = false, string? dataDirectory = null,
+            bool supportsRuleTargets = true, bool supportsBrowserPreviews = false)
         {
             this.alternateProvider = alternateProvider;
             ProjectRules = new DecisionProjectRulesView
@@ -598,13 +970,41 @@ internal static class DecisionChecks
                         PresetId = id,
                         Name = cmd.Name,
                         Version = nextVersion,
-                        Rules = cmd.Rules.Select(r => new DecisionRuleView
+                        Rules = cmd.Rules.Select(r =>
                         {
-                            Id = r.Id == Guid.Empty ? Guid.NewGuid() : r.Id,
-                            TaskText = r.TaskText,
-                            AgentId = r.AgentId,
-                            AgentDisplayName = r.AgentId == AgentA ? "好友甲" : "好友乙",
-                            AgentState = "available"
+                            if (r.AgentId == Guid.Empty)
+                            {
+                                var text = r.TargetText?.Trim() ?? string.Empty;
+                                var matches = TeamCandidates().Where(c => string.Equals(c.DisplayName, text, StringComparison.OrdinalIgnoreCase)).ToArray();
+                                if (matches.Length == 1)
+                                {
+                                    return new DecisionRuleView
+                                    {
+                                        Id = r.Id == Guid.Empty ? Guid.NewGuid() : r.Id,
+                                        TaskText = r.TaskText,
+                                        AgentId = matches[0].AgentId,
+                                        AgentDisplayName = matches[0].DisplayName,
+                                        AgentState = "available"
+                                    };
+                                }
+                                return new DecisionRuleView
+                                {
+                                    Id = r.Id == Guid.Empty ? Guid.NewGuid() : r.Id,
+                                    TaskText = r.TaskText,
+                                    AgentId = Guid.Empty,
+                                    AgentDisplayName = text,
+                                    TargetText = text,
+                                    AgentState = "unbound"
+                                };
+                            }
+                            return new DecisionRuleView
+                            {
+                                Id = r.Id == Guid.Empty ? Guid.NewGuid() : r.Id,
+                                TaskText = r.TaskText,
+                                AgentId = r.AgentId,
+                                AgentDisplayName = r.AgentId == AgentA ? "好友甲" : "好友乙",
+                                AgentState = "available"
+                            };
                         }).ToArray(),
                         Candidates = TeamCandidates()
                     };
@@ -670,13 +1070,21 @@ internal static class DecisionChecks
                     }));
                 }
 
+                if (method.Name == nameof(IAdminService.ListBrowserPreviewsAsync))
+                {
+                    return Task.FromResult<IReadOnlyList<BrowserPreviewView>>([]);
+                }
+
                 throw new NotSupportedException(method.Name);
             });
 
             var queries = SearchChecksProxy.Make<IQueryService>((_, _) => throw new NotSupportedException());
             var commands = SearchChecksProxy.Make<ICommandService>((_, _) => throw new NotSupportedException());
             var events = SearchChecksProxy.Make<IEventStreamService>((_, _) => throw new NotSupportedException());
-            IReadOnlyList<string>? caps = supportsDecisionApi ? [DecisionContract.Capability] : null;
+            IReadOnlyList<string>? caps = supportsDecisionApi
+                ? (supportsRuleTargets ? [DecisionContract.Capability, DecisionContract.RuleTargetsCapability] : [DecisionContract.Capability])
+                : null;
+            var entries = new MetaEntriesView { Http = true, Mcp = true, A2a = false, EventStream = true, ReceiverBrowserPreviews = supportsBrowserPreviews, ReceiverWebDrafts = true };
             Main = new MainWindowViewModel(
                 new Info(),
                 queries,
@@ -684,7 +1092,8 @@ internal static class DecisionChecks
                 admin,
                 events,
                 new AvatarStore(dataDirectory ?? Path.Combine(Path.GetTempPath(), "HarnessHub-decision-ui-" + Guid.NewGuid().ToString("N"))),
-                uiCapabilities: caps);
+                uiCapabilities: caps,
+                entries: entries);
         }
 
         public void SeedPresetForImport()

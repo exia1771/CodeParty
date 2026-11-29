@@ -130,6 +130,8 @@ public sealed partial class ProjectConnection : IDisposable
     private readonly Action<UiError?> reportStatus;
     private readonly AvatarStore? avatars;
     private readonly AttachmentFiles? attachments;
+    private readonly Action<GroupViewModel, ProjectEventView, long>? incomingMention;
+    private readonly long? attentionReplayAfter;
     private readonly CancellationTokenSource lifetime = new();
     private readonly object historyLoadOwner = new();
     private CancellationTokenSource? eventLifetime;
@@ -150,7 +152,7 @@ public sealed partial class ProjectConnection : IDisposable
         public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
     private readonly SemaphoreSlim historyGate = new(1, 1);
-    private readonly ConcurrentQueue<ProjectEventView> pendingEvents = new();
+    private readonly ConcurrentQueue<(ProjectEventView Event, long Generation)> pendingEvents = new();
     private readonly Dictionary<Guid, MemberViewModel> members = [];
     private readonly Dictionary<Guid, InteractionCardViewModel> interactionCards = [];
     private readonly Dictionary<Guid, long> interactionReads = [];
@@ -203,11 +205,14 @@ public sealed partial class ProjectConnection : IDisposable
         public int Fresh { get; set; }
     }
 
-    public ProjectConnection(ServiceGateway gateway, GroupViewModel group, Dispatcher dispatcher, Action<UiError?> reportStatus, AvatarStore? avatars = null, AttachmentFiles? attachments = null)
+    public ProjectConnection(ServiceGateway gateway, GroupViewModel group, Dispatcher dispatcher, Action<UiError?> reportStatus, AvatarStore? avatars = null, AttachmentFiles? attachments = null,
+        Action<GroupViewModel, ProjectEventView, long>? incomingMention = null, long? attentionReplayAfter = null)
     {
         this.gateway = gateway;
         this.avatars = avatars;
         this.attachments = attachments;
+        this.incomingMention = incomingMention;
+        this.attentionReplayAfter = attentionReplayAfter;
         this.group = group;
         projectId = group.ProjectId ?? throw new ArgumentException("Only service-backed groups can connect.", nameof(group));
         turnControls = new ReceiverTurnControlsViewModel(gateway, projectId) { Refresh = RefreshTurnControlsAsync };
@@ -348,6 +353,10 @@ public sealed partial class ProjectConnection : IDisposable
             eventCursor = snapshot.EventCursor;
             unreadReplayThrough = snapshot.EventCursor;
             unreadReplayAfter = group.ReadThroughSeq > 0 && group.BranchReplayCursor < snapshot.EventCursor ? group.BranchReplayCursor : null;
+            // A watcher was already following this conversation before its first live snapshot. Events
+            // between that watcher's last attention cursor and the snapshot are new, not old history.
+            if (attentionReplayAfter is { } attentionAfter && attentionAfter < snapshot.EventCursor)
+                unreadReplayAfter = Math.Min(unreadReplayAfter ?? attentionAfter, attentionAfter);
             reportStatus(null);
             if (!inBackground)
             {
@@ -740,11 +749,12 @@ public sealed partial class ProjectConnection : IDisposable
         {
             try
             {
+                var streamGeneration = gateway.Generation;
                 await foreach (var projectEvent in gateway.Events.ReadAsync(projectId, after, cancellationToken))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     after = projectEvent.Seq;
-                    pendingEvents.Enqueue(projectEvent);
+                    pendingEvents.Enqueue((projectEvent, streamGeneration));
                     if (failing)
                     {
                         // The stream is back: clear the notice and catch up on anything missed meanwhile.
@@ -835,8 +845,9 @@ public sealed partial class ProjectConnection : IDisposable
         var receiverReported = false;
         var branchMembersDirty = false;
         var modelSettingsChanged = false;
-        while (pendingEvents.TryDequeue(out var projectEvent))
+        while (pendingEvents.TryDequeue(out var pendingEvent))
         {
+            var projectEvent = pendingEvent.Event;
             eventCursor = Math.Max(eventCursor, projectEvent.Seq);
             // The first snapshot already contains these state changes. Replay old message references solely
             // for persisted per-branch unread positions; never replay old activity, cards or reply tallies.
@@ -845,6 +856,8 @@ public sealed partial class ProjectConnection : IDisposable
                 if (projectEvent.Type == "conversation.branch_deleted") group.ForgetBranchUnread(projectEvent.EntityId);
                 if (projectEvent.Type == "message.created" && !IsRetriedEvent(projectEvent) && AuthorOf(projectEvent) is not null)
                 {
+                    if (attentionReplayAfter is { } attentionAfter && projectEvent.Seq > attentionAfter)
+                        incomingMention?.Invoke(group, projectEvent, pendingEvent.Generation);
                     if (BranchOfEvent(projectEvent) is { } replayBranch)
                         group.NoteBranchMessage(replayBranch, projectEvent.Seq, isRead: replayBranch == ShownBranchId
                             ? !inBackground && !suspended : branches.IsForeground(replayBranch));
@@ -862,6 +875,7 @@ public sealed partial class ProjectConnection : IDisposable
                     // Rule 7: only a branch no foreground window shows receives an unread mark.
                     if (!IsRetriedEvent(projectEvent))
                     {
+                        incomingMention?.Invoke(group, projectEvent, pendingEvent.Generation);
                         var foreground = !inBackground && !suspended;
                         var readReady = ReplyOf(projectEvent) is not null || IsShown(projectEvent.EntityId);
                         if (BranchOfEvent(projectEvent) is { } branch)
@@ -1723,7 +1737,7 @@ public sealed partial class ProjectConnection : IDisposable
             var item = ToRoot(message);
             item.IsNew = true;
             group.AppendTimeline(item, message.CreatedAt);
-            if (item is MessageItemViewModel appended)
+            if (incomingMention is null && item is MessageItemViewModel appended)
             {
                 group.NoteIncoming(appended);
             }

@@ -34,9 +34,11 @@ public enum SettingsCategory
 public sealed class AllSettingsViewModel : ObservableObject
 {
     private readonly LabPreferencesStore? labStore;
+    private readonly Func<bool>? supportsBrowserPreviews;
     private SettingsCategory category = SettingsCategory.Appearance;
     private string searchText = string.Empty;
     private bool decisionApiEnabled;
+    private bool browserUseEnabled;
 
     public AllSettingsViewModel(
         SettingsViewModel settings,
@@ -49,10 +51,13 @@ public sealed class AllSettingsViewModel : ObservableObject
         DecisionProvidersViewModel? decisionProviders = null,
         DecisionPresetsViewModel? decisionPresets = null,
         DecisionServerProxyViewModel? serverProxy = null,
-        LabPreferencesStore? labStore = null)
+        LabPreferencesStore? labStore = null,
+        Func<bool>? supportsBrowserPreviews = null)
     {
         this.labStore = labStore;
+        this.supportsBrowserPreviews = supportsBrowserPreviews;
         decisionApiEnabled = labStore?.Current.DecisionApiEnabled ?? false;
+        browserUseEnabled = labStore?.Current.BrowserUseEnabled ?? false;
         Settings = settings;
         Archived = archived;
         Roles = roles;
@@ -138,14 +143,40 @@ public sealed class AllSettingsViewModel : ObservableObject
     /// <summary>实验室页在当前 Hub 不支持 Decision API 时展示明确说明。</summary>
     public bool ShowsDecisionLabHubUnsupported => HasDecision && !SupportsDecisionApi;
 
+    /// <summary>当前连接的 Hub 是否支持 Browser Use 实时观察。</summary>
+    public bool SupportsBrowserUse => supportsBrowserPreviews?.Invoke() ?? true;
+
+    /// <summary>
+    /// 实验室 → Browser Use。默认关闭并持久化到本机 client-labs.json；关闭时隐藏实时观察入口并关闭已打开的观察窗，
+    /// 不影响网页草稿（Web Draft）、静态网页作品预览与原生工具审批。
+    /// </summary>
+    public bool IsBrowserUseEnabled
+    {
+        get => browserUseEnabled;
+        set
+        {
+            if (!SetProperty(ref browserUseEnabled, value)) return;
+            _ = labStore?.SaveBrowserUseEnabledAsync(value);
+            BrowserUseEnabledChanged?.Invoke();
+        }
+    }
+
+    public event Action? BrowserUseEnabledChanged;
+
+    /// <summary>实验室页在当前 Hub 不支持 Browser Use 实时观察时展示明确说明。</summary>
+    public bool ShowsBrowserUseLabHubUnsupported => supportsBrowserPreviews is not null && !supportsBrowserPreviews();
+
     public void OnConnectionChanged()
     {
         OnPropertyChanged(nameof(SupportsDecisionApi));
         OnPropertyChanged(nameof(ShowsDecisionNav));
         OnPropertyChanged(nameof(ShowsDecisionServerProxy));
         OnPropertyChanged(nameof(ShowsDecisionLabHubUnsupported));
+        OnPropertyChanged(nameof(SupportsBrowserUse));
+        OnPropertyChanged(nameof(ShowsBrowserUseLabHubUnsupported));
         Nav.Refresh();
         DecisionApiEnabledChanged?.Invoke();
+        BrowserUseEnabledChanged?.Invoke();
         if (IsDecisionCategory && !ShowsDecisionNav) Category = SettingsCategory.Lab;
         if (Category == SettingsCategory.Proxy && !ShowsDecisionServerProxy) ServerProxy?.Close();
     }
@@ -391,7 +422,7 @@ public sealed class SettingsNavFilter : ObservableObject
         new(SettingsCategory.DecisionPresets, "预设", "Presets", DecisionGroup, ["规则", "preset", "rule"]),
         new(SettingsCategory.Proxy, "代理", "Proxy", null, ["HTTP", "直连", "proxy", "direct"]),
         new(SettingsCategory.Server, "连接服务", "Server", null, ["服务器地址", "令牌", "token", "租户", "设备", "重新连接", "server", "connection", "tenant", "reconnect"]),
-        new(SettingsCategory.Lab, "实验室", "Labs", null, ["实验", "实验性", "Decision API", "lab", "labs", "experimental"]),
+        new(SettingsCategory.Lab, "实验室", "Labs", null, ["实验", "实验性", "Decision API", "Browser Use", "browser", "浏览器", "实时观察", "lab", "labs", "experimental"]),
         new(SettingsCategory.Update, "应用更新", "App Updates", null, ["版本", "更新", "安装", "update", "updates", "version", "install"])
     ];
 

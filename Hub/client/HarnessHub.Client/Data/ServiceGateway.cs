@@ -42,10 +42,11 @@ public sealed class ServiceGateway
         fixedUiCapabilities = uiCapabilities;
     }
 
-    internal ServiceGateway(Func<ServiceSet?> current, ServerConnection? connection)
+    internal ServiceGateway(Func<ServiceSet?> current, ServerConnection? connection, IReadOnlyList<string>? uiCapabilities = null)
     {
         this.current = current;
         this.connection = connection;
+        fixedUiCapabilities = uiCapabilities;
     }
 
     /// <summary>The current connection generation; async results started under another one are stale.</summary>
@@ -85,6 +86,14 @@ public sealed class ServiceGateway
     /// </summary>
     public bool SupportsDecisionApi =>
         (connection?.Meta?.UiCapabilities ?? fixedUiCapabilities)?.Contains(Contracts.Decisions.DecisionContract.Capability, StringComparer.Ordinal) == true;
+
+    /// <summary>Free-text Decision rule targets (<c>target_text</c> / <c>unbound</c>) advertised in Hub meta.</summary>
+    public bool SupportsDecisionRuleTargets =>
+        (connection?.Meta?.UiCapabilities ?? fixedUiCapabilities)?.Contains(Contracts.Decisions.DecisionContract.RuleTargetsCapability, StringComparer.Ordinal) == true;
+
+    /// <summary>Deleting configured Decision providers (<c>DeleteDecisionProviderAsync</c>) advertised in Hub meta.</summary>
+    public bool SupportsDecisionProviderDelete =>
+        (connection?.Meta?.UiCapabilities ?? fixedUiCapabilities)?.Contains(Contracts.Decisions.DecisionContract.ProviderDeleteCapability, StringComparer.Ordinal) == true;
 
     /// <summary>Unified Hub-managed MCP/Skill catalog with persistent enable switches and on-demand loading.</summary>
     public bool SupportsUnifiedExtensions => connection is null && fixedEntries is null

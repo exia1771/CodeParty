@@ -147,20 +147,22 @@ public sealed class DecisionProjectRulesViewModel : ObservableObject
 
         var version = current.Version;
         var branch = current.BranchId;
+        var allowFreeText = gateway.SupportsDecisionRuleTargets;
         editor = new DecisionRuleSetEditorViewModel(
             Loc.F("Decision.0033", GroupName),
             hasName: false,
             null,
             current.Rules,
             current.Candidates,
-            Loc.T("Decision.0034"),
+            allowFreeText ? Loc.T("Decision.0175") : Loc.T("Decision.0034"),
             async (_, rules, key) =>
             {
                 var command = new SaveDecisionProjectRulesCommand { BranchId = branch, ExpectedVersion = version, Rules = rules };
                 var result = await gateway.AdminAsync(admin => admin.SaveDecisionProjectRulesAsync(projectId, command, new CommandOptions { IdempotencyKey = key }));
                 Apply(result.Data, allowSameVersion: true);
                 Notice = Loc.T("Decision.0035");
-            });
+            },
+            allowFreeTextTarget: allowFreeText);
         editor.WindowClosed += () => editor = null;
         EditorRequested?.Invoke(editor);
     }

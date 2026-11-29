@@ -16,6 +16,10 @@ public sealed partial class AdminService
         CommandOptions options, CancellationToken cancellationToken = default)
         => decisions.SetActiveProviderAsync(command, options, cancellationToken);
 
+    public Task<CommandResult<DecisionProviderCatalogView>> DeleteDecisionProviderAsync(DeleteDecisionProviderCommand command,
+        CommandOptions options, CancellationToken cancellationToken = default)
+        => decisions.DeleteProviderAsync(command, options, cancellationToken);
+
     public Task<DecisionProviderTestResult> TestDecisionProviderAsync(TestDecisionProviderRequest request,
         CancellationToken cancellationToken = default)
         => decisions.TestProviderAsync(request, cancellationToken);

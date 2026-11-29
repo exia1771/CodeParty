@@ -32,7 +32,16 @@ public sealed class RequestBodyLimitTests : IClassFixture<ServerTestFixture>
         await using var app = builder.Build();
         app.MapHarnessHubEndpoints();
         await app.StartAsync();
-        using var client = new HttpClient { BaseAddress = new Uri(Assert.Single(app.Urls)) };
+        // Cold-start SQLite/Kestrel initialization under full-suite load can exceed SocketsHttpHandler's
+        // 1-second Expect100ContinueTimeout, causing HttpClient to stream the 64 MiB body before Kestrel
+        // returns 413 and closes the unread connection with TCP reset.
+        using var client = new HttpClient(new SocketsHttpHandler
+        {
+            Expect100ContinueTimeout = TimeSpan.FromSeconds(30)
+        })
+        {
+            BaseAddress = new Uri(Assert.Single(app.Urls))
+        };
         client.DefaultRequestHeaders.Authorization = new("Bearer", world.Lead.Token);
         using var request = new HttpRequestMessage(HttpMethod.Post,
             mcp ? "/mcp" : $"/api/v1/projects/{world.Project.ProjectId}/commands")

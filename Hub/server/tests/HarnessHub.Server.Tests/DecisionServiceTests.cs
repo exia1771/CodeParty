@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text.Json;
 using HarnessHub.Application;
 using HarnessHub.Application.Abstractions;
@@ -8,6 +11,7 @@ using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Decisions;
+using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Serialization;
 using HarnessHub.Domain;
@@ -230,6 +234,236 @@ public sealed class DecisionServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Free_text_rule_targets_resolve_unique_available_preserve_unbound_and_keep_legacy_desktop_safe()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: true);
+        var team = world.Team.TeamId;
+        var project = world.Project.ProjectId;
+        var branch = world.Project.ActiveBranchId!.Value;
+        var developer = world.Developer.Agent;
+        var lead = world.Lead.Agent;
+        var reviewer = world.Reviewer!.Agent;
+
+        // Add an archived friend and two same-named available friends to verify strict candidate scoping and ambiguity handling.
+        var archived = (await Admin.CreateAgentAsync(team, new CreateAgentCommand { Name = "Archived Target", Role = "developer", Responsibilities = "" }, fixture.Options())).Data;
+        await Admin.UpdateAgentAsync(archived.AgentId, new UpdateAgentCommand { Archived = true, ExpectedVersion = archived.Version }, fixture.Options());
+        var twin1 = (await Admin.CreateAgentAsync(team, new CreateAgentCommand { Name = "Twin Friend", Role = "developer", Responsibilities = "" }, fixture.Options())).Data;
+        var twin2 = (await Admin.CreateAgentAsync(team, new CreateAgentCommand { Name = "Twin Friend", Role = "developer", Responsibilities = "" }, fixture.Options())).Data;
+
+        // 1. Free text matching unique available friend resolves to its AgentId; unmatched, archived, and ambiguous stay unbound; explicit ID keeps exact twin.
+        var saved = (await Admin.SaveDecisionPresetAsync(team, new SaveDecisionPresetCommand
+        {
+            ExpectedVersion = 0,
+            Name = "Mixed Targets",
+            Rules =
+            [
+                new DecisionRuleDraft { TaskText = "backend api", AgentId = Guid.Empty, TargetText = $"  {developer.Name.ToUpperInvariant()}  " },
+                new DecisionRuleDraft { TaskText = "design review", AgentId = Guid.Empty, TargetText = "External Designer" },
+                new DecisionRuleDraft { TaskText = "archived match", AgentId = Guid.Empty, TargetText = "Archived Target" },
+                new DecisionRuleDraft { TaskText = "ambiguous match", AgentId = Guid.Empty, TargetText = "Twin Friend" },
+                new DecisionRuleDraft { TaskText = "explicit twin", AgentId = twin2.AgentId }
+            ]
+        }, fixture.Options())).Data;
+
+        var boundRow = saved.Rules.Single(r => r.TaskText == "backend api");
+        Assert.Equal(developer.AgentId, boundRow.AgentId);
+        Assert.Equal("available", boundRow.AgentState);
+        Assert.Null(boundRow.TargetText);
+
+        var unboundRow = saved.Rules.Single(r => r.TaskText == "design review");
+        Assert.Equal(Guid.Empty, unboundRow.AgentId);
+        Assert.Equal("unbound", unboundRow.AgentState);
+        Assert.Equal("External Designer", unboundRow.TargetText);
+        Assert.Equal("External Designer", unboundRow.AgentDisplayName);
+
+        var archivedRow = saved.Rules.Single(r => r.TaskText == "archived match");
+        Assert.Equal(Guid.Empty, archivedRow.AgentId);
+        Assert.Equal("unbound", archivedRow.AgentState);
+        Assert.Equal("Archived Target", archivedRow.TargetText);
+
+        var ambiguousRow = saved.Rules.Single(r => r.TaskText == "ambiguous match");
+        Assert.Equal(Guid.Empty, ambiguousRow.AgentId);
+        Assert.Equal("unbound", ambiguousRow.AgentState);
+        Assert.Equal("Twin Friend", ambiguousRow.TargetText);
+
+        var explicitTwinRow = saved.Rules.Single(r => r.TaskText == "explicit twin");
+        Assert.Equal(twin2.AgentId, explicitTwinRow.AgentId);
+        Assert.Equal("available", explicitTwinRow.AgentState);
+        Assert.Null(explicitTwinRow.TargetText);
+
+        var summary = Assert.Single((await Admin.GetDecisionPresetsAsync(team)).Presets, p => p.PresetId == saved.PresetId);
+        Assert.Equal(5, summary.RuleCount);
+        Assert.Equal(3, summary.InvalidRuleCount);
+
+        // Specifying both agent_id and target_text is rejected.
+        var bothError = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.SaveDecisionPresetAsync(team, new SaveDecisionPresetCommand
+        {
+            PresetId = saved.PresetId, ExpectedVersion = saved.Version, Name = saved.Name,
+            Rules = [new DecisionRuleDraft { TaskText = "invalid", AgentId = lead.AgentId, TargetText = "Lead" }]
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, bothError.Code);
+
+        // 2. Import preserves unbound free-text targets intact.
+        var imported = (await Admin.ImportDecisionPresetAsync(project, new ImportDecisionPresetCommand
+        {
+            BranchId = branch, PresetId = saved.PresetId, ExpectedPresetVersion = saved.Version, ExpectedVersion = 0, Mode = "replace"
+        }, fixture.Options())).Data;
+        Assert.Equal(5, imported.ImportedCount);
+        var importedUnbound = imported.Rules.Rules.Single(r => r.TaskText == "design review");
+        Assert.Equal(Guid.Empty, importedUnbound.AgentId);
+        Assert.Equal("unbound", importedUnbound.AgentState);
+        Assert.Equal("External Designer", importedUnbound.TargetText);
+
+        // 3. RouteAsync never sends unbound free-text rows to the provider or recommends them.
+        await ActivateAsync();
+        var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(world.Lead.Token, CancellationToken.None);
+        var service = fixture.GetService<DecisionService>();
+        var accessor = fixture.GetService<IPrincipalAccessor>();
+        var callsBeforeOnlyUnbound = provider.Calls;
+        var onlyUnbound = (await Admin.SaveDecisionProjectRulesAsync(project, new SaveDecisionProjectRulesCommand
+        {
+            BranchId = branch, ExpectedVersion = imported.Rules.Version,
+            Rules =
+            [
+                new DecisionRuleDraft { TaskText = "pure unbound", AgentId = Guid.Empty, TargetText = "Nobody Here" },
+                // Reviewer is in project, twin1 is not in project; free text for twin1 must not bypass project candidate scope.
+                new DecisionRuleDraft { TaskText = "outside project", AgentId = Guid.Empty, TargetText = reviewer.Name + " Missing" }
+            ]
+        }, fixture.Options())).Data;
+        Assert.All(onlyUnbound.Rules, r => Assert.Equal("unbound", r.AgentState));
+        using (accessor.Push(principal))
+        {
+            var route = await service.RouteAsync(project, branch, new DecisionRouteRequest { TaskText = "pure unbound" });
+            Assert.Equal("no_candidates", route.Status);
+            Assert.Null(route.RecommendedAgentId);
+            Assert.Empty(route.Candidates);
+        }
+        Assert.Equal(callsBeforeOnlyUnbound, provider.Calls);
+
+        // 4. Legacy desktop client (without X-HarnessHub-Decision-Rule-Targets) reads without target_text & unbound downgraded to unknown,
+        //    and cannot overwrite rule sets containing free-text targets (UnsupportedCapability).
+        using var desktop = fixture.App.GetTestClient();
+        using var readLegacyPreset = LegacyDesktopRpc("admin", nameof(IAdminService.GetDecisionPresetAsync), team, saved.PresetId);
+        using var readLegacyPresetResponse = await desktop.SendAsync(readLegacyPreset);
+        Assert.Equal(HttpStatusCode.OK, readLegacyPresetResponse.StatusCode);
+        var legacyPresetJson = await readLegacyPresetResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var legacyUnbound = Assert.Single(legacyPresetJson.GetProperty("rules").EnumerateArray(),
+            r => r.GetProperty("task_text").GetString() == "design review");
+        Assert.False(legacyUnbound.TryGetProperty("target_text", out _));
+        Assert.Equal("unknown", legacyUnbound.GetProperty("agent_state").GetString());
+        Assert.Equal("External Designer", legacyUnbound.GetProperty("agent_display_name").GetString());
+
+        using var legacyOverwrite = LegacyDesktopRpc("admin", nameof(IAdminService.SaveDecisionPresetAsync), team,
+            new SaveDecisionPresetCommand
+            {
+                PresetId = saved.PresetId, ExpectedVersion = saved.Version, Name = saved.Name,
+                Rules = [Rule("backend api", developer.AgentId)]
+            }, fixture.Options());
+        using var legacyOverwriteResponse = await desktop.SendAsync(legacyOverwrite);
+        var legacyOverwriteError = await legacyOverwriteResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, legacyOverwriteError.GetProperty("error").GetProperty("code").GetString());
+
+        // Legacy desktop client can still save a normal preset without free-text targets.
+        using var legacyNormal = LegacyDesktopRpc("admin", nameof(IAdminService.SaveDecisionPresetAsync), team,
+            new SaveDecisionPresetCommand
+            {
+                ExpectedVersion = 0, Name = "Legacy Normal Preset",
+                Rules = [Rule("normal task", lead.AgentId)]
+            }, fixture.Options());
+        using var legacyNormalResponse = await desktop.SendAsync(legacyNormal);
+        Assert.Equal(HttpStatusCode.OK, legacyNormalResponse.StatusCode);
+        var legacyNormalPreset = (await legacyNormalResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var legacyNormalPresetId = legacyNormalPreset.GetProperty("preset_id").GetGuid();
+        var legacyNormalPresetVersion = legacyNormalPreset.GetProperty("version").GetInt32();
+
+        // 5. ImportPresetAsync legacy protection:
+        //    - legacy replace on a group containing free-text rules is rejected without overwriting them;
+        //    - legacy merge/replace importing a preset containing free-text rules is rejected;
+        //    - legacy merge of a normal preset into a group with free-text rules preserves existing free-text rows and strips target_text in response;
+        //    - modern merge of a preset containing free-text rules preserves its free-text targets.
+        using var legacyReplaceFreeTextGroup = LegacyDesktopRpc("admin", nameof(IAdminService.ImportDecisionPresetAsync), project,
+            new ImportDecisionPresetCommand
+            {
+                BranchId = branch, PresetId = legacyNormalPresetId, ExpectedPresetVersion = legacyNormalPresetVersion,
+                ExpectedVersion = onlyUnbound.Version, Mode = "replace"
+            }, fixture.Options());
+        using var legacyReplaceResp = await desktop.SendAsync(legacyReplaceFreeTextGroup);
+        var legacyReplaceErr = await legacyReplaceResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, legacyReplaceErr.GetProperty("error").GetProperty("code").GetString());
+
+        using var legacyMergeFreeTextPreset = LegacyDesktopRpc("admin", nameof(IAdminService.ImportDecisionPresetAsync), project,
+            new ImportDecisionPresetCommand
+            {
+                BranchId = branch, PresetId = saved.PresetId, ExpectedPresetVersion = saved.Version,
+                ExpectedVersion = onlyUnbound.Version, Mode = "merge"
+            }, fixture.Options());
+        using var legacyMergeFreeTextResp = await desktop.SendAsync(legacyMergeFreeTextPreset);
+        var legacyMergeFreeTextErr = await legacyMergeFreeTextResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, legacyMergeFreeTextErr.GetProperty("error").GetProperty("code").GetString());
+
+        using var legacyReplaceFreeTextPreset = LegacyDesktopRpc("admin", nameof(IAdminService.ImportDecisionPresetAsync), project,
+            new ImportDecisionPresetCommand
+            {
+                BranchId = branch, PresetId = saved.PresetId, ExpectedPresetVersion = saved.Version,
+                ExpectedVersion = onlyUnbound.Version, Mode = "replace"
+            }, fixture.Options());
+        using var legacyReplaceFreeTextResp = await desktop.SendAsync(legacyReplaceFreeTextPreset);
+        var legacyReplaceFreeTextErr = await legacyReplaceFreeTextResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, legacyReplaceFreeTextErr.GetProperty("error").GetProperty("code").GetString());
+
+        // Existing free-text rules are completely intact after all rejected legacy imports.
+        var afterLegacyRejections = await Admin.GetDecisionProjectRulesAsync(project, branch);
+        Assert.Equal(onlyUnbound.Version, afterLegacyRejections.Version);
+        Assert.Contains(afterLegacyRejections.Rules, r => r.TaskText == "pure unbound" && r.TargetText == "Nobody Here" && r.AgentState == "unbound");
+
+        // Legacy merge of a normal preset does not overwrite existing free-text rows and returns legacy-safe JSON.
+        using var legacyMergeNormal = LegacyDesktopRpc("admin", nameof(IAdminService.ImportDecisionPresetAsync), project,
+            new ImportDecisionPresetCommand
+            {
+                BranchId = branch, PresetId = legacyNormalPresetId, ExpectedPresetVersion = legacyNormalPresetVersion,
+                ExpectedVersion = afterLegacyRejections.Version, Mode = "merge"
+            }, fixture.Options());
+        using var legacyMergeNormalResp = await desktop.SendAsync(legacyMergeNormal);
+        Assert.Equal(HttpStatusCode.OK, legacyMergeNormalResp.StatusCode);
+        var legacyMergeNormalBody = await legacyMergeNormalResp.Content.ReadFromJsonAsync<JsonElement>();
+        var mergedRulesJson = legacyMergeNormalBody.GetProperty("data").GetProperty("rules").GetProperty("rules").EnumerateArray().ToArray();
+        Assert.Equal(3, mergedRulesJson.Length);
+        var legacyStillUnbound = Assert.Single(mergedRulesJson, r => r.GetProperty("task_text").GetString() == "pure unbound");
+        Assert.False(legacyStillUnbound.TryGetProperty("target_text", out _));
+        Assert.Equal("unknown", legacyStillUnbound.GetProperty("agent_state").GetString());
+        Assert.Equal("Nobody Here", legacyStillUnbound.GetProperty("agent_display_name").GetString());
+
+        // Modern merge imports free-text preset rules and keeps both existing and imported free-text targets intact.
+        var beforeModernMerge = await Admin.GetDecisionProjectRulesAsync(project, branch);
+        var modernMerge = (await Admin.ImportDecisionPresetAsync(project, new ImportDecisionPresetCommand
+        {
+            BranchId = branch, PresetId = saved.PresetId, ExpectedPresetVersion = saved.Version,
+            ExpectedVersion = beforeModernMerge.Version, Mode = "merge"
+        }, fixture.Options())).Data;
+        Assert.Equal(5, modernMerge.ImportedCount);
+        Assert.Contains(modernMerge.Rules.Rules, r => r.TaskText == "pure unbound" && r.TargetText == "Nobody Here" && r.AgentState == "unbound");
+        Assert.Contains(modernMerge.Rules.Rules, r => r.TaskText == "design review" && r.TargetText == "External Designer" && r.AgentState == "unbound");
+    }
+
+    private HttpRequestMessage LegacyDesktopRpc(string service, string methodName, params object?[] arguments)
+    {
+        var method = DesktopProtocol.Services[service].GetMethods().Single(item => item.Name == methodName);
+        var call = new DesktopCall
+        {
+            Method = DesktopProtocol.MethodKey(method),
+            Arguments = arguments.Select(arg => JsonSerializer.SerializeToElement(arg, HarnessJson.Options)).ToArray()
+        };
+        var request = new HttpRequestMessage(HttpMethod.Post, $"{DesktopProtocol.Path}/rpc/{service}")
+        {
+            Content = JsonContent.Create(call, options: HarnessJson.Options)
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
+        request.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+        request.Headers.Add(DesktopProtocol.SessionHeader, Guid.NewGuid().ToString());
+        return request;
+    }
+
+    [Fact]
     public async Task Real_mcp_tools_return_suggestions_only_and_keep_identifiers_privacy_and_errors()
     {
         var world = await fixture.CreateWorldAsync(includeReviewer: false);
@@ -431,6 +665,169 @@ public sealed class DecisionServiceTests : IAsyncLifetime
         Assert.NotNull(await fixture.GetService<IQueryService>().GetMembersAsync(world.Project.ProjectId));
         using var ready = await fixture.Client.GetAsync("/health/ready");
         Assert.True(ready.IsSuccessStatusCode);
+    }
+
+    [Fact]
+    public async Task Delete_decision_provider_enforces_auth_versions_idempotency_single_active_and_secret_cleanup()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        using var desktopHttp = fixture.App.GetTestClient();
+        await using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
+        {
+            ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken
+        }, desktopHttp);
+        var probed = await remote.ProbeAsync();
+        Assert.Contains(DecisionContract.Capability, probed.Meta.UiCapabilities);
+        Assert.Contains(DecisionContract.ProviderDeleteCapability, probed.Meta.UiCapabilities);
+        var admin = remote.Create<IAdminService>();
+
+        // 1. Create two providers with distinct secrets and activate the first.
+        var firstSave = (await admin.SaveDecisionProviderAsync(new()
+        {
+            ExpectedVersion = 0, Draft = Draft("Primary Provider", "replace", FakeKey)
+        }, fixture.Options())).Data;
+        var firstId = Assert.Single(firstSave.Providers).ProviderId;
+        var secondKey = "SYNTHETIC_SECOND_PROVIDER_KEY_DO_NOT_ECHO";
+        var secondSave = (await admin.SaveDecisionProviderAsync(new()
+        {
+            ExpectedVersion = firstSave.Version, Draft = Draft("Secondary Provider", "replace", secondKey)
+        }, fixture.Options())).Data;
+        var secondId = secondSave.Providers.Single(row => row.ProviderId != firstId).ProviderId;
+        var active = (await admin.SetActiveDecisionProviderAsync(new()
+        {
+            ProviderId = firstId, ExpectedVersion = secondSave.Version
+        }, fixture.Options())).Data;
+        Assert.Equal<Guid?>(firstId, active.ActiveProviderId);
+
+        // 2. Desktop auth required (connector bearer rejected on /desktop/v1/rpc/admin) and non-admin principal forbidden.
+        using (var unauthReq = new HttpRequestMessage(HttpMethod.Post, DesktopProtocol.Path + "/rpc/admin"))
+        {
+            unauthReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", world.Lead.Token);
+            unauthReq.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+            unauthReq.Content = JsonContent.Create(new DesktopCall
+            {
+                Method = DesktopProtocol.MethodKey(typeof(IAdminService).GetMethod(nameof(IAdminService.DeleteDecisionProviderAsync))!),
+                Arguments =
+                [
+                    JsonSerializer.SerializeToElement(new DeleteDecisionProviderCommand { ProviderId = secondId, ExpectedVersion = active.Version }, HarnessJson.Options),
+                    JsonSerializer.SerializeToElement(fixture.Options(), HarnessJson.Options)
+                ]
+            }, options: HarnessJson.Options);
+            using var unauthResp = await desktopHttp.SendAsync(unauthReq);
+            Assert.Equal(HttpStatusCode.Unauthorized, unauthResp.StatusCode);
+        }
+        var connectorPrincipal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(world.Lead.Token, CancellationToken.None);
+        using (fixture.GetService<IPrincipalAccessor>().Push(connectorPrincipal))
+        {
+            var forbidden = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+                Admin.DeleteDecisionProviderAsync(new() { ProviderId = secondId, ExpectedVersion = active.Version }, fixture.Options()));
+            Assert.Equal(BusinessErrorCodes.Forbidden, forbidden.Code);
+        }
+
+        // 3. Validation, stale version, and missing target reject without mutating catalog or other entries.
+        var emptyId = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            admin.DeleteDecisionProviderAsync(new() { ProviderId = Guid.Empty, ExpectedVersion = active.Version }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, emptyId.Code);
+
+        var stale = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            admin.DeleteDecisionProviderAsync(new() { ProviderId = secondId, ExpectedVersion = active.Version - 1 }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.VersionConflict, stale.Code);
+
+        var missing = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            admin.DeleteDecisionProviderAsync(new() { ProviderId = Guid.NewGuid(), ExpectedVersion = active.Version }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.NotFound, missing.Code);
+
+        var untouched = await admin.GetDecisionProviderCatalogAsync();
+        Assert.Equal(active.Version, untouched.Version);
+        Assert.Equal(2, untouched.Providers.Count);
+        Assert.Equal<Guid?>(firstId, untouched.ActiveProviderId);
+
+        // 4. Delete the ACTIVE provider atomically: clears ActiveProviderId (does not auto-activate secondary),
+        //    removes its row & encrypted secrets from SQLite, and replays idempotently on retry.
+        var deleteActiveCmd = new DeleteDecisionProviderCommand { ProviderId = firstId, ExpectedVersion = untouched.Version };
+        var deleteActiveKey = fixture.Options();
+        var afterActiveDelete = await admin.DeleteDecisionProviderAsync(deleteActiveCmd, deleteActiveKey);
+        var replayedActiveDelete = await admin.DeleteDecisionProviderAsync(deleteActiveCmd, deleteActiveKey);
+        Assert.Equal(afterActiveDelete.CommandId, replayedActiveDelete.CommandId);
+        Assert.Equal(untouched.Version + 1, afterActiveDelete.Data.Version);
+        Assert.Null(afterActiveDelete.Data.ActiveProviderId);
+        Assert.Equal(secondId, Assert.Single(afterActiveDelete.Data.Providers).ProviderId);
+        Assert.False(afterActiveDelete.Data.Providers[0].Enabled);
+
+        // Same idempotency key with a different provider target must fail with IDEMPOTENCY_CONFLICT.
+        var keyReuse = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            admin.DeleteDecisionProviderAsync(new() { ProviderId = secondId, ExpectedVersion = untouched.Version }, deleteActiveKey));
+        Assert.Equal(BusinessErrorCodes.IdempotencyConflict, keyReuse.Code);
+
+        // An open editor concurrently saving the deleted ProviderId must never recreate it (stale version -> VERSION_CONFLICT; current version -> NOT_FOUND).
+        var staleEditorSave = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            admin.SaveDecisionProviderAsync(new()
+            {
+                ProviderId = firstId, ExpectedVersion = untouched.Version, Draft = Draft("Stale Editor Save", "replace", FakeKey)
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.VersionConflict, staleEditorSave.Code);
+
+        var currentEditorSave = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            admin.SaveDecisionProviderAsync(new()
+            {
+                ProviderId = firstId, ExpectedVersion = afterActiveDelete.Data.Version, Draft = Draft("Resurrect Deleted", "replace", FakeKey)
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.NotFound, currentEditorSave.Code);
+        Assert.Equal(secondId, Assert.Single((await admin.GetDecisionProviderCatalogAsync()).Providers).ProviderId);
+
+        // Verify deleted provider row & ciphertext are gone from SQLite, while secondary remains intact and usable.
+        await using (var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None))
+        {
+            var remaining = read.QueryNoTracking<DecisionProviderRecord>().ToList();
+            var only = Assert.Single(remaining);
+            Assert.Equal(secondId, only.Id);
+            Assert.DoesNotContain(FakeKey, only.SecretsJson);
+            var settings = read.QueryNoTracking<DecisionTenantSettings>().Single();
+            Assert.Null(settings.ActiveProviderId);
+        }
+
+        // Subsequent evaluation must report DECISION_NOT_CONFIGURED (no dangling active pointer).
+        using (fixture.GetService<IPrincipalAccessor>().Push(connectorPrincipal))
+        {
+            var notConfigured = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+                fixture.GetService<DecisionService>().EvaluateAsync(world.Project.ProjectId, null,
+                    new DecisionEvaluationRequest
+                    {
+                        Input = "Check active cleared",
+                        Questions = [new() { Id = "q1", Kind = "binary", Instructions = "Active?" }]
+                    }));
+            Assert.Equal(BusinessErrorCodes.DecisionNotConfigured, notConfigured.Code);
+        }
+
+        // Secondary provider's encrypted secret still decrypts cleanly, and activating then deleting inactive/last works.
+        var secondTest = await admin.TestDecisionProviderAsync(new() { ProviderId = secondId });
+        Assert.True(secondTest.Ok);
+        Assert.Equal(secondKey, provider.LastCredential);
+
+        // Create a third inactive provider, activate secondary, then delete inactive third without disturbing active secondary.
+        var withThird = (await admin.SaveDecisionProviderAsync(new()
+        {
+            ExpectedVersion = afterActiveDelete.Data.Version, Draft = Draft("Tertiary Provider", "replace", "SYNTHETIC_THIRD_KEY")
+        }, fixture.Options())).Data;
+        var thirdId = withThird.Providers.Single(row => row.ProviderId != secondId).ProviderId;
+        var secondaryActive = (await admin.SetActiveDecisionProviderAsync(new()
+        {
+            ProviderId = secondId, ExpectedVersion = withThird.Version
+        }, fixture.Options())).Data;
+        Assert.Equal<Guid?>(secondId, secondaryActive.ActiveProviderId);
+
+        var afterInactiveDelete = (await admin.DeleteDecisionProviderAsync(new()
+        {
+            ProviderId = thirdId, ExpectedVersion = secondaryActive.Version
+        }, fixture.Options())).Data;
+        Assert.Equal(secondaryActive.Version + 1, afterInactiveDelete.Version);
+        Assert.Equal<Guid?>(secondId, afterInactiveDelete.ActiveProviderId);
+        Assert.Equal(secondId, Assert.Single(afterInactiveDelete.Providers).ProviderId);
+        Assert.True(afterInactiveDelete.Providers[0].Enabled);
+
+        Assert.DoesNotContain(FakeKey, string.Join("\n", fixture.Logs.Lines));
+        Assert.DoesNotContain(secondKey, string.Join("\n", fixture.Logs.Lines));
+        Assert.DoesNotContain(FakeKey, JsonSerializer.Serialize(fixture.Diagnostics.Records));
     }
 
     private async Task ActivateAsync()

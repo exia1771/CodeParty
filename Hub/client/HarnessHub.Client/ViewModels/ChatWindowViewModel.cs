@@ -36,7 +36,13 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
             Error = null;
             main.RetryLive(group);
         });
-        OpenGroupSettingsCommand = new RelayCommand(() => InMain(main.OpenGroupSettingsCommand, null), () => ShowsGroupTools);
+        // Group settings open owned by this pop-out/branch window instead of activating MainWindow over it.
+        OpenGroupSettingsCommand = new RelayCommand(() =>
+        {
+            if (!ShowsGroupTools || !main.OpenGroupSettingsCommand.CanExecute(Listed)) return;
+            GroupSettingsRequested?.Invoke();
+            main.OpenGroupSettingsCommand.Execute(Listed);
+        }, () => ShowsGroupTools && main.OpenGroupSettingsCommand.CanExecute(Listed));
         OpenCreateGroupCommand = new RelayCommand(() => InMain(main.OpenCreateGroupCommand, null));
         OpenInMainCommand = new RelayCommand(() => InMain(null, null));
         OpenWorkspaceCommand = new RelayCommand(() => InMain(main.OpenWorkspaceCommand, null));
@@ -192,6 +198,8 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
 
     public bool ShowsDecisionGroupTool => ShowsGroupTools && main.SupportsDecisionApi && main.AllSettings.IsDecisionApiEnabled && SelectedGroup is { ProjectId: not null };
 
+    public bool IsBrowserUseEnabled => main.IsBrowserUseEnabled;
+
     /// <summary>The pop-out docks its panel; there is no floating panel to close.</summary>
     public ICommand CloseOverviewCommand { get; }
 
@@ -231,6 +239,9 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
     public ICommand RetryCommand { get; }
 
     public ICommand OpenGroupSettingsCommand { get; }
+
+    /// <summary>Raised right before opening group settings so the dialog is owned by this conversation window.</summary>
+    public event Action? GroupSettingsRequested;
 
     public ICommand OpenCreateGroupCommand { get; }
 
@@ -307,6 +318,10 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
         {
             OnPropertyChanged(nameof(ShowsDecisionGroupTool));
             CommandManager.InvalidateRequerySuggested();
+        }
+        if (eventArgs.PropertyName is nameof(MainWindowViewModel.IsBrowserUseEnabled) or null or "")
+        {
+            OnPropertyChanged(nameof(IsBrowserUseEnabled));
         }
     }
 

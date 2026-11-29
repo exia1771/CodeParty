@@ -18,8 +18,8 @@ public sealed class DecisionRuleRow(DecisionRuleView view)
     public string AccessibleName => Loc.F("Decision.0067", TaskText, AgentName, StateText);
 }
 
-/// <summary>A friend choice in the rule editor; unavailable friends already used by a row stay listed, marked.</summary>
-public sealed record DecisionAgentChoice(Guid AgentId, string Label, bool IsAvailable)
+/// <summary>A friend suggestion in the rule editor; unavailable bound friends already used by a row stay listed, marked.</summary>
+public sealed record DecisionAgentChoice(Guid AgentId, string Label, bool IsAvailable, string? MatchName = null)
 {
     public override string ToString() => Label;
 }
@@ -35,6 +35,7 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
 
     private readonly Submit submit;
     private readonly bool hasName;
+    private readonly bool allowFreeTextTarget;
     private string name;
     private string? error;
     private bool busy, confirmDiscard, allowClose, dirty;
@@ -47,26 +48,40 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
         IReadOnlyList<DecisionRuleView> rules,
         IReadOnlyList<DecisionAgentOption> candidates,
         string candidateNote,
-        Submit submit)
+        Submit submit,
+        bool allowFreeTextTarget = true)
     {
         Title = title;
         this.hasName = hasName;
+        this.allowFreeTextTarget = allowFreeTextTarget;
         name = initialName ?? string.Empty;
         this.submit = submit;
-        CandidateNote = candidateNote;
+        CandidateNote = allowFreeTextTarget ? candidateNote : Loc.T("Decision.0173");
         var choices = candidates
-            .Select(option => new DecisionAgentChoice(option.AgentId, option.IsTemporary ? Loc.F("Decision.0068", option.DisplayName) : option.DisplayName, true))
+            .Select(option => new DecisionAgentChoice(
+                option.AgentId,
+                option.IsTemporary ? Loc.F("Decision.0068", option.DisplayName) : option.DisplayName,
+                true,
+                option.DisplayName))
             .ToList();
-        foreach (var rule in rules.Where(rule => choices.All(choice => choice.AgentId != rule.AgentId)))
+        foreach (var rule in rules.Where(rule => rule.AgentId != Guid.Empty && choices.All(choice => choice.AgentId != rule.AgentId)))
         {
-            // Keep the row's current friend selectable so editing other rows never silently rebinds it.
+            // Keep the row's current bound friend selectable so editing other rows never silently rebinds it.
             choices.Add(new DecisionAgentChoice(rule.AgentId, $"{DecisionText.AgentName(rule)}（{DecisionText.StateLabel(rule.AgentState)}）", false));
         }
 
         Choices = choices;
         foreach (var rule in rules)
         {
-            Rows.Add(new DecisionRuleEditRow(this, rule.Id, rule.TaskText, choices.FirstOrDefault(choice => choice.AgentId == rule.AgentId)));
+            if (rule.AgentId == Guid.Empty)
+            {
+                Rows.Add(new DecisionRuleEditRow(this, rule.Id, rule.TaskText, null, rule.TargetText ?? rule.AgentDisplayName ?? string.Empty));
+            }
+            else
+            {
+                var matched = choices.FirstOrDefault(choice => choice.AgentId == rule.AgentId);
+                Rows.Add(new DecisionRuleEditRow(this, rule.Id, rule.TaskText, matched, matched?.Label ?? DecisionText.AgentName(rule)));
+            }
         }
 
         AddRowCommand = new RelayCommand(AddRow, () => !busy && Rows.Count < DecisionContract.MaxRules);
@@ -79,9 +94,11 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
 
     public string Title { get; }
     public bool HasName => hasName;
+    public bool AllowFreeTextTarget => allowFreeTextTarget;
     public string CandidateNote { get; }
     public IReadOnlyList<DecisionAgentChoice> Choices { get; }
     public bool HasNoCandidates => Choices.All(choice => !choice.IsAvailable);
+    public string NoCandidatesText => allowFreeTextTarget ? Loc.T("Decision.0171") : Loc.T("Decision.0161");
     public ObservableCollection<DecisionRuleEditRow> Rows { get; } = [];
     public ICommand AddRowCommand { get; }
     public ICommand SaveCommand { get; }
@@ -141,10 +158,22 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
 
     private void AddRow()
     {
-        var row = new DecisionRuleEditRow(this, Guid.Empty, string.Empty, null);
+        var row = new DecisionRuleEditRow(this, Guid.Empty, string.Empty, null, string.Empty);
         Rows.Add(row);
         Changed();
         RowAdded?.Invoke(row);
+    }
+
+    private DecisionAgentChoice? MatchUniqueAvailableChoice(string targetText)
+    {
+        var matches = Choices
+            .Where(choice => choice.IsAvailable && (
+                string.Equals(choice.Label.Trim(), targetText, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrWhiteSpace(choice.MatchName) &&
+                 string.Equals(choice.MatchName.Trim(), targetText, StringComparison.OrdinalIgnoreCase))))
+            .Take(2)
+            .ToArray();
+        return matches.Length == 1 ? matches[0] : null;
     }
 
     private IReadOnlyList<DecisionRuleDraft>? Drafts()
@@ -162,7 +191,8 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
         {
             number++;
             var task = row.TaskText.Trim();
-            if (task.Length == 0 && row.SelectedAgent is null) continue; // an untouched empty row is not a rule
+            var targetText = row.AgentInputText.Trim();
+            if (task.Length == 0 && row.SelectedAgent is null && targetText.Length == 0) continue; // an untouched empty row is not a rule
             if (task.Length == 0)
             {
                 Error = Loc.F("Decision.0071", number);
@@ -175,19 +205,43 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
                 return null;
             }
 
-            if (row.SelectedAgent is not { } agent)
-            {
-                Error = Loc.F("Decision.0073", number);
-                return null;
-            }
-
             if (!seen.Add(task))
             {
                 Error = Loc.F("Decision.0074", number, task);
                 return null;
             }
 
-            drafts.Add(new DecisionRuleDraft { Id = row.Id, TaskText = task, AgentId = agent.AgentId });
+            if (row.SelectedAgent is { } agent)
+            {
+                drafts.Add(new DecisionRuleDraft { Id = row.Id, TaskText = task, AgentId = agent.AgentId });
+                continue;
+            }
+
+            if (targetText.Length == 0)
+            {
+                Error = Loc.F("Decision.0073", number);
+                return null;
+            }
+
+            if (targetText.Length > DecisionContract.MaxTargetTextChars)
+            {
+                Error = Loc.F("Decision.0168", number, DecisionContract.MaxTargetTextChars);
+                return null;
+            }
+
+            if (allowFreeTextTarget)
+            {
+                drafts.Add(new DecisionRuleDraft { Id = row.Id, TaskText = task, AgentId = Guid.Empty, TargetText = targetText });
+            }
+            else if (MatchUniqueAvailableChoice(targetText) is { } matched)
+            {
+                drafts.Add(new DecisionRuleDraft { Id = row.Id, TaskText = task, AgentId = matched.AgentId });
+            }
+            else
+            {
+                Error = Loc.F("Decision.0169", number);
+                return null;
+            }
         }
 
         if (drafts.Count > DecisionContract.MaxRules)
@@ -248,23 +302,27 @@ public sealed class DecisionRuleSetEditorViewModel : ObservableObject
     private static string NewKey() => "decision-rules-save-" + Guid.NewGuid().ToString("N");
 }
 
-/// <summary>One editable rule: free-text task type and a friend picked from the service's candidate list.</summary>
+/// <summary>One editable rule: multiline task description and an editable friend field with candidate suggestions.</summary>
 public sealed class DecisionRuleEditRow : ObservableObject
 {
     private readonly DecisionRuleSetEditorViewModel owner;
     private string taskText;
     private DecisionAgentChoice? selectedAgent;
+    private string agentInputText;
+    private bool suppressTextSync;
 
-    public DecisionRuleEditRow(DecisionRuleSetEditorViewModel owner, Guid id, string taskText, DecisionAgentChoice? agent)
+    public DecisionRuleEditRow(DecisionRuleSetEditorViewModel owner, Guid id, string taskText, DecisionAgentChoice? agent, string? initialInputText = null)
     {
         this.owner = owner;
         Id = id;
         this.taskText = taskText;
         selectedAgent = agent;
+        agentInputText = initialInputText ?? agent?.Label ?? string.Empty;
         RemoveCommand = new RelayCommand(() => owner.Remove(this), () => owner.CanEdit);
     }
 
     public Guid Id { get; }
+    public bool SupportsSuggestions => owner.AllowFreeTextTarget;
     public IReadOnlyList<DecisionAgentChoice> Choices => owner.Choices;
     public ICommand RemoveCommand { get; }
 
@@ -273,7 +331,11 @@ public sealed class DecisionRuleEditRow : ObservableObject
         get => taskText;
         set
         {
-            if (SetProperty(ref taskText, value ?? string.Empty)) owner.RowChanged();
+            if (SetProperty(ref taskText, value ?? string.Empty))
+            {
+                OnPropertyChanged(nameof(RemoveName));
+                owner.RowChanged();
+            }
         }
     }
 
@@ -282,15 +344,66 @@ public sealed class DecisionRuleEditRow : ObservableObject
         get => selectedAgent;
         set
         {
-            if (SetProperty(ref selectedAgent, value))
+            if (!SetProperty(ref selectedAgent, value)) return;
+            if (value is not null && !string.Equals(agentInputText, value.Label, StringComparison.Ordinal))
             {
-                OnPropertyChanged(nameof(IsUnavailable));
-                owner.RowChanged();
+                suppressTextSync = true;
+                try
+                {
+                    agentInputText = value.Label;
+                    OnPropertyChanged(nameof(AgentInputText));
+                }
+                finally
+                {
+                    suppressTextSync = false;
+                }
             }
+
+            NotifyHintChanged();
+            owner.RowChanged();
         }
     }
 
-    /// <summary>The kept friend can no longer be routed to; the row stays but is marked (text, not colour only).</summary>
+    public string AgentInputText
+    {
+        get => agentInputText;
+        set
+        {
+            if (suppressTextSync) return;
+            var next = value ?? string.Empty;
+            if (!SetProperty(ref agentInputText, next)) return;
+            if (selectedAgent is not null && !string.Equals(next, selectedAgent.Label, StringComparison.Ordinal))
+            {
+                selectedAgent = null;
+                OnPropertyChanged(nameof(SelectedAgent));
+            }
+
+            NotifyHintChanged();
+            owner.RowChanged();
+        }
+    }
+
+    /// <summary>The kept bound friend can no longer be routed to; the row stays but is marked (text, not colour only).</summary>
     public bool IsUnavailable => selectedAgent is { IsAvailable: false };
+
+    /// <summary>Free-text target not explicitly bound to a dropdown candidate.</summary>
+    public bool IsUnboundFreeText => selectedAgent is null && !string.IsNullOrWhiteSpace(agentInputText);
+
+    public bool ShowsRowHint => IsUnavailable || (owner.AllowFreeTextTarget && IsUnboundFreeText);
+
+    public string RowHintText => IsUnavailable
+        ? Loc.T("Decision.0165")
+        : IsUnboundFreeText
+            ? (owner.AllowFreeTextTarget ? Loc.T("Decision.0172") : Loc.T("Decision.0173"))
+            : string.Empty;
+
     public string RemoveName => string.IsNullOrWhiteSpace(taskText) ? Loc.T("Decision.0077") : Loc.F("Decision.0078", taskText);
+
+    private void NotifyHintChanged()
+    {
+        OnPropertyChanged(nameof(IsUnavailable));
+        OnPropertyChanged(nameof(IsUnboundFreeText));
+        OnPropertyChanged(nameof(ShowsRowHint));
+        OnPropertyChanged(nameof(RowHintText));
+    }
 }

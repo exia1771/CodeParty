@@ -72,6 +72,24 @@ public sealed partial class DecisionService
             return Catalog(state, records);
         }, cancellationToken);
 
+    public Task<CommandResult<DecisionProviderCatalogView>> DeleteProviderAsync(DeleteDecisionProviderCommand command,
+        CommandOptions options, CancellationToken cancellationToken = default)
+        => WriteAsync("admin.decision.providers.delete", null, options, command, context =>
+        {
+            if (command is null) throw Fail.Validation("A delete command is required.", "command");
+            if (command.ProviderId == Guid.Empty) throw Fail.Validation("A provider id is required.", "provider_id");
+            var state = WriteSettings(context.Session);
+            RequireVersion(command.ExpectedVersion, state.CatalogVersion);
+            var records = context.Session.Query<DecisionProviderRecord>().ToList();
+            var existing = records.SingleOrDefault(record => record.Id == command.ProviderId)
+                ?? throw Fail.NotFound("Decision provider");
+            var nextActive = state.ActiveProviderId == existing.Id ? null : state.ActiveProviderId;
+            state.UpdateCatalog(nextActive);
+            context.Session.Remove(existing);
+            records.Remove(existing);
+            return Catalog(state, records);
+        }, cancellationToken);
+
     public async Task<DecisionProviderTestResult> TestProviderAsync(TestDecisionProviderRequest request,
         CancellationToken cancellationToken = default)
     {

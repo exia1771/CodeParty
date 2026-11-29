@@ -221,7 +221,14 @@ public sealed partial class ApprovalScopeTests
         var route = await RouteAsync();
         var command = await OperationApproval(route);
         var card = await Grant(route, command);
-        for (var index = 0; index < 256; index++) await Use(route, card, command, index);
+        for (var index = 0; index < 256; index++)
+        {
+            // Keep the same receiver/session lease alive via normal heartbeats under slow CI/concurrent load
+            // so this 256-step limit test is not interrupted by an unrelated 90s lease expiry.
+            if (index > 0 && index % 32 == 0) await Report(route, route.Workspace);
+            await Use(route, card, command, index);
+        }
+        await Report(route, route.Workspace);
         using var limit = await Post(route, CommandOperations.InteractionsApprovalUse, UseCommand(route, card, command, 256), Key(route, "limit"));
         Assert.Equal(BusinessErrorCodes.InvalidTransition, await Error(limit));
         var duplicate = await fixture.SendCommandAsync<InteractionView>(route.Client, route.ProjectId, CommandOperations.InteractionsApprovalUse,

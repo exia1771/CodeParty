@@ -34,6 +34,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     private readonly TeamRoleCatalog editFriendRoles;
     private readonly ObservableCollection<GroupViewModel> serviceGroups = [];
     private Dispatcher? dispatcher;
+    private IncomingMentionReader? mentionReader;
     private ProjectConnection? connection;
     private GroupViewModel? connectedGroup;
     private readonly Dictionary<GroupViewModel, GroupWatcher> watchers = [];
@@ -116,12 +117,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         IEventStreamService events,
         AvatarStore avatars,
         AttachmentFiles? attachments = null,
-        IReadOnlyList<string>? uiCapabilities = null)
+        IReadOnlyList<string>? uiCapabilities = null,
+        MetaEntriesView? entries = null)
         : this(applicationInfoQuery.GetApplicationInfo().ProductName,
-            new ServiceGateway(queries, commands, admin, events, uiCapabilities: uiCapabilities),
+            new ServiceGateway(queries, commands, admin, events, entries: entries, uiCapabilities: uiCapabilities),
             avatars, attachments, null, null)
     {
     }
+
+    internal ServiceGateway GatewayForTest => gateway;
 
     private MainWindowViewModel(
         string productName,
@@ -192,10 +196,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             new Decisions.DecisionProvidersViewModel(gateway),
             new Decisions.DecisionPresetsViewModel(gateway, ResolveTeamAsync),
             new Decisions.DecisionServerProxyViewModel(gateway),
-            labStore);
+            labStore,
+            () => gateway.SupportsBrowserPreviews);
         AllSettings.DecisionApiEnabledChanged += () =>
         {
             OnPropertyChanged(nameof(ShowsDecisionGroupTool));
+            CommandManager.InvalidateRequerySuggested();
+        };
+        AllSettings.BrowserUseEnabledChanged += () =>
+        {
+            if (!IsBrowserUseEnabled)
+            {
+                Views.Preview.BrowserPreviewWindow.CloseFor(gateway);
+            }
+
+            OnPropertyChanged(nameof(IsBrowserUseEnabled));
             CommandManager.InvalidateRequerySuggested();
         };
         AllSettings.Extensions.CatalogChanged += RefreshGroupExtensionsFromSettings;
@@ -1014,6 +1029,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
     public bool SupportsDecisionApi => gateway.SupportsDecisionApi;
 
+    public bool IsBrowserUseEnabled => AllSettings.IsBrowserUseEnabled && gateway.SupportsBrowserPreviews;
+
     public bool ShowsDecisionGroupTool => ShowsGroupTools && gateway.SupportsDecisionApi && AllSettings.IsDecisionApiEnabled && SelectedGroup is { ProjectId: not null };
 
     private readonly Dictionary<GroupViewModel, Decisions.DecisionProjectRulesViewModel> decisionProjectRules = [];
@@ -1353,6 +1370,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         if (initialized) return;
         initialized = true;
         dispatcher = Dispatcher.CurrentDispatcher;
+        mentionReader = new IncomingMentionReader(gateway, dispatcher, group => !isShuttingDown && serviceGroups.Contains(group));
         if (UiState is { } uiState)
         {
             // Read once, off the Dispatcher, before any conversation is listed.
@@ -1408,6 +1426,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             OnPropertyChanged(nameof(ShowFirstRun));
             OnPropertyChanged(nameof(ShowServerSetup));
             OnPropertyChanged(nameof(SupportsDecisionApi));
+            OnPropertyChanged(nameof(IsBrowserUseEnabled));
             OnPropertyChanged(nameof(ShowsDecisionGroupTool));
             AllSettings.DecisionProviders?.OnConnectionChanged();
             AllSettings.DecisionPresets?.OnConnectionChanged();
@@ -1467,6 +1486,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         ServiceError = null;
         ApplyAttachmentLimits();
         OnPropertyChanged(nameof(SupportsDecisionApi));
+        OnPropertyChanged(nameof(IsBrowserUseEnabled));
         OnPropertyChanged(nameof(ShowsDecisionGroupTool));
         AllSettings.DecisionProviders?.OnConnectionChanged();
         AllSettings.DecisionPresets?.OnConnectionChanged();
@@ -1507,6 +1527,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         AllSettings.OnConnectionChanged();
         ApplyUnifiedExtensionsCapability();
         OnPropertyChanged(nameof(SupportsDecisionApi));
+        OnPropertyChanged(nameof(IsBrowserUseEnabled));
         OnPropertyChanged(nameof(ShowsDecisionGroupTool));
         OnPropertyChanged(nameof(ShowServerSetup));
     }
@@ -1515,6 +1536,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     {
         // Credentials and forms opened on a previous service generation must not be submitted
         // to its replacement, even if an asynchronously completed load arrives afterwards.
+        Views.Preview.BrowserPreviewWindow.CloseFor(gateway);
         IsCreateGroupOpen = false;
         IsInviteOpen = false;
         IsGroupSettingsOpen = false;
@@ -2367,6 +2389,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     {
         SaveLastChatWindow();
         isShuttingDown = true;
+        mentionReader?.Dispose();
         if (UiState is { } uiState)
         {
             // The last typed text must survive closing the client (the debounced save may not have run yet).
@@ -2508,7 +2531,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             return;
         }
 
-        var watcher = new GroupWatcher(gateway, group, dispatcher, alreadyRead, avatars);
+        var watcher = new GroupWatcher(gateway, group, dispatcher, alreadyRead, avatars, OnIncomingMentionEvent);
         watchers[group] = watcher;
         watcher.Start(after);
     }
@@ -2519,10 +2542,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     /// </summary>
     public event Action<GroupViewModel, MessageItemViewModel>? UserMentioned;
 
+    private void OnIncomingMentionEvent(GroupViewModel group, ProjectEventView projectEvent, long generation) =>
+        mentionReader?.Enqueue(group, projectEvent, generation);
+
+    internal void RaiseUserMentionedForTest(GroupViewModel group, MessageItemViewModel message) =>
+        UserMentioned?.Invoke(group, message);
+
     /// <summary>The Hub accepted a new call name: every conversation highlights and resolves “@称呼” with it at once.</summary>
     private void ApplyUserCallName(string? value)
     {
-        foreach (var group in serviceGroups) group.SetUserCallName(value);
+        foreach (var group in AllTrackedGroups()) group.SetUserCallName(value);
     }
 
     private GroupViewModel CreateServiceGroup(ProjectView project)
@@ -3028,8 +3057,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             return (entry.Connection, false);
         }
 
+        long? attentionAfter = null;
         if (watchers.Remove(group, out var watcher))
         {
+            attentionAfter = watcher.AttentionCursor;
             watcher.Dispose();
         }
 
@@ -3050,7 +3081,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             {
                 OnConnectionError(group, error);
             }
-        }, avatars, attachments);
+        }, avatars, attachments, OnIncomingMentionEvent, attentionAfter);
         Observe(created, group);
         entry = new LiveConnection(created);
         entry.Add(popOut);

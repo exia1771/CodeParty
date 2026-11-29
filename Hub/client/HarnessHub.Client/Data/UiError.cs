@@ -41,6 +41,7 @@ public sealed record UiError(string Message, string? Code, bool Retryable)
         BusinessErrorCodes.ValidationError or BusinessErrorCodes.PayloadTooLarge => Loc.F("Conn.0034", business.Message),
         BusinessErrorCodes.NotFound or BusinessErrorCodes.ParentNotFound => Loc.T("Conn.0035"),
         BusinessErrorCodes.Forbidden => Loc.T("Conn.0036"),
+        BusinessErrorCodes.TokenRevoked => Loc.T("Conn.0105"),
         BusinessErrorCodes.InvalidTransition => Loc.T("Conn.0037"),
         // 2026-11-08: the service refuses a folder change once the conversation has any record (code agreed with the server side).
         BusinessErrorCodes.DecisionNotConfigured => Loc.T("Conn.0038"),

@@ -55,8 +55,8 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="{Binding TaskText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                    <TextBlock Text="{Binding TaskText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,10,0" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
                                         <TextBlock Text="{Binding AgentName}" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" />
                                         <TextBlock Text="{Binding StateText, StringFormat=（{0}）}" Style="{StaticResource Text.Caption}" Margin="4,0,0,0" />
                                     </StackPanel>

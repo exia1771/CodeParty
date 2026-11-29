@@ -8,6 +8,10 @@ public static class DecisionContract
 {
     /// <summary>Advertised in the existing meta.ui_capabilities list; absence means an older Hub.</summary>
     public const string Capability = "decision-api/1";
+    /// <summary>Advertised alongside decision-api/1 when free-text rule targets (target_text / unbound) are supported.</summary>
+    public const string RuleTargetsCapability = "decision-rule-targets/1";
+    /// <summary>Advertised alongside decision-api/1 when deleting configured providers is supported.</summary>
+    public const string ProviderDeleteCapability = "decision-provider-delete/1";
     public const int MaxQuestions = 50;
     public const int MaxInputChars = 100_000;
     public const int DefaultTimeoutMs = 15_000;
@@ -15,6 +19,7 @@ public static class DecisionContract
     public const int MaxTimeoutMs = 60_000;
     public const int MaxRules = 256;
     public const int MaxTaskTextChars = 1_000;
+    public const int MaxTargetTextChars = 100;
 }
 
 public sealed record DecisionProviderOption(string Value, string Label);
@@ -113,6 +118,12 @@ public sealed record SetActiveDecisionProviderCommand
     public required int ExpectedVersion { get; init; }
 }
 
+public sealed record DeleteDecisionProviderCommand
+{
+    public required Guid ProviderId { get; init; }
+    public required int ExpectedVersion { get; init; }
+}
+
 public sealed record TestDecisionProviderRequest
 {
     public Guid? ProviderId { get; init; }
@@ -136,7 +147,11 @@ public sealed record DecisionRuleDraft
     /// <summary>Empty for a new row; the service allocates its stable identity.</summary>
     public Guid Id { get; init; }
     public required string TaskText { get; init; }
+    /// <summary>Explicit bound friend id, or <see cref="Guid.Empty"/> when <see cref="TargetText"/> carries a free-text target.</summary>
     public required Guid AgentId { get; init; }
+    /// <summary>Optional free-text recommended friend hint (mutually exclusive with a non-empty <see cref="AgentId"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetText { get; init; }
 }
 
 public sealed record DecisionRuleView
@@ -145,7 +160,10 @@ public sealed record DecisionRuleView
     public required string TaskText { get; init; }
     public required Guid AgentId { get; init; }
     public string? AgentDisplayName { get; init; }
-    /// <summary>available, archived, not_in_project, not_in_branch, or unknown. Eligibility, not presence.</summary>
+    /// <summary>Original free-text target when unbound; omitted for bound rows and legacy desktop callers.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetText { get; init; }
+    /// <summary>available, archived, not_in_project, not_in_branch, unbound, or unknown. Eligibility, not presence.</summary>
     public required string AgentState { get; init; }
 }
 

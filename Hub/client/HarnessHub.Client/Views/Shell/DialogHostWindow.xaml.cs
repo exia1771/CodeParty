@@ -46,7 +46,7 @@ public partial class DialogHostWindow : Window
         DataContext = dataContext;
         ContentHost.Content = content;
 
-        if (owner is not null && owner.IsLoaded)
+        if (owner is { IsLoaded: true, IsVisible: true, WindowState: not WindowState.Minimized })
         {
             Owner = owner;
             ShowActivated = owner.ShowActivated;

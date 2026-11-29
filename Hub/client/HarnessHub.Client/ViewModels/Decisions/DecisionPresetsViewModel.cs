@@ -74,6 +74,7 @@ public sealed class DecisionPresetsViewModel : ObservableObject
         opened = false;
         epoch++;
         loading = false;
+        CancelAllConfirmations();
         Changed();
     }
 
@@ -206,19 +207,21 @@ public sealed class DecisionPresetsViewModel : ObservableObject
         if (editor is null)
         {
             var version = detail?.Version ?? 0;
+            var allowFreeText = gateway.SupportsDecisionRuleTargets;
             editor = new DecisionRuleSetEditorViewModel(
                 item is null ? Loc.T("Decision.0020") : Loc.F("Decision.0021", item.Name),
                 hasName: true,
                 detail?.Name ?? string.Empty,
                 detail?.Rules ?? [],
                 detail?.Candidates ?? catalog.Candidates,
-                Loc.T("Decision.0022"),
+                allowFreeText ? Loc.T("Decision.0174") : Loc.T("Decision.0022"),
                 async (name, rules, key) =>
                 {
                     var command = new SaveDecisionPresetCommand { PresetId = target, ExpectedVersion = version, Name = name!, Rules = rules };
                     var result = await gateway.AdminAsync(admin => admin.SaveDecisionPresetAsync(team, command, new CommandOptions { IdempotencyKey = key }));
                     ApplySaved(result.Data);
-                });
+                },
+                allowFreeTextTarget: allowFreeText);
             editors.Add(editor);
             editorTargets[editor] = target;
             var current = editor;
@@ -237,26 +240,50 @@ public sealed class DecisionPresetsViewModel : ObservableObject
         if (teamId is not { } team || item.IsBusy) return;
         if (!item.IsConfirmingDelete)
         {
+            CancelAllConfirmations(except: item);
             item.BeginConfirmation();
             return;
         }
 
+        var targetId = item.PresetId;
         item.SetBusy(true);
+        item.Error = null;
+        Error = null;
         try
         {
             var command = new DeleteDecisionPresetCommand { ExpectedVersion = item.Version };
-            var result = await gateway.AdminAsync(admin => admin.DeleteDecisionPresetAsync(team, item.PresetId, command, new CommandOptions { IdempotencyKey = item.DeleteKey }));
+            var result = await gateway.AdminAsync(admin => admin.DeleteDecisionPresetAsync(team, targetId, command, new CommandOptions { IdempotencyKey = item.DeleteKey }));
             ApplyCatalog(result.Data);
         }
         catch (Exception exception)
         {
             var failure = UiError.From(exception);
-            item.Error = failure.IsVersionConflict ? Loc.T("Decision.0023") : failure.Message;
-            if (failure.IsVersionConflict) _ = RefreshAsync();
+            if (failure.IsVersionConflict)
+            {
+                var conflictMessage = Loc.T("Decision.0023");
+                item.CancelConfirmation();
+                item.SetBusy(false);
+                await RefreshAsync();
+                var refreshed = Items.FirstOrDefault(candidate => candidate.PresetId == targetId);
+                if (refreshed is not null) refreshed.Error = conflictMessage;
+                else Error = conflictMessage;
+            }
+            else
+            {
+                item.Error = failure.Message;
+            }
         }
         finally
         {
             item.SetBusy(false);
+        }
+    }
+
+    private void CancelAllConfirmations(DecisionPresetItem? except = null)
+    {
+        foreach (var item in Items)
+        {
+            if (!ReferenceEquals(item, except)) item.CancelConfirmation();
         }
     }
 
@@ -286,7 +313,7 @@ public sealed class DecisionPresetItem : ObservableObject
         this.summary = summary;
         EditCommand = new RelayCommand(() => _ = EditAsync(), () => !busy);
         DeleteCommand = new RelayCommand(() => _ = owner.DeleteAsync(this), () => !busy);
-        CancelDeleteCommand = new RelayCommand(() => { confirming = false; OnPropertyChanged(nameof(IsConfirmingDelete)); }, () => !busy);
+        CancelDeleteCommand = new RelayCommand(CancelConfirmation, () => !busy);
     }
 
     public Guid PresetId => summary.PresetId;
@@ -305,6 +332,7 @@ public sealed class DecisionPresetItem : ObservableObject
     public string HeaderAccessibleName => Loc.F("Decision.0026", Name, CountText, (expanded ? Loc.T("Settings.0100") : Loc.T("Settings.0101")));
     public string EditAccessibleName => Loc.F("Decision.0027", Name);
     public string DeleteAccessibleName => Loc.F("Decision.0028", Name);
+    public string DeleteConfirmationText => Loc.F("Decision.0186", Name);
     public ICommand EditCommand { get; }
     public ICommand DeleteCommand { get; }
     public ICommand CancelDeleteCommand { get; }
@@ -367,7 +395,7 @@ public sealed class DecisionPresetItem : ObservableObject
         }
 
         summary = value;
-        foreach (var name in new[] { nameof(Name), nameof(Version), nameof(CountText), nameof(HasInvalid), nameof(HeaderAccessibleName), nameof(EditAccessibleName), nameof(DeleteAccessibleName) })
+        foreach (var name in new[] { nameof(Name), nameof(Version), nameof(CountText), nameof(HasInvalid), nameof(HeaderAccessibleName), nameof(EditAccessibleName), nameof(DeleteAccessibleName), nameof(DeleteConfirmationText) })
         {
             OnPropertyChanged(name);
         }
@@ -378,6 +406,14 @@ public sealed class DecisionPresetItem : ObservableObject
         confirming = true;
         Error = null;
         DeleteKey = NewDeleteKey();
+        OnPropertyChanged(nameof(IsConfirmingDelete));
+        OnPropertyChanged(nameof(DeleteConfirmationText));
+    }
+
+    internal void CancelConfirmation()
+    {
+        if (!confirming) return;
+        confirming = false;
         OnPropertyChanged(nameof(IsConfirmingDelete));
     }
 

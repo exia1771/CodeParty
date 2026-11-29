@@ -13,9 +13,11 @@ using HarnessHub.Client.Views.Settings;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Remote;
 
 internal static class ConversationExtensionChecks
 {
@@ -52,7 +54,8 @@ internal static class ConversationExtensionChecks
         SharedMcpChecks.Run(screenshots);
         CheckJsonArgsLossless();
         CheckPartialCatalogFailure();
-        Console.WriteLine("PASS: extension session selection, CAS identity, pending/actual receipt, busy and unsupported gates, late target isolation, UIA");
+        CheckArchivedAndRevokedFiltering();
+        Console.WriteLine("PASS: extension session selection, CAS identity, pending/actual receipt, busy and unsupported gates, late target isolation, archived/revoked filtering, UIA");
     }
     private static void CheckJsonArgsLossless()
     {
@@ -85,6 +88,34 @@ internal static class ConversationExtensionChecks
             "a failed per-receiver read replaced its last catalog or claimed a clean refresh");
         Assert(!catalog.HasRefreshed || catalog.LastRefreshedText.Length == 0 || catalog.Error is not null,
             "a partial failure was presented as a successful refresh");
+        catalog.Close();
+    }
+
+    private static void CheckArchivedAndRevokedFiltering()
+    {
+        using var f = new Fixture();
+        f.IncludeArchivedAndRevoked = true;
+        var catalog = new ExtensionCatalogViewModel(f.Gateway, () => Task.FromResult<Guid?>(f.Team));
+        Wait(catalog.OpenAsync());
+        Assert(catalog.Error is null && catalog.HasRefreshed,
+            $"archived/revoked friends leaked an error into MCP/Skill catalog: {catalog.Error}");
+        Assert(catalog.Sources.Count == 2
+            && !f.RequestedExtensionConnectors.Contains(f.ArchivedConnector)
+            && !f.RequestedExtensionConnectors.Contains(f.RevokedConnector),
+            "catalog queried archived friend or revoked connector");
+
+        // A concurrent revoke/archive race (TokenRevoked) drops the retired source without raising a false failure banner.
+        f.RaceTokenRevokedOnOther = true;
+        Wait(catalog.RefreshAsync());
+        Assert(catalog.Error is null && catalog.HasRefreshed && catalog.Sources.Count == 1
+            && catalog.Sources[0].ConnectorId == f.Connector,
+            "concurrent TokenRevoked was not cleanly filtered from active sources");
+
+        // AddSkillViewModel also excludes archived friends and retired connectors.
+        var addSkill = new AddSkillViewModel(f.Gateway, f.Team, _ => { });
+        Wait(addSkill.LoadAsync());
+        Assert(addSkill.Targets.All(target => target.ConnectorId != f.ArchivedConnector && target.ConnectorId != f.OtherConnector),
+            "AddSkillViewModel kept archived friend or concurrently revoked connector");
         catalog.Close();
     }
 
@@ -183,6 +214,11 @@ internal static class ConversationExtensionChecks
     {
         public readonly Guid Connector = Guid.NewGuid();
         public readonly Guid OtherConnector = Guid.NewGuid();
+        public readonly Guid ArchivedConnector = Guid.NewGuid();
+        public readonly Guid RevokedConnector = Guid.NewGuid();
+        public readonly Guid AgentId = Guid.NewGuid();
+        public readonly Guid OtherAgentId = Guid.NewGuid();
+        public readonly Guid ArchivedAgentId = Guid.NewGuid();
         public readonly Guid Team = Guid.NewGuid();
         public IAdminService Admin { get; }
         public IQueryService Queries { get; }
@@ -197,12 +233,15 @@ internal static class ConversationExtensionChecks
         public TaskCompletionSource<ReceiverExtensionsView>? Block;
         public bool BlockStarted;
         public bool FailCatalog;
+        public bool IncludeArchivedAndRevoked;
+        public bool RaceTokenRevokedOnOther;
+        public List<Guid> RequestedExtensionConnectors { get; } = [];
         public ServiceGateway Gateway { get; }
         public Fixture()
         {
             View = new ReceiverExtensionsView { ConnectorId = Connector, ReceiverInstanceId = Guid.NewGuid(), Online = true,
                 Catalog = new ReceiverExtensionCatalog { Version = "synthetic-catalog", ExclusiveSelection = true, Entries = [new() { ExtensionId = "synthetic-mcp", DefinitionVersion = new string('a', 64), Kind = "mcp", DisplayName = "项目资料", Description = "固定合成扩展，用于界面检查" }, new() { ExtensionId = "synthetic-skill", DefinitionVersion = new string('b', 64), Kind = "skill", DisplayName = "代码检查", Description = "固定合成 Skill" }] } };
-            Member = new MemberView { AgentId = Guid.NewGuid(), MembershipId = Guid.NewGuid(), ParticipationConnectorId = Connector, Name = "合成好友", Role = "developer", Responsibilities = "", Permissions = [], Archived = false, Version = 1, ActiveRunCount = 0,
+            Member = new MemberView { AgentId = AgentId, MembershipId = Guid.NewGuid(), ParticipationConnectorId = Connector, Name = "合成好友", Role = "developer", Responsibilities = "", Permissions = [], Archived = false, Version = 1, ActiveRunCount = 0,
                 Workspace = new ReceiverWorkspaceView { Generation = 2, HistoryAfterEventSeq = 0, State = "ready" },
                 Receiver = new ReceiverStatusView { Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5), ReportedAt = DateTimeOffset.UtcNow,
                     Capabilities = new Dictionary<string, ReceiverCapability> { [ReceiverCapabilityKeys.WorkspaceSessions] = new() { State = ReceiverCapabilityStates.Supported } }, Queue = new ReceiverQueueCounts { InFlight = 0, Queued = 0, WaitingUser = 0, Failed = 0, Unknown = 0 } } };
@@ -210,13 +249,40 @@ internal static class ConversationExtensionChecks
             {
                 if (method.Name == nameof(IAdminService.GetTeamsAsync)) return Task.FromResult(new TeamsResult { Teams = [new TeamView { TeamId = Team, Name = "合成团队", CreatedAt = DateTimeOffset.UtcNow }] });
                 if (method.Name == nameof(IAdminService.GetSharedMcpsAsync)) return Task.FromResult(new SharedMcpCatalogView { TeamId = Team, Entries = [] });
-                if (method.Name == nameof(IAdminService.GetTeamConnectorsAsync)) return Task.FromResult(new ConnectorsResult { Connectors = [ConnectorView(Connector, "合成好友", "合成接收端"), ConnectorView(OtherConnector, "旧版好友", "旧版接收端")] });
+                if (method.Name == nameof(IAdminService.GetTeamAgentsAsync))
+                {
+                    var agents = new List<AgentAdminView>
+                    {
+                        AgentView(AgentId, "合成好友", archived: false),
+                        AgentView(OtherAgentId, "旧版好友", archived: false)
+                    };
+                    if (IncludeArchivedAndRevoked) agents.Add(AgentView(ArchivedAgentId, "Quick Start Lead", archived: true));
+                    return Task.FromResult(new AgentsResult { Agents = agents.ToArray() });
+                }
+                if (method.Name == nameof(IAdminService.GetTeamConnectorsAsync))
+                {
+                    var list = new List<ConnectorView>
+                    {
+                        ConnectorView(Connector, AgentId, "合成好友", "合成接收端"),
+                        ConnectorView(OtherConnector, OtherAgentId, "旧版好友", "旧版接收端")
+                    };
+                    if (IncludeArchivedAndRevoked)
+                    {
+                        list.Add(ConnectorView(ArchivedConnector, ArchivedAgentId, "Quick Start Lead", "合成接收端"));
+                        list.Add(ConnectorView(RevokedConnector, AgentId, "合成好友", "已吊销接收端", revokedAt: DateTimeOffset.UtcNow.AddMinutes(-1)));
+                    }
+                    return Task.FromResult(new ConnectorsResult { Connectors = list.ToArray() });
+                }
                 if (method.Name == nameof(IAdminService.GetReceiverExtensionsAsync))
                 {
-                    if ((Guid)args![0]! == OtherConnector) return Task.FromResult(new ReceiverExtensionsView { ConnectorId = OtherConnector, Online = false });
+                    var connectorId = (Guid)args![0]!;
+                    RequestedExtensionConnectors.Add(connectorId);
+                    if (connectorId == ArchivedConnector || connectorId == RevokedConnector || (RaceTokenRevokedOnOther && connectorId == OtherConnector))
+                        throw new HarnessHubBusinessException(BusinessErrorCodes.TokenRevoked, "The connector or friend is no longer active.");
+                    if (connectorId == OtherConnector) return Task.FromResult(new ReceiverExtensionsView { ConnectorId = OtherConnector, Online = false });
                     if (FailCatalog) throw new InvalidOperationException("合成接收端目录读取失败");
                     if (Block is not null && !BlockStarted) { BlockStarted = true; return Block.Task; }
-                    return Task.FromResult(View with { ConnectorId = (Guid)args![0]! });
+                    return Task.FromResult(View with { ConnectorId = connectorId });
                 }
                 if (method.Name == nameof(IAdminService.GetReceiverSkillRequestsAsync))
                     return Task.FromResult(new ReceiverSkillRequestsView { ConnectorId = (Guid)args![0]!, Requests = [] });
@@ -243,7 +309,10 @@ internal static class ConversationExtensionChecks
                 Applied = new ReceiverWorkspaceReport { Generation = 2, RequestId = request, State = "ready", ActualPath = "C:\\synthetic", HostName = "synthetic", PathKind = "windows",
                     Extensions = new() { State = "applied", CatalogVersion = "synthetic-catalog", ExtensionIds = ["synthetic-mcp"] } } } };
         }
-        private static ConnectorView ConnectorView(Guid id, string name, string harness) => new() { ConnectorId = id, AgentId = Guid.NewGuid(), AgentName = name, HarnessName = harness, EntryType = "receiver", ProjectAllowlist = [], Capabilities = [], ActiveTokenCount = 1 };
+        private static ConnectorView ConnectorView(Guid id, Guid agentId, string name, string harness, DateTimeOffset? revokedAt = null) =>
+            new() { ConnectorId = id, AgentId = agentId, AgentName = name, HarnessName = harness, EntryType = "receiver", ProjectAllowlist = [], Capabilities = [], ActiveTokenCount = revokedAt is null ? 1 : 0, RevokedAt = revokedAt };
+        private AgentAdminView AgentView(Guid id, string name, bool archived) =>
+            new() { AgentId = id, TeamId = Team, Name = name, Role = "developer", Responsibilities = "", Permissions = [], Archived = archived, Version = 1 };
         public void Dispose() => Model.Close();
     }
 }

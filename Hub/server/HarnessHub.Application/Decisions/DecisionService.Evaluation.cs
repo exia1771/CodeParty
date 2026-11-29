@@ -54,7 +54,8 @@ public sealed partial class DecisionService
             var record = session.QueryNoTracking<DecisionProjectRulesRecord>().SingleOrDefault(row => row.ProjectId == projectId);
             rulesVersion = record?.Version ?? 0;
             var scope = ResolveCandidates(session, project.TeamId, projectId, branchId);
-            candidates = ReadRules(record?.RulesJson).Where(rule => scope.State(rule.AgentId).State == "available")
+            candidates = ReadRules(record?.RulesJson)
+                .Where(rule => rule.AgentId != Guid.Empty && scope.State(rule.AgentId).State == "available")
                 .GroupBy(rule => rule.AgentId).OrderBy(group => group.Key)
                 .Select((group, index) => new Candidate($"candidate_{index}", group.Key,
                     group.Select(rule => rule.TaskText).ToArray())).ToArray();

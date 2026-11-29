@@ -172,6 +172,14 @@ public partial class BrowserPreviewWindow : Window
         return window;
     }
 
+    internal static void CloseFor(object scopeIdentity)
+    {
+        foreach (var window in OpenWindows.Where(item => ReferenceEquals(item.source.ScopeIdentity, scopeIdentity)).ToArray())
+        {
+            window.Close();
+        }
+    }
+
     internal static void CloseAll()
     {
         foreach (var window in OpenWindows.ToArray())

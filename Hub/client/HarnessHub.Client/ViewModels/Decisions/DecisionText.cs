@@ -15,6 +15,7 @@ public static class DecisionText
         "archived" => Loc.T("Decision.0086"),
         "not_in_project" => Loc.T("Decision.0087"),
         "not_in_branch" => Loc.T("Decision.0088"),
+        "unbound" => Loc.T("Decision.0170"),
         _ => Loc.T("Decision.0089")
     };
 
@@ -22,8 +23,12 @@ public static class DecisionText
 
     public static bool IsAvailable(string? state) => state == "available";
 
-    public static string AgentName(DecisionRuleView rule) =>
-        string.IsNullOrWhiteSpace(rule.AgentDisplayName) ? Loc.T("Decision.0090") : rule.AgentDisplayName!;
+    public static string AgentName(DecisionRuleView rule)
+    {
+        if (!string.IsNullOrWhiteSpace(rule.AgentDisplayName)) return rule.AgentDisplayName!;
+        if (!string.IsNullOrWhiteSpace(rule.TargetText)) return rule.TargetText!;
+        return Loc.T("Decision.0090");
+    }
 
     public static string ProxyModeLabel(string? mode) => mode == "direct" ? Loc.T("Conn.0092") : Loc.T("Decision.0091");
 

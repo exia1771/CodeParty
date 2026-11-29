@@ -26,6 +26,9 @@ public interface IChatHost
     void HideMembersTile() { }
     void ShowMembersTile() { if (!IsTilesVisible) ToggleTiles(); }
 
+    /// <summary>True when Browser Use live observation is enabled in Labs and supported by the connected Hub.</summary>
+    bool IsBrowserUseEnabled => false;
+
     /// <summary>Hide all when any tile is visible; otherwise show all, without changing chat width.</summary>
     void ToggleTiles() { }
 }
