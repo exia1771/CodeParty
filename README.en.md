@@ -22,27 +22,287 @@ Instead of juggling a dozen terminal tabs and copy-pasting stack traces between 
 - **Shared Table, Isolated Seats**: Friends share the conversation and project context while keeping isolated home directories, workspaces, per-session model/reasoning overrides, and quota dashboards—with multi-branch sessions when you want to explore parallel directions.
 - **Bilingual Out of the Box**: Both the Hub desktop client and the Receiver web console support **English** and **简体中文**. They follow your OS or browser language by default (Chinese on `zh` locales, English everywhere else) and let you switch languages anytime in Settings.
 
+## Contents
+
+- [Supported receivers](#supported-receivers)
+- [Deployment topology](#deployment-topology)
+- [Quick start](#quick-start)
+  - [Requirements and startup options](#requirements-and-startup-options)
+  - [Launch Hub together on Windows](#launch-hub-together-on-windows)
+  - [Launch the Hub server separately](#launch-the-hub-server-separately)
+    - [Windows background server](#windows-background-server)
+    - [Windows foreground server](#windows-foreground-server)
+    - [Linux or WSL2 server](#linux-or-wsl2-server)
+  - [Launch the Hub desktop client separately](#launch-the-hub-desktop-client-separately)
+    - [First launch or rebuild](#first-launch-or-rebuild)
+    - [First connection to a server](#first-connection-to-a-server)
+    - [Everyday launch without rebuilding](#everyday-launch-without-rebuilding)
+  - [Launch the Receiver console](#launch-the-receiver-console)
+  - [Add a receiver as a friend](#add-a-receiver-as-a-friend)
+  - [Stopping services and everyday use](#stopping-services-and-everyday-use)
+- [Updating and restarting](#updating-and-restarting)
+  - [Update the Hub desktop client](#update-the-hub-desktop-client)
+  - [Update the Hub server](#update-the-hub-server)
+  - [Update Receiver](#update-receiver)
+- [A look inside the party](#a-look-inside-the-party)
+- [Components and development docs](#components-and-development-docs)
+- [License](#license)
+
 ## Supported Receivers
 
-<table>
-  <tr>
-    <td align="center" valign="middle"><img src="docs/images/icon-codex.svg" alt="Codex" width="20" height="20" align="middle" /></td>
-    <td valign="middle"><strong><a href="Receiver/codex-app-server/README.en.md">Codex</a></strong></td>
-  </tr>
-  <tr>
-    <td align="center" valign="middle"><img src="docs/images/icon-deepseek.svg" alt="DeepSeek Harness" width="20" height="20" align="middle" /></td>
-    <td valign="middle"><strong><a href="Receiver/dsh-acp/README.en.md">DeepSeek Harness</a></strong></td>
-  </tr>
-  <tr>
-    <td align="center" valign="middle"><img src="docs/images/icon-antigravity.svg" alt="Antigravity" width="20" height="20" align="middle" /></td>
-    <td valign="middle"><strong><a href="Receiver/antigravity/README.en.md">Antigravity</a></strong></td>
-  </tr>
-</table>
+These integrations rely on experimental upstream interfaces (requiring confirmation during installation). Runtime capabilities depend on the harness versions installed on your machine.
 
+| Harness Friend | Upstream Project / Install Entry | Adapter Docs | Supported Platforms | Authentication |
+| --- | --- | --- | --- | --- |
+| <img src="docs/images/icon-codex.svg" alt="" width="20" /> **Codex** | [openai/codex](https://github.com/openai/codex) | [`Receiver/codex-app-server/`](Receiver/codex-app-server/README.en.md) | Windows, Linux / WSL2 | `device` / `browser` / `api_key` or follow local config |
+| <img src="docs/images/icon-antigravity.svg" alt="" width="20" /> **Antigravity** | [Antigravity CLI (`agy`)](https://antigravity.google/docs/getting-started?tab=cli) | [`Receiver/antigravity/`](Receiver/antigravity/README.en.md) | Windows, Linux / WSL2 | `google` / `api_key` |
+| <img src="docs/images/icon-deepseek.svg" alt="" width="20" /> **DeepSeek Harness** | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | [`Receiver/dsh-acp/`](Receiver/dsh-acp/README.en.md) | Windows, Linux / WSL2 | `DEEPSEEK_API_KEY` or follow local config |
+
+> [!WARNING]
+> **Upstream Terms & Account Risk**: Receivers drive the local CLIs, SDKs, or experimental protocols of your installed coding harnesses using your own accounts. Please comply with each upstream provider's terms of service and evaluate account risks yourself (no account bans occurred during development, which does not guarantee future upstream policy). Code Party's own source code is released under the [MIT License](LICENSE); third-party services, external CLIs, and dependencies remain governed by their respective licenses and are not distributed with this repository.
 
 ## Deployment Topology
 
 ![Code Party Deployment Topology](docs/images/deployment-topology.png)
+
+## Quick start
+
+### Requirements and startup options
+
+Code Party has three independently runnable components: the **Hub desktop client** (Windows only), the **Hub server gateway**, and **Receivers** (both available on Windows and Linux / WSL2). Each Receiver connects a local harness to Hub, and the desktop client connects to Hub for chat and live work status.
+
+| Component | Requirements |
+| --- | --- |
+| Hub desktop client | Windows 11 x64, [.NET SDK 10.0.103 or later stable](https://dotnet.microsoft.com/download/dotnet/10.0), Microsoft Edge WebView2 Runtime |
+| Hub server | Windows 11 x64 or Linux x64 / WSL2, .NET SDK 10.0.103+ (includes the ASP.NET Core 10 runtime) |
+| Receiver | [Node.js 24 LTS or later](https://nodejs.org/en/download), npm; `systemd` enabled on Linux / WSL2 |
+
+Run all commands below from the **Code Party repository root**. Use PowerShell on Windows and Bash on Linux / WSL2; open a separate terminal for each foreground process.
+
+| Your setup | Startup sequence |
+| --- | --- |
+| First-time, all-in-one Windows setup | [Launch Hub together](#launch-hub-together-on-windows) → [Launch Receiver](#launch-the-receiver-console) → [Add a friend](#add-a-receiver-as-a-friend) |
+| Separate Hub server and client | [Launch the server](#launch-the-hub-server-separately) → [Launch and connect the client](#launch-the-hub-desktop-client-separately) → [Launch Receiver](#launch-the-receiver-console) → [Add a friend](#add-a-receiver-as-a-friend) |
+| Server already running; just open the desktop client | [Launch only the client](#launch-the-hub-desktop-client-separately) |
+| Hub already running; add another receiver | [Launch Receiver](#launch-the-receiver-console) → [Add a friend](#add-a-receiver-as-a-friend) |
+
+### Launch Hub together on Windows
+
+In a regular PowerShell terminal, run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Dev.ps1
+```
+
+This builds `Release`, starts the local gateway in the background (default `http://127.0.0.1:5617`), and opens the desktop client with automatic local tenant enrollment. Continue directly to [launching the Receiver console](#launch-the-receiver-console); there is no need to launch the server or client again.
+
+### Launch the Hub server separately
+
+Skip this section if a Hub server you can connect to is already running. Choose one of the following startup methods rather than running multiple servers on the same port.
+
+#### Windows background server
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Server.ps1
+```
+
+Builds and starts the server in the background without opening the desktop client. No administrator elevation is required.
+
+#### Windows foreground server
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-DevServer.ps1
+```
+
+Builds and runs only the server with live logs in the current terminal. Stop it with `Ctrl+C`; no administrator elevation is required.
+
+Both Windows server startup methods default to `http://127.0.0.1:5617` and the `%LOCALAPPDATA%\HarnessHub` data directory.
+
+#### Linux or WSL2 server
+
+```bash
+bash Hub/scripts/update-server.sh
+```
+
+Builds and runs the gateway in the foreground without `sudo`. The default URL is `http://127.0.0.1:5617` and data directory is `~/.local/state/harnesshub`; stop it with `Ctrl+C`. The desktop client still needs to run on Windows.
+
+#### System service deployment
+
+For startup at boot or long-running installations, follow the [Windows service deployment](Hub/packaging/README.en.md) or [Linux service deployment](Hub/packaging/linux/README.en.md) guide. Configure HTTPS as described there before connecting across machines. If WSL2 localhost forwarding is available, Windows can connect to the loopback address.
+
+### Launch the Hub desktop client separately
+
+#### First launch or rebuild
+
+Run in a regular Windows PowerShell terminal (the server can run locally or remotely):
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Client.ps1
+```
+
+This builds and launches only the desktop client. It does not start, stop, or update the server, and it does not overwrite saved connection settings. Omit `-NoBuild` on the first run.
+
+#### First connection to a server
+
+1. In the desktop client, open **All Settings → Server**.
+2. Enter the Hub server URL (default `http://127.0.0.1:5617` for a local server).
+3. Get the contents of `desktop-access-token` from the server's data directory, enter it as the initial access credential, click **Test Connection**, then **Save & Connect**. Keep this enrollment credential private.
+
+See [Hub launching and connecting](Hub/README.en.md#launching--connecting) for details.
+
+#### Everyday launch without rebuilding
+
+If the client is already built and no source changes require a rebuild, run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Client.ps1 -NoBuild
+```
+
+The client uses its saved server URL and tenant credentials. If the server is already running, there is no need to run `Start-Dev.ps1` again.
+
+### Launch the Receiver console
+
+Receivers can run alongside Hub or on another machine or WSL2 environment dedicated to running harnesses.
+
+#### Windows
+
+Run in a regular PowerShell terminal:
+
+```powershell
+npm.cmd --prefix Receiver/ui/app ci
+npm.cmd --prefix Receiver/ui/app run build
+node .\Receiver\scripts\windows-service.mjs ui
+```
+
+Your browser opens `http://127.0.0.1:5619/`. Install the official Windows CLI you want (Codex, Antigravity, or DSH) according to its upstream docs first. The console requests administrator elevation only for installing or controlling Windows system services.
+
+#### Linux or WSL2
+
+```bash
+npm --prefix Receiver/ui/app ci
+npm --prefix Receiver/ui/app run build
+bash Receiver/scripts/service.sh ui --no-open
+```
+
+Open `http://127.0.0.1:5619/` in your browser. If you have not installed a harness, use **Program Updates** in the bottom-left corner to download its CLI into a managed directory without modifying your shell `PATH`. System service operations prompt for one-time `sudo` authorization.
+
+The first two npm commands build the frontend on the first run or after frontend updates. If it is already built and up to date, use only the final console launch command.
+
+#### Connect to a remote or custom-port Hub
+
+If Hub is not at the default address on the Receiver machine, set `HUB_URL` before launching the console:
+
+```powershell
+$env:HUB_URL = 'https://hub.example.com'
+```
+
+```bash
+export HUB_URL=https://hub.example.com
+```
+
+Replace the example with the real server URL. The **Add Receiver** dialog defaults to **Access Token** mode; switching to `hhr_` **Friend Discovery** mode is available only when the target URL matches the console's startup `HUB_URL`. Editing the URL inside the dialog locks it to single-friend Access Token pairing.
+
+### Add a receiver as a friend
+
+1. In the Hub desktop client sidebar, open **Discover Friends → Receiver Credential** and generate and copy a `hhr_` credential (shown only once).
+2. Open **Receiver Credential** in the bottom-left corner of the Receiver console, paste the credential, and save it.
+3. Click **Add Receiver**, select the harness type and executable, choose **Friend Discovery** pairing mode, confirm the experimental integration, and install.
+4. In the instance's **Credentials & Proxy** tab, complete official sign-in or save an API key (save proxy settings first if needed).
+5. Return to **Discover Friends** in Hub and click **Add Friend** to start chatting.
+
+For a headless environment, see [Receiver CLI installation and sign-in](Receiver/README.en.md#linux--wsl2-cli-management).
+
+### Stopping services and everyday use
+
+- Closing the desktop client or browser page does not stop background services. To resume chatting, reopen the client with `Start-Client.ps1 -NoBuild`.
+- Stop the foreground Hub server or Receiver console with `Ctrl+C` in its own terminal. Stopping the console does not stop installed Receiver system services.
+- Stop the Windows background Hub dev server separately:
+
+  ```powershell
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Stop-Server.ps1
+  ```
+
+- Start and stop Receiver system services from the console, or check status with `Get-Service harnesshub-*` on Windows or `systemctl status harnesshub-*.service` on Linux / WSL2. See [Receiver service names](Receiver/README.en.md#receiver-service-names).
+
+## Updating and restarting
+
+Pull the latest changes at the repository root on the machine running the service (skip if already up to date):
+
+```bash
+git pull --ff-only
+```
+
+### Update the Hub desktop client
+
+Exit the running client from the tray, then rebuild and launch it using [Start-Client.ps1](#first-launch-or-rebuild) (without `-NoBuild`). This does not restart the server.
+
+### Update the Hub server
+
+Choose the command that matches your deployment; there is no need to run them all.
+
+#### Windows background dev server
+
+Run as the same standard Windows user that started the service; no administrator elevation is required:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Update-Server.ps1
+```
+
+#### Windows foreground dev server
+
+Press `Ctrl+C` in the original terminal, then run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-DevServer.ps1
+```
+
+#### Windows system service
+
+Update the `HarnessHub` system service from an Administrator PowerShell:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Update-Server.ps1 -SystemService
+```
+
+#### Linux or WSL2 foreground server
+
+Run in a terminal; the script stops the old process for the same data directory, rebuilds, and relaunches without `sudo`:
+
+```bash
+bash Hub/scripts/update-server.sh
+```
+
+#### Linux or WSL2 system service
+
+Update `harnesshub-server.service` and follow the prompts for `sudo` authorization:
+
+```bash
+bash Hub/scripts/update-server.sh --system-service
+```
+
+### Update Receiver
+
+#### Restart Windows system services
+
+Run in an Administrator PowerShell under the original installing user:
+
+```powershell
+node .\Receiver\scripts\windows-service.mjs all restart
+```
+
+#### Restart Linux or WSL2 system services
+
+Run inside the Receiver distro as the original installing user and follow the prompts for `sudo` authorization:
+
+```bash
+bash Receiver/scripts/service.sh all restart
+```
+
+To restart a single instance, replace `all` with the integration name (e.g., `dsh-acp` or `codex-app-server`).
+
+#### Update the Receiver web console
+
+If you updated the Receiver web console frontend (`Receiver/ui/app/`), rebuild with `npm --prefix Receiver/ui/app run build` (`npm.cmd` on Windows) from the repository root and refresh your browser. If you updated the console backend (`Receiver/ui/server.mjs` or `scripts/`), press `Ctrl+C` in the `ui` terminal and [launch the console again](#launch-the-receiver-console).
 
 ## A Look Inside the Party
 
@@ -66,143 +326,10 @@ Behind the scenes, the local **[Receiver Console](Receiver/README.en.md)** manag
 | --- | --- |
 | ![Receiver Overview (简体中文)](docs/images/receiver-overview.png) | ![Receiver Models & Pricing (English)](docs/images/receiver-models.png) |
 
-> [!WARNING]
-> **Upstream Terms & Account Risk**: Receivers drive the local CLIs, SDKs, or experimental protocols of your installed coding harnesses using your own accounts. Please comply with each upstream provider's terms of service and evaluate account risks yourself (no account bans occurred during development, which does not guarantee future upstream policy). Code Party's own source code is released under the [MIT License](LICENSE); third-party services, external CLIs, and dependencies remain governed by their respective licenses and are not distributed with this repository.
-
-## Quick Start (Windows All-in-One)
-
-Run the **Hub desktop client + local server gateway + Receiver** on a single Windows 11 x64 machine (supports Codex, Antigravity, and DeepSeek Harness natively on Windows; Claude Code runs on Linux / WSL2).
-
-Install [.NET SDK 10.0.103 or later stable](https://dotnet.microsoft.com/download/dotnet/10.0) (the Windows SDK includes both the ASP.NET Core 10 and .NET 10 Desktop runtimes), Microsoft Edge WebView2 Runtime, and [Node.js 24 LTS or later](https://nodejs.org/en/download). Open two regular Windows PowerShell terminals starting from the **Code Party repository root**:
-
-**Terminal 1: Build and launch Hub**
-
-```powershell
-cd Hub
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Start-Dev.ps1
-```
-
-This builds `Release`, starts the local gateway in the background (default `http://127.0.0.1:5617`), and launches the desktop client with automatic local tenant enrollment.
-
-- **Foreground Dev Server (No Admin Elevation Required)**: Prefer keeping the server in your current terminal with live logs and `Ctrl+C` shutdown? Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Start-DevServer.ps1`—it runs as a standard user without requiring administrator elevation (system service operations still require an administrator). Note that `Start-DevServer.ps1` builds only the server project; on your first run, launch the client in another terminal with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Start-Client.ps1` (without `-NoBuild` the first time) and enroll it under **All Settings → Server** using the `desktop-access-token` path printed by the server. See [Hub Launching & Connecting](Hub/README.en.md#launching--connecting).
-- In the left sidebar of the Hub client, open **Discover Friends → Receiver Credential** (or **「发现好友 → 接收端凭证」**), generate a `hhr_` receiver credential, and copy it (shown only once).
-
-**Terminal 2: Build and launch the Receiver console**
-
-```powershell
-cd Receiver
-npm.cmd --prefix ui/app ci
-npm.cmd --prefix ui/app run build
-node .\scripts\windows-service.mjs ui
-```
-
-Your browser will open `http://127.0.0.1:5619/` (the web console itself runs as a normal user process and only requests Windows Administrator elevation when registering or controlling Windows system services):
-
-1. Click **Receiver Credential** (**「接收端凭证」**) in the bottom-left corner and save your `hhr_` credential. Make sure the official Windows CLI you want to use (such as Codex, Antigravity, or DSH) is installed on your machine.
-2. Click **Add Receiver** (**「添加接收端」**), pick the harness (e.g., `codex-app-server`) and its detected executable, keep the default Hub URL `http://127.0.0.1:5617`, **select the "Friend Discovery"（「发现好友」）mode** (the dialog defaults to "Access Token" mode), check the experimental integration confirmation, and install.
-3. Open the instance's **Credentials & Proxy** (**「凭据与代理」**) tab to complete official sign-in or save an API key (save the instance proxy first if your network requires one).
-4. Return to **Discover Friends** in the Hub desktop client and click **Add Friend** (**「加为好友」**) on the newly announced receiver to start chatting.
-
-Closing the desktop client or browser tab leaves background services running. To stop a same-session background Hub dev server, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Stop-Server.ps1` from `Hub/`.
-
-## Quick Start (Linux x64 / WSL2)
-
-Linux and WSL2 can run all four **Receivers** (including **Claude Code**, which is Linux / WSL2 only) as well as the standalone **Hub server gateway** (`HarnessHub.Service`). The native WPF desktop client runs on Windows. Start both Bash terminals from the repository root:
-
-**Terminal 1 · Start the Hub server on Linux / WSL2** (skip if connecting to a Hub already running on Windows or another host)
-
-Install .NET SDK 10.0.103+ (which includes the ASP.NET Core 10 runtime) and run:
-
-```bash
-cd Hub
-bash scripts/update-server.sh
-```
-
-This builds and runs the gateway in the foreground (default `http://127.0.0.1:5617`, data directory `~/.local/state/harnesshub`, stop with `Ctrl+C`, no `sudo` required). In the Windows desktop client, open **All Settings → Server** (**「全部设置 → 连接服务」**), enter the server URL and the contents of `desktop-access-token` from the server data directory to enroll your client, then issue a `hhr_` credential under **Discover Friends → Receiver Credential**. WSL2 can use `127.0.0.1` when localhost forwarding is active; for cross-machine connections, configure HTTPS first as described in [Linux Server Deployment](Hub/packaging/linux/README.en.md).
-
-**Terminal 2 · Start the Receiver console**
-
-Install Node.js 24+ and npm inside your Linux / WSL2 environment, verify that `systemd` is enabled, and run:
-
-```bash
-cd Receiver
-npm --prefix ui/app ci
-npm --prefix ui/app run build
-bash scripts/service.sh ui --no-open
-```
-
-Open `http://127.0.0.1:5619/` in your browser (when an action requires `systemd` changes, the web UI prompts for your Linux sudo password for that single request without storing it):
-
-1. Save your `hhr_` credential under **Receiver Credential** in the bottom-left corner.
-2. Open **Program Updates** (**「程序更新」**) and click **Download** (**「下载」**) next to the CLI you want. The console installs and verifies CLIs under its own managed directory without modifying your shell `PATH`.
-3. Click **Add Receiver**, choose the installed harness, keep the default Hub URL and **select the "Friend Discovery"（「发现好友」）mode**, confirm the experimental integration, sign in under **Credentials & Proxy**, and click **Add Friend** back in Hub.
-
-> [!TIP]
-> - **Connecting to a non-default or remote Hub URL**: The **Add Receiver** dialog defaults to **Access Token** (**「接入 Token」**) mode and allows switching to `hhr_` **Friend Discovery** (**「发现好友」**) mode only when the Hub URL matches the console's startup `HUB_URL` (default `http://127.0.0.1:5617`); editing the URL inside the dialog locks it to single-friend Access Token pairing. To use `hhr_` discovery with a remote or custom-port Hub, export `HUB_URL` before launching the console (PowerShell: `$env:HUB_URL = 'https://...'`; Bash: `export HUB_URL=https://...`).
-> - **Headless CLI & Service Checks**: On headless Linux servers, you can [install and sign in entirely from the Receiver CLI](Receiver/README.en.md#linux--wsl2-cli-management). Check running services with `systemctl status harnesshub-*.service` on Linux / WSL2, or `Get-Service harnesshub-*` (`services.msc`) on Windows. See [Receiver Service Names](Receiver/README.en.md#receiver-service-names) for the full table and legacy migration steps.
-
-## Updating & Restarting
-
-Pull the latest changes at the repository root on the machine running the service (skip if already up to date):
-
-```bash
-git pull --ff-only
-```
-
-### Windows
-
-```powershell
-# 1a. Hub background dev server (run as the same standard Windows user that started it; no admin elevation needed)
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Update-Server.ps1
-
-# 1b. Hub foreground dev server (press Ctrl+C in the Start-DevServer.ps1 terminal, then re-run as a standard user)
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-DevServer.ps1
-```
-
-```powershell
-# 2. Hub Windows system service 'HarnessHub' (system service operations require an Administrator PowerShell)
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Update-Server.ps1 -SystemService
-```
-
-```powershell
-# 3. Receiver Windows services (run in an Administrator PowerShell under the original installing user)
-node .\Receiver\scripts\windows-service.mjs all restart
-# To restart a single instance, replace 'all' with the integration name (e.g., dsh-acp or codex-app-server)
-```
-
-### Linux / WSL2
-
-```bash
-# 1. Hub foreground server (run in a terminal; stops any matching dev server for the same data directory, rebuilds, and relaunches without sudo)
-bash Hub/scripts/update-server.sh
-```
-
-```bash
-# 2. Hub systemd service 'harnesshub-server.service' (prompts for sudo authorization)
-bash Hub/scripts/update-server.sh --system-service
-```
-
-```bash
-# 3. Receiver systemd services (run inside the Receiver distro as the installing user; prompts for sudo)
-bash Receiver/scripts/service.sh all restart
-# To restart a single instance, replace 'all' with the integration name (e.g., dsh-acp or claude-code)
-```
-
-If you updated the Receiver web console frontend (`Receiver/ui/app/`), rebuild with `npm --prefix ui/app run build` (`npm.cmd` on Windows) from `Receiver/` and refresh your browser. If you updated the console backend (`Receiver/ui/server.mjs` or `scripts/`), press `Ctrl+C` in the `ui` terminal and launch it again.
-
-## Architecture & Harness Lineup
+## Components and development docs
 
 - **[`Hub/`](Hub/README.en.md)**: Native Windows desktop client (WPF) and multi-tenant server gateway (ASP.NET Core + SQLite + MCP Streamable HTTP). Switch UI language anytime under **All Settings → Appearance** (Follow system / 简体中文 / English). For Windows service deployment and in-app update packages, see [`Hub/packaging/README.en.md`](Hub/packaging/README.en.md); for standalone Linux / WSL2 server publication and `systemd` deployment, see [`Hub/packaging/linux/README.en.md`](Hub/packaging/linux/README.en.md).
 - **[`Receiver/`](Receiver/README.en.md)**: Local host services that connect your coding harnesses to Hub, built on a shared orchestration core ([`Receiver/common/`](Receiver/common/README.en.md), including the optional [Browser Preview engine](Receiver/common/browser-preview/README.en.md)) and a local web management console ([`Receiver/ui/app/`](Receiver/ui/app/README.en.md)) with built-in Chinese/English language switching.
-
-All four integrations rely on experimental upstream interfaces (requiring explicit confirmation during installation), and their runtime capabilities track the harness versions installed on your machine:
-
-| Harness Friend | Upstream Project / Install Entry | Adapter Docs | Supported Platforms | Authentication |
-| --- | --- | --- | --- | --- |
-| **Codex** | [openai/codex](https://github.com/openai/codex) | [`Receiver/codex-app-server/`](Receiver/codex-app-server/README.en.md) | Windows, Linux / WSL2 | `device` / `browser` / `api_key` or follow local config |
-| **Claude Code** | `@anthropic-ai/claude-agent-sdk` (restored via `npm ci` on `install`) | [`Receiver/claude-code/`](Receiver/claude-code/README.en.md) | **Linux / WSL2 only** | `claudeai` / `console` / `api_key` or follow local config |
-| **Antigravity** | [Antigravity CLI (`agy`)](https://antigravity.google/docs/getting-started?tab=cli) | [`Receiver/antigravity/`](Receiver/antigravity/README.en.md) | Windows, Linux / WSL2 | `google` / `api_key` |
-| **DeepSeek Harness** | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | [`Receiver/dsh-acp/`](Receiver/dsh-acp/README.en.md) | Windows, Linux / WSL2 | `DEEPSEEK_API_KEY` or follow local config |
 
 When adding or modifying MCP tools, native tool registrations, or session prompts, refer to the [MCP Tool Design & Context Budget Guide](Hub/docs/mcp-tool-design.md).
 
