@@ -155,7 +155,11 @@ public sealed record KeyVaultSnapshot(
     IReadOnlyList<KeyVaultEntryItem> Entries,
     IReadOnlyList<KeyVaultUsageItem> ActiveSessions,
     IReadOnlyList<KeyVaultUsageItem> Usage,
-    IReadOnlyList<KeyVaultAuditItem> Audit);
+    IReadOnlyList<KeyVaultAuditItem> Audit,
+    string? UsageCursor = null,
+    string? AuditCursor = null);
+
+public sealed record KeyVaultHistoryPage<T>(IReadOnlyList<T> Items, string? NextCursor);
 
 /// <summary>Write-only credential draft. It is never surfaced in list/detail bindings or logs.</summary>
 public sealed record KeyVaultEntryDraft(
@@ -190,9 +194,13 @@ public interface IKeyVaultSource
 
     Task RotateEntryAsync(Guid entryId, int expectedVersion, int expectedSecretVersion, KeyVaultEntryDraft draft, CancellationToken cancellationToken);
 
+    Task<KeyVaultHistoryPage<KeyVaultUsageItem>> GetUsageAsync(string? cursor, CancellationToken cancellationToken);
+
+    Task<KeyVaultHistoryPage<KeyVaultAuditItem>> GetAuditAsync(string? cursor, CancellationToken cancellationToken);
+
     Task SaveGrantAsync(Guid entryId, Guid? grantId, int expectedVersion, KeyVaultGrantDraft draft, CancellationToken cancellationToken);
 
-    Task RevokeGrantAsync(Guid entryId, Guid grantId, CancellationToken cancellationToken);
+    Task RevokeGrantAsync(Guid entryId, Guid grantId, int expectedVersion, CancellationToken cancellationToken);
 
     Task RevokeLeaseAsync(Guid usageId, CancellationToken cancellationToken);
 }
@@ -246,6 +254,7 @@ public sealed class KeyVaultEntryEditor : ObservableObject
     public bool IsToken => Kind == KeyVaultKinds.Token;
     public bool IsApiKey => Kind == KeyVaultKinds.ApiKey;
     public bool IsUsernamePassword => Kind == KeyVaultKinds.UsernamePassword;
+    public bool IsKindEditable => EntryId is null;
 
     public void ClearSensitive()
     {
@@ -276,6 +285,7 @@ public sealed class KeyVaultEntryEditor : ObservableObject
         OnPropertyChanged(nameof(IsToken));
         OnPropertyChanged(nameof(IsApiKey));
         OnPropertyChanged(nameof(IsUsernamePassword));
+        OnPropertyChanged(nameof(IsKindEditable));
     }
 
     public bool TryBuildDraft(out KeyVaultEntryDraft draft)
@@ -313,6 +323,18 @@ public sealed class KeyVaultEntryEditor : ObservableObject
         if (Kind == KeyVaultKinds.UsernamePassword && (string.IsNullOrEmpty(Username) || string.IsNullOrEmpty(Password)))
         {
             Error = Loc.T("KeyVault.Editor.UsernamePasswordRequired");
+            draft = null!;
+            return false;
+        }
+
+        if (EntryId is null && Kind switch
+            {
+                KeyVaultKinds.Token => string.IsNullOrEmpty(Token),
+                KeyVaultKinds.ApiKey => string.IsNullOrEmpty(ApiKey),
+                _ => false
+            })
+        {
+            Error = Loc.T("KeyVault.Editor.SecretRequired");
             draft = null!;
             return false;
         }
@@ -491,6 +513,8 @@ public sealed class KeyVaultViewModel : ObservableObject
     private string? notice;
     private bool busy;
     private bool opened;
+    private string? usageCursor;
+    private string? auditCursor;
 
     public KeyVaultViewModel(IKeyVaultSource? source = null)
     {
@@ -518,6 +542,8 @@ public sealed class KeyVaultViewModel : ObservableObject
         }, parameter => parameter is KeyVaultGrantItem && !busy);
         SaveGrantCommand = new RelayCommand(() => _ = SaveGrantAsync(), () => GrantEditor is { IsSaving: false });
         CancelGrantEditorCommand = new RelayCommand(CloseGrantEditor, () => GrantEditor is { IsSaving: false });
+        LoadMoreUsageCommand = new RelayCommand(() => _ = LoadMoreUsageAsync(), () => HasMoreUsage && !busy);
+        LoadMoreAuditCommand = new RelayCommand(() => _ = LoadMoreAuditAsync(), () => HasMoreAudit && !busy);
         ObserveLanguage();
     }
 
@@ -550,6 +576,8 @@ public sealed class KeyVaultViewModel : ObservableObject
     public bool HasActiveSessions => ActiveSessions.Count > 0;
     public bool HasUsage => Usage.Count > 0;
     public bool HasAudit => Audit.Count > 0;
+    public bool HasMoreUsage => usageCursor is not null;
+    public bool HasMoreAudit => auditCursor is not null;
     public IReadOnlyList<KeyVaultGrantItem> Grants => SelectedEntry?.Grants ?? [];
     public string SelectedConsumptionText => SelectedEntry is null
         ? string.Empty
@@ -580,6 +608,8 @@ public sealed class KeyVaultViewModel : ObservableObject
     public ICommand EditGrantCommand { get; }
     public ICommand SaveGrantCommand { get; }
     public ICommand CancelGrantEditorCommand { get; }
+    public ICommand LoadMoreUsageCommand { get; }
+    public ICommand LoadMoreAuditCommand { get; }
 
     public async Task OpenAsync()
     {
@@ -604,6 +634,50 @@ public sealed class KeyVaultViewModel : ObservableObject
         else if (opened)
         {
             _ = RefreshAsync();
+        }
+    }
+
+    internal async Task LoadMoreUsageAsync()
+    {
+        if (source is null || usageCursor is null) return;
+        IsBusy = true;
+        try
+        {
+            var page = await source.GetUsageAsync(usageCursor, CancellationToken.None);
+            foreach (var item in page.Items) Usage.Add(item);
+            usageCursor = page.NextCursor;
+            OnPropertyChanged(nameof(HasUsage));
+            OnPropertyChanged(nameof(HasMoreUsage));
+        }
+        catch (Exception)
+        {
+            Notice = Loc.T("KeyVault.Error.Load");
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    internal async Task LoadMoreAuditAsync()
+    {
+        if (source is null || auditCursor is null) return;
+        IsBusy = true;
+        try
+        {
+            var page = await source.GetAuditAsync(auditCursor, CancellationToken.None);
+            foreach (var item in page.Items) Audit.Add(item);
+            auditCursor = page.NextCursor;
+            OnPropertyChanged(nameof(HasAudit));
+            OnPropertyChanged(nameof(HasMoreAudit));
+        }
+        catch (Exception)
+        {
+            Notice = Loc.T("KeyVault.Error.Load");
+        }
+        finally
+        {
+            IsBusy = false;
         }
     }
 
@@ -645,6 +719,8 @@ public sealed class KeyVaultViewModel : ObservableObject
         Audit.Clear();
         foreach (var audit in next.Audit) Audit.Add(audit);
 
+        usageCursor = next.UsageCursor;
+        auditCursor = next.AuditCursor;
         var previous = SelectedEntry?.EntryId;
         SelectedEntry = previous is { } id
             ? Entries.FirstOrDefault(entry => entry.EntryId == id)
@@ -660,10 +736,13 @@ public sealed class KeyVaultViewModel : ObservableObject
         OnPropertyChanged(nameof(HasActiveSessions));
         OnPropertyChanged(nameof(HasUsage));
         OnPropertyChanged(nameof(HasAudit));
+        OnPropertyChanged(nameof(HasMoreUsage));
+        OnPropertyChanged(nameof(HasMoreAudit));
     }
 
     private void StartNewEntry()
     {
+        GrantEditor = null;
         Editor = new KeyVaultEntryEditor();
         Editor.Reset(null, KeyVaultKinds.Token, rotate: false);
     }
@@ -671,6 +750,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     private void StartEdit()
     {
         if (SelectedEntry is not { } entry) return;
+        GrantEditor = null;
         Editor = new KeyVaultEntryEditor();
         Editor.Reset(entry, entry.Kind, rotate: false);
     }
@@ -678,6 +758,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     private void StartRotate()
     {
         if (SelectedEntry is not { } entry) return;
+        GrantEditor = null;
         Editor = new KeyVaultEntryEditor();
         Editor.Reset(entry, entry.Kind, rotate: true);
     }
@@ -707,6 +788,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     private void StartNewGrant()
     {
         if (SelectedEntry is not { Status: KeyVaultStatuses.Active } entry) return;
+        DiscardEditor();
         GrantEditor = new KeyVaultGrantEditor();
         GrantEditor.Reset(entry.EntryId, entry.Version, grant: null, Friends);
     }
@@ -714,6 +796,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     private void StartEditGrant(KeyVaultGrantItem grant)
     {
         if (SelectedEntry is not { } entry || entry.EntryId != grant.EntryId) return;
+        DiscardEditor();
         GrantEditor = new KeyVaultGrantEditor();
         GrantEditor.Reset(entry.EntryId, entry.Version, grant, Friends);
     }
@@ -813,7 +896,7 @@ public sealed class KeyVaultViewModel : ObservableObject
         if (source is null) return;
         try
         {
-            await source.RevokeGrantAsync(grant.EntryId, grant.GrantId, CancellationToken.None);
+            await source.RevokeGrantAsync(grant.EntryId, grant.GrantId, grant.Version, CancellationToken.None);
             await RefreshAsync();
         }
         catch (Exception)

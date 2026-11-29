@@ -4187,5 +4187,6 @@
   "KeyVault.GrantEditor.ProjectRequired": "Project scope requires a project ID.",
   "KeyVault.GrantEditor.BranchRequired": "Branch scope requires a branch ID.",
   "KeyVault.GrantEditor.ExpiryInvalid": "Expiry must be later than now.",
-  "KeyVault.Error.SaveGrant": "Saving the grant failed. Check the version or permission and retry."
+  "KeyVault.Error.SaveGrant": "Saving the grant failed. Check the version or permission and retry.",
+  "KeyVault.LoadMore": "Load more"
 }

@@ -10,6 +10,7 @@ using HarnessHub.Client.Data.Updates;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.KeyVault;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
@@ -198,7 +199,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             new Decisions.DecisionPresetsViewModel(gateway, ResolveTeamAsync),
             new Decisions.DecisionServerProxyViewModel(gateway),
             labStore,
-            () => gateway.SupportsBrowserPreviews);
+            () => gateway.SupportsBrowserPreviews,
+            new KeyVaultViewModel(new GatewayKeyVaultSource(gateway, ResolveTeamAsync)),
+            () => gateway.SupportsKeyVault);
         AllSettings.DecisionApiEnabledChanged += () =>
         {
             OnPropertyChanged(nameof(ShowsDecisionGroupTool));

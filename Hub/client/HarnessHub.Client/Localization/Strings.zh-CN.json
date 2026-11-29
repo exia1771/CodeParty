@@ -4187,5 +4187,6 @@
   "KeyVault.GrantEditor.ProjectRequired": "项目范围必须填写项目 ID。",
   "KeyVault.GrantEditor.BranchRequired": "分支范围必须填写分支 ID。",
   "KeyVault.GrantEditor.ExpiryInvalid": "有效期必须晚于当前时间。",
-  "KeyVault.Error.SaveGrant": "保存授权失败，请检查版本或权限后重试。"
+  "KeyVault.Error.SaveGrant": "保存授权失败，请检查版本或权限后重试。",
+  "KeyVault.LoadMore": "加载更多"
 }

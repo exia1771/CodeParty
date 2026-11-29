@@ -10,7 +10,10 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.KeyVault;
 using HarnessHub.Client.Views.Settings;
 using HarnessHub.Contracts;
+using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.KeyVault;
+using HarnessHub.Contracts.Queries;
 
 internal static class KeyVaultChecks
 {
@@ -18,9 +21,10 @@ internal static class KeyVaultChecks
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckCatalogAndEditor(screenshots);
+        CheckGatewayMapping();
         CheckSettingsIntegration();
         CheckUnavailable();
-        Console.WriteLine("PASS: Key Vault settings page loads metadata, creates/edits/revokes entries and grants with friend/scope/expiry, shows non-consumable state honestly, and clears unsaved credentials on hide while retaining them only for a failed retry");
+        Console.WriteLine("PASS: Key Vault settings maps the shared catalog/commands, paginates usage, creates/edits/revokes entries and grants, shows non-consumable state honestly, and clears unsaved credentials on hide while retaining them only for a failed retry");
     }
 
     private static void CheckCatalogAndEditor(string? screenshots)
@@ -80,6 +84,13 @@ internal static class KeyVaultChecks
             Assert(source.Drafts.Count == 1 && source.Drafts[0].Token == "synthetic-secret"
                 && source.Drafts[0].Purposes.SequenceEqual(["chat", "code"]) && model.Editor is null,
                 "saving did not pass the write-only secret draft or close the editor");
+
+            source.Snapshot = source.Snapshot with { UsageCursor = "usage-next", AuditCursor = "audit-next" };
+            Pump(model.RefreshAsync());
+            var usageBefore = model.Usage.Count;
+            Pump(model.LoadMoreUsageAsync());
+            Assert(source.UsageCursors.SequenceEqual(["usage-next"]) && model.Usage.Count == usageBefore + 1 && !model.HasMoreUsage,
+                "loading more usage did not use the cursor or append the page");
 
             model.SelectedEntry = model.Entries.First(item => item.EntryId == entry.EntryId);
             model.NewGrantCommand.Execute(null);
@@ -156,6 +167,120 @@ internal static class KeyVaultChecks
         }
     }
 
+    private static void CheckGatewayMapping()
+    {
+        var grant = new KeyVaultGrantView
+        {
+            GrantId = Guid.NewGuid(),
+            EntryId = Guid.NewGuid(),
+            Version = 4,
+            AgentId = Guid.NewGuid(),
+            AgentDisplayName = "合成好友",
+            ScopeKind = KeyVaultScopeKinds.Project,
+            ProjectId = Guid.NewGuid(),
+            ProjectName = "合成项目",
+            AllowedPurposes = ["chat"],
+            Status = KeyVaultGrantStatuses.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        var entry = new KeyVaultEntryView
+        {
+            EntryId = grant.EntryId,
+            Version = 3,
+            SecretVersion = 2,
+            DisplayName = "合成 Token",
+            Kind = KeyVaultCredentialKinds.Token,
+            OwnerKind = KeyVaultOwnerKinds.User,
+            AllowedPurposes = ["chat"],
+            Status = KeyVaultEntryStatuses.Active,
+            SecretHealth = KeyVaultSecretHealthStates.Ok,
+            HasSecret = true,
+            HasUsername = false,
+            HasPassword = false,
+            SecretHint = "••••",
+            Consumable = false,
+            ConsumptionStatus = KeyVaultConsumptionStatuses.NoRegisteredConsumer,
+            SupportedConsumers = [],
+            ActiveLeaseCount = 0,
+            Grants = [grant],
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        var catalog = new KeyVaultCatalogView { Consumers = [], Entries = [entry], ActiveSessions = [] };
+        var usage = new PageResult<KeyVaultUsageRecordView> { Items = [], NextCursor = "usage-next" };
+        var audit = new PageResult<KeyVaultAccessLogView> { Items = [], NextCursor = "audit-next" };
+        CreateKeyVaultEntryCommand? created = null;
+        UpdateKeyVaultEntryCommand? updated = null;
+        SaveKeyVaultGrantCommand? savedGrant = null;
+        RevokeKeyVaultGrantCommand? revokedGrant = null;
+        var admin = SearchChecksProxy.Make<IAdminService>((method, args) => method.Name switch
+        {
+            nameof(IAdminService.GetKeyVaultCatalogAsync) => Task.FromResult(catalog),
+            nameof(IAdminService.GetKeyVaultUsageHistoryAsync) => Task.FromResult(usage),
+            nameof(IAdminService.GetKeyVaultAuditLogsAsync) => Task.FromResult(audit),
+            nameof(IAdminService.CreateKeyVaultEntryAsync) => Task.FromResult(Captured<CreateKeyVaultEntryCommand, KeyVaultEntryView>(args, 0, value => created = value, entry)),
+            nameof(IAdminService.UpdateKeyVaultEntryAsync) => Task.FromResult(Captured<UpdateKeyVaultEntryCommand, KeyVaultEntryView>(args, 1, value => updated = value, entry)),
+            nameof(IAdminService.SaveKeyVaultGrantAsync) => Task.FromResult(Captured<SaveKeyVaultGrantCommand, KeyVaultEntryView>(args, 1, value => savedGrant = value, entry)),
+            nameof(IAdminService.RevokeKeyVaultGrantAsync) => Task.FromResult(Captured<RevokeKeyVaultGrantCommand, KeyVaultEntryView>(args, 2, value => revokedGrant = value, entry)),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var gateway = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            admin,
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, KeyVault = true });
+        var source = new GatewayKeyVaultSource(gateway, () => Task.FromResult<Guid?>(null));
+        Assert(source.IsSupported, "Key Vault capability was not read from Hub meta");
+        var snapshot = PumpResult(source.GetAsync(CancellationToken.None));
+        Assert(snapshot.Entries.Count == 1 && snapshot.Entries[0].Grants.Count == 1
+            && snapshot.Entries[0].Grants[0].ProjectName == "合成项目"
+            && snapshot.Entries[0].Consumable == false,
+            "Key Vault catalog/grants were not mapped into the settings seam");
+
+        Pump(source.SaveEntryAsync(new KeyVaultEntryDraft(
+            "新 Token", null, KeyVaultCredentialKinds.Token, null, ["chat"], "secret", null, null, null, true),
+            null, 0, CancellationToken.None));
+        Assert(created?.Credentials.Token is { Action: KeyVaultSecretActions.Replace, Value: "secret" },
+            "create did not map the write-only token draft");
+
+        Pump(source.SaveEntryAsync(new KeyVaultEntryDraft(
+            "改 Token", null, KeyVaultCredentialKinds.Token, null, ["chat"], null, null, null, null, false),
+            entry.EntryId, 3, CancellationToken.None));
+        Assert(updated?.ExpectedVersion == 3 && updated.Credentials is null,
+            "metadata update did not keep the existing secret");
+
+        Pump(source.SaveGrantAsync(entry.EntryId, grant.GrantId, grant.Version, new KeyVaultGrantDraft(
+            grant.AgentId, KeyVaultScopeKinds.Project, grant.ProjectId, null, ["chat"], null, null, null),
+            CancellationToken.None));
+        Assert(savedGrant?.GrantId == grant.GrantId && savedGrant.ExpectedVersion == grant.Version,
+            "grant update did not map its identity/version");
+
+        Pump(source.RevokeGrantAsync(entry.EntryId, grant.GrantId, grant.Version, CancellationToken.None));
+        Assert(revokedGrant?.ExpectedVersion == grant.Version, "grant revoke did not carry the expected version");
+
+        var uncapable = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            admin,
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true });
+        Assert(!new GatewayKeyVaultSource(uncapable, () => Task.FromResult<Guid?>(null)).IsSupported,
+            "Key Vault was enabled without the Hub meta capability");
+    }
+
+    private static CommandResult<TResult> Captured<TCommand, TResult>(object?[]? args, int index, Action<TCommand> capture, TResult result)
+    {
+        capture((TCommand)args![index]!);
+        return Result(result);
+    }
+
+    private static CommandResult<T> Result<T>(T data) => new()
+    {
+        RequestId = "synthetic", CommandId = Guid.NewGuid(), Data = data
+    };
+
     private static void CheckSettingsIntegration()
     {
         var source = new FakeSource();
@@ -219,6 +344,8 @@ internal static class KeyVaultChecks
         public List<Guid> RevokedGrants { get; } = [];
         public List<Guid> RevokedLeases { get; } = [];
         public List<KeyVaultGrantDraft> SavedGrants { get; } = [];
+        public List<string?> UsageCursors { get; } = [];
+        public List<string?> AuditCursors { get; } = [];
         public bool FailSave { get; set; }
 
         public Task<KeyVaultSnapshot> GetAsync(CancellationToken cancellationToken) => Task.FromResult(Snapshot);
@@ -248,13 +375,27 @@ internal static class KeyVaultChecks
             return Task.CompletedTask;
         }
 
+        public Task<KeyVaultHistoryPage<KeyVaultUsageItem>> GetUsageAsync(string? cursor, CancellationToken cancellationToken)
+        {
+            UsageCursors.Add(cursor);
+            return Task.FromResult(new KeyVaultHistoryPage<KeyVaultUsageItem>(
+                [new KeyVaultUsageItem(Guid.NewGuid(), Guid.NewGuid(), "下一页", "token", null, null, "chat", "succeeded", null, false, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)],
+                null));
+        }
+
+        public Task<KeyVaultHistoryPage<KeyVaultAuditItem>> GetAuditAsync(string? cursor, CancellationToken cancellationToken)
+        {
+            AuditCursors.Add(cursor);
+            return Task.FromResult(new KeyVaultHistoryPage<KeyVaultAuditItem>([], null));
+        }
+
         public Task SaveGrantAsync(Guid entryId, Guid? grantId, int expectedVersion, KeyVaultGrantDraft draft, CancellationToken cancellationToken)
         {
             SavedGrants.Add(draft);
             return Task.CompletedTask;
         }
 
-        public Task RevokeGrantAsync(Guid entryId, Guid grantId, CancellationToken cancellationToken)
+        public Task RevokeGrantAsync(Guid entryId, Guid grantId, int expectedVersion, CancellationToken cancellationToken)
         {
             RevokedGrants.Add(grantId);
             return Task.CompletedTask;
@@ -283,6 +424,12 @@ internal static class KeyVaultChecks
         var frame = new DispatcherFrame();
         Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
         Dispatcher.PushFrame(frame);
+    }
+
+    private static T PumpResult<T>(Task<T> task)
+    {
+        Pump(task);
+        return task.GetAwaiter().GetResult();
     }
 
     private static void Pump(Task task)

@@ -264,6 +264,9 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
+                <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.LoadMore}" HorizontalAlignment="Left"
+                        Command="{Binding LoadMoreUsageCommand}" Padding="8,3" MinHeight="26" FontSize="11.5"
+                        Visibility="{Binding HasMoreUsage, Converter={StaticResource VisibleWhen}}" />
             </StackPanel>
         </Expander>
 
@@ -284,6 +287,9 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
+                <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.LoadMore}" HorizontalAlignment="Left"
+                        Command="{Binding LoadMoreAuditCommand}" Padding="8,3" MinHeight="26" FontSize="11.5"
+                        Visibility="{Binding HasMoreAudit, Converter={StaticResource VisibleWhen}}" />
             </StackPanel>
         </Expander>
 
@@ -303,7 +309,7 @@
                     </StackPanel>
                     <StackPanel Grid.Column="1" Margin="8,0,0,0">
                         <TextBlock Text="{loc:T KeyVault.Editor.Kind}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
-                        <ComboBox SelectedValuePath="Tag" SelectedValue="{Binding Kind}" Style="{StaticResource Secondary.ComboBox}">
+                        <ComboBox SelectedValuePath="Tag" SelectedValue="{Binding Kind}" IsEnabled="{Binding IsKindEditable}" Style="{StaticResource Secondary.ComboBox}">
                             <ComboBoxItem Content="{loc:T KeyVault.Kind.token}" Tag="token" />
                             <ComboBoxItem Content="{loc:T KeyVault.Kind.api_key}" Tag="api_key" />
                             <ComboBoxItem Content="{loc:T KeyVault.Kind.username_password}" Tag="username_password" />
