@@ -21,10 +21,11 @@ internal static class KeyVaultChecks
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckCatalogAndEditor(screenshots);
+        CheckConnectionIsolation();
         CheckGatewayMapping();
         CheckSettingsIntegration();
         CheckUnavailable();
-        Console.WriteLine("PASS: Key Vault settings maps the shared catalog/commands, paginates usage, creates/edits/revokes entries and grants, shows non-consumable state honestly, and clears unsaved credentials on hide while retaining them only for a failed retry");
+        Console.WriteLine("PASS: Key Vault settings maps the shared catalog/commands, isolates generation/scope on tenant switch, drops late loads/pages and old save receipts, paginates usage, and clears unsaved credentials on hide while retaining failed retry input");
     }
 
     private static void CheckCatalogAndEditor(string? screenshots)
@@ -165,6 +166,67 @@ internal static class KeyVaultChecks
         {
             window.Close();
         }
+    }
+
+    private static void CheckConnectionIsolation()
+    {
+        var source = new FakeSource();
+        var first = Entry("租户 A", KeyVaultKinds.Token, KeyVaultStatuses.Active, consumable: false);
+        var second = Entry("租户 B", KeyVaultKinds.ApiKey, KeyVaultStatuses.Active, consumable: false);
+        source.Snapshot = new KeyVaultSnapshot(true, null, [], [], [first], [], [], []);
+        var model = new KeyVaultViewModel(source);
+        Pump(model.OpenAsync());
+        model.NewEntryCommand.Execute(null);
+        model.Editor!.DisplayName = "A 草稿";
+        model.Editor.Token = "tenant-a-secret";
+
+        var oldGate = new TaskCompletionSource<KeyVaultSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.GetOverride = _ => oldGate.Task;
+        var staleRefresh = model.RefreshAsync();
+
+        source.Generation = 4;
+        source.ScopeIdentity = new object();
+        source.Snapshot = new KeyVaultSnapshot(true, null, [], [], [second], [], [], []);
+        source.GetOverride = null;
+        model.OnConnectionChanged();
+        WaitFor(() => model.Entries.Count == 1 && model.Entries[0].EntryId == second.EntryId, "new tenant catalog");
+        Assert(model.Editor is null && model.SelectedEntry?.EntryId == second.EntryId && !model.HasMoreUsage && !model.HasMoreAudit,
+            "connection change did not clear the old editor, catalog cursors or selection");
+
+        oldGate.SetResult(new KeyVaultSnapshot(true, null, [], [], [first], [], [], [], "stale-usage", "stale-audit"));
+        Pump(staleRefresh);
+        Assert(model.Entries.Count == 1 && model.Entries[0].EntryId == second.EntryId
+            && model.Usage.Count == 0 && !model.HasMoreUsage,
+            "a late catalog response overwrote the new tenant view");
+
+        source.UsageGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.Snapshot = source.Snapshot with { UsageCursor = "stale-usage" };
+        Pump(model.RefreshAsync());
+        var stalePage = model.LoadMoreUsageAsync();
+        source.Generation = 5;
+        source.ScopeIdentity = new object();
+        source.Snapshot = new KeyVaultSnapshot(true, null, [], [], [Entry("租户 C", KeyVaultKinds.Token, KeyVaultStatuses.Active, consumable: false)], [], [], []);
+        model.OnConnectionChanged();
+        WaitFor(() => model.Entries.Count == 1 && model.Entries[0].DisplayName == "租户 C", "third tenant catalog");
+        source.UsageGate.SetResult(true);
+        Pump(stalePage);
+        Assert(model.Usage.Count == 0 && !model.HasMoreUsage,
+            "a late page from the old tenant was appended to the new view");
+
+        model.NewEntryCommand.Execute(null);
+        model.Editor!.DisplayName = "A 保存";
+        model.Editor.Token = "old-secret";
+        source.SaveGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldSave = model.SaveEntryAsync();
+        source.Generation = 6;
+        source.ScopeIdentity = new object();
+        source.Snapshot = new KeyVaultSnapshot(true, null, [], [], [Entry("租户 C", KeyVaultKinds.Token, KeyVaultStatuses.Active, consumable: false)], [], [], []);
+        model.OnConnectionChanged();
+        WaitFor(() => model.Entries.Count == 1 && model.Entries[0].DisplayName == "租户 C", "third tenant catalog");
+        source.SaveGate.SetResult(true);
+        Pump(oldSave);
+        Assert(model.Editor is null && model.Entries.Count == 1 && model.Entries[0].DisplayName == "租户 C",
+            "an old editor save receipt closed or overwrote the new tenant view");
     }
 
     private static void CheckGatewayMapping()
@@ -334,8 +396,11 @@ internal static class KeyVaultChecks
 
     private sealed class FakeSource : IKeyVaultSource
     {
-        public object ScopeIdentity { get; } = new();
-        public long Generation => 3;
+        public object ScopeIdentity { get; set; } = new();
+        public long Generation { get; set; } = 3;
+        public Func<CancellationToken, Task<KeyVaultSnapshot>>? GetOverride { get; set; }
+        public TaskCompletionSource<bool>? SaveGate { get; set; }
+        public TaskCompletionSource<bool>? UsageGate { get; set; }
         public bool IsSupported => true;
         public KeyVaultSnapshot Snapshot { get; set; } = new(true, null, [], [], [], [], [], []);
         public List<KeyVaultEntryDraft> Drafts { get; } = [];
@@ -348,13 +413,14 @@ internal static class KeyVaultChecks
         public List<string?> AuditCursors { get; } = [];
         public bool FailSave { get; set; }
 
-        public Task<KeyVaultSnapshot> GetAsync(CancellationToken cancellationToken) => Task.FromResult(Snapshot);
+        public Task<KeyVaultSnapshot> GetAsync(CancellationToken cancellationToken) =>
+            GetOverride?.Invoke(cancellationToken) ?? Task.FromResult(Snapshot);
 
-        public Task SaveEntryAsync(KeyVaultEntryDraft draft, Guid? entryId, int expectedVersion, CancellationToken cancellationToken)
+        public async Task SaveEntryAsync(KeyVaultEntryDraft draft, Guid? entryId, int expectedVersion, CancellationToken cancellationToken)
         {
+            if (SaveGate is { } gate) await gate.Task;
             if (FailSave) throw new InvalidOperationException("synthetic save failure");
             Drafts.Add(draft);
-            return Task.CompletedTask;
         }
 
         public Task ApproveEntryAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken)
@@ -375,12 +441,13 @@ internal static class KeyVaultChecks
             return Task.CompletedTask;
         }
 
-        public Task<KeyVaultHistoryPage<KeyVaultUsageItem>> GetUsageAsync(string? cursor, CancellationToken cancellationToken)
+        public async Task<KeyVaultHistoryPage<KeyVaultUsageItem>> GetUsageAsync(string? cursor, CancellationToken cancellationToken)
         {
             UsageCursors.Add(cursor);
-            return Task.FromResult(new KeyVaultHistoryPage<KeyVaultUsageItem>(
+            if (UsageGate is { } gate) await gate.Task;
+            return new KeyVaultHistoryPage<KeyVaultUsageItem>(
                 [new KeyVaultUsageItem(Guid.NewGuid(), Guid.NewGuid(), "下一页", "token", null, null, "chat", "succeeded", null, false, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)],
-                null));
+                null);
         }
 
         public Task<KeyVaultHistoryPage<KeyVaultAuditItem>> GetAuditAsync(string? cursor, CancellationToken cancellationToken)
@@ -424,6 +491,17 @@ internal static class KeyVaultChecks
         var frame = new DispatcherFrame();
         Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
         Dispatcher.PushFrame(frame);
+    }
+
+    private static void WaitFor(Func<bool> condition, string description)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition() && DateTime.UtcNow < deadline)
+        {
+            Drain();
+            Thread.Sleep(5);
+        }
+        Assert(condition(), "timed out waiting for " + description);
     }
 
     private static T PumpResult<T>(Task<T> task)

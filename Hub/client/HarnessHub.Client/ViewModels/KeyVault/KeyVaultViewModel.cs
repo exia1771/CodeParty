@@ -515,10 +515,14 @@ public sealed class KeyVaultViewModel : ObservableObject
     private bool opened;
     private string? usageCursor;
     private string? auditCursor;
+    private long currentGeneration;
+    private object? currentScope;
 
     public KeyVaultViewModel(IKeyVaultSource? source = null)
     {
         this.source = source;
+        currentGeneration = source?.Generation ?? 0;
+        currentScope = source?.ScopeIdentity;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
         NewEntryCommand = new RelayCommand(StartNewEntry, () => IsSupported && !busy);
         EditEntryCommand = new RelayCommand(StartEdit, () => SelectedEntry is not null && !busy);
@@ -620,30 +624,64 @@ public sealed class KeyVaultViewModel : ObservableObject
 
     public void OnConnectionChanged()
     {
+        var nextGeneration = source?.Generation ?? 0;
+        var nextScope = source?.ScopeIdentity;
+        var changed = nextGeneration != currentGeneration || !ReferenceEquals(nextScope, currentScope);
+        if (changed || !IsSupported)
+        {
+            currentGeneration = nextGeneration;
+            currentScope = nextScope;
+        }
+        else
+        {
+            OnPropertyChanged(nameof(IsSupported));
+            OnPropertyChanged(nameof(IsUnavailable));
+            if (opened && snapshot is null) _ = RefreshAsync();
+            return;
+        }
+
+        snapshot = null;
+        Entries.Clear();
+        ActiveSessions.Clear();
+        Usage.Clear();
+        Audit.Clear();
+        usageCursor = null;
+        auditCursor = null;
+        SelectedEntry = null;
+        DiscardEditor();
+        GrantEditor = null;
+        Notice = null;
+        IsBusy = false;
+        StatusText = IsSupported ? string.Empty : Loc.T("KeyVault.Unavailable.Default");
         OnPropertyChanged(nameof(IsSupported));
         OnPropertyChanged(nameof(IsUnavailable));
-        if (!IsSupported)
-        {
-            snapshot = null;
-            Entries.Clear();
-            ActiveSessions.Clear();
-            Usage.Clear();
-            Audit.Clear();
-            SelectedEntry = null;
-        }
-        else if (opened)
-        {
-            _ = RefreshAsync();
-        }
+        OnPropertyChanged(nameof(UnavailableText));
+        OnPropertyChanged(nameof(Consumers));
+        OnPropertyChanged(nameof(Friends));
+        OnPropertyChanged(nameof(HasEntries));
+        OnPropertyChanged(nameof(HasGrants));
+        OnPropertyChanged(nameof(HasActiveSessions));
+        OnPropertyChanged(nameof(HasUsage));
+        OnPropertyChanged(nameof(HasAudit));
+        OnPropertyChanged(nameof(HasMoreUsage));
+        OnPropertyChanged(nameof(HasMoreAudit));
+
+        if (IsSupported && opened) _ = RefreshAsync();
     }
+
+    private bool IsCurrent(long generation, object? scope) =>
+        source is not null && generation == source.Generation && ReferenceEquals(scope, source.ScopeIdentity);
 
     internal async Task LoadMoreUsageAsync()
     {
-        if (source is null || usageCursor is null) return;
+        if (source is null || usageCursor is not { } cursor) return;
+        var generation = source.Generation;
+        var scope = source.ScopeIdentity;
         IsBusy = true;
         try
         {
-            var page = await source.GetUsageAsync(usageCursor, CancellationToken.None);
+            var page = await source.GetUsageAsync(cursor, CancellationToken.None);
+            if (!IsCurrent(generation, scope) || usageCursor != cursor) return;
             foreach (var item in page.Items) Usage.Add(item);
             usageCursor = page.NextCursor;
             OnPropertyChanged(nameof(HasUsage));
@@ -651,21 +689,24 @@ public sealed class KeyVaultViewModel : ObservableObject
         }
         catch (Exception)
         {
-            Notice = Loc.T("KeyVault.Error.Load");
+            if (IsCurrent(generation, scope)) Notice = Loc.T("KeyVault.Error.Load");
         }
         finally
         {
-            IsBusy = false;
+            if (IsCurrent(generation, scope)) IsBusy = false;
         }
     }
 
     internal async Task LoadMoreAuditAsync()
     {
-        if (source is null || auditCursor is null) return;
+        if (source is null || auditCursor is not { } cursor) return;
+        var generation = source.Generation;
+        var scope = source.ScopeIdentity;
         IsBusy = true;
         try
         {
-            var page = await source.GetAuditAsync(auditCursor, CancellationToken.None);
+            var page = await source.GetAuditAsync(cursor, CancellationToken.None);
+            if (!IsCurrent(generation, scope) || auditCursor != cursor) return;
             foreach (var item in page.Items) Audit.Add(item);
             auditCursor = page.NextCursor;
             OnPropertyChanged(nameof(HasAudit));
@@ -673,11 +714,11 @@ public sealed class KeyVaultViewModel : ObservableObject
         }
         catch (Exception)
         {
-            Notice = Loc.T("KeyVault.Error.Load");
+            if (IsCurrent(generation, scope)) Notice = Loc.T("KeyVault.Error.Load");
         }
         finally
         {
-            IsBusy = false;
+            if (IsCurrent(generation, scope)) IsBusy = false;
         }
     }
 
@@ -689,21 +730,24 @@ public sealed class KeyVaultViewModel : ObservableObject
             return;
         }
 
+        var generation = source.Generation;
+        var scope = source.ScopeIdentity;
         IsBusy = true;
         Notice = null;
         try
         {
             var next = await source.GetAsync(CancellationToken.None);
+            if (!IsCurrent(generation, scope)) return;
             Apply(next);
             StatusText = Loc.F("KeyVault.Status.Loaded", Entries.Count);
         }
         catch (Exception)
         {
-            Notice = Loc.T("KeyVault.Error.Load");
+            if (IsCurrent(generation, scope)) Notice = Loc.T("KeyVault.Error.Load");
         }
         finally
         {
-            IsBusy = false;
+            if (IsCurrent(generation, scope)) IsBusy = false;
         }
     }
 
@@ -810,17 +854,21 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task SaveGrantAsync()
     {
         if (source is null || GrantEditor is not { } editor || !editor.TryBuildDraft(out var draft)) return;
+        var generation = source.Generation;
+        var scope = source.ScopeIdentity;
         editor.IsSaving = true;
         Notice = null;
         try
         {
             await source.SaveGrantAsync(editor.EntryId, editor.GrantId, editor.ExpectedVersion, draft, CancellationToken.None);
+            if (!IsCurrent(generation, scope) || !ReferenceEquals(GrantEditor, editor)) return;
             GrantEditor = null;
             await RefreshAsync();
         }
         catch (Exception)
         {
-            editor.Error = Loc.T("KeyVault.Error.SaveGrant");
+            if (IsCurrent(generation, scope) && ReferenceEquals(GrantEditor, editor))
+                editor.Error = Loc.T("KeyVault.Error.SaveGrant");
         }
         finally
         {
@@ -831,6 +879,8 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task SaveEntryAsync()
     {
         if (source is null || Editor is not { } editor || !editor.TryBuildDraft(out var draft)) return;
+        var generation = source.Generation;
+        var scope = source.ScopeIdentity;
         editor.IsSaving = true;
         Notice = null;
         try
@@ -839,13 +889,15 @@ public sealed class KeyVaultViewModel : ObservableObject
                 await source.RotateEntryAsync(rotateId, editor.ExpectedVersion, editor.ExpectedSecretVersion, draft, CancellationToken.None);
             else
                 await source.SaveEntryAsync(draft, editor.EntryId, editor.ExpectedVersion, CancellationToken.None);
+            if (!IsCurrent(generation, scope) || !ReferenceEquals(Editor, editor)) return;
             editor.ClearSensitive();
             DiscardEditor();
             await RefreshAsync();
         }
         catch (Exception)
         {
-            editor.Error = Loc.T("KeyVault.Error.Save");
+            if (IsCurrent(generation, scope) && ReferenceEquals(Editor, editor))
+                editor.Error = Loc.T("KeyVault.Error.Save");
         }
         finally
         {
@@ -856,66 +908,78 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task ApproveAsync()
     {
         if (source is null || SelectedEntry is not { } entry) return;
+        var generation = source.Generation;
+        var scope = source.ScopeIdentity;
         IsBusy = true;
         try
         {
             await source.ApproveEntryAsync(entry.EntryId, entry.Version, CancellationToken.None);
+            if (!IsCurrent(generation, scope)) return;
             await RefreshAsync();
         }
         catch (Exception)
         {
-            Notice = Loc.T("KeyVault.Error.Approve");
+            if (IsCurrent(generation, scope)) Notice = Loc.T("KeyVault.Error.Approve");
         }
         finally
         {
-            IsBusy = false;
+            if (IsCurrent(generation, scope)) IsBusy = false;
         }
     }
 
     internal async Task RevokeAsync()
     {
         if (source is null || SelectedEntry is not { } entry) return;
+        var generation = source.Generation;
+        var scope = source.ScopeIdentity;
         IsBusy = true;
         try
         {
             await source.RevokeEntryAsync(entry.EntryId, entry.Version, "user_revoked", CancellationToken.None);
+            if (!IsCurrent(generation, scope)) return;
             await RefreshAsync();
         }
         catch (Exception)
         {
-            Notice = Loc.T("KeyVault.Error.Revoke");
+            if (IsCurrent(generation, scope)) Notice = Loc.T("KeyVault.Error.Revoke");
         }
         finally
         {
-            IsBusy = false;
+            if (IsCurrent(generation, scope)) IsBusy = false;
         }
     }
 
     internal async Task RevokeGrantAsync(KeyVaultGrantItem grant)
     {
         if (source is null) return;
+        var generation = source.Generation;
+        var scope = source.ScopeIdentity;
         try
         {
             await source.RevokeGrantAsync(grant.EntryId, grant.GrantId, grant.Version, CancellationToken.None);
+            if (!IsCurrent(generation, scope)) return;
             await RefreshAsync();
         }
         catch (Exception)
         {
-            Notice = Loc.T("KeyVault.Error.RevokeGrant");
+            if (IsCurrent(generation, scope)) Notice = Loc.T("KeyVault.Error.RevokeGrant");
         }
     }
 
     internal async Task RevokeLeaseAsync(KeyVaultUsageItem usage)
     {
         if (source is null) return;
+        var generation = source.Generation;
+        var scope = source.ScopeIdentity;
         try
         {
             await source.RevokeLeaseAsync(usage.UsageId, CancellationToken.None);
+            if (!IsCurrent(generation, scope)) return;
             await RefreshAsync();
         }
         catch (Exception)
         {
-            Notice = Loc.T("KeyVault.Error.RevokeLease");
+            if (IsCurrent(generation, scope)) Notice = Loc.T("KeyVault.Error.RevokeLease");
         }
     }
 }
