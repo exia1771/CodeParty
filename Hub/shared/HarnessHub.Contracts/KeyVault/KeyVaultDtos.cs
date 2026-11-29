@@ -13,10 +13,23 @@ public static class KeyVaultContract
     public const int MaxDescriptionChars = 1000;
     public const int MaxNoteChars = 240;
     public const int MaxPurposeChars = 80;
+    public const int MaxSiteDomainChars = 253;
+    public const int MaxSiteOriginChars = 270;
     public const int MaxSecretChars = 16_384;
     public const int DefaultLeaseSeconds = 60;
     public const int MinLeaseSeconds = 5;
     public const int MaxLeaseSeconds = 300;
+}
+
+public static class KeyVaultEntryCategories
+{
+    public const string General = "general";
+    public const string WebsiteAccount = "website_account";
+}
+
+public static class KeyVaultWebsitePurposes
+{
+    public const string BrowserLogin = "browser_login";
 }
 
 public static class KeyVaultCredentialKinds
@@ -189,6 +202,9 @@ public sealed record KeyVaultGrantView
     [JsonPropertyName("consumer_key")]
     public string? ConsumerKey { get; init; }
 
+    [JsonPropertyName("site_origin")]
+    public string? SiteOrigin { get; init; }
+
     [JsonPropertyName("note")]
     public string? Note { get; init; }
 
@@ -229,6 +245,15 @@ public sealed record KeyVaultEntryView
     [JsonPropertyName("kind")]
     public required string Kind { get; init; }
 
+    [JsonPropertyName("category")]
+    public string Category { get; init; } = KeyVaultEntryCategories.General;
+
+    [JsonPropertyName("site_domain")]
+    public string? SiteDomain { get; init; }
+
+    [JsonPropertyName("site_origin")]
+    public string? SiteOrigin { get; init; }
+
     [JsonPropertyName("owner_kind")]
     public required string OwnerKind { get; init; }
 
@@ -268,6 +293,9 @@ public sealed record KeyVaultEntryView
     [JsonPropertyName("secret_hint")]
     public string? SecretHint { get; init; }
 
+    [JsonPropertyName("username_hint")]
+    public string? UsernameHint { get; init; }
+
     [JsonPropertyName("consumable")]
     public required bool Consumable { get; init; }
 
@@ -294,6 +322,9 @@ public sealed record KeyVaultEntryView
 
     [JsonPropertyName("revoked_at")]
     public DateTimeOffset? RevokedAt { get; init; }
+
+    [JsonPropertyName("last_used_at")]
+    public DateTimeOffset? LastUsedAt { get; init; }
 }
 
 public sealed record KeyVaultUsageRecordView
@@ -309,6 +340,15 @@ public sealed record KeyVaultUsageRecordView
 
     [JsonPropertyName("kind")]
     public required string Kind { get; init; }
+
+    [JsonPropertyName("category")]
+    public string Category { get; init; } = KeyVaultEntryCategories.General;
+
+    [JsonPropertyName("site_domain")]
+    public string? SiteDomain { get; init; }
+
+    [JsonPropertyName("site_origin")]
+    public string? SiteOrigin { get; init; }
 
     [JsonPropertyName("grant_id")]
     public Guid? GrantId { get; init; }
@@ -380,6 +420,15 @@ public sealed record KeyVaultAccessLogView
     [JsonPropertyName("entry_display_name_snapshot")]
     public required string EntryDisplayNameSnapshot { get; init; }
 
+    [JsonPropertyName("category")]
+    public string Category { get; init; } = KeyVaultEntryCategories.General;
+
+    [JsonPropertyName("site_domain_snapshot")]
+    public string? SiteDomainSnapshot { get; init; }
+
+    [JsonPropertyName("site_origin_snapshot")]
+    public string? SiteOriginSnapshot { get; init; }
+
     [JsonPropertyName("grant_id")]
     public Guid? GrantId { get; init; }
 
@@ -426,6 +475,43 @@ public sealed record KeyVaultAccessLogView
     public required DateTimeOffset OccurredAt { get; init; }
 }
 
+/// <summary>Browser-password-manager style grouping for website_account entries sharing a canonical domain.</summary>
+public sealed record KeyVaultWebsiteDomainGroupView
+{
+    [JsonPropertyName("site_domain")]
+    public required string SiteDomain { get; init; }
+
+    [JsonPropertyName("origins")]
+    public required IReadOnlyList<string> Origins { get; init; }
+
+    [JsonPropertyName("total_accounts")]
+    public required int TotalAccounts { get; init; }
+
+    [JsonPropertyName("active_accounts")]
+    public required int ActiveAccounts { get; init; }
+
+    [JsonPropertyName("pending_approval_accounts")]
+    public required int PendingApprovalAccounts { get; init; }
+
+    [JsonPropertyName("revoked_accounts")]
+    public required int RevokedAccounts { get; init; }
+
+    [JsonPropertyName("granted_friends_count")]
+    public required int GrantedFriendsCount { get; init; }
+
+    [JsonPropertyName("active_lease_count")]
+    public required int ActiveLeaseCount { get; init; }
+
+    [JsonPropertyName("entry_ids")]
+    public required IReadOnlyList<Guid> EntryIds { get; init; }
+
+    [JsonPropertyName("latest_updated_at")]
+    public required DateTimeOffset LatestUpdatedAt { get; init; }
+
+    [JsonPropertyName("latest_used_at")]
+    public DateTimeOffset? LatestUsedAt { get; init; }
+}
+
 public sealed record KeyVaultCatalogView
 {
     [JsonPropertyName("consumers")]
@@ -436,6 +522,9 @@ public sealed record KeyVaultCatalogView
 
     [JsonPropertyName("active_sessions")]
     public required IReadOnlyList<KeyVaultUsageRecordView> ActiveSessions { get; init; }
+
+    [JsonPropertyName("website_domains")]
+    public IReadOnlyList<KeyVaultWebsiteDomainGroupView> WebsiteDomains { get; init; } = Array.Empty<KeyVaultWebsiteDomainGroupView>();
 }
 
 public sealed record KeyVaultFriendCatalogView
@@ -445,6 +534,9 @@ public sealed record KeyVaultFriendCatalogView
 
     [JsonPropertyName("entries")]
     public required IReadOnlyList<KeyVaultEntryView> Entries { get; init; }
+
+    [JsonPropertyName("website_domains")]
+    public IReadOnlyList<KeyVaultWebsiteDomainGroupView> WebsiteDomains { get; init; } = Array.Empty<KeyVaultWebsiteDomainGroupView>();
 }
 
 public sealed record CreateKeyVaultEntryCommand
@@ -457,6 +549,15 @@ public sealed record CreateKeyVaultEntryCommand
 
     [JsonPropertyName("kind")]
     public required string Kind { get; init; }
+
+    [JsonPropertyName("category")]
+    public string? Category { get; init; }
+
+    [JsonPropertyName("site_domain")]
+    public string? SiteDomain { get; init; }
+
+    [JsonPropertyName("site_origin")]
+    public string? SiteOrigin { get; init; }
 
     [JsonPropertyName("description")]
     public string? Description { get; init; }
@@ -486,6 +587,12 @@ public sealed record UpdateKeyVaultEntryCommand
 
     [JsonPropertyName("account_label")]
     public string? AccountLabel { get; init; }
+
+    [JsonPropertyName("site_domain")]
+    public string? SiteDomain { get; init; }
+
+    [JsonPropertyName("site_origin")]
+    public string? SiteOrigin { get; init; }
 
     [JsonPropertyName("description")]
     public string? Description { get; init; }
@@ -584,6 +691,9 @@ public sealed record SaveKeyVaultGrantCommand
     [JsonPropertyName("consumer_key")]
     public string? ConsumerKey { get; init; }
 
+    [JsonPropertyName("site_origin")]
+    public string? SiteOrigin { get; init; }
+
     [JsonPropertyName("note")]
     public string? Note { get; init; }
 
@@ -619,6 +729,15 @@ public sealed record KeyVaultAuditQuery
 
     [JsonPropertyName("branch_id")]
     public Guid? BranchId { get; init; }
+
+    [JsonPropertyName("category")]
+    public string? Category { get; init; }
+
+    [JsonPropertyName("site_domain")]
+    public string? SiteDomain { get; init; }
+
+    [JsonPropertyName("site_origin")]
+    public string? SiteOrigin { get; init; }
 
     [JsonPropertyName("status")]
     public string? Status { get; init; }

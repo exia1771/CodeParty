@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using HarnessHub.Application.Diagnostics;
@@ -8,6 +9,7 @@ using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Interactions;
+using HarnessHub.Contracts.KeyVault;
 using HarnessHub.Contracts.Localization;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
@@ -31,30 +33,53 @@ internal static class ApiResults
         [typeof(ReceiverQuotaMeter)] = ["label_key", "label_subject"]
     };
 
-    private static readonly JsonSerializerOptions LegacyDisplayMetadataApiOptions = new(HarnessJson.Options)
+    internal static readonly IReadOnlyDictionary<Type, string[]> KeyVaultWebsiteAccountFields = new Dictionary<Type, string[]>
     {
-        TypeInfoResolver = new DefaultJsonTypeInfoResolver
-        {
-            Modifiers =
-            {
-                info => OmitReceiverDisplayMetadata(info)
-            }
-        }
+        [typeof(KeyVaultCatalogView)] = ["website_domains"],
+        [typeof(KeyVaultFriendCatalogView)] = ["website_domains"],
+        [typeof(KeyVaultEntryView)] = ["category", "site_domain", "site_origin", "username_hint", "last_used_at"],
+        [typeof(KeyVaultGrantView)] = ["site_origin"],
+        [typeof(KeyVaultUsageRecordView)] = ["category", "site_domain", "site_origin"],
+        [typeof(KeyVaultAccessLogView)] = ["category", "site_domain_snapshot", "site_origin_snapshot"]
     };
 
-    internal static void OmitReceiverDisplayMetadata(JsonTypeInfo info)
+    private static readonly ConcurrentDictionary<(bool DisplayMetadata, bool WebsiteAccounts), JsonSerializerOptions> ApiJsonOptionsCache = new();
+
+    internal static void OmitFields(JsonTypeInfo info, IReadOnlyDictionary<Type, string[]> fieldsByType)
     {
-        if (!ReceiverDisplayMetadataFields.TryGetValue(info.Type, out var fields)) return;
+        if (!fieldsByType.TryGetValue(info.Type, out var fields)) return;
         for (var index = info.Properties.Count - 1; index >= 0; index--)
         {
             if (fields.Contains(info.Properties[index].Name, StringComparer.Ordinal)) info.Properties.RemoveAt(index);
         }
     }
 
-    internal static JsonSerializerOptions ApiJsonOptions(HttpContext context) =>
-        context.Request.Headers[DesktopProtocol.ReceiverDisplayMetadataHeader] == DesktopProtocol.Version
-            ? HarnessJson.Options
-            : LegacyDisplayMetadataApiOptions;
+    internal static void OmitReceiverDisplayMetadata(JsonTypeInfo info) =>
+        OmitFields(info, ReceiverDisplayMetadataFields);
+
+    internal static void OmitKeyVaultWebsiteAccounts(JsonTypeInfo info) =>
+        OmitFields(info, KeyVaultWebsiteAccountFields);
+
+    internal static JsonSerializerOptions ApiJsonOptions(HttpContext context)
+    {
+        var displayMetadata = context.Request.Headers[DesktopProtocol.ReceiverDisplayMetadataHeader] == DesktopProtocol.Version;
+        var websiteAccounts = context.Request.Headers[DesktopProtocol.KeyVaultWebsiteAccountsHeader] == DesktopProtocol.Version;
+        if (displayMetadata && websiteAccounts) return HarnessJson.Options;
+        return ApiJsonOptionsCache.GetOrAdd((displayMetadata, websiteAccounts), static key => new JsonSerializerOptions(HarnessJson.Options)
+        {
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver
+            {
+                Modifiers =
+                {
+                    info =>
+                    {
+                        if (!key.DisplayMetadata) OmitReceiverDisplayMetadata(info);
+                        if (!key.WebsiteAccounts) OmitKeyVaultWebsiteAccounts(info);
+                    }
+                }
+            }
+        });
+    }
 
     private static string? ResolveLanguage(HttpContext context) =>
         RequestLanguageContext.Current ?? HarnessLanguage.ParseAcceptLanguage(context.Request.Headers.AcceptLanguage.ToString());

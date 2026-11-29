@@ -33,6 +33,7 @@ public static class DesktopProtocol
     public const string ReceiverDisplayMetadataHeader = "X-HarnessHub-Receiver-Display-Metadata";
     public const string DecisionRuleTargetsHeader = "X-HarnessHub-Decision-Rule-Targets";
     public const string KeyVaultHeader = "X-HarnessHub-Key-Vault";
+    public const string KeyVaultWebsiteAccountsHeader = "X-HarnessHub-Key-Vault-Website-Accounts";
     public const string UpdatesVersion = "1";
     public const string ModelServiceTiersVersion = "1";
 

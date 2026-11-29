@@ -36,3 +36,25 @@
   - 仅在受信任消费者边界发起实际消费时才写入 `key_vault_usage_logs`（`in_use` → `succeeded` / `failed` / `revoked` / `expired`），并对未授权/purpose 不匹配/作用域不符/无真实消费者/已撤销/过期等拒绝动作独立记录 `denied` 及原因码。
 - **不可变固定审计 vs 可编辑说明**：`key_vault_audit_logs` 保存事件发生时的固定动作摘要（`fixed_summary`）与快照字段；后续修改条目 `display_name`、`description` 或 `account_label` 不改写已发生的历史固定日志。所有记录与脱敏备注均禁止落盘秘密明文、Authorization 头或敏感请求体。
 - **元数据与备注防误填校验（及能力边界）**：创建、更新、审核、授权、轮换、撤销与消费请求会在入库前拒绝已知秘密明文（含本次提交及条目当前已存秘密）及常见凭据模式（`Bearer`/`Basic`、`Authorization`/`X-Api-Key` 头、敏感查询参数、`hht.`/`hhc.`/`hhr_`/`ghp_`/`gho_`/`github_pat_`/`xoxb-`/`xoxp-`/`sk-`/`AIza`/`AKIA`/PEM 私钥等），且错误响应绝不回显被拒文本或秘密内容。**局限性说明**：正则与已知值比对无法穷尽所有未知格式的自由文本，因此不能绝对保证任意未识别字符序列中不含秘密；调用方仍须确保 `display_name`、`account_label`、`description`、`allowed_purposes` 与 `note`/`reason` 仅填写非敏感信息。
+
+## 4. 网站账号（Browser Use 专用分类与明确 HTTPS 起源绑定）
+
+为桌面「全部设置 → Key Vault → 网站账号」提供类似浏览器密码管理器的域名归类、多专用账号管理、只写加密存储、显式网站授权范围与审计追踪；兼容既有 `general` 条目且不新增秘密读取或无人值守登录入口。
+
+- **能力协商与向后兼容**：
+  - 请求头 `X-HarnessHub-Key-Vault-Website-Accounts: 1`（`DesktopProtocol.KeyVaultWebsiteAccountsHeader`），与 `X-HarnessHub-Key-Vault: 1` 协同工作。
+  - 携带该头时 `/desktop/v1/connection` 与 `/api/v1/meta` 的 `entries.key_vault_website_accounts` 返回 `true`，且列表、条目、授权、历史及审计 DTO 包含 `category`、`site_domain`、`site_origin`、`username_hint`、`last_used_at`、`website_domains`（含 `latest_used_at`）、`site_domain_snapshot`、`site_origin_snapshot`；未携带该头的旧端省略全部新增字段，确保严格 JSON 反序列化兼容。
+- **分类与域名/起源模型**：
+  - 条目分类 `category` ∈ `{ "general", "website_account" }`；既有无网站绑定的 `token`、`api_key`、`username_password` 旧条目默认为 `general`（`site_domain = null`、`site_origin = null`），迁移后保留原有密文 `secret_version` 与管理/授权能力，不得为其附加网站起源。
+  - `website_account` 条目强制为 `kind = "username_password"`，只写加密存储真实 `username` 与 `password`：
+    - `account_label` 对 `website_account` 为**必填**且非敏感区分标签（`1..120` 字符），**在同一归一化 `site_domain` 下忽略大小写唯一**（重复按 `422 VALIDATION_ERROR` 拒绝），禁止填入真实用户名或密码明文；`general` 旧条目保持 `account_label` 可选且无唯一性约束。
+    - `username_hint` 为写入或轮换 `username` 时生成的不可逆固定掩码提示（例如 `a••••@••••`、`o••••1` 或短值 `••••`），仅持久化于条目元数据并在桌面端返回；**绝不**在好友端暴露 `username_hint`、原始用户名或密文。
+    - `last_used_at` 与域名分组 `latest_used_at` 仅统计非 `denied` 的实际消费会话时间（无实际消费记录时为 `null`）；好友列表与元数据读取绝不推进 `last_used_at`。
+  - **明确 HTTPS 起源绑定（`site_origin` + `site_domain`）**：
+    - `site_origin` 必须为规范 HTTPS 起源（`https://<ascii-host>[:port]`）：仅允许 `https` 协议，域名经 IDN 转 ASCII 小写，剥离默认 `:443` 端口，禁止通配符（`*`）、路径、查询串、片段、userinfo（`@`）、反斜杠、控制字符、空白、显式 `:80` 端口、裸 IPv4/IPv6 字面量、`localhost` 与 `.local`/`.localhost`/`.internal`/`.home.arpa` 本地域名，长度 `<= 270`。
+    - `site_domain` 为归一化小写 ASCII 域名主机（`<= 253` 字符）；若调用方显式提交 `site_domain`，必须与 `site_origin` 的解析主机精确一致，否则按 `VALIDATION_ERROR`（422）拒绝。
+    - 同一 `site_domain` / `site_origin` 下允许共存多个专用账号（通过 `display_name`、可选非敏感 `account_label` 与 `entry_id` 区分）。桌面 `KeyVaultCatalogView.website_domains` 与好友 `KeyVaultFriendCatalogView.website_domains` 按 `site_domain` 汇总，且好友侧**仅统计当前会话已授权或自建待审可见的条目**，不泄露同域名未授权账号的存在性或数量。
+- **起源绑定授权与变更隔离**：
+  - 为 `website_account` 创建或更新 `KeyVaultGrant` 时，推荐用途常量为 `browser_login`（`KeyVaultWebsitePurposes.BrowserLogin`），且授权记录必须锁定到条目当前的 `site_origin`（若提交 `site_origin` 参数，必须与 `entry.site_origin` 规范等价，跨起源输入一律拒绝；为 `general` 条目授权时禁止传入 `site_origin`）。
+  - 管理员编辑 `website_account` 修改 `site_origin` 时，服务端原子吊销该条目既有全部活跃授权（`grant_revoked`）与活跃租约（`site_origin_changed`），防止旧起源授权静默迁移到新网站。好友维护自建 `pending_approval` 条目元数据时不可更改 `category` 或 `site_origin`。
+  - 使用记录（`KeyVaultUsageAudit`）与审计日志（`KeyVaultAuditLog`）持久化不可变快照 `category_snapshot`、`site_domain_snapshot`、`site_origin_snapshot`，支持按 `category` / `site_domain` / `site_origin` 筛选历史；本阶段不暴露明文密码/Cookie 读取接口，不注册无人值守浏览器登录消费者，保持 `consumable = false`（`no_registered_consumer`）。

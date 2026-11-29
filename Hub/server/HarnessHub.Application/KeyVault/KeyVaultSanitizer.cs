@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Net;
 using System.Text.RegularExpressions;
 using HarnessHub.Application.Errors;
 using HarnessHub.Contracts.KeyVault;
@@ -7,6 +9,7 @@ namespace HarnessHub.Application.KeyVault;
 internal static partial class KeyVaultSanitizer
 {
     private static readonly char[] SecretPrefixMaskMarkers = [];
+    private static readonly IdnMapping AsciiIdn = new();
 
     [GeneratedRegex(@"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9\-._~+/=]{6,}", RegexOptions.CultureInvariant)]
     private static partial Regex AuthHeaderTokenRegex();
@@ -20,6 +23,9 @@ internal static partial class KeyVaultSanitizer
     [GeneratedRegex(@"(?i)\b(?:hht|hhc)\.[0-9a-f]{32}\.[A-Za-z0-9_\-]{12,}|\bhhr_[A-Za-z0-9_\-]{12,}|\b(?:ghp|gho|github_pat|xox[bpars])[-_][A-Za-z0-9_\-]{8,}|\b(?:sk[-_][A-Za-z0-9_\-]{8,}|AIza[A-Za-z0-9_\-]{16,}|AKIA[0-9A-Z]{16})|-----BEGIN [A-Z0-9 ]{0,24}PRIVATE KEY-----", RegexOptions.CultureInvariant)]
     private static partial Regex KnownSecretPrefixRegex();
 
+    [GeneratedRegex(@"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$", RegexOptions.CultureInvariant)]
+    private static partial Regex WebsiteDomainRegex();
+
     public static string ValidateKind(string? kind)
     {
         var normalized = kind?.Trim();
@@ -30,6 +36,161 @@ internal static partial class KeyVaultSanitizer
             KeyVaultCredentialKinds.UsernamePassword => normalized,
             _ => throw Fail.Validation("Credential kind must be token, api_key, or username_password.", "kind")
         };
+    }
+
+    public static string ValidateCategory(string? category, bool defaultToGeneral = true)
+    {
+        if (string.IsNullOrWhiteSpace(category))
+        {
+            if (defaultToGeneral) return KeyVaultEntryCategories.General;
+            throw Fail.Validation("category must be general or website_account.", "category");
+        }
+
+        var normalized = category.Trim();
+        return normalized switch
+        {
+            KeyVaultEntryCategories.General or
+            KeyVaultEntryCategories.WebsiteAccount => normalized,
+            _ => throw Fail.Validation("category must be general or website_account.", "category")
+        };
+    }
+
+    public static string NormalizeSiteDomain(string? rawDomain, string field = "site_domain")
+    {
+        if (string.IsNullOrWhiteSpace(rawDomain))
+            throw Fail.Validation($"{field} is required.", field);
+
+        var trimmed = rawDomain.Trim();
+        if (trimmed.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) ||
+            trimmed.Contains('*', StringComparison.Ordinal) ||
+            trimmed.Contains('/', StringComparison.Ordinal) ||
+            trimmed.Contains('\\', StringComparison.Ordinal) ||
+            trimmed.Contains('@', StringComparison.Ordinal) ||
+            trimmed.Contains(':', StringComparison.Ordinal) ||
+            trimmed.Contains('?', StringComparison.Ordinal) ||
+            trimmed.Contains('#', StringComparison.Ordinal))
+        {
+            throw Fail.Validation($"{field} must be a valid website domain host without scheme, port, path, or wildcards.", field);
+        }
+
+        if (ContainsSecretPattern(trimmed))
+            throw Fail.Validation("Website domain metadata must not contain credential patterns.", field);
+
+        string ascii;
+        try
+        {
+            ascii = AsciiIdn.GetAscii(trimmed).ToLowerInvariant();
+        }
+        catch (ArgumentException)
+        {
+            throw Fail.Validation($"{field} is not a valid domain host.", field);
+        }
+
+        if (ascii.Length == 0 ||
+            ascii.Length > KeyVaultContract.MaxSiteDomainChars ||
+            ascii.EndsWith('.') ||
+            IPAddress.TryParse(ascii, out _) ||
+            !WebsiteDomainRegex().IsMatch(ascii) ||
+            IsDisallowedLocalOrReservedHost(ascii) ||
+            ContainsSecretPattern(ascii))
+        {
+            throw Fail.Validation($"{field} must be a valid public/routable website domain host (IPs, localhost, and wildcards are rejected).", field);
+        }
+
+        return ascii;
+    }
+
+    public static (string SiteDomain, string SiteOrigin) NormalizeHttpsSiteOrigin(
+        string? rawOrigin,
+        string field = "site_origin")
+    {
+        if (string.IsNullOrWhiteSpace(rawOrigin))
+            throw Fail.Validation($"{field} is required.", field);
+
+        var trimmed = rawOrigin.Trim();
+        if (trimmed.Length > KeyVaultContract.MaxSiteOriginChars ||
+            trimmed.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) ||
+            trimmed.Contains('\\', StringComparison.Ordinal) ||
+            trimmed.Contains('@', StringComparison.Ordinal) ||
+            trimmed.Contains('*', StringComparison.Ordinal) ||
+            trimmed.Contains('?', StringComparison.Ordinal) ||
+            trimmed.Contains('#', StringComparison.Ordinal))
+        {
+            throw Fail.Validation($"{field} must be an exact HTTPS origin without whitespace, userinfo, query, fragment, or wildcards (e.g. https://example.com).", field);
+        }
+
+        if (ContainsSecretPattern(trimmed))
+            throw Fail.Validation("Website origin must not contain credential patterns.", field);
+
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment) ||
+            !string.Equals(uri.AbsolutePath, "/", StringComparison.Ordinal) ||
+            uri.Port <= 0 ||
+            uri.Port > 65535 ||
+            uri.Port == 80)
+        {
+            throw Fail.Validation($"{field} must be an exact HTTPS origin without path, query, or fragment (e.g. https://example.com).", field);
+        }
+
+        var rawHost = uri.Host;
+        if (string.IsNullOrEmpty(rawHost) || rawHost.StartsWith('[') || rawHost.EndsWith('.'))
+            throw Fail.Validation($"{field} must specify a valid HTTPS domain host (IP literals are not allowed).", field);
+
+        var siteDomain = NormalizeSiteDomain(string.IsNullOrEmpty(uri.IdnHost) ? rawHost : uri.IdnHost, field);
+        var siteOrigin = uri.IsDefaultPort ? $"https://{siteDomain}" : $"https://{siteDomain}:{uri.Port}";
+        if (siteOrigin.Length > KeyVaultContract.MaxSiteOriginChars || ContainsSecretPattern(siteOrigin))
+            throw Fail.Validation($"{field} exceeds allowed length or contains invalid content.", field);
+
+        return (siteDomain, siteOrigin);
+    }
+
+    public static (string? SiteDomain, string? SiteOrigin) ValidateAndNormalizeWebsiteBinding(
+        string category,
+        string kind,
+        string? rawOrigin,
+        string? rawDomain)
+    {
+        if (category == KeyVaultEntryCategories.General)
+        {
+            if (!string.IsNullOrWhiteSpace(rawOrigin))
+                throw Fail.Validation("site_origin is only allowed for website_account entries.", "site_origin");
+            if (!string.IsNullOrWhiteSpace(rawDomain))
+                throw Fail.Validation("site_domain is only allowed for website_account entries.", "site_domain");
+            return (null, null);
+        }
+
+        if (kind != KeyVaultCredentialKinds.UsernamePassword)
+            throw Fail.Validation("website_account entries must use credential kind username_password.", "kind");
+
+        var (siteDomain, siteOrigin) = NormalizeHttpsSiteOrigin(rawOrigin, "site_origin");
+        if (!string.IsNullOrWhiteSpace(rawDomain))
+        {
+            var explicitDomain = NormalizeSiteDomain(rawDomain, "site_domain");
+            if (!string.Equals(explicitDomain, siteDomain, StringComparison.Ordinal))
+                throw Fail.Validation("site_domain must match the domain host of site_origin.", "site_domain");
+        }
+
+        return (siteDomain, siteOrigin);
+    }
+
+    private static bool IsDisallowedLocalOrReservedHost(string asciiHost)
+    {
+        if (asciiHost.Equals("localhost", StringComparison.Ordinal) ||
+            asciiHost.EndsWith(".localhost", StringComparison.Ordinal) ||
+            asciiHost.EndsWith(".local", StringComparison.Ordinal) ||
+            asciiHost.EndsWith(".internal", StringComparison.Ordinal) ||
+            asciiHost.EndsWith(".home.arpa", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var lastDot = asciiHost.LastIndexOf('.');
+        if (lastDot < 0 || lastDot == asciiHost.Length - 1) return true;
+        var tld = asciiHost[(lastDot + 1)..];
+        return tld.All(char.IsAsciiDigit);
     }
 
     public static string ValidateScopeKind(string? scopeKind)
@@ -57,10 +218,15 @@ internal static partial class KeyVaultSanitizer
         return normalized;
     }
 
-    public static string? NormalizeAccountLabel(string? value)
+    public static string? NormalizeAccountLabel(string? value, bool required = false)
     {
         var normalized = value?.Trim();
-        if (string.IsNullOrEmpty(normalized)) return null;
+        if (string.IsNullOrEmpty(normalized))
+        {
+            if (required)
+                throw Fail.Validation("account_label is required for website_account entries.", "account_label");
+            return null;
+        }
         if (normalized.Length > KeyVaultContract.MaxAccountLabelChars || normalized.Any(char.IsControl))
         {
             throw Fail.Validation(
@@ -172,8 +338,14 @@ internal static partial class KeyVaultSanitizer
 
     private static string RedactSpan(string input, ReadOnlySpan<char> secret)
     {
-        if (secret.IsEmpty || secret.Length < 4 || string.IsNullOrEmpty(input)) return input;
+        if (secret.IsEmpty || string.IsNullOrEmpty(input)) return input;
         var span = input.AsSpan();
+        if (secret.Length < 4)
+        {
+            return span.Trim().Equals(secret.Trim(), StringComparison.OrdinalIgnoreCase)
+                ? "[REDACTED]"
+                : input;
+        }
         var idx = span.IndexOf(secret, StringComparison.OrdinalIgnoreCase);
         if (idx < 0) return input;
 
@@ -229,7 +401,9 @@ internal static partial class KeyVaultSanitizer
         string? description = null,
         IReadOnlyList<string>? purposes = null,
         string? noteOrReason = null,
-        string noteFieldName = "note")
+        string noteFieldName = "note",
+        string? siteDomain = null,
+        string? siteOrigin = null)
     {
         var secrets = knownSecrets?
             .Where(s => !string.IsNullOrEmpty(s))
@@ -241,6 +415,8 @@ internal static partial class KeyVaultSanitizer
         RejectIfContainsSecretOrPattern(displayName, "display_name", secrets);
         RejectIfContainsSecretOrPattern(accountLabel, "account_label", secrets);
         RejectIfContainsSecretOrPattern(description, "description", secrets);
+        RejectIfContainsSecretOrPattern(siteDomain, "site_domain", secrets);
+        RejectIfContainsSecretOrPattern(siteOrigin, "site_origin", secrets);
         if (purposes is not null)
         {
             foreach (var purpose in purposes)
@@ -284,6 +460,24 @@ internal static partial class KeyVaultSanitizer
         KeyVaultCredentialKinds.UsernamePassword => hasUsername && hasPassword ? "••••••••" : null,
         _ => null
     };
+
+    public static string? ComputeUsernameHint(string? username)
+    {
+        if (string.IsNullOrWhiteSpace(username)) return null;
+        var trimmed = username.Trim();
+        if (trimmed.Length < 4) return "••••";
+
+        var atIndex = trimmed.IndexOf('@');
+        if (atIndex > 0 && atIndex < trimmed.Length - 1 && trimmed.IndexOf('@', atIndex + 1) < 0)
+        {
+            var local = trimmed[..atIndex];
+            return local.Length >= 2 ? $"{local[0]}••••@••••" : "••••@••••";
+        }
+
+        return trimmed.Length >= 6
+            ? $"{trimmed[0]}••••{trimmed[^1]}"
+            : $"{trimmed[0]}••••";
+    }
 
     private static string? MaskTokenHint(string? value)
     {

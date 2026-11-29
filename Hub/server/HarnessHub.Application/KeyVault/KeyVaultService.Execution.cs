@@ -46,7 +46,10 @@ public sealed partial class KeyVaultService
                         "Active lease expired prior to administrator termination.",
                         null,
                         KeyVaultUsageStatuses.Expired,
-                        context.Now));
+                        context.Now,
+                        usage.CategorySnapshot,
+                        usage.SiteDomainSnapshot,
+                        usage.SiteOriginSnapshot));
                     throw new BusinessException(BusinessErrorCodes.KeyVaultLeaseExpired, "The usage lease has already expired.");
                 }
 
@@ -79,7 +82,10 @@ public sealed partial class KeyVaultService
                     "Administrator terminated active Key Vault lease.",
                     note,
                     KeyVaultUsageStatuses.Revoked,
-                    context.Now));
+                    context.Now,
+                    usage.CategorySnapshot,
+                    usage.SiteDomainSnapshot,
+                    usage.SiteOriginSnapshot));
 
                 var agentNames = LoadAgentNames(context.Session, new[] { usage.AgentId });
                 var projectNames = LoadProjectNames(context.Session, new[] { usage.ProjectId });
@@ -184,7 +190,7 @@ public sealed partial class KeyVaultService
             var candidateGrants = session.Query<KeyVaultGrant>()
                 .Where(g => g.EntryId == entry.Id && g.AgentId == agentId)
                 .ToList();
-            var (matchedGrant, denialCode) = MatchGrant(candidateGrants, consumerKey, purpose, caller.Project?.Id, caller.EffectiveBranchId, startedAt);
+            var (matchedGrant, denialCode) = MatchGrant(candidateGrants, entry.Category, entry.SiteOrigin, consumerKey, purpose, caller.Project?.Id, caller.EffectiveBranchId, startedAt);
             if (matchedGrant is null)
             {
                 await PersistDeniedAsync(session, entry, caller, membershipId, candidateGrants.FirstOrDefault()?.Id,
@@ -209,7 +215,8 @@ public sealed partial class KeyVaultService
                     usageId, entry.Id, entry.DisplayName, entry.Kind, matchedGrant.Id, entry.SecretVersion,
                     consumerKey, agentId, agentNameSnapshot, membershipId, connectorId,
                     request.ProjectId, caller.Project?.Name, branchId, request.NativeSessionRef,
-                    purpose, noteSanitized, startedAt, expiresAt);
+                    purpose, noteSanitized, startedAt, expiresAt,
+                    entry.Category, entry.SiteDomain, entry.SiteOrigin);
                 failedUsage.MarkFailed("secret_unreadable", startedAt);
                 session.Add(failedUsage);
                 session.Add(KeyVaultAuditLog.Create(
@@ -217,7 +224,8 @@ public sealed partial class KeyVaultService
                     KeyVaultAuditActions.UsageFailed, KeyVaultOwnerKinds.Agent, agentId, agentNameSnapshot,
                     agentId, agentNameSnapshot, request.ProjectId, branchId, purpose,
                     $"Credential consumption failed for '{agentNameSnapshot}': stored secret is unreadable.",
-                    noteSanitized, KeyVaultUsageStatuses.Failed, startedAt));
+                    noteSanitized, KeyVaultUsageStatuses.Failed, startedAt,
+                    entry.Category, entry.SiteDomain, entry.SiteOrigin));
                 await session.SaveChangesAsync(cancellationToken);
                 await session.CommitAsync(cancellationToken);
                 throw;
@@ -239,14 +247,16 @@ public sealed partial class KeyVaultService
                 usageId, entry.Id, entry.DisplayName, entry.Kind, matchedGrant.Id, entry.SecretVersion,
                 consumerKey, agentId, agentNameSnapshot, membershipId, connectorId,
                 request.ProjectId, caller.Project?.Name, branchId, request.NativeSessionRef,
-                purpose, noteSanitized, startedAt, expiresAt);
+                purpose, noteSanitized, startedAt, expiresAt,
+                entry.Category, entry.SiteDomain, entry.SiteOrigin);
             session.Add(inUse);
             session.Add(KeyVaultAuditLog.Create(
                 Guid.NewGuid(), entry.Id, entry.DisplayName, matchedGrant.Id, usageId,
                 KeyVaultAuditActions.UsageStarted, KeyVaultOwnerKinds.Agent, agentId, agentNameSnapshot,
                 agentId, agentNameSnapshot, request.ProjectId, branchId, purpose,
                 $"Friend '{agentNameSnapshot}' started Key Vault consumption via '{consumerKey}' for '{purpose}'.",
-                noteSanitized, KeyVaultUsageStatuses.InUse, startedAt));
+                noteSanitized, KeyVaultUsageStatuses.InUse, startedAt,
+                entry.Category, entry.SiteDomain, entry.SiteOrigin));
 
             await session.SaveChangesAsync(cancellationToken);
             await session.CommitAsync(cancellationToken);
@@ -342,7 +352,8 @@ public sealed partial class KeyVaultService
                 KeyVaultAuditActions.UsageExpired, KeyVaultActorKinds.System, null, null,
                 usage.AgentId, usage.AgentDisplayNameSnapshot, usage.ProjectId, usage.BranchId, usage.Purpose,
                 $"Key Vault lease expired before completion for '{usage.AgentDisplayNameSnapshot}'.",
-                usage.SanitizedNote, KeyVaultUsageStatuses.Expired, finishedAt));
+                usage.SanitizedNote, KeyVaultUsageStatuses.Expired, finishedAt,
+                usage.CategorySnapshot, usage.SiteDomainSnapshot, usage.SiteOriginSnapshot));
             await session.SaveChangesAsync(cancellationToken);
             await session.CommitAsync(cancellationToken);
             return KeyVaultUsageStatuses.Expired;
@@ -356,7 +367,8 @@ public sealed partial class KeyVaultService
                 KeyVaultAuditActions.UsageSucceeded, KeyVaultOwnerKinds.Agent, usage.AgentId, usage.AgentDisplayNameSnapshot,
                 usage.AgentId, usage.AgentDisplayNameSnapshot, usage.ProjectId, usage.BranchId, usage.Purpose,
                 $"Key Vault consumption succeeded for '{usage.AgentDisplayNameSnapshot}' ({usage.Purpose}).",
-                usage.SanitizedNote, KeyVaultUsageStatuses.Succeeded, finishedAt));
+                usage.SanitizedNote, KeyVaultUsageStatuses.Succeeded, finishedAt,
+                usage.CategorySnapshot, usage.SiteDomainSnapshot, usage.SiteOriginSnapshot));
         }
         else
         {
@@ -367,7 +379,8 @@ public sealed partial class KeyVaultService
                 KeyVaultAuditActions.UsageFailed, KeyVaultOwnerKinds.Agent, usage.AgentId, usage.AgentDisplayNameSnapshot,
                 usage.AgentId, usage.AgentDisplayNameSnapshot, usage.ProjectId, usage.BranchId, usage.Purpose,
                 $"Key Vault consumption failed for '{usage.AgentDisplayNameSnapshot}' ({normalizedCode}).",
-                usage.SanitizedNote, KeyVaultUsageStatuses.Failed, finishedAt));
+                usage.SanitizedNote, KeyVaultUsageStatuses.Failed, finishedAt,
+                usage.CategorySnapshot, usage.SiteDomainSnapshot, usage.SiteOriginSnapshot));
         }
 
         await session.SaveChangesAsync(cancellationToken);
@@ -420,6 +433,8 @@ public sealed partial class KeyVaultService
 
     private static (KeyVaultGrant? Grant, string DenialCode) MatchGrant(
         IReadOnlyList<KeyVaultGrant> grants,
+        string entryCategory,
+        string? entrySiteOrigin,
         string consumerKey,
         string purpose,
         Guid? projectId,
@@ -430,6 +445,7 @@ public sealed partial class KeyVaultService
 
         var hasActive = false;
         var sawExpired = false;
+        var sawOriginMismatch = false;
         var sawScopeMismatch = false;
         var sawConsumerMismatch = false;
         var sawPurposeMismatch = false;
@@ -439,6 +455,10 @@ public sealed partial class KeyVaultService
             if (grant.Status != KeyVaultGrantStatuses.Active) continue;
             if (grant.ExpiresAt is { } exp && exp <= now) { sawExpired = true; continue; }
             hasActive = true;
+
+            if (entryCategory == KeyVaultEntryCategories.WebsiteAccount &&
+                !string.Equals(grant.SiteOrigin, entrySiteOrigin, StringComparison.Ordinal))
+            { sawOriginMismatch = true; continue; }
 
             var scopeOk = grant.ScopeKind switch
             {
@@ -459,6 +479,7 @@ public sealed partial class KeyVaultService
         }
 
         if (!hasActive) return (null, sawExpired ? "grant_expired" : "grant_revoked");
+        if (sawOriginMismatch) return (null, "site_origin_mismatch");
         if (sawPurposeMismatch) return (null, "purpose_mismatch");
         if (sawConsumerMismatch) return (null, "consumer_mismatch");
         if (sawScopeMismatch) return (null, "scope_denied");
@@ -499,7 +520,10 @@ public sealed partial class KeyVaultService
             purpose,
             sanitizedNote,
             outcomeCode,
-            now);
+            now,
+            entry.Category,
+            entry.SiteDomain,
+            entry.SiteOrigin);
         session.Add(usage);
         session.Add(KeyVaultAuditLog.Create(
             Guid.NewGuid(),
@@ -519,7 +543,10 @@ public sealed partial class KeyVaultService
             $"Denied Key Vault consumption for '{caller.Agent.Name}' ({outcomeCode}).",
             sanitizedNote,
             KeyVaultUsageStatuses.Denied,
-            now));
+            now,
+            entry.Category,
+            entry.SiteDomain,
+            entry.SiteOrigin));
         await session.SaveChangesAsync(cancellationToken);
         await session.CommitAsync(cancellationToken);
     }
@@ -530,19 +557,20 @@ public sealed partial class KeyVaultService
             .Where(g => g.AgentId == agentId && g.Status == KeyVaultGrantStatuses.Active)
             .ToList();
         var entries = grants.Select(g => g.EntryId).Distinct().ToList();
-        var entryNames = entries.Count == 0
-            ? new Dictionary<Guid, string>()
+        var entryInfo = entries.Count == 0
+            ? new Dictionary<Guid, KeyVaultEntry>()
             : session.QueryNoTracking<KeyVaultEntry>()
                 .Where(e => entries.Contains(e.Id))
-                .ToDictionary(e => e.Id, e => e.DisplayName);
+                .ToDictionary(e => e.Id);
 
         foreach (var grant in grants)
         {
             grant.Revoke(now);
+            entryInfo.TryGetValue(grant.EntryId, out var grantedEntry);
             session.Add(KeyVaultAuditLog.Create(
                 Guid.NewGuid(),
                 grant.EntryId,
-                entryNames.GetValueOrDefault(grant.EntryId, string.Empty),
+                grantedEntry?.DisplayName ?? string.Empty,
                 grant.Id,
                 usageId: null,
                 KeyVaultAuditActions.GrantRevoked,
@@ -557,7 +585,10 @@ public sealed partial class KeyVaultService
                 "Revoked Key Vault grant after friend archival.",
                 null,
                 KeyVaultGrantStatuses.Revoked,
-                now));
+                now,
+                grantedEntry?.Category ?? KeyVaultEntryCategories.General,
+                grantedEntry?.SiteDomain,
+                grant.SiteOrigin ?? grantedEntry?.SiteOrigin));
         }
 
         var leases = session.Query<KeyVaultUsageLog>()
@@ -590,7 +621,8 @@ public sealed partial class KeyVaultService
                 KeyVaultAuditActions.UsageExpired, KeyVaultActorKinds.System, null, null,
                 lease.AgentId, lease.AgentDisplayNameSnapshot, lease.ProjectId, lease.BranchId, lease.Purpose,
                 "Active Key Vault lease expired prior to identity revocation.",
-                lease.SanitizedNote, KeyVaultUsageStatuses.Expired, now));
+                lease.SanitizedNote, KeyVaultUsageStatuses.Expired, now,
+                lease.CategorySnapshot, lease.SiteDomainSnapshot, lease.SiteOriginSnapshot));
         }
         else
         {
@@ -600,7 +632,8 @@ public sealed partial class KeyVaultService
                 KeyVaultAuditActions.UsageRevoked, KeyVaultActorKinds.System, null, null,
                 lease.AgentId, lease.AgentDisplayNameSnapshot, lease.ProjectId, lease.BranchId, lease.Purpose,
                 $"Terminated active Key Vault lease ({reasonCode}).",
-                lease.SanitizedNote, KeyVaultUsageStatuses.Revoked, now));
+                lease.SanitizedNote, KeyVaultUsageStatuses.Revoked, now,
+                lease.CategorySnapshot, lease.SiteDomainSnapshot, lease.SiteOriginSnapshot));
         }
     }
 
@@ -613,7 +646,10 @@ public sealed partial class KeyVaultService
         string entryDisplaySnapshot,
         string actorKind,
         Guid? actorAgentId,
-        string? actorNameSnapshot)
+        string? actorNameSnapshot,
+        string categorySnapshot = KeyVaultEntryCategories.General,
+        string? siteDomainSnapshot = null,
+        string? siteOriginSnapshot = null)
     {
         var query = session.Query<KeyVaultUsageLog>()
             .Where(u => u.EntryId == entryId && u.Status == KeyVaultUsageStatuses.InUse);
@@ -629,7 +665,8 @@ public sealed partial class KeyVaultService
                     KeyVaultAuditActions.UsageExpired, KeyVaultActorKinds.System, null, null,
                     lease.AgentId, lease.AgentDisplayNameSnapshot, lease.ProjectId, lease.BranchId, lease.Purpose,
                     "Active Key Vault lease expired prior to revocation.",
-                    lease.SanitizedNote, KeyVaultUsageStatuses.Expired, now));
+                    lease.SanitizedNote, KeyVaultUsageStatuses.Expired, now,
+                    lease.CategorySnapshot, lease.SiteDomainSnapshot, lease.SiteOriginSnapshot));
             }
             else
             {
@@ -639,7 +676,8 @@ public sealed partial class KeyVaultService
                     KeyVaultAuditActions.UsageRevoked, actorKind, actorAgentId, actorNameSnapshot,
                     lease.AgentId, lease.AgentDisplayNameSnapshot, lease.ProjectId, lease.BranchId, lease.Purpose,
                     $"Terminated active Key Vault lease ({reasonCode}).",
-                    lease.SanitizedNote, KeyVaultUsageStatuses.Revoked, now));
+                    lease.SanitizedNote, KeyVaultUsageStatuses.Revoked, now,
+                    categorySnapshot, siteDomainSnapshot, siteOriginSnapshot));
             }
         }
     }
@@ -660,7 +698,8 @@ public sealed partial class KeyVaultService
                 KeyVaultAuditActions.UsageExpired, KeyVaultActorKinds.System, null, null,
                 lease.AgentId, lease.AgentDisplayNameSnapshot, lease.ProjectId, lease.BranchId, lease.Purpose,
                 $"Key Vault lease expired at {exp:O}.",
-                lease.SanitizedNote, KeyVaultUsageStatuses.Expired, now));
+                lease.SanitizedNote, KeyVaultUsageStatuses.Expired, now,
+                lease.CategorySnapshot, lease.SiteDomainSnapshot, lease.SiteOriginSnapshot));
         }
         return expiredCount;
     }

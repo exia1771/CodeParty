@@ -88,6 +88,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { ModelMcpSurface = false } };
                 if (context.Request.Headers[DesktopProtocol.KeyVaultHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { KeyVault = false } };
+                if (context.Request.Headers[DesktopProtocol.KeyVaultWebsiteAccountsHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { KeyVaultWebsiteAccounts = false } };
                 return ApiResults.Data(context, view);
             });
 
@@ -106,8 +108,8 @@ public static class EndpointRouteBuilderExtensions
         // Key Vault HTTP endpoints expose metadata and friend entry submission/metadata updates only.
         // Neither decrypted secret reads nor generic outbound HTTP proxying are exposed here.
         api.MapGet("/key-vault/entries",
-            (Guid? project_id, Guid? branch_id, IKeyVaultService vault, HttpContext context) => ApiResults.RunAsync(context, async () =>
-                ApiResults.Data(context, await vault.ListVisibleEntriesAsync(project_id, branch_id, context.RequestAborted))));
+            (Guid? project_id, Guid? branch_id, string? category, string? site_domain, string? site_origin, IKeyVaultService vault, HttpContext context) => ApiResults.RunAsync(context, async () =>
+                ApiResults.Data(context, await vault.ListVisibleEntriesAsync(project_id, branch_id, category, site_domain, site_origin, context.RequestAborted))));
 
         api.MapGet("/key-vault/entries/{entryId:guid}",
             (Guid entryId, Guid? project_id, Guid? branch_id, IKeyVaultService vault, HttpContext context) => ApiResults.RunAsync(context, async () =>

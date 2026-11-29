@@ -88,6 +88,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
 
         var leaseCounts = activeUsages.GroupBy(u => u.EntryId).ToDictionary(g => g.Key, g => g.Count());
         var grantMap = grants.GroupBy(g => g.EntryId).ToDictionary(g => g.Key, g => (IReadOnlyList<KeyVaultGrant>)g.ToArray());
+        var lastUsedByEntry = LoadLastUsedAtByEntry(session, entryIds);
 
         return new KeyVaultCatalogView
         {
@@ -96,10 +97,13 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 entry,
                 grantMap.GetValueOrDefault(entry.Id, Array.Empty<KeyVaultGrant>()),
                 leaseCounts.GetValueOrDefault(entry.Id, 0),
+                lastUsedByEntry.GetValueOrDefault(entry.Id),
+                includeUsernameHint: true,
                 agentNames,
                 projectNames,
                 now)).ToArray(),
-            ActiveSessions = activeUsages.Select(u => ToUsageView(u, agentNames, projectNames, now)).ToArray()
+            ActiveSessions = activeUsages.Select(u => ToUsageView(u, agentNames, projectNames, now)).ToArray(),
+            WebsiteDomains = BuildWebsiteDomainGroups(entries, grantMap, leaseCounts, lastUsedByEntry, now, friendOnlyAgentId: null)
         };
     }
 
@@ -120,9 +124,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
             .Where(item => item.EntryId == entryId && item.Status == KeyVaultUsageStatuses.InUse)
             .ToList()
             .Count(item => IsEffectivelyActive(item, now));
+        var lastUsedAt = LoadLastUsedAtByEntry(session, [entry.Id]).GetValueOrDefault(entry.Id);
         var agentNames = LoadAgentNames(session, grants.Select(g => (Guid?)g.AgentId).Append(entry.OwnerAgentId));
         var projectNames = LoadProjectNames(session, grants.Select(g => g.ProjectId));
-        return ToEntryView(entry, grants, activeCount, agentNames, projectNames, now);
+        return ToEntryView(entry, grants, activeCount, lastUsedAt, includeUsernameHint: true, agentNames, projectNames, now);
     }
 
     public Task<CommandResult<KeyVaultEntryView>> CreateAdminEntryAsync(
@@ -178,14 +183,62 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     command.DisplayName,
                     command.AccountLabel,
                     command.Description,
-                    command.AllowedPurposes);
+                    command.AllowedPurposes,
+                    siteDomain: command.SiteDomain,
+                    siteOrigin: command.SiteOrigin);
 
                 var displayName = KeyVaultSanitizer.ValidateDisplayName(command.DisplayName);
-                var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(command.AccountLabel);
+                var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(
+                    command.AccountLabel,
+                    required: entry.Category == KeyVaultEntryCategories.WebsiteAccount);
                 var description = KeyVaultSanitizer.NormalizeDescription(command.Description);
                 var purposes = KeyVaultSanitizer.NormalizePurposes(command.AllowedPurposes, requireNonEmpty: false, "allowed_purposes");
 
-                entry.UpdateMetadata(displayName, accountLabel, description, purposes, context.Now);
+                string? nextSiteDomain = null;
+                string? nextSiteOrigin = null;
+                var previousSiteDomain = entry.SiteDomain;
+                var previousSiteOrigin = entry.SiteOrigin;
+                var originChanged = false;
+                if (entry.Category == KeyVaultEntryCategories.General)
+                {
+                    _ = KeyVaultSanitizer.ValidateAndNormalizeWebsiteBinding(
+                        KeyVaultEntryCategories.General,
+                        entry.Kind,
+                        command.SiteOrigin,
+                        command.SiteDomain);
+                }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(command.SiteOrigin))
+                    {
+                        (nextSiteDomain, nextSiteOrigin) = KeyVaultSanitizer.ValidateAndNormalizeWebsiteBinding(
+                            entry.Category,
+                            entry.Kind,
+                            command.SiteOrigin,
+                            command.SiteDomain);
+                    }
+                    else
+                    {
+                        nextSiteDomain = entry.SiteDomain;
+                        nextSiteOrigin = entry.SiteOrigin;
+                        if (!string.IsNullOrWhiteSpace(command.SiteDomain))
+                        {
+                            var explicitDomain = KeyVaultSanitizer.NormalizeSiteDomain(command.SiteDomain, "site_domain");
+                            if (!string.Equals(explicitDomain, entry.SiteDomain, StringComparison.Ordinal))
+                                throw Fail.Validation("Provide matching site_origin when changing the website domain.", "site_domain");
+                        }
+                    }
+
+                    EnsureUniqueWebsiteAccountLabel(
+                        context.Session,
+                        entry.Category,
+                        nextSiteDomain,
+                        accountLabel,
+                        excludeEntryId: entry.Id);
+                    originChanged = !string.Equals(previousSiteOrigin, nextSiteOrigin, StringComparison.Ordinal);
+                }
+
+                entry.UpdateMetadata(displayName, accountLabel, description, purposes, context.Now, nextSiteDomain, nextSiteOrigin);
                 var secretChanged = false;
                 if (command.Credentials is not null)
                 {
@@ -199,10 +252,52 @@ public sealed partial class KeyVaultService : IKeyVaultService
                         bumpEntryVersion: false);
                 }
 
+                if (originChanged)
+                {
+                    var activeGrants = context.Session.Query<KeyVaultGrant>()
+                        .Where(g => g.EntryId == entry.Id && g.Status == KeyVaultGrantStatuses.Active)
+                        .ToList();
+                    if (activeGrants.Count > 0)
+                    {
+                        var grantedAgents = LoadAgentNames(context.Session, activeGrants.Select(g => (Guid?)g.AgentId));
+                        foreach (var grant in activeGrants)
+                        {
+                            grant.Revoke(context.Now);
+                            context.Session.Add(KeyVaultAuditLog.Create(
+                                Guid.NewGuid(),
+                                entry.Id,
+                                entry.DisplayName,
+                                grantId: grant.Id,
+                                usageId: null,
+                                action: KeyVaultAuditActions.GrantRevoked,
+                                actorKind: KeyVaultActorKinds.User,
+                                actorAgentId: null,
+                                actorDisplayNameSnapshot: null,
+                                targetAgentId: grant.AgentId,
+                                targetDisplayNameSnapshot: grantedAgents.GetValueOrDefault(grant.AgentId),
+                                projectId: grant.ProjectId,
+                                branchId: grant.BranchId,
+                                purposeSnapshot: null,
+                                fixedSummary: "Administrator changed website origin and revoked existing grant.",
+                                sanitizedNote: "site_origin_changed",
+                                status: grant.Status,
+                                occurredAt: context.Now,
+                                categorySnapshot: entry.Category,
+                                siteDomainSnapshot: previousSiteDomain,
+                                siteOriginSnapshot: previousSiteOrigin));
+                        }
+                    }
+
+                    RevokeActiveLeases(context.Session, entry.Id, grantId: null, "site_origin_changed", context.Now,
+                        entry.DisplayName, KeyVaultActorKinds.User, null, null,
+                        entry.Category, previousSiteDomain, previousSiteOrigin);
+                }
+
                 if (secretChanged)
                 {
                     RevokeActiveLeases(context.Session, entry.Id, grantId: null, "credential_updated", context.Now,
-                        entry.DisplayName, KeyVaultActorKinds.User, null, null);
+                        entry.DisplayName, KeyVaultActorKinds.User, null, null,
+                        entry.Category, entry.SiteDomain, entry.SiteOrigin);
                 }
 
                 context.Session.Add(KeyVaultAuditLog.Create(
@@ -222,10 +317,15 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     purposeSnapshot: null,
                     fixedSummary: secretChanged
                         ? $"Administrator updated metadata and rotated secret (secret_version={entry.SecretVersion})."
-                        : "Administrator updated entry metadata.",
+                        : originChanged
+                            ? "Administrator updated website origin and entry metadata."
+                            : "Administrator updated entry metadata.",
                     sanitizedNote: null,
                     status: entry.Status,
-                    occurredAt: context.Now));
+                    occurredAt: context.Now,
+                    categorySnapshot: entry.Category,
+                    siteDomainSnapshot: entry.SiteDomain,
+                    siteOriginSnapshot: entry.SiteOrigin));
 
                 await context.Session.SaveChangesAsync(cancellationToken);
                 return BuildAdminEntryView(context.Session, entry, context.Now);
@@ -283,7 +383,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     fixedSummary: "Administrator approved Key Vault entry.",
                     sanitizedNote: note,
                     status: entry.Status,
-                    occurredAt: context.Now));
+                    occurredAt: context.Now,
+                    categorySnapshot: entry.Category,
+                    siteDomainSnapshot: entry.SiteDomain,
+                    siteOriginSnapshot: entry.SiteOrigin));
 
                 await context.Session.SaveChangesAsync(cancellationToken);
                 return BuildAdminEntryView(context.Session, entry, context.Now);
@@ -329,7 +432,8 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     throw Fail.Validation("Provide replacement credential values when rotating.", "credentials");
 
                 RevokeActiveLeases(context.Session, entry.Id, grantId: null, "credential_rotated", context.Now,
-                    entry.DisplayName, KeyVaultOwnerKinds.User, null, null);
+                    entry.DisplayName, KeyVaultOwnerKinds.User, null, null,
+                    entry.Category, entry.SiteDomain, entry.SiteOrigin);
                 var note = KeyVaultSanitizer.SanitizeNote(command.Note, ExtractDraftPlaintexts(command.Credentials));
                 context.Session.Add(KeyVaultAuditLog.Create(
                     Guid.NewGuid(),
@@ -349,7 +453,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     fixedSummary: $"Administrator rotated credential to secret_version={entry.SecretVersion}.",
                     sanitizedNote: note,
                     status: entry.Status,
-                    occurredAt: context.Now));
+                    occurredAt: context.Now,
+                    categorySnapshot: entry.Category,
+                    siteDomainSnapshot: entry.SiteDomain,
+                    siteOriginSnapshot: entry.SiteOrigin));
 
                 await context.Session.SaveChangesAsync(cancellationToken);
                 return BuildAdminEntryView(context.Session, entry, context.Now);
@@ -392,7 +499,8 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 }
 
                 RevokeActiveLeases(context.Session, entry.Id, grantId: null, "entry_revoked", context.Now,
-                    entry.DisplayName, KeyVaultOwnerKinds.User, null, null);
+                    entry.DisplayName, KeyVaultOwnerKinds.User, null, null,
+                    entry.Category, entry.SiteDomain, entry.SiteOrigin);
                 var note = KeyVaultSanitizer.SanitizeNote(command.Reason);
                 context.Session.Add(KeyVaultAuditLog.Create(
                     Guid.NewGuid(),
@@ -412,7 +520,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     fixedSummary: "Administrator revoked Key Vault entry.",
                     sanitizedNote: note,
                     status: entry.Status,
-                    occurredAt: context.Now));
+                    occurredAt: context.Now,
+                    categorySnapshot: entry.Category,
+                    siteDomainSnapshot: entry.SiteDomain,
+                    siteOriginSnapshot: entry.SiteOrigin));
 
                 await context.Session.SaveChangesAsync(cancellationToken);
                 return BuildAdminEntryView(context.Session, entry, context.Now);
@@ -441,7 +552,8 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 foreach (var grant in activeGrants) grant.Revoke(context.Now);
 
                 RevokeActiveLeases(context.Session, entry.Id, grantId: null, "entry_deleted", context.Now,
-                    entry.DisplayName, KeyVaultOwnerKinds.User, null, null);
+                    entry.DisplayName, KeyVaultOwnerKinds.User, null, null,
+                    entry.Category, entry.SiteDomain, entry.SiteOrigin);
 
                 var secrets = context.Session.Query<KeyVaultSecretField>()
                     .Where(item => item.EntryId == entry.Id)
@@ -466,7 +578,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     fixedSummary: "Administrator deleted Key Vault entry and wiped stored ciphertext.",
                     sanitizedNote: null,
                     status: "deleted",
-                    occurredAt: context.Now));
+                    occurredAt: context.Now,
+                    categorySnapshot: entry.Category,
+                    siteDomainSnapshot: entry.SiteDomain,
+                    siteOriginSnapshot: entry.SiteOrigin));
 
                 return Task.FromResult(new OkResult { Ok = true });
             },
@@ -556,7 +671,24 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 KeyVaultSanitizer.RejectSecretInMetadata(
                     ReadExistingPlaintextsBestEffort(entry, grantSecretRows),
                     purposes: command.AllowedPurposes,
-                    noteOrReason: command.Note);
+                    noteOrReason: command.Note,
+                    siteOrigin: command.SiteOrigin);
+
+                string? grantSiteOrigin = null;
+                if (entry.Category == KeyVaultEntryCategories.WebsiteAccount)
+                {
+                    if (!string.IsNullOrWhiteSpace(command.SiteOrigin))
+                    {
+                        var (_, requestedOrigin) = KeyVaultSanitizer.NormalizeHttpsSiteOrigin(command.SiteOrigin, "site_origin");
+                        if (!string.Equals(requestedOrigin, entry.SiteOrigin, StringComparison.Ordinal))
+                            throw Fail.Validation("Grant site_origin must match the website account's bound site_origin.", "site_origin");
+                    }
+                    grantSiteOrigin = entry.SiteOrigin;
+                }
+                else if (!string.IsNullOrWhiteSpace(command.SiteOrigin))
+                {
+                    throw Fail.Validation("site_origin is only allowed when granting a website_account entry.", "site_origin");
+                }
 
                 var sanitizedNote = KeyVaultSanitizer.SanitizeNote(command.Note);
                 var existingGrants = context.Session.Query<KeyVaultGrant>()
@@ -574,14 +706,14 @@ public sealed partial class KeyVaultService : IKeyVaultService
                         throw Fail.VersionConflict(ev, grant.Version, "key_vault_grant");
                     if (grant.AgentId != command.AgentId)
                         throw Fail.Validation("Cannot reassign an existing grant to a different friend.", "agent_id");
-                    grant.Update(scopeKind, projectId, branchId, purposes, consumerKey, sanitizedNote, command.ExpiresAt, context.Now);
+                    grant.Update(scopeKind, projectId, branchId, purposes, consumerKey, sanitizedNote, command.ExpiresAt, context.Now, grantSiteOrigin);
                 }
                 else
                 {
                     if (existingGrants.Count(g => g.Status == KeyVaultGrantStatuses.Active) >= KeyVaultContract.MaxGrantsPerEntry)
                         throw Fail.Validation($"At most {KeyVaultContract.MaxGrantsPerEntry} grants are allowed per entry.", "grants");
                     grant = KeyVaultGrant.Create(Guid.NewGuid(), entry.Id, command.AgentId, scopeKind,
-                        projectId, branchId, purposes, consumerKey, sanitizedNote, command.ExpiresAt, context.Now);
+                        projectId, branchId, purposes, consumerKey, sanitizedNote, command.ExpiresAt, context.Now, grantSiteOrigin);
                     context.Session.Add(grant);
                 }
 
@@ -603,7 +735,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     fixedSummary: $"Administrator saved Key Vault grant for '{agent.Name}' ({scopeKind}).",
                     sanitizedNote: sanitizedNote,
                     status: grant.Status,
-                    occurredAt: context.Now));
+                    occurredAt: context.Now,
+                    categorySnapshot: entry.Category,
+                    siteDomainSnapshot: entry.SiteDomain,
+                    siteOriginSnapshot: grantSiteOrigin ?? entry.SiteOrigin));
 
                 await context.Session.SaveChangesAsync(cancellationToken);
                 return BuildAdminEntryView(context.Session, entry, context.Now);
@@ -647,7 +782,8 @@ public sealed partial class KeyVaultService : IKeyVaultService
 
                 grant.Revoke(context.Now);
                 RevokeActiveLeases(context.Session, entry.Id, grant.Id, "grant_revoked", context.Now,
-                    entry.DisplayName, KeyVaultOwnerKinds.User, null, null);
+                    entry.DisplayName, KeyVaultOwnerKinds.User, null, null,
+                    entry.Category, entry.SiteDomain, grant.SiteOrigin ?? entry.SiteOrigin);
                 var note = KeyVaultSanitizer.SanitizeNote(command.Reason);
                 var targetName = LoadAgentName(context.Session, grant.AgentId);
                 context.Session.Add(KeyVaultAuditLog.Create(
@@ -668,7 +804,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     fixedSummary: $"Administrator revoked Key Vault grant for '{targetName ?? grant.AgentId.ToString("D")}'.",
                     sanitizedNote: note,
                     status: grant.Status,
-                    occurredAt: context.Now));
+                    occurredAt: context.Now,
+                    categorySnapshot: entry.Category,
+                    siteDomainSnapshot: entry.SiteDomain,
+                    siteOriginSnapshot: grant.SiteOrigin ?? entry.SiteOrigin));
 
                 await context.Session.SaveChangesAsync(cancellationToken);
                 return BuildAdminEntryView(context.Session, entry, context.Now);
@@ -693,12 +832,25 @@ public sealed partial class KeyVaultService : IKeyVaultService
             beforeAt = decodedAt;
         }
 
+        var filterCategory = string.IsNullOrWhiteSpace(query.Category)
+            ? null
+            : KeyVaultSanitizer.ValidateCategory(query.Category, defaultToGeneral: false);
+        var filterDomain = string.IsNullOrWhiteSpace(query.SiteDomain)
+            ? null
+            : KeyVaultSanitizer.NormalizeSiteDomain(query.SiteDomain, "site_domain");
+        string? filterOrigin = null;
+        if (!string.IsNullOrWhiteSpace(query.SiteOrigin))
+            (_, filterOrigin) = KeyVaultSanitizer.NormalizeHttpsSiteOrigin(query.SiteOrigin, "site_origin");
+
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         IQueryable<KeyVaultUsageLog> q = session.QueryNoTracking<KeyVaultUsageLog>();
         if (query.EntryId is { } eid) q = q.Where(item => item.EntryId == eid);
         if (query.AgentId is { } aid) q = q.Where(item => item.AgentId == aid);
         if (query.ProjectId is { } pid) q = q.Where(item => item.ProjectId == pid);
         if (query.BranchId is { } bid) q = q.Where(item => item.BranchId == bid);
+        if (filterCategory is not null) q = q.Where(item => item.CategorySnapshot == filterCategory);
+        if (filterDomain is not null) q = q.Where(item => item.SiteDomainSnapshot == filterDomain);
+        if (filterOrigin is not null) q = q.Where(item => item.SiteOriginSnapshot == filterOrigin);
         if (query.ActiveOnly)
         {
             q = q.Where(item => item.Status == KeyVaultUsageStatuses.InUse);
@@ -762,12 +914,25 @@ public sealed partial class KeyVaultService : IKeyVaultService
             beforeAt = decodedAt;
         }
 
+        var filterCategory = string.IsNullOrWhiteSpace(query.Category)
+            ? null
+            : KeyVaultSanitizer.ValidateCategory(query.Category, defaultToGeneral: false);
+        var filterDomain = string.IsNullOrWhiteSpace(query.SiteDomain)
+            ? null
+            : KeyVaultSanitizer.NormalizeSiteDomain(query.SiteDomain, "site_domain");
+        string? filterOrigin = null;
+        if (!string.IsNullOrWhiteSpace(query.SiteOrigin))
+            (_, filterOrigin) = KeyVaultSanitizer.NormalizeHttpsSiteOrigin(query.SiteOrigin, "site_origin");
+
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         IQueryable<KeyVaultAuditLog> q = session.QueryNoTracking<KeyVaultAuditLog>();
         if (query.EntryId is { } eid) q = q.Where(item => item.EntryId == eid);
         if (query.AgentId is { } aid) q = q.Where(item => item.ActorAgentId == aid || item.TargetAgentId == aid);
         if (query.ProjectId is { } pid) q = q.Where(item => item.ProjectId == pid);
         if (query.BranchId is { } bid) q = q.Where(item => item.BranchId == bid);
+        if (filterCategory is not null) q = q.Where(item => item.CategorySnapshot == filterCategory);
+        if (filterDomain is not null) q = q.Where(item => item.SiteDomainSnapshot == filterDomain);
+        if (filterOrigin is not null) q = q.Where(item => item.SiteOriginSnapshot == filterOrigin);
         if (!string.IsNullOrWhiteSpace(query.Action))
         {
             var action = query.Action.Trim();
@@ -807,11 +972,30 @@ public sealed partial class KeyVaultService : IKeyVaultService
 
     // ------------------------------------------------------------------ Friend / Connector Endpoints
 
-    public async Task<KeyVaultFriendCatalogView> ListVisibleEntriesAsync(
+    public Task<KeyVaultFriendCatalogView> ListVisibleEntriesAsync(
         Guid? projectId = null,
         Guid? branchId = null,
+        CancellationToken cancellationToken = default) =>
+        ListVisibleEntriesAsync(projectId, branchId, category: null, siteDomain: null, siteOrigin: null, cancellationToken);
+
+    public async Task<KeyVaultFriendCatalogView> ListVisibleEntriesAsync(
+        Guid? projectId,
+        Guid? branchId,
+        string? category,
+        string? siteDomain,
+        string? siteOrigin,
         CancellationToken cancellationToken = default)
     {
+        var filterCategory = string.IsNullOrWhiteSpace(category)
+            ? null
+            : KeyVaultSanitizer.ValidateCategory(category, defaultToGeneral: false);
+        var filterDomain = string.IsNullOrWhiteSpace(siteDomain)
+            ? null
+            : KeyVaultSanitizer.NormalizeSiteDomain(siteDomain, "site_domain");
+        string? filterOrigin = null;
+        if (!string.IsNullOrWhiteSpace(siteOrigin))
+            (_, filterOrigin) = KeyVaultSanitizer.NormalizeHttpsSiteOrigin(siteOrigin, "site_origin");
+
         var principal = accessor.Current;
         await using var session = await sessions.BeginWriteAsync(cancellationToken);
         var caller = RequireFriendCaller(session, principal, projectId, branchId);
@@ -821,10 +1005,13 @@ public sealed partial class KeyVaultService : IKeyVaultService
             .Where(item => item.DeletedAt == null)
             .OrderByDescending(item => item.UpdatedAt)
             .ToList();
+        var entryById = entries.ToDictionary(e => e.Id);
         var activeGrants = session.QueryNoTracking<KeyVaultGrant>()
             .Where(g => g.AgentId == caller.Agent.Id && g.Status == KeyVaultGrantStatuses.Active)
             .ToList()
-            .Where(g => g.ExpiresAt is null || g.ExpiresAt > now)
+            .Where(g => (g.ExpiresAt is null || g.ExpiresAt > now) &&
+                        entryById.TryGetValue(g.EntryId, out var grantedEntry) &&
+                        GrantMatchesEntryBinding(g, grantedEntry))
             .ToList();
         var entriesWithAnyAgentGrant = activeGrants
             .Select(g => g.EntryId)
@@ -832,14 +1019,17 @@ public sealed partial class KeyVaultService : IKeyVaultService
         var grantsByEntry = activeGrants
             .Where(g => GrantMatchesSessionScope(g, caller.Project?.Id, caller.EffectiveBranchId))
             .GroupBy(g => g.EntryId)
-            .ToDictionary(g => g.Key, g => g.ToArray());
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<KeyVaultGrant>)g.ToArray());
 
         var visible = entries.Where(entry =>
                 IsEntryVisibleToFriend(
                     entry,
                     caller,
                     entriesWithAnyAgentGrant.Contains(entry.Id),
-                    grantsByEntry.ContainsKey(entry.Id)))
+                    grantsByEntry.ContainsKey(entry.Id)) &&
+                (filterCategory is null || string.Equals(entry.Category, filterCategory, StringComparison.Ordinal)) &&
+                (filterDomain is null || string.Equals(entry.SiteDomain, filterDomain, StringComparison.Ordinal)) &&
+                (filterOrigin is null || string.Equals(entry.SiteOrigin, filterOrigin, StringComparison.Ordinal)))
             .ToList();
 
         // Metadata listing is strictly NOT usage: audit only metadata_read, zero UsageLog/in_use records.
@@ -863,11 +1053,16 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 fixedSummary: $"Friend '{caller.Agent.Name}' listed Key Vault entry metadata.",
                 sanitizedNote: null,
                 status: entry.Status,
-                occurredAt: now));
+                occurredAt: now,
+                categorySnapshot: entry.Category,
+                siteDomainSnapshot: entry.SiteDomain,
+                siteOriginSnapshot: entry.SiteOrigin));
         }
 
         var agentNames = LoadAgentNames(session, visible.Select(e => e.OwnerAgentId).Append(caller.Agent.Id));
         var projectNames = LoadProjectNames(session, grantsByEntry.Values.SelectMany(g => g).Select(g => g.ProjectId));
+        var emptyLeases = new Dictionary<Guid, int>();
+        var lastUsedByEntry = LoadLastUsedAtByEntry(session, visible.Select(e => e.Id).ToArray());
         var catalog = new KeyVaultFriendCatalogView
         {
             Consumers = ConsumerViews(),
@@ -875,9 +1070,12 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 entry,
                 grantsByEntry.GetValueOrDefault(entry.Id, Array.Empty<KeyVaultGrant>()),
                 activeLeaseCount: 0,
+                lastUsedByEntry.GetValueOrDefault(entry.Id),
+                includeUsernameHint: false,
                 agentNames,
                 projectNames,
-                now)).ToArray()
+                now)).ToArray(),
+            WebsiteDomains = BuildWebsiteDomainGroups(visible, grantsByEntry, emptyLeases, lastUsedByEntry, now, friendOnlyAgentId: caller.Agent.Id)
         };
 
         if (visible.Count > 0)
@@ -907,7 +1105,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
         var allEntryGrants = session.QueryNoTracking<KeyVaultGrant>()
             .Where(g => g.EntryId == entry.Id && g.AgentId == caller.Agent.Id && g.Status == KeyVaultGrantStatuses.Active)
             .ToList()
-            .Where(g => g.ExpiresAt is null || g.ExpiresAt > now)
+            .Where(g => (g.ExpiresAt is null || g.ExpiresAt > now) && GrantMatchesEntryBinding(g, entry))
             .ToArray();
         var grants = allEntryGrants
             .Where(g => GrantMatchesSessionScope(g, caller.Project?.Id, caller.EffectiveBranchId))
@@ -935,11 +1133,15 @@ public sealed partial class KeyVaultService : IKeyVaultService
             fixedSummary: $"Friend '{caller.Agent.Name}' inspected Key Vault entry metadata.",
             sanitizedNote: null,
             status: entry.Status,
-            occurredAt: now));
+            occurredAt: now,
+            categorySnapshot: entry.Category,
+            siteDomainSnapshot: entry.SiteDomain,
+            siteOriginSnapshot: entry.SiteOrigin));
 
         var agentNames = LoadAgentNames(session, new[] { entry.OwnerAgentId, caller.Agent.Id });
         var projectNames = LoadProjectNames(session, grants.Select(g => g.ProjectId));
-        var view = ToEntryView(entry, grants, activeLeaseCount: 0, agentNames, projectNames, now);
+        var lastUsedAt = LoadLastUsedAtByEntry(session, [entry.Id]).GetValueOrDefault(entry.Id);
+        var view = ToEntryView(entry, grants, activeLeaseCount: 0, lastUsedAt, includeUsernameHint: false, agentNames, projectNames, now);
 
         await session.SaveChangesAsync(cancellationToken);
         await session.CommitAsync(cancellationToken);
@@ -1023,9 +1225,18 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     command.AllowedPurposes);
 
                 var displayName = KeyVaultSanitizer.ValidateDisplayName(command.DisplayName);
-                var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(command.AccountLabel);
+                var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(
+                    command.AccountLabel,
+                    required: entry.Category == KeyVaultEntryCategories.WebsiteAccount);
                 var description = KeyVaultSanitizer.NormalizeDescription(command.Description);
                 var purposes = KeyVaultSanitizer.NormalizePurposes(command.AllowedPurposes, requireNonEmpty: false, "allowed_purposes");
+
+                EnsureUniqueWebsiteAccountLabel(
+                    context.Session,
+                    entry.Category,
+                    entry.SiteDomain,
+                    accountLabel,
+                    excludeEntryId: entry.Id);
 
                 entry.UpdateMetadata(displayName, accountLabel, description, purposes, context.Now);
                 context.Session.Add(KeyVaultAuditLog.Create(
@@ -1046,7 +1257,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     fixedSummary: $"Friend '{caller.Agent.Name}' updated own entry metadata.",
                     sanitizedNote: null,
                     status: entry.Status,
-                    occurredAt: context.Now));
+                    occurredAt: context.Now,
+                    categorySnapshot: entry.Category,
+                    siteDomainSnapshot: entry.SiteDomain,
+                    siteOriginSnapshot: entry.SiteOrigin));
 
                 return Task.FromResult(BuildFriendEntryView(context.Session, entry, caller.Agent.Id, context.Now,
                     caller.Project?.Id, caller.EffectiveBranchId));
@@ -1115,7 +1329,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     fixedSummary: $"Friend '{caller.Agent.Name}' withdrew pending Key Vault entry.",
                     sanitizedNote: note,
                     status: entry.Status,
-                    occurredAt: context.Now));
+                    occurredAt: context.Now,
+                    categorySnapshot: entry.Category,
+                    siteDomainSnapshot: entry.SiteDomain,
+                    siteOriginSnapshot: entry.SiteOrigin));
 
                 return Task.FromResult(BuildFriendEntryView(context.Session, entry, caller.Agent.Id, context.Now,
                     caller.Project?.Id, caller.EffectiveBranchId));
@@ -1153,17 +1370,29 @@ public sealed partial class KeyVaultService : IKeyVaultService
             command.DisplayName,
             command.AccountLabel,
             command.Description,
-            command.AllowedPurposes);
+            command.AllowedPurposes,
+            siteDomain: command.SiteDomain,
+            siteOrigin: command.SiteOrigin);
 
         var existingCount = session.Query<KeyVaultEntry>().Count(e => e.DeletedAt == null);
         if (existingCount >= KeyVaultContract.MaxEntriesPerTenant)
             throw Fail.Validation($"At most {KeyVaultContract.MaxEntriesPerTenant} active/stored Key Vault entries are allowed.", "entries");
 
+        var category = KeyVaultSanitizer.ValidateCategory(command.Category);
         var kind = KeyVaultSanitizer.ValidateKind(command.Kind);
+        var (siteDomain, siteOrigin) = KeyVaultSanitizer.ValidateAndNormalizeWebsiteBinding(
+            category,
+            kind,
+            command.SiteOrigin,
+            command.SiteDomain);
         var displayName = KeyVaultSanitizer.ValidateDisplayName(command.DisplayName);
-        var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(command.AccountLabel);
+        var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(
+            command.AccountLabel,
+            required: category == KeyVaultEntryCategories.WebsiteAccount);
         var description = KeyVaultSanitizer.NormalizeDescription(command.Description);
         var purposes = KeyVaultSanitizer.NormalizePurposes(command.AllowedPurposes, requireNonEmpty: false, "allowed_purposes");
+
+        EnsureUniqueWebsiteAccountLabel(session, category, siteDomain, accountLabel);
 
         if (createdInProjectId is { } pid)
         {
@@ -1197,7 +1426,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
             description,
             purposes,
             initialStatus,
-            now);
+            now,
+            category,
+            siteDomain,
+            siteOrigin);
         session.Add(entry);
 
         _ = ApplySecretEdits(
@@ -1225,11 +1457,18 @@ public sealed partial class KeyVaultService : IKeyVaultService
             branchId: createdInBranchId,
             purposeSnapshot: purposes.Count > 0 ? string.Join(",", purposes) : null,
             fixedSummary: actorKind == KeyVaultOwnerKinds.User
-                ? $"Administrator created {kind} Key Vault entry '{entry.DisplayName}'."
-                : $"Friend '{actorDisplayName}' submitted {kind} Key Vault entry '{entry.DisplayName}' pending approval.",
+                ? category == KeyVaultEntryCategories.WebsiteAccount
+                    ? $"Administrator created website_account Key Vault entry '{entry.DisplayName}' ({siteOrigin})."
+                    : $"Administrator created {kind} Key Vault entry '{entry.DisplayName}'."
+                : category == KeyVaultEntryCategories.WebsiteAccount
+                    ? $"Friend '{actorDisplayName}' submitted website_account Key Vault entry '{entry.DisplayName}' ({siteOrigin}) pending approval."
+                    : $"Friend '{actorDisplayName}' submitted {kind} Key Vault entry '{entry.DisplayName}' pending approval.",
             sanitizedNote: null,
             status: entry.Status,
-            occurredAt: now));
+            occurredAt: now,
+            categorySnapshot: entry.Category,
+            siteDomainSnapshot: entry.SiteDomain,
+            siteOriginSnapshot: entry.SiteOrigin));
 
         return actorKind == KeyVaultOwnerKinds.User
             ? BuildAdminEntryView(session, entry, now)
@@ -1341,6 +1580,11 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 plainValues.GetValueOrDefault("api_key") ?? (nextHasApiKey ? entry.SecretHint : null),
                 nextHasUsername,
                 nextHasPassword);
+            var usernameHint = nextHasUsername
+                ? (plainValues.TryGetValue("username", out var nextPlainUsername)
+                    ? KeyVaultSanitizer.ComputeUsernameHint(nextPlainUsername)
+                    : entry.UsernameHint)
+                : null;
             var health = HasRequiredFieldsFlags(entry.Kind, nextHasToken, nextHasApiKey, nextHasUsername, nextHasPassword)
                 ? KeyVaultSecretHealthStates.Ok
                 : KeyVaultSecretHealthStates.Missing;
@@ -1352,6 +1596,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 nextHasUsername,
                 nextHasPassword,
                 hint,
+                usernameHint,
                 health,
                 isRotation,
                 now,
@@ -1654,6 +1899,38 @@ public sealed partial class KeyVaultService : IKeyVaultService
         return false;
     }
 
+    private static bool GrantMatchesEntryBinding(KeyVaultGrant grant, KeyVaultEntry entry) =>
+        entry.Category != KeyVaultEntryCategories.WebsiteAccount ||
+        string.Equals(grant.SiteOrigin, entry.SiteOrigin, StringComparison.Ordinal);
+
+    private static void EnsureUniqueWebsiteAccountLabel(
+        IDataSession session,
+        string category,
+        string? siteDomain,
+        string? accountLabel,
+        Guid? excludeEntryId = null)
+    {
+        if (category != KeyVaultEntryCategories.WebsiteAccount ||
+            string.IsNullOrEmpty(siteDomain) ||
+            string.IsNullOrEmpty(accountLabel))
+        {
+            return;
+        }
+
+        var query = session.QueryNoTracking<KeyVaultEntry>()
+            .Where(e => e.DeletedAt == null &&
+                        e.Category == KeyVaultEntryCategories.WebsiteAccount &&
+                        e.SiteDomain == siteDomain &&
+                        e.AccountLabel != null);
+        if (excludeEntryId is { } eid) query = query.Where(e => e.Id != eid);
+
+        var duplicate = query.Select(e => e.AccountLabel!)
+            .ToList()
+            .Any(existing => string.Equals(existing.Trim(), accountLabel, StringComparison.OrdinalIgnoreCase));
+        if (duplicate)
+            throw Fail.Validation("Another website account with this account_label already exists for this domain.", "account_label");
+    }
+
     private KeyVaultEntryView BuildAdminEntryView(IDataSession session, KeyVaultEntry entry, DateTimeOffset now)
     {
         var grants = session.Query<KeyVaultGrant>()
@@ -1665,9 +1942,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
             .Where(u => u.EntryId == entry.Id && u.Status == KeyVaultUsageStatuses.InUse)
             .ToList()
             .Count(u => IsEffectivelyActive(u, now));
+        var lastUsedAt = LoadLastUsedAtByEntry(session, [entry.Id]).GetValueOrDefault(entry.Id);
         var agentNames = LoadAgentNames(session, grants.Select(g => (Guid?)g.AgentId).Append(entry.OwnerAgentId));
         var projectNames = LoadProjectNames(session, grants.Select(g => g.ProjectId));
-        return ToEntryView(entry, grants, activeCount, agentNames, projectNames, now);
+        return ToEntryView(entry, grants, activeCount, lastUsedAt, includeUsernameHint: true, agentNames, projectNames, now);
     }
 
     private KeyVaultEntryView BuildFriendEntryView(
@@ -1681,11 +1959,14 @@ public sealed partial class KeyVaultService : IKeyVaultService
         var grants = session.Query<KeyVaultGrant>()
             .Where(g => g.EntryId == entry.Id && g.AgentId == agentId && g.Status == KeyVaultGrantStatuses.Active)
             .ToList()
-            .Where(g => (g.ExpiresAt is null || g.ExpiresAt > now) && GrantMatchesSessionScope(g, sessionProjectId, sessionBranchId))
+            .Where(g => (g.ExpiresAt is null || g.ExpiresAt > now) &&
+                        GrantMatchesEntryBinding(g, entry) &&
+                        GrantMatchesSessionScope(g, sessionProjectId, sessionBranchId))
             .ToArray();
+        var lastUsedAt = LoadLastUsedAtByEntry(session, [entry.Id]).GetValueOrDefault(entry.Id);
         var agentNames = LoadAgentNames(session, new[] { entry.OwnerAgentId, (Guid?)agentId });
         var projectNames = LoadProjectNames(session, grants.Select(g => g.ProjectId));
-        return ToEntryView(entry, grants, activeLeaseCount: 0, agentNames, projectNames, now);
+        return ToEntryView(entry, grants, activeLeaseCount: 0, lastUsedAt, includeUsernameHint: false, agentNames, projectNames, now);
     }
 
     private IReadOnlyList<KeyVaultConsumerCapabilityView> ConsumerViews() =>
@@ -1700,10 +1981,68 @@ public sealed partial class KeyVaultService : IKeyVaultService
             })
             .ToArray();
 
+    private static IReadOnlyList<KeyVaultWebsiteDomainGroupView> BuildWebsiteDomainGroups(
+        IReadOnlyList<KeyVaultEntry> entries,
+        IReadOnlyDictionary<Guid, IReadOnlyList<KeyVaultGrant>> grantsByEntry,
+        IReadOnlyDictionary<Guid, int> leaseCounts,
+        IReadOnlyDictionary<Guid, DateTimeOffset?> lastUsedByEntry,
+        DateTimeOffset now,
+        Guid? friendOnlyAgentId)
+    {
+        return entries
+            .Where(e => e.Category == KeyVaultEntryCategories.WebsiteAccount &&
+                        !string.IsNullOrEmpty(e.SiteDomain) &&
+                        !string.IsNullOrEmpty(e.SiteOrigin))
+            .GroupBy(e => e.SiteDomain!, StringComparer.Ordinal)
+            .Select(group =>
+            {
+                var orderedAccounts = group
+                    .OrderByDescending(e => e.UpdatedAt)
+                    .ThenBy(e => e.DisplayName, StringComparer.Ordinal)
+                    .ToArray();
+                var grantedFriends = orderedAccounts
+                    .SelectMany(e => grantsByEntry.GetValueOrDefault(e.Id, Array.Empty<KeyVaultGrant>())
+                        .Where(g => g.Status == KeyVaultGrantStatuses.Active &&
+                                    (g.ExpiresAt is null || g.ExpiresAt > now) &&
+                                    GrantMatchesEntryBinding(g, e) &&
+                                    (friendOnlyAgentId is null || g.AgentId == friendOnlyAgentId.Value)))
+                    .Select(g => g.AgentId)
+                    .Distinct()
+                    .Count();
+                DateTimeOffset? latestUsedAt = orderedAccounts
+                    .Select(e => lastUsedByEntry.GetValueOrDefault(e.Id))
+                    .Max();
+
+                return new KeyVaultWebsiteDomainGroupView
+                {
+                    SiteDomain = group.Key,
+                    Origins = orderedAccounts
+                        .Select(e => e.SiteOrigin!)
+                        .Distinct(StringComparer.Ordinal)
+                        .OrderBy(o => o, StringComparer.Ordinal)
+                        .ToArray(),
+                    TotalAccounts = orderedAccounts.Length,
+                    ActiveAccounts = orderedAccounts.Count(e => e.Status == KeyVaultEntryStatuses.Active),
+                    PendingApprovalAccounts = orderedAccounts.Count(e => e.Status == KeyVaultEntryStatuses.PendingApproval),
+                    RevokedAccounts = orderedAccounts.Count(e => e.Status == KeyVaultEntryStatuses.Revoked),
+                    GrantedFriendsCount = grantedFriends,
+                    ActiveLeaseCount = orderedAccounts.Sum(e => leaseCounts.GetValueOrDefault(e.Id, 0)),
+                    EntryIds = orderedAccounts.Select(e => e.Id).ToArray(),
+                    LatestUpdatedAt = orderedAccounts.Max(e => e.UpdatedAt),
+                    LatestUsedAt = latestUsedAt
+                };
+            })
+            .OrderByDescending(g => g.LatestUpdatedAt)
+            .ThenBy(g => g.SiteDomain, StringComparer.Ordinal)
+            .ToArray();
+    }
+
     private KeyVaultEntryView ToEntryView(
         KeyVaultEntry entry,
         IReadOnlyList<KeyVaultGrant> grants,
         int activeLeaseCount,
+        DateTimeOffset? lastUsedAt,
+        bool includeUsernameHint,
         IReadOnlyDictionary<Guid, string> agentNames,
         IReadOnlyDictionary<Guid, string> projectNames,
         DateTimeOffset now)
@@ -1724,6 +2063,9 @@ public sealed partial class KeyVaultService : IKeyVaultService
             DisplayName = entry.DisplayName,
             AccountLabel = entry.AccountLabel,
             Kind = entry.Kind,
+            Category = entry.Category,
+            SiteDomain = entry.SiteDomain,
+            SiteOrigin = entry.SiteOrigin,
             OwnerKind = entry.OwnerKind,
             OwnerAgentId = entry.OwnerAgentId,
             OwnerDisplayName = entry.OwnerAgentId is { } ownerId ? agentNames.GetValueOrDefault(ownerId) : null,
@@ -1737,6 +2079,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
             HasUsername = entry.HasUsername,
             HasPassword = entry.HasPassword,
             SecretHint = entry.SecretHint,
+            UsernameHint = includeUsernameHint ? entry.UsernameHint : null,
             Consumable = consumable,
             ConsumptionStatus = consumable ? KeyVaultConsumptionStatuses.Supported : KeyVaultConsumptionStatuses.NoRegisteredConsumer,
             SupportedConsumers = supportingConsumers,
@@ -1745,8 +2088,22 @@ public sealed partial class KeyVaultService : IKeyVaultService
             CreatedAt = entry.CreatedAt,
             UpdatedAt = entry.UpdatedAt,
             RotatedAt = entry.RotatedAt,
-            RevokedAt = entry.RevokedAt
+            RevokedAt = entry.RevokedAt,
+            LastUsedAt = lastUsedAt == default(DateTimeOffset) ? null : lastUsedAt
         };
+    }
+
+    private static Dictionary<Guid, DateTimeOffset?> LoadLastUsedAtByEntry(
+        IDataSession session,
+        IReadOnlyCollection<Guid> entryIds)
+    {
+        if (entryIds.Count == 0) return new Dictionary<Guid, DateTimeOffset?>();
+        return session.QueryNoTracking<KeyVaultUsageLog>()
+            .Where(u => entryIds.Contains(u.EntryId) && u.Status != KeyVaultUsageStatuses.Denied)
+            .Select(u => new { u.EntryId, u.StartedAt })
+            .ToList()
+            .GroupBy(u => u.EntryId)
+            .ToDictionary(g => g.Key, g => (DateTimeOffset?)g.Max(u => u.StartedAt));
     }
 
     private static KeyVaultGrantView ToGrantView(
@@ -1771,6 +2128,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
             BranchId = grant.BranchId,
             AllowedPurposes = grant.AllowedPurposes.ToArray(),
             ConsumerKey = grant.ConsumerKey,
+            SiteOrigin = grant.SiteOrigin,
             Note = grant.Note,
             Status = status,
             ExpiresAt = grant.ExpiresAt,
@@ -1793,6 +2151,9 @@ public sealed partial class KeyVaultService : IKeyVaultService
             EntryId = usage.EntryId,
             EntryDisplayName = usage.EntryDisplayNameSnapshot,
             Kind = usage.CredentialKindSnapshot,
+            Category = usage.CategorySnapshot,
+            SiteDomain = usage.SiteDomainSnapshot,
+            SiteOrigin = usage.SiteOriginSnapshot,
             GrantId = usage.GrantId,
             SecretVersion = usage.SecretVersion,
             ConsumerKey = usage.ConsumerKey,
@@ -1820,6 +2181,9 @@ public sealed partial class KeyVaultService : IKeyVaultService
         AuditId = log.Id,
         EntryId = log.EntryId,
         EntryDisplayNameSnapshot = log.EntryDisplayNameSnapshot,
+        Category = log.CategorySnapshot,
+        SiteDomainSnapshot = log.SiteDomainSnapshot,
+        SiteOriginSnapshot = log.SiteOriginSnapshot,
         GrantId = log.GrantId,
         UsageId = log.UsageId,
         Action = log.Action,

@@ -14,6 +14,9 @@ public sealed class KeyVaultEntry
     public string DisplayName { get; private set; } = string.Empty;
     public string? AccountLabel { get; private set; }
     public string Kind { get; private set; } = string.Empty;
+    public string Category { get; private set; } = "general";
+    public string? SiteDomain { get; private set; }
+    public string? SiteOrigin { get; private set; }
     public string OwnerKind { get; private set; } = string.Empty;
     public Guid? OwnerAgentId { get; private set; }
     public string CreatedByPrincipalId { get; private set; } = string.Empty;
@@ -28,6 +31,7 @@ public sealed class KeyVaultEntry
     public bool HasUsername { get; private set; }
     public bool HasPassword { get; private set; }
     public string? SecretHint { get; private set; }
+    public string? UsernameHint { get; private set; }
     public string SecretHealth { get; private set; } = "ok";
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
@@ -49,7 +53,10 @@ public sealed class KeyVaultEntry
         string? description,
         IReadOnlyList<string> allowedPurposes,
         string initialStatus,
-        DateTimeOffset now) =>
+        DateTimeOffset now,
+        string category = "general",
+        string? siteDomain = null,
+        string? siteOrigin = null) =>
         new()
         {
             Id = id,
@@ -58,6 +65,9 @@ public sealed class KeyVaultEntry
             DisplayName = displayName,
             AccountLabel = accountLabel,
             Kind = kind,
+            Category = category,
+            SiteDomain = siteDomain,
+            SiteOrigin = siteOrigin,
             OwnerKind = ownerKind,
             OwnerAgentId = ownerAgentId,
             CreatedByPrincipalId = createdByPrincipalId,
@@ -77,10 +87,17 @@ public sealed class KeyVaultEntry
         string? accountLabel,
         string? description,
         IReadOnlyList<string> allowedPurposes,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        string? siteDomain = null,
+        string? siteOrigin = null)
     {
         DisplayName = displayName;
         AccountLabel = accountLabel;
+        if (Category == "website_account" && siteDomain is not null && siteOrigin is not null)
+        {
+            SiteDomain = siteDomain;
+            SiteOrigin = siteOrigin;
+        }
         Description = description;
         AllowedPurposes = allowedPurposes.ToList();
         Version = checked(Version + 1);
@@ -94,6 +111,7 @@ public sealed class KeyVaultEntry
         bool hasUsername,
         bool hasPassword,
         string? secretHint,
+        string? usernameHint,
         string secretHealth,
         bool isRotation,
         DateTimeOffset now,
@@ -105,6 +123,7 @@ public sealed class KeyVaultEntry
         HasUsername = hasUsername;
         HasPassword = hasPassword;
         SecretHint = secretHint;
+        UsernameHint = usernameHint;
         SecretHealth = secretHealth;
         if (isRotation) RotatedAt = now;
         if (bumpVersion) Version = checked(Version + 1);
@@ -144,6 +163,7 @@ public sealed class KeyVaultEntry
         HasUsername = false;
         HasPassword = false;
         SecretHint = null;
+        UsernameHint = null;
         SecretHealth = "missing";
         DeletedAt ??= now;
         Version = checked(Version + 1);
@@ -194,6 +214,7 @@ public sealed class KeyVaultGrant
     public Guid? BranchId { get; private set; }
     public List<string> AllowedPurposes { get; private set; } = new();
     public string? ConsumerKey { get; private set; }
+    public string? SiteOrigin { get; private set; }
     public string? Note { get; private set; }
     public string Status { get; private set; } = "active";
     public DateTimeOffset? ExpiresAt { get; private set; }
@@ -212,7 +233,8 @@ public sealed class KeyVaultGrant
         string? consumerKey,
         string? note,
         DateTimeOffset? expiresAt,
-        DateTimeOffset now) =>
+        DateTimeOffset now,
+        string? siteOrigin = null) =>
         new()
         {
             Id = id,
@@ -224,6 +246,7 @@ public sealed class KeyVaultGrant
             BranchId = branchId,
             AllowedPurposes = allowedPurposes.ToList(),
             ConsumerKey = consumerKey,
+            SiteOrigin = siteOrigin,
             Note = note,
             Status = "active",
             ExpiresAt = expiresAt,
@@ -239,13 +262,15 @@ public sealed class KeyVaultGrant
         string? consumerKey,
         string? note,
         DateTimeOffset? expiresAt,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        string? siteOrigin = null)
     {
         ScopeKind = scopeKind;
         ProjectId = projectId;
         BranchId = branchId;
         AllowedPurposes = allowedPurposes.ToList();
         ConsumerKey = consumerKey;
+        SiteOrigin = siteOrigin;
         Note = note;
         ExpiresAt = expiresAt;
         Version = checked(Version + 1);
@@ -273,6 +298,9 @@ public sealed class KeyVaultUsageLog
     public Guid EntryId { get; private set; }
     public string EntryDisplayNameSnapshot { get; private set; } = string.Empty;
     public string CredentialKindSnapshot { get; private set; } = string.Empty;
+    public string CategorySnapshot { get; private set; } = "general";
+    public string? SiteDomainSnapshot { get; private set; }
+    public string? SiteOriginSnapshot { get; private set; }
     public Guid? GrantId { get; private set; }
     public int SecretVersion { get; private set; }
     public string? ConsumerKey { get; private set; }
@@ -312,13 +340,19 @@ public sealed class KeyVaultUsageLog
         string purpose,
         string? sanitizedNote,
         DateTimeOffset startedAt,
-        DateTimeOffset expiresAt) =>
+        DateTimeOffset expiresAt,
+        string categorySnapshot = "general",
+        string? siteDomainSnapshot = null,
+        string? siteOriginSnapshot = null) =>
         new()
         {
             Id = id,
             EntryId = entryId,
             EntryDisplayNameSnapshot = entryDisplayNameSnapshot,
             CredentialKindSnapshot = credentialKindSnapshot,
+            CategorySnapshot = categorySnapshot,
+            SiteDomainSnapshot = siteDomainSnapshot,
+            SiteOriginSnapshot = siteOriginSnapshot,
             GrantId = grantId,
             SecretVersion = secretVersion,
             ConsumerKey = consumerKey,
@@ -356,13 +390,19 @@ public sealed class KeyVaultUsageLog
         string purpose,
         string? sanitizedNote,
         string outcomeCode,
-        DateTimeOffset now) =>
+        DateTimeOffset now,
+        string categorySnapshot = "general",
+        string? siteDomainSnapshot = null,
+        string? siteOriginSnapshot = null) =>
         new()
         {
             Id = id,
             EntryId = entryId,
             EntryDisplayNameSnapshot = entryDisplayNameSnapshot,
             CredentialKindSnapshot = credentialKindSnapshot,
+            CategorySnapshot = categorySnapshot,
+            SiteDomainSnapshot = siteDomainSnapshot,
+            SiteOriginSnapshot = siteOriginSnapshot,
             GrantId = grantId,
             SecretVersion = secretVersion,
             ConsumerKey = consumerKey,
@@ -423,6 +463,9 @@ public sealed class KeyVaultAuditLog
     public Guid Id { get; private set; }
     public Guid EntryId { get; private set; }
     public string EntryDisplayNameSnapshot { get; private set; } = string.Empty;
+    public string CategorySnapshot { get; private set; } = "general";
+    public string? SiteDomainSnapshot { get; private set; }
+    public string? SiteOriginSnapshot { get; private set; }
     public Guid? GrantId { get; private set; }
     public Guid? UsageId { get; private set; }
     public string Action { get; private set; } = string.Empty;
@@ -457,12 +500,18 @@ public sealed class KeyVaultAuditLog
         string fixedSummary,
         string? sanitizedNote,
         string status,
-        DateTimeOffset occurredAt) =>
+        DateTimeOffset occurredAt,
+        string categorySnapshot = "general",
+        string? siteDomainSnapshot = null,
+        string? siteOriginSnapshot = null) =>
         new()
         {
             Id = id,
             EntryId = entryId,
             EntryDisplayNameSnapshot = entryDisplayNameSnapshot,
+            CategorySnapshot = categorySnapshot,
+            SiteDomainSnapshot = siteDomainSnapshot,
+            SiteOriginSnapshot = siteOriginSnapshot,
             GrantId = grantId,
             UsageId = usageId,
             Action = action,
