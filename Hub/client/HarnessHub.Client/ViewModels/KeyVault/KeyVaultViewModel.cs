@@ -1,0 +1,590 @@
+using System.Collections.ObjectModel;
+using System.Windows.Input;
+using HarnessHub.Client.Localization;
+using HarnessHub.Client.Mvvm;
+
+namespace HarnessHub.Client.ViewModels.KeyVault;
+
+public static class KeyVaultKinds
+{
+    public const string Token = "token";
+    public const string ApiKey = "api_key";
+    public const string UsernamePassword = "username_password";
+}
+
+public static class KeyVaultStatuses
+{
+    public const string PendingApproval = "pending_approval";
+    public const string Active = "active";
+    public const string Revoked = "revoked";
+}
+
+public static class KeyVaultGrantScopes
+{
+    public const string AnyAuthorizedSession = "any_authorized_session";
+    public const string Project = "project";
+    public const string Branch = "branch";
+}
+
+/// <summary>Non-sensitive entry projection used by the settings page. Secrets never enter this type.</summary>
+public sealed record KeyVaultEntryItem(
+    Guid EntryId,
+    int Version,
+    int SecretVersion,
+    string DisplayName,
+    string? AccountLabel,
+    string Kind,
+    string Status,
+    string OwnerKind,
+    string? OwnerDisplayName,
+    string? Description,
+    IReadOnlyList<string> Purposes,
+    bool HasSecret,
+    bool HasUsername,
+    bool HasPassword,
+    string? SecretHint,
+    bool Consumable,
+    string ConsumptionStatus,
+    int ActiveLeaseCount,
+    IReadOnlyList<KeyVaultGrantItem> Grants,
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset? RotatedAt,
+    DateTimeOffset? RevokedAt)
+{
+    public string StatusLabel => Loc.T("KeyVault.Status." + Status);
+    public string KindLabel => Loc.T("KeyVault.Kind." + Kind);
+    public string OwnerLabel => OwnerKind == "agent"
+        ? (OwnerDisplayName ?? Loc.T("KeyVault.Owner.Agent"))
+        : Loc.T("KeyVault.Owner.User");
+    public string ConsumptionLabel => Consumable
+        ? Loc.T("KeyVault.Consumption.Available")
+        : Loc.T("KeyVault.Consumption.None");
+    public string PurposesText => string.Join(", ", Purposes);
+    public string SecretLabel => HasSecret
+        ? Loc.T("KeyVault.Secret.Present")
+        : HasUsername || HasPassword
+            ? Loc.T("KeyVault.Secret.UsernamePassword")
+            : Loc.T("KeyVault.Secret.Missing");
+}
+
+public sealed record KeyVaultGrantItem(
+    Guid GrantId,
+    Guid EntryId,
+    int Version,
+    Guid AgentId,
+    string? AgentDisplayName,
+    string ScopeKind,
+    Guid? ProjectId,
+    string? ProjectName,
+    Guid? BranchId,
+    IReadOnlyList<string> Purposes,
+    string? ConsumerKey,
+    string? Note,
+    string Status,
+    DateTimeOffset? ExpiresAt,
+    DateTimeOffset CreatedAt)
+{
+    public string StatusLabel => Loc.T("KeyVault.GrantStatus." + Status);
+    public string AgentLabel => AgentDisplayName ?? AgentId.ToString("N")[..8];
+    public string PurposesText => string.Join(", ", Purposes);
+    public string ScopeLabel => ScopeKind switch
+    {
+        KeyVaultGrantScopes.Project => ProjectName is { Length: > 0 } name ? Loc.F("KeyVault.Scope.Project", name) : Loc.T("KeyVault.Scope.ProjectUnknown"),
+        KeyVaultGrantScopes.Branch => Loc.T("KeyVault.Scope.Branch"),
+        _ => Loc.T("KeyVault.Scope.AnySession")
+    };
+}
+
+public sealed record KeyVaultUsageItem(
+    Guid UsageId,
+    Guid EntryId,
+    string EntryDisplayName,
+    string Kind,
+    string? AgentDisplayName,
+    string? ConsumerKey,
+    string Purpose,
+    string Status,
+    string? OutcomeCode,
+    bool IsActiveSession,
+    DateTimeOffset StartedAt,
+    DateTimeOffset? CompletedAt)
+{
+    public string StatusLabel => Loc.T("KeyVault.UsageStatus." + Status);
+    public string TimeLabel => (CompletedAt ?? StartedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+}
+
+public sealed record KeyVaultAuditItem(
+    Guid AuditId,
+    Guid EntryId,
+    string EntryDisplayName,
+    string Action,
+    string? ActorDisplayName,
+    string? TargetDisplayName,
+    string FixedSummary,
+    string? Note,
+    string Status,
+    DateTimeOffset OccurredAt)
+{
+    public string ActionLabel => Loc.T("KeyVault.AuditAction." + Action);
+    public string TimeLabel => OccurredAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+}
+
+public sealed record KeyVaultConsumerItem(string ConsumerKey, string DisplayName, IReadOnlyList<string> SupportedKinds);
+
+public sealed record KeyVaultSnapshot(
+    bool Supported,
+    string? UnavailableReason,
+    IReadOnlyList<KeyVaultConsumerItem> Consumers,
+    IReadOnlyList<KeyVaultEntryItem> Entries,
+    IReadOnlyList<KeyVaultUsageItem> ActiveSessions,
+    IReadOnlyList<KeyVaultUsageItem> Usage,
+    IReadOnlyList<KeyVaultAuditItem> Audit);
+
+/// <summary>Write-only credential draft. It is never surfaced in list/detail bindings or logs.</summary>
+public sealed record KeyVaultEntryDraft(
+    string DisplayName,
+    string? AccountLabel,
+    string Kind,
+    string? Description,
+    IReadOnlyList<string> Purposes,
+    string? Token,
+    string? ApiKey,
+    string? Username,
+    string? Password,
+    bool ReplaceSecret)
+{
+    public override string ToString() => "KeyVaultEntryDraft (credentials redacted)";
+}
+
+/// <summary>UI-facing seam; the gateway adapter maps the shared Key Vault DTOs when they land.</summary>
+public interface IKeyVaultSource
+{
+    object ScopeIdentity { get; }
+    long Generation { get; }
+    bool IsSupported { get; }
+
+    Task<KeyVaultSnapshot> GetAsync(CancellationToken cancellationToken);
+
+    Task SaveEntryAsync(KeyVaultEntryDraft draft, Guid? entryId, int expectedVersion, CancellationToken cancellationToken);
+
+    Task ApproveEntryAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken);
+
+    Task RevokeEntryAsync(Guid entryId, int expectedVersion, string? reason, CancellationToken cancellationToken);
+
+    Task RotateEntryAsync(Guid entryId, int expectedVersion, int expectedSecretVersion, KeyVaultEntryDraft draft, CancellationToken cancellationToken);
+
+    Task RevokeGrantAsync(Guid entryId, Guid grantId, CancellationToken cancellationToken);
+
+    Task RevokeLeaseAsync(Guid usageId, CancellationToken cancellationToken);
+}
+
+public sealed class KeyVaultEntryEditor : ObservableObject
+{
+    private string displayName = string.Empty;
+    private string? accountLabel;
+    private string kind = KeyVaultKinds.Token;
+    private string? description;
+    private string purposesText = string.Empty;
+    private string? token;
+    private string? apiKey;
+    private string? username;
+    private string? password;
+    private string? error;
+    private bool isSaving;
+
+    public Guid? EntryId { get; private set; }
+    public int ExpectedVersion { get; private set; }
+    public int ExpectedSecretVersion { get; private set; }
+    public bool IsRotate { get; private set; }
+
+    public string DisplayName { get => displayName; set => SetProperty(ref displayName, value); }
+    public string? AccountLabel { get => accountLabel; set => SetProperty(ref accountLabel, value); }
+    public string Kind
+    {
+        get => kind;
+        set
+        {
+            if (!SetProperty(ref kind, value)) return;
+            OnPropertyChanged(nameof(KindLabel));
+            OnPropertyChanged(nameof(IsToken));
+            OnPropertyChanged(nameof(IsApiKey));
+            OnPropertyChanged(nameof(IsUsernamePassword));
+        }
+    }
+    public string? Description { get => description; set => SetProperty(ref description, value); }
+    public string PurposesText { get => purposesText; set => SetProperty(ref purposesText, value); }
+    public string? Token { get => token; set => SetProperty(ref token, value); }
+    public string? ApiKey { get => apiKey; set => SetProperty(ref apiKey, value); }
+    public string? Username { get => username; set => SetProperty(ref username, value); }
+    public string? Password { get => password; set => SetProperty(ref password, value); }
+    public string? Error { get => error; set => SetProperty(ref error, value); }
+    public bool IsSaving { get => isSaving; set => SetProperty(ref isSaving, value); }
+
+    public string Title => IsRotate
+        ? Loc.T("KeyVault.Editor.RotateTitle")
+        : EntryId is null ? Loc.T("KeyVault.Editor.CreateTitle") : Loc.T("KeyVault.Editor.EditTitle");
+    public string KindLabel => Loc.T("KeyVault.Kind." + Kind);
+    public bool IsToken => Kind == KeyVaultKinds.Token;
+    public bool IsApiKey => Kind == KeyVaultKinds.ApiKey;
+    public bool IsUsernamePassword => Kind == KeyVaultKinds.UsernamePassword;
+
+    public void Reset(KeyVaultEntryItem? entry, string kind, bool rotate)
+    {
+        EntryId = entry?.EntryId;
+        ExpectedVersion = entry?.Version ?? 0;
+        ExpectedSecretVersion = entry?.SecretVersion ?? 0;
+        IsRotate = rotate;
+        DisplayName = entry?.DisplayName ?? string.Empty;
+        AccountLabel = entry?.AccountLabel;
+        Kind = kind;
+        Description = entry?.Description;
+        PurposesText = entry is null ? string.Empty : string.Join(", ", entry.Purposes);
+        Token = null;
+        ApiKey = null;
+        Username = null;
+        Password = null;
+        Error = null;
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(KindLabel));
+        OnPropertyChanged(nameof(IsToken));
+        OnPropertyChanged(nameof(IsApiKey));
+        OnPropertyChanged(nameof(IsUsernamePassword));
+    }
+
+    public bool TryBuildDraft(out KeyVaultEntryDraft draft)
+    {
+        var name = DisplayName.Trim();
+        if (name.Length is < 1 or > 100)
+        {
+            Error = Loc.T("KeyVault.Editor.NameRequired");
+            draft = null!;
+            return false;
+        }
+
+        var purposes = PurposesText
+            .Split([',', ';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (purposes.Length > 16 || purposes.Any(purpose => purpose.Length > 80))
+        {
+            Error = Loc.T("KeyVault.Editor.PurposesInvalid");
+            draft = null!;
+            return false;
+        }
+
+        var replace = IsRotate ||
+            (Kind == KeyVaultKinds.Token && !string.IsNullOrEmpty(Token)) ||
+            (Kind == KeyVaultKinds.ApiKey && !string.IsNullOrEmpty(ApiKey)) ||
+            (Kind == KeyVaultKinds.UsernamePassword && (!string.IsNullOrEmpty(Username) || !string.IsNullOrEmpty(Password)));
+        if (IsRotate && !replace)
+        {
+            Error = Loc.T("KeyVault.Editor.SecretRequired");
+            draft = null!;
+            return false;
+        }
+
+        if (Kind == KeyVaultKinds.UsernamePassword && (string.IsNullOrEmpty(Username) || string.IsNullOrEmpty(Password)))
+        {
+            Error = Loc.T("KeyVault.Editor.UsernamePasswordRequired");
+            draft = null!;
+            return false;
+        }
+
+        Error = null;
+        draft = new KeyVaultEntryDraft(
+            name,
+            string.IsNullOrWhiteSpace(AccountLabel) ? null : AccountLabel.Trim(),
+            Kind,
+            string.IsNullOrWhiteSpace(Description) ? null : Description.Trim(),
+            purposes,
+            Token,
+            ApiKey,
+            Username,
+            Password,
+            replace);
+        return true;
+    }
+}
+
+public sealed class KeyVaultViewModel : ObservableObject
+{
+    private readonly IKeyVaultSource? source;
+    private KeyVaultSnapshot? snapshot;
+    private KeyVaultEntryItem? selectedEntry;
+    private KeyVaultEntryEditor? editor;
+    private string statusText = string.Empty;
+    private string? notice;
+    private bool busy;
+    private bool opened;
+
+    public KeyVaultViewModel(IKeyVaultSource? source = null)
+    {
+        this.source = source;
+        RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
+        NewEntryCommand = new RelayCommand(StartNewEntry, () => IsSupported && !busy);
+        EditEntryCommand = new RelayCommand(StartEdit, () => SelectedEntry is not null && !busy);
+        RotateEntryCommand = new RelayCommand(StartRotate, () => SelectedEntry is { Status: not KeyVaultStatuses.Revoked } && !busy);
+        SaveEntryCommand = new RelayCommand(() => _ = SaveEntryAsync(), () => Editor is { IsSaving: false });
+        CancelEditorCommand = new RelayCommand(CloseEditor, () => Editor is { IsSaving: false });
+        ApproveEntryCommand = new RelayCommand(() => _ = ApproveAsync(), () => SelectedEntry is { Status: KeyVaultStatuses.PendingApproval } && !busy);
+        RevokeEntryCommand = new RelayCommand(() => _ = RevokeAsync(), () => SelectedEntry is { Status: not KeyVaultStatuses.Revoked } && !busy);
+        RevokeGrantCommand = new RelayCommand(parameter =>
+        {
+            if (parameter is KeyVaultGrantItem grant) _ = RevokeGrantAsync(grant);
+        });
+        RevokeLeaseCommand = new RelayCommand(parameter =>
+        {
+            if (parameter is KeyVaultUsageItem usage) _ = RevokeLeaseAsync(usage);
+        });
+        ObserveLanguage();
+    }
+
+    public bool IsSupported => source?.IsSupported == true;
+    public bool IsUnavailable => !IsSupported;
+    public string UnavailableText => snapshot?.UnavailableReason ?? Loc.T("KeyVault.Unavailable.Default");
+
+    public ObservableCollection<KeyVaultEntryItem> Entries { get; } = [];
+    public ObservableCollection<KeyVaultUsageItem> ActiveSessions { get; } = [];
+    public ObservableCollection<KeyVaultUsageItem> Usage { get; } = [];
+    public ObservableCollection<KeyVaultAuditItem> Audit { get; } = [];
+    public IReadOnlyList<KeyVaultConsumerItem> Consumers => snapshot?.Consumers ?? [];
+
+    public KeyVaultEntryItem? SelectedEntry
+    {
+        get => selectedEntry;
+        set
+        {
+            if (!SetProperty(ref selectedEntry, value)) return;
+            OnPropertyChanged(nameof(HasSelection));
+            OnPropertyChanged(nameof(Grants));
+            OnPropertyChanged(nameof(SelectedConsumptionText));
+        }
+    }
+
+    public bool HasSelection => SelectedEntry is not null;
+    public bool HasEntries => Entries.Count > 0;
+    public bool HasGrants => Grants.Count > 0;
+    public bool HasActiveSessions => ActiveSessions.Count > 0;
+    public bool HasUsage => Usage.Count > 0;
+    public bool HasAudit => Audit.Count > 0;
+    public IReadOnlyList<KeyVaultGrantItem> Grants => SelectedEntry?.Grants ?? [];
+    public string SelectedConsumptionText => SelectedEntry is null
+        ? string.Empty
+        : SelectedEntry.Consumable
+            ? Loc.T("KeyVault.Consumption.AvailableHint")
+            : Loc.T("KeyVault.Consumption.NoneHint");
+
+    public KeyVaultEntryEditor? Editor { get => editor; private set { if (SetProperty(ref editor, value)) OnPropertyChanged(nameof(IsEditorOpen)); } }
+    public bool IsEditorOpen => Editor is not null;
+    public string StatusText { get => statusText; private set => SetProperty(ref statusText, value); }
+    public string? Notice { get => notice; private set => SetProperty(ref notice, value); }
+    public bool HasNotice => !string.IsNullOrWhiteSpace(Notice);
+    public bool IsBusy { get => busy; private set { if (SetProperty(ref busy, value)) CommandManager.InvalidateRequerySuggested(); } }
+
+    public ICommand RefreshCommand { get; }
+    public ICommand NewEntryCommand { get; }
+    public ICommand EditEntryCommand { get; }
+    public ICommand RotateEntryCommand { get; }
+    public ICommand SaveEntryCommand { get; }
+    public ICommand CancelEditorCommand { get; }
+    public ICommand ApproveEntryCommand { get; }
+    public ICommand RevokeEntryCommand { get; }
+    public ICommand RevokeGrantCommand { get; }
+    public ICommand RevokeLeaseCommand { get; }
+
+    public async Task OpenAsync()
+    {
+        if (opened) return;
+        opened = true;
+        await RefreshAsync();
+    }
+
+    public void OnConnectionChanged()
+    {
+        OnPropertyChanged(nameof(IsSupported));
+        OnPropertyChanged(nameof(IsUnavailable));
+        if (!IsSupported)
+        {
+            snapshot = null;
+            Entries.Clear();
+            ActiveSessions.Clear();
+            Usage.Clear();
+            Audit.Clear();
+            SelectedEntry = null;
+        }
+        else if (opened)
+        {
+            _ = RefreshAsync();
+        }
+    }
+
+    public async Task RefreshAsync()
+    {
+        if (source is null || !source.IsSupported)
+        {
+            StatusText = Loc.T("KeyVault.Unavailable.Default");
+            return;
+        }
+
+        IsBusy = true;
+        Notice = null;
+        try
+        {
+            var next = await source.GetAsync(CancellationToken.None);
+            Apply(next);
+            StatusText = Loc.F("KeyVault.Status.Loaded", Entries.Count);
+        }
+        catch (Exception)
+        {
+            Notice = Loc.T("KeyVault.Error.Load");
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private void Apply(KeyVaultSnapshot next)
+    {
+        snapshot = next;
+        Entries.Clear();
+        foreach (var entry in next.Entries) Entries.Add(entry);
+        ActiveSessions.Clear();
+        foreach (var usage in next.ActiveSessions) ActiveSessions.Add(usage);
+        Usage.Clear();
+        foreach (var usage in next.Usage) Usage.Add(usage);
+        Audit.Clear();
+        foreach (var audit in next.Audit) Audit.Add(audit);
+
+        var previous = SelectedEntry?.EntryId;
+        SelectedEntry = previous is { } id
+            ? Entries.FirstOrDefault(entry => entry.EntryId == id)
+            : Entries.FirstOrDefault();
+
+        OnPropertyChanged(nameof(IsSupported));
+        OnPropertyChanged(nameof(IsUnavailable));
+        OnPropertyChanged(nameof(UnavailableText));
+        OnPropertyChanged(nameof(Consumers));
+        OnPropertyChanged(nameof(HasEntries));
+        OnPropertyChanged(nameof(HasGrants));
+        OnPropertyChanged(nameof(HasActiveSessions));
+        OnPropertyChanged(nameof(HasUsage));
+        OnPropertyChanged(nameof(HasAudit));
+    }
+
+    private void StartNewEntry()
+    {
+        Editor = new KeyVaultEntryEditor();
+        Editor.Reset(null, KeyVaultKinds.Token, rotate: false);
+    }
+
+    private void StartEdit()
+    {
+        if (SelectedEntry is not { } entry) return;
+        Editor = new KeyVaultEntryEditor();
+        Editor.Reset(entry, entry.Kind, rotate: false);
+    }
+
+    private void StartRotate()
+    {
+        if (SelectedEntry is not { } entry) return;
+        Editor = new KeyVaultEntryEditor();
+        Editor.Reset(entry, entry.Kind, rotate: true);
+    }
+
+    private void CloseEditor()
+    {
+        if (Editor is { IsSaving: true }) return;
+        Editor = null;
+    }
+
+    internal async Task SaveEntryAsync()
+    {
+        if (source is null || Editor is not { } editor || !editor.TryBuildDraft(out var draft)) return;
+        editor.IsSaving = true;
+        Notice = null;
+        try
+        {
+            if (editor.IsRotate && editor.EntryId is { } rotateId)
+                await source.RotateEntryAsync(rotateId, editor.ExpectedVersion, editor.ExpectedSecretVersion, draft, CancellationToken.None);
+            else
+                await source.SaveEntryAsync(draft, editor.EntryId, editor.ExpectedVersion, CancellationToken.None);
+            Editor = null;
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            editor.Error = Loc.T("KeyVault.Error.Save");
+        }
+        finally
+        {
+            editor.IsSaving = false;
+        }
+    }
+
+    internal async Task ApproveAsync()
+    {
+        if (source is null || SelectedEntry is not { } entry) return;
+        IsBusy = true;
+        try
+        {
+            await source.ApproveEntryAsync(entry.EntryId, entry.Version, CancellationToken.None);
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            Notice = Loc.T("KeyVault.Error.Approve");
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    internal async Task RevokeAsync()
+    {
+        if (source is null || SelectedEntry is not { } entry) return;
+        IsBusy = true;
+        try
+        {
+            await source.RevokeEntryAsync(entry.EntryId, entry.Version, "user_revoked", CancellationToken.None);
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            Notice = Loc.T("KeyVault.Error.Revoke");
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    internal async Task RevokeGrantAsync(KeyVaultGrantItem grant)
+    {
+        if (source is null) return;
+        try
+        {
+            await source.RevokeGrantAsync(grant.EntryId, grant.GrantId, CancellationToken.None);
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            Notice = Loc.T("KeyVault.Error.RevokeGrant");
+        }
+    }
+
+    internal async Task RevokeLeaseAsync(KeyVaultUsageItem usage)
+    {
+        if (source is null) return;
+        try
+        {
+            await source.RevokeLeaseAsync(usage.UsageId, CancellationToken.None);
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            Notice = Loc.T("KeyVault.Error.RevokeLease");
+        }
+    }
+}

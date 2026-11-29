@@ -233,6 +233,10 @@
                                          Visibility="{Binding Nav[Server], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE968;" /><TextBlock Text="{loc:T Settings.0321}" VerticalAlignment="Center" /></StackPanel>
                             </RadioButton>
+                            <RadioButton x:Name="KeyVaultCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsKeyVaultCategory}" AutomationProperties.Name="{loc:T Settings.0569}"
+                                         Visibility="{Binding Nav[KeyVault], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE72E;" /><TextBlock Text="{loc:T Settings.0569}" VerticalAlignment="Center" /></StackPanel>
+                            </RadioButton>
                             <RadioButton x:Name="LabCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsLabCategory}" AutomationProperties.Name="{loc:T Settings.0322}"
                                          Visibility="{Binding Nav[Lab], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE945;" /><TextBlock Text="{loc:T Settings.0322}" VerticalAlignment="Center" /></StackPanel>
@@ -553,6 +557,9 @@
                                 </Border>
                             </StackPanel>
                         </StackPanel>
+
+                        <settings:KeyVaultView x:Name="KeyVaultPanel" DataContext="{Binding KeyVault}" behaviors:Motion.RevealOffsetY="6"
+                                               Visibility="{Binding DataContext.IsKeyVaultCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
 
                         <!-- 实验室：实验性功能开关。Decision API 默认关闭并持久化，开启且 Hub 支持时显示 Provider / 预设与群规则入口 -->
                         <StackPanel x:Name="LabPanel" behaviors:Motion.RevealOffsetY="6"
