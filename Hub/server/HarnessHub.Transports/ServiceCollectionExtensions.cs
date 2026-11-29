@@ -25,6 +25,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using ModelContextProtocol.AspNetCore;
+using ModelContextProtocol.Server;
 
 namespace HarnessHub.Transports;
 
@@ -109,6 +110,10 @@ public static class ServiceCollectionExtensions
                     transport.ConfigureSessionOptions = surfaceCatalog.ConfigureSessionOptionsAsync;
                 })
                 .WithTools<HarnessHubMcpTools>();
+
+            // Runs after the SDK assembles the tool collection: publish the typed questions schema
+            // once per host without touching the shared collection at request time.
+            services.PostConfigure<McpServerOptions>(HarnessHubMcpTools.EnsureTypedDecisionQuestionsSchema);
         }
 
         return services;

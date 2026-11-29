@@ -215,6 +215,28 @@ public sealed class McpModelSurfaceTests : IClassFixture<ServerTestFixture>
                 JsonSerializer.Serialize(modelTool.JsonSchema, HarnessJson.Options));
         }
 
+        // decision_evaluate advertises questions as an array of typed objects with snake_case fields,
+        // so MCP clients serialize a JSON array instead of encoding the list as one string.
+        var questionsSchema = modelTools["decision_evaluate"].JsonSchema
+            .GetProperty("properties").GetProperty("questions");
+        Assert.Equal("array", questionsSchema.GetProperty("type").GetString());
+        var questionItem = questionsSchema.GetProperty("items");
+        Assert.Equal("object", questionItem.GetProperty("type").GetString());
+        var questionProperties = questionItem.GetProperty("properties");
+        foreach (var name in new[] { "id", "kind", "instructions", "true_description", "false_description", "options", "levels" })
+        {
+            Assert.True(questionProperties.TryGetProperty(name, out _),
+                $"decision_evaluate questions schema missing '{name}'");
+        }
+        var questionRequired = questionItem.GetProperty("required").EnumerateArray()
+            .Select(value => value.GetString()).ToArray();
+        Assert.Contains("id", questionRequired);
+        Assert.Contains("kind", questionRequired);
+        Assert.Contains("instructions", questionRequired);
+        var optionProperties = questionProperties.GetProperty("options").GetProperty("items").GetProperty("properties");
+        Assert.True(optionProperties.TryGetProperty("id", out _));
+        Assert.True(optionProperties.TryGetProperty("description", out _));
+
         // Trailing slash variant resolves to the same model surface, while unmapped subpath returns 404.
         await using var slashClient = await CreateClientAsync(world.Lead, "/mcp/model/");
         var slashNames = (await slashClient.ListToolsAsync()).Select(t => t.Name).OrderBy(k => k, StringComparer.Ordinal).ToArray();
@@ -228,6 +250,32 @@ public sealed class McpModelSurfaceTests : IClassFixture<ServerTestFixture>
         otherReq.Headers.Accept.ParseAdd("text/event-stream");
         using var otherResp = await world.Lead.Client.SendAsync(otherReq);
         Assert.Equal(HttpStatusCode.NotFound, otherResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task Decision_questions_schema_is_patched_for_each_host_and_both_surfaces()
+    {
+        // A second independent host must patch its own tool instances, not rely on process-wide state.
+        var second = new ServerTestFixture();
+        await second.InitializeAsync();
+        try
+        {
+            var world = await second.CreateWorldAsync(includeReviewer: false);
+            await using var legacy = await CreateClientAsync(world.Lead, "/mcp");
+            await using var model = await CreateClientAsync(world.Lead, "/mcp/model");
+
+            var legacyTool = (await legacy.ListToolsAsync()).Single(tool => tool.Name == "decision_evaluate");
+            var modelTool = (await model.ListToolsAsync()).Single(tool => tool.Name == "decision_evaluate");
+            Assert.Equal("array", legacyTool.JsonSchema.GetProperty("properties")
+                .GetProperty("questions").GetProperty("type").GetString());
+            Assert.Equal(
+                JsonSerializer.Serialize(legacyTool.JsonSchema, HarnessJson.Options),
+                JsonSerializer.Serialize(modelTool.JsonSchema, HarnessJson.Options));
+        }
+        finally
+        {
+            await second.DisposeAsync();
+        }
     }
 
     [Fact]

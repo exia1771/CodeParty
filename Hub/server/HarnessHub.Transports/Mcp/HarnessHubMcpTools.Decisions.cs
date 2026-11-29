@@ -1,9 +1,11 @@
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using HarnessHub.Application.Decisions;
 using HarnessHub.Application.Errors;
 using HarnessHub.Contracts.Decisions;
 using HarnessHub.Contracts.Serialization;
+using Microsoft.Extensions.AI;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -49,4 +51,26 @@ public sealed partial class HarnessHubMcpTools
         {
             TaskText = task_text, Context = context, MinConfidence = min_confidence, MinMargin = min_margin
         }, cancellationToken));
+
+    /// <summary>
+    /// Publishes the typed questions array in the MCP schema while keeping the JsonElement parameter's
+    /// strict HarnessJson validation and VALIDATION_ERROR envelope. Runs as a PostConfigure step after
+    /// the SDK assembles the tool collection, so each host patches its own instances exactly once.
+    /// </summary>
+    internal static void EnsureTypedDecisionQuestionsSchema(McpServerOptions options)
+    {
+        var tool = options.ToolCollection?.FirstOrDefault(item => item.ProtocolTool.Name == "decision_evaluate")
+            ?? throw new InvalidOperationException("decision_evaluate MCP tool is not registered.");
+        var schema = JsonNode.Parse(tool.ProtocolTool.InputSchema.GetRawText())!.AsObject();
+        if (schema["properties"] is not JsonObject properties || properties["questions"] is not JsonObject questions)
+        {
+            throw new InvalidOperationException("decision_evaluate MCP schema has no questions parameter.");
+        }
+
+        questions["type"] = "array";
+        questions["items"] = JsonNode.Parse(AIJsonUtilities.CreateJsonSchema(
+            typeof(DecisionQuestion), description: null, hasDefaultValue: false, defaultValue: null,
+            serializerOptions: HarnessJson.Options, inferenceOptions: null).GetRawText());
+        tool.ProtocolTool.InputSchema = JsonSerializer.SerializeToElement(schema);
+    }
 }

@@ -546,6 +546,46 @@ public sealed class DecisionServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Invalid_mcp_decision_questions_are_rejected_before_the_provider_runs()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var project = world.Project.ProjectId;
+        await using var client = await McpClient.CreateAsync(new HttpClientTransport(
+            new HttpClientTransportOptions { Endpoint = new Uri("http://localhost/mcp"), TransportMode = HttpTransportMode.StreamableHttp },
+            world.Lead.Client, NullLoggerFactory.Instance, ownsHttpClient: false), loggerFactory: NullLoggerFactory.Instance);
+        await ActivateAsync();
+        var calls = provider.Calls;
+
+        // Malformed lists and members keep the strict contract envelope: the JsonElement parameter
+        // still funnels them through HarnessJson instead of failing inside SDK argument binding.
+        var invalid = new object?[]
+        {
+            new[] { new { id = "q", kind = "binary", instructions = "Is it fixed?", unexpected = true } },
+            new[] { new { kind = "binary", instructions = "Is it fixed?" } },
+            new[] { new { id = "q", kind = "binary" } },
+            // Explicit JSON null: the MCP client otherwise omits null properties when serializing.
+            new[] { JsonSerializer.SerializeToElement(new { id = "q", kind = "binary", instructions = (string?)null }, HarnessJson.Options) },
+            new[] { new { id = "q", kind = "choice", instructions = "Pick.", options = new[] { new { id = "A" } } } },
+            "not-an-array",
+            Array.Empty<object>(),
+            null
+        };
+        foreach (var questions in invalid)
+        {
+            var args = new Dictionary<string, object?>
+            {
+                ["project_id"] = project, ["input"] = FakeInput, ["questions"] = questions
+            };
+            var result = await client.CallToolAsync("decision_evaluate", args);
+            Assert.Equal(BusinessErrorCodes.ValidationError, ErrorCode(result));
+            using var json = JsonDocument.Parse(ToolText(result));
+            Assert.Equal("questions", json.RootElement.GetProperty("error")
+                .GetProperty("details").GetProperty("field").GetString());
+        }
+        Assert.Equal(calls, provider.Calls);
+    }
+
+    [Fact]
     public async Task Explicit_branch_clones_are_never_candidates_in_another_or_deleted_branch()
     {
         var world = await fixture.CreateWorldAsync(includeReviewer: false);
