@@ -77,6 +77,7 @@ public sealed partial class ServerTestFixture : IAsyncLifetime
         ConfigureServices?.Invoke(builder.Services);
 
         App = builder.Build();
+        App.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
         App.UseRouting();
         App.UseHarnessHubRequestDiagnostics();
         App.Use(async (context, next) =>

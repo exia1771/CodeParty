@@ -1,10 +1,13 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.WebSockets;
 using System.Text.Json;
 using HarnessHub.Application;
 using HarnessHub.Application.Updates;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Desktop;
+using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
 using HarnessHub.Contracts.Updates;
 using HarnessHub.Domain;
@@ -135,6 +138,11 @@ internal sealed class TenantGateway(NativeCredentialResolver credentials)
             throw new GatewayFailure(401, desktop ? "DESKTOP_UNAUTHORIZED" : "UNAUTHENTICATED", "The credential does not authorize this tenant route.");
         var worker = await workers.GetAsync(tenant, context.RequestAborted);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
+        if (context.WebSockets.IsWebSocketRequest)
+        {
+            await ProxyWebSocketAsync(context, worker, cancellation.Token);
+            return;
+        }
         // Concatenate only onto a fixed, validated loopback authority. No request-supplied
         // host, forwarded header or absolute URI can become a proxy destination.
         var target = new Uri(worker.Address.GetLeftPart(UriPartial.Authority) + context.Request.Path + context.Request.QueryString);
@@ -179,6 +187,97 @@ internal sealed class TenantGateway(NativeCredentialResolver credentials)
             if (read == 0) break;
             await context.Response.Body.WriteAsync(bytes.AsMemory(0, read), cancellation.Token);
             await context.Response.Body.FlushAsync(cancellation.Token);
+        }
+    }
+
+    private static async Task ProxyWebSocketAsync(HttpContext context, TenantWorker worker, CancellationToken cancellationToken)
+    {
+        var wsUri = new UriBuilder(worker.Address)
+        {
+            Scheme = "wss",
+            Path = context.Request.Path,
+            Query = context.Request.QueryString.HasValue ? context.Request.QueryString.Value!.TrimStart('?') : string.Empty
+        }.Uri;
+
+        using var upstream = new ClientWebSocket();
+        upstream.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+        foreach (var protocol in context.WebSockets.WebSocketRequestedProtocols)
+            upstream.Options.AddSubProtocol(protocol);
+
+        var connectionHeaders = context.Request.Headers.Connection.ToString()
+            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        foreach (var header in context.Request.Headers)
+        {
+            if (HopHeaders.Contains(header.Key) ||
+                header.Key.StartsWith("Sec-WebSocket-", StringComparison.OrdinalIgnoreCase) ||
+                connectionHeaders.Contains(header.Key, StringComparer.OrdinalIgnoreCase))
+                continue;
+            upstream.Options.SetRequestHeader(header.Key, header.Value.ToString());
+        }
+        upstream.Options.SetRequestHeader(TenantCredential.WorkerHeader, worker.InternalKey);
+
+        try
+        {
+            await upstream.ConnectAsync(wsUri, worker.Client, cancellationToken);
+        }
+        catch (WebSocketException)
+        {
+            throw new GatewayFailure(502, "SERVICE_UNREACHABLE", "The tenant WebSocket endpoint rejected the connection.");
+        }
+
+        using var downstream = await context.WebSockets.AcceptWebSocketAsync(upstream.SubProtocol);
+        using var bridgeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var upToDown = PumpWebSocketAsync(upstream, downstream, bridgeCts.Token);
+        var downToUp = PumpWebSocketAsync(downstream, upstream, bridgeCts.Token);
+        await Task.WhenAny(upToDown, downToUp);
+        bridgeCts.Cancel();
+        try { await Task.WhenAll(upToDown, downToUp); }
+        catch (OperationCanceledException) { }
+        catch (WebSocketException) { }
+        catch (IOException) { }
+    }
+
+    private static async Task PumpWebSocketAsync(WebSocket source, WebSocket destination, CancellationToken cancellationToken)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(32 * 1024);
+        try
+        {
+            long messageBytes = 0;
+            while (!cancellationToken.IsCancellationRequested && source.State == WebSocketState.Open)
+            {
+                var result = await source.ReceiveAsync(buffer.AsMemory(), cancellationToken);
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    if (destination.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                    {
+                        using var closeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        await destination.CloseOutputAsync(
+                            source.CloseStatus ?? WebSocketCloseStatus.NormalClosure,
+                            source.CloseStatusDescription ?? string.Empty,
+                            closeTimeout.Token);
+                    }
+                    break;
+                }
+
+                messageBytes += result.Count;
+                if (messageBytes > BrowserPreviewStreamProtocol.MaxBinaryMessageBytes)
+                {
+                    if (destination.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                    {
+                        using var closeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        await destination.CloseOutputAsync(WebSocketCloseStatus.MessageTooBig, "Message too big.", closeTimeout.Token);
+                    }
+                    break;
+                }
+
+                if (destination.State != WebSocketState.Open) break;
+                await destination.SendAsync(buffer.AsMemory(0, result.Count), result.MessageType, result.EndOfMessage, cancellationToken);
+                if (result.EndOfMessage) messageBytes = 0;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 

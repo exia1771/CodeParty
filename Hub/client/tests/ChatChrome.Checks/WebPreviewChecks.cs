@@ -60,8 +60,10 @@ internal static class WebPreviewChecks
             CheckPreviewWindowLiveAndReusableEntry(hhwebPath, workspaceDir, screenshots);
             CheckRemoteAndLocalWorkspaceHtmlPreview(tempRoot);
             CheckBrowserPreviewWindow(screenshots);
+            CheckBrowserPreviewStreamingAndAutoPopup(tempRoot);
+            CheckBrowserPreviewWsBlockedHttpFallback(tempRoot);
 
-            Console.WriteLine("PASS: HTML/.hhweb MIME, Receiver cross-language fixture, strict artifact validation, Save As & full export, inline rendered gallery web cards (real WebView2, preview/source/multifile switch, save/pop-out, fallback, recycling, virtualized scroll, fenced HTML), standalone WebView2 preview window, remote/local workspace HTML preview routing & cleanup, and live BrowserPreviewWindow observer");
+            Console.WriteLine("PASS: HTML/.hhweb MIME, Receiver cross-language fixture, strict artifact validation, Save As & full export, inline rendered gallery web cards (real WebView2, preview/source/multifile switch, save/pop-out, fallback, recycling, virtualized scroll, fenced HTML), standalone WebView2 preview window, remote/local workspace HTML preview routing & cleanup, live BrowserPreviewWindow streaming/settings/auto-popup");
         }
         finally
         {
@@ -1351,6 +1353,459 @@ internal static class WebPreviewChecks
             ReadCount++;
             LastAfterSequence = afterSequence;
             return Task.FromResult(frames.TryGetValue(previewId, out var frame) ? frame : null);
+        }
+    }
+
+    private static void CheckBrowserPreviewStreamingAndAutoPopup(string tempRoot)
+    {
+        BrowserPreviewAutoPopupCoordinator.ResetForTests();
+        var prefsStore = new BrowserPreviewPreferencesStore(Path.Combine(tempRoot, "browser-prefs"));
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var otherBranchId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var preview1 = Guid.NewGuid();
+        var preview2 = Guid.NewGuid();
+
+        var frame720 = CreateBrowserMockPng(1280, 720, Color.FromRgb(16, 128, 72));
+        var frame1080 = CreateBrowserMockPng(1920, 1080, Color.FromRgb(28, 104, 184));
+
+        var view1 = new BrowserPreviewView
+        {
+            PreviewId = preview1,
+            MembershipId = membershipId,
+            AgentId = agentId,
+            AgentName = "大肥鱼",
+            BranchId = branchId,
+            Sequence = 1,
+            Title = "实时动画测试页",
+            Entry = "index.html",
+            Width = 1280,
+            Height = 720,
+            Action = "open",
+            UpdatedAt = DateTimeOffset.UtcNow,
+            StreamCapable = true,
+            StreamConnected = true
+        };
+
+        var streamSource = new SyntheticStreamingBrowserPreviewSource();
+        streamSource.SetSessions([view1]);
+
+        // 1. Auto-popup opens non-modal window for new preview1, does NOT re-open on repeated observe/reconnect.
+        var openedId = BrowserPreviewAutoPopupCoordinator.Observe(streamSource, projectId, branchId, "实时流验收群", [view1], owner: null);
+        Assert(openedId == preview1 && BrowserPreviewWindow.OpenCount == 1, "new browser_open should auto-open observer window once");
+        var repeatId = BrowserPreviewAutoPopupCoordinator.Observe(streamSource, projectId, branchId, "实时流验收群", [view1 with { StreamConnected = false }], owner: null);
+        Assert(repeatId is null && BrowserPreviewWindow.OpenCount == 1, "reconnect of same preview_id must not re-pop");
+
+        // Previews on another branch must never pop into current branch scope.
+        var foreignView = view1 with { PreviewId = Guid.NewGuid(), BranchId = otherBranchId };
+        Assert(BrowserPreviewAutoPopupCoordinator.Observe(streamSource, projectId, branchId, "实时流验收群", [foreignView], owner: null) is null,
+            "foreign branch preview must not auto-pop in current branch");
+
+        // 2. Open window in streaming mode directly with isolated prefs store to verify frames, FPS, settings, pause & persistence.
+        BrowserPreviewWindow.CloseAll();
+        Drain();
+        var window = BrowserPreviewWindow.OpenWithSource(streamSource, projectId, branchId, "实时流验收群", owner: null, autoPoll: false, preferencesStore: prefsStore);
+        try
+        {
+            window.ShowActivated = false;
+            window.ShowInTaskbar = false;
+            WaitFor(() => streamSource.ActiveConnection is not null && window.IsStreamModeForTest, 4000, () => "stream connect");
+            var conn = streamSource.ActiveConnection!;
+            Assert(streamSource.ReadCount == 0, "streaming mode must not use HTTP ReadAsync polling");
+
+            conn.Push(new BrowserPreviewStreamMessage(
+                "state",
+                Preview: view1,
+                Stream: new BrowserPreviewStreamState
+                {
+                    Capable = true,
+                    Connected = true,
+                    ViewerCount = 1,
+                    Requested = new BrowserPreviewStreamSettings { Revision = 1, Fps = 15, Height = 720, Quality = "auto" },
+                    Applied = new BrowserPreviewStreamActual { Fps = 15, Width = 1280, Height = 720, Quality = "auto" },
+                    AppliedRevision = 1
+                }));
+            for (uint seq = 1; seq <= 5; seq++)
+            {
+                conn.Push(new BrowserPreviewStreamMessage(
+                    "frame",
+                    FrameHeader: new BrowserPreviewFrameHeader(1, BrowserPreviewStreamProtocol.EncodingPng, 0, 0, seq, seq * 33, 1280, 720),
+                    FramePayload: frame720));
+            }
+
+            WaitFor(() => window.HasFrameForTest && window.DisplayedWidthForTest == 1280 && window.DisplayedHeightForTest == 720 && window.DisplayedFrameSeqForTest >= 1,
+                4000, () => $"seq={window.DisplayedFrameSeqForTest}, w={window.DisplayedWidthForTest}");
+            Assert(window.IsSettingsEnabledForTest, "settings must be enabled for stream-capable preview");
+            Assert(window.MeasuredFpsForTest > 0, $"measured FPS must reflect presented frames (got {window.MeasuredFpsForTest})");
+
+            // 3. Change settings in popup -> persisted + sent over WS + applied receipt with fps=0 must NOT fake target FPS + 1080p frame updates resolution.
+            window.SelectStreamSettingsForTest(30, 1080, BrowserPreviewStreamQuality.Sharp);
+            WaitFor(() => conn.SentSettings.Count == 1, 4000, () => "sent settings");
+            WaitTask(prefsStore.WaitForPendingSavesAsync());
+            var saved = prefsStore.Load();
+            Assert(saved.Fps == 30 && saved.Height == 1080 && saved.Quality == BrowserPreviewStreamQuality.Sharp,
+                $"preferences did not persist ({saved})");
+            Assert(conn.SentSettings[0] is { Fps: 30, Height: 1080, Quality: "sharp" }, "stream settings request mismatch");
+
+            conn.Push(new BrowserPreviewStreamMessage(
+                "state",
+                Preview: view1 with { Width = 1920, Height = 1080 },
+                Stream: new BrowserPreviewStreamState
+                {
+                    Capable = true,
+                    Connected = true,
+                    ViewerCount = 1,
+                    Requested = new BrowserPreviewStreamSettings { Revision = 2, Fps = 30, Height = 1080, Quality = "sharp" },
+                    Applied = new BrowserPreviewStreamActual { Fps = 0, Width = 1920, Height = 1080, Quality = "sharp" },
+                    AppliedRevision = 2
+                }));
+            WaitFor(() => window.SettingsStatusTextForTest.Contains("0 FPS", StringComparison.Ordinal),
+                4000, () => $"settings status={window.SettingsStatusTextForTest}");
+            Assert(window.SettingsStatusTextForTest.Contains("1920 × 1080", StringComparison.Ordinal) &&
+                   window.SettingsStatusTextForTest.Contains("0 FPS", StringComparison.Ordinal) &&
+                   !window.SettingsStatusTextForTest.Contains("30 FPS", StringComparison.Ordinal),
+                $"applied.fps=0 must not fabricate target 30 FPS: {window.SettingsStatusTextForTest}");
+
+            conn.Push(new BrowserPreviewStreamMessage(
+                "state",
+                Preview: view1 with { Width = 1920, Height = 1080 },
+                Stream: new BrowserPreviewStreamState
+                {
+                    Capable = true,
+                    Connected = true,
+                    ViewerCount = 1,
+                    Requested = new BrowserPreviewStreamSettings { Revision = 2, Fps = 30, Height = 1080, Quality = "sharp" },
+                    Applied = new BrowserPreviewStreamActual { Fps = 28.4, Width = 1920, Height = 1080, Quality = "sharp" },
+                    AppliedRevision = 2
+                }));
+            conn.Push(new BrowserPreviewStreamMessage(
+                "frame",
+                FrameHeader: new BrowserPreviewFrameHeader(1, BrowserPreviewStreamProtocol.EncodingPng, BrowserPreviewStreamProtocol.FlagSettingsApplied, 0, 6, 300, 1920, 1080),
+                FramePayload: frame1080));
+            WaitFor(() => window.DisplayedWidthForTest == 1920 && window.DisplayedHeightForTest == 1080 && window.DisplayedFrameSeqForTest == 6,
+                4000, () => $"w={window.DisplayedWidthForTest}, h={window.DisplayedHeightForTest}, seq={window.DisplayedFrameSeqForTest}");
+            Assert(window.SettingsStatusTextForTest.Contains("1920 × 1080", StringComparison.Ordinal) &&
+                   window.SettingsStatusTextForTest.Contains("28.4 FPS", StringComparison.Ordinal),
+                $"settings applied receipt missing actual fps: {window.SettingsStatusTextForTest}");
+
+            // 4. Pause sends pause=true over WS; resume sends pause=false.
+            var pauseBtn = (Button)window.FindName("PauseToggleButton");
+            ((IInvokeProvider)new ButtonAutomationPeer(pauseBtn).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => conn.PauseEvents.Contains(true), 4000, () => "pause=true");
+            ((IInvokeProvider)new ButtonAutomationPeer(pauseBtn).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => conn.PauseEvents.Contains(false), 4000, () => "pause=false");
+
+            // 5. Legacy preview disables settings with clear hint.
+            conn.Push(new BrowserPreviewStreamMessage(
+                "state",
+                Preview: view1 with { StreamCapable = false, StreamConnected = false },
+                Stream: new BrowserPreviewStreamState { Capable = false, Connected = false }));
+            WaitFor(() => !window.IsSettingsEnabledForTest, 4000, () => "legacy disable");
+            Assert(window.SettingsStatusTextForTest.Contains("旧版快照", StringComparison.Ordinal),
+                $"expected legacy hint, got '{window.SettingsStatusTextForTest}'");
+
+            // 6. Auto-popup reuse: new preview2 switches existing window without creating a second window.
+            var view2 = view1 with { PreviewId = preview2, Title = "第二个预览" };
+            streamSource.SetSessions([view1, view2]);
+            var opened2 = BrowserPreviewAutoPopupCoordinator.Observe(streamSource, projectId, branchId, "实时流验收群", [view1, view2], owner: null);
+            Assert(opened2 == preview2 && BrowserPreviewWindow.OpenCount == 1, "new preview should reuse existing observer window");
+            WaitFor(() => window.CurrentPreviewIdForTest == preview2, 4000, () => $"current={window.CurrentPreviewIdForTest}");
+        }
+        finally
+        {
+            window.Close();
+            Drain();
+        }
+
+        // 7. After user closes window, dismissed preview1/preview2 must NOT auto-pop again, while brand-new preview3 does.
+        Assert(BrowserPreviewAutoPopupCoordinator.Observe(streamSource, projectId, branchId, "实时流验收群", [view1], owner: null) is null,
+            "dismissed preview1 must not auto-pop again");
+        var preview3 = Guid.NewGuid();
+        var view3 = view1 with { PreviewId = preview3, Title = "新会话" };
+        streamSource.SetSessions([view3]);
+        var opened3 = BrowserPreviewAutoPopupCoordinator.Observe(streamSource, projectId, branchId, "实时流验收群", [view3], owner: null);
+        Assert(opened3 == preview3 && BrowserPreviewWindow.OpenCount == 1, "fresh preview3 should auto-pop after earlier dismissal");
+        BrowserPreviewWindow.CloseAll();
+        BrowserPreviewAutoPopupCoordinator.ResetForTests();
+        Drain();
+    }
+
+    private sealed class SyntheticStreamingBrowserPreviewSource : IBrowserPreviewSource
+    {
+        private IReadOnlyList<BrowserPreviewView> sessions = [];
+        public object ScopeIdentity => this;
+        public long Generation { get; set; } = 1;
+        public bool SupportsStreaming => true;
+        public int ReadCount { get; private set; }
+        public SyntheticStreamConnection? ActiveConnection { get; private set; }
+
+        public void SetSessions(IReadOnlyList<BrowserPreviewView> next) => sessions = next;
+
+        public Task<IReadOnlyList<BrowserPreviewView>> ListAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken) =>
+            Task.FromResult(sessions);
+
+        public Task<BrowserPreviewFrameView?> ReadAsync(Guid projectId, Guid branchId, Guid previewId, long afterSequence, CancellationToken cancellationToken)
+        {
+            ReadCount++;
+            return Task.FromResult<BrowserPreviewFrameView?>(null);
+        }
+
+        public Task<IBrowserPreviewStreamConnection?> ConnectStreamAsync(Guid projectId, Guid branchId, Guid previewId, CancellationToken cancellationToken)
+        {
+            ActiveConnection = new SyntheticStreamConnection();
+            return Task.FromResult<IBrowserPreviewStreamConnection?>(ActiveConnection);
+        }
+    }
+
+    private sealed class SyntheticStreamConnection : IBrowserPreviewStreamConnection
+    {
+        private readonly System.Threading.Channels.Channel<BrowserPreviewStreamMessage> channel =
+            System.Threading.Channels.Channel.CreateUnbounded<BrowserPreviewStreamMessage>();
+        public List<BrowserPreviewStreamSettingsRequest> SentSettings { get; } = [];
+        public List<bool> PauseEvents { get; } = [];
+
+        public void Push(BrowserPreviewStreamMessage message) => channel.Writer.TryWrite(message);
+
+        public IAsyncEnumerable<BrowserPreviewStreamMessage> ReadAsync(CancellationToken cancellationToken = default) =>
+            channel.Reader.ReadAllAsync(cancellationToken);
+
+        public Task SendSettingsAsync(BrowserPreviewStreamSettingsRequest settings, CancellationToken cancellationToken = default)
+        {
+            SentSettings.Add(settings);
+            return Task.CompletedTask;
+        }
+
+        public Task SetPausedAsync(bool paused, CancellationToken cancellationToken = default)
+        {
+            PauseEvents.Add(paused);
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            channel.Writer.TryComplete();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private static void CheckBrowserPreviewWsBlockedHttpFallback(string tempRoot)
+    {
+        var prevDelays = BrowserPreviewWindow.StreamReconnectDelaysOverride;
+        BrowserPreviewWindow.StreamReconnectDelaysOverride = [TimeSpan.FromMilliseconds(120)];
+        try
+        {
+            var projectId = Guid.NewGuid();
+            var branchId = Guid.NewGuid();
+            var membershipId = Guid.NewGuid();
+            var agentId = Guid.NewGuid();
+            var previewId = Guid.NewGuid();
+            var frame1Png = CreateBrowserMockPng(640, 400, Color.FromRgb(42, 128, 185));
+            var frame2Png = CreateBrowserMockPng(640, 400, Color.FromRgb(18, 160, 108));
+            var frame1B64 = Convert.ToBase64String(frame1Png);
+            var frame2B64 = Convert.ToBase64String(frame2Png);
+
+            var view1 = new BrowserPreviewView
+            {
+                PreviewId = previewId,
+                MembershipId = membershipId,
+                AgentId = agentId,
+                AgentName = "大肥鱼",
+                BranchId = branchId,
+                Sequence = 1,
+                Title = "WS 阻断回退测试",
+                Entry = "index.html",
+                Width = 640,
+                Height = 400,
+                Action = "open",
+                UpdatedAt = DateTimeOffset.UtcNow,
+                StreamCapable = true,
+                StreamConnected = true
+            };
+
+            // Case 1: New Hub + New Desktop, WS throws transport error while HTTP List/Read works, then WS recovers.
+            var fallbackSource = new FallbackStreamingBrowserPreviewSource();
+            fallbackSource.SetHttpSnapshot(view1, frame1B64);
+            fallbackSource.ConnectBehavior = FallbackConnectMode.ThrowTransport;
+
+            var window = BrowserPreviewWindow.OpenWithSource(fallbackSource, projectId, branchId, "代理阻断测试群", owner: null, autoPoll: false);
+            try
+            {
+                window.ShowActivated = false;
+                window.ShowInTaskbar = false;
+                WaitFor(() => window.IsStreamFallbackToHttpForTest && window.HasFrameForTest && window.DisplayedSequenceForTest == 1,
+                    4000, () => $"fallback={window.IsStreamFallbackToHttpForTest}, seq={window.DisplayedSequenceForTest}, reads={fallbackSource.ReadCount}");
+                Assert(!window.IsSettingsEnabledForTest, "settings must be disabled during HTTP fallback");
+                Assert(fallbackSource.ReadCount >= 1, "HTTP ReadAsync must serve snapshots when WS is blocked");
+
+                // Next HTTP snapshot seq=2 arrives while WS is still blocked.
+                var view2 = view1 with { Sequence = 2, Action = "snapshot", UpdatedAt = DateTimeOffset.UtcNow };
+                fallbackSource.SetHttpSnapshot(view2, frame2B64);
+                WaitTask(window.RefreshNowForTestAsync());
+                Drain();
+                Assert(window.DisplayedSequenceForTest == 2, $"expected HTTP fallback to advance to seq=2, got {window.DisplayedSequenceForTest}");
+
+                // Now test interleaved completion: hold an HTTP ReadAsync in flight while WS recovers and pushes a 1280x720 frame!
+                var view3 = view2 with { Sequence = 3, Action = "snapshot", UpdatedAt = DateTimeOffset.UtcNow };
+                var staleHttpGate = new TaskCompletionSource<BrowserPreviewFrameView?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                fallbackSource.SetHttpSnapshot(view3, frame1B64);
+                fallbackSource.HoldNextRead = staleHttpGate;
+                var inFlightHttpRefresh = window.RefreshNowForTestAsync();
+                WaitFor(() => fallbackSource.HasPendingHeldRead, 4000, () => "held HTTP ReadAsync");
+
+                // WS becomes reachable and delivers a newer 1280x720 stream frame while HTTP ReadAsync is still pending.
+                var streamFrame720 = CreateBrowserMockPng(1280, 720, Color.FromRgb(22, 130, 90));
+                fallbackSource.ConnectBehavior = FallbackConnectMode.Succeed;
+                WaitFor(() => fallbackSource.ActiveConnection is not null && window.IsStreamModeForTest && !window.IsStreamFallbackToHttpForTest,
+                    4000, () => $"streamMode={window.IsStreamModeForTest}, fallback={window.IsStreamFallbackToHttpForTest}");
+                var conn = fallbackSource.ActiveConnection!;
+                conn.Push(new BrowserPreviewStreamMessage(
+                    "state",
+                    Preview: view3 with { Width = 1280, Height = 720 },
+                    Stream: new BrowserPreviewStreamState
+                    {
+                        Capable = true,
+                        Connected = true,
+                        ViewerCount = 1,
+                        Requested = new BrowserPreviewStreamSettings { Revision = 1, Fps = 15, Height = 720, Quality = "auto" },
+                        Applied = new BrowserPreviewStreamActual { Fps = 14.9, Width = 1280, Height = 720, Quality = "auto" },
+                        AppliedRevision = 1
+                    }));
+                conn.Push(new BrowserPreviewStreamMessage(
+                    "frame",
+                    FrameHeader: new BrowserPreviewFrameHeader(1, BrowserPreviewStreamProtocol.EncodingPng, 0, 0, 10, 500, 1280, 720),
+                    FramePayload: streamFrame720));
+                WaitFor(() => window.IsSettingsEnabledForTest && window.DisplayedFrameSeqForTest == 10 && window.DisplayedWidthForTest == 1280,
+                    4000, () => $"enabled={window.IsSettingsEnabledForTest}, frameSeq={window.DisplayedFrameSeqForTest}, w={window.DisplayedWidthForTest}");
+
+                // Now complete the stale in-flight HTTP ReadAsync with an older 640x400 frame -> must be discarded by epoch fence!
+                staleHttpGate.SetResult(new BrowserPreviewFrameView(view3, "image/png", frame1B64));
+                WaitTask(inFlightHttpRefresh);
+                Drain();
+                Assert(window.DisplayedWidthForTest == 1280 && window.DisplayedHeightForTest == 720 && window.DisplayedFrameSeqForTest == 10,
+                    $"stale HTTP ReadAsync overwrote live WS frame (w={window.DisplayedWidthForTest}, h={window.DisplayedHeightForTest}, seq={window.DisplayedFrameSeqForTest})");
+
+                // Now disconnect WS while pushing a trailing stale WS frame, and fall back to HTTP seq=4 (640x400) -> old WS frame must not overwrite HTTP fallback!
+                fallbackSource.ConnectBehavior = FallbackConnectMode.ThrowTransport;
+                var view4 = view3 with { Sequence = 4, Width = 640, Height = 400, Action = "snapshot", UpdatedAt = DateTimeOffset.UtcNow };
+                fallbackSource.SetHttpSnapshot(view4, frame2B64);
+                conn.Push(new BrowserPreviewStreamMessage(
+                    "frame",
+                    FrameHeader: new BrowserPreviewFrameHeader(1, BrowserPreviewStreamProtocol.EncodingPng, 0, 0, 11, 550, 1280, 720),
+                    FramePayload: streamFrame720));
+                _ = conn.DisposeAsync();
+                WaitFor(() => window.IsStreamFallbackToHttpForTest && window.DisplayedSequenceForTest == 4 && window.DisplayedWidthForTest == 640,
+                    4000, () => $"fallback={window.IsStreamFallbackToHttpForTest}, seq={window.DisplayedSequenceForTest}, w={window.DisplayedWidthForTest}");
+                Pause(100);
+                Assert(window.DisplayedWidthForTest == 640 && window.DisplayedHeightForTest == 400 && window.DisplayedSequenceForTest == 4,
+                    $"disconnected WS frame leaked over HTTP fallback (w={window.DisplayedWidthForTest}, seq={window.DisplayedSequenceForTest})");
+            }
+            finally
+            {
+                window.Close();
+                Drain();
+            }
+
+            // Case 2: ConnectStreamAsync returns null -> falls back to HTTP List/Read without infinite WS loop.
+            var nullSource = new FallbackStreamingBrowserPreviewSource();
+            nullSource.SetHttpSnapshot(view1, frame1B64);
+            nullSource.ConnectBehavior = FallbackConnectMode.ReturnNull;
+            var nullWindow = BrowserPreviewWindow.OpenWithSource(nullSource, projectId, branchId, "WS 返回空回退", owner: null, autoPoll: false);
+            try
+            {
+                nullWindow.ShowActivated = false;
+                nullWindow.ShowInTaskbar = false;
+                WaitFor(() => nullWindow.IsStreamFallbackToHttpForTest && nullWindow.HasFrameForTest && nullWindow.DisplayedSequenceForTest == 1,
+                    4000, () => $"nullFallback={nullWindow.IsStreamFallbackToHttpForTest}, seq={nullWindow.DisplayedSequenceForTest}");
+            }
+            finally
+            {
+                nullWindow.Close();
+                Drain();
+            }
+
+            // Case 3: Authorization failure on WS must invalidate window and NEVER fall back to HTTP snapshots.
+            var authFailSource = new FallbackStreamingBrowserPreviewSource();
+            authFailSource.SetHttpSnapshot(view1, frame1B64);
+            authFailSource.ConnectBehavior = FallbackConnectMode.ThrowUnauthorized;
+            var authWindow = BrowserPreviewWindow.OpenWithSource(authFailSource, projectId, branchId, "授权失效终止", owner: null, autoPoll: false);
+            try
+            {
+                authWindow.ShowActivated = false;
+                authWindow.ShowInTaskbar = false;
+                WaitFor(() => authWindow.IsInvalidatedForTest, 4000, () => $"invalidated={authWindow.IsInvalidatedForTest}");
+                Assert(authFailSource.ReadCount == 0, $"auth failure must not fall back to HTTP ReadAsync (reads={authFailSource.ReadCount})");
+            }
+            finally
+            {
+                authWindow.Close();
+                Drain();
+            }
+        }
+        finally
+        {
+            BrowserPreviewWindow.StreamReconnectDelaysOverride = prevDelays;
+        }
+    }
+
+    private enum FallbackConnectMode { ThrowTransport, ReturnNull, Succeed, ThrowUnauthorized }
+
+    private sealed class FallbackStreamingBrowserPreviewSource : IBrowserPreviewSource
+    {
+        private BrowserPreviewView? currentView;
+        private string? currentFrameB64;
+
+        public object ScopeIdentity => this;
+        public long Generation { get; set; } = 1;
+        public bool SupportsStreaming => true;
+        public FallbackConnectMode ConnectBehavior { get; set; } = FallbackConnectMode.ThrowTransport;
+        public int ReadCount { get; private set; }
+        public SyntheticStreamConnection? ActiveConnection { get; private set; }
+        public TaskCompletionSource<BrowserPreviewFrameView?>? HoldNextRead { get; set; }
+        public bool HasPendingHeldRead { get; private set; }
+
+        public void SetHttpSnapshot(BrowserPreviewView view, string frameBase64)
+        {
+            currentView = view;
+            currentFrameB64 = frameBase64;
+        }
+
+        public Task<IReadOnlyList<BrowserPreviewView>> ListAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<BrowserPreviewView>>(currentView is null ? [] : [currentView]);
+
+        public Task<BrowserPreviewFrameView?> ReadAsync(Guid projectId, Guid branchId, Guid previewId, long afterSequence, CancellationToken cancellationToken)
+        {
+            ReadCount++;
+            if (HoldNextRead is { } held)
+            {
+                HoldNextRead = null;
+                HasPendingHeldRead = true;
+                return held.Task;
+            }
+            if (currentView is null || currentView.PreviewId != previewId) return Task.FromResult<BrowserPreviewFrameView?>(null);
+            var newer = currentView.Sequence > afterSequence;
+            return Task.FromResult<BrowserPreviewFrameView?>(
+                new BrowserPreviewFrameView(currentView, newer ? "image/png" : null, newer ? currentFrameB64 : null));
+        }
+
+        public Task<IBrowserPreviewStreamConnection?> ConnectStreamAsync(Guid projectId, Guid branchId, Guid previewId, CancellationToken cancellationToken)
+        {
+            switch (ConnectBehavior)
+            {
+                case FallbackConnectMode.ThrowTransport:
+                    return Task.FromException<IBrowserPreviewStreamConnection?>(new IOException("Proxy blocked WebSocket upgrade."));
+                case FallbackConnectMode.ReturnNull:
+                    return Task.FromResult<IBrowserPreviewStreamConnection?>(null);
+                case FallbackConnectMode.ThrowUnauthorized:
+                    return Task.FromException<IBrowserPreviewStreamConnection?>(
+                        new HarnessHub.Contracts.Errors.HarnessHubBusinessException(
+                            HarnessHub.Contracts.Errors.BusinessErrorCodes.DesktopUnauthorized,
+                            "Desktop session token revoked."));
+                default:
+                    ActiveConnection = new SyntheticStreamConnection();
+                    return Task.FromResult<IBrowserPreviewStreamConnection?>(ActiveConnection);
+            }
         }
     }
 

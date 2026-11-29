@@ -167,6 +167,9 @@ public static class DesktopEndpointExtensions
                 await StreamAsync(context, projectId, after ?? 0, events);
                 return Results.Empty;
             }));
+        desktop.MapGet("/projects/{projectId:guid}/branches/{branchId:guid}/browser-previews/{previewId:guid}/stream",
+            (Guid projectId, Guid branchId, Guid previewId, HttpContext context, HarnessHub.Application.Services.BrowserPreviewService previews) =>
+                BrowserPreviewWebSockets.HandleDesktopAsync(projectId, branchId, previewId, context, previews));
         desktop.MapGet("/files", (string storage_ref, HttpContext context) =>
             ApiResults.RunAsync(context, () => DesktopFiles.DownloadAsync(context, storage_ref, null)));
         desktop.MapGet("/projects/{projectId:guid}/attachments", (Guid projectId, string storage_ref, HttpContext context) =>
@@ -228,6 +231,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { ReceiverBackgroundTaskTargets = false } };
         if (context.Request.Headers[DesktopProtocol.BrowserPreviewsHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverBrowserPreviews = false, ReceiverWebDrafts = false } };
+        if (context.Request.Headers[DesktopProtocol.BrowserPreviewStreamHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ReceiverBrowserPreviewStream = false } };
         if (!SupportsUnifiedExtensions(context))
             meta = meta with { Entries = meta.Entries with { UnifiedExtensions = false, MessageExtensionMentions = false } };
         if (context.Request.Headers[DesktopProtocol.ToolHelpHeader] != DesktopProtocol.Version)
@@ -420,6 +425,15 @@ public static class DesktopEndpointExtensions
         if (!supportsDecisionRuleTargets)
         {
             result = WithoutDecisionRuleTargets(result);
+        }
+        if (context.Request.Headers[DesktopProtocol.BrowserPreviewStreamHeader] != DesktopProtocol.Version)
+        {
+            result = result switch
+            {
+                IReadOnlyList<BrowserPreviewView> list => list.Select(item => item with { StreamCapable = false, StreamConnected = false }).ToArray(),
+                BrowserPreviewFrameView frame => frame with { Preview = frame.Preview with { StreamCapable = false, StreamConnected = false } },
+                _ => result
+            };
         }
         return Results.Json(result, responseOptions);
     }

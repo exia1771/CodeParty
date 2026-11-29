@@ -226,6 +226,7 @@ public partial class ChatView : UserControl
         var enabled = (DataContext as IChatHost)?.IsBrowserUseEnabled == true
             && ObservedGroup?.Branches?.SupportsBrowserPreviews == true;
         BrowserPreviewButton.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        RefreshWebDraftScope();
     }
 
     private void UpdatePanelToggle()

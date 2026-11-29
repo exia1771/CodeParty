@@ -45,6 +45,7 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverWorkspaceEvents = true,
                 ReceiverWorkspaceResources = true,
                 ReceiverBrowserPreviews = true,
+                ReceiverBrowserPreviewStream = true,
                 ReceiverWebDrafts = true,
                 TaskConversations = false,
                 DelegationRetired = true,

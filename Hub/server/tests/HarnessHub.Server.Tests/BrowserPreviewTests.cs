@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using HarnessHub.Application.Abstractions;
@@ -415,6 +416,419 @@ public sealed class BrowserPreviewTests(ServerTestFixture fixture) : IClassFixtu
         using var currentJson = JsonDocument.Parse(await current.Content.ReadAsStringAsync());
         Assert.True(currentJson.RootElement.GetProperty("data").GetProperty("entries").GetProperty("receiver_browser_previews").GetBoolean());
         Assert.True(currentJson.RootElement.GetProperty("data").GetProperty("entries").GetProperty("receiver_web_drafts").GetBoolean());
+        Assert.False(currentJson.RootElement.GetProperty("data").GetProperty("entries").TryGetProperty("receiver_browser_preview_stream", out _));
+
+        using var streamMetaReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/meta");
+        streamMetaReq.Headers.Add(DesktopProtocol.BrowserPreviewsHeader, DesktopProtocol.Version);
+        streamMetaReq.Headers.Add(DesktopProtocol.BrowserPreviewStreamHeader, DesktopProtocol.Version);
+        using var streamMetaRes = await fixture.Client.SendAsync(streamMetaReq);
+        using var streamMetaJson = JsonDocument.Parse(await streamMetaRes.Content.ReadAsStringAsync());
+        Assert.True(streamMetaJson.RootElement.GetProperty("data").GetProperty("entries").GetProperty("receiver_browser_preview_stream").GetBoolean());
+    }
+
+    [Fact]
+    public void Binary_frame_header_matches_fixed_cross_end_test_vector()
+    {
+        var expectedHex = "42504631010103460000002a000004d2050002d000000000";
+        var header = new BrowserPreviewFrameHeader(
+            Version: 1,
+            Encoding: BrowserPreviewStreamProtocol.EncodingJpeg,
+            Flags: BrowserPreviewStreamProtocol.FlagActionKeyframe | BrowserPreviewStreamProtocol.FlagSettingsApplied,
+            Quality: 70,
+            FrameSequence: 42,
+            TimestampMs: 1234,
+            Width: 1280,
+            Height: 720,
+            Reserved: 0);
+        var jpegBytes = Convert.FromBase64String(Jpeg);
+        var packet = BrowserPreviewStreamProtocol.BuildPacket(header, jpegBytes);
+        Assert.Equal(expectedHex, Convert.ToHexStringLower(packet.AsSpan(0, BrowserPreviewStreamProtocol.HeaderSize)));
+        Assert.True(BrowserPreviewStreamProtocol.TryParseFrame(packet, out var parsed, out var payload));
+        Assert.Equal(header, parsed);
+        Assert.Equal(jpegBytes, payload.ToArray());
+    }
+
+    [Fact]
+    public async Task Live_websocket_stream_delivers_binary_frames_settings_receipts_viewer_counts_and_lww_sync()
+    {
+        using var route = await RouteAsync();
+        var originalCursor = (await Queries.GetSnapshotAsync(route.ProjectId)).EventCursor;
+        var openReport = Open(route);
+        Assert.True((await ReportAsync(route, openReport)).Accepted);
+
+        using var receiverWs = await ConnectReceiverStreamAsync(route);
+        var hello = JsonSerializer.Serialize(new
+        {
+            type = "hello",
+            protocol = 1,
+            membership_id = route.MembershipId,
+            receiver_instance_id = route.InstanceId,
+            generation = route.Binding.Generation,
+            workspace_request_id = route.Binding.RequestId,
+            branch_id = route.BranchId,
+            preview_id = openReport.PreviewId,
+            capabilities = new[] { "frame-stream-v1", "settings-v1" },
+            last_frame_seq = 0,
+            actual = new { fps = 15, width = 1280, height = 720, quality = "auto" }
+        }, HarnessJson.Options);
+        await SendTextWsAsync(receiverWs, hello);
+        using var welcomeDoc = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+        Assert.Equal("welcome", welcomeDoc.RootElement.GetProperty("type").GetString());
+        Assert.Equal(0, welcomeDoc.RootElement.GetProperty("viewer_count").GetInt32());
+        Assert.Equal(15, welcomeDoc.RootElement.GetProperty("settings").GetProperty("fps").GetInt32());
+
+        var listed = Assert.Single(await ListAsync(route));
+        Assert.True(listed.StreamCapable);
+        Assert.True(listed.StreamConnected);
+
+        // First desktop observer subscribes -> Receiver gets viewers.count = 1.
+        using var desktop1 = await ConnectDesktopStreamAsync(route, openReport.PreviewId);
+        using var viewers1 = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+        Assert.Equal("viewers", viewers1.RootElement.GetProperty("type").GetString());
+        Assert.Equal(1, viewers1.RootElement.GetProperty("count").GetInt32());
+
+        using var initialState1 = JsonDocument.Parse(await ReceiveTextWsAsync(desktop1));
+        Assert.Equal("state", initialState1.RootElement.GetProperty("type").GetString());
+        Assert.True(initialState1.RootElement.GetProperty("stream").GetProperty("capable").GetBoolean());
+        Assert.True(initialState1.RootElement.GetProperty("stream").GetProperty("connected").GetBoolean());
+        // Initial HTTP snapshot arrives as binary frame.
+        var initialBinary = await ReceiveBinaryWsAsync(desktop1);
+        Assert.True(BrowserPreviewStreamProtocol.TryParseFrame(initialBinary, out var initHeader, out _));
+        Assert.Equal(2, initHeader.Width);
+        Assert.Equal(3, initHeader.Height);
+
+        // Receiver pushes binary JPEG frames (frame_seq=1, duplicate 1 ignored, frame_seq=2).
+        var jpegBytes = Convert.FromBase64String(Jpeg);
+        var frame1 = BrowserPreviewStreamProtocol.BuildPacket(
+            new BrowserPreviewFrameHeader(1, BrowserPreviewStreamProtocol.EncodingJpeg, 0, 70, 1, 100, 2, 3), jpegBytes);
+        var frame2 = BrowserPreviewStreamProtocol.BuildPacket(
+            new BrowserPreviewFrameHeader(1, BrowserPreviewStreamProtocol.EncodingJpeg, 0, 68, 2, 166, 2, 3), jpegBytes);
+        await receiverWs.SendAsync(frame1, WebSocketMessageType.Binary, true, CancellationToken.None);
+        var got1 = await ReceiveBinaryWsAsync(desktop1);
+        Assert.True(BrowserPreviewStreamProtocol.TryParseFrame(got1, out var h1, out var p1));
+        Assert.Equal(1u, h1.FrameSequence);
+        Assert.Equal(jpegBytes, p1.ToArray());
+
+        // Duplicate/out-of-order frame_seq=1 is dropped silently; frame_seq=2 arrives next.
+        await receiverWs.SendAsync(frame1, WebSocketMessageType.Binary, true, CancellationToken.None);
+        await receiverWs.SendAsync(frame2, WebSocketMessageType.Binary, true, CancellationToken.None);
+        var got2 = await ReceiveBinaryWsAsync(desktop1);
+        Assert.True(BrowserPreviewStreamProtocol.TryParseFrame(got2, out var h2, out _));
+        Assert.Equal(2u, h2.FrameSequence);
+
+        // Second observer joins -> viewers=2; sends settings (LWW) -> Receiver receives settings(rev=2), replies applied(rev=2), BOTH observers sync.
+        using var desktop2 = await ConnectDesktopStreamAsync(route, openReport.PreviewId);
+        using var viewers2 = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+        Assert.Equal(2, viewers2.RootElement.GetProperty("count").GetInt32());
+        _ = await ReceiveTextWsAsync(desktop2); // initial state
+        _ = await ReceiveBinaryWsAsync(desktop2); // latest frame
+        _ = await ReceiveTextWsAsync(desktop1); // viewer_count=2 state broadcast
+
+        await SendTextWsAsync(desktop2, """{"type":"settings","fps":30,"height":1080,"quality":"sharp"}""");
+        using var settingsDown = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+        Assert.Equal("settings", settingsDown.RootElement.GetProperty("type").GetString());
+        Assert.Equal(2, settingsDown.RootElement.GetProperty("revision").GetInt32());
+        Assert.Equal(30, settingsDown.RootElement.GetProperty("fps").GetInt32());
+        Assert.Equal(1080, settingsDown.RootElement.GetProperty("height").GetInt32());
+        Assert.Equal("sharp", settingsDown.RootElement.GetProperty("quality").GetString());
+
+        // Drain requested-state broadcast on both desktops.
+        _ = await ReceiveTextWsAsync(desktop1);
+        _ = await ReceiveTextWsAsync(desktop2);
+
+        await SendTextWsAsync(receiverWs, """{"type":"applied","revision":2,"actual":{"fps":29.4,"width":1920,"height":1080,"quality":"sharp"}}""");
+        using var applied1 = JsonDocument.Parse(await ReceiveTextWsAsync(desktop1));
+        using var applied2 = JsonDocument.Parse(await ReceiveTextWsAsync(desktop2));
+        Assert.Equal(2, applied1.RootElement.GetProperty("stream").GetProperty("applied_revision").GetInt32());
+        Assert.Equal(1920, applied1.RootElement.GetProperty("stream").GetProperty("applied").GetProperty("width").GetInt32());
+        Assert.Equal(2, applied2.RootElement.GetProperty("stream").GetProperty("applied_revision").GetInt32());
+
+        // Receiver stats messages are parsed and forwarded without error.
+        await SendTextWsAsync(receiverWs, """{"type":"stats","actual_fps":29.1,"width":1920,"height":1080,"quality":"sharp","jpeg_quality":85,"dropped":1,"buffered_bytes":0}""");
+        using var stats1 = JsonDocument.Parse(await ReceiveTextWsAsync(desktop1));
+        using var stats2 = JsonDocument.Parse(await ReceiveTextWsAsync(desktop2));
+        Assert.Equal("stats", stats1.RootElement.GetProperty("type").GetString());
+        Assert.Equal(29.1, stats1.RootElement.GetProperty("stats").GetProperty("actual_fps").GetDouble());
+        Assert.Equal("stats", stats2.RootElement.GetProperty("type").GetString());
+
+        // Pausing both observers drops active viewer count to 0 so Receiver stops high-FPS capture.
+        await SendTextWsAsync(desktop1, """{"type":"pause","paused":true}""");
+        using var paused1 = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+        Assert.Equal(1, paused1.RootElement.GetProperty("count").GetInt32());
+        await SendTextWsAsync(desktop2, """{"type":"pause","paused":true}""");
+        using var paused2 = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+        Assert.Equal(0, paused2.RootElement.GetProperty("count").GetInt32());
+
+        // No SQLite event pollution or frame byte logging.
+        Assert.Equal(originalCursor, (await Queries.GetSnapshotAsync(route.ProjectId)).EventCursor);
+        Assert.DoesNotContain(fixture.Logs.Lines, line => line.Contains(Jpeg, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Web_draft_and_legacy_http_preview_preserve_isolation_and_capability_boundaries()
+    {
+        using var route = await RouteAsync();
+        var draft = Draft(route, "<main>Draft only</main>");
+        Assert.True((await ReportAsync(route, draft)).Accepted);
+
+        // Receiver cannot attach live stream to a web-draft preview.
+        using var draftWs = await ConnectReceiverStreamAsync(route);
+        await SendTextWsAsync(draftWs, JsonSerializer.Serialize(new
+        {
+            type = "hello",
+            protocol = 1,
+            membership_id = route.MembershipId,
+            receiver_instance_id = route.InstanceId,
+            generation = route.Binding.Generation,
+            workspace_request_id = route.Binding.RequestId,
+            branch_id = route.BranchId,
+            preview_id = draft.PreviewId,
+            last_frame_seq = 0
+        }, HarnessJson.Options));
+        var closeBuf = new byte[256];
+        var closeResult = await draftWs.ReceiveAsync(closeBuf, CancellationToken.None);
+        Assert.Equal(WebSocketMessageType.Close, closeResult.MessageType);
+        Assert.Equal((WebSocketCloseStatus)4409, closeResult.CloseStatus);
+
+        // Legacy HTTP-only browser preview stays stream_capable=false and rejects live settings mutation.
+        var legacyBrowser = Open(route);
+        Assert.True((await ReportAsync(route, legacyBrowser)).Accepted);
+        var view = Assert.Single(await ListAsync(route), item => item.Kind == "browser");
+        Assert.False(view.StreamCapable);
+        var ex = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Admin.UpdateBrowserPreviewStreamSettingsAsync(route.ProjectId, route.BranchId, legacyBrowser.PreviewId,
+                new BrowserPreviewStreamSettingsRequest { Fps = 30, Height = 1080, Quality = "sharp" }));
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, ex.Code);
+
+        // Legacy desktop RPC client without X-HarnessHub-Browser-Preview-Stream omits stream_capable/stream_connected.
+        using var receiverWs = await ConnectReceiverStreamAsync(route);
+        await SendTextWsAsync(receiverWs, JsonSerializer.Serialize(new
+        {
+            type = "hello",
+            protocol = 1,
+            membership_id = route.MembershipId,
+            receiver_instance_id = route.InstanceId,
+            generation = route.Binding.Generation,
+            workspace_request_id = route.Binding.RequestId,
+            branch_id = route.BranchId,
+            preview_id = legacyBrowser.PreviewId,
+            last_frame_seq = 0
+        }, HarnessJson.Options));
+        _ = await ReceiveTextWsAsync(receiverWs); // welcome
+
+        using var legacyRpcReq = new HttpRequestMessage(HttpMethod.Post, DesktopProtocol.Path + "/rpc/admin");
+        legacyRpcReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
+        legacyRpcReq.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+        legacyRpcReq.Headers.Add(DesktopProtocol.BrowserPreviewsHeader, DesktopProtocol.Version);
+        legacyRpcReq.Content = JsonContent.Create(new DesktopCall
+        {
+            Method = DesktopProtocol.MethodKey(typeof(IAdminService).GetMethod(nameof(IAdminService.ListBrowserPreviewsAsync))!),
+            Arguments = [JsonSerializer.SerializeToElement(route.ProjectId), JsonSerializer.SerializeToElement(route.BranchId)]
+        }, options: HarnessJson.Options);
+        using var legacyRpcRes = await fixture.Client.SendAsync(legacyRpcReq);
+        Assert.True(legacyRpcRes.IsSuccessStatusCode, await legacyRpcRes.Content.ReadAsStringAsync());
+        using var legacyRpcJson = JsonDocument.Parse(await legacyRpcRes.Content.ReadAsStringAsync());
+        var legacyBrowserNode = legacyRpcJson.RootElement.EnumerateArray().Single(item => item.GetProperty("kind").GetString() == "browser");
+        Assert.False(legacyBrowserNode.TryGetProperty("stream_capable", out _));
+        Assert.False(legacyBrowserNode.TryGetProperty("stream_connected", out _));
+    }
+
+    [Fact]
+    public async Task Stream_rejects_oversized_frames_and_drops_stale_frames_for_slow_subscribers()
+    {
+        using var route = await RouteAsync();
+        var openReport = Open(route);
+        Assert.True((await ReportAsync(route, openReport)).Accepted);
+
+        using var receiverWs = await ConnectReceiverStreamAsync(route);
+        await SendTextWsAsync(receiverWs, JsonSerializer.Serialize(new
+        {
+            type = "hello",
+            protocol = 1,
+            membership_id = route.MembershipId,
+            receiver_instance_id = route.InstanceId,
+            generation = route.Binding.Generation,
+            workspace_request_id = route.Binding.RequestId,
+            branch_id = route.BranchId,
+            preview_id = openReport.PreviewId,
+            last_frame_seq = 0
+        }, HarnessJson.Options));
+        _ = await ReceiveTextWsAsync(receiverWs); // welcome
+
+        using var desktopWs = await ConnectDesktopStreamAsync(route, openReport.PreviewId);
+        _ = await ReceiveTextWsAsync(receiverWs); // viewers=1
+        _ = await ReceiveTextWsAsync(desktopWs); // initial state
+        _ = await ReceiveBinaryWsAsync(desktopWs); // initial snapshot
+
+        // Burst 60 frames without draining desktopWs immediately; subscriber mailbox keeps only latest frames.
+        var jpegBytes = Convert.FromBase64String(Jpeg);
+        for (uint seq = 1; seq <= 60; seq++)
+        {
+            var pkt = BrowserPreviewStreamProtocol.BuildPacket(
+                new BrowserPreviewFrameHeader(1, BrowserPreviewStreamProtocol.EncodingJpeg, 0, 70, seq, seq * 33, 2, 3), jpegBytes);
+            await receiverWs.SendAsync(pkt, WebSocketMessageType.Binary, true, CancellationToken.None);
+        }
+
+        // Wait briefly for server receive loop to ingest all 60 frames, then read until frame_seq=60 arrives.
+        await Task.Delay(150);
+        uint lastSeq = 0;
+        var reads = 0;
+        while (lastSeq < 60 && reads < 60)
+        {
+            var raw = await ReceiveBinaryWsAsync(desktopWs);
+            Assert.True(BrowserPreviewStreamProtocol.TryParseFrame(raw, out var hdr, out _));
+            Assert.True(hdr.FrameSequence > lastSeq);
+            lastSeq = hdr.FrameSequence;
+            reads++;
+        }
+        Assert.Equal(60u, lastSeq);
+        Assert.True(reads < 60, $"Expected DropOldest to coalesce stale frames, but received all {reads} frames.");
+
+        // Oversized binary message (> 24 + 768 KiB) closes publisher with MessageTooBig (1009).
+        var oversized = new byte[BrowserPreviewStreamProtocol.MaxBinaryMessageBytes + 16];
+        await receiverWs.SendAsync(oversized, WebSocketMessageType.Binary, true, CancellationToken.None);
+        var buf = new byte[128];
+        var closeRes = await receiverWs.ReceiveAsync(buf, CancellationToken.None);
+        Assert.Equal(WebSocketMessageType.Close, closeRes.MessageType);
+        Assert.Equal(WebSocketCloseStatus.MessageTooBig, closeRes.CloseStatus);
+    }
+
+    [Fact]
+    public async Task Legacy_desktop_polling_receives_continuous_frames_from_streaming_receiver_and_releases_viewer_lease()
+    {
+        using var route = await RouteAsync();
+        var openReport = Open(route);
+        Assert.True((await ReportAsync(route, openReport)).Accepted);
+
+        using var receiverWs = await ConnectReceiverStreamAsync(route);
+        await SendTextWsAsync(receiverWs, JsonSerializer.Serialize(new
+        {
+            type = "hello",
+            protocol = 1,
+            membership_id = route.MembershipId,
+            receiver_instance_id = route.InstanceId,
+            generation = route.Binding.Generation,
+            workspace_request_id = route.Binding.RequestId,
+            branch_id = route.BranchId,
+            preview_id = openReport.PreviewId,
+            last_frame_seq = 0
+        }, HarnessJson.Options));
+        using var welcome = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+        Assert.Equal(0, welcome.RootElement.GetProperty("viewer_count").GetInt32());
+
+        // Legacy Desktop polls List + Read(afterSequence=0) without opening a Desktop WS.
+        var initialList = Assert.Single(await ListAsync(route));
+        Assert.Equal(1, initialList.Sequence);
+        var firstRead = (await ReadAsync(route, openReport.PreviewId, after: 0))!;
+        Assert.Equal(Png, firstRead.FrameBase64);
+
+        // ReadAsync grants a short legacy observer lease -> Receiver immediately gets viewers=1.
+        using var viewersUp = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+        Assert.Equal("viewers", viewersUp.RootElement.GetProperty("type").GetString());
+        Assert.Equal(1, viewersUp.RootElement.GetProperty("count").GetInt32());
+
+        // Receiver streams 2 binary JPEG frames -> desktop read sequence advances independently of HTTP report sequence.
+        var jpegBytes = Convert.FromBase64String(Jpeg);
+        for (uint seq = 1; seq <= 2; seq++)
+        {
+            var pkt = BrowserPreviewStreamProtocol.BuildPacket(
+                new BrowserPreviewFrameHeader(1, BrowserPreviewStreamProtocol.EncodingJpeg, 0, 70, seq, seq * 66, 2, 3), jpegBytes);
+            await receiverWs.SendAsync(pkt, WebSocketMessageType.Binary, true, CancellationToken.None);
+        }
+
+        // Wait briefly for WS receive loop to apply both frames.
+        BrowserPreviewView updated = initialList;
+        for (var i = 0; i < 40 && updated.Sequence < 3; i++)
+        {
+            await Task.Delay(25);
+            updated = Assert.Single(await ListAsync(route));
+        }
+        Assert.Equal(3, updated.Sequence);
+        var streamedRead = (await ReadAsync(route, openReport.PreviewId, after: 1))!;
+        Assert.Equal(3, streamedRead.Preview.Sequence);
+        Assert.Equal("image/jpeg", streamedRead.FrameType);
+        Assert.Equal(Jpeg, streamedRead.FrameBase64);
+
+        // Subsequent HTTP AI action with HTTP sequence=2 is still accepted (no collision with ReadSequence=3) and advances ReadSequence to 4.
+        var clickReport = await ReportAsync(route, openReport with { Sequence = 2, Action = "click" });
+        Assert.True(clickReport.Accepted);
+        Assert.Equal(2, clickReport.Sequence);
+        var afterClick = Assert.Single(await ListAsync(route));
+        Assert.Equal(4, afterClick.Sequence);
+
+        // Once legacy Desktop stops polling and the 10s lease expires, Receiver stats/keepalive releases viewers back to 0.
+        try
+        {
+            fixture.Clock.Offset = TimeSpan.FromSeconds(12);
+            await SendTextWsAsync(receiverWs, """{"type":"stats","actual_fps":15.0,"width":2,"height":3,"quality":"auto","jpeg_quality":70,"dropped":0,"buffered_bytes":0}""");
+            using var viewersDown = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+            Assert.Equal("viewers", viewersDown.RootElement.GetProperty("type").GetString());
+            Assert.Equal(0, viewersDown.RootElement.GetProperty("count").GetInt32());
+        }
+        finally
+        {
+            fixture.Clock.Offset = TimeSpan.Zero;
+        }
+    }
+
+    private async Task<WebSocket> ConnectReceiverStreamAsync(Route route)
+    {
+        var wsClient = fixture.App.GetTestServer().CreateWebSocketClient();
+        wsClient.SubProtocols.Add(DesktopProtocol.BrowserPreviewStreamSubprotocol);
+        wsClient.ConfigureRequest = req =>
+        {
+            req.Headers.Authorization = $"Bearer {route.World.Developer.Token}";
+            req.Headers[DesktopProtocol.BrowserPreviewStreamHeader] = DesktopProtocol.Version;
+        };
+        return await wsClient.ConnectAsync(
+            new Uri($"ws://localhost/api/v1/projects/{route.ProjectId}/browser-previews/stream"),
+            CancellationToken.None);
+    }
+
+    private async Task<WebSocket> ConnectDesktopStreamAsync(Route route, Guid previewId)
+    {
+        var wsClient = fixture.App.GetTestServer().CreateWebSocketClient();
+        wsClient.SubProtocols.Add(DesktopProtocol.BrowserPreviewStreamSubprotocol);
+        wsClient.ConfigureRequest = req =>
+        {
+            req.Headers.Authorization = $"Bearer {ServerTestFixture.DesktopToken}";
+            req.Headers[DesktopProtocol.VersionHeader] = DesktopProtocol.Version;
+            req.Headers[DesktopProtocol.BrowserPreviewStreamHeader] = DesktopProtocol.Version;
+        };
+        return await wsClient.ConnectAsync(
+            new Uri($"ws://localhost{DesktopProtocol.Path}/projects/{route.ProjectId}/branches/{route.BranchId}/browser-previews/{previewId}/stream"),
+            CancellationToken.None);
+    }
+
+    private static Task SendTextWsAsync(WebSocket ws, string text) =>
+        ws.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
+
+    private static async Task<string> ReceiveTextWsAsync(WebSocket ws)
+    {
+        var buffer = new byte[16 * 1024];
+        using var ms = new MemoryStream();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (true)
+        {
+            var result = await ws.ReceiveAsync(buffer, cts.Token);
+            Assert.Equal(WebSocketMessageType.Text, result.MessageType);
+            ms.Write(buffer, 0, result.Count);
+            if (result.EndOfMessage) return Encoding.UTF8.GetString(ms.ToArray());
+        }
+    }
+
+    private static async Task<byte[]> ReceiveBinaryWsAsync(WebSocket ws)
+    {
+        var buffer = new byte[64 * 1024];
+        using var ms = new MemoryStream();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (true)
+        {
+            var result = await ws.ReceiveAsync(buffer, cts.Token);
+            Assert.Equal(WebSocketMessageType.Binary, result.MessageType);
+            ms.Write(buffer, 0, result.Count);
+            if (result.EndOfMessage) return ms.ToArray();
+        }
     }
 
     private sealed class Route : IDisposable

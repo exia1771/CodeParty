@@ -75,6 +75,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { ReceiverBackgroundTaskTargets = false } };
                 if (context.Request.Headers[DesktopProtocol.BrowserPreviewsHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { ReceiverBrowserPreviews = false, ReceiverWebDrafts = false } };
+                if (context.Request.Headers[DesktopProtocol.BrowserPreviewStreamHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { ReceiverBrowserPreviewStream = false } };
                 if (context.Request.Headers[DesktopProtocol.UnifiedExtensionsHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { UnifiedExtensions = false, MessageExtensionMentions = false } };
                 if (context.Request.Headers[DesktopProtocol.ToolHelpHeader] != DesktopProtocol.Version)
@@ -227,6 +229,10 @@ public static class EndpointRouteBuilderExtensions
                     HarnessJson.Options, context.RequestAborted) ?? throw Fail.Validation("A browser preview report is required.");
                 return ApiResults.Data(context, await previews.ReportAsync(projectId, report, context.RequestAborted));
             }));
+
+        api.MapGet("/projects/{projectId:guid}/browser-previews/stream",
+            (Guid projectId, BrowserPreviewService previews, HttpContext context) =>
+                BrowserPreviewWebSockets.HandleReceiverAsync(projectId, context, previews));
 
         api.MapPost("/projects/{projectId:guid}/receiver-event-failures",
             (Guid projectId, IReceiverEventFailureService failures, HttpContext context) => ApiResults.RunAsync(context, async () =>

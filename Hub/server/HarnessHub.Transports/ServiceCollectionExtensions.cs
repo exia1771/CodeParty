@@ -61,7 +61,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IReceiverEventFailureService, ReceiverEventFailureService>();
         services.AddSingleton<IReceiverWorkService, ReceiverWorkService>();
         services.AddSingleton<IReceiverResourceService, ReceiverResourceService>();
-        services.AddSingleton<IBrowserPreviewService, BrowserPreviewService>();
+        services.AddSingleton<BrowserPreviewService>();
+        services.AddSingleton<IBrowserPreviewService>(provider => provider.GetRequiredService<BrowserPreviewService>());
         services.AddSingleton<IReceiverEndpointService, ReceiverEndpointService>();
         services.AddSingleton<IReceiverWorkspaceService, ReceiverWorkspaceService>();
         services.AddSingleton<IReceiverCostService, ReceiverCostService>();

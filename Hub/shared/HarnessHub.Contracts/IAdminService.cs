@@ -95,6 +95,8 @@ public interface IAdminService
         throw new NotSupportedException("Browser previews are unavailable.");
     Task<BrowserPreviewFrameView?> ReadBrowserPreviewAsync(Guid projectId, Guid branchId, Guid previewId, long afterSequence, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("Browser previews are unavailable.");
+    Task<BrowserPreviewStreamState?> UpdateBrowserPreviewStreamSettingsAsync(Guid projectId, Guid branchId, Guid previewId, BrowserPreviewStreamSettingsRequest settings, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Browser preview streaming is unavailable.");
     /// <summary>conversation-branches.md §5.1: creates an empty branch and switches every member to it atomically.</summary>
     Task<CommandResult<ConversationBranchesView>> CreateConversationBranchAsync(Guid projectId, CreateConversationBranchCommand command, CommandOptions options, CancellationToken cancellationToken = default);
 
