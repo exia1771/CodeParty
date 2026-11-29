@@ -520,7 +520,10 @@ test('one completed DSH turn produces exactly one usage ledger entry with its ac
     assert.ok(Date.parse(entry.occurred_at) >= sentAt && Date.parse(entry.occurred_at) <= Date.parse(entry.observed_at),
       JSON.stringify({ sentAt, occurred_at: entry.occurred_at, observed_at: entry.observed_at }));
     assert.equal(entry.cost, null);
-    assert.ok(await h.until(async () => await (await UsageLedger.open(h.store.dir)).count({ hubInstanceId: hubId, connectorId }) === 0));
+    // Read the live ledger while it is running; reopen the file only after the
+    // writer stops. Windows readers can otherwise block its atomic rename.
+    assert.ok(await h.until(async () => await h.connector.usageLedger.count({ hubInstanceId: hubId, connectorId }) === 0));
+    await h.connector.stop();
     const stored = await (await UsageLedger.open(h.store.dir)).snapshot();
     assert.equal(stored.entries.length, 0);
     const file = await readFile(path.join(h.store.dir, 'usage-ledger.json'), 'utf8');
@@ -536,7 +539,7 @@ test('each completed DSH turn is a per-turn delta, never the session cumulative 
     h.state.events = 1;
     assert.ok(await h.until(() => h.store.event(eventIds[0])?.state === 'completed' && settled(h)
       && h.state.usageAccepted.length === 1));
-    assert.ok(await h.until(async () => await (await UsageLedger.open(h.store.dir)).count({ hubInstanceId: hubId, connectorId }) === 0));
+    assert.ok(await h.until(async () => await h.connector.usageLedger.count({ hubInstanceId: hubId, connectorId }) === 0));
     h.state.events = 2;
     assert.ok(await h.until(() => h.store.event(eventIds[1])?.state === 'completed' && settled(h)
       && h.state.usageAccepted.length === 2), JSON.stringify(h.logs));
@@ -548,6 +551,9 @@ test('each completed DSH turn is a per-turn delta, never the session cumulative 
     assert.equal(batches[0].session_key, batches[1].session_key);
     assert.notEqual(batches[0].turn_key, batches[1].turn_key);
     assert.notEqual(batches[0].entry_id, batches[1].entry_id);
+    assert.ok(await h.until(async () => await h.connector.usageLedger.count({ hubInstanceId: hubId, connectorId }) === 0));
+    await h.connector.stop();
+    assert.equal(await (await UsageLedger.open(h.store.dir)).count({ hubInstanceId: hubId, connectorId }), 0);
   } finally {
     await h.connector.stop();
   }
@@ -573,23 +579,26 @@ test('a pending usage entry survives a restart and is acknowledged exactly once 
   try {
     h.state.events = 1;
     assert.ok(await h.until(async () => h.store.event(eventIds[0])?.state === 'completed' && settled(h)
-      && await (await UsageLedger.open(h.store.dir)).count({ hubInstanceId: hubId, connectorId }) === 1), JSON.stringify(h.logs));
-    const pending = await (await UsageLedger.open(h.store.dir)).pending({ hubInstanceId: hubId, connectorId });
+      && await h.connector.usageLedger.count({ hubInstanceId: hubId, connectorId }) === 1), JSON.stringify(h.logs));
+    const pending = await h.connector.usageLedger.pending({ hubInstanceId: hubId, connectorId });
     assert.equal(pending.length, 1);
     const entryId = pending[0].entry_id;
     assert.ok(await h.until(() => h.state.usagePosts.some(post => post.entries[0]?.entry_id === entryId)));
     await h.connector.stop();
+    assert.deepEqual((await (await UsageLedger.open(h.store.dir)).pending({ hubInstanceId: hubId, connectorId })).map(entry => entry.entry_id), [entryId]);
 
     h.state.usageFailure = false;
     const before = h.state.usageAccepted.length;
     const restarted = await createConnector({ config: h.config, hub: h.connector.hub, store: await Store.open(h.store.dir),
       log: { info() {}, warn() {}, error() {} } });
     try {
-      assert.ok(await h.until(async () => await (await UsageLedger.open(h.store.dir)).count({ hubInstanceId: hubId, connectorId }) === 0));
+      assert.ok(await h.until(async () => await restarted.usageLedger.count({ hubInstanceId: hubId, connectorId }) === 0));
       assert.deepEqual(h.state.usageAccepted.slice(before), [entryId]);
       assert.equal((await h.prompts()).length, 1, 'restart must not replay the completed native turn');
       await SLEEP(150);
       assert.deepEqual(h.state.usageAccepted.slice(before), [entryId], 'ACK is not re-sent for a removed entry');
+      await restarted.stop();
+      assert.equal(await (await UsageLedger.open(h.store.dir)).count({ hubInstanceId: hubId, connectorId }), 0);
     } finally { await restarted.stop(); }
   } finally { await h.connector.stop(); }
 });

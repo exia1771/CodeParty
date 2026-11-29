@@ -3564,14 +3564,14 @@ test('a pending Codex ledger entry survives restart and a replayed completion is
   const f = await setup(t, { hub, runtime: new LedgerNative() });
   try {
     hub.message();
-    const pendingFor = async () => (await UsageLedger.open(f.store.dir))
-      .pending({ hubInstanceId: ids[15], connectorId });
-    await eventually(async () => (await pendingFor()).length === 1
+    const pendingFor = instance => instance.usageLedger.pending({ hubInstanceId: ids[15], connectorId });
+    await eventually(async () => (await pendingFor(f.instance)).length === 1
       && hub.usagePosts.some(post => post.entries.length)
       && f.store.event(eventId)?.state === 'completed');
-    const [pending] = await pendingFor();
+    const [pending] = await pendingFor(f.instance);
     assert.ok(hub.usagePosts.some(post => post.entries[0]?.entry_id === pending.entry_id));
     await f.instance.stop();
+    assert.deepEqual((await (await UsageLedger.open(f.store.dir)).pending({ hubInstanceId: ids[15], connectorId })).map(entry => entry.entry_id), [pending.entry_id]);
 
     hub.usageFailure = false;
     const acceptedBefore = hub.usageAccepted.length;
@@ -3579,7 +3579,7 @@ test('a pending Codex ledger entry survives restart and a replayed completion is
     const restarted = await createConnector({ config: f.config, hub, runtime: restartedRuntime,
       store: await Store.open(f.store.dir), log });
     try {
-      await eventually(async () => (await pendingFor()).length === 0);
+      await eventually(async () => (await pendingFor(restarted)).length === 0);
       assert.deepEqual(hub.usageAccepted.slice(acceptedBefore), [pending.entry_id]);
       assert.equal(restartedRuntime.prompts.length, 0, 'restart must not replay the completed native turn');
 
@@ -3590,6 +3590,8 @@ test('a pending Codex ledger entry survives restart and a replayed completion is
       await new Promise(resolve => setTimeout(resolve, 150));
       assert.deepEqual(hub.usageAccepted.slice(acceptedBefore), [pending.entry_id],
         'an acknowledged turn is a tombstone, never replayed');
+      await restarted.stop();
+      assert.equal(await (await UsageLedger.open(f.store.dir)).count({ hubInstanceId: ids[15], connectorId }), 0);
     } finally { await restarted.stop(); }
   } finally { await f.instance.stop(); }
 });

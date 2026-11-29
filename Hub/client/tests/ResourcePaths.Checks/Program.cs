@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -14,6 +15,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Resources;
 using HarnessHub.Client.Views.Overview;
@@ -29,8 +31,15 @@ internal static class Program
         var folder = Path.Combine(Path.GetTempPath(), "HarnessHub-ResourcePaths-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+        var originalLanguage = AppLocalization.Current.Choice;
+        var originalSystemCulture = AppLocalization.Current.SystemCulture;
         try
         {
+            // These layout and hint checks assert Chinese labels. Synthetic shells
+            // reload their language preference, so isolate both the explicit language
+            // and the system-language fallback from the host's UI culture.
+            AppLocalization.Current.SetSystemCultureForTesting(CultureInfo.GetCultureInfo("zh-CN"));
+            AppLocalization.Current.Apply(LanguageChoice.ZhCn);
             if (args.Contains("--remote-only")) { Pump(RemoteResourcesChecks.RunAsync(folder, args)); return 0; }
             if (args.Contains("--group-tree-only")) { Pump(CheckGroupTreeAsync(folder)); return 0; }
             CheckResources(folder);
@@ -51,6 +60,8 @@ internal static class Program
         }
         finally
         {
+            AppLocalization.Current.SetSystemCultureForTesting(originalSystemCulture);
+            AppLocalization.Current.Apply(originalLanguage);
             Directory.Delete(folder, recursive: true);
         }
     }
