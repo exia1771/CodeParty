@@ -68,7 +68,7 @@ test('saved credentials stay bound to the configured Hub and inherited credentia
 function cli(directory, args, env = {}, input = '') {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [manager, '--root', directory, ...args], {
-      env: { ...process.env, CODEX_HOME: path.join(directory, 'local-codex'), ...env },
+      env: { ...process.env, CODEX_HOME: path.join(directory, 'local-codex'), HARNESSHUB_RECEIVER_CONSOLE: '0', ...env },
       windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     });
     let output = '';
@@ -225,7 +225,7 @@ test('Windows connection settings reject a stale revision and restart with only 
     const firstProgram = path.join(directory, 'codex.mjs');
     const secondProgram = path.join(programDirectory, 'codex.mjs');
     const env = { HUB_URL: first.url, CODEX_BIN: firstProgram, CODEX_HOME: path.join(directory, 'local-codex') };
-    const uiEnvironment = { ...process.env, ...env, HARNESSHUB_RECEIVER_HOME: directory };
+    const uiEnvironment = { ...process.env, ...env, HARNESSHUB_RECEIVER_HOME: directory, HARNESSHUB_RECEIVER_CONSOLE: '0' };
     const actions = createActions({ env: uiEnvironment });
     try {
       await mkdir(programDirectory);
@@ -290,7 +290,7 @@ test('Windows managed install starts receiver-owned and preserves an explicit fo
     const nativeConfig = path.join(home, 'config.toml');
     const original = 'model = "existing-model"\n';
     const env = { HUB_URL: hub.url, CODEX_HOME: home };
-    const uiEnvironment = { ...process.env, ...env, HARNESSHUB_RECEIVER_HOME: directory };
+    const uiEnvironment = { ...process.env, ...env, HARNESSHUB_RECEIVER_HOME: directory, HARNESSHUB_RECEIVER_CONSOLE: '0' };
     try {
       await mkdir(home);
       await writeFile(nativeConfig, original);

@@ -2,7 +2,7 @@
 
 **简体中文** ｜ [English](README.en.md) ｜ 返回接收端总览：[../../README.md](../../README.md) ｜ 返回总入口：[../../../README.md](../../../README.md)
 
-本目录是 `bash scripts/service.sh ui` 与 `node .\scripts\windows-service.mjs ui` 所提供本地管理页面（**Code Party · Receiver Station**）的前端源码（基于 Vite + Preact + `@preact/signals` + TypeScript）。页面完整支持**简体中文**与 **English**（默认跟随浏览器首选语言，手动切换持久化到 `localStorage['receiver-ui-lang']`，并支持 `?lang=en` / `?lang=zh-CN` 预览而不改写已保存偏好）。以下所有命令均在 **`Receiver/` 目录**下执行（从仓库根目录先 `cd Receiver`）。
+本目录是 Receiver 本地管理页面（**Code Party · Receiver Station**）的前端源码，由 `harnesshub-receiver-console.service`（Linux / WSL2）或当前用户的登录后台进程（Windows）提供；手动 `bash scripts/service.sh ui` / `node .\scripts\windows-service.mjs ui` 仍可用于首次安装前或调试。（基于 Vite + Preact + `@preact/signals` + TypeScript）。页面完整支持**简体中文**与 **English**（默认跟随浏览器首选语言，手动切换持久化到 `localStorage['receiver-ui-lang']`，并支持 `?lang=en` / `?lang=zh-CN` 预览而不改写已保存偏好）。以下所有命令均在 **`Receiver/` 目录**下执行（从仓库根目录先 `cd Receiver`）。
 
 ## 构建与测试
 
@@ -21,7 +21,7 @@
   node --test ui/test/server.test.mjs ui/test/service.test.mjs
   ```
 
-构建完成后无需重启已打开的管理页后台服务，直接刷新浏览器即可生效（`ui/server.mjs` 在每次请求时重新读取 `ui/dist/index.html`）。若修改了 `ui/server.mjs` 或 `scripts/` 后台脚本，则在运行 `ui` 的终端按 `Ctrl+C` 后重新执行启动命令。
+构建完成后无需重启已打开的管理页后台服务，直接刷新浏览器即可生效（`ui/server.mjs` 在每次请求时重新读取 `ui/dist/index.html`）。若修改了 `ui/server.mjs` 或 `scripts/` 后台脚本，Linux / WSL2 执行 `sudo systemctl restart harnesshub-receiver-console.service`；Windows 结束正在运行的 `node .../ui/server.mjs` 进程后重新执行 `install` / `start`（或重新登录）；手动前台启动时仍在原终端按 `Ctrl+C` 后重启。
 
 ## 独立演示服务（Mock Server）
 

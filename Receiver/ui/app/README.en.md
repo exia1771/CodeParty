@@ -2,7 +2,7 @@
 
 [简体中文](README.md) ｜ **English** ｜ Back to Receiver Overview: [../../README.en.md](../../README.en.md) ｜ Root: [../../../README.en.md](../../../README.en.md)
 
-Frontend source code for the local management console (**Code Party · Receiver Station**) served by `bash scripts/service.sh ui` and `node .\scripts\windows-service.mjs ui` (built with Vite, Preact, `@preact/signals`, and TypeScript). The console supports **English** and **简体中文** (following your browser language by default, persisting manual selections to `localStorage['receiver-ui-lang']`, and supporting `?lang=en` / `?lang=zh-CN` URL previews without overwriting saved preferences). Run all commands below from the **`Receiver/` directory** (`cd Receiver` from the repository root first).
+Frontend source code for the local management console (**Code Party · Receiver Station**), served by `harnesshub-receiver-console.service` on Linux / WSL2 or a current-user sign-in background process on Windows (built with Vite, Preact, `@preact/signals`, and TypeScript). Manual `bash scripts/service.sh ui` / `node .\scripts\windows-service.mjs ui` remains available before the first install or while debugging. The console supports **English** and **简体中文** (following your browser language by default, persisting manual selections to `localStorage['receiver-ui-lang']`, and supporting `?lang=en` / `?lang=zh-CN` URL previews without overwriting saved preferences). Run all commands below from the **`Receiver/` directory** (`cd Receiver` from the repository root first).
 
 ## Build & Testing
 
@@ -21,7 +21,7 @@ Frontend source code for the local management console (**Code Party · Receiver 
   node --test ui/test/server.test.mjs ui/test/service.test.mjs
   ```
 
-After a frontend build finishes, simply refresh your browser—`ui/server.mjs` reloads `ui/dist/index.html` on each request without requiring a console process restart. If you modified `ui/server.mjs` or backend scripts under `scripts/`, press `Ctrl+C` in the `ui` terminal and start it again.
+After a frontend build finishes, simply refresh your browser—`ui/server.mjs` reloads `ui/dist/index.html` on each request without requiring a console process restart. If you modified `ui/server.mjs` or backend scripts under `scripts/`, run `sudo systemctl restart harnesshub-receiver-console.service` on Linux / WSL2; on Windows, end the running `node .../ui/server.mjs` process and run `install` / `start` again (or sign in again); a manually started foreground page still restarts with `Ctrl+C` in its terminal.
 
 ## Standalone Mock Server
 

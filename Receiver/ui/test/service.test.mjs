@@ -364,6 +364,7 @@ test('WSL install starts receiver-owned and follow remains an explicit choice', 
   const { dir, env } = await setup();
   env.TEST_MANAGER = fileURLToPath(new URL('../../scripts/service.sh', import.meta.url));
   env.TEST_UNITS = path.join(dir, 'units');
+  env.HARNESSHUB_RECEIVER_CONSOLE_ALLOW_WORKTREE = '1';
   await mkdir(env.TEST_UNITS);
   const script = path.join(dir, 'test-system.sh');
   await writeFile(script, '#!/usr/bin/env bash\nsource "$TEST_MANAGER" help >/dev/null\nUNIT_DIR="$TEST_UNITS"\nadmin() { "$@"; }\nrun_target "$@"\n');
@@ -381,11 +382,23 @@ test('WSL install starts receiver-owned and follow remains an explicit choice', 
   await mkdir(path.dirname(legacy), { recursive: true });
   await writeFile(legacy, '# Written by Code Party Receiver bin/service.sh for codex-app-server@t; reinstall instead of editing.\n');
   assert.equal((await sh(['token'], 'synthetic-local-token\n')).ok, true);
+  const net = await import('node:net');
+  env.UI_PORT = String(await new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject).listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  }));
   const installed = await sh(['install', '--accept-experimental']);
   assert.equal(installed.ok, true, installed.output);
   assert.equal(existsSync(legacy), false);
   assert.equal(existsSync(legacy + '.migrated'), true);
   assert.equal(existsSync(path.join(env.TEST_UNITS, env.SERVICE_NAME + '.service')), true);
+  const consoleUnit = path.join(env.TEST_UNITS, 'harnesshub-receiver-console.service');
+  assert.equal(existsSync(consoleUnit), true, 'install also registers the shared management console');
+  assert.match(await readFile(consoleUnit, 'utf8'), /--no-open/);
+  assert.match(await readFile(consoleUnit, 'utf8'), /User=\d+/);
   const file = path.join(env.CONFIG_DIR, 'config.json');
   const config = JSON.parse(await readFile(file, 'utf8'));
   assert.equal(Object.hasOwn(config, 'native_follow'), false);

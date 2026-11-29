@@ -1445,6 +1445,9 @@ export function createActions({ env = process.env, platform = process.platform, 
 // ----- HTTP ------------------------------------------------------------------------
 // Scripts, styles and fonts only from this server's own /assets; no inline code at all.
 export const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+// Fixed, non-secret application marker used by the service lifecycle to recognise its own page
+// (never a page title). It still passes the loopback Host check and exposes no configuration.
+export const HEALTH_APP = 'code-party-receiver-console';
 export function createServer({ port, token = randomBytes(24).toString('base64url'), lang = null, env = process.env, actions = createActions({ env }), state = () => collectState(env) }) {
   const sudo = new SudoPrompts();
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
@@ -1488,6 +1491,7 @@ export function createServer({ port, token = randomBytes(24).toString('base64url
         // DNS rebinding: a page on another name that resolves to 127.0.0.1 still sends its own Host.
         if (!hosts.has(request.headers.host ?? '')) return send(response, 403, { error: 'forbidden host' });
         const url = new URL(request.url, `http://${request.headers.host}`);
+        if (request.method === 'GET' && url.pathname === '/api/health') return send(response, 200, { app: HEALTH_APP });
         if (request.method === 'GET' && url.pathname === '/') {
           const html = await page();
           if (html === null) return send(response, 500, msg('管理页还没有构建：运行 npm --prefix ui/app ci && npm --prefix ui/app run build。', 'Management UI is not built yet: run npm --prefix ui/app ci && npm --prefix ui/app run build.'), 'text/plain; charset=utf-8');
@@ -1566,6 +1570,45 @@ function openBrowser(url) {
   }
 }
 
+/**
+ * Page CLI: `--port <n>` and `--hub-url <url>` persist the two settings the service console needs
+ * (the Windows per-user autostart entry cannot carry environment variables), and `--no-open` keeps
+ * the old no-browser behaviour. Returns `{ error }` for unusable values.
+ */
+export function resolveUiOptions(args = [], env = process.env) {
+  let port = env.UI_PORT ?? 5619;
+  let hubUrl = null;
+  let noOpen = env.UI_NO_OPEN === '1';
+  const rest = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--port') {
+      if (index + 1 >= args.length) return { error: 'port-missing' };
+      port = args[index + 1];
+      index += 1;
+    } else if (arg.startsWith('--port=')) {
+      port = arg.slice('--port='.length);
+    } else if (arg === '--hub-url') {
+      if (index + 1 >= args.length) return { error: 'hub-missing' };
+      hubUrl = args[index + 1];
+      index += 1;
+    } else if (arg.startsWith('--hub-url=')) {
+      hubUrl = arg.slice('--hub-url='.length);
+    } else if (arg === '--no-open') {
+      noOpen = true;
+    } else {
+      rest.push(arg);
+    }
+  }
+  const value = Number(port);
+  if (!Number.isInteger(value) || value < 1 || value > 65535) return { error: 'port', value: String(port ?? '') };
+  if (hubUrl !== null) {
+    try { hubUrl = normalizeHubUrl(hubUrl); }
+    catch { return { error: 'hub', value: hubUrl }; }
+  }
+  return { port: value, hubUrl, noOpen, args: rest };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const parsedLang = parseCliLangArgs(process.argv.slice(2), process.env);
   if (parsedLang.invalid !== null) {
@@ -1575,9 +1618,25 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     ));
     process.exit(2);
   }
-  const port = Number(process.env.UI_PORT ?? 5619);
-  const noOpen = parsedLang.args.includes('--no-open') || process.env.UI_NO_OPEN === '1';
-  const activeEnv = parsedLang.lang ? { ...process.env, HARNESSHUB_LANG: parsedLang.lang } : process.env;
+  const options = resolveUiOptions(parsedLang.args, process.env);
+  if (options.error) {
+    const invalidHub = options.error === 'hub' || options.error === 'hub-missing';
+    process.stderr.write(invalidHub
+      ? msg(
+        `Hub 地址无效（${options.value || '缺少值'}），请使用不带账号、查询参数或片段的 HTTP/HTTPS 地址。\n`,
+        `Invalid Hub URL (${options.value || 'missing value'}); use an HTTP/HTTPS address without credentials, query parameters, or fragments.\n`,
+        parsedLang.lang,
+      )
+      : msg(
+        `端口无效（${options.value || '缺少值'}），请使用 1-65535 之间的整数。\n`,
+        `Invalid port (${options.value || 'missing value'}); use an integer between 1 and 65535.\n`,
+        parsedLang.lang,
+      ));
+    process.exit(2);
+  }
+  const { port, hubUrl, noOpen } = options;
+  let activeEnv = parsedLang.lang ? { ...process.env, HARNESSHUB_LANG: parsedLang.lang } : process.env;
+  if (hubUrl) activeEnv = { ...activeEnv, HUB_URL: hubUrl };
   const actions = createActions({ env: activeEnv });
   const { server } = createServer({ port, lang: parsedLang.lang, env: activeEnv, actions });
   server.on('error', error => runWithLang(parsedLang.lang, () => {

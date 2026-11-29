@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { execFile, spawn } from 'node:child_process';
 import { readdir, realpath, stat, unlink } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { nativeCommand } from '../common/native-command.mjs';
-import { msg, parseCliLangArgs, runWithLang, withLangEnv } from '../common/locale.mjs';
+import { msg, normalizeLang, parseCliLangArgs, runWithLang, withLangEnv } from '../common/locale.mjs';
 import { receiverCredentialPattern } from '../common/receiver-credential.mjs';
 import { extensionConfigVersion, normalizeExtensions, saveExtensions } from '../common/extensions.mjs';
 import { configuredSettings, saveSettings, settingsVersion } from '../common/runtime-settings.mjs';
@@ -21,10 +22,156 @@ import {
   stateDirectory, writeEnvironment,
 } from './windows-service-config.mjs';
 import { recentLogs, registerService, removeService, restart, serviceName, setAutostart, start, status, stop, supervise } from './windows-service-process.mjs';
+import { consoleCommand, consolePort, consoleRunKey, consoleRunPath, consoleUpdateNeeded, parseConsoleCommand } from './windows-console.mjs';
+import { probeConsole } from './console-handoff.mjs';
 
 const run = promisify(execFile);
 const write = message => process.stdout.write(String(message) + '\n');
 const printJson = value => write(JSON.stringify(value));
+
+const UI_SERVER = path.join(repo, 'ui', 'server.mjs');
+const HANDOFF_SCRIPT = path.join(repo, 'scripts', 'windows-console-handoff.mjs');
+
+async function isElevated() {
+  // The page must keep requesting UAC for individual SCM actions. Starting it from an elevated
+  // shell would hand its child process an elevated token and silently bypass that prompt.
+  try { await run('net.exe', ['session'], { windowsHide: true }); return true; }
+  catch { return false; }
+}
+
+async function runEntryValue() {
+  try {
+    const { stdout } = await run('reg.exe', ['query', consoleRunPath, '/v', consoleRunKey], { windowsHide: true });
+    return /REG_SZ\s+(.*)$/m.exec(stdout)?.[1]?.trim() ?? null;
+  } catch { return null; }
+}
+
+async function writeRunEntry(value) {
+  await run('reg.exe', ['add', consoleRunPath, '/v', consoleRunKey, '/t', 'REG_SZ', '/d', value, '/f'], { windowsHide: true });
+}
+
+async function safeWriteRunEntry(value) {
+  try { await writeRunEntry(value); return true; }
+  catch { return false; }
+}
+
+async function removeRunEntry() {
+  await run('reg.exe', ['delete', consoleRunPath, '/v', consoleRunKey, '/f'], { windowsHide: true }).catch(() => {});
+}
+
+function startHandoffWatcher(environment, port, hubUrl, lang) {
+  // Only a normal-token process may create the background page; an elevated helper would hand the
+  // UI an elevated token and bypass UAC. The watcher waits at most five minutes and exits on its
+  // own if the port is taken by something else.
+  const child = spawn(process.execPath, [
+    HANDOFF_SCRIPT, '--port', String(port), '--server', UI_SERVER, '--node', process.execPath,
+    ...(hubUrl ? ['--hub-url', hubUrl] : []), ...(lang ? ['--lang', lang] : []),
+  ], { cwd: repo, detached: true, stdio: 'ignore', windowsHide: true, env: environment });
+  child.unref();
+}
+
+function consoleSettings(environment, existing, fallbackHubUrl = null) {
+  const saved = parseConsoleCommand(existing);
+  return {
+    port: consolePort(environmentValue(environment, 'UI_PORT') ?? saved?.port),
+    hubUrl: environmentValue(environment, 'HUB_URL') ?? saved?.hubUrl ?? fallbackHubUrl ?? null,
+    lang: environmentValue(environment, 'HARNESSHUB_LANG') ?? saved?.lang ?? null,
+  };
+}
+
+async function isTemporaryCheckout() {
+  // repo is Receiver/: a linked worktree has its .git file at the repository top (one level up),
+  // or wherever `git rev-parse --show-toplevel` reports. A long-lived Run entry must not point at
+  // any of those or at a temp path that will be deleted.
+  const candidates = [repo, path.dirname(repo)];
+  try {
+    const { stdout } = await run('git', ['-C', repo, 'rev-parse', '--show-toplevel'], { windowsHide: true });
+    if (stdout.trim()) candidates.push(stdout.trim());
+  } catch { /* git is optional in a release checkout */ }
+  for (const candidate of candidates) {
+    if ((await stat(path.join(candidate, '.git')).catch(() => null))?.isFile()) return true;
+  }
+  const resolved = path.resolve(repo).toLowerCase();
+  const temporary = path.resolve(os.tmpdir()).toLowerCase();
+  return resolved === temporary || resolved.startsWith(temporary + path.sep);
+}
+
+async function ensureConsole(environment, { quiet = false, fallbackHubUrl = null } = {}) {
+  if (environmentValue(environment, 'HARNESSHUB_RECEIVER_CONSOLE') === '0') return null;
+  if (await isTemporaryCheckout() && environmentValue(environment, 'HARNESSHUB_RECEIVER_CONSOLE_ALLOW_WORKTREE') !== '1') {
+    if (!quiet) write(msg('当前是临时检出或 Git worktree：不登记长期管理页登录项。用 "node scripts/windows-service.mjs ui" 前台打开，或从稳定检出安装。', 'This is a temporary checkout or Git worktree: no long-lived console sign-in entry was registered. Run "node scripts/windows-service.mjs ui" in the foreground, or install from a stable checkout.'));
+    return 'temporary';
+  }
+  const existing = await runEntryValue();
+  const settings = consoleSettings(environment, existing, fallbackHubUrl);
+  const { port } = settings;
+  let normalizedHub = null;
+  if (settings.hubUrl) {
+    try { normalizedHub = hubUrl(settings.hubUrl); }
+    catch {
+      write(msg('HUB_URL 无效：未写入管理页登录项。请使用不带账号、查询参数或片段的 HTTP/HTTPS 地址。', 'Invalid HUB_URL: the console sign-in entry was not written. Use an HTTP/HTTPS address without credentials, query parameters, or fragments.'));
+      return 'invalid';
+    }
+  }
+  const lang = normalizeLang(settings.lang);
+  const command = consoleCommand({ node: process.execPath, server: UI_SERVER, port, hubUrl: normalizedHub, lang });
+  const url = `http://127.0.0.1:${port}/`;
+  if (await probeConsole(port) === 'ours') {
+    if (consoleUpdateNeeded(existing, command) && !await safeWriteRunEntry(command)) {
+      if (!quiet) write(msg(`管理页正在运行，但无法写入登录自启项；关闭页面后请重新执行 start/install。`, `The console is running, but its sign-in entry could not be written; run start/install again after closing it.`));
+      return 'error';
+    }
+    if (await isElevated()) {
+      if (!quiet) write(msg(`管理页正在运行：${url}。已登记登录自启；当前是管理员权限，未派生子进程。关闭该页面后，普通权限运行 "node scripts/windows-service.mjs <目标> start" 或重新登录即可由后台页接管（不会结束当前页面）。`, `The console is running: ${url}. The sign-in entry is registered; this shell is elevated, so no child process was started. After closing that page, run "node scripts/windows-service.mjs <target> start" as a normal user or sign in again and the background page takes over (the current page is not stopped).`));
+      return 'running';
+    }
+    try {
+      startHandoffWatcher(environment, port, normalizedHub, lang);
+      if (!quiet) write(msg(`管理页正在运行：${url}。已登记登录自启，并启动有界接管：关闭该前台页面后，最多 5 分钟内由后台页接管；不会结束当前页面。`, `The console is running: ${url}. The sign-in entry is registered and a bounded hand-off was started: after you close that foreground page, a background page takes over within five minutes; the current page is not stopped.`));
+      return 'handoff';
+    } catch {
+      if (!quiet) write(msg(`管理页正在运行：${url}。已登记登录自启；关闭页面后重新执行 start/install 或重新登录即可接管。`, `The console is running: ${url}. The sign-in entry is registered; after closing it, run start/install again or sign in again to take over.`));
+      return 'running';
+    }
+  }
+  // Never stop or replace whatever owns the port: it may be the user's own foreground page.
+  if (await portOpen(port)) {
+    if (!quiet) write(msg(`端口 ${port} 已被其他程序占用；未结束它，也没有另开管理页。可打开 ${url} 确认，或设置 UI_PORT 后重试。`, `Port ${port} is used by another program; it was left alone and no second console was opened. Open ${url} to check, or set UI_PORT and retry.`));
+    return 'busy';
+  }
+  if (!await safeWriteRunEntry(command)) {
+    if (!quiet) write(msg('无法写入管理页的登录自启项；接收端服务本身不受影响。', 'Could not write the console sign-in entry; the receiver service is unaffected.'));
+    return 'error';
+  }
+  if (await isElevated()) {
+    if (!quiet) write(msg(`已登记登录时启动管理页（${url}）；当前是管理员权限，没有直接启动它，以免网页越过 UAC。普通权限运行 "node scripts/windows-service.mjs ui"，或下次登录后打开。`, `Registered the console for sign-in (${url}); this shell is elevated, so it was not started here to keep the page from bypassing UAC. Run "node scripts/windows-service.mjs ui" as a normal user, or open it after the next sign-in.`));
+    return 'elevated';
+  }
+  const child = spawn(process.execPath, [UI_SERVER, '--no-open', '--port', String(port), ...(hubUrl ? ['--hub-url', hubUrl] : []), ...(lang ? ['--lang', lang] : [])], {
+    cwd: repo, detached: true, stdio: 'ignore', windowsHide: true, env: environment,
+  });
+  child.unref();
+  if (!quiet) write(msg(`管理页已随接收端服务启动：${url}`, `Management console started with the receiver service: ${url}`));
+  return 'started';
+}
+
+async function consoleState(environment) {
+  const existing = await runEntryValue();
+  const { port } = consoleSettings(environment, existing);
+  return { port, running: await probeConsole(port) === 'ours', url: `http://127.0.0.1:${port}/` };
+}
+
+async function installedCount(root) {
+  const entries = await readdir(root, { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  let count = 0;
+  for (const entry of entries) {
+    if (entry.isDirectory() && await exists(path.join(root, entry.name, 'config', 'installed.json'))) count += 1;
+  }
+  return count;
+}
 
 async function stdin() {
   if (process.stdin.isTTY) throw failure('CONFIG_INVALID', msg('请通过管理页填写，或在标准输入中提供所需内容。', 'Use the management page or provide input via stdin.'));
@@ -82,7 +229,7 @@ async function describe(root, integrations, url) {
   }
 }
 
-async function manageAll(root, integrations, action) {
+async function manageAll(root, integrations, action, environment) {
   if (action !== 'restart' && action !== 'status') throw failure('CONFIG_INVALID', msg('用法：node scripts/windows-service.mjs all restart|status', 'Usage: node scripts/windows-service.mjs all restart|status'));
   const instances = await installedInstances(root, integrations);
   if (!instances.length) throw failure('CONFIG_INVALID', msg('还没有安装任何接收端实例。', 'No receiver instances are installed yet.'));
@@ -97,6 +244,10 @@ async function manageAll(root, integrations, action) {
       process.exitCode = 1;
       process.stderr.write(`${instance.target} ${error.status === 400 ? error.message : msg('无法完成接收端操作。', 'Could not complete the receiver operation.')}\n`);
     }
+  }
+  if (action === 'restart') {
+    const first = await readJson(instances[0].configFile).catch(() => null);
+    await ensureConsole(environment, { quiet: true, fallbackHubUrl: first?.hub?.base_url ?? null });
   }
 }
 
@@ -114,8 +265,8 @@ async function saveToken(instance, token) {
   await refreshRunning(instance);
 }
 
-async function install(instance, flags, defaultUrl) {
-  await changeConfig(instance, async config => {
+async function install(instance, flags, defaultUrl, environment) {
+  const installed = await changeConfig(instance, async config => {
     if (config) {
       await receiverEnvironment(instance, config);
       return config;
@@ -136,6 +287,7 @@ async function install(instance, flags, defaultUrl) {
   if (flags.includes('--autostart')) await setAutostart(instance, true);
   await start(instance);
   write(msg('接收端已安装。可在管理页查看连接状态。', 'Receiver installed. Check connection status in the management UI.'));
+  await ensureConsole(environment, { fallbackHubUrl: installed?.hub?.base_url ?? null });
 }
 
 async function setSecret(instance, name, value) {
@@ -309,7 +461,7 @@ async function updateConnection(instance, expectedVersion, value) {
   write(msg('连接设置已保存。请重启接收端以应用。', 'Connection settings saved. Restart the receiver to apply changes.'));
 }
 
-async function targetCommand(instance, action, args, defaultUrl) {
+async function targetCommand(instance, action, args, defaultUrl, environment) {
   const { integration } = instance;
   if (action === 'candidates') {
     const found = await candidates(integration);
@@ -317,7 +469,7 @@ async function targetCommand(instance, action, args, defaultUrl) {
     return;
   }
   if (action === 'resolve-program') return write(await resolveExecutable(integration, args[0]));
-  if (action === 'install') return install(instance, args, defaultUrl);
+  if (action === 'install') return install(instance, args, defaultUrl, environment);
   if (action === 'token') {
     await saveToken(instance, await secretInput());
     return write(msg('接入 Token 已保存。', 'Connector token saved.'));
@@ -335,19 +487,33 @@ async function targetCommand(instance, action, args, defaultUrl) {
   switch (action) {
     case 'status': return printJson(await status(instance));
     case 'logs': return write(await recentLogs(instance, args[0] === '--history' ? 400 : 200));
-    case 'start': await start(instance); return write(msg('已启动接收端。', 'Receiver started.'));
+    case 'start':
+      await start(instance);
+      write(msg('已启动接收端。', 'Receiver started.'));
+      await ensureConsole(environment, { quiet: true, fallbackHubUrl: config?.hub?.base_url ?? null });
+      return;
     case 'stop': await stop(instance); return write(msg('已停止接收端。', 'Receiver stopped.'));
-    case 'restart': await restart(instance); return write(msg('已重启接收端。', 'Receiver restarted.'));
+    case 'restart':
+      await restart(instance);
+      write(msg('已重启接收端。', 'Receiver restarted.'));
+      await ensureConsole(environment, { quiet: true, fallbackHubUrl: config?.hub?.base_url ?? null });
+      return;
     case 'autostart': {
       if (!['enable', 'disable'].includes(args[0])) throw failure('CONFIG_INVALID', msg('请选择开启或关闭开机自启动。', 'Specify enable or disable for autostart.'));
       await setAutostart(instance, args[0] === 'enable');
       return write(args[0] === 'enable' ? msg('已开启开机自启动。', 'Autostart enabled.') : msg('已关闭开机自启动。', 'Autostart disabled.'));
     }
-    case 'uninstall':
+    case 'uninstall': {
       await removeService(instance);
       await removeFile(instance.unitFile);
       if (args[0] === '--purge') await Promise.all([instance.configFile, instance.tokenFile, instance.secretsFile, instance.proxyFile].map(removeFile));
+      if (await installedCount(instance.root) === 0) {
+        await removeRunEntry();
+        write(msg('已卸载接收端。管理页的登录自启也已移除（正在运行的页面不会被打断）。', 'Receiver uninstalled. The console sign-in entry was removed too (a running page is left untouched).'));
+        return;
+      }
       return write(msg('已卸载接收端。', 'Receiver uninstalled.'));
+    }
     case 'discover': {
       const credentials = await readEnvironment(credentialFile(instance.root));
       if (credentials.HARNESSHUB_MANAGED_HUB_URL !== hubUrl(config.hub.base_url) || !credentials[credentialName]) {
@@ -433,7 +599,16 @@ async function main(rawArgs) {
     const root = receiverRoot(environment);
     const [command = 'describe', action, ...rest] = args;
     if (command === 'ui') {
-      const uiArgs = parsedLang.lang ? ['--lang', parsedLang.lang, ...args.slice(1)] : args.slice(1);
+      const foreground = args.slice(1).includes('--foreground');
+      if (!foreground) {
+        const running = await consoleState(environment);
+        if (running.running) {
+          write(msg(`管理页已随接收端服务运行：${running.url}`, `The management console already runs with the receiver service: ${running.url}`));
+          return;
+        }
+      }
+      const passthrough = args.slice(1).filter(arg => arg !== '--foreground');
+      const uiArgs = parsedLang.lang ? ['--lang', parsedLang.lang, ...passthrough] : passthrough;
       const child = spawn(process.execPath, [path.join(repo, 'ui', 'server.mjs'), ...uiArgs], { env: environment, stdio: 'inherit' });
       process.exitCode = await new Promise(resolve => {
         child.once('error', () => resolve(1));
@@ -450,8 +625,8 @@ async function main(rawArgs) {
     }
     const integrations = await integrationsOf();
     if (command === 'describe') return describe(root, integrations, url);
-    if (command === 'all') return manageAll(root, integrations, action);
-    return targetCommand(targetInstance(root, integrations, command), action, rest, url);
+    if (command === 'all') return manageAll(root, integrations, action, environment);
+    return targetCommand(targetInstance(root, integrations, command), action, rest, url, environment);
   });
 }
 

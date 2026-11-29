@@ -41,27 +41,39 @@ The repository does not check in prebuilt `ui/dist/` assets. From `Receiver/`, r
   npm --prefix ui/app run build
   ```
 
-When Windows and WSL2 share the same checkout, `ui/dist/` built on either side works for both. The OS where you launch the web console determines which local services and CLI binaries it manages. To open both consoles at once, let Windows use the default port `5619` and launch WSL2 on port `5620` with `UI_PORT=5620 bash scripts/service.sh ui --no-open` (`http://127.0.0.1:5620/`).
+When Windows and WSL2 share the same checkout, `ui/dist/` built on either side works for both. The OS where you launch the web console determines which local services and CLI binaries it manages. To open both consoles at once, let Windows use the default port `5619` and set `UI_PORT=5620` before the first WSL2 `install` (or launch it manually with `UI_PORT=5620 bash scripts/service.sh ui --no-open`) at `http://127.0.0.1:5620/`.
 
-### 2. Launch the Console & `HUB_URL` Pairing Rule
+### 2. Launching the Console & `HUB_URL` Pairing Rule
 
-The console defaults to `http://127.0.0.1:5617` as the target Hub URL and listens locally on `http://127.0.0.1:5619/` (closing the browser never stops running receiver services):
+The console listens only on `http://127.0.0.1:5619/`, targets `http://127.0.0.1:5617` by default, and **starts with the first receiver instance**, so you normally do not run `ui` yourself:
 
-- **Windows PowerShell** (runs as a normal user; Windows requests Administrator authorization only when registering or controlling Windows system services):
-  ```powershell
-  # To pair with a non-default or remote Hub using hhr_ friend discovery, uncomment and set HUB_URL first:
-  # $env:HUB_URL = 'https://hub.example.com'
-  node .\scripts\windows-service.mjs ui
-  ```
-- **Linux / WSL2 Bash**:
-  ```bash
-  # To pair with a non-default or remote Hub using hhr_ friend discovery, uncomment and set HUB_URL first:
-  # export HUB_URL=https://hub.example.com
-  bash scripts/service.sh ui --no-open
-  ```
+- **Linux / WSL2**: `install` creates and enables `harnesshub-receiver-console.service`. It is a systemd system unit that starts with the system but runs as the **installing user** (`User=<uid>`), not as root, so it needs no login and does not let page actions bypass the existing `sudo` prompt. If your own foreground `ui` page already owns the port, the unit is still registered and enabled; `Restart=always` takes over after you close that page, without stopping it.
+- **Windows**: `node .\scripts\windows-service.mjs <target> install|start|restart` (and `all restart`) registers a current-user sign-in entry and starts one background page if it is not running; it returns after the next sign-in without a manual `ui`. It is a **normal user process, not a Windows service**: starting/stopping the receiver through `sc.exe start` or `services.msc` does not start the page; without a signed-in user there is no page; installing from an elevated PowerShell only registers the sign-in entry and does not launch an elevated page (which would bypass UAC). Run `ui` as a normal user or sign in again. If the install request is being served by a foreground page you just started with `ui`, the sign-in entry is still registered and a **bounded five-minute hand-off** waits for you to close that page, then starts the background page once; it never stops the current page. It gives up on timeout or when an unrelated process owns the port and keeps the sign-in entry. Detection uses the fixed `/api/health` application marker, never the page title.
+- **Multiple instances**: one page per machine (per user on Windows). Installing another instance reuses it instead of giving every Harness its own port; a busy port is reported and the existing listener is left untouched.
+- **Before the first install or while debugging**: the old `ui` command still works. If the service console is running, `ui` opens its URL instead of binding the same port; use `ui --foreground` for the old terminal-only mode (stop the service console first).
+
+`HUB_URL`, `UI_PORT`, and the UI language are saved into the console unit / Windows sign-in entry at the first `install`. Later `install`, `start`, and `restart` reuse them when the environment does not override them, so a remote-Hub user does not fall back to `127.0.0.1` and lose `hhr_` Friend Discovery. To change them, set the variables and run `install` once:
+
+```bash
+# Linux / WSL2: set before the first install; required for a remote Hub
+export HUB_URL=https://hub.example.com
+# Optional: use another port (default 5619)
+export UI_PORT=5620
+bash scripts/service.sh <integration> install --accept-experimental
+```
+
+```powershell
+# Windows PowerShell: also set before the first install
+$env:HUB_URL = 'https://hub.example.com'
+# $env:UI_PORT = '5620'
+node .\scripts\windows-service.mjs <integration> install --accept-experimental
+```
+
+> [!NOTE]
+> Installing from a Git worktree or a temporary directory does not register a long-lived console unit, because its paths would disappear; use the foreground `ui` command or install from a stable checkout. When downgrading to an older release without the service console, first run `sudo systemctl disable --now harnesshub-receiver-console.service`; otherwise the old `ui` command cannot bind the busy port.
 
 > [!IMPORTANT]
-> **`hhr_` Friend Discovery vs. Custom URL Access Token**: The **Add Receiver** dialog defaults to **Access Token** (**「接入 Token」**) mode and allows selecting `hhr_` **Friend Discovery** (**「发现好友」**) mode only when the Hub URL matches the console's startup `HUB_URL`. Editing the Hub URL inside the dialog locks it to single-friend Access Token pairing. Always switch the dialog's pairing mode to **Friend Discovery** when pairing via a `hhr_` credential, and set the `HUB_URL` environment variable **before** starting the web console when connecting to a remote or non-default Hub.
+> **`hhr_` Friend Discovery vs. Custom URL Access Token**: The **Add Receiver** dialog defaults to **Access Token** (**「接入 Token」**) mode and allows selecting `hhr_` **Friend Discovery** (**「发现好友」**) mode only when the Hub URL matches the console's startup `HUB_URL`. Editing the Hub URL inside the dialog locks it to single-friend Access Token pairing. Always switch the dialog's pairing mode to **Friend Discovery** when pairing via a `hhr_` credential, and set `HUB_URL` **before the first `install`** (or before starting the console manually) for a remote or non-default Hub.
 
 ### 3. Install or Locate Harness Binaries
 
@@ -88,6 +100,7 @@ Each receiver instance is registered as an OS system service and starts automati
 | `codex-app-server` | `harnesshub-codex-app-server` | `harnesshub-codex-app-server.service` |
 | `claude-code` | **Linux / WSL2 only** | `harnesshub-claude-code.service` |
 | `antigravity` | `harnesshub-antigravity` | `harnesshub-antigravity.service` |
+| Management console (one per machine) | current-user background process + sign-in entry, not an SCM service | `harnesshub-receiver-console.service` (`User=<install user>`) |
 
 - **Linux / WSL2 Service Management & In-Browser sudo Prompt**: Unit files live under `/etc/systemd/system/`. When installing, restarting, or removing a service from the web console, a **Linux Administrator Authorization** modal prompts for your Linux user password and passes it once to `sudo` over localhost (never persisted to config or logs). Under WSL2, boot autostart triggers when the WSL distribution starts.
   ```bash
@@ -121,7 +134,7 @@ After pulling the latest source code, run from `Receiver/`:
 
 Restarting from the same checkout automatically updates registered script paths while keeping existing instance names, configurations, credentials, and autostart settings. Replace `all` with a specific integration or named instance (such as `codex-app-server` or `dsh-acp@work`) to restart just one receiver.
 
-After updating web console frontend files (`Receiver/ui/app/`), rebuild with `npm --prefix ui/app run build` (`npm.cmd` on Windows) and refresh your browser. After updating the console server (`Receiver/ui/server.mjs` or `scripts/`), press `Ctrl+C` in the `ui` terminal and start it again.
+After updating web console frontend files (`Receiver/ui/app/`), rebuild with `npm --prefix ui/app run build` (`npm.cmd` on Windows) and refresh your browser; no page restart is needed. After updating the console server (`Receiver/ui/server.mjs` or `scripts/`), reload the page process: on Linux / WSL2 run `sudo systemctl restart harnesshub-receiver-console.service`; on Windows end the running `node .../ui/server.mjs` process, then run `node .\scripts\windows-service.mjs <target> start` again (or sign in again) and the service console returns.
 
 ## Linux / WSL2 CLI Management
 
@@ -140,7 +153,7 @@ Common subcommands (`<target>` is `<integration>` or `<integration>@<instance>` 
 
 ```bash
 bash scripts/service.sh                                                 # List all integrations and installed instance states
-bash scripts/service.sh ui [--no-open]                                  # Start local web console (http://127.0.0.1:5619/)
+bash scripts/service.sh ui [--no-open] [--foreground]                  # Open the console; reuse the service console (http://127.0.0.1:5619/)
 bash scripts/service.sh <integration> candidates                        # List detected local Harness executables
 bash scripts/service.sh <target> install [--accept-experimental]        # Generate/upgrade config, prompt for missing secrets, enable & start service
 bash scripts/service.sh <target> login [method]                         # Official Harness sign-in and automatic service restart

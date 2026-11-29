@@ -260,9 +260,17 @@ lines.on('close', () => process.exit(0));
     async command() { return { data: {} }; },
   });
   const tokens = [];
+  // The synthetic agent is not an installable DSH. Keep the real connector but give it an inert
+  // maintenance registry: a real HarnessUpdateManager would inspect the fixture executable (npm /
+  // package probing) and delay connector-started past this test's 3s wait, without testing ACP.
+  const maintenanceManager = {
+    async maintenanceStateFor() { return { install_id: null, active: false, reason: null }; },
+    async observeInstance() { return { ok: true }; },
+    async releaseInstance() { return { ok: true, released: false }; },
+  };
   const create = args => {
     tokens.push(args.config.hub.token);
-    return createConnector({ ...args, hub: hubFor(args.config.hub.token) });
+    return createConnector({ ...args, hub: hubFor(args.config.hub.token), maintenanceManager });
   };
   const acceptRevoked = body => {
     revoked.add(body.proposed_token);
