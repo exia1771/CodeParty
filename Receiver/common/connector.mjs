@@ -173,6 +173,8 @@ export class Connector {
     this.maintenanceHeld = false;
     this.programStarting = false;
     this.runtime = runtime ?? this.harness.createRuntime({ ...this.native, ...(this.harness.runtimeOptions?.(config) ?? {}),
+      ...(config.customEnv?.names?.length ? { customEnvNames: config.customEnv.names } : {}),
+      ...(config.customEnv?.secretValues?.length ? { secretValues: [...new Set([...(this.native?.secretValues ?? []), ...config.customEnv.secretValues])] } : {}),
       extensions: config.extensions ?? [], token: config.hub.token, hubUrl: config.hub.baseUrl,
       stateDir: config.stateDir, cacheDir: path.join(config.stateDir, 'attachment-cache'), log });
     this.runtime.setStore?.(store);
@@ -1940,7 +1942,8 @@ export class Connector {
       // Hub token, environment credentials and forwarded extension variables.
       this.redactWork ??= secretRedactor(collectSecretValues({ values: [this.config.hub.token,
         ...(this.runtime.options?.extensionEnvNames ?? []).map(name => process.env[name]),
-        ...(this.runtime.options?.secretValues ?? [])], envs: [process.env] }));
+        ...(this.runtime.options?.secretValues ?? []),
+        ...(this.config?.customEnv?.secretValues ?? [])], envs: [process.env] }));
       route.work = new WorkLog({ redact: value => this.redactWork(value), backgroundTasks: this.backgroundTasks,
         backgroundTaskHistory: this.backgroundTaskHistory, backgroundTaskDetails: this.backgroundTaskDetails,
         backgroundTaskTargets: this.backgroundTaskTargets,
@@ -2004,7 +2007,8 @@ export class Connector {
         route.liveActivity?.finish('unknown');
         route.liveActivity = new LiveActivity(work, event.execution_id, { secrets: collectSecretValues({
           values: [this.config.hub.token, ...(this.runtime.options?.extensionEnvNames ?? []).map(name => process.env[name]),
-            ...(this.runtime.options?.secretValues ?? [])], envs: [process.env] }) });
+            ...(this.runtime.options?.secretValues ?? []),
+            ...(this.config?.customEnv?.secretValues ?? [])], envs: [process.env] }) });
       }
       if (route.liveActivity.apply(event)) this.workSync.changed(route, { urgent: event.type === 'end' });
       return;
@@ -2628,7 +2632,7 @@ export class Connector {
       const memoryRoot = hasMemoryRoot ? normalizeMemoryRoot(local.memoryRoot) : undefined;
       if (hasMemoryRoot && !memoryRoot) throw fault('MEMORY_INVALID');
       memory = await createMemoryStore({ ...local, ...(memoryRoot !== undefined ? { memoryRoot } : {}), workspace },
-        { secretValues: [this.config?.hub?.token] })
+        { secretValues: [this.config?.hub?.token, ...(this.config?.customEnv?.secretValues ?? [])] })
         .buildMemoryContext({ maxChars: 2400, maxPinnedChars: 1400 });
     } catch (error) {
       if (route.memoryContextError !== safeCode(error)) {

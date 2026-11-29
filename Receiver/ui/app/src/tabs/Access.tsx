@@ -3,10 +3,20 @@ import { useState } from 'preact/hooks';
 import { api, post } from '../api.ts';
 import { logout, switchToDiscovery } from '../actions.tsx';
 import { Icon } from '../components/icons.tsx';
-import { Button, copyText, Field, Notice, Section, Segmented } from '../components/ui.tsx';
-import { t } from '../i18n.ts';
+import { Button, copyText, Field, IconButton, Notice, Section, Segmented } from '../components/ui.tsx';
+import { draftFor, markDirty } from '../drafts.ts';
+import { resolvedLang, t } from '../i18n.ts';
+import {
+  CUSTOM_ENV_LIMIT,
+  canKeepSavedSecret,
+  customEnvDirty,
+  validateCustomEnvForm,
+  type CustomEnvRow,
+} from '../lib/custom-env.ts';
+import { beginSave, canSave, editDraft, endSave, reloadDraft } from '../lib/draft.ts';
+import { rowKey } from '../lib/settings.ts';
 import { busy, notify, refresh, run, state } from '../store.ts';
-import type { Integration, Target } from '../types.ts';
+import type { CustomEnvEntry, Integration, Target } from '../types.ts';
 import { NativeFollow, supportsNativeConfigDirectory } from './NativeFollow.tsx';
 
 export const secretLabel = (name: string) => name === 'DEEPSEEK_API_KEY' ? 'DeepSeek API Key' : name;
@@ -241,6 +251,218 @@ function Token({ target }: { target: Target }) {
   );
 }
 
+interface SavedCustomEnv {
+  entries: CustomEnvEntry[];
+  version: string | null;
+}
+
+const customEnvKind = {
+  version: (saved: SavedCustomEnv) => saved.version,
+  toForm: ({ entries }: SavedCustomEnv): CustomEnvRow[] => entries.map(entry => ({
+    key: rowKey(),
+    name: entry.name,
+    secret: entry.secret,
+    value: entry.secret ? '' : (entry.value ?? ''),
+    savedSecret: entry.secret,
+    savedName: entry.name,
+    savedHasValue: entry.hasValue,
+  })),
+};
+
+const savedCustomEnv = (target: Target): SavedCustomEnv => ({
+  entries: target.customEnv?.entries ?? [],
+  version: target.customEnv?.version ?? null,
+});
+
+function CustomEnv({ integration, target }: { integration: Integration; target: Target }) {
+  const info = target.customEnv;
+  const lang = resolvedLang.value;
+  const draftSignal = draftFor(target, 'custom-env', customEnvKind, savedCustomEnv);
+  const draft = draftSignal.value;
+  const declaredSecrets = [
+    ...integration.secrets,
+    ...(target.extensionSecrets ?? []),
+    ...(integration.name === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
+  ];
+  const validation = validateCustomEnvForm(draft.form, declaredSecrets, lang);
+  const disabled = draft.saving || draft.conflict;
+  const saveLabel = t(`保存 ${target.target} 的环境变量`, `Save environment variables for ${target.target}`);
+  const canSubmit = !busy.value && draft.dirty && canSave(draft) && draft.baseline !== null && validation.ok;
+
+  const update = (rows: CustomEnvRow[]) => {
+    const current = draftSignal.value;
+    const next = editDraft(current, rows);
+    next.dirty = customEnvDirty(rows, current.latest.entries);
+    draftSignal.value = next;
+    markDirty();
+  };
+
+  const addRow = () => {
+    if (draft.form.length >= CUSTOM_ENV_LIMIT || disabled) return;
+    update([...draftSignal.value.form, {
+      key: rowKey(),
+      name: '',
+      secret: false,
+      value: '',
+      savedSecret: false,
+      savedName: null,
+      savedHasValue: false,
+    }]);
+  };
+
+  const patchRow = (key: string, patch: Partial<CustomEnvRow>) => {
+    update(draftSignal.value.form.map(row => row.key === key ? { ...row, ...patch } : row));
+  };
+
+  const removeRow = (key: string) => {
+    update(draftSignal.value.form.filter(row => row.key !== key));
+  };
+
+  const reload = () => {
+    draftSignal.value = reloadDraft(customEnvKind, draftSignal.value);
+    markDirty();
+  };
+
+  const save = async () => {
+    const current = draftSignal.value;
+    const checked = validateCustomEnvForm(current.form, declaredSecrets, lang);
+    if (!current.dirty || !canSave(current) || current.baseline === null || !checked.ok || busy.value) return;
+    draftSignal.value = beginSave(current);
+    const result = await run(saveLabel, '/api/custom-env', {
+      target: target.target,
+      expectedVersion: current.baseline,
+      entries: checked.entries,
+    });
+    draftSignal.value = endSave(customEnvKind, draftSignal.value, Boolean(result?.ok));
+    markDirty();
+  };
+
+  return (
+    <Section
+      title={t('环境变量', 'Environment Variables')}
+      icon="terminal"
+      description={t(
+        '仅作用于此接收端及其 Harness 子进程（如上游隐私/遥测选项）。区分普通值与敏感值；敏感值仅存于本机实例私有配置文件（Linux 0600 / Windows 目录权限，非保险库加密），不回显、不进日志。保存后重启运行中的服务。',
+        'Applies only to this receiver and its Harness child processes (e.g. upstream telemetry options). Supports plain and secret values; secrets are stored in the instance’s local private env file (Linux 0600 / Windows directory ACLs, not vault-encrypted) and are never displayed or logged. Restarts running services on save.',
+      )}
+      actions={(
+        <Button size="sm" variant="soft" icon="plus" disabled={disabled || draft.form.length >= CUSTOM_ENV_LIMIT} onClick={addRow}>
+          {t('添加变量', 'Add Variable')}
+        </Button>
+      )}
+    >
+      {info?.invalid && (
+        <Notice tone="warn" title={t('自定义环境变量配置文件损坏', 'Corrupted custom environment file')}>
+          {t('保存新列表将覆盖无效配置。', 'Saving a new list overwrites the invalid file.')}
+        </Notice>
+      )}
+      {draft.conflict && (
+        <Notice tone="warn" title={t('环境变量已在别处更新', 'Environment variables updated elsewhere')}>
+          {t('重新载入当前配置后再保存。', 'Reload the saved configuration before saving.')}
+          <Button size="sm" onClick={reload}>{t('重新载入', 'Reload')}</Button>
+        </Notice>
+      )}
+      {validation.formError && <Notice tone="warn" title={validation.formError} />}
+
+      {draft.form.length === 0 ? (
+        <p class="field-hint">{t('未设置自定义环境变量。', 'No custom environment variables configured.')}</p>
+      ) : (
+        <div class="custom-env-list">
+          {draft.form.map((row, index) => {
+            const error = validation.rowErrors[row.key];
+            const keepingSecret = canKeepSavedSecret(row);
+            const valuePlaceholder = keepingSecret
+              ? t('已保存（留空保持不变，或输入新值覆盖）', 'Saved (leave blank to keep, or enter new value)')
+              : row.secret
+                ? t('输入敏感值', 'Enter secret value')
+                : t('输入值', 'Enter value');
+            return (
+              <div class={`custom-env-row ${error ? 'has-error' : ''}`} key={row.key}>
+                <div class="custom-env-row-main">
+                  <input
+                    class="input mono custom-env-name"
+                    value={row.name}
+                    placeholder="CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+                    aria-label={t(`环境变量名 ${index + 1}`, `Environment variable name ${index + 1}`)}
+                    autocomplete="off"
+                    spellcheck={false}
+                    disabled={disabled}
+                    onInput={event => patchRow(row.key, { name: (event.currentTarget as HTMLInputElement).value })}
+                  />
+                  <Segmented
+                    label={t(`${row.name || `变量 ${index + 1}`} 类型`, `Type for ${row.name || `variable ${index + 1}`}`)}
+                    value={row.secret ? 'secret' : 'plain'}
+                    onChange={mode => {
+                      const nextSecret = mode === 'secret';
+                      patchRow(row.key, {
+                        secret: nextSecret,
+                        value: !nextSecret && row.savedSecret && row.secret ? '' : row.value,
+                      });
+                    }}
+                    options={[
+                      { value: 'plain', label: t('普通', 'Plain') },
+                      { value: 'secret', label: t('敏感', 'Secret') },
+                    ]}
+                  />
+                  {row.secret ? (
+                    <input
+                      class="input custom-env-value"
+                      type="password"
+                      value={row.value}
+                      placeholder={valuePlaceholder}
+                      aria-label={t(`${row.name || `变量 ${index + 1}`} 的值`, `Value for ${row.name || `variable ${index + 1}`}`)}
+                      autocomplete="off"
+                      spellcheck={false}
+                      disabled={disabled}
+                      onInput={event => patchRow(row.key, { value: (event.currentTarget as HTMLInputElement).value })}
+                      onKeyDown={event => { if (event.key === 'Enter' && canSubmit) void save(); }}
+                    />
+                  ) : (
+                    <input
+                      class="input mono custom-env-value"
+                      type="text"
+                      value={row.value}
+                      placeholder={valuePlaceholder}
+                      aria-label={t(`${row.name || `变量 ${index + 1}`} 的值`, `Value for ${row.name || `variable ${index + 1}`}`)}
+                      autocomplete="off"
+                      spellcheck={false}
+                      disabled={disabled}
+                      onInput={event => patchRow(row.key, { value: (event.currentTarget as HTMLInputElement).value })}
+                      onKeyDown={event => { if (event.key === 'Enter' && canSubmit) void save(); }}
+                    />
+                  )}
+                  <IconButton
+                    icon="trash"
+                    size="sm"
+                    label={t(`删除环境变量 ${row.name || index + 1}`, `Delete environment variable ${row.name || index + 1}`)}
+                    disabled={disabled}
+                    onClick={() => removeRow(row.key)}
+                  />
+                </div>
+                {error && <p class="custom-env-error">{error}</p>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {(draft.dirty || draft.form.length > 0) && (
+        <div class="row-actions custom-env-footer">
+          <Button variant="primary" disabled={!canSubmit} busy={draft.saving || busy.value === saveLabel} onClick={save}>
+            {t('保存并重启', 'Save & Restart')}
+          </Button>
+          {draft.dirty && (
+            <Button variant="ghost" disabled={draft.saving} onClick={reload}>
+              {t('放弃修改', 'Discard')}
+            </Button>
+          )}
+          <span class="custom-env-count mono">{draft.form.length}/{CUSTOM_ENV_LIMIT}</span>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 export function Access({ integration, target }: { integration: Integration; target: Target }) {
   const names = Object.keys(target.secrets).sort();
   const followsDirectory = supportsNativeConfigDirectory(integration) && target.nativeFollow?.follow;
@@ -259,6 +481,7 @@ export function Access({ integration, target }: { integration: Integration; targ
         <Proxy target={target} />
         <Token target={target} />
       </div>
+      <CustomEnv integration={integration} target={target} />
     </div>
   );
 }

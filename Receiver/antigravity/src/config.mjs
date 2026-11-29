@@ -9,6 +9,7 @@ import { normalizePrices } from '../../common/cost-estimates.mjs';
 import { loadExtensionDefinitions, extensionSecretNames } from '../../common/extensions.mjs';
 import { normalizeSharedBindings } from '../../common/shared-mcp.mjs';
 import { normalizeConfiguredBrowseRoots } from '../../common/endpoint-profile.mjs';
+import { readRuntimeCustomEnv } from '../../common/custom-env.mjs';
 import { ANTIGRAVITY_HARNESS } from './harness.mjs';
 
 function fail(message) { throw Object.assign(new Error(message), { code: 'CONFIG_INVALID' }); }
@@ -153,6 +154,11 @@ export async function loadConfig(file, environment = process.env) {
     throw Object.assign(new Error('A Hub access token or receiver credential environment variable is required.'), { code: 'AUTH_MISSING' });
   }
 
+  const customEnv = await readRuntimeCustomEnv(file, {
+    declaredSecrets: [tokenEnv, credentialEnv, 'GEMINI_API_KEY', 'GOOGLE_API_KEY', ...extensionSecretNames(extensions, [tokenEnv, credentialEnv])],
+    env: environment,
+  });
+
   return {
     harness: ANTIGRAVITY_HARNESS,
     hub: {
@@ -173,8 +179,11 @@ export async function loadConfig(file, environment = process.env) {
       reasoningEffort,
       apiKey,
       attachmentReadRoots,
+      ...(customEnv.names.length ? { customEnvNames: customEnv.names } : {}),
+      ...(customEnv.secretValues.length ? { secretValues: customEnv.secretValues } : {}),
       scrubEnv: [tokenEnv, credentialEnv].filter(Boolean),
     },
+    customEnv,
     stateDir,
     poll: normalizedPoll,
     experimental,

@@ -905,3 +905,93 @@ test('the console CLI persists port and Hub URL and keeps the old environment de
     assert.ok(resolveUiOptions(args, {}).error, `${args.join(' ')} is rejected`);
   }
 });
+
+test('customEnv UI helper and createActions/custom-env validate reserved names, preserve secrets, and pass payload on stdin', async () => {
+  const customEnvUi = await import('../app/src/lib/custom-env.ts');
+  const version = 'a'.repeat(64);
+  const calls = [];
+  const actions = createActions({
+    run: async (args, input) => {
+      calls.push({ args, input });
+      if (args[0] === 'describe') {
+        return {
+          ok: true,
+          output: [
+            'hub\thttp://127.0.0.1:5617',
+            'credential\t/tmp/cred.env',
+            'systemd\tyes',
+            'integration\tdsh-acp\tDSH\tDEEPSEEK_API_KEY\t\t\t\t',
+            'target\tdsh-acp\tharnesshub-dsh\t/tmp/nonexistent-cfg\t/tmp/nonexistent-data\t/tmp/unit.service',
+          ].join('\n'),
+        };
+      }
+      return { ok: true, output: '环境变量已保存。' };
+    },
+  });
+
+  // 1. UI helper: keeping untouched secret sends { keep: true } without exposing value;
+  //    switching secret -> plain with empty value is blocked; reserved names are blocked.
+  const kept = customEnvUi.validateCustomEnvForm([
+    { key: '1', name: 'DO_NOT_TRACK', secret: false, value: '1', savedSecret: false, savedName: 'DO_NOT_TRACK', savedHasValue: true },
+    { key: '2', name: 'MY_SECRET_HEADER', secret: true, value: '', savedSecret: true, savedName: 'MY_SECRET_HEADER', savedHasValue: true },
+  ], ['DEEPSEEK_API_KEY'], 'en');
+  assert.equal(kept.ok, true);
+  assert.deepEqual(kept.entries, [
+    { name: 'DO_NOT_TRACK', secret: false, keep: false, value: '1' },
+    { name: 'MY_SECRET_HEADER', secret: true, keep: true },
+  ]);
+
+  const secretToPlainEmpty = customEnvUi.validateCustomEnvForm([
+    { key: '2', name: 'MY_SECRET_HEADER', secret: false, value: '', savedSecret: true, savedName: 'MY_SECRET_HEADER', savedHasValue: true },
+  ], [], 'en');
+  assert.equal(secretToPlainEmpty.ok, false);
+  assert.ok(secretToPlainEmpty.rowErrors['2']);
+
+  const reservedCheck = customEnvUi.validateCustomEnvForm([
+    { key: '1', name: 'HARNESSHUB_TOKEN', secret: true, value: 'val', savedSecret: false, savedName: null, savedHasValue: false },
+    { key: '2', name: 'HTTP_PROXY', secret: false, value: 'http://127.0.0.1:7890', savedSecret: false, savedName: null, savedHasValue: false },
+    { key: '3', name: 'DEEPSEEK_API_KEY', secret: true, value: 'val', savedSecret: false, savedName: null, savedHasValue: false },
+  ], ['DEEPSEEK_API_KEY'], 'zh-CN');
+  assert.equal(reservedCheck.ok, false);
+  assert.ok(reservedCheck.rowErrors['1']);
+  assert.ok(reservedCheck.rowErrors['2']);
+  assert.ok(reservedCheck.rowErrors['3']);
+
+  // 2. Backend action rejects reserved / declared names without leaking secret value.
+  await assert.rejects(
+    () => actions.customEnv({
+      target: 'dsh-acp',
+      expectedVersion: version,
+      entries: [{ name: 'DEEPSEEK_API_KEY', secret: true, value: 'never-echo-secret-42' }],
+    }),
+    error => error.status === 400 && !error.message.includes('never-echo-secret-42'),
+  );
+  await assert.rejects(
+    () => actions.customEnv({
+      target: 'dsh-acp',
+      expectedVersion: version,
+      entries: [{ name: 'LD_PRELOAD', secret: false, value: '/evil.so' }],
+    }),
+    error => error.status === 400,
+  );
+
+  // 3. Valid customEnv save passes entries strictly via stdin (never argv).
+  calls.length = 0;
+  const saved = await actions.customEnv({
+    target: 'dsh-acp',
+    expectedVersion: version,
+    entries: [
+      { name: 'DO_NOT_TRACK', secret: false, value: '1' },
+      { name: 'MY_SECRET_HEADER', secret: true, keep: true },
+    ],
+  });
+  assert.equal(saved.ok, true);
+  const envCall = calls.find(call => call.args[1] === 'env');
+  assert.deepEqual(envCall.args, ['dsh-acp', 'env', 'set', version]);
+  assert.deepEqual(JSON.parse(envCall.input), {
+    entries: [
+      { name: 'DO_NOT_TRACK', secret: false, keep: false, value: '1' },
+      { name: 'MY_SECRET_HEADER', secret: true, keep: true },
+    ],
+  });
+});

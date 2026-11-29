@@ -335,6 +335,9 @@ export function childEnv(o, base = process.env) {
   if (o.windows) {
     const shared = ['CODEX_HOME/p', 'HARNESSHUB_CODEX_TOKEN', 'HARNESSHUB_BASE_URL', 'HARNESSHUB_LOCAL_TOKEN', 'HARNESSHUB_CACHE_DIR',
       ...PROXY_VARS.filter(name => base[name]), ...(o.extensionEnvNames ?? [])];
+    for (const name of o.customEnvNames ?? []) {
+      if (base[name] && !shared.includes(name)) shared.push(name);
+    }
     env.WSLENV = [base.WSLENV, ...shared].filter(Boolean).join(':');
   }
   return env;

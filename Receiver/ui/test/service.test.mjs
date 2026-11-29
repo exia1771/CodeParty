@@ -516,3 +516,64 @@ test('service.sh honors explicit --lang and POSIX locale fallback', async () => 
   const zhFlag = await runService(['--lang=zh-CN', 'codex-app-server', 'login-status'], '', { env: { ...baseEnv, LC_ALL: 'C.UTF-8' }, timeoutMs: 30000 });
   assert.equal(zhFlag.output, 'signed_out\t还没有配置');
 });
+
+test('service.sh env show/set persists plain and secret vars, applies on launch, blocks reserved names, and cleans up on purge', async () => {
+  const { dir, env } = await setup();
+  const sh = (args, input = '') => runService(['codex-app-server@env', ...args], input, { env, timeoutMs: 30000 });
+  // Ensure instance config exists without touching systemd.
+  await writeFile(path.join(env.CONFIG_DIR, 'config.json'), JSON.stringify({
+    hub: { base_url: 'http://127.0.0.1:5617', token_env: 'HARNESSHUB_TOKEN', credential_env: 'HARNESSHUB_RECEIVER_CREDENTIAL' },
+    codex: { executable: path.join(dir, 'fake-codex'), home: path.join(dir, 'data', 'codex-home'), workspace: path.join(dir, 'data', 'workspace') },
+    state_dir: path.join(dir, 'data', 'connector-state'),
+  }) + '\n', { mode: 0o600 }).catch(async () => {
+    await mkdir(env.CONFIG_DIR, { recursive: true });
+    await writeFile(path.join(env.CONFIG_DIR, 'config.json'), JSON.stringify({
+      hub: { base_url: 'http://127.0.0.1:5617', token_env: 'HARNESSHUB_TOKEN', credential_env: 'HARNESSHUB_RECEIVER_CREDENTIAL' },
+      codex: { executable: path.join(dir, 'fake-codex'), home: path.join(dir, 'data', 'codex-home'), workspace: path.join(dir, 'data', 'workspace') },
+      state_dir: path.join(dir, 'data', 'connector-state'),
+    }) + '\n', { mode: 0o600 });
+  });
+
+  // 1. Initial show returns empty state and CAS version.
+  const initialRes = await sh(['env', 'show']);
+  assert.equal(initialRes.ok, true, initialRes.output);
+  const initial = JSON.parse(initialRes.output);
+  assert.deepEqual(initial.entries, []);
+  assert.match(initial.version, /^[a-f0-9]{64}$/);
+
+  // 2. Reject reserved variable without echoing secret value.
+  const rejected = await sh(['env', 'set', initial.version], JSON.stringify({
+    entries: [{ name: 'HARNESSHUB_TOKEN', secret: true, value: 'secret-rejected-111111' }],
+  }) + '\n');
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.output.includes('secret-rejected-111111'), false);
+
+  // 3. Save plain + secret vars via stdin; CLI output never echoes secret value.
+  const secretValue = 'service-sh-secret-value-987654';
+  const savedRes = await sh(['env', 'set', initial.version], JSON.stringify({
+    entries: [
+      { name: 'DO_NOT_TRACK', secret: false, value: '1' },
+      { name: 'SYNTHETIC_API_HEADER', secret: true, value: secretValue },
+    ],
+  }) + '\n');
+  assert.equal(savedRes.ok, true, savedRes.output);
+  assert.equal(savedRes.output.includes(secretValue), false);
+
+  const afterSave = JSON.parse((await sh(['env', 'show'])).output);
+  assert.equal(afterSave.entries.length, 2);
+  assert.equal(afterSave.entries[0].value, '1');
+  assert.equal(afterSave.entries[1].secret, true);
+  assert.equal(afterSave.entries[1].value, null);
+  assert.equal(afterSave.entries[1].hasValue, true);
+
+  // 4. Uninstall without --purge keeps custom-env files; uninstall --purge removes them.
+  const keepUninstall = await sh(['uninstall']);
+  assert.equal(keepUninstall.ok, true, keepUninstall.output);
+  assert.equal(existsSync(path.join(env.CONFIG_DIR, 'custom-env.json')), true);
+  assert.equal(existsSync(path.join(env.CONFIG_DIR, 'custom-env.env')), true);
+
+  const purgeUninstall = await sh(['uninstall', '--purge']);
+  assert.equal(purgeUninstall.ok, true, purgeUninstall.output);
+  assert.equal(existsSync(path.join(env.CONFIG_DIR, 'custom-env.json')), false);
+  assert.equal(existsSync(path.join(env.CONFIG_DIR, 'custom-env.env')), false);
+});

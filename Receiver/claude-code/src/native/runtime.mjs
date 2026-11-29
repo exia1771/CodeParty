@@ -1683,7 +1683,10 @@ export class NativeRuntime extends EventEmitter {
       newFile = path;
     }
     // Nothing may be hidden from the reviewer: a change that holds a secret is refused, not redacted.
-    const redact = secretRedactor(collectSecretValues({ values: [this.options.token], envs: [process.env] }));
+    const redact = secretRedactor(collectSecretValues({
+      values: [this.options.token, ...(this.options.secretValues ?? [])],
+      envs: [process.env],
+    }));
     if ([summary, diff, path].some(part => redact(part) !== part)) return { unavailable: 'inline_credentials' };
     if (diff.length > MAX_DIFF) return { unavailable: 'diff_too_long' };
     if (path.length > 1900 || summary.length > 2000) return { tooLong: 'scope' };

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
 import { msg } from '../common/locale.mjs';
+import { CUSTOM_ENV_DATA_FILE, CUSTOM_ENV_META_FILE, readRuntimeCustomEnv } from '../common/custom-env.mjs';
 import { programPathMismatch } from '../common/program-providers.mjs';
 import { combinedSecretNames } from '../common/shared-mcp.mjs';
 
@@ -60,6 +61,8 @@ export function targetInstance(root, integrations, target) {
     tokenFile: path.join(configDir, 'token.env'),
     secretsFile: path.join(configDir, 'secrets.env'),
     proxyFile: path.join(configDir, 'proxy.env'),
+    customEnvFile: path.join(configDir, CUSTOM_ENV_META_FILE),
+    customEnvDataFile: path.join(configDir, CUSTOM_ENV_DATA_FILE),
     controlFile: path.join(configDir, 'control.json'),
     exitFile: path.join(dataDir, 'exit.json'),
     logFile: path.join(dataDir, 'receiver.log') };
@@ -178,7 +181,18 @@ export async function instanceEnvironment(instance, config, input = process.env)
   const [secrets, proxy, allowed] = await Promise.all([
     readEnvironment(instance.secretsFile), readEnvironment(instance.proxyFile), secretNames(instance, config),
   ]);
+  const declared = [
+    ...allowed,
+    ...(config?.hub?.token_env ? [config.hub.token_env] : []),
+    ...(config?.hub?.credential_env ? [config.hub.credential_env] : []),
+    ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : []),
+    ...(instance.integration.section === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
+  ];
+  // custom-env.env is a plaintext runtime file protected by the instance directory's NTFS ACLs
+  // (read-only to the instance's NT SERVICE\<name> SID); POSIX mode bits do not enforce Windows ACLs.
+  const custom = await readRuntimeCustomEnv(instance.configFile, { declaredSecrets: declared });
   return { ...Object.fromEntries(Object.entries(input).filter(([name]) => systemNames.has(name.toUpperCase()))),
+    ...custom.values,
     ...Object.fromEntries(Object.entries(secrets).filter(([name]) => allowed.has(name))),
     ...Object.fromEntries(Object.entries(proxy).filter(([name]) => proxyNames.has(name))) };
 }

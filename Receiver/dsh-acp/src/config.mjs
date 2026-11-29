@@ -10,6 +10,7 @@ import { normalizeSharedBindings } from '../../common/shared-mcp.mjs';
 import { normalizeFollow } from '../../common/native-harness.mjs';
 import { requireManagedHubScope } from '../../common/hub-auth-scope.mjs';
 import { normalizeConfiguredBrowseRoots } from '../../common/endpoint-profile.mjs';
+import { readRuntimeCustomEnv } from '../../common/custom-env.mjs';
 
 const POLL_DEFAULTS = { inbox_ms: 2000, discovery_ms: 10000, backoff_ms: [1000, 2000, 5000, 10000, 30000] };
 
@@ -213,6 +214,11 @@ export async function loadConfig(file, environment = process.env) {
     throw error;
   }
 
+  const customEnv = await readRuntimeCustomEnv(file, {
+    declaredSecrets: [tokenEnv, credentialEnv, dshLaunch.apiKeyEnv, ...extensionSecretNames(extensions, [tokenEnv, credentialEnv])],
+    env: environment,
+  });
+
   return {
     experimental,
     models,
@@ -221,6 +227,7 @@ export async function loadConfig(file, environment = process.env) {
     prices,
     quotas: { enabled: quotaEnabled, balanceUrl, staleAfterSeconds },
     configFile: path.resolve(file),
+    customEnv,
     hub: {
       baseUrl: parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/$/, '')),
       mode: token ? 'token' : 'discovery',
@@ -231,7 +238,7 @@ export async function loadConfig(file, environment = process.env) {
       suggestedName: suggestedName?.trim() ?? null,
       browseRoots,
     },
-    dsh: dshLaunch,
+    dsh: customEnv.secretValues.length ? { ...dshLaunch, customSecretValues: customEnv.secretValues } : dshLaunch,
     stateDir,
     poll: {
       inboxMs: positive(poll.inbox_ms, 'poll.inbox_ms', POLL_DEFAULTS.inbox_ms),

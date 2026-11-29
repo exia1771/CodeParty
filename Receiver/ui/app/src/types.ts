@@ -146,6 +146,18 @@ export interface HarnessUpdates {
   jobs: { active: HarnessUpdateJob[]; recent: HarnessUpdateJob[] };
 }
 
+export interface CustomEnvEntry {
+  name: string;
+  secret: boolean;
+  value: string | null;
+  hasValue: boolean;
+}
+export interface CustomEnvState {
+  entries: CustomEnvEntry[];
+  version: string;
+  invalid?: boolean;
+}
+
 export interface Target {
   updates?: HarnessUpdateInstall | null;
   target: string; service: string; instance: string | null;
@@ -155,6 +167,7 @@ export interface Target {
   needsMigration: boolean;
   login: { state: 'signed_in' | 'signed_out' | 'unknown'; summary: string } | null;
   proxy: { url: string; noProxy: string } | null; proxyReady: boolean;
+  customEnv?: CustomEnvState | null;
   experimental: string | null; executable: string | null;
   workspace?: string | null; hubUrl?: string | null;
   connectionVersion?: string | null;

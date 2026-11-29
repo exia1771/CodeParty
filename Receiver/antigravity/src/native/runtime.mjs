@@ -436,7 +436,7 @@ function classifyResumeFailure(error) {
 export class NativeRuntime extends EventEmitter {
   constructor(options = {}) {
     super();
-    const secretList = [options.token, options.apiKey].filter(Boolean);
+    const secretList = [...new Set([options.token, options.apiKey, ...(options.secretValues ?? [])].filter(Boolean))];
     this.options = {
       ...options,
       secretValues: secretList,
@@ -477,7 +477,7 @@ export class NativeRuntime extends EventEmitter {
 
   _secretValues() {
     return collectSecretValues({
-      values: [this.options.token, this.options.apiKey],
+      values: [this.options.token, this.options.apiKey, ...(this.options.secretValues ?? [])],
       envs: [process.env],
     });
   }
