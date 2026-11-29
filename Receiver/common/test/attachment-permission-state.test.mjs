@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm, unlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, writeFile, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createAttachmentPermissionState, setAttachmentPermissionMode } from '../local-attachments.mjs';
 import { readAttachmentSource } from '../attachments-bridge.mjs';
 
 test('the existing bridge loses full-host reads after a live downgrade; missing or malformed state cannot restore them', async t => {
-  const root = await mkdtemp(path.join(tmpdir(), 'hh-live-attachment-permissions-'));
+  const root = await mkdtemp(path.join(await realpath(tmpdir()), 'hh-live-attachment-permissions-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const workspace = path.join(root, 'workspace'), stateDir = path.join(root, 'state');
   await mkdir(workspace); await mkdir(stateDir);

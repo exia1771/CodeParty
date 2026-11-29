@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { HubClient } from '../hub/http.mjs';
@@ -21,23 +21,26 @@ import { Connector } from '../connector.mjs';
 
 const REQUEST = '11111111-1111-4111-8111-111111111111';
 const SECOND = '22222222-2222-4222-8222-222222222222';
+const nativePlatform = process.platform;
+const nativePathKind = nativePlatform === 'win32' ? 'windows' : 'posix';
+const noFingerprint = async () => { throw new Error('synthetic unavailable device fingerprint'); };
 
 async function fixture(t) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'endpoint-profile-'));
+  const directory = await mkdtemp(path.join(await realpath(os.tmpdir()), 'endpoint-profile-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const root = path.join(directory, 'workspace');
   await mkdir(path.join(root, 'alpha'), { recursive: true });
   await mkdir(path.join(root, 'beta'), { recursive: true });
   await writeFile(path.join(root, 'alpha', 'nested.txt'), 'synthetic');
   await writeFile(path.join(root, 'file.txt'), 'synthetic');
-  await symlink(path.join(root, 'alpha'), path.join(root, 'linked'));
+  await symlink(path.join(root, 'alpha'), path.join(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
   const extra = path.join(directory, 'extra');
   await mkdir(path.join(extra, 'content'), { recursive: true });
   return { directory, root, extra };
 }
 
 function profileOf(root, extra) {
-  return { display_name: 'Synthetic endpoint', default_workspace: root, path_kind: 'posix', browse_roots: [root, extra] };
+  return { display_name: 'Synthetic endpoint', default_workspace: root, path_kind: nativePathKind, browse_roots: [root, extra] };
 }
 
 function fakeHub(responses) {
@@ -59,9 +62,9 @@ function request(requestId, root, relativePath = '', expiresAt = Date.now() + 60
 test('the default receiver name distinguishes installations on the same host', async t => {
   const f = await fixture(t);
   const first = await buildEndpointProfile({ config: { hub: {} }, native: { workspace: f.root },
-    env: {}, platform: 'linux', wsl: false, installationId: 'aaaaaaaa-1111-4111-8111-111111111111' });
+    env: {}, platform: nativePlatform, wsl: false, exec: noFingerprint, installationId: 'aaaaaaaa-1111-4111-8111-111111111111' });
   const second = await buildEndpointProfile({ config: { hub: {} }, native: { workspace: f.root },
-    env: {}, platform: 'linux', wsl: false, installationId: 'bbbbbbbb-2222-4222-8222-222222222222' });
+    env: {}, platform: nativePlatform, wsl: false, exec: noFingerprint, installationId: 'bbbbbbbb-2222-4222-8222-222222222222' });
   assert.match(first.display_name, / \u00b7 aaaaaaaa$/);
   assert.match(second.display_name, / \u00b7 bbbbbbbb$/);
   assert.notEqual(first.display_name, second.display_name);
@@ -71,7 +74,7 @@ test('the default receiver name distinguishes installations on the same host', a
   sync.configure(true, 'hub-a');
   await sync.sync({ hub: { post: async (url, body) => { posts.push(body); return {}; } },
     store: { installationId: 'cccccccc-3333-4333-8333-333333333333' }, instanceId: 'instance-a',
-    config: { hub: {} }, native: { workspace: f.root }, env: {}, platform: 'linux' });
+    config: { hub: {} }, native: { workspace: f.root }, env: {}, platform: nativePlatform, wsl: false, exec: noFingerprint });
   assert.match(posts[0].profile.display_name, / \u00b7 cccccccc$/);
 });
 
@@ -87,10 +90,10 @@ test('configured browse roots are bounded and reject non-path values', () => {
 test('profile reports the receiver name, default workspace and only existing canonical roots', async t => {
   const f = await fixture(t);
   const profile = await buildEndpointProfile({ config: { hub: { suggestedName: '  Company  ' } },
-    native: { workspace: f.root }, env: { HARNESSHUB_BROWSE_ROOTS: JSON.stringify([f.extra]) }, platform: 'linux', wsl: false });
+    native: { workspace: f.root }, env: { HARNESSHUB_BROWSE_ROOTS: JSON.stringify([f.extra]) }, platform: nativePlatform, wsl: false, exec: noFingerprint });
   assert.equal(profile.display_name, 'Company');
   assert.equal(profile.default_workspace, f.root);
-  assert.equal(profile.path_kind, 'posix');
+  assert.equal(profile.path_kind, nativePathKind);
   assert.deepEqual(profile.browse_roots, [f.root, f.extra]);
   assert.equal(profile.device_fingerprint, undefined);
 });
@@ -98,16 +101,19 @@ test('profile reports the receiver name, default workspace and only existing can
 test('hub.browse_roots adds explicit content roots beyond the default workspace', async t => {
   const f = await fixture(t);
   const profile = await buildEndpointProfile({ config: { hub: { suggestedName: 'Company', browseRoots: [f.extra] } },
-    native: { workspace: f.root }, env: {}, platform: 'linux', wsl: false });
+    native: { workspace: f.root }, env: {}, platform: nativePlatform, wsl: false, exec: noFingerprint });
   assert.deepEqual(profile.browse_roots, [f.root, f.extra]);
 });
 
 test('path kind distinguishes WSL and extra roots can be a platform path list', async t => {
   const f = await fixture(t);
   const profile = await buildEndpointProfile({ config: { hub: {} }, native: { workspace: f.root },
-    env: { HARNESSHUB_BROWSE_ROOTS: f.extra }, platform: 'linux', wsl: true });
-  assert.equal(profile.path_kind, 'posix');
+    env: { HARNESSHUB_BROWSE_ROOTS: f.extra }, platform: nativePlatform, wsl: nativePlatform !== 'win32', exec: noFingerprint });
+  assert.equal(profile.path_kind, nativePathKind);
   assert.deepEqual(profile.browse_roots, [f.root, f.extra]);
+  const wslProfile = await buildEndpointProfile({ config: { hub: {} }, native: { workspace: '/synthetic/workspace' },
+    env: {}, platform: 'linux', wsl: true, exec: noFingerprint });
+  assert.equal(wslProfile.path_kind, 'posix');
 });
 
 test('Windows MachineGuid fingerprint is lower-case hexadecimal and other namespaces have none', async () => {
@@ -259,10 +265,10 @@ test('verifyDirectoryReadOnly checks readability without listing or creating .ha
   const harnessDir = path.join(outside, '.harness');
   await mkdir(harnessDir, { recursive: true });
   const harnessLink = path.join(f.directory, 'link-to-harness');
-  await symlink(harnessDir, harnessLink);
+  await symlink(harnessDir, harnessLink, process.platform === 'win32' ? 'junction' : 'dir');
 
   const insideOk = await verifyDirectoryReadOnly(path.join(f.root, 'alpha'), {
-    browseRoots: [f.root], pathKind: 'posix', platform: 'linux', wsl: false,
+    browseRoots: [f.root], pathKind: nativePathKind, platform: nativePlatform, wsl: false,
   });
   assert.equal(insideOk.state, 'ready');
   assert.equal(insideOk.in_browse_roots, true);
@@ -270,29 +276,29 @@ test('verifyDirectoryReadOnly checks readability without listing or creating .ha
   assert.equal(insideOk.entries, undefined);
 
   const outsideOk = await verifyDirectoryReadOnly(outside, {
-    browseRoots: [f.root], pathKind: 'posix', platform: 'linux', wsl: false,
+    browseRoots: [f.root], pathKind: nativePathKind, platform: nativePlatform, wsl: false,
   });
   assert.equal(outsideOk.state, 'ready');
   assert.equal(outsideOk.in_browse_roots, false);
   assert.equal(outsideOk.canonical_path, outside);
 
   const missing = await verifyDirectoryReadOnly(path.join(f.directory, 'does-not-exist'), {
-    browseRoots: [f.root], pathKind: 'posix', platform: 'linux', wsl: false,
+    browseRoots: [f.root], pathKind: nativePathKind, platform: nativePlatform, wsl: false,
   });
   assert.deepEqual(missing, { state: 'failed', error_code: 'not_found' });
 
   const notDir = await verifyDirectoryReadOnly(path.join(f.root, 'file.txt'), {
-    browseRoots: [f.root], pathKind: 'posix', platform: 'linux', wsl: false,
+    browseRoots: [f.root], pathKind: nativePathKind, platform: nativePlatform, wsl: false,
   });
   assert.deepEqual(notDir, { state: 'failed', error_code: 'not_directory' });
 
   const privateDir = await verifyDirectoryReadOnly(harnessDir, {
-    browseRoots: [f.root], pathKind: 'posix', platform: 'linux', wsl: false,
+    browseRoots: [f.root], pathKind: nativePathKind, platform: nativePlatform, wsl: false,
   });
   assert.deepEqual(privateDir, { state: 'failed', error_code: 'private_directory' });
 
   const linkedPrivate = await verifyDirectoryReadOnly(harnessLink, {
-    browseRoots: [f.root], pathKind: 'posix', platform: 'linux', wsl: false,
+    browseRoots: [f.root], pathKind: nativePathKind, platform: nativePlatform, wsl: false,
   });
   assert.deepEqual(linkedPrivate, { state: 'failed', error_code: 'private_directory' });
 
@@ -326,7 +332,7 @@ test('inspectBrowseRoots reports drop reasons for missing, symlink, duplicate an
     config: { hub: { browseRoots: [f.root, missing, linked, ...extras] } },
     native: { workspace: f.root },
     env: {},
-    platform: 'linux',
+    platform: nativePlatform,
     wsl: false,
   });
   assert.equal(inspected.published.length, 16);
@@ -347,7 +353,7 @@ test('sync negotiates directoryVerify capability, answers verify_request, and wr
   const legacyHub = fakeHub([{}]);
   const legacySync = new ReceiverEndpointProfileSync({ profile: profileOf(f.root, f.extra) });
   legacySync.configure(true, 'hub-legacy', { directoryVerify: false });
-  await legacySync.sync({ hub: legacyHub, store: { installationId: 'inst-1', dir: stateDir }, instanceId: 'run-1', platform: 'linux', wsl: false });
+  await legacySync.sync({ hub: legacyHub, store: { installationId: 'inst-1', dir: stateDir }, instanceId: 'run-1', platform: nativePlatform, wsl: false });
   assert.equal(legacyHub.posts[0].body.profile.supports_directory_verify, undefined);
   const snapshot = await readEndpointProfileSnapshot(stateDir);
   assert.deepEqual(snapshot?.browseRoots, [f.root, f.extra]);
@@ -360,13 +366,13 @@ test('sync negotiates directoryVerify capability, answers verify_request, and wr
   ]);
   const sync = new ReceiverEndpointProfileSync({ profile: profileOf(f.root, f.extra) });
   sync.configure(true, 'hub-new', { directoryVerify: true });
-  await sync.sync({ hub: verifyHub, store: { installationId: 'inst-1', dir: stateDir }, instanceId: 'run-2', platform: 'linux', wsl: false });
+  await sync.sync({ hub: verifyHub, store: { installationId: 'inst-1', dir: stateDir }, instanceId: 'run-2', platform: nativePlatform, wsl: false });
   assert.equal(verifyHub.posts[0].body.profile.supports_directory_verify, true);
   assert.deepEqual(verifyHub.posts[1].body.verify_receipt, {
     request_id: REQUEST,
     state: 'ready',
     canonical_path: outside,
-    path_kind: 'posix',
+    path_kind: nativePathKind,
     in_browse_roots: false,
   });
   assert.deepEqual(verifyHub.posts[2].body.verify_receipt, {

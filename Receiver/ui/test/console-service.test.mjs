@@ -2,7 +2,7 @@
 // Nothing here installs a system unit, starts the page or touches the user's own configuration.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -235,8 +235,23 @@ test('our own foreground page is handed over without stopping it', { skip: proce
 });
 
 test('a linked worktree is refused even though Receiver is one level below its .git file', { skip: process.platform === 'win32' }, async t => {
-  const { call, unit } = await setup(t);
-  const result = await call('ensure_console', { HARNESSHUB_RECEIVER_CONSOLE_ALLOW_WORKTREE: '0' });
+  const { dir, env, call, unit } = await setup(t);
+  // The suite itself may run from a normal checkout (GitHub Actions), a linked worktree or a source archive.
+  // Create a real disposable Git worktree containing the actual manager, rather than depending on the caller's checkout.
+  const repo = path.join(dir, 'repository'), linked = path.join(dir, 'linked');
+  const scripts = path.join(repo, 'Receiver', 'scripts');
+  await mkdir(scripts, { recursive: true });
+  await copyFile(manager, path.join(scripts, 'service.sh'));
+  const git = args => run('git', args, { cwd: repo, env });
+  await git(['init', '-q']);
+  await git(['add', 'Receiver/scripts/service.sh']);
+  await git(['-c', 'user.name=Receiver test', '-c', 'user.email=receiver-test@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '-qm', 'synthetic manager fixture']);
+  await git(['worktree', 'add', '--detach', '-q', linked, 'HEAD']);
+  assert.match(await readFile(path.join(linked, '.git'), 'utf8'), /^gitdir:/);
+  const result = await call('ensure_console', {
+    TEST_MANAGER: path.join(linked, 'Receiver', 'scripts', 'service.sh'), HARNESSHUB_RECEIVER_CONSOLE_ALLOW_WORKTREE: '0',
+  });
   assert.equal(result.ok, true, `${result.output}\n${result.error}`);
   assert.equal(existsSync(unit()), false);
   assert.match(result.output, /worktree|临时检出/);

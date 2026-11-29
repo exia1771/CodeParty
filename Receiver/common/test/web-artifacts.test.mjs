@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -18,7 +18,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const content = name => Buffer.from(name);
 
 async function fixture(t) {
-  const scratch = path.resolve(process.env.HARNESSHUB_TEST_SCRATCH ?? os.tmpdir());
+  const scratch = await realpath(path.resolve(process.env.HARNESSHUB_TEST_SCRATCH ?? os.tmpdir()));
   const root = await mkdtemp(path.join(scratch, 'hh-web-artifact-'));
   t.after(async () => {
     // Only the unique directory created by this fixture, never a caller-supplied directory.

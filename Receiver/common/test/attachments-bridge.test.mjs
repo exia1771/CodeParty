@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { link, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -51,7 +51,7 @@ function fakeHub({ message = null, bytes = Buffer.from('FILE-BYTES'), attachment
 }
 
 async function fixture(t, hub = fakeHub(), extra = {}) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'hh-attachment-bridge-'));
+  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), 'hh-attachment-bridge-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const work = path.join(root, 'work');
   const state = path.join(root, 'state');
@@ -85,9 +85,15 @@ test('source paths stay inside workspace/roots and never declare a fake image by
   await writeFile(outside, 'outside');
   await assert.rejects(readAttachmentSource(outside, f.bridge.config), { code: 'ATTACHMENT_PATH_DENIED' });
 
-  const link = path.join(f.work, 'link.png');
-  await symlink(shot, link);
-  await assert.rejects(readAttachmentSource(link, f.bridge.config), { code: 'ATTACHMENT_PATH_DENIED' });
+  await t.test('file symbolic links are denied', async linkTest => {
+    const link = path.join(f.work, 'link.png');
+    try { await symlink(shot, link, 'file'); }
+    catch (error) {
+      if (process.platform === 'win32' && error.code === 'EPERM') return linkTest.skip('Windows account cannot create file symbolic links');
+      throw error;
+    }
+    await assert.rejects(readAttachmentSource(link, f.bridge.config), { code: 'ATTACHMENT_PATH_DENIED' });
+  });
 });
 
 test('full_access still rejects the receiver state directory', async t => {
@@ -279,7 +285,7 @@ test('cache verifies the existing bytes and rejects a pre-planted link', async t
   await mkdir(outside);
   const directory = path.join(root, 'attachments', digest);
   await rm(directory, { recursive: true, force: true });
-  await symlink(outside, directory);
+  await symlink(outside, directory, process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(cacheAttachment(f.bridge, { message_id: MESSAGE, attachment_id: ATTACHMENT }),
     { code: 'CACHE_PATH_DENIED' });
 });
@@ -348,7 +354,7 @@ test('cache rejects a storage_ref digest mismatch but accepts a real image', asy
 
 test('Antigravity attachment binding launches attachments-mcp via --config with zero secrets in args', async t => {
   const { spawn } = await import('node:child_process');
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-agy-mcp-test-'));
+  const dir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'hh-agy-mcp-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
   const bindingPath = path.join(dir, 'bindings', 'route-1.json');

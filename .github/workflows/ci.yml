@@ -279,6 +279,19 @@ jobs:
 
       - name: Run Windows-applicable Receiver tests
         run: |
+          # Hosted Windows TEMP may use an alias/short path. Security-sensitive fixture roots
+          # must be ordinary canonical directories; the actual link/path-denial tests remain intact.
+          $scratch = Join-Path $env:RUNNER_TEMP 'codeparty-receiver-test-scratch'
+          New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+          $canonicalScratch = & node -p "require('node:fs').realpathSync(process.argv[1])" $scratch
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($canonicalScratch)) {
+            throw 'Could not resolve the canonical Receiver test scratch directory.'
+          }
+          $env:TEMP = $canonicalScratch
+          $env:TMP = $canonicalScratch
+          $env:TMPDIR = $canonicalScratch
+          $env:HARNESSHUB_TEST_SCRATCH = $canonicalScratch
+
           function Invoke-NodeTestSuite {
             param(
               [Parameter(Mandatory = $true)][string] $Name,

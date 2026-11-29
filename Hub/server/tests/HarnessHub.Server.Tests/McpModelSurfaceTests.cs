@@ -539,10 +539,15 @@ public sealed class McpModelSurfaceTests : IClassFixture<ServerTestFixture>
         app.MapHarnessHubEndpoints();
         await app.StartAsync();
 
-        using var client = new HttpClient { BaseAddress = new Uri(Assert.Single(app.Urls)) };
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", world.Lead.Token);
+        var address = new Uri(Assert.Single(app.Urls));
 
-        // Oversized payload on /mcp/model returns 413 PAYLOAD_TOO_LARGE just like /mcp.
+        // An oversized known-length request is rejected before the body is read. Give Kestrel enough
+        // time to return 413 under cold-start load, and do not reuse its possibly closing connection
+        // for the independent MCP discovery assertion below.
+        using (var oversizedClient = new HttpClient(new SocketsHttpHandler
+        {
+            Expect100ContinueTimeout = TimeSpan.FromSeconds(30)
+        }) { BaseAddress = address })
         using (var oversized = new HttpRequestMessage(HttpMethod.Post, "/mcp/model")
         {
             Content = new StringContent(
@@ -551,15 +556,19 @@ public sealed class McpModelSurfaceTests : IClassFixture<ServerTestFixture>
                 "application/json")
         })
         {
+            oversizedClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", world.Lead.Token);
+            oversized.Headers.ExpectContinue = true;
+            oversized.Headers.ConnectionClose = true;
             oversized.Headers.Accept.ParseAdd("application/json");
             oversized.Headers.Accept.ParseAdd("text/event-stream");
-            using var resp = await client.SendAsync(oversized);
+            using var resp = await oversizedClient.SendAsync(oversized);
             Assert.Equal(HttpStatusCode.RequestEntityTooLarge, resp.StatusCode);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
             Assert.Equal("PAYLOAD_TOO_LARGE", doc.RootElement.GetProperty("error").GetProperty("code").GetString());
         }
 
         // Real StreamableHttp client over Kestrel returns complete 17 tools with no truncated cursor leak.
+        using var client = NewBearerClient(address, world.Lead.Token);
         var transport = new HttpClientTransport(new HttpClientTransportOptions
         {
             Endpoint = new Uri(client.BaseAddress!, "/mcp/model"),

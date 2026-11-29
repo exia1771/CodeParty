@@ -148,10 +148,16 @@ test('shared-skills stages atomically, verifies cache reuse, detects disk tamper
   assert.deepEqual(loaded.relativeFiles, ['scripts/check.sh']);
 
   // Symlink inside cache -> rejected (even before file tampering!)
-  const linkPath = path.join(first.filesRoot, 'link.md');
-  await symlink(first.skillMdPath, linkPath);
-  assert.equal(await verifyStagedSkillCache(first.entryDir, bundle.skill.definition_version), null);
-  await rm(linkPath, { force: true });
+  await t.test('file symbolic links invalidate a staged skill cache', async linkTest => {
+    const linkPath = path.join(first.filesRoot, 'link.md');
+    try { await symlink(first.skillMdPath, linkPath, 'file'); }
+    catch (error) {
+      if (process.platform === 'win32' && error.code === 'EPERM') return linkTest.skip('Windows account cannot create file symbolic links');
+      throw error;
+    }
+    assert.equal(await verifyStagedSkillCache(first.entryDir, bundle.skill.definition_version), null);
+    await rm(linkPath, { force: true });
+  });
   assert.ok(await verifyStagedSkillCache(first.entryDir, bundle.skill.definition_version));
 
   // Tamper file on disk -> cache verification must fail
@@ -177,7 +183,7 @@ test('shared-skills stages atomically, verifies cache reuse, detects disk tamper
   t.after(() => rm(outside, { recursive: true, force: true }));
   const skillParent = path.dirname(first.entryDir);
   await rm(skillParent, { recursive: true, force: true });
-  await symlink(outside, skillParent);
+  await symlink(outside, skillParent, process.platform === 'win32' ? 'junction' : 'dir');
   assert.equal(await verifyStagedSkillCache(first.entryDir, bundle.skill.definition_version, { cacheRoot }), null);
 });
 

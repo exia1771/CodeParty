@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { link, mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, realpath, writeFile, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { WorkspaceResourcesControl, listWorkspaceDirectories, readWorkspaceResource, RESOURCE_MAX_BYTES, validResourcePath } from '../workspace-resources.mjs';
@@ -8,7 +8,7 @@ import { Connector } from '../connector.mjs';
 import { isSingleLinkFile } from '../public-file.mjs';
 
 async function fixture(t) {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'hub-resources-'));
+  const base = await mkdtemp(path.join(await realpath(os.tmpdir()), 'hub-resources-'));
   t.after(() => rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'root');
   await mkdir(root);
