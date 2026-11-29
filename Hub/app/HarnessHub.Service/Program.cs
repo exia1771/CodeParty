@@ -112,6 +112,7 @@ try
     }
 
     await using var host = builder.Build();
+    host.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
     if (worker)
     {
         var expectedWorkerKeyHash = TenantCredential.Hash(workerKey!);

@@ -24,6 +24,8 @@ public static class DesktopProtocol
     public const string ReceiverGroupWorkflowsHeader = "X-HarnessHub-Receiver-Group-Workflows";
     public const string ReceiverDirectoryV2Header = "X-HarnessHub-Receiver-Directory-V2";
     public const string BrowserPreviewsHeader = "X-HarnessHub-Browser-Previews";
+    public const string BrowserPreviewStreamHeader = "X-HarnessHub-Browser-Preview-Stream";
+    public const string BrowserPreviewStreamSubprotocol = "harnesshub.browser-frame.v1";
     public const string UnifiedExtensionsHeader = "X-HarnessHub-Unified-Extensions";
     public const string ToolHelpHeader = "X-HarnessHub-Tool-Help";
     public const string ModelMcpSurfaceHeader = "X-HarnessHub-Model-Mcp";

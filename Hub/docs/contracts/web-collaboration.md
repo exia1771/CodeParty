@@ -29,3 +29,23 @@
 - 复用第 3 节上报接口及授权校验。`kind` 缺省为 `browser`；草稿为 `web-draft`，同一 preview_id 的 kind 不可变。`source_text` 为 HTML 入口的 UTF-8 源码预览，最多 64 KiB；`source_truncated` 明示截断。仅打开的 draft 可带源码；允许先 source-only 再递增序号上报实际渲染帧，source-only 时省略帧类型、数据及宽高（或宽高为 0）。没有引擎可仅展示源码。每序号是完整当前快照，不沿用旧源码或旧画面；关闭不附带源码/画面。报告 JSON envelope 上限 1.5 MiB，帧原限额不变。
 - 源码和画面仅存放同一有界内存记录，通过指定分支、桌面认证 `ReadBrowserPreviewAsync` 在新序号时读取，不出现在 List 的正文、数据库、聊天历史或 MCP 查询中。旧客户端未 opt-in 不获得新 capability；普通 Browser Use 窗口只观察 `kind=browser`。
 - ChatView 在阅读区靠近最新消息展示有草稿时的临时卡片，右上角切换界面/源码；旧序号不回读，切换会话/关闭/过期需移除。`web_artifact_publish` 完成后匹配同目录入口的草稿自动关闭，持久附件卡片替代临时草稿；放弃编辑、会话结束时释放，不保留草稿正文历史。
+
+## 5. Browser Use 实时画面流与画质设置（2026-11-29）
+
+- 能力协商：新 Receiver 与桌面客户端请求 `/api/v1/meta` 或 `/desktop/v1/connection` 时额外携带 `X-HarnessHub-Browser-Preview-Stream: 1`（原有 `X-HarnessHub-Browser-Previews: 1` 保持不变）；Hub 在 `entries.receiver_browser_preview_stream=true` 宣告实时流能力。未携带该头的旧客户端不收到新字段，继续沿用第 3 节 HTTP 快照路径。网页作品（§1–§2）与网页草稿（§4）不受影响。
+- Receiver 推流端点：`ws(s)://{hub}/api/v1/projects/{project_id}/browser-previews/stream`，子协议 `harnesshub.browser-frame.v1`，Upgrade 请求沿用 Connector Bearer 鉴权（多租户网关支持 WS 透传至租户 Worker）。
+  - `browser_open` 仍先通过现有 HTTP `POST /api/v1/projects/{project_id}/browser-previews/report`（`action="open"`，`sequence=1`）建档，使桌面端在 0 观察者时也能即时发现并触发自动弹窗；随后 Receiver 发起出站 WS 连接并停掉 5 秒 HTTP `idle` 截图。`browser_close` 与 AI 控制动作仍递增 HTTP `sequence`。
+  - 首条文本消息 `hello` 复用 `report` 的绑定字段（`membership_id`, `receiver_instance_id`, `generation`, `workspace_request_id`, `branch_id`, `preview_id`）及 `protocol=1`, `capabilities`, `last_frame_seq`, `actual`。仅允许已打开且 `kind="browser"` 的预览挂流，拒绝 `web-draft` 和已关闭会话。握手时执行完整数据库路由/令牌校验；流存活期间每 5 秒复检一次令牌撤销、实例替换与分支有效性（不逐帧查库），失效即以 `4401/4403/4409` 关闭。
+  - 文本控制消息上限 16 KiB，采用 snake_case JSON：`hello` → `welcome{stream_id, viewer_count, settings}`；`settings{revision, fps, height, quality}` → `applied{revision, actual{fps, width, height, quality}}`；`viewers{count}`；每秒 `stats{actual_fps, width, height, quality, jpeg_quality, dropped, buffered_bytes}`。WS 协议级 Ping/Pong（约 20 秒）在 `viewer_count=0` 停采期间保持连接并续期 2 分钟 TTL，不递增 HTTP `sequence`。
+- 24 字节大端二进制帧头（后接原始 JPEG/PNG 字节，流转发全程零 Base64）：
+  - `0..3` ASCII `BPF1`；`4` `ver=1`；`5` `encoding`（`1`=JPEG，`2`=PNG）；`6` `flags`（`0x01` 动作触发帧，`0x02` 设置变更后首帧）；`7` `quality`（JPEG 质量 `1..100`，PNG 为 `0`）；`8..11` `frame_seq`（u32 BE，按 `preview_id` 跨重连单调递增）；`12..15` `ts_ms`（u32 BE，以 `browser_open` 为 0 点的单调毫秒，回绕安全）；`16..17` `width`（u16 BE，`1..1920`）；`18..19` `height`（u16 BE，`1..1080`）；`20..23` `reserved=0`。
+  - 固定二进制头测试向量（Hex）：`42504631010103460000002a000004d2050002d000000000`（`BPF1`, `ver=1`, `encoding=1`, `flags=0x03`, `quality=70`, `frame_seq=42`, `ts_ms=1234`, `width=1280`, `height=720`, `reserved=0`）。
+  - 单帧图像负载硬上限仍为 768 KiB（单条二进制 WS 消息上限 `24 + 786432 = 786456` 字节），服务端校验头、尺寸和完整图像封装；内存仅保留最新帧，不落库、不进聊天历史。
+- 桌面端订阅端点：`ws(s)://{hub}/desktop/v1/projects/{project_id}/branches/{branch_id}/browser-previews/{preview_id}/stream`，子协议 `harnesshub.browser-frame.v1`，沿用桌面端 Bearer/版本/会话头。
+  - 每个观察窗维护有界单槽最新帧队列（DropOldest），慢速观察者不阻塞推流端及其他窗口。
+  - 设置项取值：`fps` ∈ `{5, 10, 15, 30}`（默认 15），`height` ∈ `{720, 1080}`（默认 720，对应 16:9 视口），`quality` ∈ `{"auto", "sharp", "smooth"}`（默认 `"auto"`）。多观察窗采用服务端单调 `revision` 的 Last-Write-Wins 策略，下发 Receiver 并向全部订阅窗广播最新 `settings` 与 `applied` 回执。所有观察窗关闭或暂停时向 Receiver 推送 `viewers.count=0`。
+  - 仅在流式能力就绪的预览上启用设置项；旧版 Hub 或旧版纯 HTTP Receiver 保持 `stream_capable=false`，观察窗继续使用原有 HTTP 快照并禁用设置项且明确提示。
+  - 兼容旧版桌面端 + 新版流式 Receiver：Hub 独立维护 HTTP 上报序号（`ReportSequence`）与桌面读序号（`ReadSequence`），二进制流帧推进 `ReadSequence` 不干扰 HTTP 动作序号；旧桌面调用 `ReadBrowserPreviewAsync` 时按短租约（10 秒）计入活动观察者并通知 Receiver 开始推流、按需转为 Base64 返回，旧桌面停止轮询且租约到期后自动释放 `viewers.count`。
+- 桌面端窗口与自动弹窗：
+  - 观察窗工具栏提供齿轮设置弹出菜单，修改后即时下发并持久化本地用户偏好；适应窗口 / 1:1 仅控制显示缩放。后台解码 + UI 线程合并最新帧；底栏显示本地实际接收并呈现的 FPS、实际分辨率及连接状态。
+  - 当前会话分支在启用 Browser Use 开关时收到新的有效 `browser_open` 预览，自动打开非模态观察窗；已有窗口时复用并切换至新预览，连续帧、刷新和流重连不反复弹窗或抢焦点；用户主动关闭后同一 `preview_id` 不再自动弹出，新 `preview_id` 可再次弹出，工具栏按钮始终保留手动入口。其他群聊或分支的预览不会弹到当前窗口。

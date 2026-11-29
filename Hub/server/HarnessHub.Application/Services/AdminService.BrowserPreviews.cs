@@ -9,4 +9,7 @@ public sealed partial class AdminService
 
     public Task<BrowserPreviewFrameView?> ReadBrowserPreviewAsync(Guid projectId, Guid branchId, Guid previewId, long afterSequence, CancellationToken cancellationToken = default) =>
         browserPreviews.ReadAsync(projectId, branchId, previewId, afterSequence, cancellationToken);
+
+    public Task<BrowserPreviewStreamState?> UpdateBrowserPreviewStreamSettingsAsync(Guid projectId, Guid branchId, Guid previewId, BrowserPreviewStreamSettingsRequest settings, CancellationToken cancellationToken = default) =>
+        browserPreviews.UpdateStreamSettingsAsync(projectId, branchId, previewId, settings, cancellationToken);
 }

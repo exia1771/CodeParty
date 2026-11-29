@@ -146,6 +146,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         ShellLayoutStore.Shared = layoutStore;
         tileLayoutStore = new OverviewTileLayoutStore(avatars.DataDirectory);
         OverviewTileLayoutStore.Shared = tileLayoutStore;
+        BrowserPreviewPreferencesStore.Shared = new BrowserPreviewPreferencesStore(avatars.DataDirectory);
         labStore = new LabPreferencesStore(avatars.DataDirectory);
         languageStore = new LanguagePreferencesStore(avatars.DataDirectory);
         var savedLanguage = languageStore.Current;

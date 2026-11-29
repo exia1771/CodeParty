@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Net.WebSockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
@@ -14,6 +15,7 @@ using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Localization;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
 
 namespace HarnessHub.Remote;
@@ -34,6 +36,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
     private Task? heartbeat;
     private DesktopProbeResult? probe;
     private bool disposed;
+    internal Func<Uri, IReadOnlyDictionary<string, string>, string, CancellationToken, Task<WebSocket>>? WebSocketConnector { get; init; }
 
     public RemoteServiceFactory(DesktopConnectionOptions options, HttpClient? client = null)
         : this(options, client, TimeSpan.FromSeconds(10), null, DefaultEventStreamIdleTimeout) { }
@@ -184,6 +187,73 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         return reference;
     }
 
+    public async Task<IBrowserPreviewStreamConnection> ConnectBrowserPreviewStreamAsync(
+        Guid projectId,
+        Guid branchId,
+        Guid previewId,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        var path = DesktopProtocol.Path + $"/projects/{projectId}/branches/{branchId}/browser-previews/{previewId}/stream";
+        using var prototype = Request(HttpMethod.Get, path, null);
+        var httpUri = prototype.RequestUri!;
+        var wsUri = new UriBuilder(httpUri)
+        {
+            Scheme = string.Equals(httpUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws"
+        }.Uri;
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
+        linked.CancelAfter(TimeSpan.FromSeconds(15));
+        if (WebSocketConnector is { } connector)
+        {
+            var headers = prototype.Headers.ToDictionary(
+                pair => pair.Key,
+                pair => string.Join(", ", pair.Value),
+                StringComparer.OrdinalIgnoreCase);
+            var injected = await connector(wsUri, headers, DesktopProtocol.BrowserPreviewStreamSubprotocol, linked.Token);
+            return new RemoteBrowserPreviewStream(injected);
+        }
+
+        var socket = new ClientWebSocket();
+        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+        socket.Options.AddSubProtocol(DesktopProtocol.BrowserPreviewStreamSubprotocol);
+        foreach (var header in prototype.Headers)
+            socket.Options.SetRequestHeader(header.Key, string.Join(", ", header.Value));
+        try
+        {
+            await socket.ConnectAsync(wsUri, client, linked.Token);
+            return new RemoteBrowserPreviewStream(socket);
+        }
+        catch (WebSocketException)
+        {
+            socket.Dispose();
+            ThrowIfCanceled(cancellationToken);
+            throw Unreachable();
+        }
+        catch (HttpRequestException exception)
+        {
+            socket.Dispose();
+            ThrowIfCanceled(cancellationToken);
+            throw TransportFailure(exception);
+        }
+        catch (IOException)
+        {
+            socket.Dispose();
+            ThrowIfCanceled(cancellationToken);
+            throw Unreachable();
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !lifetime.IsCancellationRequested)
+        {
+            socket.Dispose();
+            throw TimedOut();
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
     internal object Cached(MethodInfo method) => method.DeclaringType == typeof(IMetaQuery)
         ? (probe ?? throw NotProbed()).Meta
         : (probe ?? throw NotProbed()).ApplicationInfo;
@@ -298,6 +368,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         request.Headers.Add(DesktopProtocol.ReceiverGroupWorkflowsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.ReceiverDirectoryV2Header, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.BrowserPreviewsHeader, DesktopProtocol.Version);
+        request.Headers.Add(DesktopProtocol.BrowserPreviewStreamHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.UnifiedExtensionsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.ReceiverDisplayMetadataHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.DecisionRuleTargetsHeader, DesktopProtocol.Version);

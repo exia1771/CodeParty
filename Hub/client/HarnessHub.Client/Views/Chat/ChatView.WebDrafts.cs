@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Preview;
 using HarnessHub.Client.Views.Preview;
@@ -17,16 +18,13 @@ public partial class ChatView
     private GatewayBrowserPreviewSource? webDraftSource;
     private ConversationBranchesViewModel? webDraftBranches;
     private Window? webDraftOwner;
+    private bool browserAutoPopupPolling;
 
     private void InitializeWebDraftObservation()
     {
         webDraftPollTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
-        { Interval = TimeSpan.FromMilliseconds(1500) };
-        webDraftPollTimer.Tick += (_, _) =>
-        {
-            // Re-read the current capability/gateway generation before every tick, not merely on load.
-            if (RefreshWebDraftScope()) _ = WebDrafts.RefreshAsync();
-        };
+        { Interval = TimeSpan.FromMilliseconds(1200) };
+        webDraftPollTimer.Tick += (_, _) => _ = RefreshPreviewObservationsAsync();
         ReadingArea.SizeChanged += (_, _) => LimitWebDraftHeight();
         Loaded += (_, _) =>
         {
@@ -75,22 +73,84 @@ public partial class ChatView
         var branches = IsLoaded ? ObservedGroup?.Branches : null;
         ObserveWebDraftBranches(branches);
         if (!IsLoaded || !IsVisible || webDraftOwner?.WindowState == WindowState.Minimized
-            || ObservedGroup?.ProjectId is not { } projectId || branches is not { ViewedBranchId: { } branchId }
-            || !branches.BrowserPreviewGateway.SupportsWebDrafts)
+            || ObservedGroup?.ProjectId is not { } projectId || branches is not { ViewedBranchId: { } branchId })
         {
             StopWebDraftObservation();
             return false;
         }
 
         var gateway = branches.BrowserPreviewGateway;
+        var watchDrafts = gateway.SupportsWebDrafts;
+        var watchBrowserAutoPopup = (DataContext as IChatHost)?.IsBrowserUseEnabled == true
+            && branches.SupportsBrowserPreviews;
+
+        if (!watchDrafts && !watchBrowserAutoPopup)
+        {
+            StopWebDraftObservation();
+            return false;
+        }
+
         if (!ReferenceEquals(webDraftGateway, gateway) || webDraftSource is null)
         {
             webDraftGateway = gateway;
             webDraftSource = new GatewayBrowserPreviewSource(gateway);
         }
-        if (WebDrafts.SetScope(webDraftSource, projectId, branchId)) _ = WebDrafts.RefreshAsync();
+
+        if (watchDrafts)
+        {
+            if (WebDrafts.SetScope(webDraftSource, projectId, branchId)) _ = WebDrafts.RefreshAsync();
+        }
+        else
+        {
+            WebDrafts.ClearScope();
+        }
+
+        if (watchBrowserAutoPopup)
+        {
+            _ = PollBrowserAutoPopupAsync(webDraftSource, projectId, branchId, ObservedGroup.HeaderTitle);
+        }
+
         if (!webDraftPollTimer.IsEnabled) webDraftPollTimer.Start();
         return true;
+    }
+
+    private async Task RefreshPreviewObservationsAsync()
+    {
+        if (!RefreshWebDraftScope()) return;
+        if (ObservedGroup is not { ProjectId: { } projectId, Branches: { ViewedBranchId: { } branchId } branches } group
+            || webDraftSource is not { } source)
+            return;
+
+        var gateway = branches.BrowserPreviewGateway;
+        if (gateway.SupportsWebDrafts)
+            _ = WebDrafts.RefreshAsync();
+
+        if ((DataContext as IChatHost)?.IsBrowserUseEnabled == true && branches.SupportsBrowserPreviews)
+            await PollBrowserAutoPopupAsync(source, projectId, branchId, group.HeaderTitle);
+    }
+
+    private async Task PollBrowserAutoPopupAsync(GatewayBrowserPreviewSource source, Guid projectId, Guid branchId, string conversation)
+    {
+        if (browserAutoPopupPolling) return;
+        browserAutoPopupPolling = true;
+        try
+        {
+            var rows = await source.ListAsync(projectId, branchId, CancellationToken.None);
+            if (!IsLoaded || !IsVisible || webDraftOwner?.WindowState == WindowState.Minimized) return;
+            if ((DataContext as IChatHost)?.IsBrowserUseEnabled != true) return;
+            if (ObservedGroup is not { ProjectId: { } currentProject, Branches: { ViewedBranchId: { } currentBranch, SupportsBrowserPreviews: true } }
+                || currentProject != projectId || currentBranch != branchId)
+                return;
+            BrowserPreviewAutoPopupCoordinator.Observe(source, projectId, branchId, conversation, rows, webDraftOwner ?? Window.GetWindow(this));
+        }
+        catch
+        {
+            // Transient poll errors never pop error dialogs or interrupt chat reading.
+        }
+        finally
+        {
+            browserAutoPopupPolling = false;
+        }
     }
 
     private void StopWebDraftObservation()

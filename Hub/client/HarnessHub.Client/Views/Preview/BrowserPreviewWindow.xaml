@@ -194,10 +194,79 @@
                                 </StackPanel>
                             </Button>
 
+                            <Button x:Name="SettingsButton" Style="{StaticResource ToolbarIconButton}" Margin="0,2,6,2"
+                                    Click="OnToggleSettingsPopup" ToolTip="{loc:T Preview.0201}"
+                                    AutomationProperties.Name="{loc:T Preview.0201}">
+                                <controls:HubIcon Kind="Gear" Width="14" Height="14" />
+                            </Button>
+
                             <Button x:Name="RefreshButton" Style="{StaticResource ToolbarIconButton}" Margin="0,2,0,2"
                                     Click="OnRefresh" ToolTip="{loc:T Preview.0117}" AutomationProperties.Name="{loc:T Preview.0118}">
                                 <controls:HubIcon Kind="Refresh" Width="13" Height="13" />
                             </Button>
+
+                            <Popup x:Name="SettingsPopup" PlacementTarget="{Binding ElementName=SettingsButton}"
+                                   Placement="Bottom" HorizontalOffset="-200" VerticalOffset="6"
+                                   StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+                                <Border Background="{DynamicResource Brush.Surface.Card}"
+                                        BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1"
+                                        CornerRadius="8" Padding="12" Width="256">
+                                    <Border.Effect>
+                                        <DropShadowEffect BlurRadius="14" ShadowDepth="4" Direction="270" Opacity="0.16" Color="#000000" />
+                                    </Border.Effect>
+                                    <StackPanel>
+                                        <StackPanel x:Name="SettingsControlsPanel">
+                                            <!-- 帧率 -->
+                                            <TextBlock Text="{loc:T Preview.0202}" FontSize="11.5" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,5" />
+                                            <Border Style="{StaticResource SegmentGroup}" HorizontalAlignment="Stretch" Margin="0,0,0,10">
+                                                <UniformGrid Rows="1" Columns="4">
+                                                    <RadioButton x:Name="Fps5Radio" Style="{StaticResource SegmentRadio}" GroupName="BrowserStreamFps"
+                                                                 Tag="5" Padding="4,0" Checked="OnStreamSettingChanged" Content="5" />
+                                                    <RadioButton x:Name="Fps10Radio" Style="{StaticResource SegmentRadio}" GroupName="BrowserStreamFps"
+                                                                 Tag="10" Padding="4,0" Checked="OnStreamSettingChanged" Content="10" />
+                                                    <RadioButton x:Name="Fps15Radio" Style="{StaticResource SegmentRadio}" GroupName="BrowserStreamFps"
+                                                                 Tag="15" Padding="4,0" IsChecked="True" Checked="OnStreamSettingChanged" Content="15" />
+                                                    <RadioButton x:Name="Fps30Radio" Style="{StaticResource SegmentRadio}" GroupName="BrowserStreamFps"
+                                                                 Tag="30" Padding="4,0" Checked="OnStreamSettingChanged" Content="30" />
+                                                </UniformGrid>
+                                            </Border>
+
+                                            <!-- 分辨率 -->
+                                            <TextBlock Text="{loc:T Preview.0203}" FontSize="11.5" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,5" />
+                                            <Border Style="{StaticResource SegmentGroup}" HorizontalAlignment="Stretch" Margin="0,0,0,10">
+                                                <UniformGrid Rows="1" Columns="2">
+                                                    <RadioButton x:Name="Res720Radio" Style="{StaticResource SegmentRadio}" GroupName="BrowserStreamRes"
+                                                                 Tag="720" Padding="6,0" IsChecked="True" Checked="OnStreamSettingChanged" Content="720p" />
+                                                    <RadioButton x:Name="Res1080Radio" Style="{StaticResource SegmentRadio}" GroupName="BrowserStreamRes"
+                                                                 Tag="1080" Padding="6,0" Checked="OnStreamSettingChanged" Content="1080p" />
+                                                </UniformGrid>
+                                            </Border>
+
+                                            <!-- 画质 -->
+                                            <TextBlock Text="{loc:T Preview.0204}" FontSize="11.5" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,5" />
+                                            <Border Style="{StaticResource SegmentGroup}" HorizontalAlignment="Stretch">
+                                                <UniformGrid Rows="1" Columns="3">
+                                                    <RadioButton x:Name="QualityAutoRadio" Style="{StaticResource SegmentRadio}" GroupName="BrowserStreamQuality"
+                                                                 Tag="auto" Padding="4,0" IsChecked="True" Checked="OnStreamSettingChanged"
+                                                                 Content="{loc:T Preview.0205}" />
+                                                    <RadioButton x:Name="QualitySharpRadio" Style="{StaticResource SegmentRadio}" GroupName="BrowserStreamQuality"
+                                                                 Tag="sharp" Padding="4,0" Checked="OnStreamSettingChanged"
+                                                                 Content="{loc:T Preview.0206}" />
+                                                    <RadioButton x:Name="QualitySmoothRadio" Style="{StaticResource SegmentRadio}" GroupName="BrowserStreamQuality"
+                                                                 Tag="smooth" Padding="4,0" Checked="OnStreamSettingChanged"
+                                                                 Content="{loc:T Preview.0207}" />
+                                                </UniformGrid>
+                                            </Border>
+                                        </StackPanel>
+
+                                        <TextBlock x:Name="SettingsStatusText" Margin="0,10,0,0" FontSize="11"
+                                                   Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+                            </Popup>
                         </WrapPanel>
 
                         <DockPanel VerticalAlignment="Center" Margin="0,2,10,2">

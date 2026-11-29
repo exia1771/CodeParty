@@ -73,6 +73,8 @@ public sealed class ServiceGateway
 
     public bool SupportsBrowserPreviews => (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBrowserPreviews: true };
 
+    public bool SupportsBrowserPreviewStream => (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBrowserPreviewStream: true };
+
     /// <summary>Live webpage drafts are opt-in; older services are never polled for this feature.</summary>
     public bool SupportsWebDrafts => (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverWebDrafts: true };
 
@@ -162,6 +164,18 @@ public sealed class ServiceGateway
         return Observe(set, Task.Run(() => set.Resources is null
             ? throw new InvalidOperationException(Loc.T("Ui.0111"))
             : set.Resources.BrowseAsync(projectId, query, cancellationToken), cancellationToken));
+    }
+
+    public Task<IBrowserPreviewStreamConnection> ConnectBrowserPreviewStreamAsync(
+        Guid projectId,
+        Guid branchId,
+        Guid previewId,
+        CancellationToken cancellationToken)
+    {
+        var set = Capture();
+        if (set.Factory is null)
+            throw new NotSupportedException("Browser preview streaming requires a remote service connection.");
+        return Observe(set, Task.Run(() => set.Factory.ConnectBrowserPreviewStreamAsync(projectId, branchId, previewId, cancellationToken), cancellationToken));
     }
 
     private ServiceSet Capture() => current() ?? throw new ServerNotConnectedException();

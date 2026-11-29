@@ -83,6 +83,9 @@ public sealed record MetaEntriesView
     [JsonPropertyName("receiver_browser_previews")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverBrowserPreviews { get; init; }
+    [JsonPropertyName("receiver_browser_preview_stream")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReceiverBrowserPreviewStream { get; init; }
     [JsonPropertyName("receiver_web_drafts")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverWebDrafts { get; init; }
