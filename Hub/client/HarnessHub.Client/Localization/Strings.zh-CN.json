@@ -4036,5 +4036,19 @@
   "Quota.Label.AiCredits": "AI 积分",
   "Quota.Label.Balance": "余额",
   "Quota.Label.ModelQuota": "模型额度",
-  "Branch.DefaultTitleFormat": "会话 {0}"
+  "Branch.DefaultTitleFormat": "会话 {0}",
+  "Update.0095": "官方 GitHub Releases 暂未发布绿色版更新包，可点击「打开发布页」手动查看。",
+  "Update.0096": "官方 GitHub Releases 暂未发布可用的更新清单，可点击「打开发布页」手动查看。",
+  "Update.0097": "更新源：官方 GitHub Releases (exia1771/CodeParty)",
+  "Update.0098": "无法构造有效的官方 GitHub Releases 资源地址。",
+  "Update.0099": "无法打开官方 GitHub Releases 页面。",
+  "Update.0100": "官方 GitHub Releases",
+  "Update.0101": "当前连接的 Hub",
+  "Update.0102": "检查官方 GitHub Releases (exia1771/CodeParty) 发布的安装器或便携版更新，校验 SHA-256 后安装并重启",
+  "Update.0103": "在后台自动检查更新（不会静默重启，也不会向 GitHub 发送 Hub 凭据）",
+  "Settings.0560": "更新来源",
+  "Settings.0561": "优先使用官方 GitHub Releases (exia1771/CodeParty)，不向 GitHub 发送 Hub 凭据",
+  "Settings.0562": "仅从当前已连接的 Hub 服务端 /updates/ 接口检查更新",
+  "Settings.0563": "打开发布页",
+  "Settings.0564": "在浏览器打开官方 GitHub Releases 页面"
 }

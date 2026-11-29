@@ -1402,6 +1402,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                     {
                         OpenServerSettings();
                     }
+                    if (Update.ShouldAutoCheckWithoutServer)
+                    {
+                        Update.ScheduleAutoCheckIfNeeded();
+                    }
                 }
                 else if (server.State is ServerConnectionState.Incompatible)
                 {

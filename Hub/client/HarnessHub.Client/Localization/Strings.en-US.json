@@ -4036,5 +4036,19 @@
   "Quota.Label.AiCredits": "AI Credits",
   "Quota.Label.Balance": "Balance",
   "Quota.Label.ModelQuota": "Model quota",
-  "Branch.DefaultTitleFormat": "Chat {0}"
+  "Branch.DefaultTitleFormat": "Chat {0}",
+  "Update.0095": "No portable update package is published on official GitHub Releases yet. Open the Releases page to check manually.",
+  "Update.0096": "No update manifest is published on official GitHub Releases yet. Open the Releases page to check manually.",
+  "Update.0097": "Update source: Official GitHub Releases (exia1771/CodeParty)",
+  "Update.0098": "Could not construct a valid official GitHub Releases asset URL.",
+  "Update.0099": "Could not open the official GitHub Releases page.",
+  "Update.0100": "Official GitHub Releases",
+  "Update.0101": "Connected Hub",
+  "Update.0102": "Checks official GitHub Releases (exia1771/CodeParty) for installer or portable packages, verifies SHA-256, then installs and restarts",
+  "Update.0103": "Automatically checks for updates in the background (never restarts silently and never sends Hub credentials to GitHub)",
+  "Settings.0560": "Update source",
+  "Settings.0561": "Uses official GitHub Releases (exia1771/CodeParty) directly without sending Hub credentials",
+  "Settings.0562": "Checks updates only from the currently connected Hub server's /updates/ endpoints",
+  "Settings.0563": "Open Releases",
+  "Settings.0564": "Open the official GitHub Releases page in your browser"
 }

@@ -200,6 +200,41 @@ public sealed class FakeAgentTests
     }
 
     [Fact]
+    public async Task Concurrent_out_of_order_responses_are_preserved_and_matched_uniquely()
+    {
+        await using var agent = AgentHarness.Start(FakeAgentScenarios.Get("dsh-like") with { PromptDelayMilliseconds = 250 });
+        await agent.InitializeAsync();
+        var sessionId = (await agent.RequestAsync(AcpMethods.SessionNew, AgentHarness.SessionParams()))
+            .GetProperty("result").GetProperty("sessionId").GetString()!;
+
+        // Send slow valid prompt first and immediate error prompt second so second returns first over the pipe.
+        var slowId = await agent.SendRequestAsync(AcpMethods.SessionPrompt, AgentHarness.PromptParams(sessionId));
+        var fastId = await agent.SendRequestAsync(AcpMethods.SessionPrompt, AgentHarness.PromptParams("never_opened"));
+
+        var slowResponse = await agent.ResponseAsync(slowId);
+        var fastResponse = await agent.ResponseAsync(fastId);
+        Assert.Equal(slowId, slowResponse.GetProperty("id").GetString());
+        Assert.Equal("end_turn", slowResponse.GetProperty("result").GetProperty("stopReason").GetString());
+        Assert.Equal(fastId, fastResponse.GetProperty("id").GetString());
+        Assert.Equal(AcpMethods.InvalidParams, ErrorCode(fastResponse));
+
+        // Unique matching: the same request id cannot be consumed a second time.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => agent.ResponseAsync(slowId));
+
+        // Concurrent awaiters share the single reader without losing frames; duplicate waiters on one id fail.
+        var concurrentSlowId = await agent.SendRequestAsync(AcpMethods.SessionPrompt, AgentHarness.PromptParams(sessionId));
+        var concurrentFastId = await agent.SendRequestAsync(AcpMethods.SessionPrompt, AgentHarness.PromptParams("never_opened"));
+        var duplicateWaitTask = agent.ResponseAsync(concurrentSlowId);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => agent.ResponseAsync(concurrentSlowId));
+
+        var responses = await Task.WhenAll(duplicateWaitTask, agent.ResponseAsync(concurrentFastId));
+        Assert.Equal(concurrentSlowId, responses[0].GetProperty("id").GetString());
+        Assert.Equal("end_turn", responses[0].GetProperty("result").GetProperty("stopReason").GetString());
+        Assert.Equal(concurrentFastId, responses[1].GetProperty("id").GetString());
+        Assert.Equal(AcpMethods.InvalidParams, ErrorCode(responses[1]));
+    }
+
+    [Fact]
     public async Task The_transcript_never_contains_secrets_or_prompt_text()
     {
         var path = Path.Combine(Path.GetTempPath(), $"acp-transcript-{Guid.NewGuid():N}.jsonl");

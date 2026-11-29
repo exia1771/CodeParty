@@ -65,9 +65,9 @@ function Get-PortableOperations {
         $backupFolder = Split-Path -Parent $backup
         $null = Test-PortableItem $sourceFolder $true $true
         $null = Test-PortableItem $source $false $true
-        $null = Test-PortableItem $targetFolder $true $true
+        $null = Test-PortableItem $targetFolder $true
         $null = Test-PortableItem $target $false
-        $null = Test-PortableItem $backupFolder $true $true
+        $null = Test-PortableItem $backupFolder $true
         if (Test-PortableItem $backup $false) { throw '{{PsEscape(Loc.T("Update.Portable.BackupExists"))}}' }
         [PSCustomObject]@{
             Source = $source; SourceFolder = $sourceFolder

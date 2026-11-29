@@ -81,7 +81,7 @@ When `HarnessHub.Service` is running on Linux / WSL2, another machine, or as a W
 - **Server Data Root**: Controlled by `--data-dir` or `HARNESSHUB_DATA_DIR` (defaults to `%LOCALAPPDATA%\HarnessHub` for interactive Windows runs and `~/.local/state/harnesshub` on Linux / WSL2). Per-tenant data lives under `tenants/<tenant-id>/`.
 - **Client Cache Directory**: Controlled by `HARNESSHUB_CLIENT_DIR` (defaults to `%LOCALAPPDATA%\HarnessHub\Client`).
 - **Windows Service, Installer & In-App Updates**: See [`packaging/README.en.md`](packaging/README.en.md).
-- **Linux / WSL2 Standalone Server Publication & systemd Deployment**: See [`packaging/linux/README.en.md`](packaging/linux/README.en.md) (and [`packaging/linux/CLOUDFLARE.md`](packaging/linux/CLOUDFLARE.md) for Cloudflare Tunnel setup).
+- **Linux / WSL2 Server Source Build & systemd Deployment**: See [`packaging/linux/README.en.md`](packaging/linux/README.en.md) (and [`packaging/linux/CLOUDFLARE.md`](packaging/linux/CLOUDFLARE.md) for Cloudflare Tunnel setup).
 
 ## Updating & Restarting the Server
 

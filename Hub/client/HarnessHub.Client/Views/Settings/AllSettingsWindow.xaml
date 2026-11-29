@@ -1436,8 +1436,14 @@
                             <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
                                     Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
                                 <DockPanel>
-                                    <Button DockPanel.Dock="Right" Content="{loc:T Common.Close}" Style="{StaticResource GhostButton}" Margin="10,0,0,0"
-                                            Command="{Binding DismissErrorCommand}" AutomationProperties.Name="{loc:T Settings.0456}" />
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="10,0,0,0" VerticalAlignment="Center">
+                                        <Button x:Name="ErrorOpenReleasePageButton" Content="{loc:T Settings.0563}" Style="{StaticResource GhostButton}" Margin="0,0,4,0"
+                                                Command="{Binding OpenReleasePageCommand}"
+                                                ToolTip="{loc:T Settings.0564}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                AutomationProperties.Name="{loc:T Settings.0564}" />
+                                        <Button Content="{loc:T Common.Close}" Style="{StaticResource GhostButton}"
+                                                Command="{Binding DismissErrorCommand}" AutomationProperties.Name="{loc:T Settings.0456}" />
+                                    </StackPanel>
                                     <TextBlock x:Name="UpdateErrorText" Text="{Binding ErrorText}" Style="{StaticResource FieldError}" Margin="0" VerticalAlignment="Center" />
                                 </DockPanel>
                             </Border>
@@ -1445,16 +1451,22 @@
                             <Border Style="{StaticResource Group}" Margin="0,0,0,14">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,10">
-                                        <Button x:Name="CheckUpdatesButton" DockPanel.Dock="Right" Content="{loc:T Chat.0650}" Style="{StaticResource CardPrimaryButton}"
-                                                Command="{Binding CheckCommand}" IsEnabled="{Binding CanCheck}" VerticalAlignment="Top"
-                                                ToolTip="{loc:T Settings.0457}"
-                                                ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                                AutomationProperties.Name="{loc:T Chat.0650}"
-                                                AutomationProperties.HelpText="{loc:T Settings.0457}" />
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                                            <Button x:Name="OpenReleasePageButton" Content="{loc:T Settings.0563}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,8,0"
+                                                    Command="{Binding OpenReleasePageCommand}"
+                                                    ToolTip="{loc:T Settings.0564}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                    AutomationProperties.Name="{loc:T Settings.0564}" />
+                                            <Button x:Name="CheckUpdatesButton" Content="{loc:T Chat.0650}" Style="{StaticResource CardPrimaryButton}"
+                                                    Command="{Binding CheckCommand}" IsEnabled="{Binding CanCheck}"
+                                                    ToolTip="{Binding CheckButtonToolTip}"
+                                                    ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                    AutomationProperties.Name="{loc:T Chat.0650}"
+                                                    AutomationProperties.HelpText="{Binding CheckButtonToolTip}" />
+                                        </StackPanel>
                                         <StackPanel Margin="0,0,14,0">
                                             <TextBlock x:Name="CurrentVersionText" Text="{Binding CurrentVersionText}" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
                                             <TextBlock Text="{Binding InstallSourceText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,3,0,0" />
-                                            <TextBlock Text="{Binding ServerTargetText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                            <TextBlock x:Name="UpdateTargetText" Text="{Binding ServerTargetText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                         </StackPanel>
                                     </DockPanel>
 
@@ -1464,16 +1476,37 @@
 
                                     <Border Style="{StaticResource Secondary.HairlineDivider}" Margin="0,12,0,10" />
 
+                                    <DockPanel Margin="0,0,0,10">
+                                        <Border DockPanel.Dock="Right" Style="{StaticResource SettingsSegmentGroup}" Width="312" VerticalAlignment="Center" Margin="14,0,0,0">
+                                            <UniformGrid Columns="2">
+                                                <RadioButton x:Name="UpdateSourceGitHub" Style="{StaticResource SettingsSegment}" GroupName="UpdateSourceMode" Content="{loc:T Update.0100}"
+                                                             IsChecked="{Binding IsGitHubReleasesSource}"
+                                                             ToolTip="{loc:T Settings.0561}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                             AutomationProperties.Name="{loc:T Update.0100}"
+                                                             AutomationProperties.HelpText="{loc:T Settings.0561}" />
+                                                <RadioButton x:Name="UpdateSourceHub" Style="{StaticResource SettingsSegment}" GroupName="UpdateSourceMode" Content="{loc:T Update.0101}"
+                                                             IsChecked="{Binding IsHubServerSource}"
+                                                             ToolTip="{loc:T Settings.0562}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                             AutomationProperties.Name="{loc:T Settings.0101}"
+                                                             AutomationProperties.HelpText="{loc:T Settings.0562}" />
+                                            </UniformGrid>
+                                        </Border>
+                                        <TextBlock Text="{loc:T Settings.0560}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                                                   VerticalAlignment="Center" />
+                                    </DockPanel>
+
+                                    <Border Style="{StaticResource Secondary.HairlineDivider}" Margin="0,0,0,10" />
+
                                     <DockPanel>
                                         <CheckBox x:Name="AutoCheckUpdatesToggle" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}"
                                                   IsChecked="{Binding AutoCheckEnabled}" VerticalAlignment="Center"
-                                                  ToolTip="{loc:T Settings.0458}"
+                                                  ToolTip="{Binding AutoCheckHelpText}"
                                                   ToolTipService.ShowsToolTipOnKeyboardFocus="True"
                                                   AutomationProperties.Name="{loc:T Settings.0459}"
-                                                  AutomationProperties.HelpText="{loc:T Settings.0458}" />
+                                                  AutomationProperties.HelpText="{Binding AutoCheckHelpText}" />
                                         <TextBlock Text="{loc:T Settings.0459}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
                                                    VerticalAlignment="Center" Margin="0,0,14,0"
-                                                   ToolTip="{loc:T Settings.0458}" />
+                                                   ToolTip="{Binding AutoCheckHelpText}" />
                                     </DockPanel>
                                 </StackPanel>
                             </Border>
@@ -1482,6 +1515,17 @@
                                     Visibility="{Binding IsUnsupportedByServer, Converter={StaticResource VisibleWhen}}">
                                 <TextBlock Text="{loc:T Settings.0460}"
                                            Style="{StaticResource Secondary.Hint}" />
+                            </Border>
+
+                            <Border x:Name="NoReleasePublishedPanel" Style="{StaticResource Secondary.InsetPanel}" Margin="0,0,0,14"
+                                    Visibility="{Binding IsNoReleasePublished, Converter={StaticResource VisibleWhen}}">
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="{loc:T Settings.0563}" Style="{StaticResource CardSecondaryButton}" Margin="12,0,0,0" VerticalAlignment="Center"
+                                            Command="{Binding OpenReleasePageCommand}"
+                                            AutomationProperties.Name="{loc:T Settings.0564}" />
+                                    <TextBlock Text="{Binding NoReleasePublishedText}"
+                                               Style="{StaticResource Secondary.Hint}" VerticalAlignment="Center" />
+                                </DockPanel>
                             </Border>
 
                             <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,0,0,14"

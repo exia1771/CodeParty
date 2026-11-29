@@ -3,10 +3,10 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using HarnessHub.Client.Data.Connection;
+using HarnessHub.Client.Localization;
 using HarnessHub.Contracts.Serialization;
 using HarnessHub.Contracts.Updates;
 using HarnessHub.Remote;
-using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Data.Updates;
 
@@ -14,6 +14,7 @@ public enum UpdateCheckKind
 {
     NotConfigured,
     UnsupportedByServer,
+    NoReleasePublished,
     UpToDate,
     Available
 }
@@ -25,7 +26,8 @@ public sealed record UpdateCheckOutcome(
     bool IsAlreadyDownloaded,
     bool HasPartialDownload,
     string? VerifiedPackagePath,
-    string Message);
+    string Message,
+    UpdateSourceMode Source = UpdateSourceMode.HubServer);
 
 public sealed record StartupUpdateRecovery(
     bool Succeeded,
@@ -45,26 +47,32 @@ public sealed class ClientUpdateService
 
     private readonly IUpdateHttpTransport transport;
     private readonly IUpdateInstallerLauncher? installerLauncher;
+    private readonly UpdateSourceMode? defaultSource;
 
     public ClientUpdateService(
         string clientDirectory,
         ClientVersionSnapshot? currentVersion = null,
         IUpdateHttpTransport? transport = null,
-        IUpdateInstallerLauncher? installerLauncher = null)
+        IUpdateInstallerLauncher? installerLauncher = null,
+        UpdateSourceMode? defaultSource = null)
     {
         ClientDirectory = clientDirectory;
         VersionSnapshot = currentVersion ?? ClientVersionInfo.Resolve();
         this.transport = transport ?? new RemoteUpdateHttpTransport();
         this.installerLauncher = installerLauncher;
+        this.defaultSource = defaultSource;
     }
 
     public string ClientDirectory { get; }
     public ClientVersionSnapshot VersionSnapshot { get; }
     public SemVer CurrentVersion => VersionSnapshot.Version;
 
-    public UpdatePreferences LoadPreferences() => UpdateStorage.LoadPreferences(ClientDirectory);
+    public UpdatePreferences LoadPreferences() => UpdateStorage.LoadPreferences(ClientDirectory, defaultSource);
 
     public void SavePreferences(UpdatePreferences preferences) => UpdateStorage.SavePreferences(ClientDirectory, preferences);
+
+    public Uri GetReleasePageUri(ValidatedUpdateManifest? manifest = null) =>
+        OfficialUpdateSource.GetReleasePageUri(manifest?.Version.CoreAndPreRelease);
 
     public StartupUpdateRecovery? ConsumeStartupRecovery()
     {
@@ -138,10 +146,42 @@ public sealed class ClientUpdateService
         return null;
     }
 
+    public Task<UpdateCheckOutcome> CheckAsync(
+        ServerEndpoint? endpoint,
+        CancellationToken cancellationToken = default) =>
+        CheckAsync(endpoint, sourceOverride: null, cancellationToken);
+
     public async Task<UpdateCheckOutcome> CheckAsync(
         ServerEndpoint? endpoint,
+        UpdateSourceMode? sourceOverride,
         CancellationToken cancellationToken = default)
     {
+        var source = sourceOverride ?? LoadPreferences().Source;
+        var portable = VersionSnapshot.UsesPortableUpdates;
+
+        if (source == UpdateSourceMode.GitHubReleases)
+        {
+            var ghResponse = await transport.FetchGitHubManifestAsync(portable, cancellationToken);
+            if (ghResponse.StatusCode == HttpStatusCode.NotFound)
+            {
+                return new UpdateCheckOutcome(
+                    UpdateCheckKind.NoReleasePublished,
+                    null,
+                    false,
+                    false,
+                    false,
+                    null,
+                    portable ? Loc.T("Update.0095") : Loc.T("Update.0096"),
+                    UpdateSourceMode.GitHubReleases);
+            }
+
+            return await ValidateAndBuildOutcomeAsync(
+                ghResponse.JsonBody,
+                OfficialUpdateSource.OriginUrl,
+                UpdateSourceMode.GitHubReleases,
+                cancellationToken);
+        }
+
         if (endpoint is null || string.IsNullOrWhiteSpace(endpoint.ServerUrl))
         {
             return new UpdateCheckOutcome(
@@ -151,7 +191,8 @@ public sealed class ClientUpdateService
                 false,
                 false,
                 null,
-                Loc.T("Update.0009"));
+                Loc.T("Update.0009"),
+                UpdateSourceMode.HubServer);
         }
 
         if (endpoint.HasProxyProblem)
@@ -159,7 +200,6 @@ public sealed class ClientUpdateService
             throw new InvalidOperationException(ServerConnectionStore.ProxyProblemText);
         }
 
-        var portable = VersionSnapshot.UsesPortableUpdates;
         var response = await transport.FetchManifestAsync(endpoint,
             portable ? UpdateManifest.PortablePath : ManifestRelativePath, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
@@ -171,20 +211,34 @@ public sealed class ClientUpdateService
                 false,
                 false,
                 null,
-                portable ? Loc.T("Update.0010") : Loc.T("Update.0011"));
+                portable ? Loc.T("Update.0010") : Loc.T("Update.0011"),
+                UpdateSourceMode.HubServer);
         }
 
+        return await ValidateAndBuildOutcomeAsync(
+            response.JsonBody,
+            endpoint.ServerUrl,
+            UpdateSourceMode.HubServer,
+            cancellationToken);
+    }
+
+    private async Task<UpdateCheckOutcome> ValidateAndBuildOutcomeAsync(
+        string? jsonBody,
+        string validationBaseUrl,
+        UpdateSourceMode source,
+        CancellationToken cancellationToken)
+    {
         UpdateManifest? raw;
         try
         {
-            raw = JsonSerializer.Deserialize<UpdateManifest>(response.JsonBody ?? string.Empty, ManifestJson);
+            raw = JsonSerializer.Deserialize<UpdateManifest>(jsonBody ?? string.Empty, ManifestJson);
         }
         catch (JsonException)
         {
             throw new InvalidDataException(Loc.T("Update.0012"));
         }
 
-        if (!UpdateManifestValidator.TryValidate(raw, endpoint.ServerUrl, out var validated, out var validationError) || validated is null)
+        if (!UpdateManifestValidator.TryValidate(raw, validationBaseUrl, out var validated, out var validationError) || validated is null)
         {
             throw new InvalidDataException(validationError ?? Loc.T("Update.0013"));
         }
@@ -200,7 +254,8 @@ public sealed class ClientUpdateService
                 false,
                 false,
                 null,
-                Loc.F("Update.0014", CurrentVersion.CoreAndPreRelease));
+                Loc.F("Update.0014", CurrentVersion.CoreAndPreRelease),
+                source);
         }
 
         var finalPath = UpdateStorage.PackagePath(ClientDirectory, validated);
@@ -217,20 +272,40 @@ public sealed class ClientUpdateService
             verified ? finalPath : null,
             verified
                 ? Loc.F("Update.0015", validated.Version.CoreAndPreRelease)
-                : Loc.F("Update.0016", validated.Version.CoreAndPreRelease));
+                : Loc.F("Update.0016", validated.Version.CoreAndPreRelease),
+            source);
     }
 
-    public async Task<string> DownloadAsync(
-        ServerEndpoint endpoint,
+    public Task<string> DownloadAsync(
+        ServerEndpoint? endpoint,
         ValidatedUpdateManifest manifest,
         IProgress<DesktopDownloadProgress>? progress,
         bool forceRedownload,
+        CancellationToken cancellationToken) =>
+        DownloadAsync(endpoint, manifest, progress, forceRedownload, sourceOverride: null, cancellationToken);
+
+    public async Task<string> DownloadAsync(
+        ServerEndpoint? endpoint,
+        ValidatedUpdateManifest manifest,
+        IProgress<DesktopDownloadProgress>? progress,
+        bool forceRedownload,
+        UpdateSourceMode? sourceOverride,
         CancellationToken cancellationToken)
     {
         RequireMatchingPackage(manifest);
-        if (endpoint.HasProxyProblem)
+        var source = sourceOverride ?? LoadPreferences().Source;
+
+        if (source == UpdateSourceMode.HubServer)
         {
-            throw new InvalidOperationException(ServerConnectionStore.ProxyProblemText);
+            if (endpoint is null || string.IsNullOrWhiteSpace(endpoint.ServerUrl))
+            {
+                throw new InvalidOperationException(Loc.T("Update.0080"));
+            }
+
+            if (endpoint.HasProxyProblem)
+            {
+                throw new InvalidOperationException(ServerConnectionStore.ProxyProblemText);
+            }
         }
 
         var finalPath = UpdateStorage.PackagePath(ClientDirectory, manifest);
@@ -247,7 +322,14 @@ public sealed class ClientUpdateService
             return finalPath;
         }
 
-        await transport.DownloadPackageAsync(endpoint, manifest.DownloadPath, partPath, manifest.SizeBytes, progress, cancellationToken);
+        if (source == UpdateSourceMode.GitHubReleases)
+        {
+            await transport.DownloadGitHubPackageAsync(manifest, partPath, progress, cancellationToken);
+        }
+        else
+        {
+            await transport.DownloadPackageAsync(endpoint!, manifest.DownloadPath, partPath, manifest.SizeBytes, progress, cancellationToken);
+        }
 
         if (!File.Exists(partPath) || new FileInfo(partPath).Length != manifest.SizeBytes)
         {

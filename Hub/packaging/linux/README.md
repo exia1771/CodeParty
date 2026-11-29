@@ -4,9 +4,12 @@
 
 在 Linux 与 WSL2 上仅运行服务端网关 `HarnessHub.Service`。它负责管理按电脑物理隔离的多租户环境：每台注册客户端在私有目录中拥有独立的好友配置、群聊、会话与内部工作进程。WPF 桌面客户端仍运行在 Windows 上，通过「全部设置 → 连接服务」接入此服务端；不同租户之间不进行跨设备聊天同步。
 
-## 方式一：直接在 Linux / WSL2 源码目录构建并运行
+> [!NOTE]
+> Linux / WSL2 服务端通过**源代码直接构建运行与更新**（暂不提供 GitHub Releases 预构建 Linux 发布包或 `.deb` / `.rpm` 软件包）。
 
-如果 Linux / WSL2 机器上已安装 .NET SDK 10.0.103+，可直接在 `Hub/` 目录下使用内置脚本编译并以前台方式启动（或热更新已有的同目录开发服务）：
+## 直接在 Linux / WSL2 源码目录构建并运行
+
+在 Linux / WSL2 机器上安装 [.NET SDK 10.0.103+](https://dotnet.microsoft.com/download/dotnet/10.0) 后，可直接在 `Hub/` 目录下使用内置脚本编译并以前台方式启动（或热更新已有的同目录开发服务）：
 
 ```bash
 cd Hub
@@ -15,33 +18,24 @@ bash scripts/update-server.sh
 
 默认数据目录为 `~/.local/state/harnesshub`，默认监听 `http://127.0.0.1:5617`（可通过环境变量 `HARNESSHUB_DATA_DIR` 与 `HARNESSHUB_SERVER_URL` 自定义）。按 `Ctrl+C` 或向该进程发送 `SIGTERM` 即可优雅停止网关及其所属租户工作进程。
 
-## 方式二：在 Windows 上交叉发布 Linux 独立包
-
-无需在目标 Linux 机器安装 .NET SDK，可在 Windows 的 `Hub/` 目录下执行：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-LinuxServer.ps1
-```
-
-脚本仅针对 `linux-x64` 发布 `app/HarnessHub.Service/HarnessHub.Service.csproj`，默认输出到 `artifacts/publish/linux-x64-service-self-contained`（含 Linux 可执行宿主、托管/原生依赖以及 `systemd` 单元示例；追加 `-FrameworkDependent` 可生成依赖目标机 .NET 10 ASP.NET Core 运行时的精简包，暂不覆盖其他 CPU 架构或 musl 发行版）。
-
-将整个发布目录复制到 **Linux 原生文件系统**（不要放在 `/mnt/c` 或 `/mnt/d` 等 Windows 挂载盘上），并赋予可执行权限：
-
-```sh
-chmod 0755 /path/to/server/HarnessHub.Service
-umask 077
-/path/to/server/HarnessHub.Service --data-dir "$HOME/.local/state/harnesshub" --urls http://127.0.0.1:5617
-```
-
 - **权限与进程锁**：新建状态目录权限为 `0700`，生成的 `desktop-access-token` 权限为 `0600`（若已有令牌文件对其他用户开放读写将被拒绝）。独占实例锁保证同一状态目录不会被两个网关进程同时接管。
 - **租户隔离与证书**：数据根目录仅保存注册凭证与租户注册表，所有业务数据位于 `tenants/<tenant-id>/`（绝不读取或自动迁移旧版根目录 `harnesshub.db`）。内部工作进程使用临时自签名 HTTPS 证书，网关在内存中严格锁定证书指纹并通过继承环境变量传递临时密钥，不落盘存储私钥。
 
 ## systemd 系统服务部署（可选）
 
-同目录提供的 `harnesshub-server.service` 是 `systemd` 单元示例（不会自动安装）。在确认路径与网络配置无误后，可将发布好的服务端置于 `/opt/harnesshub-server`，再由管理员安装并启用服务：
+同目录提供的 `harnesshub-server.service` 是 `systemd` 单元示例（不会自动安装）。在确认路径与网络配置无误后，可在 Linux / WSL2 源码目录下发布到原生路径 `/opt/harnesshub-server`，再由管理员安装并启用服务：
 
 ```sh
-sudo install -m 0644 harnesshub-server.service /etc/systemd/system/harnesshub-server.service
+cd Hub
+dotnet publish app/HarnessHub.Service/HarnessHub.Service.csproj \
+  -c Release -r linux-x64 --self-contained true \
+  -o /tmp/harnesshub-server-publish \
+  -p:PublishSingleFile=false -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false \
+  -p:NuGetLockFilePath=obj/packages.linux-x64.lock.json
+sudo install -d -m 0755 /opt/harnesshub-server
+sudo cp -R --remove-destination /tmp/harnesshub-server-publish/. /opt/harnesshub-server/
+sudo chmod 0755 /opt/harnesshub-server/HarnessHub.Service
+sudo install -m 0644 packaging/linux/harnesshub-server.service /etc/systemd/system/harnesshub-server.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now harnesshub-server.service
 sudo systemctl status harnesshub-server.service
@@ -65,11 +59,24 @@ bash scripts/update-server.sh --system-service
 
 ## 运行时验证
 
-在 Linux / WSL2 下可执行以下隔离测试（使用临时状态目录与动态回环端口，不占用 5617 端口或真实用户目录）：
+在 Linux / WSL2 下可从源码目录构建后执行以下隔离测试（使用临时状态目录与动态回环端口，不占用 5617 端口或真实用户目录）：
 
 ```bash
-python3 scripts/Test-LinuxServer.py /path/to/publish-directory
-python3 scripts/Test-TenantIsolation.py --executable /path/to/HarnessHub.Service --output-dir /tmp/hub-isolation-test
+cd Hub
+dotnet publish app/HarnessHub.Service/HarnessHub.Service.csproj \
+  -c Release -r linux-x64 --self-contained true \
+  -o /tmp/hub-linux-test -p:NuGetLockFilePath=obj/packages.linux-x64.lock.json
+cp packaging/linux/harnesshub-server.service /tmp/hub-linux-test/
+python3 scripts/Test-LinuxServer.py /tmp/hub-linux-test
+python3 scripts/Test-TenantIsolation.py --executable /tmp/hub-linux-test/HarnessHub.Service --output-dir /tmp/hub-isolation-test
+```
+
+同时也可直接运行平台无关的服务端与 ACP 测试：
+
+```bash
+cd Hub
+dotnet test server/tests/HarnessHub.Server.Tests/HarnessHub.Server.Tests.csproj -c Release
+dotnet test connectors/acp/tests/HarnessHub.Acp.Tests/HarnessHub.Acp.Tests.csproj -c Release
 ```
 
 参考资料：[.NET 发布指南](https://learn.microsoft.com/en-us/dotnet/core/deploying/)、[systemd 状态目录与动态用户文档](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)。

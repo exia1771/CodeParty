@@ -40,6 +40,7 @@ internal static class ClientUpdateChecks
         CheckManifestValidation();
         RunAsync(CheckLoopbackHttpAndProtocolAsync);
         RunAsync(CheckPortableChannelAsync);
+        RunAsync(CheckGitHubReleasesSecurityAndProtocolAsync);
         RunAsync(CheckStartupRecoveryAndPowerShellHelperAsync);
         var portableTestDirectory = CreateTempDirectory("portable-install");
         try
@@ -51,7 +52,7 @@ internal static class ClientUpdateChecks
             TryDeleteDirectory(portableTestDirectory);
         }
         CheckWpfUiAndThemes(screenshots);
-        Console.WriteLine("PASS: client update channels, manifest security, Range download, PowerShell helper and WPF bindings");
+        Console.WriteLine("PASS: client update channels, GitHub Releases isolation/redirects, manifest security, Range download, PowerShell helper and WPF bindings");
     }
 
     private static void CheckSemVer()
@@ -345,11 +346,11 @@ internal static class ClientUpdateChecks
                 Assert(redirectThrew, "client followed or accepted 302 redirect");
             }
 
-            // 3. ClientUpdateService check/download/resume/hash-fail/reuse flows.
+            // 3. ClientUpdateService check/download/resume/hash-fail/reuse flows (explicit HubServer channel).
             var endpoint = new ServerEndpoint(server.BaseUrl, "token");
             var clientDir100 = Path.Combine(root, "client-100");
             var snap100 = new ClientVersionSnapshot(new SemVer(1, 0, 0), true, "安装版", null, IsInstalledBuild: true);
-            var service = new ClientUpdateService(clientDir100, snap100);
+            var service = new ClientUpdateService(clientDir100, snap100, defaultSource: UpdateSourceMode.HubServer);
 
             Assert((await service.CheckAsync(null)).Kind == UpdateCheckKind.NotConfigured, "null endpoint not NotConfigured");
 
@@ -415,7 +416,8 @@ internal static class ClientUpdateChecks
 
             // When current version == 1.0.1 -> UpToDate.
             var service101 = new ClientUpdateService(Path.Combine(root, "client-101"),
-                new ClientVersionSnapshot(new SemVer(1, 0, 1, null, null), true, "已安装版本", null, IsInstalledBuild: true));
+                new ClientVersionSnapshot(new SemVer(1, 0, 1, null, null), true, "已安装版本", null, IsInstalledBuild: true),
+                defaultSource: UpdateSourceMode.HubServer);
             Assert((await service101.CheckAsync(endpoint)).Kind == UpdateCheckKind.UpToDate, "1.0.1 should be UpToDate");
             Assert(latestHits > 0, "no manifest requests observed");
         }
@@ -609,7 +611,7 @@ internal static class ClientUpdateChecks
             var snapshot = new ClientVersionSnapshot(new SemVer(1, 0, 1), true, "绿色版", null);
             var launcher = new FakeLauncher();
             var endpoint = new ServerEndpoint(server.BaseUrl, "fixed");
-            var green = new ClientUpdateService(root, snapshot, installerLauncher: launcher);
+            var green = new ClientUpdateService(root, snapshot, installerLauncher: launcher, defaultSource: UpdateSourceMode.HubServer);
             Assert((await green.CheckAsync(endpoint)).Kind == UpdateCheckKind.UnsupportedByServer,
                 "missing portable feed must not fall back to an elevated installer");
             portableResponse = installer;
@@ -628,9 +630,205 @@ internal static class ClientUpdateChecks
             await green.InstallAsync(update.Manifest!, package, () => launcher.ExitRequested = true, CancellationToken.None);
             Assert(launcher.Called && launcher.ExitRequested, "the portable ZIP did not reach the update helper");
 
-            var installed = new ClientUpdateService(root, snapshot with { IsInstalledBuild = true });
+            var installed = new ClientUpdateService(root, snapshot with { IsInstalledBuild = true }, defaultSource: UpdateSourceMode.HubServer);
             Assert((await installed.CheckAsync(endpoint)).Manifest is { IsPortable: false, RequiresElevation: true }
                 && installerChecks == 1, "installed desktop did not retain the installer feed");
+        }
+        finally
+        {
+            TryDeleteDirectory(root);
+        }
+    }
+
+    private static async Task CheckGitHubReleasesSecurityAndProtocolAsync()
+    {
+        var root = CreateTempDirectory("github-releases");
+        try
+        {
+            // 1. Pinned official release URL rules and allowlist boundaries.
+            Assert(OfficialUpdateSource.GetLatestManifestUri(portable: false).AbsoluteUri ==
+                "https://github.com/exia1771/CodeParty/releases/latest/download/latest.json",
+                "unexpected installer manifest URL");
+            Assert(OfficialUpdateSource.GetLatestManifestUri(portable: true).AbsoluteUri ==
+                "https://github.com/exia1771/CodeParty/releases/latest/download/portable-latest.json",
+                "unexpected portable manifest URL");
+            Assert(OfficialUpdateSource.GetReleasePageUri("1.0.3").AbsoluteUri ==
+                "https://github.com/exia1771/CodeParty/releases/tag/v1.0.3",
+                "unexpected tagged release page URL");
+            Assert(OfficialUpdateSource.GetReleasePageUri("../evil").AbsoluteUri ==
+                "https://github.com/exia1771/CodeParty/releases/latest",
+                "unsafe tag segment did not fall back to latest release page");
+            Assert(OfficialUpdateSource.TryGetVersionAssetUri("1.0.3", "HarnessHub-Setup-1.0.3.exe", out var assetUri) &&
+                assetUri.AbsoluteUri == "https://github.com/exia1771/CodeParty/releases/download/v1.0.3/HarnessHub-Setup-1.0.3.exe",
+                "unexpected versioned release asset URL");
+            Assert(!OfficialUpdateSource.TryGetVersionAssetUri("1.0.3", "../evil.exe", out _),
+                "path traversal asset filename accepted");
+
+            foreach (var allowed in new[]
+            {
+                "https://github.com/exia1771/CodeParty/releases/latest/download/latest.json",
+                "https://github.com/exia1771/CodeParty/releases/download/v1.0.3/HarnessHub-Setup-1.0.3.exe",
+                "https://objects.githubusercontent.com/github-production-release-asset/12345",
+                "https://release-assets.githubusercontent.com/assets/12345",
+                "https://github-releases.githubusercontent.com/12345"
+            })
+            {
+                Assert(OfficialUpdateSource.IsAllowedDownloadUri(new Uri(allowed)), $"expected allowed GitHub URL: {allowed}");
+            }
+
+            foreach (var rejected in new[]
+            {
+                "http://github.com/exia1771/CodeParty/releases/latest/download/latest.json",
+                "https://github.com/other-owner/CodeParty/releases/latest/download/latest.json",
+                "https://github.com/exia1771/OtherRepo/releases/latest/download/latest.json",
+                "https://github.com/exia1771/CodeParty/releases/../raw/main/secret",
+                "https://evil.example/HarnessHub-Setup-1.0.3.exe",
+                "https://user:pass@objects.githubusercontent.com/asset",
+                "https://objects.githubusercontent.com:8443/asset"
+            })
+            {
+                Assert(!OfficialUpdateSource.IsAllowedDownloadUri(new Uri(rejected)), $"unexpectedly allowed untrusted URL: {rejected}");
+            }
+
+            // 2. Preference backward compatibility (missing source defaults to GitHubReleases).
+            var prefsDir = Path.Combine(root, "prefs");
+            Directory.CreateDirectory(prefsDir);
+            Assert(UpdateStorage.LoadPreferences(prefsDir).Source == UpdateSourceMode.GitHubReleases,
+                "fresh install should default to GitHubReleases");
+            File.WriteAllText(Path.Combine(prefsDir, "update-preferences.json"), "{\"auto_check\":false}");
+            var legacyPrefs = UpdateStorage.LoadPreferences(prefsDir);
+            Assert(!legacyPrefs.AutoCheck && legacyPrefs.Source == UpdateSourceMode.GitHubReleases,
+                "legacy preferences without source field did not preserve AutoCheck and default to GitHubReleases");
+
+            // 3. Real HTTP redirect validation & credential isolation against LoopbackServer.
+            var payload = new byte[96 * 1024];
+            new Random(77).NextBytes(payload);
+            var payloadSha = Convert.ToHexStringLower(SHA256.HashData(payload));
+            var sawCredentialHeader = false;
+            var allowHostLoopback = true;
+
+            await using var server = await LoopbackServer.StartAsync(async ctx =>
+            {
+                if (ctx.Headers.ContainsKey("authorization") ||
+                    ctx.Headers.ContainsKey("cookie") ||
+                    ctx.Headers.Keys.Any(k => k.StartsWith("x-harnesshub", StringComparison.OrdinalIgnoreCase)))
+                {
+                    sawCredentialHeader = true;
+                }
+
+                switch (ctx.Path)
+                {
+                    case "/latest/download/latest.json":
+                        await ctx.WriteRedirectAsync(302, "/cdn/latest.json");
+                        break;
+                    case "/cdn/latest.json":
+                        await ctx.WriteJsonAsync(200, CreateManifest("1.0.3", "HarnessHub-Setup-1.0.3.exe",
+                            "/updates/packages/HarnessHub-Setup-1.0.3.exe", payloadSha, payload.Length));
+                        break;
+                    case "/redirect-evil":
+                        await ctx.WriteRedirectAsync(302, "https://evil.example/payload.exe");
+                        break;
+                    case "/redirect-http":
+                        await ctx.WriteRedirectAsync(302, "http://objects.githubusercontent.com/payload.exe");
+                        break;
+                    case "/redirect-loop":
+                        await ctx.WriteRedirectAsync(302, "/redirect-loop");
+                        break;
+                    case "/download/v1.0.3/HarnessHub-Setup-1.0.3.exe":
+                        await ctx.WriteRedirectAsync(302, "/cdn/HarnessHub-Setup-1.0.3.exe");
+                        break;
+                    case "/cdn/HarnessHub-Setup-1.0.3.exe":
+                        await ctx.WriteBytesAsync(200, "application/octet-stream", payload);
+                        break;
+                    default:
+                        await ctx.WriteBytesAsync(404, "text/plain", []);
+                        break;
+                }
+            });
+
+            using (var ghClient = new GitHubReleaseHttpClient(uri =>
+                allowHostLoopback &&
+                uri.IsLoopback &&
+                (uri.AbsolutePath.StartsWith("/latest/", StringComparison.Ordinal) ||
+                 uri.AbsolutePath.StartsWith("/cdn/", StringComparison.Ordinal) ||
+                 uri.AbsolutePath.StartsWith("/download/", StringComparison.Ordinal) ||
+                 uri.AbsolutePath.StartsWith("/redirect-", StringComparison.Ordinal))))
+            {
+                var (status, manifestBody) = await ghClient.GetTextAsync(new Uri(server.BaseUrl + "/latest/download/latest.json"), 256 * 1024);
+                Assert(status == HttpStatusCode.OK && !string.IsNullOrWhiteSpace(manifestBody), "GitHub client failed allowed redirect");
+                Assert(!sawCredentialHeader, "GitHub client leaked Hub headers or cookies");
+
+                foreach (var badRedirect in new[] { "/redirect-evil", "/redirect-http", "/redirect-loop" })
+                {
+                    var blocked = false;
+                    try { await ghClient.GetTextAsync(new Uri(server.BaseUrl + badRedirect), 256 * 1024); }
+                    catch (InvalidOperationException) { blocked = true; }
+                    Assert(blocked, $"GitHub client did not block redirect {badRedirect}");
+                }
+
+                var downloadedPart = Path.Combine(root, "gh-direct.part");
+                await ghClient.DownloadToFileAsync(new Uri(server.BaseUrl + "/download/v1.0.3/HarnessHub-Setup-1.0.3.exe"), downloadedPart, payload.Length);
+                Assert(File.ReadAllBytes(downloadedPart).SequenceEqual(payload), "GitHub redirect download bytes mismatch");
+            }
+
+            // 4. ClientUpdateService GitHubReleases channel works with null endpoint and enforces portable/installer isolation.
+            var installerJson = JsonSerializer.Serialize(CreateManifest("1.0.3", "HarnessHub-Setup-1.0.3.exe",
+                "/updates/packages/HarnessHub-Setup-1.0.3.exe", payloadSha, payload.Length), HarnessJson.Options);
+            var portableJson = JsonSerializer.Serialize(new UpdateManifest
+            {
+                SchemaVersion = 1,
+                Product = ContractInfo.ProductName,
+                Channel = "stable",
+                Version = "1.0.4",
+                ReleasedAt = DateTimeOffset.Parse("2026-11-29T00:00:00Z"),
+                ReleaseNotes = "Portable release",
+                Package = new UpdatePackage
+                {
+                    FileName = "HarnessHub-Portable-1.0.4-win-x64.zip",
+                    DownloadPath = "/updates/packages/HarnessHub-Portable-1.0.4-win-x64.zip",
+                    Sha256 = payloadSha,
+                    SizeBytes = payload.Length,
+                    ContentType = "application/zip",
+                    Install = new UpdateInstall { Kind = UpdateInstall.PortableKind, RestartApplication = true }
+                }
+            }, HarnessJson.Options);
+
+            var fakeTransport = new FakeGitHubUpdateTransport(payload)
+            {
+                InstallerResult = new UpdateManifestFetchResult(HttpStatusCode.NotFound, null),
+                PortableResult = new UpdateManifestFetchResult(HttpStatusCode.NotFound, null)
+            };
+
+            var ghDir = Path.Combine(root, "gh-client");
+            var ghInstalled = new ClientUpdateService(ghDir,
+                new ClientVersionSnapshot(new SemVer(1, 0, 0), true, "已安装版本（独立运行时）", null, IsInstalledBuild: true),
+                transport: fakeTransport);
+            Assert((await ghInstalled.CheckAsync(null)).Kind == UpdateCheckKind.NoReleasePublished,
+                "GitHub 404 should return NoReleasePublished");
+
+            var ghPortable = new ClientUpdateService(Path.Combine(root, "gh-portable"),
+                new ClientVersionSnapshot(new SemVer(1, 0, 1), true, "绿色版（独立运行时）", null, IsInstalledBuild: false),
+                transport: fakeTransport);
+            fakeTransport.InstallerResult = new UpdateManifestFetchResult(HttpStatusCode.OK, installerJson);
+            Assert((await ghPortable.CheckAsync(null)).Kind == UpdateCheckKind.NoReleasePublished,
+                "portable GitHub check must not fall back to installer manifest");
+
+            fakeTransport.PortableResult = new UpdateManifestFetchResult(HttpStatusCode.OK, portableJson);
+            var portableOutcome = await ghPortable.CheckAsync(null);
+            Assert(portableOutcome.Kind == UpdateCheckKind.Available && portableOutcome.Source == UpdateSourceMode.GitHubReleases &&
+                   portableOutcome.Manifest is { IsPortable: true, RequiresElevation: false },
+                "GitHub portable channel check failed");
+
+            var installerOutcome = await ghInstalled.CheckAsync(null);
+            Assert(installerOutcome.Kind == UpdateCheckKind.Available && installerOutcome.Manifest is { IsPortable: false, RequiresElevation: true },
+                "GitHub installer channel check failed");
+
+            var downloaded = await ghInstalled.DownloadAsync(null, installerOutcome.Manifest!, null, false, CancellationToken.None);
+            Assert(File.ReadAllBytes(downloaded).SequenceEqual(payload) && fakeTransport.HubCalls == 0,
+                "GitHub update download touched Hub transport or mismatched payload");
+            Assert(ghInstalled.GetReleasePageUri(installerOutcome.Manifest).AbsoluteUri ==
+                "https://github.com/exia1771/CodeParty/releases/tag/v1.0.3",
+                "Release page URI did not match validated manifest tag");
         }
         finally
         {
@@ -673,6 +871,7 @@ internal static class ClientUpdateChecks
             try
             {
                 var clientDir = Path.Combine(root, "client");
+                UpdateStorage.SavePreferences(clientDir, new UpdatePreferences { AutoCheck = true, Source = UpdateSourceMode.HubServer });
                 var store = new ServerConnectionStore(clientDir);
                 RunAsync(() => store.SaveAsync(new ServerEndpoint(server.BaseUrl, "hht." + uiTenantId.ToString("N") + ".abcdefghijklmnopqrstuvwxyz01234567", uiTenantId, "LocalTest")));
 
@@ -764,6 +963,28 @@ internal static class ClientUpdateChecks
                     WaitTask(model.Update.InstallAsync());
                     Drain();
                     Assert(launcher.Called && launcher.ExitRequested, "valid install did not invoke launcher and exit handler");
+
+                    // Switching update source in UI resets stale Hub manifest, persists preference, and opens official Releases page safely.
+                    var sourceGitHubRadio = (RadioButton)allSettings.FindName("UpdateSourceGitHub");
+                    var sourceHubRadio = (RadioButton)allSettings.FindName("UpdateSourceHub");
+                    var openReleasesBtn = (Button)allSettings.FindName("OpenReleasePageButton");
+                    Assert(sourceGitHubRadio is not null && sourceHubRadio is not null && openReleasesBtn is not null,
+                        "update source controls or OpenReleasePageButton missing from AllSettingsWindow");
+                    sourceGitHubRadio!.IsChecked = true;
+                    Drain();
+                    Assert(model.Update.IsGitHubReleasesSource && !model.Update.HasAvailableUpdate && model.Update.Manifest is null,
+                        "switching to GitHubReleases did not reset Hub manifest");
+                    Assert(UpdateStorage.LoadPreferences(clientDir).Source == UpdateSourceMode.GitHubReleases,
+                        "switching update source did not persist preference");
+
+                    Uri? openedReleaseUri = null;
+                    var standaloneVm = new ClientUpdateViewModel(
+                        new ClientUpdateService(clientDir),
+                        () => null,
+                        releasePageLauncher: uri => openedReleaseUri = uri);
+                    standaloneVm.OpenReleasePageCommand.Execute(null);
+                    Assert(openedReleaseUri is not null && OfficialUpdateSource.IsOfficialReleasePageUri(openedReleaseUri),
+                        "OpenReleasePageCommand did not open a pinned official release URI");
                 }
                 finally
                 {
@@ -962,6 +1183,35 @@ internal static class ClientUpdateChecks
     private sealed class InlineProgress<T>(Action<T> callback) : IProgress<T>
     {
         public void Report(T value) => callback(value);
+    }
+
+    private sealed class FakeGitHubUpdateTransport(byte[] packageBytes) : IUpdateHttpTransport
+    {
+        public int HubCalls { get; private set; }
+        public UpdateManifestFetchResult InstallerResult { get; set; } = new(HttpStatusCode.NotFound, null);
+        public UpdateManifestFetchResult PortableResult { get; set; } = new(HttpStatusCode.NotFound, null);
+
+        public Task<UpdateManifestFetchResult> FetchManifestAsync(ServerEndpoint endpoint, string relativePath, CancellationToken cancellationToken)
+        {
+            HubCalls++;
+            return Task.FromResult(new UpdateManifestFetchResult(HttpStatusCode.NotFound, null));
+        }
+
+        public Task DownloadPackageAsync(ServerEndpoint endpoint, string relativePath, string partFilePath, long expectedSizeBytes, IProgress<DesktopDownloadProgress>? progress, CancellationToken cancellationToken)
+        {
+            HubCalls++;
+            throw new InvalidOperationException("Hub download should not be called for GitHub source.");
+        }
+
+        public Task<UpdateManifestFetchResult> FetchGitHubManifestAsync(bool portable, CancellationToken cancellationToken) =>
+            Task.FromResult(portable ? PortableResult : InstallerResult);
+
+        public async Task DownloadGitHubPackageAsync(ValidatedUpdateManifest manifest, string partFilePath, IProgress<DesktopDownloadProgress>? progress, CancellationToken cancellationToken)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(partFilePath)!);
+            await File.WriteAllBytesAsync(partFilePath, packageBytes, cancellationToken);
+            progress?.Report(new DesktopDownloadProgress(packageBytes.Length, packageBytes.Length));
+        }
     }
 
     private sealed class FakeLauncher : IUpdateInstallerLauncher

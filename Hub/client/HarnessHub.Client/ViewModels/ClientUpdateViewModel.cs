@@ -1,12 +1,14 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Windows.Input;
 using System.Windows.Threading;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Data.Updates;
-using HarnessHub.Client.Mvvm;
-using HarnessHub.Remote;
 using HarnessHub.Client.Localization;
+using HarnessHub.Client.Mvvm;
+using HarnessHub.Contracts.Updates;
+using HarnessHub.Remote;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -20,23 +22,28 @@ public enum UpdateUiState
     ReadyToInstall,
     Installing,
     UnsupportedByServer,
+    NoReleasePublished,
     NotConfigured,
     Error
 }
 
 /// <summary>
-/// 全部设置 → 应用更新: checks <c>/updates/latest.json</c>, streams and SHA-256 verifies the installer
-/// under the client directory, and coordinates exit + elevated install + restart.
+/// 全部设置 → 应用更新: checks either official GitHub Releases or the connected Hub's
+/// <c>/updates/</c> endpoints, streams and SHA-256 verifies the package under the client directory,
+/// coordinates exit + install/portable replacement + restart, and offers safe Release page jumps.
 /// </summary>
 public sealed class ClientUpdateViewModel : ObservableObject
 {
     private readonly ClientUpdateService service;
     private readonly Func<ServerEndpoint?> endpointProvider;
+    private readonly Action<Uri> releasePageLauncher;
     private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
     private Action? exitApplication;
 
     private UpdateUiState state = UpdateUiState.Idle;
     private bool autoCheckEnabled;
+    private UpdateSourceMode source;
+    private UpdateSourceMode? activeManifestSource;
     private ValidatedUpdateManifest? manifest;
     private bool isBelowMinimumSupported;
     private bool hasPartialDownload;
@@ -50,24 +57,31 @@ public sealed class ClientUpdateViewModel : ObservableObject
     private long lastReportedBytes = -1;
     private long checkGeneration;
     private string? lastAutoCheckedServerUrl;
+    private bool hasAutoCheckedGitHub;
     private CancellationTokenSource? checkCancellation;
     private CancellationTokenSource? downloadCancellation;
 
     public ClientUpdateViewModel(
         ClientUpdateService service,
         Func<ServerEndpoint?> endpointProvider,
-        Action? exitApplication = null)
+        Action? exitApplication = null,
+        Action<Uri>? releasePageLauncher = null)
     {
         this.service = service;
         this.endpointProvider = endpointProvider;
         this.exitApplication = exitApplication;
+        this.releasePageLauncher = releasePageLauncher ?? LaunchOfficialReleasePage;
 
-        autoCheckEnabled = service.LoadPreferences().AutoCheck;
+        var preferences = service.LoadPreferences();
+        autoCheckEnabled = preferences.AutoCheck;
+        source = preferences.Source;
+
         checkCommand = new UpdateCommand(() => _ = CheckAsync(), () => CanCheck);
         downloadCommand = new UpdateCommand(() => _ = DownloadAsync(forceRedownload: false), () => CanDownload);
         redownloadCommand = new UpdateCommand(() => _ = DownloadAsync(forceRedownload: true), () => CanRedownload);
         cancelDownloadCommand = new UpdateCommand(CancelDownload, () => IsDownloading);
         installCommand = new UpdateCommand(() => _ = InstallAsync(), () => CanInstall);
+        openReleasePageCommand = new UpdateCommand(OpenReleasePage, () => CanOpenReleasePage);
         dismissErrorCommand = new UpdateCommand(() => ErrorText = null, () => HasError);
         dismissOutcomeCommand = new UpdateCommand(() => OutcomeNoticeText = null, () => HasOutcomeNotice);
 
@@ -80,6 +94,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
     private readonly UpdateCommand redownloadCommand;
     private readonly UpdateCommand cancelDownloadCommand;
     private readonly UpdateCommand installCommand;
+    private readonly UpdateCommand openReleasePageCommand;
     private readonly UpdateCommand dismissErrorCommand;
     private readonly UpdateCommand dismissOutcomeCommand;
 
@@ -102,14 +117,68 @@ public sealed class ClientUpdateViewModel : ObservableObject
         ? Loc.T("Update.0068")
         : Loc.T("Update.0069");
 
+    public UpdateSourceMode Source
+    {
+        get => source;
+        set
+        {
+            if (!SetProperty(ref source, value)) return;
+
+            service.SavePreferences(new UpdatePreferences
+            {
+                AutoCheck = autoCheckEnabled,
+                Source = value
+            });
+
+            ResetCheckAndDownloadState();
+            OnPropertyChanged(nameof(IsGitHubReleasesSource));
+            OnPropertyChanged(nameof(IsHubServerSource));
+            OnPropertyChanged(nameof(ServerTargetText));
+            OnPropertyChanged(nameof(CheckButtonToolTip));
+            OnPropertyChanged(nameof(AutoCheckHelpText));
+            RaiseCommandStates();
+        }
+    }
+
+    public bool IsGitHubReleasesSource
+    {
+        get => Source == UpdateSourceMode.GitHubReleases;
+        set
+        {
+            if (value) Source = UpdateSourceMode.GitHubReleases;
+        }
+    }
+
+    public bool IsHubServerSource
+    {
+        get => Source == UpdateSourceMode.HubServer;
+        set
+        {
+            if (value) Source = UpdateSourceMode.HubServer;
+        }
+    }
+
     public string ServerTargetText
     {
         get
         {
+            if (Source == UpdateSourceMode.GitHubReleases)
+            {
+                return Loc.T("Update.0097");
+            }
+
             var url = endpointProvider()?.ServerUrl;
             return string.IsNullOrWhiteSpace(url) ? Loc.T("Update.0070") : Loc.F("Update.0071", url);
         }
     }
+
+    public string CheckButtonToolTip => Source == UpdateSourceMode.GitHubReleases
+        ? Loc.T("Update.0102")
+        : Loc.T("Settings.0457");
+
+    public string AutoCheckHelpText => Source == UpdateSourceMode.GitHubReleases
+        ? Loc.T("Update.0103")
+        : Loc.T("Settings.0458");
 
     public bool AutoCheckEnabled
     {
@@ -118,10 +187,17 @@ public sealed class ClientUpdateViewModel : ObservableObject
         {
             if (SetProperty(ref autoCheckEnabled, value))
             {
-                service.SavePreferences(new UpdatePreferences { AutoCheck = value });
+                service.SavePreferences(new UpdatePreferences
+                {
+                    AutoCheck = value,
+                    Source = source
+                });
             }
         }
     }
+
+    internal bool ShouldAutoCheckWithoutServer =>
+        AutoCheckEnabled && Source == UpdateSourceMode.GitHubReleases && service.VersionSnapshot.IsPackagedBuild;
 
     public UpdateUiState State
     {
@@ -261,11 +337,16 @@ public sealed class ClientUpdateViewModel : ObservableObject
     public bool IsInstalling => State == UpdateUiState.Installing;
     public bool IsUpToDate => State == UpdateUiState.UpToDate;
     public bool IsUnsupportedByServer => State == UpdateUiState.UnsupportedByServer;
+    public bool IsNoReleasePublished => State == UpdateUiState.NoReleasePublished;
+    public string NoReleasePublishedText => service.VersionSnapshot.UsesPortableUpdates
+        ? Loc.T("Update.0095")
+        : Loc.T("Update.0096");
 
     public bool CanCheck => State is not (UpdateUiState.Checking or UpdateUiState.Downloading or UpdateUiState.Installing);
     public bool CanDownload => HasNewerManifest && State is UpdateUiState.Available or UpdateUiState.Error && !IsReadyToInstall;
     public bool CanRedownload => CanCheck && HasNewerManifest && (IsReadyToInstall || HasPartialDownload);
     public bool CanInstall => HasNewerManifest && IsReadyToInstall && exitApplication is not null;
+    public bool CanOpenReleasePage => true;
 
     public string DownloadButtonText => HasPartialDownload ? Loc.T("Update.0073") : Loc.T("Update.0074");
     public string LatestVersionText => Manifest is { } m ? Loc.F("Update.0075", m.Version.CoreAndPreRelease) : string.Empty;
@@ -286,6 +367,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
     public ICommand RedownloadCommand => redownloadCommand;
     public ICommand CancelDownloadCommand => cancelDownloadCommand;
     public ICommand InstallCommand => installCommand;
+    public ICommand OpenReleasePageCommand => openReleasePageCommand;
     public ICommand DismissErrorCommand => dismissErrorCommand;
     public ICommand DismissOutcomeCommand => dismissOutcomeCommand;
 
@@ -306,6 +388,14 @@ public sealed class ClientUpdateViewModel : ObservableObject
         if (!AutoCheckEnabled) return;
         if (IsDownloading || IsInstalling || IsChecking) return;
 
+        if (Source == UpdateSourceMode.GitHubReleases)
+        {
+            if (hasAutoCheckedGitHub) return;
+            hasAutoCheckedGitHub = true;
+            _ = CheckCoreAsync(userInitiated: false);
+            return;
+        }
+
         var endpoint = endpointProvider();
         if (endpoint is null || string.IsNullOrWhiteSpace(endpoint.ServerUrl) || endpoint.HasProxyProblem)
             return;
@@ -322,10 +412,18 @@ public sealed class ClientUpdateViewModel : ObservableObject
         OnPropertyChanged(nameof(ServerTargetText));
         if (!serverAddressChanged) return;
 
+        lastAutoCheckedServerUrl = null;
+        if (Source != UpdateSourceMode.HubServer) return;
+
+        ResetCheckAndDownloadState();
+    }
+
+    private void ResetCheckAndDownloadState()
+    {
         checkGeneration++;
         checkCancellation?.Cancel();
         downloadCancellation?.Cancel();
-        lastAutoCheckedServerUrl = null;
+        activeManifestSource = null;
         Manifest = null;
         VerifiedPackagePath = null;
         IsBelowMinimumSupported = false;
@@ -354,6 +452,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
     {
         if (!CanCheck) return;
 
+        var currentSource = Source;
         var endpoint = endpointProvider();
         var generation = ++checkGeneration;
         checkCancellation?.Cancel();
@@ -370,7 +469,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
         try
         {
             OnPropertyChanged(nameof(ServerTargetText));
-            var outcome = await service.CheckAsync(endpoint, cts.Token);
+            var outcome = await service.CheckAsync(endpoint, currentSource, cts.Token);
             if (generation != checkGeneration || cts.IsCancellationRequested) return;
 
             switch (outcome.Kind)
@@ -378,6 +477,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
                 case UpdateCheckKind.NotConfigured:
                     if (userInitiated)
                     {
+                        activeManifestSource = null;
                         Manifest = null;
                         VerifiedPackagePath = null;
                         IsBelowMinimumSupported = false;
@@ -388,6 +488,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
                     break;
 
                 case UpdateCheckKind.UnsupportedByServer:
+                    activeManifestSource = null;
                     Manifest = null;
                     VerifiedPackagePath = null;
                     IsBelowMinimumSupported = false;
@@ -404,7 +505,26 @@ public sealed class ClientUpdateViewModel : ObservableObject
                     }
                     break;
 
+                case UpdateCheckKind.NoReleasePublished:
+                    activeManifestSource = null;
+                    Manifest = null;
+                    VerifiedPackagePath = null;
+                    IsBelowMinimumSupported = false;
+                    HasPartialDownload = false;
+                    if (userInitiated)
+                    {
+                        LastCheckedText = FormatCheckedTime(DateTimeOffset.Now);
+                        State = UpdateUiState.NoReleasePublished;
+                        StatusText = outcome.Message;
+                    }
+                    else
+                    {
+                        State = UpdateUiState.Idle;
+                    }
+                    break;
+
                 case UpdateCheckKind.UpToDate:
+                    activeManifestSource = outcome.Source;
                     Manifest = outcome.Manifest;
                     VerifiedPackagePath = null;
                     IsBelowMinimumSupported = outcome.IsBelowMinimumSupported;
@@ -415,6 +535,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
                     break;
 
                 case UpdateCheckKind.Available:
+                    activeManifestSource = outcome.Source;
                     Manifest = outcome.Manifest;
                     IsBelowMinimumSupported = outcome.IsBelowMinimumSupported;
                     HasPartialDownload = outcome.HasPartialDownload;
@@ -427,7 +548,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            // Cancelled due to server switch or shutdown.
+            // Cancelled due to server/source switch or shutdown.
         }
         catch (Exception ex)
         {
@@ -454,8 +575,10 @@ public sealed class ClientUpdateViewModel : ObservableObject
         if (Manifest is not { } currentManifest) return;
         if (IsDownloading || IsInstalling || IsChecking) return;
 
+        var downloadSource = activeManifestSource ?? Source;
         var endpoint = endpointProvider();
-        if (endpoint is null || string.IsNullOrWhiteSpace(endpoint.ServerUrl))
+        if (downloadSource == UpdateSourceMode.HubServer &&
+            (endpoint is null || string.IsNullOrWhiteSpace(endpoint.ServerUrl)))
         {
             ErrorText = Loc.T("Update.0080");
             State = UpdateUiState.Error;
@@ -477,7 +600,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
         var progress = new Progress<DesktopDownloadProgress>(OnDownloadProgress);
         try
         {
-            var finalPath = await service.DownloadAsync(endpoint, currentManifest, progress, forceRedownload, cts.Token);
+            var finalPath = await service.DownloadAsync(endpoint, currentManifest, progress, forceRedownload, downloadSource, cts.Token);
             if (cts.IsCancellationRequested) return;
 
             HasPartialDownload = false;
@@ -549,6 +672,36 @@ public sealed class ClientUpdateViewModel : ObservableObject
         }
     }
 
+    public void OpenReleasePage()
+    {
+        var manifestForTag = activeManifestSource == UpdateSourceMode.GitHubReleases ? Manifest : null;
+        var uri = service.GetReleasePageUri(manifestForTag);
+        if (!OfficialUpdateSource.IsOfficialReleasePageUri(uri))
+        {
+            ErrorText = Loc.T("Update.0099");
+            return;
+        }
+
+        try
+        {
+            releasePageLauncher(uri);
+        }
+        catch
+        {
+            ErrorText = Loc.T("Update.0099");
+        }
+    }
+
+    private static void LaunchOfficialReleasePage(Uri uri)
+    {
+        if (!OfficialUpdateSource.IsOfficialReleasePageUri(uri))
+        {
+            throw new InvalidOperationException(Loc.T("Update.0099"));
+        }
+
+        Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+    }
+
     private void ApplyStartupRecovery()
     {
         var recovery = service.ConsumeStartupRecovery();
@@ -603,6 +756,8 @@ public sealed class ClientUpdateViewModel : ObservableObject
         OnPropertyChanged(nameof(IsInstalling));
         OnPropertyChanged(nameof(IsUpToDate));
         OnPropertyChanged(nameof(IsUnsupportedByServer));
+        OnPropertyChanged(nameof(IsNoReleasePublished));
+        OnPropertyChanged(nameof(NoReleasePublishedText));
         OnPropertyChanged(nameof(CanCheck));
         OnPropertyChanged(nameof(CanDownload));
         OnPropertyChanged(nameof(CanRedownload));
@@ -643,6 +798,7 @@ public sealed class ClientUpdateViewModel : ObservableObject
         redownloadCommand.RaiseCanExecuteChanged();
         cancelDownloadCommand.RaiseCanExecuteChanged();
         installCommand.RaiseCanExecuteChanged();
+        openReleasePageCommand.RaiseCanExecuteChanged();
         dismissErrorCommand.RaiseCanExecuteChanged();
         dismissOutcomeCommand.RaiseCanExecuteChanged();
     }

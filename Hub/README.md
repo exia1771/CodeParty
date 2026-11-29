@@ -81,7 +81,7 @@ bash scripts/update-server.sh
 - **服务端数据根目录**：由 `--data-dir` 或 `HARNESSHUB_DATA_DIR` 指定（Windows 交互运行默认 `%LOCALAPPDATA%\HarnessHub`，Linux / WSL2 前台运行默认 `~/.local/state/harnesshub`），各租户数据位于 `tenants/<tenant-id>/`。
 - **客户端缓存目录**：由 `HARNESSHUB_CLIENT_DIR` 指定（默认 `%LOCALAPPDATA%\HarnessHub\Client`）。
 - **Windows 系统服务、安装包与应用内更新**：见 [`packaging/README.md`](packaging/README.md)。
-- **Linux / WSL2 独立服务端发布与 systemd 部署**：见 [`packaging/linux/README.md`](packaging/linux/README.md)（含 Cloudflare Tunnel 远程连接方案 [`packaging/linux/CLOUDFLARE.md`](packaging/linux/CLOUDFLARE.md)）。
+- **Linux / WSL2 服务端源码构建与 systemd 部署**：见 [`packaging/linux/README.md`](packaging/linux/README.md)（含 Cloudflare Tunnel 远程连接方案 [`packaging/linux/CLOUDFLARE.md`](packaging/linux/CLOUDFLARE.md)）。
 
 ## 更新并重启服务端
 

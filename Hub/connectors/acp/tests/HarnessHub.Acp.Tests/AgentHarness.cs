@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -15,6 +16,13 @@ internal sealed class AgentHarness : IAsyncDisposable
     private readonly StreamReader reader;
     private readonly Task running;
     private readonly CancellationTokenSource lifetime = new(TimeSpan.FromSeconds(30));
+    private readonly object sync = new();
+    private readonly Dictionary<string, JsonElement> pendingResponses = new(StringComparer.Ordinal);
+    private readonly HashSet<string> consumedResponses = new(StringComparer.Ordinal);
+    private readonly HashSet<string> activeResponseWaits = new(StringComparer.Ordinal);
+    private TaskCompletionSource stateChangedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Exception? pumpFailure;
+    private bool pumping;
     private int nextId;
 
     private AgentHarness(FakeAgentOptions options)
@@ -99,41 +107,168 @@ internal sealed class AgentHarness : IAsyncDisposable
 
     public async Task<JsonElement> ResponseAsync(string id)
     {
-        while (true)
-        {
-            var frame = await NextFrameAsync();
-            if (frame.TryGetProperty("method", out _))
-            {
-                Inbound.Add(frame);
-                continue;
-            }
+        ArgumentException.ThrowIfNullOrEmpty(id);
+        var key = StringResponseKey(id);
 
-            if (frame.GetProperty("id").ToString() == id)
+        lock (sync)
+        {
+            if (consumedResponses.Contains(key) || !activeResponseWaits.Add(key))
             {
-                return frame;
+                throw new InvalidOperationException($"Response for request id '{id}' is already being awaited or has already been consumed.");
+            }
+        }
+
+        try
+        {
+            return await WaitForFrameAsync((out JsonElement match) =>
+            {
+                if (pendingResponses.Remove(key, out match))
+                {
+                    consumedResponses.Add(key);
+                    return true;
+                }
+
+                return false;
+            });
+        }
+        finally
+        {
+            lock (sync)
+            {
+                activeResponseWaits.Remove(key);
             }
         }
     }
 
     /// <summary>Waits for the next agent-initiated request (e.g. a permission request).</summary>
-    public async Task<JsonElement> AgentRequestAsync(string method)
-    {
-        if (Inbound.FirstOrDefault(frame => frame.TryGetProperty("id", out _) && frame.GetProperty("method").GetString() == method) is
-            { ValueKind: JsonValueKind.Object } seen)
+    public Task<JsonElement> AgentRequestAsync(string method) =>
+        WaitForFrameAsync((out JsonElement match) =>
         {
-            Inbound.Remove(seen);
-            return seen;
-        }
-
-        while (true)
-        {
-            var frame = await NextFrameAsync();
-            if (frame.TryGetProperty("id", out _) && frame.TryGetProperty("method", out var name) && name.GetString() == method)
+            for (var index = 0; index < Inbound.Count; index++)
             {
-                return frame;
+                var candidate = Inbound[index];
+                if (candidate.TryGetProperty("id", out _) &&
+                    candidate.TryGetProperty("method", out var name) &&
+                    name.GetString() == method)
+                {
+                    Inbound.RemoveAt(index);
+                    match = candidate;
+                    return true;
+                }
             }
 
+            match = default;
+            return false;
+        });
+
+    private delegate bool FramePredicate(out JsonElement match);
+
+    private async Task<JsonElement> WaitForFrameAsync(FramePredicate tryConsumeLocked)
+    {
+        while (true)
+        {
+            bool isPump;
+            Task waitSignal;
+            lock (sync)
+            {
+                if (tryConsumeLocked(out var match))
+                {
+                    return match;
+                }
+
+                if (pumpFailure is not null)
+                {
+                    ExceptionDispatchInfo.Capture(pumpFailure).Throw();
+                }
+
+                waitSignal = stateChangedSignal.Task;
+                isPump = !pumping;
+                if (isPump)
+                {
+                    pumping = true;
+                }
+            }
+
+            if (!isPump)
+            {
+                await waitSignal;
+                continue;
+            }
+
+            try
+            {
+                var frame = await NextFrameAsync();
+                lock (sync)
+                {
+                    RouteFrameLocked(frame);
+                }
+            }
+            catch (Exception exception)
+            {
+                lock (sync)
+                {
+                    pumpFailure = exception;
+                }
+
+                throw;
+            }
+            finally
+            {
+                TaskCompletionSource signal;
+                lock (sync)
+                {
+                    pumping = false;
+                    signal = stateChangedSignal;
+                    stateChangedSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
+
+                signal.TrySetResult();
+            }
+        }
+    }
+
+    private void RouteFrameLocked(JsonElement frame)
+    {
+        if (frame.TryGetProperty("method", out _))
+        {
             Inbound.Add(frame);
+            return;
+        }
+
+        if (!TryGetResponseKey(frame, out var key))
+        {
+            return;
+        }
+
+        if (consumedResponses.Contains(key) || pendingResponses.ContainsKey(key))
+        {
+            throw new InvalidOperationException($"Duplicate response frame received for id '{frame.GetProperty("id")}'.");
+        }
+
+        pendingResponses[key] = frame;
+    }
+
+    private static string StringResponseKey(string id) => "s:" + id;
+
+    private static bool TryGetResponseKey(JsonElement frame, out string key)
+    {
+        if (!frame.TryGetProperty("id", out var frameId))
+        {
+            key = string.Empty;
+            return false;
+        }
+
+        switch (frameId.ValueKind)
+        {
+            case JsonValueKind.String:
+                key = StringResponseKey(frameId.GetString()!);
+                return true;
+            case JsonValueKind.Number:
+                key = "n:" + frameId.GetRawText();
+                return true;
+            default:
+                key = string.Empty;
+                return false;
         }
     }
 
@@ -145,10 +280,16 @@ internal sealed class AgentHarness : IAsyncDisposable
             var check = AcpFrameValidator.Check(line);
             if (check.Frame is { } frame)
             {
-                return frame.Root;
+                lock (sync)
+                {
+                    return frame.Root;
+                }
             }
 
-            Noise.Add(line);
+            lock (sync)
+            {
+                Noise.Add(line);
+            }
         }
     }
 
