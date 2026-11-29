@@ -76,6 +76,9 @@ public sealed class ServiceGateway
     /// <summary>Tenant Key Vault metadata, grants and audit ledger advertised in Hub meta.</summary>
     public bool SupportsKeyVault => (connection?.Meta?.Entries ?? fixedEntries) is { KeyVault: true };
 
+    /// <summary>Website-account grouping and origin-bound grants advertised in Hub meta.</summary>
+    public bool SupportsKeyVaultWebsiteAccounts => (connection?.Meta?.Entries ?? fixedEntries) is { KeyVaultWebsiteAccounts: true };
+
     public bool SupportsBrowserPreviewStream => (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBrowserPreviewStream: true };
 
     /// <summary>Live webpage drafts are opt-in; older services are never polled for this feature.</summary>

@@ -82,7 +82,8 @@ public sealed record KeyVaultGrantItem(
     string? Note,
     string Status,
     DateTimeOffset? ExpiresAt,
-    DateTimeOffset CreatedAt)
+    DateTimeOffset CreatedAt,
+    string? SiteOrigin = null)
 {
     public string StatusLabel => Loc.T("KeyVault.GrantStatus." + Status);
     public string AgentLabel => AgentDisplayName ?? AgentId.ToString("N")[..8];
@@ -145,7 +146,8 @@ public sealed record KeyVaultGrantDraft(
     IReadOnlyList<string> Purposes,
     string? ConsumerKey,
     string? Note,
-    DateTimeOffset? ExpiresAt);
+    DateTimeOffset? ExpiresAt,
+    string? SiteOrigin = null);
 
 public sealed record KeyVaultSnapshot(
     bool Supported,
@@ -372,6 +374,7 @@ public sealed class KeyVaultGrantEditor : ObservableObject
     public Guid EntryId { get; private set; }
     public Guid? GrantId { get; private set; }
     public int ExpectedVersion { get; private set; }
+    public string? SiteOrigin { get; private set; }
 
     public IReadOnlyList<KeyVaultFriendItem> Friends { get => friends; private set => SetProperty(ref friends, value); }
     public KeyVaultFriendItem? Friend { get => friend; set => SetProperty(ref friend, value); }
@@ -398,11 +401,12 @@ public sealed class KeyVaultGrantEditor : ObservableObject
     public bool IsBranchScope => ScopeKind == KeyVaultGrantScopes.Branch;
     public string Title => GrantId is null ? Loc.T("KeyVault.GrantEditor.CreateTitle") : Loc.T("KeyVault.GrantEditor.EditTitle");
 
-    public void Reset(Guid entryId, int expectedVersion, KeyVaultGrantItem? grant, IReadOnlyList<KeyVaultFriendItem> availableFriends)
+    public void Reset(Guid entryId, int expectedVersion, KeyVaultGrantItem? grant, IReadOnlyList<KeyVaultFriendItem> availableFriends, string? siteOrigin = null)
     {
         EntryId = entryId;
         ExpectedVersion = grant?.Version ?? expectedVersion;
         GrantId = grant?.GrantId;
+        SiteOrigin = siteOrigin ?? grant?.SiteOrigin;
         Friends = availableFriends;
         Friend = grant is null ? null : availableFriends.FirstOrDefault(friend => friend.AgentId == grant.AgentId);
         ScopeKind = grant?.ScopeKind ?? KeyVaultGrantScopes.AnyAuthorizedSession;
@@ -479,7 +483,8 @@ public sealed class KeyVaultGrantEditor : ObservableObject
             purposes,
             string.IsNullOrWhiteSpace(ConsumerKey) ? null : ConsumerKey.Trim(),
             string.IsNullOrWhiteSpace(Note) ? null : Note.Trim(),
-            expiresAt);
+            expiresAt,
+            SiteOrigin);
         return true;
     }
 
@@ -832,6 +837,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     {
         DiscardEditor();
         GrantEditor = null;
+        Websites.ClearSensitiveDraft();
     }
 
     private void StartNewGrant()

@@ -26,7 +26,7 @@ internal static class KeyVaultChecks
         CheckGatewayMapping();
         CheckSettingsIntegration();
         CheckUnavailable();
-        Console.WriteLine("PASS: Key Vault settings maps the shared catalog/commands, previews website accounts by full origin including non-default ports with same-domain selection, isolates website and credential generation/scope on tenant switch, drops late loads/pages and old save receipts, paginates usage, and clears unsaved credentials on hide while retaining failed retry input");
+        Console.WriteLine("PASS: Key Vault settings maps shared website accounts by normalized origin, creates/edits/revokes accounts and origin-bound grants, paginates usage, isolates website and credential generation/scope on tenant switch, drops late loads/pages and old save receipts, and clears unsaved credentials on hide while retaining failed retry input");
     }
 
     private static void CheckCatalogAndEditor(string? screenshots)
@@ -178,23 +178,31 @@ internal static class KeyVaultChecks
         {
             Groups =
             [
-                new KeyVaultWebsiteGroup("https://example.com",
+                new KeyVaultWebsiteGroup("example.com", ["https://example.com"],
                 [
-                    new KeyVaultWebsiteAccount(Guid.NewGuid(), "工作", "work@example.com", KeyVaultStatuses.Active, true, 2, DateTimeOffset.UtcNow),
-                    new KeyVaultWebsiteAccount(Guid.NewGuid(), "个人", null, KeyVaultStatuses.Active, true, 0, null)
+                    new KeyVaultWebsiteAccount(Guid.NewGuid(), "工作", "work@example.com", "https://example.com", KeyVaultStatuses.Active, true, 2, DateTimeOffset.UtcNow),
+                    new KeyVaultWebsiteAccount(Guid.NewGuid(), "个人", null, "https://example.com", KeyVaultStatuses.Active, true, 0, null)
                 ]),
-                new KeyVaultWebsiteGroup("https://example.org", [])
+                new KeyVaultWebsiteGroup("example.org", ["https://example.org"], [])
             ]
         };
+        var originalGroups = websiteSource.Groups;
         var source = new FakeSource();
         source.Snapshot = new KeyVaultSnapshot(true, null, [], [], [], [], [], []);
         var model = new KeyVaultViewModel(source, new KeyVaultWebsiteViewModel(websiteSource));
         Pump(model.Websites.OpenAsync());
-        var withPort = new KeyVaultWebsiteGroup("https://example.com:8443",
-            [new KeyVaultWebsiteAccount(Guid.NewGuid(), "端口", null, KeyVaultStatuses.Active, true, 0, null)]);
+        Assert(KeyVaultWebsiteOrigin.TryNormalize("https://EXAMPLE.com:443", out var normalizedOrigin, out var normalizedDomain)
+            && normalizedOrigin == "https://example.com" && normalizedDomain == "example.com"
+            && !KeyVaultWebsiteOrigin.TryNormalize("http://example.com", out _, out _)
+            && !KeyVaultWebsiteOrigin.TryNormalize("https://example.com/path", out _, out _)
+            && !KeyVaultWebsiteOrigin.TryNormalize("https://localhost", out _, out _),
+            "website origin normalization accepted a non-origin or non-HTTPS input");
+
+        var withPort = new KeyVaultWebsiteGroup("example.com", ["https://example.com:8443"],
+            [new KeyVaultWebsiteAccount(Guid.NewGuid(), "端口", null, "https://example.com:8443", KeyVaultStatuses.Active, true, 0, null)]);
         Assert(withPort.DisplayOrigin == "https://example.com:8443" && withPort.DisplayOrigin != model.Websites.Groups[0].DisplayOrigin,
             "non-default HTTPS port was not visible in the normalized origin");
-        Assert(model.Websites.Groups.Count == 2 && model.Websites.SelectedGroup?.Domain == "example.com"
+        Assert(model.Websites.Groups.Count == 2 && model.Websites.SelectedGroup?.SiteDomain == "example.com"
             && model.Websites.HasAccounts && model.Websites.SelectedAccount?.Label == "工作"
             && model.Websites.SelectedAccount.UsernameHint == "work@example.com",
             "website groups or same-domain account selection did not load");
@@ -203,12 +211,53 @@ internal static class KeyVaultChecks
         Assert(!model.Websites.HasAccounts && model.Websites.SelectedAccount is null,
             "selecting a domain without accounts kept another domain's account selected");
 
+        model.Websites.SelectedGroup = model.Websites.Groups[0];
+        model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
+        model.Websites.NewAccountCommand.Execute(null);
+        var accountEditor = model.Websites.AccountEditor!;
+        accountEditor.SiteOrigin = "https://example.com:8443";
+        accountEditor.AccountLabel = "新账号";
+        accountEditor.DisplayName = "新账号";
+        accountEditor.Username = "user@example.com";
+        accountEditor.Password = "synthetic-password";
+        Pump(model.Websites.SaveAccountAsync());
+        Assert(websiteSource.SavedAccounts.Count == 1
+            && websiteSource.SavedAccounts[0].SiteOrigin == "https://example.com:8443"
+            && websiteSource.SavedAccounts[0].ReplaceSecret
+            && websiteSource.SavedAccounts[0].Username == "user@example.com",
+            "saving a website account did not send the normalized origin or write-only credentials");
+
+        model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
+        model.Websites.EditAccountCommand.Execute(null);
+        Assert(model.Websites.AccountEditor is { EntryId: not null }, "editing a website account did not open its editor");
+        model.Websites.AccountEditor!.Description = "改说明";
+        Pump(model.Websites.SaveAccountAsync());
+        Assert(websiteSource.SavedAccounts.Count == 2 && !websiteSource.SavedAccounts[1].ReplaceSecret,
+            "metadata-only account edit did not keep the existing secret");
+
+        model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
+        Pump(model.Websites.RevokeAccountAsync());
+        Assert(websiteSource.RevokedAccounts.Count == 1, "revoking a website account did not reach the source");
+
+        model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
+        model.Websites.NewGrantCommand.Execute(null);
+        Assert(model.Websites.IsGrantEditorOpen && model.Websites.GrantEditor is { Friends.Count: 1 },
+            "website grant editor did not open with friends");
+        var websiteGrant = model.Websites.GrantEditor!;
+        websiteGrant.Friend = websiteSource.Friends[0];
+        websiteGrant.PurposesText = "browser_login";
+        Pump(model.Websites.SaveGrantAsync());
+        Assert(websiteSource.SavedGrants.Count == 1
+            && websiteSource.SavedGrants[0].SiteOrigin == "https://example.com"
+            && websiteSource.SavedGrants[0].Purposes.SequenceEqual(["browser_login"]),
+            "website grant did not carry its pinned origin/purpose");
+
         var oldWebsiteGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         websiteSource.GetGate = oldWebsiteGate;
         var staleWebsite = model.Websites.RefreshAsync();
         websiteSource.Generation = 7;
         websiteSource.ScopeIdentity = new object();
-        websiteSource.Groups = [new KeyVaultWebsiteGroup("https://new.example", [])];
+        websiteSource.Groups = [new KeyVaultWebsiteGroup("new.example", ["https://new.example"], [])];
         websiteSource.GetGate = null;
         model.Websites.OnConnectionChanged();
         WaitFor(() => model.Websites.Groups.Count == 1 && model.Websites.Groups[0].DisplayOrigin == "https://new.example", "new website catalog");
@@ -217,6 +266,10 @@ internal static class KeyVaultChecks
         Assert(model.Websites.Groups.Count == 1 && model.Websites.Groups[0].DisplayOrigin == "https://new.example",
             "a late website directory response overwrote the new connection");
 
+        websiteSource.Groups = originalGroups;
+        websiteSource.Generation = 8;
+        websiteSource.ScopeIdentity = new object();
+        Pump(model.Websites.RefreshAsync());
         model.Websites.SelectedGroup = model.Websites.Groups[0];
         var view = new KeyVaultView { DataContext = model, Width = 584 };
         var window = new Window { Content = view, Width = 680, Height = 760, ShowActivated = false, ShowInTaskbar = false };
@@ -324,6 +377,12 @@ internal static class KeyVaultChecks
             SecretVersion = 2,
             DisplayName = "合成 Token",
             Kind = KeyVaultCredentialKinds.Token,
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteDomain = "example.com",
+            SiteOrigin = "https://example.com",
+            AccountLabel = "工作",
+            UsernameHint = "w•••@example.com",
+            LastUsedAt = DateTimeOffset.UtcNow,
             OwnerKind = KeyVaultOwnerKinds.User,
             AllowedPurposes = ["chat"],
             Status = KeyVaultEntryStatuses.Active,
@@ -340,13 +399,36 @@ internal static class KeyVaultChecks
             CreatedAt = DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow
         };
-        var catalog = new KeyVaultCatalogView { Consumers = [], Entries = [entry], ActiveSessions = [] };
+        var catalog = new KeyVaultCatalogView
+        {
+            Consumers = [],
+            Entries = [entry],
+            ActiveSessions = [],
+            WebsiteDomains =
+            [
+                new KeyVaultWebsiteDomainGroupView
+                {
+                    SiteDomain = "example.com",
+                    Origins = ["https://example.com"],
+                    TotalAccounts = 1,
+                    ActiveAccounts = 1,
+                    PendingApprovalAccounts = 0,
+                    RevokedAccounts = 0,
+                    GrantedFriendsCount = 1,
+                    ActiveLeaseCount = 0,
+                    EntryIds = [entry.EntryId],
+                    LatestUpdatedAt = DateTimeOffset.UtcNow,
+                    LatestUsedAt = DateTimeOffset.UtcNow
+                }
+            ]
+        };
         var usage = new PageResult<KeyVaultUsageRecordView> { Items = [], NextCursor = "usage-next" };
         var audit = new PageResult<KeyVaultAccessLogView> { Items = [], NextCursor = "audit-next" };
         CreateKeyVaultEntryCommand? created = null;
         UpdateKeyVaultEntryCommand? updated = null;
         SaveKeyVaultGrantCommand? savedGrant = null;
         RevokeKeyVaultGrantCommand? revokedGrant = null;
+        RevokeKeyVaultEntryCommand? revokedEntry = null;
         var admin = SearchChecksProxy.Make<IAdminService>((method, args) => method.Name switch
         {
             nameof(IAdminService.GetKeyVaultCatalogAsync) => Task.FromResult(catalog),
@@ -356,6 +438,7 @@ internal static class KeyVaultChecks
             nameof(IAdminService.UpdateKeyVaultEntryAsync) => Task.FromResult(Captured<UpdateKeyVaultEntryCommand, KeyVaultEntryView>(args, 1, value => updated = value, entry)),
             nameof(IAdminService.SaveKeyVaultGrantAsync) => Task.FromResult(Captured<SaveKeyVaultGrantCommand, KeyVaultEntryView>(args, 1, value => savedGrant = value, entry)),
             nameof(IAdminService.RevokeKeyVaultGrantAsync) => Task.FromResult(Captured<RevokeKeyVaultGrantCommand, KeyVaultEntryView>(args, 2, value => revokedGrant = value, entry)),
+            nameof(IAdminService.RevokeKeyVaultEntryAsync) => Task.FromResult(Captured<RevokeKeyVaultEntryCommand, KeyVaultEntryView>(args, 1, value => revokedEntry = value, entry)),
             _ => throw new NotSupportedException(method.Name)
         });
         var gateway = new ServiceGateway(
@@ -363,7 +446,7 @@ internal static class KeyVaultChecks
             SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
             admin,
             SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
-            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, KeyVault = true });
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, KeyVault = true, KeyVaultWebsiteAccounts = true });
         var source = new GatewayKeyVaultSource(gateway, () => Task.FromResult<Guid?>(null));
         Assert(source.IsSupported, "Key Vault capability was not read from Hub meta");
         var snapshot = PumpResult(source.GetAsync(CancellationToken.None));
@@ -401,6 +484,31 @@ internal static class KeyVaultChecks
             entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true });
         Assert(!new GatewayKeyVaultSource(uncapable, () => Task.FromResult<Guid?>(null)).IsSupported,
             "Key Vault was enabled without the Hub meta capability");
+
+        var website = new GatewayKeyVaultWebsiteSource(gateway, () => Task.FromResult<Guid?>(null));
+        Assert(website.IsSupported, "website account capability was not read from Hub meta");
+        var groups = PumpResult(website.GetAsync(CancellationToken.None));
+        Assert(groups.Count == 1 && groups[0].SiteDomain == "example.com"
+            && groups[0].Accounts.Count == 1 && groups[0].Accounts[0].UsernameHint == "w•••@example.com"
+            && groups[0].Accounts[0].GrantCount == 1,
+            "website catalog groups or masked account metadata were not mapped");
+
+        Pump(website.SaveAccountAsync(new KeyVaultWebsiteAccountDraft(
+            null, 0, "https://example.com", "工作", "工作", null, ["browser_login"], "user", "password", true),
+            CancellationToken.None));
+        Assert(created is { Category: KeyVaultEntryCategories.WebsiteAccount, SiteOrigin: "https://example.com", SiteDomain: "example.com" }
+            && created.Credentials.Username is { Action: KeyVaultSecretActions.Replace, Value: "user" },
+            "website account create did not map its category/origin/credentials");
+
+        Pump(website.SaveGrantAsync(entry.EntryId, null, 0, new KeyVaultGrantDraft(
+            grant.AgentId, KeyVaultScopeKinds.AnyAuthorizedSession, null, null, ["browser_login"], null, null, null, "https://example.com"),
+            CancellationToken.None));
+        Assert(savedGrant?.SiteOrigin == "https://example.com",
+            "website grant did not pin the site origin");
+
+        Pump(website.RevokeAccountAsync(entry.EntryId, entry.Version, CancellationToken.None));
+        Assert(revokedEntry?.ExpectedVersion == entry.Version,
+            "website account revoke did not carry the expected version");
     }
 
     private static CommandResult<TResult> Captured<TCommand, TResult>(object?[]? args, int index, Action<TCommand> capture, TResult result)
@@ -472,12 +580,50 @@ internal static class KeyVaultChecks
         public object ScopeIdentity { get; set; } = new();
         public TaskCompletionSource<bool>? GetGate { get; set; }
         public IReadOnlyList<KeyVaultWebsiteGroup> Groups { get; set; } = [];
+        public List<KeyVaultWebsiteAccountDraft> SavedAccounts { get; } = [];
+        public List<(Guid EntryId, int Version)> RevokedAccounts { get; } = [];
+        public List<KeyVaultGrantDraft> SavedGrants { get; } = [];
+        public List<KeyVaultGrantItem> RevokedGrants { get; } = [];
+        public IReadOnlyList<KeyVaultFriendItem> Friends { get; set; } = [new(Guid.NewGuid(), "合成好友")];
         public async Task<IReadOnlyList<KeyVaultWebsiteGroup>> GetAsync(CancellationToken cancellationToken)
         {
             var gate = GetGate;
             if (gate is not null) await gate.Task;
             return Groups;
         }
+
+        public Task SaveAccountAsync(KeyVaultWebsiteAccountDraft draft, CancellationToken cancellationToken)
+        {
+            SavedAccounts.Add(draft);
+            return Task.CompletedTask;
+        }
+
+        public Task RevokeAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken)
+        {
+            RevokedAccounts.Add((entryId, expectedVersion));
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<KeyVaultFriendItem>> GetFriendsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(Friends);
+
+        public Task SaveGrantAsync(Guid entryId, Guid? grantId, int expectedVersion, KeyVaultGrantDraft draft, CancellationToken cancellationToken)
+        {
+            SavedGrants.Add(draft);
+            return Task.CompletedTask;
+        }
+
+        public Task RevokeGrantAsync(Guid entryId, Guid grantId, int expectedVersion, CancellationToken cancellationToken)
+        {
+            RevokedGrants.Add(new KeyVaultGrantItem(grantId, entryId, expectedVersion, Guid.Empty, null,
+                KeyVaultGrantScopes.AnyAuthorizedSession, null, null, null, [], null, null, KeyVaultStatuses.Active, null, DateTimeOffset.UtcNow));
+            return Task.CompletedTask;
+        }
+
+        public Task<KeyVaultHistoryPage<KeyVaultUsageItem>> GetUsageAsync(string siteOrigin, string? cursor, CancellationToken cancellationToken) =>
+            Task.FromResult(new KeyVaultHistoryPage<KeyVaultUsageItem>(
+                [new KeyVaultUsageItem(Guid.NewGuid(), Guid.NewGuid(), "网站使用", "username_password", "合成好友", null, "browser_login", "succeeded", null, false, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)],
+                null));
     }
 
     private sealed class FakeSource : IKeyVaultSource

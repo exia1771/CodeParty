@@ -129,6 +129,7 @@ internal sealed class GatewayKeyVaultSource(ServiceGateway gateway, Func<Task<Gu
             BranchId = draft.BranchId,
             AllowedPurposes = draft.Purposes,
             ConsumerKey = draft.ConsumerKey,
+            SiteOrigin = draft.SiteOrigin,
             Note = draft.Note,
             ExpiresAt = draft.ExpiresAt
         }, Options("grant-save"), cancellationToken));
@@ -229,7 +230,8 @@ internal sealed class GatewayKeyVaultSource(ServiceGateway gateway, Func<Task<Gu
         grant.Note,
         grant.Status,
         grant.ExpiresAt,
-        grant.CreatedAt);
+        grant.CreatedAt,
+        grant.SiteOrigin);
 
     private static KeyVaultUsageItem MapUsage(KeyVaultUsageRecordView usage) => new(
         usage.UsageId,
