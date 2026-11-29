@@ -24,7 +24,10 @@
     3. 维护自己创建的未删除/未撤销条目元数据（`PATCH /api/v1/key-vault/entries/{entryId}`，仅可改显示名、账号区分标签、说明与建议用途，不得自批、修改秘密或管理授权）；
     4. 撤回自己创建且仍处于 `pending_approval` 的条目（`POST /api/v1/key-vault/entries/{entryId}/revoke`）。
 - **只写与掩码**：无论桌面端还是好友端，列表与详情均只返回存在性标记（`has_secret`、`has_username`、`has_password`）与固定掩码提示（`secret_hint`），打开列表不触发任何秘密解密；写修改沿用三态 `keep | replace | clear`。
-- **授权范围（`KeyVaultGrant`）**：必须显式绑定团队级 `agent_id`、`scope_kind`（`any_authorized_session` | `project` | `branch`）、可选 `project_id`/`branch_id`、非空 `allowed_purposes` 白名单、可选 `consumer_key` 与可选 `expires_at`。调用校验额外检查成员活跃、项目访问权限与分支会话开启状态；撤销条目、撤销授权或好友归档/过期时立即阻止继续使用并终止活跃租约。
+- **授权范围（`KeyVaultGrant`）**：必须显式绑定团队级 `agent_id`、`scope_kind`（`any_authorized_session` | `project` | `branch`）、可选 `project_id`/`branch_id`、非空 `allowed_purposes` 白名单、可选 `consumer_key` 与可选 `expires_at`。好友读取元数据（`GET /api/v1/key-vault/entries` / `{entryId}`）与消费校验统一执行严格的会话/连接器绑定校验与作用域过滤：
+  - 连接器必须归属当前活跃好友，且至少拥有一个当前未归档、有活跃分支、且成员路由仍指向该连接器（或尚未绑定专用参与连接器）的有效打开会话；成员切换至其他连接器或分支会话关闭后，原连接器立即被拒绝（包括未传 `project_id`/`branch_id` 的请求）。
+  - 仅返回并放行与当前会话 `(project_id, effective_branch_id)` 作用域匹配的授权与待审归属条目（`project` 授权不暴露于未传项目或其它项目会话；`branch` 授权与带有来源作用域的 `pending_approval` 条目仅在其目标项目与分支会话中可见；仅在严格匹配当前会话时返回对应授权明细）。
+  - 撤销条目、撤销授权或好友归档/过期时立即阻止继续使用并终止活跃租约。
 
 ## 3. 审计与使用记录边界
 
@@ -32,3 +35,4 @@
   - 好友读取条目列表或详情仅在不可变审计表 `key_vault_audit_logs` 记录 `metadata_read`，**绝不**创建 `in_use` 租约或 `succeeded` 调用记录，也不视作凭据消费成功。
   - 仅在受信任消费者边界发起实际消费时才写入 `key_vault_usage_logs`（`in_use` → `succeeded` / `failed` / `revoked` / `expired`），并对未授权/purpose 不匹配/作用域不符/无真实消费者/已撤销/过期等拒绝动作独立记录 `denied` 及原因码。
 - **不可变固定审计 vs 可编辑说明**：`key_vault_audit_logs` 保存事件发生时的固定动作摘要（`fixed_summary`）与快照字段；后续修改条目 `display_name`、`description` 或 `account_label` 不改写已发生的历史固定日志。所有记录与脱敏备注均禁止落盘秘密明文、Authorization 头或敏感请求体。
+- **元数据与备注防误填校验（及能力边界）**：创建、更新、审核、授权、轮换、撤销与消费请求会在入库前拒绝已知秘密明文（含本次提交及条目当前已存秘密）及常见凭据模式（`Bearer`/`Basic`、`Authorization`/`X-Api-Key` 头、敏感查询参数、`hht.`/`hhc.`/`hhr_`/`ghp_`/`gho_`/`github_pat_`/`xoxb-`/`xoxp-`/`sk-`/`AIza`/`AKIA`/PEM 私钥等），且错误响应绝不回显被拒文本或秘密内容。**局限性说明**：正则与已知值比对无法穷尽所有未知格式的自由文本，因此不能绝对保证任意未识别字符序列中不含秘密；调用方仍须确保 `display_name`、`account_label`、`description`、`allowed_purposes` 与 `note`/`reason` 仅填写非敏感信息。

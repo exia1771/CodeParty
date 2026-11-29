@@ -168,6 +168,18 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 if (command is null) throw Fail.Validation("An entry update payload is required.");
 
                 var entry = RequireEntryForUpdate(context.Session, entryId, command.ExpectedVersion);
+                var existingRows = context.Session.Query<KeyVaultSecretField>()
+                    .Where(item => item.EntryId == entry.Id)
+                    .ToDictionary(item => item.FieldKey, StringComparer.Ordinal);
+                var knownSecrets = ReadExistingPlaintextsBestEffort(entry, existingRows)
+                    .Concat(ExtractDraftPlaintexts(command.Credentials));
+                KeyVaultSanitizer.RejectSecretInMetadata(
+                    knownSecrets,
+                    command.DisplayName,
+                    command.AccountLabel,
+                    command.Description,
+                    command.AllowedPurposes);
+
                 var displayName = KeyVaultSanitizer.ValidateDisplayName(command.DisplayName);
                 var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(command.AccountLabel);
                 var description = KeyVaultSanitizer.NormalizeDescription(command.Description);
@@ -244,6 +256,13 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 if (entry.SecretHealth == KeyVaultSecretHealthStates.Unreadable)
                     throw new BusinessException(BusinessErrorCodes.KeyVaultSecretUnreadable, "Replace or rotate unreadable credentials before activating.");
 
+                var approveRows = context.Session.QueryNoTracking<KeyVaultSecretField>()
+                    .Where(item => item.EntryId == entry.Id)
+                    .ToDictionary(item => item.FieldKey, StringComparer.Ordinal);
+                KeyVaultSanitizer.RejectSecretInMetadata(
+                    ReadExistingPlaintextsBestEffort(entry, approveRows),
+                    noteOrReason: command.Note);
+
                 entry.Approve(context.Now);
                 var note = KeyVaultSanitizer.SanitizeNote(command.Note);
                 context.Session.Add(KeyVaultAuditLog.Create(
@@ -290,6 +309,13 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     throw Fail.VersionConflict(command.ExpectedSecretVersion, entry.SecretVersion, "key_vault_secret");
                 if (entry.Status == KeyVaultEntryStatuses.Revoked)
                     throw new BusinessException(BusinessErrorCodes.KeyVaultCredentialRevoked, "A revoked Key Vault entry cannot be rotated.");
+
+                var rotateExistingRows = context.Session.QueryNoTracking<KeyVaultSecretField>()
+                    .Where(item => item.EntryId == entry.Id)
+                    .ToDictionary(item => item.FieldKey, StringComparer.Ordinal);
+                KeyVaultSanitizer.RejectSecretInMetadata(
+                    ReadExistingPlaintextsBestEffort(entry, rotateExistingRows).Concat(ExtractDraftPlaintexts(command.Credentials)),
+                    noteOrReason: command.Note);
 
                 var changed = ApplySecretEdits(
                     context.Session,
@@ -347,6 +373,14 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 var entry = RequireEntryForUpdate(context.Session, entryId, command.ExpectedVersion);
                 if (entry.Status == KeyVaultEntryStatuses.Revoked)
                     throw new BusinessException(BusinessErrorCodes.KeyVaultCredentialRevoked, "The Key Vault entry is already revoked.");
+
+                var revokeRows = context.Session.QueryNoTracking<KeyVaultSecretField>()
+                    .Where(item => item.EntryId == entry.Id)
+                    .ToDictionary(item => item.FieldKey, StringComparer.Ordinal);
+                KeyVaultSanitizer.RejectSecretInMetadata(
+                    ReadExistingPlaintextsBestEffort(entry, revokeRows),
+                    noteOrReason: command.Reason,
+                    noteFieldName: "reason");
 
                 entry.Revoke(context.Now);
                 var activeGrants = context.Session.Query<KeyVaultGrant>()
@@ -516,6 +550,14 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 if (command.ExpiresAt is { } expires && expires <= context.Now)
                     throw Fail.Validation("expires_at must be in the future.", "expires_at");
 
+                var grantSecretRows = context.Session.QueryNoTracking<KeyVaultSecretField>()
+                    .Where(item => item.EntryId == entry.Id)
+                    .ToDictionary(item => item.FieldKey, StringComparer.Ordinal);
+                KeyVaultSanitizer.RejectSecretInMetadata(
+                    ReadExistingPlaintextsBestEffort(entry, grantSecretRows),
+                    purposes: command.AllowedPurposes,
+                    noteOrReason: command.Note);
+
                 var sanitizedNote = KeyVaultSanitizer.SanitizeNote(command.Note);
                 var existingGrants = context.Session.Query<KeyVaultGrant>()
                     .Where(g => g.EntryId == entry.Id)
@@ -594,6 +636,14 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     throw Fail.VersionConflict(command.ExpectedVersion, grant.Version, "key_vault_grant");
                 if (grant.Status == KeyVaultGrantStatuses.Revoked)
                     throw Fail.InvalidTransition("The grant is already revoked.");
+
+                var grantRevokeSecretRows = context.Session.QueryNoTracking<KeyVaultSecretField>()
+                    .Where(item => item.EntryId == entry.Id)
+                    .ToDictionary(item => item.FieldKey, StringComparer.Ordinal);
+                KeyVaultSanitizer.RejectSecretInMetadata(
+                    ReadExistingPlaintextsBestEffort(entry, grantRevokeSecretRows),
+                    noteOrReason: command.Reason,
+                    noteFieldName: "reason");
 
                 grant.Revoke(context.Now);
                 RevokeActiveLeases(context.Session, entry.Id, grant.Id, "grant_revoked", context.Now,
@@ -776,12 +826,20 @@ public sealed partial class KeyVaultService : IKeyVaultService
             .ToList()
             .Where(g => g.ExpiresAt is null || g.ExpiresAt > now)
             .ToList();
-        var grantsByEntry = activeGrants.GroupBy(g => g.EntryId)
+        var entriesWithAnyAgentGrant = activeGrants
+            .Select(g => g.EntryId)
+            .ToHashSet();
+        var grantsByEntry = activeGrants
+            .Where(g => GrantMatchesSessionScope(g, caller.Project?.Id, caller.EffectiveBranchId))
+            .GroupBy(g => g.EntryId)
             .ToDictionary(g => g.Key, g => g.ToArray());
 
         var visible = entries.Where(entry =>
-                (entry.OwnerKind == KeyVaultOwnerKinds.Agent && entry.OwnerAgentId == caller.Agent.Id) ||
-                grantsByEntry.ContainsKey(entry.Id))
+                IsEntryVisibleToFriend(
+                    entry,
+                    caller,
+                    entriesWithAnyAgentGrant.Contains(entry.Id),
+                    grantsByEntry.ContainsKey(entry.Id)))
             .ToList();
 
         // Metadata listing is strictly NOT usage: audit only metadata_read, zero UsageLog/in_use records.
@@ -809,7 +867,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
         }
 
         var agentNames = LoadAgentNames(session, visible.Select(e => e.OwnerAgentId).Append(caller.Agent.Id));
-        var projectNames = LoadProjectNames(session, activeGrants.Select(g => g.ProjectId));
+        var projectNames = LoadProjectNames(session, grantsByEntry.Values.SelectMany(g => g).Select(g => g.ProjectId));
         var catalog = new KeyVaultFriendCatalogView
         {
             Consumers = ConsumerViews(),
@@ -846,14 +904,16 @@ public sealed partial class KeyVaultService : IKeyVaultService
         var entry = session.QueryNoTracking<KeyVaultEntry>()
             .SingleOrDefault(item => item.Id == entryId && item.DeletedAt == null)
             ?? throw Fail.NotFound("Key vault entry");
-        var grants = session.QueryNoTracking<KeyVaultGrant>()
+        var allEntryGrants = session.QueryNoTracking<KeyVaultGrant>()
             .Where(g => g.EntryId == entry.Id && g.AgentId == caller.Agent.Id && g.Status == KeyVaultGrantStatuses.Active)
             .ToList()
             .Where(g => g.ExpiresAt is null || g.ExpiresAt > now)
             .ToArray();
+        var grants = allEntryGrants
+            .Where(g => GrantMatchesSessionScope(g, caller.Project?.Id, caller.EffectiveBranchId))
+            .ToArray();
 
-        var isOwner = entry.OwnerKind == KeyVaultOwnerKinds.Agent && entry.OwnerAgentId == caller.Agent.Id;
-        if (!isOwner && grants.Length == 0)
+        if (!IsEntryVisibleToFriend(entry, caller, allEntryGrants.Length > 0, grants.Length > 0))
             throw Fail.NotFound("Key vault entry");
 
         // Record immutable metadata_read audit; never emits KeyVaultUsageLog or active lease.
@@ -945,10 +1005,22 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     throw hasGrant
                         ? Fail.Forbidden("Friends may only maintain metadata of entries they created.")
                         : Fail.NotFound("Key vault entry");
+                if (entry.CreatedInProjectId is not null)
+                    caller = RequireFriendCaller(context.Session, context.Principal, entry.CreatedInProjectId, entry.CreatedInBranchId);
                 if (entry.Status == KeyVaultEntryStatuses.Revoked)
                     throw new BusinessException(BusinessErrorCodes.KeyVaultCredentialRevoked, "Cannot update a revoked entry.");
                 if (command.ExpectedVersion != entry.Version)
                     throw Fail.VersionConflict(command.ExpectedVersion, entry.Version, "key_vault_entry");
+
+                var secretRows = context.Session.QueryNoTracking<KeyVaultSecretField>()
+                    .Where(item => item.EntryId == entry.Id)
+                    .ToDictionary(item => item.FieldKey, StringComparer.Ordinal);
+                KeyVaultSanitizer.RejectSecretInMetadata(
+                    ReadExistingPlaintextsBestEffort(entry, secretRows),
+                    command.DisplayName,
+                    command.AccountLabel,
+                    command.Description,
+                    command.AllowedPurposes);
 
                 var displayName = KeyVaultSanitizer.ValidateDisplayName(command.DisplayName);
                 var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(command.AccountLabel);
@@ -976,7 +1048,8 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     status: entry.Status,
                     occurredAt: context.Now));
 
-                return Task.FromResult(BuildFriendEntryView(context.Session, entry, caller.Agent.Id, context.Now));
+                return Task.FromResult(BuildFriendEntryView(context.Session, entry, caller.Agent.Id, context.Now,
+                    caller.Project?.Id, caller.EffectiveBranchId));
             },
             cancellationToken: cancellationToken,
             authorize: context =>
@@ -1007,10 +1080,20 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     ?? throw Fail.NotFound("Key vault entry");
                 if (entry.OwnerKind != KeyVaultOwnerKinds.Agent || entry.OwnerAgentId != caller.Agent.Id)
                     throw Fail.NotFound("Key vault entry");
+                if (entry.CreatedInProjectId is not null)
+                    caller = RequireFriendCaller(context.Session, context.Principal, entry.CreatedInProjectId, entry.CreatedInBranchId);
                 if (entry.Status != KeyVaultEntryStatuses.PendingApproval)
                     throw Fail.Forbidden("Only pending entries created by this friend may be withdrawn by the friend.");
                 if (command.ExpectedVersion != entry.Version)
                     throw Fail.VersionConflict(command.ExpectedVersion, entry.Version, "key_vault_entry");
+
+                var secretRows = context.Session.QueryNoTracking<KeyVaultSecretField>()
+                    .Where(item => item.EntryId == entry.Id)
+                    .ToDictionary(item => item.FieldKey, StringComparer.Ordinal);
+                KeyVaultSanitizer.RejectSecretInMetadata(
+                    ReadExistingPlaintextsBestEffort(entry, secretRows),
+                    noteOrReason: command.Reason,
+                    noteFieldName: "reason");
 
                 entry.Revoke(context.Now);
                 var note = KeyVaultSanitizer.SanitizeNote(command.Reason);
@@ -1034,7 +1117,8 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     status: entry.Status,
                     occurredAt: context.Now));
 
-                return Task.FromResult(BuildFriendEntryView(context.Session, entry, caller.Agent.Id, context.Now));
+                return Task.FromResult(BuildFriendEntryView(context.Session, entry, caller.Agent.Id, context.Now,
+                    caller.Project?.Id, caller.EffectiveBranchId));
             },
             cancellationToken: cancellationToken,
             authorize: context =>
@@ -1063,6 +1147,13 @@ public sealed partial class KeyVaultService : IKeyVaultService
     {
         if (command is null) throw Fail.Validation("A Key Vault entry payload is required.");
         if (command.Credentials is null) throw Fail.Validation("credentials are required.", "credentials");
+
+        KeyVaultSanitizer.RejectSecretInMetadata(
+            ExtractDraftPlaintexts(command.Credentials),
+            command.DisplayName,
+            command.AccountLabel,
+            command.Description,
+            command.AllowedPurposes);
 
         var existingCount = session.Query<KeyVaultEntry>().Count(e => e.DeletedAt == null);
         if (existingCount >= KeyVaultContract.MaxEntriesPerTenant)
@@ -1142,7 +1233,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
 
         return actorKind == KeyVaultOwnerKinds.User
             ? BuildAdminEntryView(session, entry, now)
-            : BuildFriendEntryView(session, entry, ownerAgentId!.Value, now);
+            : BuildFriendEntryView(session, entry, ownerAgentId!.Value, now, createdInProjectId, createdInBranchId);
     }
 
     private bool ApplySecretEdits(
@@ -1349,8 +1440,9 @@ public sealed partial class KeyVaultService : IKeyVaultService
         }
     }
 
-    private static IReadOnlyList<string> ExtractDraftPlaintexts(KeyVaultCredentialsDraft draft)
+    private static IReadOnlyList<string> ExtractDraftPlaintexts(KeyVaultCredentialsDraft? draft)
     {
+        if (draft is null) return Array.Empty<string>();
         var list = new List<string>(4);
         if (!string.IsNullOrEmpty(draft.Token?.Value)) list.Add(draft.Token.Value);
         if (!string.IsNullOrEmpty(draft.ApiKey?.Value)) list.Add(draft.ApiKey.Value);
@@ -1359,7 +1451,70 @@ public sealed partial class KeyVaultService : IKeyVaultService
         return list;
     }
 
-    private sealed record FriendCallerContext(Agent Agent, Connector Connector, Project? Project, ProjectMember? Member);
+    private IReadOnlyList<string> ReadExistingPlaintextsBestEffort(
+        KeyVaultEntry entry,
+        IReadOnlyDictionary<string, KeyVaultSecretField> rows)
+    {
+        if (entry.SecretHealth == KeyVaultSecretHealthStates.Unreadable)
+            return Array.Empty<string>();
+
+        var result = new List<string>(rows.Count);
+        foreach (var row in rows.Values)
+        {
+            if (row.SecretVersion != entry.SecretVersion) continue;
+            try
+            {
+                var value = secretProtector.Unprotect(entry.Id, row.SecretVersion, row.FieldKey, row.Ciphertext);
+                if (!string.IsNullOrEmpty(value)) result.Add(value);
+            }
+            catch (Exception ex) when (ex is KeyVaultSecretException or CryptographicException or IOException or UnauthorizedAccessException)
+            {
+                // Best-effort scan: never block admin cleanup/rotation when an old ciphertext is unreadable.
+            }
+        }
+        return result;
+    }
+
+    private static bool GrantMatchesSessionScope(KeyVaultGrant grant, Guid? sessionProjectId, Guid? sessionBranchId) =>
+        grant.ScopeKind switch
+        {
+            KeyVaultScopeKinds.AnyAuthorizedSession => true,
+            KeyVaultScopeKinds.Project => sessionProjectId is { } pid && grant.ProjectId == pid,
+            KeyVaultScopeKinds.Branch => sessionProjectId is { } pid && grant.ProjectId == pid &&
+                                         sessionBranchId is { } bid && grant.BranchId == bid,
+            _ => false
+        };
+
+    private static bool OriginMatchesSessionScope(KeyVaultEntry entry, Guid? sessionProjectId, Guid? sessionBranchId)
+    {
+        if (entry.CreatedInProjectId is { } originProjectId)
+        {
+            if (sessionProjectId != originProjectId) return false;
+            if (entry.CreatedInBranchId is { } originBranchId && sessionBranchId != originBranchId)
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsEntryVisibleToFriend(
+        KeyVaultEntry entry,
+        FriendCallerContext caller,
+        bool hasAnyAgentGrant,
+        bool hasMatchingGrant)
+    {
+        if (hasMatchingGrant) return true;
+        var isOwner = entry.OwnerKind == KeyVaultOwnerKinds.Agent && entry.OwnerAgentId == caller.Agent.Id;
+        if (!isOwner) return false;
+        if (hasAnyAgentGrant) return false;
+        return OriginMatchesSessionScope(entry, caller.Project?.Id, caller.EffectiveBranchId);
+    }
+
+    private sealed record FriendCallerContext(
+        Agent Agent,
+        Connector Connector,
+        Project? Project,
+        ProjectMember? Member,
+        Guid? EffectiveBranchId);
 
     private static FriendCallerContext RequireFriendCaller(
         IDataSession session,
@@ -1382,49 +1537,121 @@ public sealed partial class KeyVaultService : IKeyVaultService
         if (!connector.IsActive)
             throw Fail.Forbidden("The connector has been revoked.");
 
+        var cloneBranch = session.QueryNoTracking<FriendCloneState>()
+            .Where(c => c.AgentId == agentId)
+            .Select(c => (Guid?)c.BranchId)
+            .SingleOrDefault();
+
         Project? project = null;
         ProjectMember? member = null;
+        Guid? effectiveBranch = null;
         if (projectId is { } pid)
         {
             if (pid == Guid.Empty) throw Fail.Validation("project_id must be a valid UUID.", "project_id");
+            if (branchId is { } explicitBranch && explicitBranch == Guid.Empty)
+                throw Fail.Validation("branch_id must be a valid UUID.", "branch_id");
             if (!principal.CanAccess(pid))
                 throw Fail.NotFound("Project");
             project = session.QueryNoTracking<Project>().SingleOrDefault(p => p.Id == pid && p.ArchivedAt == null)
                 ?? throw Fail.NotFound("Project");
             if (project.TeamId != agent.TeamId)
                 throw Fail.NotFound("Project");
+            if (!project.HasActiveBranch || project.ActiveBranchId == Guid.Empty)
+                throw Fail.Forbidden("This project does not have an active conversation branch.");
             member = session.QueryNoTracking<ProjectMember>().SingleOrDefault(m => m.ProjectId == pid && m.AgentId == agentId)
                 ?? throw Fail.Forbidden("Only a current conversation member may use Key Vault in this project.");
 
-            var cloneBranch = session.QueryNoTracking<FriendCloneState>()
-                .Where(c => c.AgentId == agentId)
-                .Select(c => (Guid?)c.BranchId)
-                .SingleOrDefault();
+            if (member.ParticipationConnectorId is { } selected && selected != connectorId)
+                throw Fail.Forbidden("This connector is not the selected participation connector for this conversation member.");
+
             var scopedBranch = member.ScopeBranchId ?? cloneBranch;
             if (scopedBranch is { } scope && branchId is { } requested && requested != scope)
                 throw Fail.Forbidden("This friend is not visible in the requested branch.");
 
-            var effectiveBranch = branchId ?? scopedBranch;
+            if (branchId is null && member.ParticipationConnectorId is not null && !BranchSessions.HasCurrentBinding(member))
+                throw Fail.Forbidden("This friend does not have an active branch binding in this project.");
+
+            effectiveBranch = branchId ?? scopedBranch ?? project.ActiveBranchId;
             if (effectiveBranch is { } bid)
             {
                 if (bid == Guid.Empty) throw Fail.Validation("branch_id must be a valid UUID.", "branch_id");
                 _ = session.QueryNoTracking<ConversationBranch>()
                     .SingleOrDefault(b => b.BranchId == bid && b.ProjectId == pid && b.DeletedAt == null)
                     ?? throw Fail.NotFound("Branch");
-                if (member.ParticipationConnectorId == connectorId)
+
+                var route = BranchSessions.Find(session, member, project, bid);
+                if (member.ParticipationConnectorId is not null)
                 {
-                    var route = BranchSessions.Find(session, member, project, bid);
                     if (route is null || !BranchSessions.IsOpen(route))
                         throw Fail.Forbidden("No active branch session is open for this connector.");
                 }
+                else if (route is not null && !BranchSessions.IsOpen(route))
+                {
+                    throw Fail.Forbidden("The branch session is closed for this connector.");
+                }
             }
         }
-        else if (branchId is not null)
+        else
         {
-            throw Fail.Validation("project_id is required when branch_id is specified.", "project_id");
+            if (branchId is not null)
+                throw Fail.Validation("project_id is required when branch_id is specified.", "project_id");
+            if (!HasAnyValidSession(session, principal, agent, connector, cloneBranch))
+                throw Fail.Forbidden("No active authorized session is available for this connector.");
         }
 
-        return new FriendCallerContext(agent, connector, project, member);
+        return new FriendCallerContext(agent, connector, project, member, effectiveBranch);
+    }
+
+    private static bool HasAnyValidSession(
+        IDataSession session,
+        ExecutionPrincipal principal,
+        Agent agent,
+        Connector connector,
+        Guid? cloneBranch)
+    {
+        var memberships = session.QueryNoTracking<ProjectMember>()
+            .Where(m => m.AgentId == agent.Id)
+            .ToList();
+        if (memberships.Count == 0) return false;
+
+        var candidateProjectIds = memberships
+            .Select(m => m.ProjectId)
+            .Distinct()
+            .Where(principal.CanAccess)
+            .ToArray();
+        if (candidateProjectIds.Length == 0) return false;
+
+        var projects = session.QueryNoTracking<Project>()
+            .Where(p => candidateProjectIds.Contains(p.Id) && p.ArchivedAt == null && p.TeamId == agent.TeamId && p.ActiveBranchId != Guid.Empty)
+            .ToDictionary(p => p.Id);
+
+        foreach (var member in memberships)
+        {
+            if (!projects.TryGetValue(member.ProjectId, out var project)) continue;
+            if (member.ParticipationConnectorId is { } selected && selected != connector.Id) continue;
+
+            var targetBranch = member.ScopeBranchId ?? cloneBranch ?? project.ActiveBranchId;
+            if (targetBranch == Guid.Empty) continue;
+
+            var branchExists = session.QueryNoTracking<ConversationBranch>()
+                .Any(b => b.BranchId == targetBranch && b.ProjectId == project.Id && b.DeletedAt == null);
+            if (!branchExists) continue;
+
+            var route = BranchSessions.Find(session, member, project, targetBranch);
+            if (member.ParticipationConnectorId is not null)
+            {
+                if (!BranchSessions.HasCurrentBinding(member) || route is null || !BranchSessions.IsOpen(route))
+                    continue;
+            }
+            else if (route is not null && !BranchSessions.IsOpen(route))
+            {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
     }
 
     private KeyVaultEntryView BuildAdminEntryView(IDataSession session, KeyVaultEntry entry, DateTimeOffset now)
@@ -1443,12 +1670,18 @@ public sealed partial class KeyVaultService : IKeyVaultService
         return ToEntryView(entry, grants, activeCount, agentNames, projectNames, now);
     }
 
-    private KeyVaultEntryView BuildFriendEntryView(IDataSession session, KeyVaultEntry entry, Guid agentId, DateTimeOffset now)
+    private KeyVaultEntryView BuildFriendEntryView(
+        IDataSession session,
+        KeyVaultEntry entry,
+        Guid agentId,
+        DateTimeOffset now,
+        Guid? sessionProjectId = null,
+        Guid? sessionBranchId = null)
     {
         var grants = session.Query<KeyVaultGrant>()
             .Where(g => g.EntryId == entry.Id && g.AgentId == agentId && g.Status == KeyVaultGrantStatuses.Active)
             .ToList()
-            .Where(g => g.ExpiresAt is null || g.ExpiresAt > now)
+            .Where(g => (g.ExpiresAt is null || g.ExpiresAt > now) && GrantMatchesSessionScope(g, sessionProjectId, sessionBranchId))
             .ToArray();
         var agentNames = LoadAgentNames(session, new[] { entry.OwnerAgentId, (Guid?)agentId });
         var projectNames = LoadProjectNames(session, grants.Select(g => g.ProjectId));

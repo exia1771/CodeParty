@@ -51,6 +51,15 @@ public sealed partial class KeyVaultService
                 }
 
                 usage.MarkRevoked("lease_revoked", context.Now);
+                var existingRows = context.Session.QueryNoTracking<KeyVaultSecretField>()
+                    .Where(f => f.EntryId == usage.EntryId)
+                    .ToDictionary(f => f.FieldKey, StringComparer.Ordinal);
+                var existingEntry = context.Session.QueryNoTracking<KeyVaultEntry>()
+                    .SingleOrDefault(e => e.Id == usage.EntryId && e.DeletedAt == null);
+                var knownSecrets = existingEntry is null
+                    ? Array.Empty<string>()
+                    : ReadExistingPlaintextsBestEffort(existingEntry, existingRows);
+                KeyVaultSanitizer.RejectSecretInMetadata(knownSecrets, noteOrReason: command?.Reason, noteFieldName: "reason");
                 var note = KeyVaultSanitizer.SanitizeNote(command?.Reason);
                 context.Session.Add(KeyVaultAuditLog.Create(
                     Guid.NewGuid(),
@@ -114,8 +123,12 @@ public sealed partial class KeyVaultService
         Guid? projectId = request.ProjectId;
         Guid? branchId = request.BranchId;
         string? noteSanitized = null;
+        string? safeSummary = null;
         IKeyVaultConsumer? consumer = null;
         KeyVaultResolvedSecret? resolvedSecret = null;
+
+        // Reject obvious secret patterns in request.Note prior to opening/committing any audit state.
+        KeyVaultSanitizer.RejectSecretInMetadata(Array.Empty<string?>(), noteOrReason: request.Note);
 
         // Transaction 1: expire stale leases, validate caller/entry/grant/consumer, decrypt inside memory, record in_use.
         await using (var session = await sessions.BeginWriteAsync(cancellationToken))
@@ -125,6 +138,7 @@ public sealed partial class KeyVaultService
             agentId = caller.Agent.Id;
             agentNameSnapshot = caller.Agent.Name;
             membershipId = caller.Member?.MembershipId;
+            branchId = caller.EffectiveBranchId;
 
             var entry = session.Query<KeyVaultEntry>()
                 .SingleOrDefault(e => e.Id == request.EntryId && e.DeletedAt == null)
@@ -137,7 +151,7 @@ public sealed partial class KeyVaultService
                 !consumer.Descriptor.SupportedKinds.Contains(entry.Kind, StringComparer.Ordinal))
             {
                 await PersistDeniedAsync(session, entry, caller, membershipId, grantId: null, consumerKey, purpose,
-                    request.BranchId, request.NativeSessionRef, noteSanitized, "no_registered_consumer", startedAt, cancellationToken);
+                    branchId, request.NativeSessionRef, noteSanitized, "no_registered_consumer", startedAt, cancellationToken);
                 throw new BusinessException(BusinessErrorCodes.KeyVaultConsumerUnavailable,
                     "No verified Hub consumer integration supports this credential operation.");
             }
@@ -146,7 +160,7 @@ public sealed partial class KeyVaultService
                 !consumer.Descriptor.SupportedPurposes.Contains(purpose, StringComparer.Ordinal))
             {
                 await PersistDeniedAsync(session, entry, caller, membershipId, grantId: null, consumerKey, purpose,
-                    request.BranchId, request.NativeSessionRef, noteSanitized, "purpose_unsupported_by_consumer", startedAt, cancellationToken);
+                    branchId, request.NativeSessionRef, noteSanitized, "purpose_unsupported_by_consumer", startedAt, cancellationToken);
                 throw new BusinessException(BusinessErrorCodes.KeyVaultGrantRequired,
                     "The requested purpose is not supported by this consumer.");
             }
@@ -154,7 +168,7 @@ public sealed partial class KeyVaultService
             if (entry.Status == KeyVaultEntryStatuses.Revoked)
             {
                 await PersistDeniedAsync(session, entry, caller, membershipId, grantId: null, consumerKey, purpose,
-                    request.BranchId, request.NativeSessionRef, noteSanitized, "entry_revoked", startedAt, cancellationToken);
+                    branchId, request.NativeSessionRef, noteSanitized, "entry_revoked", startedAt, cancellationToken);
                 throw new BusinessException(BusinessErrorCodes.KeyVaultCredentialRevoked,
                     "The Key Vault entry has been revoked.");
             }
@@ -162,7 +176,7 @@ public sealed partial class KeyVaultService
             if (entry.Status != KeyVaultEntryStatuses.Active)
             {
                 await PersistDeniedAsync(session, entry, caller, membershipId, grantId: null, consumerKey, purpose,
-                    request.BranchId, request.NativeSessionRef, noteSanitized, "entry_pending_approval", startedAt, cancellationToken);
+                    branchId, request.NativeSessionRef, noteSanitized, "entry_pending_approval", startedAt, cancellationToken);
                 throw new BusinessException(BusinessErrorCodes.KeyVaultGrantRequired,
                     "The Key Vault entry has not been approved by the user.");
             }
@@ -170,11 +184,11 @@ public sealed partial class KeyVaultService
             var candidateGrants = session.Query<KeyVaultGrant>()
                 .Where(g => g.EntryId == entry.Id && g.AgentId == agentId)
                 .ToList();
-            var (matchedGrant, denialCode) = MatchGrant(candidateGrants, consumerKey, purpose, request.ProjectId, request.BranchId, startedAt);
+            var (matchedGrant, denialCode) = MatchGrant(candidateGrants, consumerKey, purpose, caller.Project?.Id, caller.EffectiveBranchId, startedAt);
             if (matchedGrant is null)
             {
                 await PersistDeniedAsync(session, entry, caller, membershipId, candidateGrants.FirstOrDefault()?.Id,
-                    consumerKey, purpose, request.BranchId, request.NativeSessionRef, noteSanitized, denialCode, startedAt, cancellationToken);
+                    consumerKey, purpose, branchId, request.NativeSessionRef, noteSanitized, denialCode, startedAt, cancellationToken);
                 throw new BusinessException(BusinessErrorCodes.KeyVaultGrantRequired,
                     "You do not hold a valid authorization grant for this Key Vault credential, purpose, and scope.");
             }
@@ -194,14 +208,14 @@ public sealed partial class KeyVaultService
                 var failedUsage = KeyVaultUsageLog.StartInUse(
                     usageId, entry.Id, entry.DisplayName, entry.Kind, matchedGrant.Id, entry.SecretVersion,
                     consumerKey, agentId, agentNameSnapshot, membershipId, connectorId,
-                    request.ProjectId, caller.Project?.Name, request.BranchId, request.NativeSessionRef,
+                    request.ProjectId, caller.Project?.Name, branchId, request.NativeSessionRef,
                     purpose, noteSanitized, startedAt, expiresAt);
                 failedUsage.MarkFailed("secret_unreadable", startedAt);
                 session.Add(failedUsage);
                 session.Add(KeyVaultAuditLog.Create(
                     Guid.NewGuid(), entry.Id, entry.DisplayName, matchedGrant.Id, usageId,
                     KeyVaultAuditActions.UsageFailed, KeyVaultOwnerKinds.Agent, agentId, agentNameSnapshot,
-                    agentId, agentNameSnapshot, request.ProjectId, request.BranchId, purpose,
+                    agentId, agentNameSnapshot, request.ProjectId, branchId, purpose,
                     $"Credential consumption failed for '{agentNameSnapshot}': stored secret is unreadable.",
                     noteSanitized, KeyVaultUsageStatuses.Failed, startedAt));
                 await session.SaveChangesAsync(cancellationToken);
@@ -209,16 +223,28 @@ public sealed partial class KeyVaultService
                 throw;
             }
 
+            try
+            {
+                KeyVaultSanitizer.RejectSecretInMetadata(
+                    resolvedSecret,
+                    noteOrReason: request.Note);
+            }
+            catch
+            {
+                resolvedSecret.Dispose();
+                throw;
+            }
+
             var inUse = KeyVaultUsageLog.StartInUse(
                 usageId, entry.Id, entry.DisplayName, entry.Kind, matchedGrant.Id, entry.SecretVersion,
                 consumerKey, agentId, agentNameSnapshot, membershipId, connectorId,
-                request.ProjectId, caller.Project?.Name, request.BranchId, request.NativeSessionRef,
+                request.ProjectId, caller.Project?.Name, branchId, request.NativeSessionRef,
                 purpose, noteSanitized, startedAt, expiresAt);
             session.Add(inUse);
             session.Add(KeyVaultAuditLog.Create(
                 Guid.NewGuid(), entry.Id, entry.DisplayName, matchedGrant.Id, usageId,
                 KeyVaultAuditActions.UsageStarted, KeyVaultOwnerKinds.Agent, agentId, agentNameSnapshot,
-                agentId, agentNameSnapshot, request.ProjectId, request.BranchId, purpose,
+                agentId, agentNameSnapshot, request.ProjectId, branchId, purpose,
                 $"Friend '{agentNameSnapshot}' started Key Vault consumption via '{consumerKey}' for '{purpose}'.",
                 noteSanitized, KeyVaultUsageStatuses.InUse, startedAt));
 
@@ -248,6 +274,7 @@ public sealed partial class KeyVaultService
                 ExpiresAt = expiresAt
             };
             outcome = await consumer!.ExecuteAsync(resolvedSecret!, execContext, cancellationToken);
+            safeSummary = KeyVaultSanitizer.SanitizeNote(outcome?.SafeSummary, resolvedSecret);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -274,7 +301,7 @@ public sealed partial class KeyVaultService
             UsageId = usageId,
             Status = finalStatus,
             OutcomeCode = finalCode,
-            SafeSummary = KeyVaultSanitizer.SanitizeNote(outcome?.SafeSummary),
+            SafeSummary = safeSummary,
             StartedAt = startedAt,
             CompletedAt = completedAt
         };

@@ -248,12 +248,27 @@ public sealed class KeyVaultTests : IAsyncLifetime
             Assert.All(fields, f => Assert.DoesNotContain(SyntheticPassword, f.Ciphertext, StringComparison.Ordinal));
         }
 
+        // Rotating with a secret pattern in Note is rejected with ValidationError without echoing the secret.
+        var rejectedRotate = await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.RotateKeyVaultEntryAsync(upCreated.EntryId, new RotateKeyVaultEntryCommand
+        {
+            ExpectedVersion = upCreated.Version,
+            ExpectedSecretVersion = upCreated.SecretVersion,
+            Note = "Quarterly rotation Authorization: Bearer SECRET_SHOULD_SCRUB_ABC",
+            Credentials = new()
+            {
+                Username = new() { Action = KeyVaultSecretActions.Keep },
+                Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticRotatedPassword }
+            }
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, rejectedRotate.Code);
+        Assert.DoesNotContain("SECRET_SHOULD_SCRUB_ABC", rejectedRotate.Message, StringComparison.OrdinalIgnoreCase);
+
         // Rotating password while keeping username re-wraps username ciphertext under secret_version=2 cleanly.
         var rotated = (await admin.RotateKeyVaultEntryAsync(upCreated.EntryId, new RotateKeyVaultEntryCommand
         {
             ExpectedVersion = upCreated.Version,
             ExpectedSecretVersion = upCreated.SecretVersion,
-            Note = "Quarterly rotation Authorization: Bearer SECRET_SHOULD_SCRUB_ABC",
+            Note = "Quarterly rotation",
             Credentials = new()
             {
                 Username = new() { Action = KeyVaultSecretActions.Keep },
@@ -290,7 +305,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
         Assert.Contains(audit.Items, a => a.Action == KeyVaultAuditActions.EntryDeleted);
         var rotateAudit = Assert.Single(audit.Items, a => a.Action == KeyVaultAuditActions.EntryRotated);
         Assert.DoesNotContain("SECRET_SHOULD_SCRUB_ABC", rotateAudit.SanitizedNote ?? string.Empty, StringComparison.Ordinal);
-        Assert.Contains("[REDACTED]", rotateAudit.SanitizedNote ?? string.Empty, StringComparison.Ordinal);
+        Assert.Equal("Quarterly rotation", rotateAudit.SanitizedNote);
 
         // Corrupt key file scenario: catalog listing still succeeds without decrypting, while consumption fails with Unreadable and rotation recovers.
         var consumer = new TestKeyVaultConsumer();
@@ -410,16 +425,28 @@ public sealed class KeyVaultTests : IAsyncLifetime
         Assert.Equal(created.Result.CommandId, replayed.Result!.CommandId);
 
         // Another friend cannot list or inspect ungranted entries created by Developer.
-        var revList = await GetDataAsync<KeyVaultFriendCatalogView>(revHttp, "/api/v1/key-vault/entries");
+        var revList = await GetDataAsync<KeyVaultFriendCatalogView>(revHttp,
+            $"/api/v1/key-vault/entries?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}");
         Assert.NotNull(revList);
         Assert.Empty(revList.Entries);
-        var revGet = await revHttp.GetAsync($"/api/v1/key-vault/entries/{entry.EntryId}");
+        var revGet = await revHttp.GetAsync($"/api/v1/key-vault/entries/{entry.EntryId}?project_id={world.Project.ProjectId}");
         Assert.Equal(HttpStatusCode.NotFound, revGet.StatusCode);
 
-        // Developer can list & inspect own metadata (records metadata_read audit, ZERO UsageLogs / active leases).
-        var devList = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp, "/api/v1/key-vault/entries");
+        // Pending entries bound to an origin project/branch stay hidden outside that session context.
+        var devUnscopedList = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp, "/api/v1/key-vault/entries");
+        Assert.NotNull(devUnscopedList);
+        Assert.Empty(devUnscopedList.Entries);
+        using (var devUnscopedGet = await devHttp.GetAsync($"/api/v1/key-vault/entries/{entry.EntryId}"))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, devUnscopedGet.StatusCode);
+        }
+
+        // Developer can list & inspect own metadata in matching project/branch context (records metadata_read audit, ZERO UsageLogs / active leases).
+        var devList = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp,
+            $"/api/v1/key-vault/entries?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}");
         Assert.Single(devList!.Entries);
-        var devGet = await GetDataAsync<KeyVaultEntryView>(devHttp, $"/api/v1/key-vault/entries/{entry.EntryId}");
+        var devGet = await GetDataAsync<KeyVaultEntryView>(devHttp,
+            $"/api/v1/key-vault/entries/{entry.EntryId}?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}");
         Assert.Equal(entry.EntryId, devGet!.EntryId);
 
         var usageAfterRead = await Admin.GetKeyVaultUsageHistoryAsync(new KeyVaultAuditQuery { EntryId = entry.EntryId });
@@ -534,8 +561,8 @@ public sealed class KeyVaultTests : IAsyncLifetime
                 Assert.Equal(BusinessErrorCodes.KeyVaultGrantRequired, err.Code);
             }
 
-            // Grant Developer strictly for project + mainBranch + purpose=ci_sync.
-            var withGrant = (await admin.SaveKeyVaultGrantAsync(entry.EntryId, new SaveKeyVaultGrantCommand
+            // Grant note containing secret pattern is rejected cleanly before storage/audit.
+            var badGrant = await Assert.ThrowsAsync<BusinessException>(() => admin.SaveKeyVaultGrantAsync(entry.EntryId, new SaveKeyVaultGrantCommand
             {
                 AgentId = world.Developer.Agent.AgentId,
                 ScopeKind = KeyVaultScopeKinds.Branch,
@@ -545,10 +572,24 @@ public sealed class KeyVaultTests : IAsyncLifetime
                 ConsumerKey = "test_consumer",
                 Note = "Allowed for CI Authorization: Bearer IGNORE_SECRET_123",
                 ExpiresAt = execFixture.Clock.UtcNow.AddHours(1)
+            }, execFixture.Options()));
+            Assert.Equal(BusinessErrorCodes.ValidationError, badGrant.Code);
+            Assert.DoesNotContain("IGNORE_SECRET_123", badGrant.Message, StringComparison.OrdinalIgnoreCase);
+
+            // Grant Developer strictly for project + mainBranch + purpose=ci_sync.
+            var withGrant = (await admin.SaveKeyVaultGrantAsync(entry.EntryId, new SaveKeyVaultGrantCommand
+            {
+                AgentId = world.Developer.Agent.AgentId,
+                ScopeKind = KeyVaultScopeKinds.Branch,
+                ProjectId = projectId,
+                BranchId = mainBranchId,
+                AllowedPurposes = ["ci_sync"],
+                ConsumerKey = "test_consumer",
+                Note = "Allowed for CI",
+                ExpiresAt = execFixture.Clock.UtcNow.AddHours(1)
             }, execFixture.Options())).Data;
             var grant = Assert.Single(withGrant.Grants);
-            Assert.Contains("[REDACTED]", grant.Note ?? string.Empty, StringComparison.Ordinal);
-            Assert.DoesNotContain("IGNORE_SECRET_123", grant.Note ?? string.Empty, StringComparison.Ordinal);
+            Assert.Equal("Allowed for CI", grant.Note);
 
             // 2. Denied for wrong branch, wrong purpose, and ungranted Reviewer.
             using (accessor.Push(devPrincipal))
@@ -701,6 +742,487 @@ public sealed class KeyVaultTests : IAsyncLifetime
         {
             await execFixture.DisposeAsync();
         }
+    }
+
+    [Fact]
+    public async Task Metadata_reads_enforce_grant_and_origin_project_and_branch_scopes()
+    {
+        var world = await fixture.CreateWorldAsync();
+        var p1 = world.Project.ProjectId;
+        var b1 = world.Project.ActiveBranchId!.Value;
+        var p1Branches = await fixture.GetService<IQueryService>().GetConversationBranchesAsync(p1);
+        var branchesP1 = (await Admin.CreateConversationBranchAsync(p1, new HarnessHub.Contracts.Branches.CreateConversationBranchCommand
+        {
+            ExpectedBranchRevision = p1Branches.BranchRevision,
+            ExpectedActiveBranchId = b1,
+            CreateOnly = true,
+            Title = "Feature Branch B2"
+        }, fixture.Options())).Data;
+        var b2 = branchesP1.Branches.Single(b => b.BranchId != b1).BranchId;
+
+        var p2Result = (await Admin.CreateProjectAsync(
+            world.Team.TeamId,
+            new CreateProjectCommand
+            {
+                Name = "Secondary Project " + Guid.NewGuid().ToString("N")[..6],
+                DefaultBranch = "main",
+                MemberAgentIds = [world.Developer.Agent.AgentId]
+            },
+            fixture.Options())).Data;
+        var p2 = p2Result.ProjectId;
+        var bP2 = p2Result.ActiveBranchId!.Value;
+
+        // Issue a connector spanning both P1 and P2 for Developer.
+        var devMultiConn = (await Admin.CreateConnectorAsync(world.Developer.Agent.AgentId, new CreateConnectorCommand
+        {
+            EntryType = "http",
+            Capabilities = ["http"],
+            ProjectAllowlist = [p1, p2],
+            HarnessName = "kv-scope-test",
+            HarnessVersion = "1.0"
+        }, fixture.Options())).Data;
+        var devMultiToken = (await Admin.IssueAccessTokenAsync(devMultiConn.ConnectorId, new IssueAccessTokenCommand(), fixture.Options())).Data.Token!;
+        using var devHttp = fixture.CreateClient(devMultiToken);
+
+        async Task<KeyVaultEntryView> CreateAdminSecret(string name) =>
+            (await Admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+            {
+                DisplayName = name,
+                Kind = KeyVaultCredentialKinds.Token,
+                AllowedPurposes = ["ci_sync"],
+                Credentials = new() { Token = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticToken + "-" + name } }
+            }, fixture.Options())).Data;
+
+        var eAny = await CreateAdminSecret("E-Any");
+        await Admin.SaveKeyVaultGrantAsync(eAny.EntryId, new SaveKeyVaultGrantCommand
+        {
+            AgentId = world.Developer.Agent.AgentId,
+            ScopeKind = KeyVaultScopeKinds.AnyAuthorizedSession,
+            AllowedPurposes = ["ci_sync"]
+        }, fixture.Options());
+
+        var eProj1 = await CreateAdminSecret("E-Proj1");
+        await Admin.SaveKeyVaultGrantAsync(eProj1.EntryId, new SaveKeyVaultGrantCommand
+        {
+            AgentId = world.Developer.Agent.AgentId,
+            ScopeKind = KeyVaultScopeKinds.Project,
+            ProjectId = p1,
+            AllowedPurposes = ["ci_sync"]
+        }, fixture.Options());
+
+        var eBranch1 = await CreateAdminSecret("E-Branch1");
+        await Admin.SaveKeyVaultGrantAsync(eBranch1.EntryId, new SaveKeyVaultGrantCommand
+        {
+            AgentId = world.Developer.Agent.AgentId,
+            ScopeKind = KeyVaultScopeKinds.Branch,
+            ProjectId = p1,
+            BranchId = b1,
+            AllowedPurposes = ["ci_sync"]
+        }, fixture.Options());
+
+        var eMulti = await CreateAdminSecret("E-Multi");
+        await Admin.SaveKeyVaultGrantAsync(eMulti.EntryId, new SaveKeyVaultGrantCommand
+        {
+            AgentId = world.Developer.Agent.AgentId,
+            ScopeKind = KeyVaultScopeKinds.Branch,
+            ProjectId = p1,
+            BranchId = b1,
+            AllowedPurposes = ["ci_sync"]
+        }, fixture.Options());
+        await Admin.SaveKeyVaultGrantAsync(eMulti.EntryId, new SaveKeyVaultGrantCommand
+        {
+            AgentId = world.Developer.Agent.AgentId,
+            ScopeKind = KeyVaultScopeKinds.Project,
+            ProjectId = p2,
+            AllowedPurposes = ["ci_sync"]
+        }, fixture.Options());
+
+        var pendingB1Resp = await PostCommandAsync<KeyVaultEntryView>(devHttp, HttpMethod.Post, "/api/v1/key-vault/entries",
+            new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "E-Pending-B1",
+                Kind = KeyVaultCredentialKinds.Token,
+                AllowedPurposes = ["ci_sync"],
+                ProjectId = p1,
+                BranchId = b1,
+                Credentials = new() { Token = new() { Action = KeyVaultSecretActions.Replace, Value = "pending-b1-secret" } }
+            }, Guid.NewGuid().ToString("N"));
+        Assert.Equal(HttpStatusCode.OK, pendingB1Resp.Status);
+        var ePendingB1 = pendingB1Resp.Result!.Data;
+
+        // 1. Omitting project_id shows only AnyAuthorizedSession (never project, branch, or origin-scoped pending entries).
+        var unscoped = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp, "/api/v1/key-vault/entries");
+        Assert.Equal([eAny.EntryId], unscoped!.Entries.Select(e => e.EntryId).ToArray());
+        foreach (var hiddenId in new[] { eProj1.EntryId, eBranch1.EntryId, eMulti.EntryId, ePendingB1.EntryId })
+        {
+            using var resp = await devHttp.GetAsync($"/api/v1/key-vault/entries/{hiddenId}");
+            Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
+        }
+
+        // 2. Session in P2 shows E-Any and E-Multi (ONLY the P2 grant!), hiding P1/B1 entries.
+        var listP2 = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp, $"/api/v1/key-vault/entries?project_id={p2}&branch_id={bP2}");
+        Assert.Equal(new[] { eAny.EntryId, eMulti.EntryId }.OrderBy(x => x), listP2!.Entries.Select(e => e.EntryId).OrderBy(x => x));
+        var multiInP2 = await GetDataAsync<KeyVaultEntryView>(devHttp, $"/api/v1/key-vault/entries/{eMulti.EntryId}?project_id={p2}&branch_id={bP2}");
+        var p2Grant = Assert.Single(multiInP2!.Grants);
+        Assert.Equal(p2, p2Grant.ProjectId);
+
+        // 3. Session in (P1, B2) shows E-Any and E-Proj1, hiding (P1, B1) grants and pending B1 entry.
+        var listP1B2 = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp, $"/api/v1/key-vault/entries?project_id={p1}&branch_id={b2}");
+        Assert.Equal(new[] { eAny.EntryId, eProj1.EntryId }.OrderBy(x => x), listP1B2!.Entries.Select(e => e.EntryId).OrderBy(x => x));
+        using (var hiddenBranchResp = await devHttp.GetAsync($"/api/v1/key-vault/entries/{eBranch1.EntryId}?project_id={p1}&branch_id={b2}"))
+            Assert.Equal(HttpStatusCode.NotFound, hiddenBranchResp.StatusCode);
+        using (var hiddenPendingResp = await devHttp.GetAsync($"/api/v1/key-vault/entries/{ePendingB1.EntryId}?project_id={p1}&branch_id={b2}"))
+            Assert.Equal(HttpStatusCode.NotFound, hiddenPendingResp.StatusCode);
+
+        // 4. Session in (P1, B1) sees all 5, and E-Multi exposes ONLY the (P1, B1) grant.
+        var listP1B1 = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp, $"/api/v1/key-vault/entries?project_id={p1}&branch_id={b1}");
+        Assert.Equal(5, listP1B1!.Entries.Count);
+        var multiInP1B1 = listP1B1.Entries.Single(e => e.EntryId == eMulti.EntryId);
+        var b1Grant = Assert.Single(multiInP1B1.Grants);
+        Assert.Equal(b1, b1Grant.BranchId);
+
+        // 5. After admin approves E-Pending-B1 and binds an explicit (P1, B1) grant to Developer, B2/unscoped remain blocked.
+        var approvedPending = (await Admin.ApproveKeyVaultEntryAsync(ePendingB1.EntryId,
+            new ApproveKeyVaultEntryCommand { ExpectedVersion = ePendingB1.Version }, fixture.Options())).Data;
+        await Admin.SaveKeyVaultGrantAsync(approvedPending.EntryId, new SaveKeyVaultGrantCommand
+        {
+            AgentId = world.Developer.Agent.AgentId,
+            ScopeKind = KeyVaultScopeKinds.Branch,
+            ProjectId = p1,
+            BranchId = b1,
+            AllowedPurposes = ["ci_sync"]
+        }, fixture.Options());
+        using var approvedOutsideBranch = await devHttp.GetAsync($"/api/v1/key-vault/entries/{ePendingB1.EntryId}?project_id={p1}&branch_id={b2}");
+        Assert.Equal(HttpStatusCode.NotFound, approvedOutsideBranch.StatusCode);
+    }
+
+    [Fact]
+    public async Task RequireFriendCaller_enforces_selected_connector_open_branch_session_and_active_project_even_when_scope_omitted()
+    {
+        var world = await fixture.CreateWorldAsync();
+        var teamId = world.Team.TeamId;
+        var worker = (await Admin.CreateAgentAsync(teamId, new CreateAgentCommand
+        {
+            Name = "part-worker-" + Guid.NewGuid().ToString("N")[..6],
+            Role = "developer",
+            Responsibilities = "key vault session boundary tests"
+        }, fixture.Options())).Data;
+
+        var c1 = (await Admin.CreateConnectorAsync(worker.AgentId, new CreateConnectorCommand
+        {
+            EntryType = "http",
+            Capabilities = ["http"],
+            ProjectAllowlist = Array.Empty<Guid>(),
+            HarnessName = "kv-conn-1",
+            HarnessVersion = "1.0"
+        }, fixture.Options())).Data;
+        var c2 = (await Admin.CreateConnectorAsync(worker.AgentId, new CreateConnectorCommand
+        {
+            EntryType = "http",
+            Capabilities = ["http"],
+            ProjectAllowlist = Array.Empty<Guid>(),
+            HarnessName = "kv-conn-2",
+            HarnessVersion = "1.0"
+        }, fixture.Options())).Data;
+        var c1Token = (await Admin.IssueAccessTokenAsync(c1.ConnectorId, new IssueAccessTokenCommand(), fixture.Options())).Data.Token!;
+        var c2Token = (await Admin.IssueAccessTokenAsync(c2.ConnectorId, new IssueAccessTokenCommand(), fixture.Options())).Data.Token!;
+
+        var project = (await Admin.CreateProjectWithInvitesAsync(teamId, new CreateProjectWithInvitesCommand
+        {
+            Name = "BoundKV-" + Guid.NewGuid().ToString("N")[..6],
+            DefaultBranch = "main",
+            Members = [new InviteMemberSelection { AgentId = worker.AgentId, ConnectorId = c1.ConnectorId }]
+        }, fixture.Options())).Data;
+        var p1 = project.ProjectId;
+        var b1 = project.ActiveBranchId!.Value;
+        var p1Branches = await fixture.GetService<IQueryService>().GetConversationBranchesAsync(p1);
+        var b2 = (await Admin.CreateConversationBranchAsync(p1, new HarnessHub.Contracts.Branches.CreateConversationBranchCommand
+        {
+            ExpectedBranchRevision = p1Branches.BranchRevision,
+            ExpectedActiveBranchId = b1,
+            CreateOnly = true,
+            Title = "Unopened Branch B2"
+        }, fixture.Options())).Data.Branches.Single(b => b.BranchId != b1).BranchId;
+
+        var kvEntry = (await Admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "Bound Token",
+            Kind = KeyVaultCredentialKinds.Token,
+            AllowedPurposes = ["ci_sync"],
+            Credentials = new() { Token = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticToken } }
+        }, fixture.Options())).Data;
+        await Admin.SaveKeyVaultGrantAsync(kvEntry.EntryId, new SaveKeyVaultGrantCommand
+        {
+            AgentId = worker.AgentId,
+            ScopeKind = KeyVaultScopeKinds.AnyAuthorizedSession,
+            AllowedPurposes = ["ci_sync"]
+        }, fixture.Options());
+
+        // C2 also gets allowlist access to P1, while member's selected ParticipationConnectorId is C1.
+        await using (var session = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            var c2Row = session.Query<Connector>().Single(c => c.Id == c2.ConnectorId);
+            c2Row.AddProject(p1);
+            await session.SaveChangesAsync(CancellationToken.None);
+            await session.CommitAsync(CancellationToken.None);
+        }
+
+        using var c1Http = fixture.CreateClient(c1Token);
+        using var c2Http = fixture.CreateClient(c2Token);
+
+        // 1. C1 has the active open session -> works with and without project_id.
+        Assert.Single((await GetDataAsync<KeyVaultFriendCatalogView>(c1Http, "/api/v1/key-vault/entries"))!.Entries);
+        Assert.Single((await GetDataAsync<KeyVaultFriendCatalogView>(c1Http, $"/api/v1/key-vault/entries?project_id={p1}&branch_id={b1}"))!.Entries);
+
+        // 2. Non-selected connector C2 is rejected (403) BOTH with project_id and without project_id!
+        using (var c2ProjResp = await c2Http.GetAsync($"/api/v1/key-vault/entries?project_id={p1}&branch_id={b1}"))
+            Assert.Equal(HttpStatusCode.Forbidden, c2ProjResp.StatusCode);
+        using (var c2OmittedResp = await c2Http.GetAsync("/api/v1/key-vault/entries"))
+            Assert.Equal(HttpStatusCode.Forbidden, c2OmittedResp.StatusCode);
+
+        // 3. Switch member's selected connector from C1 -> C2 and close C2's branch session:
+        //    C1 is now rejected even though C1's Connector row is still active! C2 with closed session is also rejected!
+        await using (var session = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            var memberRow = session.Query<ProjectMember>().Single(m => m.ProjectId == p1 && m.AgentId == worker.AgentId);
+            memberRow.SelectParticipationConnector(c2.ConnectorId);
+            memberRow.CloseSession("pending_reopen_for_c2", fixture.Clock.UtcNow);
+            await session.SaveChangesAsync(CancellationToken.None);
+            await session.CommitAsync(CancellationToken.None);
+        }
+
+        using (var c1AfterSwitchProj = await c1Http.GetAsync($"/api/v1/key-vault/entries?project_id={p1}&branch_id={b1}"))
+            Assert.Equal(HttpStatusCode.Forbidden, c1AfterSwitchProj.StatusCode);
+        using (var c1AfterSwitchOmitted = await c1Http.GetAsync("/api/v1/key-vault/entries"))
+            Assert.Equal(HttpStatusCode.Forbidden, c1AfterSwitchOmitted.StatusCode);
+        using (var c2BeforeSessionResp = await c2Http.GetAsync($"/api/v1/key-vault/entries?project_id={p1}&branch_id={b1}"))
+            Assert.Equal(HttpStatusCode.Forbidden, c2BeforeSessionResp.StatusCode);
+        using (var c2BeforeSessionOmitted = await c2Http.GetAsync("/api/v1/key-vault/entries"))
+            Assert.Equal(HttpStatusCode.Forbidden, c2BeforeSessionOmitted.StatusCode);
+
+        // 4. Open C2 branch session on B1 via ReopenConversationBranchSessionsAsync: C2 works on B1 & omitted scope, rejected on unopened B2.
+        await Admin.ReopenConversationBranchSessionsAsync(p1, b1, fixture.Options());
+        Assert.Single((await GetDataAsync<KeyVaultFriendCatalogView>(c2Http, "/api/v1/key-vault/entries"))!.Entries);
+        Assert.Single((await GetDataAsync<KeyVaultFriendCatalogView>(c2Http, $"/api/v1/key-vault/entries?project_id={p1}&branch_id={b1}"))!.Entries);
+        using (var c2WrongBranch = await c2Http.GetAsync($"/api/v1/key-vault/entries?project_id={p1}&branch_id={b2}"))
+            Assert.Equal(HttpStatusCode.Forbidden, c2WrongBranch.StatusCode);
+
+        // 5. Close C2's branch session: rejected BOTH with project_id and without project_id!
+        await using (var session = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            var memberRow = session.Query<ProjectMember>().Single(m => m.ProjectId == p1 && m.AgentId == worker.AgentId);
+            memberRow.CloseSession("closed_for_test", fixture.Clock.UtcNow);
+            await session.SaveChangesAsync(CancellationToken.None);
+            await session.CommitAsync(CancellationToken.None);
+        }
+
+        using (var c2ClosedProj = await c2Http.GetAsync($"/api/v1/key-vault/entries?project_id={p1}&branch_id={b1}"))
+            Assert.Equal(HttpStatusCode.Forbidden, c2ClosedProj.StatusCode);
+        using (var c2ClosedOmitted = await c2Http.GetAsync("/api/v1/key-vault/entries"))
+            Assert.Equal(HttpStatusCode.Forbidden, c2ClosedOmitted.StatusCode);
+    }
+
+    [Fact]
+    public async Task Metadata_and_notes_reject_submitted_or_stored_secrets_and_patterns_without_echo()
+    {
+        const string opaqueSecret = "opaque-secret-value-987654";
+        const string patternToken = "ghp_ExampleSecretTokenValue9988";
+
+        var beforeLogCount = fixture.Logs.Lines.Count;
+
+        // 1. Admin create rejects secret value in display_name / description / allowed_purposes without echo.
+        var badCreate = await Assert.ThrowsAsync<BusinessException>(() => Admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = $"Service {opaqueSecret}",
+            Kind = KeyVaultCredentialKinds.Token,
+            AllowedPurposes = ["ci_sync"],
+            Credentials = new() { Token = new() { Action = KeyVaultSecretActions.Replace, Value = opaqueSecret } }
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, badCreate.Code);
+        Assert.DoesNotContain(opaqueSecret, badCreate.Message, StringComparison.OrdinalIgnoreCase);
+
+        var badPatternDesc = await Assert.ThrowsAsync<BusinessException>(() => Admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "Clean Name",
+            Kind = KeyVaultCredentialKinds.Token,
+            Description = $"Pasted token {patternToken}",
+            Credentials = new() { Token = new() { Action = KeyVaultSecretActions.Replace, Value = "another-secret-val" } }
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, badPatternDesc.Code);
+        Assert.DoesNotContain(patternToken, badPatternDesc.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 2. Create a clean active entry and verify update and revoke reject the stored secret or pattern without writing audit rows.
+        var created = (await Admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+        {
+            DisplayName = "Clean Entry " + Guid.NewGuid().ToString("N")[..6],
+            Kind = KeyVaultCredentialKinds.Token,
+            AllowedPurposes = ["ci_sync"],
+            Credentials = new() { Token = new() { Action = KeyVaultSecretActions.Replace, Value = opaqueSecret } }
+        }, fixture.Options())).Data;
+
+        var auditBefore = (await Admin.GetKeyVaultAuditLogsAsync(new KeyVaultAuditQuery { EntryId = created.EntryId })).Items.Count;
+
+        var badUpdate = await Assert.ThrowsAsync<BusinessException>(() => Admin.UpdateKeyVaultEntryAsync(created.EntryId,
+            new UpdateKeyVaultEntryCommand
+            {
+                ExpectedVersion = created.Version,
+                DisplayName = created.DisplayName,
+                AccountLabel = opaqueSecret,
+                AllowedPurposes = ["ci_sync"]
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, badUpdate.Code);
+        Assert.DoesNotContain(opaqueSecret, badUpdate.Message, StringComparison.OrdinalIgnoreCase);
+
+        var badRevoke = await Assert.ThrowsAsync<BusinessException>(() => Admin.RevokeKeyVaultEntryAsync(created.EntryId,
+            new RevokeKeyVaultEntryCommand
+            {
+                ExpectedVersion = created.Version,
+                Reason = $"Found leaked {opaqueSecret}"
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, badRevoke.Code);
+        Assert.DoesNotContain(opaqueSecret, badRevoke.Message, StringComparison.OrdinalIgnoreCase);
+
+        var auditAfterAdminRejects = (await Admin.GetKeyVaultAuditLogsAsync(new KeyVaultAuditQuery { EntryId = created.EntryId })).Items.Count;
+        Assert.Equal(auditBefore, auditAfterAdminRejects);
+
+        // 3. Friend submit, metadata update, and pending withdrawal also reject secret values/patterns without echo.
+        var world = await fixture.CreateWorldAsync();
+        using var devHttp = fixture.CreateClient(world.Developer.Token);
+        var friendBadCreate = await PostCommandAsync<KeyVaultEntryView>(devHttp, HttpMethod.Post, "/api/v1/key-vault/entries",
+            new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "Friend Key",
+                Kind = KeyVaultCredentialKinds.ApiKey,
+                AccountLabel = opaqueSecret,
+                ProjectId = world.Project.ProjectId,
+                Credentials = new() { ApiKey = new() { Action = KeyVaultSecretActions.Replace, Value = opaqueSecret } }
+            }, Guid.NewGuid().ToString("N"));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, friendBadCreate.Status);
+        Assert.DoesNotContain(opaqueSecret, friendBadCreate.RawBody, StringComparison.OrdinalIgnoreCase);
+
+        var friendClean = (await PostCommandAsync<KeyVaultEntryView>(devHttp, HttpMethod.Post, "/api/v1/key-vault/entries",
+            new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "Friend Clean Key",
+                Kind = KeyVaultCredentialKinds.ApiKey,
+                ProjectId = world.Project.ProjectId,
+                Credentials = new() { ApiKey = new() { Action = KeyVaultSecretActions.Replace, Value = opaqueSecret } }
+            }, Guid.NewGuid().ToString("N"))).Result!.Data;
+
+        var friendBadPatch = await PostCommandAsync<KeyVaultEntryView>(devHttp, HttpMethod.Patch, $"/api/v1/key-vault/entries/{friendClean.EntryId}",
+            new UpdateKeyVaultEntryMetadataCommand
+            {
+                ExpectedVersion = friendClean.Version,
+                DisplayName = $"Renamed {opaqueSecret}"
+            }, Guid.NewGuid().ToString("N"));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, friendBadPatch.Status);
+        Assert.DoesNotContain(opaqueSecret, friendBadPatch.RawBody, StringComparison.OrdinalIgnoreCase);
+
+        var friendBadWithdraw = await PostCommandAsync<KeyVaultEntryView>(devHttp, HttpMethod.Post, $"/api/v1/key-vault/entries/{friendClean.EntryId}/revoke",
+            new RevokeKeyVaultEntryCommand
+            {
+                ExpectedVersion = friendClean.Version,
+                Reason = $"Withdrawing {opaqueSecret}"
+            }, Guid.NewGuid().ToString("N"));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, friendBadWithdraw.Status);
+        Assert.DoesNotContain(opaqueSecret, friendBadWithdraw.RawBody, StringComparison.OrdinalIgnoreCase);
+
+        var badApprove = await Assert.ThrowsAsync<BusinessException>(() => Admin.ApproveKeyVaultEntryAsync(friendClean.EntryId,
+            new ApproveKeyVaultEntryCommand
+            {
+                ExpectedVersion = friendClean.Version,
+                Note = $"Approved {opaqueSecret}"
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, badApprove.Code);
+        Assert.DoesNotContain(opaqueSecret, badApprove.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 4. Consume boundary rejects stored secret in request.Note before creating any UsageLog/AuditLog, and redacts any buggy consumer SafeSummary.
+        var consumer = new TestKeyVaultConsumer();
+        await using var execFixture = new ServerTestFixture
+        {
+            ConfigureServices = services =>
+            {
+                var options = (HarnessHubServerOptions)services
+                    .Single(item => item.ServiceType == typeof(HarnessHubServerOptions))
+                    .ImplementationInstance!;
+                options.KeyVaultSecretKeyFile = Path.Combine(tempRoot, "meta-guard-keys", "vault.key");
+                services.AddSingleton<IKeyVaultConsumer>(consumer);
+            }
+        };
+        await execFixture.InitializeAsync();
+        try
+        {
+            var execWorld = await execFixture.CreateWorldAsync();
+            var execAdmin = execFixture.GetService<IAdminService>();
+            var kvService = execFixture.GetService<KeyVaultService>();
+            var accessor = execFixture.GetService<IPrincipalAccessor>();
+            var devPrincipal = await execFixture.GetService<IConnectorAuthenticator>()
+                .AuthenticateAsync(execWorld.Developer.Token, CancellationToken.None);
+
+            var execEntry = (await execAdmin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "Consume Guard Token",
+                Kind = KeyVaultCredentialKinds.Token,
+                AllowedPurposes = ["ci_sync"],
+                Credentials = new() { Token = new() { Action = KeyVaultSecretActions.Replace, Value = opaqueSecret } }
+            }, execFixture.Options())).Data;
+            await execAdmin.SaveKeyVaultGrantAsync(execEntry.EntryId, new SaveKeyVaultGrantCommand
+            {
+                AgentId = execWorld.Developer.Agent.AgentId,
+                ScopeKind = KeyVaultScopeKinds.Project,
+                ProjectId = execWorld.Project.ProjectId,
+                AllowedPurposes = ["ci_sync"],
+                ConsumerKey = "test_consumer"
+            }, execFixture.Options());
+
+            using (accessor.Push(devPrincipal))
+            {
+                var badConsume = await Assert.ThrowsAsync<BusinessException>(() => kvService.ExecuteWithCredentialAsync(new KeyVaultConsumeRequest
+                {
+                    EntryId = execEntry.EntryId,
+                    ConsumerKey = "test_consumer",
+                    Purpose = "ci_sync",
+                    ProjectId = execWorld.Project.ProjectId,
+                    Note = $"Using {opaqueSecret}"
+                }));
+                Assert.Equal(BusinessErrorCodes.ValidationError, badConsume.Code);
+                Assert.DoesNotContain(opaqueSecret, badConsume.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.Null(consumer.LastCapturedSecret);
+            }
+            Assert.Empty((await execAdmin.GetKeyVaultUsageHistoryAsync(new KeyVaultAuditQuery { EntryId = execEntry.EntryId })).Items);
+
+            consumer.NextOutcome = new KeyVaultConsumerOutcome
+            {
+                Succeeded = true,
+                OutcomeCode = "ok",
+                SafeSummary = $"Response ok using {opaqueSecret}"
+            };
+            using (accessor.Push(devPrincipal))
+            {
+                var okConsume = await kvService.ExecuteWithCredentialAsync(new KeyVaultConsumeRequest
+                {
+                    EntryId = execEntry.EntryId,
+                    ConsumerKey = "test_consumer",
+                    Purpose = "ci_sync",
+                    ProjectId = execWorld.Project.ProjectId,
+                    Note = "Clean note"
+                });
+                Assert.Contains("[REDACTED]", okConsume.SafeSummary ?? string.Empty, StringComparison.Ordinal);
+                Assert.DoesNotContain(opaqueSecret, okConsume.SafeSummary ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        finally
+        {
+            await execFixture.DisposeAsync();
+        }
+
+        // Neither rejected secrets nor test patterns leaked into application logs or diagnostics.
+        var recentLogs = fixture.Logs.Lines.Skip(beforeLogCount).ToList();
+        Assert.All(recentLogs, line =>
+        {
+            Assert.DoesNotContain(opaqueSecret, line, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(patternToken, line, StringComparison.OrdinalIgnoreCase);
+        });
     }
 
     private async Task<T?> GetDataAsync<T>(HttpClient client, string path)
