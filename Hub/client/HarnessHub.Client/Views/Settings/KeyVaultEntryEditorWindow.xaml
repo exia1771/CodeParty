@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
-        Title="{Binding Editor.Title}" Width="560" Height="680" MinWidth="440" MinHeight="500"
+        Title="{Binding Editor.Title}" Width="560" Height="620" MinWidth="440" MinHeight="500"
         behaviors:HubWindowChrome.TitleIcon="Settings" Style="{StaticResource HubWindow}"
         WindowStartupLocation="CenterOwner" behaviors:HubWindowChrome.UseBackdrop="False"
         FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
@@ -11,9 +11,6 @@
         TextOptions.TextFormattingMode="Ideal" AutomationProperties.Name="{Binding Editor.Title}">
     <Border Style="{StaticResource Secondary.CanvasSurface}">
         <DockPanel>
-            <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.HeaderBar}">
-                <TextBlock Text="{Binding Editor.Title}" Style="{StaticResource Secondary.SectionTitle}" />
-            </Border>
             <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
                 <StackPanel>
                     <TextBlock Text="{Binding Editor.Error}" Style="{StaticResource Secondary.FieldError}"
