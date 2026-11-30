@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { renderMetadataModules } from './generate-metadata-modules.mjs';
 import {
   HELP_TOPIC_IDS,
   LEGACY_TOOL_COUNT,
@@ -72,6 +73,7 @@ test('captured help snapshots cover the index plus all twelve canonical topics',
   for (const surface of ['legacy', 'model']) {
     const snapshot = JSON.parse(readFixture(`csharp-tool-help-${surface}.json`));
     assert.equal(snapshot.help_version, TOOL_HELP_VERSION);
+    assert.equal(snapshot.topic_count, HELP_TOPIC_IDS.length);
     assert.equal(snapshot.responses[0].request, null);
     assert.equal(snapshot.responses[0].response.kind, 'index');
     assert.deepEqual(
@@ -86,4 +88,38 @@ test('captured help snapshots cover the index plus all twelve canonical topics',
       assert.equal(response.kind, request === null ? 'index' : 'topic');
     }
   }
+});
+
+test('checked-in metadata modules are exactly reproducible from the fixtures', () => {
+  const metadataDirectory = path.resolve(testDirectory, '../../src/mcp/metadata');
+  const { files, sourceCommit } = renderMetadataModules();
+
+  assert.equal(sourceCommit, SOURCE_COMMIT);
+  assert.deepEqual([...files.keys()].sort(), ['tools.mjs', 'topics.mjs']);
+  for (const [name, content] of files) {
+    assert.equal(
+      fs.readFileSync(path.join(metadataDirectory, name), 'utf8'),
+      content,
+      `${name} must be regenerated with generate-metadata-modules.mjs`,
+    );
+  }
+});
+
+test('offline C# capture template and scripts support regenerating the fixtures', () => {
+  const template = fs.readFileSync(
+    path.join(testDirectory, 'capture', 'CaptureMcpMetadataSnapshots.cs.txt'),
+    'utf8',
+  );
+  const captureScript = fs.readFileSync(path.join(testDirectory, 'capture-csharp-snapshots.mjs'), 'utf8');
+  const generator = fs.readFileSync(path.join(testDirectory, 'generate-metadata-modules.mjs'), 'utf8');
+
+  assert.match(template, /HH_MCP_SNAPSHOT_DIR/);
+  assert.match(template, /ListToolsAsync/);
+  assert.match(template, /tool_help/);
+  assert.match(template, /TempMcpMetadataDumpTests/);
+  assert.match(captureScript, /TempMcpMetadataDumpTests\.cs/);
+  assert.match(captureScript, /HarnessHub\.Server\.Tests\/HarnessHub\.Server\.Tests\.csproj/);
+  assert.match(captureScript, /HH_MCP_SNAPSHOT_DIR/);
+  assert.match(generator, /renderMetadataModules/);
+  assert.doesNotThrow(() => renderMetadataModules());
 });

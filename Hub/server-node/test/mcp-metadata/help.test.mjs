@@ -4,6 +4,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import * as metadataModule from '../../src/mcp/metadata/index.mjs';
+import { resolveToolHelp } from '../../src/mcp/metadata/help.mjs';
 import {
   HELP_TOPIC_IDS,
   TOOL_HELP_VERSION,
@@ -252,4 +254,12 @@ test('help responses are deeply frozen read-only data', () => {
   assert.throws(() => {
     topic.tools = [];
   }, TypeError);
+});
+
+test('resolveToolHelp is imported from help.mjs and stays a low-level entry point', () => {
+  assert.equal(Object.hasOwn(metadataModule, 'resolveToolHelp'), false);
+  assert.equal(typeof resolveToolHelp, 'function');
+  assert.equal(resolveToolHelp('index', ['projects_list']).kind, 'index');
+  assert.equal(resolveToolHelp('cards', ['interactions_create']).tools.length, 1);
+  assert.throws(() => resolveToolHelp('index', 42), TypeError);
 });

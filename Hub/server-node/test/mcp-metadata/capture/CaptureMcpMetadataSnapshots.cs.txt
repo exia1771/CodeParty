@@ -1,0 +1,110 @@
+// Offline capture template for the Hub MCP metadata fixtures.
+//
+// Copy this file into Hub/server/tests/HarnessHub.Server.Tests/ as
+// TempMcpMetadataDumpTests.cs, run it with HH_MCP_SNAPSHOT_DIR pointing at
+// Hub/server-node/test/mcp-metadata/fixtures, then delete the copied file.
+// `capture-csharp-snapshots.mjs` automates exactly those steps.
+using System.Text.Json;
+using HarnessHub.Transports.Mcp;
+using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using Xunit;
+
+namespace HarnessHub.Server.Tests;
+
+public sealed class TempMcpMetadataDumpTests : IClassFixture<ServerTestFixture>
+{
+    private readonly ServerTestFixture fixture;
+
+    public TempMcpMetadataDumpTests(ServerTestFixture fixture) => this.fixture = fixture;
+
+    [Fact]
+    public async Task Dump_surface_tools_and_help()
+    {
+        var outputDirectory = Environment.GetEnvironmentVariable("HH_MCP_SNAPSHOT_DIR");
+        Assert.False(string.IsNullOrWhiteSpace(outputDirectory));
+        Directory.CreateDirectory(outputDirectory!);
+
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var options = new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            WriteIndented = true
+        };
+
+        foreach (var (surface, path) in new[] { ("legacy", "/mcp"), ("model", "/mcp/model") })
+        {
+            await using var client = await CreateClientAsync(world.Lead.Client, path);
+            var tools = (await client.ListToolsAsync()).OrderBy(tool => tool.Name, StringComparer.Ordinal).ToArray();
+            var toolsPayload = new
+            {
+                surface,
+                path,
+                tool_count = tools.Length,
+                tools = tools.Select(tool => new
+                {
+                    name = tool.Name,
+                    description = tool.Description,
+                    inputSchema = tool.JsonSchema
+                }).ToArray()
+            };
+            File.WriteAllText(
+                Path.Combine(outputDirectory!, $"csharp-tools-{surface}.json"),
+                JsonSerializer.Serialize(toolsPayload, options));
+
+            var indexResult = await client.CallToolAsync(
+                "tool_help",
+                new Dictionary<string, object?>(),
+                cancellationToken: CancellationToken.None);
+            using var indexDocument = JsonDocument.Parse(Text(indexResult));
+            var index = indexDocument.RootElement.Clone();
+            var topics = index.GetProperty("topics").EnumerateArray()
+                .Select(item => item.GetProperty("topic").GetString()!)
+                .ToArray();
+
+            var helpResponses = new List<object>
+            {
+                new { request = (string?)null, response = index }
+            };
+            foreach (var topic in topics)
+            {
+                var result = await client.CallToolAsync(
+                    "tool_help",
+                    new Dictionary<string, object?> { ["topic"] = topic },
+                    cancellationToken: CancellationToken.None);
+                using var responseDocument = JsonDocument.Parse(Text(result));
+                helpResponses.Add(new
+                {
+                    request = topic,
+                    response = responseDocument.RootElement.Clone()
+                });
+            }
+
+            var helpPayload = new
+            {
+                surface,
+                path,
+                help_version = HarnessHubMcpTools.ToolHelpVersion,
+                topic_count = topics.Length,
+                responses = helpResponses
+            };
+            File.WriteAllText(
+                Path.Combine(outputDirectory!, $"csharp-tool-help-{surface}.json"),
+                JsonSerializer.Serialize(helpPayload, options));
+        }
+    }
+
+    private static Task<McpClient> CreateClientAsync(HttpClient httpClient, string path)
+    {
+        var transport = new HttpClientTransport(new HttpClientTransportOptions
+        {
+            Endpoint = new Uri(httpClient.BaseAddress ?? new Uri("http://localhost"), path),
+            TransportMode = HttpTransportMode.StreamableHttp
+        }, httpClient, NullLoggerFactory.Instance, ownsHttpClient: false);
+        return McpClient.CreateAsync(transport, loggerFactory: NullLoggerFactory.Instance);
+    }
+
+    private static string Text(CallToolResult result) =>
+        result.Content.OfType<TextContentBlock>().First().Text;
+}

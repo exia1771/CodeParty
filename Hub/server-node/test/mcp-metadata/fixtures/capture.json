@@ -8,7 +8,7 @@
     "Hub/server/HarnessHub.Transports/Mcp/HarnessHubMcpTools.Decisions.cs",
     "Hub/server/HarnessHub.Transports/Mcp/HarnessHubMcpTools.Help.cs"
   ],
-  "capture_method": "Temporary xUnit test using the official ModelContextProtocol client against an isolated synthetic ServerTestFixture world, calling ListToolsAsync() and tool_help for the index plus all twelve canonical topics on /mcp and /mcp/model.",
+  "capture_method": "Offline `capture-csharp-snapshots.mjs` copies `capture/CaptureMcpMetadataSnapshots.cs.txt` into the C# test project as a temporary xUnit test, runs only that test with the official ModelContextProtocol client against an isolated synthetic ServerTestFixture world, then removes the copied file. It captures ListToolsAsync() and tool_help for the index plus every canonical topic on /mcp and /mcp/model.",
   "captured_at": "2026-11-30",
   "fixtures": {
     "csharp-tools-legacy.json": {
@@ -20,12 +20,12 @@
       "bytes": 15320
     },
     "csharp-tool-help-legacy.json": {
-      "sha256": "cf1468655100bbc703b47e804194be25aac2e89ec193c70dbe083b1e8fb39ec2",
-      "bytes": 23338
+      "sha256": "5e95fa6cad1254949e985707d2ccb877c619b4b12211a37131eab3784880190a",
+      "bytes": 23359
     },
     "csharp-tool-help-model.json": {
-      "sha256": "78b50e117a8348b306f8aa799975093349d3b70654a90ed7ad0ef8729a0d3865",
-      "bytes": 23049
+      "sha256": "91f30c89fde88e0630e64f9f5de054d770b11abd9e1ce3ceea14dd55f39e66d6",
+      "bytes": 23070
     }
   },
   "counts": {

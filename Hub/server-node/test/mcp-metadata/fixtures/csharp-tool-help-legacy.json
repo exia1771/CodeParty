@@ -2,6 +2,7 @@
   "surface": "legacy",
   "path": "/mcp",
   "help_version": "1",
+  "topic_count": 12,
   "responses": [
     {
       "request": null,

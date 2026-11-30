@@ -65,27 +65,37 @@ const MODEL_TOOLS_BY_NAME = new Map(MODEL_TOOLS.map((tool) => [tool.name, tool])
 export const LEGACY_TOOL_COUNT = LEGACY_TOOL_NAMES.length;
 export const MODEL_TOOL_COUNT = MODEL_TOOL_NAMES.length;
 
-export const SURFACES = deepFreeze({
-  legacy: {
-    id: 'legacy',
-    path: MCP_LEGACY_PATH,
-    toolNames: LEGACY_TOOL_NAMES,
-    tools: LEGACY_TOOLS,
-  },
-  model: {
-    id: 'model',
-    path: MCP_MODEL_PATH,
-    toolNames: MODEL_TOOL_NAMES,
-    tools: MODEL_TOOLS,
-  },
-});
+const surfaceDefinitions = Object.create(null);
+surfaceDefinitions.legacy = {
+  id: 'legacy',
+  path: MCP_LEGACY_PATH,
+  toolNames: LEGACY_TOOL_NAMES,
+  tools: LEGACY_TOOLS,
+};
+
+surfaceDefinitions.model = {
+  id: 'model',
+  path: MCP_MODEL_PATH,
+  toolNames: MODEL_TOOL_NAMES,
+  tools: MODEL_TOOLS,
+};
+
+/** Frozen surface registry with a null prototype, so only `legacy` and `model` resolve. */
+export const SURFACES = deepFreeze(surfaceDefinitions);
 
 function surfaceOrThrow(surface) {
-  const resolved = SURFACES[surface];
-  if (resolved === undefined) {
-    throw new RangeError(`Unknown Hub MCP surface '${String(surface)}'; expected 'legacy' or 'model'.`);
+  if (typeof surface !== 'string' || (surface !== 'legacy' && surface !== 'model')) {
+    const rendered = typeof surface === 'string' ? `'${surface}'` : String(surface);
+    throw new RangeError(`Unknown Hub MCP surface ${rendered}; expected 'legacy' or 'model'.`);
   }
-  return resolved;
+  return SURFACES[surface];
+}
+
+function toolNameOrThrow(name) {
+  if (typeof name !== 'string' || name.length === 0) {
+    throw new TypeError('Tool name must be a non-empty string.');
+  }
+  return name;
 }
 
 /** Frozen tool descriptors (`{ name, description, inputSchema }`) for one surface. */
@@ -101,7 +111,8 @@ export function listToolNames(surface) {
 /** One frozen tool descriptor, or `null` when the surface does not expose it. */
 export function getTool(surface, name) {
   surfaceOrThrow(surface);
-  return (surface === 'model' ? MODEL_TOOLS_BY_NAME : LEGACY_TOOLS_BY_NAME).get(name) ?? null;
+  const toolsByName = surface === 'model' ? MODEL_TOOLS_BY_NAME : LEGACY_TOOLS_BY_NAME;
+  return toolsByName.get(toolNameOrThrow(name)) ?? null;
 }
 
 /** Frozen `tool_help` index/topic/unknown response for the given surface. */

@@ -2,7 +2,7 @@
  * Frozen `tool_help` catalog shared by both Hub MCP surfaces.
  *
  * Captured from the real C# `McpToolHelpCatalog` output at commit 4d5588c and checked in as
- * `test/mcp-metadata/fixtures/csharp-tool-help-legacy.json`. The twelve canonical topics, titles,
+ * `test/mcp-metadata/fixtures/csharp-tool-help-legacy.json`. The canonical topics, titles,
  * summaries, tool lists, aliases, local-tool disclaimers, rules and fields are verbatim.
  *
  * Surface-specific visibility (for example the model surface hiding receiver control tools) is

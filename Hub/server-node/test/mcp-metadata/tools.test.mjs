@@ -11,6 +11,8 @@ import {
   MODEL_TOOL_COUNT,
   SURFACES,
   getTool,
+  getToolHelp,
+  getToolHelpIndex,
   isModelSurface,
   listTools,
   listToolNames,
@@ -206,4 +208,53 @@ test('surface descriptors and repeated reads cannot be mutated by a caller', () 
   }, TypeError);
   assert.throws(() => listTools('branch'), RangeError);
   assert.deepEqual(listTools('legacy'), fixture('csharp-tools-legacy.json').tools);
+});
+
+test('surface lookup accepts only legacy and model with one consistent rejection', () => {
+  const invalidSurfaces = [
+    '',
+    'legacy ',
+    'LEGACY',
+    'Model',
+    'model/',
+    '/mcp',
+    'toString',
+    '__proto__',
+    'constructor',
+    null,
+    undefined,
+    0,
+    1,
+    false,
+    {},
+    [],
+    Symbol('legacy'),
+  ];
+  const calls = [
+    (surface) => listTools(surface),
+    (surface) => listToolNames(surface),
+    (surface) => getTool(surface, 'projects_list'),
+    (surface) => getToolHelp(surface),
+    (surface) => getToolHelpIndex(surface),
+  ];
+
+  for (const call of calls) {
+    for (const surface of invalidSurfaces) {
+      assert.throws(() => call(surface), RangeError, `surface ${String(surface)} must be rejected`);
+    }
+  }
+
+  assert.deepEqual(Object.keys(SURFACES).sort(), ['legacy', 'model']);
+  assert.equal(Object.getPrototypeOf(SURFACES), null);
+});
+
+test('getTool rejects non-string names and returns null only for unknown names', () => {
+  for (const name of [undefined, null, '', 0, 123, false, {}, [], Symbol('projects_list')]) {
+    assert.throws(() => getTool('legacy', name), TypeError);
+    assert.throws(() => getTool('model', name), TypeError);
+  }
+
+  assert.equal(getTool('legacy', 'not_a_hub_tool'), null);
+  assert.equal(getTool('model', 'inbox_read'), null);
+  assert.equal(getTool('model', 'projects_list').name, 'projects_list');
 });

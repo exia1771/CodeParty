@@ -42,18 +42,31 @@ getToolHelpIndex('legacy');     // 12 个主题索引
 isModelSurface('/mcp/model/');  // true
 ```
 
-`resolveToolHelp(topic, availableTools)` 也直接导出，便于将来把实际已注册的工具集合传入；`availableTools == null` 表示不做面过滤。Receiver 本地工具（`attachments_*`、`web_*`、`browser_*`、`memory_*`、`extension_activate`）在帮助中始终视为需绑定后才能声明可用，模块本身不探测能力。
+`resolveToolHelp(topic, availableTools)` 由 `help.mjs` 导出，不在 `index.mjs` 中（`index.mjs` 的 `getToolHelp` 是面绑定封装），便于将来把实际已注册的工具集合传入：
+
+```js
+import { resolveToolHelp } from './mcp/metadata/help.mjs';
+```
+
+`availableTools == null` 表示不做面过滤。Receiver 本地工具（`attachments_*`、`web_*`、`browser_*`、`memory_*`、`extension_activate`）在帮助中始终视为需绑定后才能声明可用，模块本身不探测能力。
 
 ## 来源与更新
 
 - 来源提交：`4d5588ce870114a32c95102ecbde3caa98122312`。
 - 对照 C#：`HarnessHubMcpSurfaces.cs`、`HarnessHubMcpTools*.cs`、`McpToolHelpCatalog`，以及
   `McpModelSurfaceTests` / `McpToolHelpTests` 与 `Hub/docs/contracts/mcp-tool-help.md`。
-- `tools.mjs` 与 `topics.mjs` 由真实 C# 输出生成，**不要手工编辑条目**；快照、校验和与抓取方式见
-  [`test/mcp-metadata/README.md`](../../../test/mcp-metadata/README.md)。
+- `tools.mjs` 与 `topics.mjs` 由真实 C# 输出生成，**不要手工编辑条目**。重新抓取并重建：
+
+  ```bash
+  node Hub/server-node/test/mcp-metadata/capture-csharp-snapshots.mjs --source-commit <SHA>
+  node Hub/server-node/test/mcp-metadata/generate-metadata-modules.mjs
+  node Hub/server-node/test/mcp-metadata/generate-metadata-modules.mjs --check
+  ```
+
+  快照、校验和与限制见 [`test/mcp-metadata/README.md`](../../../test/mcp-metadata/README.md)。
 
 ## 边界
 
 - 不定义 HTTP/MCP 路由、鉴权、会话、幂等或审批；不提供 `handler`/`execute`/endpoint 字段。
 - 不修改 `package.json`；文件使用 `.mjs`，在 Node 24 下独立可加载。
-- 与 C# 的等价性由快照对照测试保证；真实服务接线、认证和调用行为仍须在接入切片中验证。
+- 与**冻结快照**的等价性由对照测试保证；C# 侧后续漂移不会自动发现，必须重新抓取并审查 diff。真实服务接线、认证和调用行为仍须在接入切片中验证。
