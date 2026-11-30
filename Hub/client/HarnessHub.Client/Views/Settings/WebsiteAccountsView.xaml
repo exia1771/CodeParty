@@ -10,17 +10,16 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                <TextBlock Text="{loc:T KeyVault.Website.Title}" FontSize="15" FontWeight="SemiBold" />
-                <TextBlock Text="{Binding StatusText}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
-            </StackPanel>
+            <TextBlock Grid.Column="0" Text="{Binding StatusText}" Style="{StaticResource Text.Caption}"
+                       Margin="0,0,12,0" VerticalAlignment="Center" TextWrapping="Wrap"
+                       Visibility="{Binding HasStatusText, Converter={StaticResource VisibleWhen}}" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,8,0"
                         Command="{Binding RefreshCommand}" ToolTip="{loc:T KeyVault.Refresh}"
                         AutomationProperties.Name="{loc:T KeyVault.Refresh}">
                     <controls:HubIcon Kind="Refresh" Width="13" Height="13" />
                 </Button>
-                <Button Style="{StaticResource CardPrimaryButton}" MinWidth="112"
+                <Button x:Name="AddWebsiteAccountButton" Style="{StaticResource CardPrimaryButton}" MinWidth="112"
                         Command="{Binding NewAccountCommand}"
                         ToolTip="{loc:T KeyVault.Website.LoginNotConnected}"
                         AutomationProperties.Name="{loc:T KeyVault.Website.Add}">
@@ -261,7 +260,7 @@
             </StackPanel>
         </Border>
 
-        <Border Margin="0,10,0,0" Style="{StaticResource Secondary.SectionFlushPanel}"
+        <Border x:Name="AccountEditorPanel" Margin="0,10,0,0" Style="{StaticResource Secondary.SectionFlushPanel}"
                 Visibility="{Binding IsAccountEditorOpen, Converter={StaticResource VisibleWhen}}">
             <StackPanel Margin="16,12,16,14" DataContext="{Binding AccountEditor}">
                 <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" />

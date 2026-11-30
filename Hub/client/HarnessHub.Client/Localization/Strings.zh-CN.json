@@ -4108,6 +4108,8 @@
   "KeyVault.Editor.ApiKey": "API Key",
   "KeyVault.Editor.Username": "用户名",
   "KeyVault.Editor.Password": "密码",
+  "KeyVault.Cancel": "取消",
+  "KeyVault.Save": "保存",
   "KeyVault.Editor.Cancel": "取消",
   "KeyVault.Editor.Save": "保存",
   "KeyVault.Editor.CreateTitle": "新建凭据",

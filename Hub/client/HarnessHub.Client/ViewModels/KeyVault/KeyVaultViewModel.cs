@@ -5,6 +5,13 @@ using HarnessHub.Client.Mvvm;
 
 namespace HarnessHub.Client.ViewModels.KeyVault;
 
+/// <summary>Key Vault 设置页内的二级分类。</summary>
+public enum KeyVaultSection
+{
+    Website,
+    Credentials
+}
+
 public static class KeyVaultKinds
 {
     public const string Token = "token";
@@ -535,6 +542,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     private object? currentScope;
     private bool currentSupported;
     private long capabilityEpoch;
+    private KeyVaultSection section = KeyVaultSection.Website;
 
     public KeyVaultViewModel(IKeyVaultSource? source = null, KeyVaultWebsiteViewModel? websites = null)
     {
@@ -615,7 +623,32 @@ public sealed class KeyVaultViewModel : ObservableObject
     public bool IsEditorOpen => Editor is not null;
     public KeyVaultGrantEditor? GrantEditor { get => grantEditor; private set { if (SetProperty(ref grantEditor, value)) OnPropertyChanged(nameof(IsGrantEditorOpen)); } }
     public bool IsGrantEditorOpen => GrantEditor is not null;
-    public string StatusText { get => statusText; private set => SetProperty(ref statusText, value); }
+    public string StatusText
+    {
+        get => statusText;
+        private set
+        {
+            if (SetProperty(ref statusText, value)) OnPropertyChanged(nameof(HasStatusText));
+        }
+    }
+
+    public bool HasStatusText => StatusText.Length > 0;
+
+    public KeyVaultSection Section
+    {
+        get => section;
+        set
+        {
+            if (!SetProperty(ref section, value)) return;
+            OnPropertyChanged(nameof(ShowWebsiteSection));
+            OnPropertyChanged(nameof(ShowCredentialsSection));
+        }
+    }
+
+    public bool ShowWebsiteSection => section == KeyVaultSection.Website;
+    public bool ShowCredentialsSection => section == KeyVaultSection.Credentials;
+
+    public void SelectSection(KeyVaultSection value) => Section = value;
     public string? Notice { get => notice; private set => SetProperty(ref notice, value); }
     public bool HasNotice => !string.IsNullOrWhiteSpace(Notice);
     public bool IsBusy { get => busy; private set { if (SetProperty(ref busy, value)) CommandManager.InvalidateRequerySuggested(); } }
@@ -642,7 +675,6 @@ public sealed class KeyVaultViewModel : ObservableObject
         if (opened) return;
         opened = true;
         await RefreshAsync();
-        await Websites.OpenAsync();
     }
 
     public void OnConnectionChanged()
@@ -770,7 +802,7 @@ public sealed class KeyVaultViewModel : ObservableObject
             var next = await source.GetAsync(CancellationToken.None);
             if (!IsCurrent(generation, scope)) return;
             Apply(next);
-            StatusText = Loc.F("KeyVault.Status.Loaded", Entries.Count);
+            StatusText = Entries.Count > 0 ? Loc.F("KeyVault.Status.Loaded", Entries.Count) : string.Empty;
         }
         catch (Exception)
         {

@@ -4108,6 +4108,8 @@
   "KeyVault.Editor.ApiKey": "API key",
   "KeyVault.Editor.Username": "Username",
   "KeyVault.Editor.Password": "Password",
+  "KeyVault.Cancel": "Cancel",
+  "KeyVault.Save": "Save",
   "KeyVault.Editor.Cancel": "Cancel",
   "KeyVault.Editor.Save": "Save",
   "KeyVault.Editor.CreateTitle": "New credential",

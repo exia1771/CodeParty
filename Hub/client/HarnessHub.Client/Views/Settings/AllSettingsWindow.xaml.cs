@@ -97,6 +97,14 @@ public partial class AllSettingsWindow : Window
             {
                 SkillCategory.Focus();
             }
+            else if (viewModel.AllSettings.IsKeyVaultWebsiteCategory)
+            {
+                KeyVaultWebsiteCategory.Focus();
+            }
+            else if (viewModel.AllSettings.IsKeyVaultCredentialsCategory)
+            {
+                KeyVaultCredentialsCategory.Focus();
+            }
             else
             {
                 FirstCategory.Focus();

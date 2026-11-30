@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Reflection;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -30,7 +32,7 @@ internal static class KeyVaultChecks
         CheckSettingsIntegration();
         CheckAllSettingsWindow(screenshots);
         CheckUnavailable();
-        Console.WriteLine("PASS: Key Vault settings keeps its independent item visible with a clear unavailable hint, shows the panel only for the selected category in the real AllSettingsWindow, refreshes on capability changes, clears drafts on hide/close, drops late reads/pages across scope, account, connection and capability changes for credentials and website accounts, maps origin-bound accounts/grants, and paginates usage without crossing tenants");
+        Console.WriteLine("PASS: Key Vault settings exposes a persistent submenu for website accounts and other credentials in the real AllSettingsWindow, shows only the selected section without an internal tab or duplicate title, keeps the submenu and a single unavailable hint on capability loss, refreshes on capability changes, clears drafts on section/category switch and close, drops late reads/pages across scope, account, connection and capability changes, and paginates usage without crossing tenants");
     }
 
     private static void CheckCatalogAndEditor(string? screenshots)
@@ -74,8 +76,7 @@ internal static class KeyVaultChecks
         try
         {
             Drain();
-            var sections = (TabControl)view.FindName("Sections");
-            sections.SelectedIndex = 1;
+            model.SelectSection(KeyVaultSection.Credentials);
             Drain();
             var list = (ListBox)view.FindName("EntryList");
             Assert(list.Items.Count == 2 && list.IsVisible, "the Key Vault entry list did not render");
@@ -281,8 +282,7 @@ internal static class KeyVaultChecks
         try
         {
             Drain();
-            var sections = (TabControl)view.FindName("Sections");
-            Assert(sections.Items.Count == 2 && sections.SelectedIndex == 0,
+            Assert(model.ShowWebsiteSection && !model.ShowCredentialsSection,
                 "the Key Vault page did not default to the website-account section");
             Save(view, screenshots, "key-vault-website-accounts.png");
         }
@@ -290,6 +290,11 @@ internal static class KeyVaultChecks
         {
             window.Close();
         }
+
+        var emptyWebsite = new KeyVaultWebsiteViewModel(new FakeWebsiteSource());
+        Pump(emptyWebsite.OpenAsync());
+        Assert(emptyWebsite.StatusText.Length == 0 && emptyWebsite.ShowsEmptyState && !emptyWebsite.HasStatusText,
+            "an empty website list still showed a zero-count status instead of only the empty state");
 
         var unavailable = new KeyVaultWebsiteViewModel();
         Assert(unavailable.IsUnavailable && unavailable.Groups.Count == 0,
@@ -679,9 +684,10 @@ internal static class KeyVaultChecks
             new ExtensionCatalogViewModel(Gateway(), () => Task.FromResult<Guid?>(null)),
             new UserProfileViewModel(Gateway(), () => Task.FromResult<Guid?>(null)),
             keyVault: new KeyVaultViewModel(source));
-        Assert(vm.HasKeyVault && vm.SupportsKeyVault && vm.Nav["KeyVault"] && vm.IsAvailable(SettingsCategory.KeyVault),
+        Assert(vm.HasKeyVault && vm.SupportsKeyVault && vm.Nav["KeyVaultWebsite"] && vm.Nav["KeyVaultCredentials"]
+            && vm.IsAvailable(SettingsCategory.KeyVaultWebsite) && vm.IsAvailable(SettingsCategory.KeyVaultCredentials),
             "a capable Hub did not expose the Key Vault navigation page");
-        vm.Category = SettingsCategory.KeyVault;
+        vm.Category = SettingsCategory.KeyVaultWebsite;
         Assert(vm.IsKeyVaultCategory, "selecting Key Vault did not open its settings page");
 
         var unsupportedSource = new FakeSource { Supported = false };
@@ -692,16 +698,17 @@ internal static class KeyVaultChecks
             new ExtensionCatalogViewModel(Gateway(), () => Task.FromResult<Guid?>(null)),
             new UserProfileViewModel(Gateway(), () => Task.FromResult<Guid?>(null)),
             keyVault: new KeyVaultViewModel(unsupportedSource));
-        Assert(unsupported.HasKeyVault && !unsupported.SupportsKeyVault && unsupported.Nav["KeyVault"]
-            && unsupported.IsAvailable(SettingsCategory.KeyVault),
+        Assert(unsupported.HasKeyVault && !unsupported.SupportsKeyVault && unsupported.Nav["KeyVaultWebsite"]
+            && unsupported.Nav["KeyVaultCredentials"]
+            && unsupported.IsAvailable(SettingsCategory.KeyVaultWebsite),
             "the Key Vault navigation entry disappeared without server capability");
-        unsupported.Category = SettingsCategory.KeyVault;
+        unsupported.Category = SettingsCategory.KeyVaultWebsite;
         Assert(unsupported.IsKeyVaultCategory && unsupported.KeyVault!.IsUnavailable && unsupportedSource.GetCalls == 0,
             "an unsupported Key Vault page did not stay visible with an unavailable state or sent a request");
 
         unsupportedSource.Supported = true;
         unsupported.OnConnectionChanged();
-        WaitFor(() => unsupported.SupportsKeyVault && !unsupported.KeyVault!.IsUnavailable && unsupportedSource.GetCalls > 0,
+        WaitFor(() => unsupported.SupportsKeyVault && !unsupported.KeyVault!.IsUnavailable,
             "Key Vault capability restore");
         unsupportedSource.Supported = false;
         unsupported.OnConnectionChanged();
@@ -728,6 +735,7 @@ internal static class KeyVaultChecks
         };
         var combined = new KeyVaultViewModel(new FakeSource(), new KeyVaultWebsiteViewModel(websiteSource));
         Pump(combined.OpenAsync());
+        Pump(combined.Websites.OpenAsync());
         Assert(combined.Websites.Groups.Count == 1, "website capability fixture did not load");
         websiteSource.Supported = false;
         combined.OnConnectionChanged();
@@ -765,12 +773,51 @@ internal static class KeyVaultChecks
             CreatedAt = DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow
         };
+        var tokenEntry = new KeyVaultEntryView
+        {
+            EntryId = Guid.NewGuid(),
+            Version = 1,
+            SecretVersion = 1,
+            DisplayName = "合成其他凭据",
+            Kind = KeyVaultCredentialKinds.Token,
+            OwnerKind = KeyVaultOwnerKinds.User,
+            AllowedPurposes = ["chat"],
+            Status = KeyVaultEntryStatuses.Active,
+            SecretHealth = KeyVaultSecretHealthStates.Ok,
+            HasSecret = true,
+            HasUsername = false,
+            HasPassword = false,
+            SecretHint = "••••",
+            Consumable = false,
+            ConsumptionStatus = KeyVaultConsumptionStatuses.NoRegisteredConsumer,
+            SupportedConsumers = [],
+            ActiveLeaseCount = 0,
+            Grants = [],
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
         var catalog = new KeyVaultCatalogView
         {
             Consumers = [],
-            Entries = [entry],
+            Entries = [entry, tokenEntry],
             ActiveSessions = [],
-            WebsiteDomains = []
+            WebsiteDomains =
+            [
+                new KeyVaultWebsiteDomainGroupView
+                {
+                    SiteDomain = "example.com",
+                    Origins = ["https://example.com"],
+                    TotalAccounts = 1,
+                    ActiveAccounts = 1,
+                    PendingApprovalAccounts = 0,
+                    RevokedAccounts = 0,
+                    GrantedFriendsCount = 0,
+                    ActiveLeaseCount = 0,
+                    EntryIds = [entry.EntryId],
+                    LatestUpdatedAt = DateTimeOffset.UtcNow,
+                    LatestUsedAt = null
+                }
+            ]
         };
         Task<KeyVaultCatalogView> Catalog()
         {
@@ -814,36 +861,50 @@ internal static class KeyVaultChecks
         {
             Drain();
             var panel = (KeyVaultView)window.FindName("KeyVaultPanel");
-            var navKeyVault = (RadioButton)window.FindName("KeyVaultCategory");
+            var navKeyVaultWebsite = (RadioButton)window.FindName("KeyVaultWebsiteCategory");
+            var navKeyVaultCredentials = (RadioButton)window.FindName("KeyVaultCredentialsCategory");
+            var navKeyVaultGroup = (StackPanel)window.FindName("KeyVaultSubItems");
             var navProfile = (RadioButton)window.FindName("ProfileCategory");
             var navAppearance = (RadioButton)window.FindName("FirstCategory");
             Assert(panel.Visibility == Visibility.Collapsed && !panel.IsVisible && navProfile.IsChecked == true,
                 "the Key Vault panel overlapped the default Profile category or the profile item was not selected");
-            Assert(navKeyVault.Visibility == Visibility.Visible,
-                "the Key Vault navigation item was hidden before the Hub capability was probed");
+            Assert(navKeyVaultWebsite.Visibility == Visibility.Visible && navKeyVaultCredentials.Visibility == Visibility.Visible,
+                "the Key Vault navigation items were hidden before the Hub capability was probed");
             Save(window, screenshots, "key-vault-settings-profile.png");
 
-            navKeyVault.IsChecked = true;
+            navKeyVaultWebsite.IsChecked = true;
             Drain();
             Assert(settings.IsKeyVaultCategory && panel.Visibility == Visibility.Visible && panel.IsVisible,
                 "selecting the Key Vault settings item did not show its panel");
-            WaitFor(() => keyVault.IsUnavailable && keyVault.StatusText.Length > 0, "unsupported Key Vault status");
+            WaitFor(() => keyVault.IsUnavailable && keyVault.Websites.IsUnavailable, "unsupported Key Vault status");
             WaitStable(panel);
             var unavailableText = keyVault.UnavailableText;
-            var sections = (TabControl)panel.FindName("Sections");
             var warningCount = Descendants<TextBlock>(panel).Count(block => block.IsVisible && block.Text == unavailableText);
-            Assert(calls == 0 && warningCount == 1 && sections.Visibility == Visibility.Collapsed
+            Assert(calls == 0 && warningCount == 1
                 && !Descendants<WebsiteAccountsView>(panel).Any(view => view.IsVisible),
                 "the unsupported Key Vault page sent a request, duplicated its hint, or left management content visible");
             Save(window, screenshots, "key-vault-settings-unsupported.png");
 
             settings.SearchText = "vault";
             Drain();
-            Assert(navKeyVault.Visibility == Visibility.Visible && settings.Nav["KeyVault"],
-                "searching did not keep the Key Vault navigation item when unsupported");
+            Assert(navKeyVaultGroup.Visibility == Visibility.Visible
+                && navKeyVaultWebsite.Visibility == Visibility.Visible && navKeyVaultCredentials.Visibility == Visibility.Visible
+                && settings.Nav["KeyVaultWebsite"] && settings.Nav["KeyVaultCredentials"],
+                "searching did not keep the Key Vault submenu when unsupported");
+            settings.SearchText = "网站";
+            Drain();
+            Assert(navKeyVaultGroup.Visibility == Visibility.Visible
+                && navKeyVaultWebsite.Visibility == Visibility.Visible && navKeyVaultCredentials.Visibility == Visibility.Collapsed,
+                "searching the website submenu title did not filter the Key Vault group");
+            settings.SearchText = "凭据";
+            Drain();
+            Assert(navKeyVaultGroup.Visibility == Visibility.Visible
+                && navKeyVaultWebsite.Visibility == Visibility.Collapsed && navKeyVaultCredentials.Visibility == Visibility.Visible,
+                "searching the credential submenu title did not filter the Key Vault group");
             settings.SearchText = "no-such-settings";
             Drain();
-            Assert(navKeyVault.Visibility == Visibility.Collapsed, "search results did not hide the Key Vault item");
+            Assert(navKeyVaultWebsite.Visibility == Visibility.Collapsed && navKeyVaultCredentials.Visibility == Visibility.Collapsed,
+                "search results did not hide the Key Vault submenu");
             settings.SearchText = string.Empty;
             Drain();
 
@@ -852,45 +913,75 @@ internal static class KeyVaultChecks
             Assert(panel.Visibility == Visibility.Collapsed && settings.IsAppearance,
                 "switching to another category left the Key Vault panel visible");
 
-            navKeyVault.IsChecked = true;
+            navKeyVaultWebsite.IsChecked = true;
             Drain();
             SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: true);
             settings.OnConnectionChanged();
             WaitFor(() => settings.SupportsKeyVault && keyVault.IsSupported && !keyVault.IsUnavailable
-                && keyVault.Entries.Count == 1 && calls > 0, "Key Vault capability restore in the settings window");
+                && keyVault.Websites.Groups.Count == 1 && calls > 0,
+                "Key Vault capability restore in the settings window");
             WaitStable(panel);
-            Assert(panel.Visibility == Visibility.Visible && !HasVisibleText(panel, unavailableText)
-                && sections.Visibility == Visibility.Visible,
-                "the supported Key Vault kept the unavailable panel or lost its navigation state");
+            var websiteView = Descendants<WebsiteAccountsView>(panel).First(view => view.IsVisible);
+            Assert(panel.Visibility == Visibility.Visible && keyVault.ShowWebsiteSection
+                && !HasVisibleText(panel, unavailableText),
+                "the supported Key Vault kept the unavailable panel or lost its section");
+            ScrollSettingsToTop(window);
+            Save(window, screenshots, "key-vault-website-list.png");
+
+            var addButton = (Button)websiteView.FindName("AddWebsiteAccountButton");
+            WaitFor(() => addButton.IsEnabled && !keyVault.Websites.IsBusy, "website add button enabled");
+            var addPeer = new ButtonAutomationPeer(addButton);
+            ((IInvokeProvider)addPeer.GetPattern(PatternInterface.Invoke)).Invoke();
+            WaitFor(() => keyVault.Websites.IsAccountEditorOpen, "website account editor");
+            var editorPanel = (FrameworkElement)websiteView.FindName("AccountEditorPanel");
+            editorPanel.BringIntoView();
+            Drain();
+            WaitStable(editorPanel);
+            Save(window, screenshots, "key-vault-website-create.png");
+            keyVault.Websites.AccountEditor!.Password = "synthetic-settings-secret";
+            navKeyVaultCredentials.IsChecked = true;
+            Drain();
+            WaitFor(() => keyVault.ShowCredentialsSection && keyVault.Entries.Count == 2,
+                "other credentials section");
+            Assert(keyVault.Websites.AccountEditor is null,
+                "switching to other credentials did not clear the website account draft");
+            WaitStable(panel);
+            Assert(!Descendants<WebsiteAccountsView>(panel).Any(view => view.IsVisible)
+                && Descendants<ListBox>(panel).Any(list => list.IsVisible),
+                "the other credentials section did not replace the website account page");
+            ScrollSettingsToTop(window);
+            Save(window, screenshots, "key-vault-other-credentials.png");
+
+            keyVault.NewEntryCommand.Execute(null);
+            Assert(keyVault.Editor is not null, "the other credentials editor did not open");
+            keyVault.Editor!.Token = "synthetic-credential-secret";
+            navKeyVaultWebsite.IsChecked = true;
+            Drain();
+            Assert(keyVault.Editor is null,
+                "switching back to website accounts did not clear the credential draft");
 
             SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: false);
             settings.OnConnectionChanged();
             WaitFor(() => settings.SupportsKeyVault && !keyVault.IsUnavailable && keyVault.Websites.IsUnavailable,
                 "website-only capability loss");
             WaitStable(panel);
-            Assert(sections.Visibility == Visibility.Visible && !HasVisibleText(panel, unavailableText)
+            Assert(keyVault.ShowWebsiteSection && !HasVisibleText(panel, unavailableText)
                 && HasVisibleText(panel, keyVault.Websites.UnavailableText)
                 && Descendants<WebsiteAccountsView>(panel).Any(view => view.IsVisible)
                 && !keyVault.Websites.ShowsEmptyState,
-                "website-only capability loss did not show exactly one website hint and keep the credential page");
+                "website-only capability loss did not show exactly one website hint and keep the website page");
             Save(window, screenshots, "key-vault-settings-website-unsupported.png");
             SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: true);
             settings.OnConnectionChanged();
-            WaitFor(() => !keyVault.Websites.IsUnavailable, "website capability restore");
+            WaitFor(() => !keyVault.Websites.IsUnavailable && keyVault.Websites.Groups.Count == 1,
+                "website capability restore");
 
-            keyVault.NewEntryCommand.Execute(null);
-            Assert(keyVault.Editor is not null, "the supported Key Vault editor did not open");
-            keyVault.Editor!.Token = "synthetic-settings-secret";
-            navProfile.IsChecked = true;
-            Drain();
-            Assert(keyVault.Editor is null, "leaving Key Vault did not clear its sensitive draft");
-            navKeyVault.IsChecked = true;
-            Drain();
-            keyVault.NewEntryCommand.Execute(null);
-            keyVault.Editor!.Token = "synthetic-settings-secret-2";
+            keyVault.Websites.NewAccountCommand.Execute(null);
+            keyVault.Websites.AccountEditor!.Password = "synthetic-settings-secret-2";
             window.Close();
             Drain();
-            Assert(keyVault.Editor is null, "closing the settings window did not clear the Key Vault draft");
+            Assert(keyVault.Websites.AccountEditor is null,
+                "closing the settings window did not clear the website account draft");
 
             window = new AllSettingsWindow(shell, _ => { }) { Height = 620, ShowActivated = false, ShowInTaskbar = false };
             window.Show();
@@ -903,14 +994,16 @@ internal static class KeyVaultChecks
                 && Math.Abs(contentScroll.Padding.Left - 18) < 0.5, "responsive narrow settings layout");
             WaitStable(narrowPanel);
             Assert(narrowPanel.Visibility == Visibility.Visible && narrowPanel.ActualWidth > 0
+                && Descendants<WebsiteAccountsView>(narrowPanel).Any(view => view.IsVisible)
                 && narrowPanel.TranslatePoint(new Point(narrowPanel.ActualWidth, 0), window).X <= window.ActualWidth + 0.5,
-                "the Key Vault panel did not remain inside the 560px window");
+                "the Key Vault panel did not remain inside the 560px window with its website section");
+            ScrollSettingsToTop(window);
+            Save(window, screenshots, "key-vault-settings-light-560.png");
             WithPalette("Dark", () =>
             {
                 WaitStable(narrowPanel);
-                var tabs = ((TabControl)narrowPanel.FindName("Sections")).Items.OfType<TabItem>().ToArray();
-                Assert(tabs.Length == 2 && tabs.All(tab => Luminance(tab.Foreground) > 0.35),
-                    "dark Key Vault tab titles did not use a readable dynamic theme brush");
+                Assert(Descendants<WebsiteAccountsView>(narrowPanel).Any(view => view.IsVisible),
+                    "the Key Vault website section disappeared in the dark theme");
                 Save(window, screenshots, "key-vault-settings-dark-560.png");
             });
         }
@@ -918,6 +1011,12 @@ internal static class KeyVaultChecks
         {
             window.Close();
         }
+    }
+
+    private static void ScrollSettingsToTop(Window window)
+    {
+        if (window.FindName("ContentScroll") is ScrollViewer scroll) scroll.ScrollToTop();
+        Drain();
     }
 
     private static void SetKeyVaultCapability(ServiceGateway gateway, bool keyVault, bool website)
