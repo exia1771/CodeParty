@@ -58,6 +58,7 @@
     "claude-code/config.example.json",
     "claude-code/package.json",
     "claude-code/package-lock.json",
+    "claude-code/dependency-status.mjs",
     "claude-code/managed-install.mjs",
     "claude-code/program-management.mjs",
     "claude-code/README.md",

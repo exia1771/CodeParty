@@ -41,13 +41,14 @@ export const REQUIRED_FILES = Object.freeze([
   'claude-code/service.conf',
   'claude-code/src/connector-cli.mjs',
   'claude-code/src/sdk-package.mjs',
+  'claude-code/dependency-status.mjs',
 ]);
 
 export const ENTRY_FILE = 'scripts/receiver-cli.mjs';
 
 const ADAPTER_ROOT_FILES = new Set([
   'service.conf', 'config.example.json', 'package.json', 'package-lock.json',
-  'managed-install.mjs', 'program-management.mjs', 'README.md', 'README.en.md',
+  'managed-install.mjs', 'program-management.mjs', 'dependency-status.mjs', 'README.md', 'README.en.md',
 ]);
 const DIST_ASSET_EXTENSIONS = new Set(['.js', '.css', '.woff', '.woff2', '.ttf', '.svg', '.png', '.webp', '.ico']);
 

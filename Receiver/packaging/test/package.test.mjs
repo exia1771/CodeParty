@@ -101,6 +101,7 @@ test('tarball keeps the runtime layout and drops non-runtime content', () => {
     'codex-app-server/service.conf', 'codex-app-server/src/connector-cli.mjs',
     'dsh-acp/service.conf', 'dsh-acp/src/connector-cli.mjs',
     'claude-code/service.conf', 'claude-code/src/connector-cli.mjs',
+    'claude-code/dependency-status.mjs',
     'claude-code/package-lock.json', 'common/browser-preview/package-lock.json',
     'ui/server.mjs', 'ui/dist/index.html',
   ]) assert.ok(entries.has(required), `missing ${required}`);
