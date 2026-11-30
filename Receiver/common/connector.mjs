@@ -1762,8 +1762,12 @@ export class Connector {
         if (this.permissionModesEnabled() && typeof this.runtime.getPermissionMode === 'function')
           payload.capabilities.session_permission_modes = { state: 'supported' };
         if (this.livePermissionModesEnabled()) payload.capabilities.live_permission_modes = { state: 'supported' };
-        if (route.workspace?.receipt) {
-          const workspace = this.reportWorkspaceReceipt(route.workspace.receipt, route);
+        const receipt = route.workspace?.receipt;
+        // A closed base can inherit the Hub's receipt without reopening a native
+        // session. Its applied extensions were confirmed by a different receiver.
+        const inheritedExtensions = suspendedBase && !route.workspaceResolved && receipt?.extensions?.state === 'applied';
+        if (receipt && !inheritedExtensions) {
+          const workspace = this.reportWorkspaceReceipt(receipt, route);
           if (workspace) payload.workspace = workspace;
         }
       }

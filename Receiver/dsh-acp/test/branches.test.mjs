@@ -1355,6 +1355,30 @@ test('CB2 keeps the base receipt while only a non-base session remains open', op
   assert.equal((await f.frames()).some(frame => frame.method === 'session/close' && frame.sessionId === 'native-1'), false);
 });
 
+test('CB2 restarts with a closed managed workspace without claiming its old extension receipt', options, async t => {
+  const f = await setup(t, { branchSessions: true, confirmedHistory: true });
+  const base = await f.report(0);
+  const sessionId = f.store.binding(projectId).sessionId;
+  const applied = { ...base.workspace, extensions: { state: 'applied', catalog_version: 'a'.repeat(64), extension_ids: [] } };
+  await f.restart(() => {
+    f.hub.baseClosed = true;
+    f.hub.workspace.applied = applied;
+    const command = f.hub.command.bind(f.hub);
+    f.hub.command = (id, operation, payload, key) => {
+      if (operation === 'receivers.report' && payload.workspace?.extensions?.state === 'applied') {
+        throw Object.assign(new Error('SYNTHETIC_STALE_EXTENSION_RECEIPT'), { status: 422, code: 'VALIDATION_ERROR' });
+      }
+      return command(id, operation, payload, key);
+    };
+  });
+
+  const report = f.hub.reports.at(-1);
+  assert.equal(report.session, 'none');
+  assert.equal(report.workspace, undefined);
+  assert.deepEqual(f.hub.workspace.applied, applied);
+  assert.equal(f.store.binding(projectId).sessionId, sessionId);
+});
+
 test('CB2 reconnect re-negotiates meta and waits for a new intent after hub_restart closes every session', options, async t => {
   const f = await setup(t, { branchSessions: true, fastIntents: true });
   await f.report(0);
