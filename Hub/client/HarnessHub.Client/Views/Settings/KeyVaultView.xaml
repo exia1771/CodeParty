@@ -5,34 +5,20 @@
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              xmlns:local="clr-namespace:HarnessHub.Client.Views.Settings"
              FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}">
-    <TabControl x:Name="Sections" Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch">
-        <TabControl.Resources>
-            <Style TargetType="TabItem">
-                <Setter Property="Template">
-                    <Setter.Value>
-                        <ControlTemplate TargetType="TabItem">
-                            <Border x:Name="TabBorder" Background="Transparent" BorderThickness="0,0,0,2"
-                                    BorderBrush="Transparent" Padding="0,2,14,6">
-                                <ContentPresenter ContentSource="Header" />
-                            </Border>
-                            <ControlTemplate.Triggers>
-                                <Trigger Property="IsSelected" Value="True">
-                                    <Setter TargetName="TabBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                                </Trigger>
-                                <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                                </Trigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Setter.Value>
-                </Setter>
-            </Style>
-        </TabControl.Resources>
-        <TabItem Header="{loc:T KeyVault.Website.Title}" HorizontalContentAlignment="Stretch" Padding="0">
-            <local:WebsiteAccountsView DataContext="{Binding Websites}" />
-        </TabItem>
-        <TabItem Header="{loc:T KeyVault.OtherCredentials}" HorizontalContentAlignment="Stretch" Padding="0">
-    <Grid Margin="0,0,8,0">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Border Grid.Row="0" Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,8,10"
+                Visibility="{Binding IsUnavailable, Converter={StaticResource VisibleWhen}}">
+            <TextBlock Text="{Binding UnavailableText}" TextWrapping="Wrap" />
+        </Border>
+        <Grid Grid.Row="1" Visibility="{Binding IsUnavailable, Converter={StaticResource CollapsedWhen}}">
+            <Grid Visibility="{Binding ShowWebsiteSection, Converter={StaticResource VisibleWhen}}">
+                <local:WebsiteAccountsView DataContext="{Binding Websites}" />
+            </Grid>
+    <Grid Margin="0,0,8,0" Visibility="{Binding ShowCredentialsSection, Converter={StaticResource VisibleWhen}}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -44,6 +30,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <Grid x:Name="TopGrid" Grid.Row="0" Margin="0,0,0,12">
             <Grid.ColumnDefinitions>
@@ -65,17 +52,10 @@
                     </StackPanel>
                 </Button>
             </StackPanel>
-            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                <TextBlock Text="{loc:T KeyVault.Title}" FontSize="15" FontWeight="SemiBold" />
-                <TextBlock Text="{Binding StatusText}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0"
-                           TextWrapping="Wrap" />
-            </StackPanel>
+            <TextBlock Grid.Column="0" Text="{Binding StatusText}" Style="{StaticResource Text.Caption}"
+                       Margin="0,0,12,0" VerticalAlignment="Center" TextWrapping="Wrap"
+                       Visibility="{Binding HasStatusText, Converter={StaticResource VisibleWhen}}" />
         </Grid>
-
-        <Border Grid.Row="1" Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
-                Visibility="{Binding IsUnavailable, Converter={StaticResource VisibleWhen}}">
-            <TextBlock Text="{Binding UnavailableText}" TextWrapping="Wrap" />
-        </Border>
 
         <Border Grid.Row="2" Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
                 Visibility="{Binding HasNotice, Converter={StaticResource VisibleWhen}}">
@@ -86,21 +66,11 @@
                    Visibility="{Binding HasEntries, Converter={StaticResource CollapsedWhen}}" />
 
         <ListBox Grid.Row="4" x:Name="EntryList" ItemsSource="{Binding Entries}" SelectedItem="{Binding SelectedEntry}"
-                 MaxHeight="230" BorderThickness="0" Background="Transparent" HorizontalContentAlignment="Stretch"
-                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 MaxHeight="230" Style="{StaticResource SettingsCardList}"
                  Visibility="{Binding HasEntries, Converter={StaticResource VisibleWhen}}">
-            <ListBox.ItemContainerStyle>
-                <Style TargetType="ListBoxItem">
-                    <Setter Property="Padding" Value="0" />
-                    <Setter Property="Margin" Value="0,0,0,6" />
-                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-                </Style>
-            </ListBox.ItemContainerStyle>
             <ListBox.ItemTemplate>
                 <DataTemplate>
-                    <Border x:Name="Row" Background="{DynamicResource Brush.Surface.Card}"
-                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" CornerRadius="8" Padding="12,9">
+                    <Border x:Name="Row" Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="12,9">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -195,16 +165,12 @@
                     <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SelectedEntry.OwnerLabel}" Margin="0,0,0,4" />
                     <TextBlock Grid.Row="2" Text="{loc:T KeyVault.Purposes}" Style="{StaticResource Text.Caption}" Margin="0,0,16,4" />
                     <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding SelectedEntry.PurposesText}" TextWrapping="Wrap" Margin="0,0,0,4" />
-                    <TextBlock Grid.Row="3" Text="{loc:T KeyVault.UsageState}" Style="{StaticResource Text.Caption}" Margin="0,0,16,0" />
-                    <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal">
-                        <TextBlock Text="{Binding SelectedEntry.ConsumptionLabel}" />
-                        <TextBlock Text="{Binding SelectedEntry.ActiveLeaseCount, StringFormat={}{0}}" Margin="10,0,0,0" />
-                        <TextBlock Text="{loc:T KeyVault.ActiveLeaseSuffix}" Style="{StaticResource Text.Caption}" Margin="3,0,0,0" />
-                    </StackPanel>
                 </Grid>
 
                 <TextBlock Text="{Binding SelectedEntry.Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,8,0,0" />
-                <Grid Margin="0,16,0,6">
+                <Expander Header="{loc:T KeyVault.GrantsAdvanced}" IsExpanded="False" Margin="0,12,0,0">
+                    <StackPanel>
+                        <Grid Margin="0,8,0,6">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -274,10 +240,14 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
+                    </StackPanel>
+                </Expander>
             </StackPanel>
         </Border>
 
-        <Expander Grid.Row="6" Header="{loc:T KeyVault.UsageHistory}" Margin="0,10,0,0" IsExpanded="False">
+        <TextBlock Grid.Row="6" Text="{loc:T KeyVault.RecordsAllEntries}" Style="{StaticResource Text.Caption}"
+                   Margin="2,10,0,0" TextWrapping="Wrap" />
+        <Expander Grid.Row="7" Header="{loc:T KeyVault.UsageHistory}" Margin="0,10,0,0" IsExpanded="False">
             <StackPanel Margin="2,6,0,0">
                 <TextBlock Text="{loc:T KeyVault.NoUsage}" Style="{StaticResource Text.Caption}"
                            Visibility="{Binding HasUsage, Converter={StaticResource CollapsedWhen}}" />
@@ -298,7 +268,7 @@
             </StackPanel>
         </Expander>
 
-        <Expander Grid.Row="7" Header="{loc:T KeyVault.AuditLog}" Margin="0,6,0,0" IsExpanded="False">
+        <Expander Grid.Row="8" Header="{loc:T KeyVault.AuditLog}" Margin="0,6,0,0" IsExpanded="False">
             <StackPanel Margin="2,6,0,0">
                 <TextBlock Text="{loc:T KeyVault.NoAudit}" Style="{StaticResource Text.Caption}"
                            Visibility="{Binding HasAudit, Converter={StaticResource CollapsedWhen}}" />
@@ -321,63 +291,7 @@
             </StackPanel>
         </Expander>
 
-        <Border Grid.Row="8" Margin="0,12,0,0" Style="{StaticResource Secondary.SectionFlushPanel}"
-                Visibility="{Binding IsEditorOpen, Converter={StaticResource VisibleWhen}}">
-            <StackPanel Margin="16,12,16,14" DataContext="{Binding Editor}">
-                <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" />
-                <TextBlock Text="{loc:T KeyVault.Editor.SecretNote}" Style="{StaticResource Text.Caption}" Margin="0,3,0,10" TextWrapping="Wrap" />
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Margin="0,0,8,0">
-                        <TextBlock Text="{loc:T KeyVault.Editor.Name}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
-                        <TextBox Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="100" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Margin="8,0,0,0">
-                        <TextBlock Text="{loc:T KeyVault.Editor.Kind}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
-                        <ComboBox SelectedValuePath="Tag" SelectedValue="{Binding Kind}" IsEnabled="{Binding IsKindEditable}" Style="{StaticResource Secondary.ComboBox}">
-                            <ComboBoxItem Content="{loc:T KeyVault.Kind.token}" Tag="token" />
-                            <ComboBoxItem Content="{loc:T KeyVault.Kind.api_key}" Tag="api_key" />
-                            <ComboBoxItem Content="{loc:T KeyVault.Kind.username_password}" Tag="username_password" />
-                        </ComboBox>
-                    </StackPanel>
-                </Grid>
-                <TextBlock Text="{loc:T KeyVault.Editor.Account}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                <TextBox Text="{Binding AccountLabel, UpdateSourceTrigger=PropertyChanged}" MaxLength="120" />
-                <TextBlock Text="{loc:T KeyVault.Editor.Purposes}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                <TextBox Text="{Binding PurposesText, UpdateSourceTrigger=PropertyChanged}" />
-                <TextBlock Text="{loc:T KeyVault.Editor.Description}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                <TextBox Text="{Binding Description, UpdateSourceTrigger=PropertyChanged}" MaxLength="1000" AcceptsReturn="True" MinHeight="52" TextWrapping="Wrap" />
-
-                <StackPanel Visibility="{Binding IsToken, Converter={StaticResource VisibleWhen}}">
-                    <TextBlock Text="{loc:T KeyVault.Editor.Token}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                    <PasswordBox x:Name="TokenBox" PasswordChanged="OnSecretChanged" Tag="token" />
-                </StackPanel>
-                <StackPanel Visibility="{Binding IsApiKey, Converter={StaticResource VisibleWhen}}">
-                    <TextBlock Text="{loc:T KeyVault.Editor.ApiKey}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                    <PasswordBox x:Name="ApiKeyBox" PasswordChanged="OnSecretChanged" Tag="api_key" />
-                </StackPanel>
-                <StackPanel Visibility="{Binding IsUsernamePassword, Converter={StaticResource VisibleWhen}}">
-                    <TextBlock Text="{loc:T KeyVault.Editor.Username}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                    <PasswordBox x:Name="UsernameBox" PasswordChanged="OnSecretChanged" Tag="username" />
-                    <TextBlock Text="{loc:T KeyVault.Editor.Password}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                    <PasswordBox x:Name="PasswordBox" PasswordChanged="OnSecretChanged" Tag="password" />
-                </StackPanel>
-
-                <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Brush.Warning}" FontSize="11.5"
-                           Margin="0,8,0,0" TextWrapping="Wrap" />
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-                    <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Cancel}" Margin="0,0,6,0"
-                            Command="{Binding DataContext.CancelEditorCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
-                    <Button Style="{StaticResource CardPrimaryButton}" Content="{loc:T KeyVault.Save}"
-                            Command="{Binding DataContext.SaveEntryCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
-                </StackPanel>
-            </StackPanel>
-        </Border>
-
-        <Border x:Name="GrantEditorPanel" Grid.Row="9" Margin="0,12,0,0" Style="{StaticResource Secondary.SectionFlushPanel}"
+        <Border x:Name="GrantEditorPanel" Grid.Row="10" Margin="0,12,0,0" Style="{StaticResource Secondary.SectionFlushPanel}"
                 Visibility="{Binding IsGrantEditorOpen, Converter={StaticResource VisibleWhen}}">
             <StackPanel Margin="16,12,16,14" DataContext="{Binding GrantEditor}">
                 <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" />
@@ -446,6 +360,6 @@
             </StackPanel>
         </Border>
     </Grid>
-        </TabItem>
-    </TabControl>
+        </Grid>
+    </Grid>
 </UserControl>

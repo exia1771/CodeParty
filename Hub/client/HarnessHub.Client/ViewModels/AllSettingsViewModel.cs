@@ -24,8 +24,10 @@ public enum SettingsCategory
     Update,
     /// <summary>“扩展 → Skill”。</summary>
     Skills,
-    /// <summary>“Key Vault”：租户凭据保险库。</summary>
-    KeyVault,
+    /// <summary>“Key Vault → 网站账号”。</summary>
+    KeyVaultWebsite,
+    /// <summary>“Key Vault → 其他凭据”。</summary>
+    KeyVaultCredentials,
     /// <summary>“实验室”：实验性功能的开关。</summary>
     Lab
 }
@@ -38,7 +40,6 @@ public sealed class AllSettingsViewModel : ObservableObject
 {
     private readonly LabPreferencesStore? labStore;
     private readonly Func<bool>? supportsBrowserPreviews;
-    private readonly Func<bool>? supportsKeyVault;
     private SettingsCategory category = SettingsCategory.Appearance;
     private string searchText = string.Empty;
     private bool decisionApiEnabled;
@@ -57,12 +58,10 @@ public sealed class AllSettingsViewModel : ObservableObject
         DecisionServerProxyViewModel? serverProxy = null,
         LabPreferencesStore? labStore = null,
         Func<bool>? supportsBrowserPreviews = null,
-        KeyVaultViewModel? keyVault = null,
-        Func<bool>? supportsKeyVault = null)
+        KeyVaultViewModel? keyVault = null)
     {
         this.labStore = labStore;
         this.supportsBrowserPreviews = supportsBrowserPreviews;
-        this.supportsKeyVault = supportsKeyVault;
         KeyVault = keyVault;
         decisionApiEnabled = labStore?.Current.DecisionApiEnabled ?? false;
         browserUseEnabled = labStore?.Current.BrowserUseEnabled ?? false;
@@ -116,11 +115,11 @@ public sealed class AllSettingsViewModel : ObservableObject
     /// <summary>“Key Vault” settings page; null until the client adapter is available.</summary>
     public KeyVaultViewModel? KeyVault { get; }
 
+    /// <summary>客户端具备 Key Vault 设置页；不具备时导航隐藏。</summary>
     public bool HasKeyVault => KeyVault is not null;
 
-    public bool SupportsKeyVault => supportsKeyVault?.Invoke() == true;
-
-    public bool ShowsKeyVaultNav => HasKeyVault && SupportsKeyVault;
+    /// <summary>当前连接的 Hub 是否提供 Key Vault；入口始终保留，页面自行显示不支持/待更新状态。</summary>
+    public bool SupportsKeyVault => KeyVault?.IsSupported == true;
 
     /// <summary>当前连接的 Hub 是否支持 Decision API。</summary>
     public bool SupportsDecisionApi => DecisionProviders?.IsSupported == true;
@@ -191,14 +190,14 @@ public sealed class AllSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowsDecisionLabHubUnsupported));
         OnPropertyChanged(nameof(SupportsBrowserUse));
         OnPropertyChanged(nameof(ShowsBrowserUseLabHubUnsupported));
-        OnPropertyChanged(nameof(SupportsKeyVault));
-        OnPropertyChanged(nameof(ShowsKeyVaultNav));
         KeyVault?.OnConnectionChanged();
+        OnPropertyChanged(nameof(SupportsKeyVault));
         Nav.Refresh();
         DecisionApiEnabledChanged?.Invoke();
         BrowserUseEnabledChanged?.Invoke();
         if (IsDecisionCategory && !ShowsDecisionNav) Category = SettingsCategory.Lab;
-        if (Category == SettingsCategory.KeyVault && !ShowsKeyVaultNav) Category = SettingsCategory.Appearance;
+        if (Category is SettingsCategory.KeyVaultWebsite or SettingsCategory.KeyVaultCredentials && !HasKeyVault)
+            Category = SettingsCategory.Appearance;
         if (Category == SettingsCategory.Proxy && !ShowsDecisionServerProxy) ServerProxy?.Close();
     }
 
@@ -246,7 +245,8 @@ public sealed class AllSettingsViewModel : ObservableObject
     {
         SettingsCategory.DecisionProviders or SettingsCategory.DecisionPresets => ShowsDecisionNav,
         SettingsCategory.Proxy or SettingsCategory.Server => HasServer,
-        SettingsCategory.KeyVault => ShowsKeyVaultNav,
+        // Key Vault 入口由客户端适配器决定；服务端能力只影响页面内的不可用提示。
+        SettingsCategory.KeyVaultWebsite or SettingsCategory.KeyVaultCredentials => HasKeyVault,
         SettingsCategory.Update => HasUpdate,
         _ => true
     };
@@ -260,6 +260,12 @@ public sealed class AllSettingsViewModel : ObservableObject
             if (value is SettingsCategory.DecisionProviders or SettingsCategory.DecisionPresets && !ShowsDecisionNav)
             {
                 value = SettingsCategory.Lab;
+            }
+
+            // 无客户端适配器时不进入空白 Key Vault 页；有适配器但服务端不支持时仍进入并显示状态。
+            if (value is SettingsCategory.KeyVaultWebsite or SettingsCategory.KeyVaultCredentials && !HasKeyVault)
+            {
+                value = SettingsCategory.Appearance;
             }
 
             var previous = category;
@@ -279,6 +285,8 @@ public sealed class AllSettingsViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsProxyCategory));
                 OnPropertyChanged(nameof(IsServerCategory));
                 OnPropertyChanged(nameof(IsKeyVaultCategory));
+                OnPropertyChanged(nameof(IsKeyVaultWebsiteCategory));
+                OnPropertyChanged(nameof(IsKeyVaultCredentialsCategory));
                 OnPropertyChanged(nameof(IsLabCategory));
                 OnPropertyChanged(nameof(IsUpdateCategory));
                 // 连接服务 and 代理 edit one connection draft (address + token + client proxy): entering the pair from
@@ -292,7 +300,16 @@ public sealed class AllSettingsViewModel : ObservableObject
                     Server?.Close();
                 }
                 if (value == SettingsCategory.Update) Update?.Open();
-                if (value == SettingsCategory.KeyVault) _ = KeyVault?.OpenAsync();
+                if (value == SettingsCategory.KeyVaultWebsite)
+                {
+                    KeyVault?.SelectSection(KeyVaultSection.Website);
+                    _ = KeyVault?.Websites.OpenAsync();
+                }
+                if (value == SettingsCategory.KeyVaultCredentials)
+                {
+                    KeyVault?.SelectSection(KeyVaultSection.Credentials);
+                    _ = KeyVault?.OpenAsync();
+                }
                 if (value == SettingsCategory.Profile) _ = Profile.LoadAsync();
                 if (value == SettingsCategory.Deleted)
                 {
@@ -396,10 +413,18 @@ public sealed class AllSettingsViewModel : ObservableObject
         set => Select(value, SettingsCategory.Server);
     }
 
-    public bool IsKeyVaultCategory
+    public bool IsKeyVaultCategory => Category is SettingsCategory.KeyVaultWebsite or SettingsCategory.KeyVaultCredentials;
+
+    public bool IsKeyVaultWebsiteCategory
     {
-        get => Category == SettingsCategory.KeyVault;
-        set => Select(value, SettingsCategory.KeyVault);
+        get => Category == SettingsCategory.KeyVaultWebsite;
+        set => Select(value, SettingsCategory.KeyVaultWebsite);
+    }
+
+    public bool IsKeyVaultCredentialsCategory
+    {
+        get => Category == SettingsCategory.KeyVaultCredentials;
+        set => Select(value, SettingsCategory.KeyVaultCredentials);
     }
 
     public bool IsLabCategory
@@ -422,7 +447,8 @@ public sealed class AllSettingsViewModel : ObservableObject
     {
         if (value)
         {
-            if (Category == SettingsCategory.KeyVault && target != SettingsCategory.KeyVault)
+            if (Category != target
+                && Category is SettingsCategory.KeyVaultWebsite or SettingsCategory.KeyVaultCredentials)
                 KeyVault?.ClearSensitiveDraft();
             Category = target;
         }
@@ -431,13 +457,15 @@ public sealed class AllSettingsViewModel : ObservableObject
 
 /// <summary>
 /// 全部设置左栏的搜索过滤。按页面标题、所属分组标题及少量设置项名称匹配（忽略大小写与全半角）；
-/// 分组标题命中时显示组内全部子项，子项命中时同时显示分组标题。不可用的页面（未连接服务、Decision API 未开启等）始终隐藏。
+/// 分组标题命中时显示组内全部子项，子项命中时同时显示分组标题。不可用的页面（未连接服务、Decision API 未开启等）始终隐藏；
+/// Key Vault 只要客户端有适配器就保留入口，由页面显示服务端不支持或待更新状态。
 /// XAML 以字符串键绑定索引器：页面键为 <see cref="SettingsCategory"/> 名称，分组键为 ExtensionsGroup / DecisionGroup。
 /// </summary>
 public sealed class SettingsNavFilter : ObservableObject
 {
     public const string ExtensionsGroup = nameof(ExtensionsGroup);
     public const string DecisionGroup = nameof(DecisionGroup);
+    public const string KeyVaultGroup = nameof(KeyVaultGroup);
 
     private sealed record Entry(SettingsCategory Category, string TitleZh, string TitleEn, string? Group, string[] Keywords);
 
@@ -454,7 +482,8 @@ public sealed class SettingsNavFilter : ObservableObject
         new(SettingsCategory.DecisionPresets, "预设", "Presets", DecisionGroup, ["规则", "preset", "rule"]),
         new(SettingsCategory.Proxy, "代理", "Proxy", null, ["HTTP", "直连", "proxy", "direct"]),
         new(SettingsCategory.Server, "连接服务", "Server", null, ["服务器地址", "令牌", "token", "租户", "设备", "重新连接", "server", "connection", "tenant", "reconnect"]),
-        new(SettingsCategory.KeyVault, "Key Vault", "Key Vault", null, ["密钥", "凭据", "Vault", "secret", "credential", "token", "api key", "password"]),
+        new(SettingsCategory.KeyVaultWebsite, "网站账号", "Website accounts", KeyVaultGroup, ["Key Vault", "网站", "账号", "密码", "website", "account", "password", "login"]),
+        new(SettingsCategory.KeyVaultCredentials, "其他凭据", "Other credentials", KeyVaultGroup, ["Key Vault", "凭据", "密钥", "Vault", "secret", "credential", "token", "api key"]),
         new(SettingsCategory.Lab, "实验室", "Labs", null, ["实验", "实验性", "Decision API", "Browser Use", "browser", "浏览器", "实时观察", "lab", "labs", "experimental"]),
         new(SettingsCategory.Update, "应用更新", "App Updates", null, ["版本", "更新", "安装", "GitHub", "Release", "Releases", "update", "updates", "version", "install"])
     ];
@@ -462,7 +491,8 @@ public sealed class SettingsNavFilter : ObservableObject
     private static readonly Dictionary<string, (string Zh, string En)> GroupTitles = new(StringComparer.Ordinal)
     {
         [ExtensionsGroup] = ("扩展", "Extensions"),
-        [DecisionGroup] = ("Decision API", "Decision API")
+        [DecisionGroup] = ("Decision API", "Decision API"),
+        [KeyVaultGroup] = ("Key Vault", "Key Vault")
     };
 
     private readonly AllSettingsViewModel owner;

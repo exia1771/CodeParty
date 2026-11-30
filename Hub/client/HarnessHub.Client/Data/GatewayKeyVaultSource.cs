@@ -33,6 +33,11 @@ internal sealed class GatewayKeyVaultSource(ServiceGateway gateway, Func<Task<Gu
             friends = [];
         }
 
+        // 网站账号有自己的目录页；仅在服务声明该分类时从“其他凭据”投影中排除，旧版条目原样保留。
+        var visibleEntries = gateway.SupportsKeyVaultWebsiteAccounts
+            ? catalog.Entries.Where(entry => entry.Category != KeyVaultEntryCategories.WebsiteAccount)
+            : catalog.Entries;
+
         return new KeyVaultSnapshot(
             true,
             null,
@@ -41,7 +46,7 @@ internal sealed class GatewayKeyVaultSource(ServiceGateway gateway, Func<Task<Gu
                 consumer.DisplayName,
                 consumer.SupportedKinds)).ToArray(),
             friends,
-            catalog.Entries.Select(MapEntry).ToArray(),
+            visibleEntries.Select(MapEntry).ToArray(),
             catalog.ActiveSessions.Select(MapUsage).ToArray(),
             usage.Items.Select(MapUsage).ToArray(),
             audit.Items.Select(MapAudit).ToArray(),

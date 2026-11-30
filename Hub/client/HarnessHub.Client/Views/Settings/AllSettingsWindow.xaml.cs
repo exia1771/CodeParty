@@ -97,6 +97,14 @@ public partial class AllSettingsWindow : Window
             {
                 SkillCategory.Focus();
             }
+            else if (viewModel.AllSettings.IsKeyVaultWebsiteCategory)
+            {
+                KeyVaultWebsiteCategory.Focus();
+            }
+            else if (viewModel.AllSettings.IsKeyVaultCredentialsCategory)
+            {
+                KeyVaultCredentialsCategory.Focus();
+            }
             else
             {
                 FirstCategory.Focus();
@@ -151,6 +159,16 @@ public partial class AllSettingsWindow : Window
         Closed += (_, _) => viewModel.AllSettings.Extensions.SharedSkillEditorRequested -= ShowSharedSkillEditor;
         viewModel.AllSettings.Extensions.SkillEditorRequested += ShowSkillEditor;
         Closed += (_, _) => viewModel.AllSettings.Extensions.SkillEditorRequested -= ShowSkillEditor;
+        if (viewModel.AllSettings.KeyVault is { } keyVault)
+        {
+            keyVault.Websites.EditorRequested += ShowWebsiteAccountEditor;
+            keyVault.EditorRequested += ShowKeyVaultEntryEditor;
+            Closed += (_, _) =>
+            {
+                keyVault.Websites.EditorRequested -= ShowWebsiteAccountEditor;
+                keyVault.EditorRequested -= ShowKeyVaultEntryEditor;
+            };
+        }
         if (viewModel.AllSettings.DecisionProviders is { } decisionProviders)
         {
             decisionProviders.EditorRequested += ShowDecisionProviderEditor;
@@ -206,6 +224,30 @@ public partial class AllSettingsWindow : Window
         decisionPresetWindows[editor] = window;
         window.Show();
     }
+    private void ShowWebsiteAccountEditor()
+    {
+        if (DataContext is not MainWindowViewModel viewModel
+            || viewModel.AllSettings.KeyVault?.Websites is not { } websites) return;
+        if (OwnedWindows.OfType<WebsiteAccountEditorWindow>().FirstOrDefault() is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+        new WebsiteAccountEditorWindow(websites) { Owner = this }.Show();
+    }
+
+    private void ShowKeyVaultEntryEditor()
+    {
+        if (DataContext is not MainWindowViewModel viewModel
+            || viewModel.AllSettings.KeyVault is not { } keyVault) return;
+        if (OwnedWindows.OfType<KeyVaultEntryEditorWindow>().FirstOrDefault() is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+        new KeyVaultEntryEditorWindow(keyVault) { Owner = this }.Show();
+    }
+
     private void ShowSharedSkillEditor(SharedSkillEditorViewModel model)
     {
         if (sharedSkillWindows.TryGetValue(model, out var existing)) { if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal; existing.Activate(); return; }

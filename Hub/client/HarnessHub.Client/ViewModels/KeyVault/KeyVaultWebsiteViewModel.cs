@@ -117,6 +117,7 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
     private string? password;
     private string? error;
     private bool isSaving;
+    private IReadOnlyList<string> allowedPurposes = ["browser_login"];
 
     public Guid? EntryId { get; private set; }
     public int ExpectedVersion { get; private set; }
@@ -147,6 +148,7 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
         DisplayName = account?.Label ?? string.Empty;
         Description = account?.Description;
         PurposesText = account is { Purposes.Count: > 0 } ? string.Join(", ", account.Purposes) : "browser_login";
+        allowedPurposes = account?.Purposes ?? ["browser_login"];
         Username = null;
         Password = null;
         Error = null;
@@ -171,16 +173,8 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
             return false;
         }
 
-        var purposes = PurposesText
-            .Split([',', ';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        if (purposes.Length > 16 || purposes.Any(purpose => purpose.Length > 80))
-        {
-            Error = Loc.T("KeyVault.Website.Editor.PurposesInvalid");
-            draft = null!;
-            return false;
-        }
+        // 新建使用固定默认用途；编辑保留原有用途，避免元数据修改意外改变授权范围。
+        var purposes = EntryId is null ? new[] { "browser_login" } : allowedPurposes.ToArray();
 
         var replace = !string.IsNullOrEmpty(Username) || !string.IsNullOrEmpty(Password);
         if (EntryId is null && (!replace || string.IsNullOrEmpty(Username) || string.IsNullOrEmpty(Password)))
@@ -229,18 +223,23 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     private long usageRequestGeneration;
     private long currentGeneration;
     private object? currentScope;
+    private bool currentSupported;
+    private long capabilityEpoch;
+
+    public event Action? EditorRequested;
 
     public KeyVaultWebsiteViewModel(IKeyVaultWebsiteSource? source = null)
     {
         this.source = source;
         currentGeneration = source?.Generation ?? 0;
         currentScope = source?.ScopeIdentity;
+        currentSupported = source?.IsSupported == true;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
-        NewAccountCommand = new RelayCommand(StartNewAccount, () => IsSupported && !busy);
+        NewAccountCommand = new RelayCommand(StartNewAccount, () => IsSupported && !busy && AccountEditor is null);
         EditAccountCommand = new RelayCommand(() =>
         {
             if (SelectedAccount is { } account) StartEditAccount(account);
-        }, () => SelectedAccount is not null && !busy);
+        }, () => SelectedAccount is not null && !busy && AccountEditor is null);
         SaveAccountCommand = new RelayCommand(() => _ = SaveAccountAsync(), () => AccountEditor is { IsSaving: false });
         CancelAccountCommand = new RelayCommand(CloseAccountEditor, () => AccountEditor is { IsSaving: false });
         RevokeAccountCommand = new RelayCommand(() => _ = RevokeAccountAsync(), () => SelectedAccount is { Status: not KeyVaultStatuses.Revoked } && !busy);
@@ -300,9 +299,19 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     }
 
     public bool HasGroups => Groups.Count > 0;
+    public bool ShowsEmptyState => !IsUnavailable && Groups.Count == 0;
     public bool HasAccounts => SelectedGroup is { Accounts.Count: > 0 };
     public bool HasSelection => SelectedAccount is not null;
-    public string StatusText { get => statusText; private set => SetProperty(ref statusText, value); }
+    public string StatusText
+    {
+        get => statusText;
+        private set
+        {
+            if (SetProperty(ref statusText, value)) OnPropertyChanged(nameof(HasStatusText));
+        }
+    }
+
+    public bool HasStatusText => StatusText.Length > 0;
     public bool IsBusy { get => busy; private set => SetProperty(ref busy, value); }
 
     public ICommand RefreshCommand { get; }
@@ -363,11 +372,11 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     {
         if (source is null || !source.IsSupported)
         {
-            StatusText = UnavailableText;
+            StatusText = string.Empty;
             return;
         }
 
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         try
@@ -387,8 +396,9 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             }
             OnPropertyChanged(nameof(Friends));
             CommandManager.InvalidateRequerySuggested();
-            StatusText = Loc.F("KeyVault.Website.Loaded", Groups.Count);
+            StatusText = Groups.Count > 0 ? Loc.F("KeyVault.Website.Loaded", Groups.Count) : string.Empty;
             OnPropertyChanged(nameof(HasGroups));
+            OnPropertyChanged(nameof(ShowsEmptyState));
         }
         catch (Exception)
         {
@@ -405,8 +415,12 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     {
         var nextGeneration = source?.Generation ?? 0;
         var nextScope = source?.ScopeIdentity;
+        var supported = IsSupported;
+        var supportChanged = supported != currentSupported;
+        currentSupported = supported;
+        if (supportChanged) capabilityEpoch++;
         var changed = nextGeneration != currentGeneration || !ReferenceEquals(nextScope, currentScope);
-        if (!changed && IsSupported)
+        if (!changed && !supportChanged)
         {
             OnPropertyChanged(nameof(IsSupported));
             OnPropertyChanged(nameof(IsUnavailable));
@@ -424,10 +438,11 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         Groups.Clear();
         SelectedGroup = null;
         SelectedAccount = null;
-        StatusText = IsSupported ? string.Empty : UnavailableText;
+        StatusText = string.Empty;
         OnPropertyChanged(nameof(IsSupported));
         OnPropertyChanged(nameof(IsUnavailable));
         OnPropertyChanged(nameof(HasGroups));
+        OnPropertyChanged(nameof(ShowsEmptyState));
         OnPropertyChanged(nameof(HasAccounts));
         OnPropertyChanged(nameof(HasSelection));
         if (IsSupported && opened) _ = RefreshAsync();
@@ -446,16 +461,28 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
 
     private void StartNewAccount()
     {
+        if (AccountEditor is not null)
+        {
+            EditorRequested?.Invoke();
+            return;
+        }
         GrantEditor = null;
         AccountEditor = new KeyVaultWebsiteAccountEditor();
         AccountEditor.Reset(null);
+        EditorRequested?.Invoke();
     }
 
     private void StartEditAccount(KeyVaultWebsiteAccount account)
     {
+        if (AccountEditor is not null)
+        {
+            EditorRequested?.Invoke();
+            return;
+        }
         GrantEditor = null;
         AccountEditor = new KeyVaultWebsiteAccountEditor();
         AccountEditor.Reset(account);
+        EditorRequested?.Invoke();
     }
 
     private void CloseAccountEditor()
@@ -468,7 +495,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     internal async Task SaveAccountAsync()
     {
         if (source is null || AccountEditor is not { } editor || !editor.TryBuildDraft(out var draft)) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         editor.IsSaving = true;
         try
@@ -493,7 +520,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     internal async Task ApproveAccountAsync()
     {
         if (source is null || SelectedAccount is not { } account) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         try
@@ -515,7 +542,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     internal async Task RevokeAccountAsync()
     {
         if (source is null || SelectedAccount is not { } account) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         try
@@ -537,7 +564,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     internal async Task LoadUsageAsync()
     {
         if (source is null || SelectedAccount is not { } account) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         var request = ++usageRequestGeneration;
         var allSites = showAllSiteUsage;
@@ -560,7 +587,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     internal async Task LoadMoreUsageAsync()
     {
         if (source is null || SelectedAccount is not { } account || usageCursor is not { } cursor) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         var request = usageRequestGeneration;
         var allSites = showAllSiteUsage;
@@ -622,7 +649,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     internal async Task SaveGrantAsync()
     {
         if (source is null || GrantEditor is not { } editor || !editor.TryBuildDraft(out var draft)) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         editor.IsSaving = true;
         try
@@ -646,7 +673,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     internal async Task RevokeGrantAsync(KeyVaultGrantItem grant)
     {
         if (source is null) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         try
         {
@@ -660,9 +687,13 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         }
     }
 
-    private bool IsUsageRequestCurrent(long generation, object? scope, long request, bool allSites) =>
+    private bool IsUsageRequestCurrent(ConnectionStamp generation, object? scope, long request, bool allSites) =>
         IsCurrent(generation, scope) && request == usageRequestGeneration && allSites == showAllSiteUsage;
 
-    private bool IsCurrent(long generation, object? scope) =>
-        source is not null && generation == source.Generation && ReferenceEquals(scope, source.ScopeIdentity);
+    private readonly record struct ConnectionStamp(long Generation, long CapabilityEpoch);
+
+    private ConnectionStamp CurrentStamp() => new(source?.Generation ?? 0, capabilityEpoch);
+
+    private bool IsCurrent(ConnectionStamp stamp, object? scope) =>
+        source is not null && stamp == CurrentStamp() && ReferenceEquals(scope, source.ScopeIdentity);
 }

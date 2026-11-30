@@ -202,8 +202,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             () => gateway.SupportsBrowserPreviews,
             new KeyVaultViewModel(
                 new GatewayKeyVaultSource(gateway, ResolveTeamAsync),
-                new KeyVaultWebsiteViewModel(new GatewayKeyVaultWebsiteSource(gateway, ResolveTeamAsync))),
-            () => gateway.SupportsKeyVault);
+                new KeyVaultWebsiteViewModel(new GatewayKeyVaultWebsiteSource(gateway, ResolveTeamAsync))));
         AllSettings.DecisionApiEnabledChanged += () =>
         {
             OnPropertyChanged(nameof(ShowsDecisionGroupTool));

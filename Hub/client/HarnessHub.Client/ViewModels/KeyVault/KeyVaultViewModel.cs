@@ -5,6 +5,13 @@ using HarnessHub.Client.Mvvm;
 
 namespace HarnessHub.Client.ViewModels.KeyVault;
 
+/// <summary>Key Vault 设置页内的二级分类。</summary>
+public enum KeyVaultSection
+{
+    Website,
+    Credentials
+}
+
 public static class KeyVaultKinds
 {
     public const string Token = "token";
@@ -533,6 +540,11 @@ public sealed class KeyVaultViewModel : ObservableObject
     private string? auditCursor;
     private long currentGeneration;
     private object? currentScope;
+    private bool currentSupported;
+    private long capabilityEpoch;
+    private KeyVaultSection section = KeyVaultSection.Website;
+
+    public event Action? EditorRequested;
 
     public KeyVaultViewModel(IKeyVaultSource? source = null, KeyVaultWebsiteViewModel? websites = null)
     {
@@ -540,10 +552,11 @@ public sealed class KeyVaultViewModel : ObservableObject
         Websites = websites ?? new KeyVaultWebsiteViewModel();
         currentGeneration = source?.Generation ?? 0;
         currentScope = source?.ScopeIdentity;
+        currentSupported = source?.IsSupported == true;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
-        NewEntryCommand = new RelayCommand(StartNewEntry, () => IsSupported && !busy);
-        EditEntryCommand = new RelayCommand(StartEdit, () => SelectedEntry is not null && !busy);
-        RotateEntryCommand = new RelayCommand(StartRotate, () => SelectedEntry is { Status: not KeyVaultStatuses.Revoked } && !busy);
+        NewEntryCommand = new RelayCommand(StartNewEntry, () => IsSupported && !busy && Editor is null);
+        EditEntryCommand = new RelayCommand(StartEdit, () => SelectedEntry is not null && !busy && Editor is null);
+        RotateEntryCommand = new RelayCommand(StartRotate, () => SelectedEntry is { Status: not KeyVaultStatuses.Revoked } && !busy && Editor is null);
         SaveEntryCommand = new RelayCommand(() => _ = SaveEntryAsync(), () => Editor is { IsSaving: false });
         CancelEditorCommand = new RelayCommand(CloseEditor, () => Editor is { IsSaving: false });
         ApproveEntryCommand = new RelayCommand(() => _ = ApproveAsync(), () => SelectedEntry is { Status: KeyVaultStatuses.PendingApproval } && !busy);
@@ -612,7 +625,32 @@ public sealed class KeyVaultViewModel : ObservableObject
     public bool IsEditorOpen => Editor is not null;
     public KeyVaultGrantEditor? GrantEditor { get => grantEditor; private set { if (SetProperty(ref grantEditor, value)) OnPropertyChanged(nameof(IsGrantEditorOpen)); } }
     public bool IsGrantEditorOpen => GrantEditor is not null;
-    public string StatusText { get => statusText; private set => SetProperty(ref statusText, value); }
+    public string StatusText
+    {
+        get => statusText;
+        private set
+        {
+            if (SetProperty(ref statusText, value)) OnPropertyChanged(nameof(HasStatusText));
+        }
+    }
+
+    public bool HasStatusText => StatusText.Length > 0;
+
+    public KeyVaultSection Section
+    {
+        get => section;
+        set
+        {
+            if (!SetProperty(ref section, value)) return;
+            OnPropertyChanged(nameof(ShowWebsiteSection));
+            OnPropertyChanged(nameof(ShowCredentialsSection));
+        }
+    }
+
+    public bool ShowWebsiteSection => section == KeyVaultSection.Website;
+    public bool ShowCredentialsSection => section == KeyVaultSection.Credentials;
+
+    public void SelectSection(KeyVaultSection value) => Section = value;
     public string? Notice { get => notice; private set => SetProperty(ref notice, value); }
     public bool HasNotice => !string.IsNullOrWhiteSpace(Notice);
     public bool IsBusy { get => busy; private set { if (SetProperty(ref busy, value)) CommandManager.InvalidateRequerySuggested(); } }
@@ -639,27 +677,29 @@ public sealed class KeyVaultViewModel : ObservableObject
         if (opened) return;
         opened = true;
         await RefreshAsync();
-        await Websites.OpenAsync();
     }
 
     public void OnConnectionChanged()
     {
         var nextGeneration = source?.Generation ?? 0;
         var nextScope = source?.ScopeIdentity;
+        var supported = IsSupported;
+        var supportChanged = supported != currentSupported;
+        currentSupported = supported;
+        if (supportChanged) capabilityEpoch++;
         var changed = nextGeneration != currentGeneration || !ReferenceEquals(nextScope, currentScope);
-        if (changed || !IsSupported)
-        {
-            currentGeneration = nextGeneration;
-            currentScope = nextScope;
-        }
-        else
+        if (!changed && !supportChanged)
         {
             OnPropertyChanged(nameof(IsSupported));
             OnPropertyChanged(nameof(IsUnavailable));
+            // 老 Hub 可只变化网站账号能力，普通凭据代次不变时也要把刷新传到网站页。
+            Websites.OnConnectionChanged();
             if (opened && snapshot is null) _ = RefreshAsync();
             return;
         }
 
+        currentGeneration = nextGeneration;
+        currentScope = nextScope;
         snapshot = null;
         Entries.Clear();
         ActiveSessions.Clear();
@@ -672,7 +712,7 @@ public sealed class KeyVaultViewModel : ObservableObject
         GrantEditor = null;
         Notice = null;
         IsBusy = false;
-        StatusText = IsSupported ? string.Empty : Loc.T("KeyVault.Unavailable.Default");
+        StatusText = supported ? string.Empty : Loc.T("KeyVault.Unavailable.Default");
         OnPropertyChanged(nameof(IsSupported));
         OnPropertyChanged(nameof(IsUnavailable));
         OnPropertyChanged(nameof(UnavailableText));
@@ -687,16 +727,20 @@ public sealed class KeyVaultViewModel : ObservableObject
         OnPropertyChanged(nameof(HasMoreAudit));
 
         Websites.OnConnectionChanged();
-        if (IsSupported && opened) _ = RefreshAsync();
+        if (supported && opened) _ = RefreshAsync();
     }
 
-    private bool IsCurrent(long generation, object? scope) =>
-        source is not null && generation == source.Generation && ReferenceEquals(scope, source.ScopeIdentity);
+    private readonly record struct ConnectionStamp(long Generation, long CapabilityEpoch);
+
+    private ConnectionStamp CurrentStamp() => new(source?.Generation ?? 0, capabilityEpoch);
+
+    private bool IsCurrent(ConnectionStamp stamp, object? scope) =>
+        source is not null && stamp == CurrentStamp() && ReferenceEquals(scope, source.ScopeIdentity);
 
     internal async Task LoadMoreUsageAsync()
     {
         if (source is null || usageCursor is not { } cursor) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         try
@@ -721,7 +765,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task LoadMoreAuditAsync()
     {
         if (source is null || auditCursor is not { } cursor) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         try
@@ -751,7 +795,7 @@ public sealed class KeyVaultViewModel : ObservableObject
             return;
         }
 
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         Notice = null;
@@ -760,7 +804,7 @@ public sealed class KeyVaultViewModel : ObservableObject
             var next = await source.GetAsync(CancellationToken.None);
             if (!IsCurrent(generation, scope)) return;
             Apply(next);
-            StatusText = Loc.F("KeyVault.Status.Loaded", Entries.Count);
+            StatusText = Entries.Count > 0 ? Loc.F("KeyVault.Status.Loaded", Entries.Count) : string.Empty;
         }
         catch (Exception)
         {
@@ -807,25 +851,43 @@ public sealed class KeyVaultViewModel : ObservableObject
 
     private void StartNewEntry()
     {
+        if (Editor is not null)
+        {
+            EditorRequested?.Invoke();
+            return;
+        }
         GrantEditor = null;
         Editor = new KeyVaultEntryEditor();
         Editor.Reset(null, KeyVaultKinds.Token, rotate: false);
+        EditorRequested?.Invoke();
     }
 
     private void StartEdit()
     {
+        if (Editor is not null)
+        {
+            EditorRequested?.Invoke();
+            return;
+        }
         if (SelectedEntry is not { } entry) return;
         GrantEditor = null;
         Editor = new KeyVaultEntryEditor();
         Editor.Reset(entry, entry.Kind, rotate: false);
+        EditorRequested?.Invoke();
     }
 
     private void StartRotate()
     {
+        if (Editor is not null)
+        {
+            EditorRequested?.Invoke();
+            return;
+        }
         if (SelectedEntry is not { } entry) return;
         GrantEditor = null;
         Editor = new KeyVaultEntryEditor();
         Editor.Reset(entry, entry.Kind, rotate: true);
+        EditorRequested?.Invoke();
     }
 
     private void CloseEditor()
@@ -876,7 +938,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task SaveGrantAsync()
     {
         if (source is null || GrantEditor is not { } editor || !editor.TryBuildDraft(out var draft)) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         editor.IsSaving = true;
         Notice = null;
@@ -901,7 +963,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task SaveEntryAsync()
     {
         if (source is null || Editor is not { } editor || !editor.TryBuildDraft(out var draft)) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         editor.IsSaving = true;
         Notice = null;
@@ -930,7 +992,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task ApproveAsync()
     {
         if (source is null || SelectedEntry is not { } entry) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         try
@@ -952,7 +1014,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task RevokeAsync()
     {
         if (source is null || SelectedEntry is not { } entry) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         try
@@ -974,7 +1036,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task RevokeGrantAsync(KeyVaultGrantItem grant)
     {
         if (source is null) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         try
         {
@@ -991,7 +1053,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task RevokeLeaseAsync(KeyVaultUsageItem usage)
     {
         if (source is null) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         try
         {
