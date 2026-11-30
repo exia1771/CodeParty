@@ -117,6 +117,7 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
     private string? password;
     private string? error;
     private bool isSaving;
+    private IReadOnlyList<string> allowedPurposes = ["browser_login"];
 
     public Guid? EntryId { get; private set; }
     public int ExpectedVersion { get; private set; }
@@ -147,6 +148,7 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
         DisplayName = account?.Label ?? string.Empty;
         Description = account?.Description;
         PurposesText = account is { Purposes.Count: > 0 } ? string.Join(", ", account.Purposes) : "browser_login";
+        allowedPurposes = account?.Purposes ?? ["browser_login"];
         Username = null;
         Password = null;
         Error = null;
@@ -171,16 +173,8 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
             return false;
         }
 
-        var purposes = PurposesText
-            .Split([',', ';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        if (purposes.Length > 16 || purposes.Any(purpose => purpose.Length > 80))
-        {
-            Error = Loc.T("KeyVault.Website.Editor.PurposesInvalid");
-            draft = null!;
-            return false;
-        }
+        // 新建使用固定默认用途；编辑保留原有用途，避免元数据修改意外改变授权范围。
+        var purposes = EntryId is null ? new[] { "browser_login" } : allowedPurposes.ToArray();
 
         var replace = !string.IsNullOrEmpty(Username) || !string.IsNullOrEmpty(Password);
         if (EntryId is null && (!replace || string.IsNullOrEmpty(Username) || string.IsNullOrEmpty(Password)))
@@ -232,6 +226,8 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     private bool currentSupported;
     private long capabilityEpoch;
 
+    public event Action? EditorRequested;
+
     public KeyVaultWebsiteViewModel(IKeyVaultWebsiteSource? source = null)
     {
         this.source = source;
@@ -239,11 +235,11 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         currentScope = source?.ScopeIdentity;
         currentSupported = source?.IsSupported == true;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
-        NewAccountCommand = new RelayCommand(StartNewAccount, () => IsSupported && !busy);
+        NewAccountCommand = new RelayCommand(StartNewAccount, () => IsSupported && !busy && AccountEditor is null);
         EditAccountCommand = new RelayCommand(() =>
         {
             if (SelectedAccount is { } account) StartEditAccount(account);
-        }, () => SelectedAccount is not null && !busy);
+        }, () => SelectedAccount is not null && !busy && AccountEditor is null);
         SaveAccountCommand = new RelayCommand(() => _ = SaveAccountAsync(), () => AccountEditor is { IsSaving: false });
         CancelAccountCommand = new RelayCommand(CloseAccountEditor, () => AccountEditor is { IsSaving: false });
         RevokeAccountCommand = new RelayCommand(() => _ = RevokeAccountAsync(), () => SelectedAccount is { Status: not KeyVaultStatuses.Revoked } && !busy);
@@ -465,16 +461,28 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
 
     private void StartNewAccount()
     {
+        if (AccountEditor is not null)
+        {
+            EditorRequested?.Invoke();
+            return;
+        }
         GrantEditor = null;
         AccountEditor = new KeyVaultWebsiteAccountEditor();
         AccountEditor.Reset(null);
+        EditorRequested?.Invoke();
     }
 
     private void StartEditAccount(KeyVaultWebsiteAccount account)
     {
+        if (AccountEditor is not null)
+        {
+            EditorRequested?.Invoke();
+            return;
+        }
         GrantEditor = null;
         AccountEditor = new KeyVaultWebsiteAccountEditor();
         AccountEditor.Reset(account);
+        EditorRequested?.Invoke();
     }
 
     private void CloseAccountEditor()

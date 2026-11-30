@@ -155,21 +155,19 @@ internal static class KeyVaultChecks
             source.FailSave = false;
 
             model.NewEntryCommand.Execute(null);
-            var tokenBox = (PasswordBox)view.FindName("TokenBox");
-            tokenBox.Password = "synthetic-sensitive-value";
-            Assert(model.Editor?.Token == "synthetic-sensitive-value", "typing a secret did not reach the editor draft");
+            model.Editor!.Token = "synthetic-sensitive-value";
             view.Visibility = Visibility.Collapsed;
             Drain();
-            Assert(model.Editor is null && tokenBox.Password.Length == 0,
-                "hiding the settings page left an unsaved credential draft or PasswordBox value");
+            Assert(model.Editor is null,
+                "hiding the settings page left an unsaved credential draft");
 
             view.Visibility = Visibility.Visible;
             model.NewEntryCommand.Execute(null);
-            tokenBox.Password = "unload-secret";
+            model.Editor!.Token = "unload-secret";
             window.Content = null;
             Drain();
-            Assert(model.Editor is null && tokenBox.Password.Length == 0,
-                "unloading the settings page left an unsaved credential draft or PasswordBox value");
+            Assert(model.Editor is null,
+                "unloading the settings page left an unsaved credential draft");
         }
         finally
         {
@@ -185,7 +183,8 @@ internal static class KeyVaultChecks
             [
                 new KeyVaultWebsiteGroup("example.com", ["https://example.com"],
                 [
-                    new KeyVaultWebsiteAccount(Guid.NewGuid(), "工作", "work@example.com", "https://example.com", KeyVaultStatuses.Active, true, 2, DateTimeOffset.UtcNow),
+                    new KeyVaultWebsiteAccount(Guid.NewGuid(), "工作", "work@example.com", "https://example.com", KeyVaultStatuses.Active, true, 2, DateTimeOffset.UtcNow,
+                        Purposes: ["browser_login", "manual"]),
                     new KeyVaultWebsiteAccount(Guid.NewGuid(), "个人", null, "https://example.com", KeyVaultStatuses.Active, true, 0, null)
                 ]),
                 new KeyVaultWebsiteGroup("example.org", ["https://example.org"], [])
@@ -237,8 +236,9 @@ internal static class KeyVaultChecks
         Assert(model.Websites.AccountEditor is { EntryId: not null }, "editing a website account did not open its editor");
         model.Websites.AccountEditor!.Description = "改说明";
         Pump(model.Websites.SaveAccountAsync());
-        Assert(websiteSource.SavedAccounts.Count == 2 && !websiteSource.SavedAccounts[1].ReplaceSecret,
-            "metadata-only account edit did not keep the existing secret");
+        Assert(websiteSource.SavedAccounts.Count == 2 && !websiteSource.SavedAccounts[1].ReplaceSecret
+            && websiteSource.SavedAccounts[1].Purposes.SequenceEqual(["browser_login", "manual"]),
+            "metadata-only account edit changed the secret or the existing allowed purposes");
 
         model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
         Pump(model.Websites.RevokeAccountAsync());
@@ -551,10 +551,34 @@ internal static class KeyVaultChecks
             CreatedAt = DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow
         };
+        var generalEntry = new KeyVaultEntryView
+        {
+            EntryId = Guid.NewGuid(),
+            Version = 1,
+            SecretVersion = 1,
+            DisplayName = "旧版用户名密码",
+            Kind = KeyVaultCredentialKinds.UsernamePassword,
+            Category = KeyVaultEntryCategories.General,
+            OwnerKind = KeyVaultOwnerKinds.User,
+            AllowedPurposes = ["chat"],
+            Status = KeyVaultEntryStatuses.Active,
+            SecretHealth = KeyVaultSecretHealthStates.Ok,
+            HasSecret = true,
+            HasUsername = true,
+            HasPassword = true,
+            SecretHint = "••••",
+            Consumable = false,
+            ConsumptionStatus = KeyVaultConsumptionStatuses.NoRegisteredConsumer,
+            SupportedConsumers = [],
+            ActiveLeaseCount = 0,
+            Grants = [],
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
         var catalog = new KeyVaultCatalogView
         {
             Consumers = [],
-            Entries = [entry],
+            Entries = [entry, generalEntry],
             ActiveSessions = [],
             WebsiteDomains =
             [
@@ -602,10 +626,11 @@ internal static class KeyVaultChecks
         var source = new GatewayKeyVaultSource(gateway, () => Task.FromResult<Guid?>(null));
         Assert(source.IsSupported, "Key Vault capability was not read from Hub meta");
         var snapshot = PumpResult(source.GetAsync(CancellationToken.None));
-        Assert(snapshot.Entries.Count == 1 && snapshot.Entries[0].Grants.Count == 1
-            && snapshot.Entries[0].Grants[0].ProjectName == "合成项目"
-            && snapshot.Entries[0].Consumable == false,
-            "Key Vault catalog/grants were not mapped into the settings seam");
+        Assert(snapshot.Entries.Count == 1 && snapshot.Entries[0].EntryId == generalEntry.EntryId
+            && snapshot.Entries.All(item => item.EntryId != entry.EntryId),
+            "the credential catalog did not exclude the website account or kept the legacy general entry");
+        Assert(snapshot.Entries[0].Kind == KeyVaultKinds.UsernamePassword && snapshot.Entries[0].AccountLabel is null,
+            "a legacy general credential was altered while excluding website accounts");
 
         Pump(source.SaveEntryAsync(new KeyVaultEntryDraft(
             "新 Token", null, KeyVaultCredentialKinds.Token, null, ["chat"], "secret", null, null, null, true),
@@ -933,32 +958,51 @@ internal static class KeyVaultChecks
             var addPeer = new ButtonAutomationPeer(addButton);
             ((IInvokeProvider)addPeer.GetPattern(PatternInterface.Invoke)).Invoke();
             WaitFor(() => keyVault.Websites.IsAccountEditorOpen, "website account editor");
-            var editorPanel = (FrameworkElement)websiteView.FindName("AccountEditorPanel");
-            editorPanel.BringIntoView();
+            var websiteDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
+            WaitStable(websiteDialog);
+            Save(websiteDialog, screenshots, "key-vault-website-create.png");
+            var websiteEditor = keyVault.Websites.AccountEditor!;
+            websiteEditor.Password = "retained-website-secret";
+            keyVault.Websites.NewAccountCommand.Execute(null);
             Drain();
-            WaitStable(editorPanel);
-            Save(window, screenshots, "key-vault-website-create.png");
-            keyVault.Websites.AccountEditor!.Password = "synthetic-settings-secret";
+            Assert(ReferenceEquals(websiteEditor, keyVault.Websites.AccountEditor)
+                && websiteEditor.Password == "retained-website-secret"
+                && window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Count() == 1,
+                "a repeated website create replaced the open editor or lost its sensitive draft");
             navKeyVaultCredentials.IsChecked = true;
             Drain();
-            WaitFor(() => keyVault.ShowCredentialsSection && keyVault.Entries.Count == 2,
+            WaitFor(() => keyVault.ShowCredentialsSection && keyVault.Entries.Count == 1,
                 "other credentials section");
-            Assert(keyVault.Websites.AccountEditor is null,
-                "switching to other credentials did not clear the website account draft");
+            Assert(keyVault.Websites.AccountEditor is null && !websiteDialog.IsVisible,
+                "switching to other credentials did not clear the website account draft or close its dialog");
             WaitStable(panel);
             Assert(!Descendants<WebsiteAccountsView>(panel).Any(view => view.IsVisible)
                 && Descendants<ListBox>(panel).Any(list => list.IsVisible),
                 "the other credentials section did not replace the website account page");
+            Assert(keyVault.Entries.Count == 1 && keyVault.Entries[0].EntryId == tokenEntry.EntryId
+                && keyVault.Entries.All(item => item.EntryId != entry.EntryId)
+                && keyVault.Websites.Groups.SelectMany(group => group.Accounts).Any(account => account.AccountId == entry.EntryId),
+                "the website account appeared in both sections or the general credential was hidden");
             ScrollSettingsToTop(window);
             Save(window, screenshots, "key-vault-other-credentials.png");
 
             keyVault.NewEntryCommand.Execute(null);
             Assert(keyVault.Editor is not null, "the other credentials editor did not open");
-            keyVault.Editor!.Token = "synthetic-credential-secret";
+            var credentialDialog = window.OwnedWindows.OfType<KeyVaultEntryEditorWindow>().Single();
+            WaitStable(credentialDialog);
+            Save(credentialDialog, screenshots, "key-vault-token-create.png");
+            var credentialEditor = keyVault.Editor!;
+            credentialEditor.Token = "retained-token-secret";
+            keyVault.NewEntryCommand.Execute(null);
+            Drain();
+            Assert(ReferenceEquals(credentialEditor, keyVault.Editor)
+                && credentialEditor.Token == "retained-token-secret"
+                && window.OwnedWindows.OfType<KeyVaultEntryEditorWindow>().Count() == 1,
+                "a repeated credential create replaced the open editor or lost its sensitive draft");
             navKeyVaultWebsite.IsChecked = true;
             Drain();
-            Assert(keyVault.Editor is null,
-                "switching back to website accounts did not clear the credential draft");
+            Assert(keyVault.Editor is null && !credentialDialog.IsVisible,
+                "switching back to website accounts did not clear the credential draft or close its dialog");
 
             SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: false);
             settings.OnConnectionChanged();
@@ -975,6 +1019,17 @@ internal static class KeyVaultChecks
             settings.OnConnectionChanged();
             WaitFor(() => !keyVault.Websites.IsUnavailable && keyVault.Websites.Groups.Count == 1,
                 "website capability restore");
+
+            keyVault.Websites.NewAccountCommand.Execute(null);
+            var capabilityDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
+            keyVault.Websites.AccountEditor!.Password = "capability-close-secret";
+            SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: false);
+            settings.OnConnectionChanged();
+            WaitFor(() => keyVault.Websites.AccountEditor is null && !capabilityDialog.IsVisible,
+                "capability change dialog close");
+            SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: true);
+            settings.OnConnectionChanged();
+            WaitFor(() => !keyVault.Websites.IsUnavailable, "website capability restore after dialog close");
 
             keyVault.Websites.NewAccountCommand.Execute(null);
             keyVault.Websites.AccountEditor!.Password = "synthetic-settings-secret-2";

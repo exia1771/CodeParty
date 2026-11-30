@@ -544,6 +544,8 @@ public sealed class KeyVaultViewModel : ObservableObject
     private long capabilityEpoch;
     private KeyVaultSection section = KeyVaultSection.Website;
 
+    public event Action? EditorRequested;
+
     public KeyVaultViewModel(IKeyVaultSource? source = null, KeyVaultWebsiteViewModel? websites = null)
     {
         this.source = source;
@@ -552,9 +554,9 @@ public sealed class KeyVaultViewModel : ObservableObject
         currentScope = source?.ScopeIdentity;
         currentSupported = source?.IsSupported == true;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
-        NewEntryCommand = new RelayCommand(StartNewEntry, () => IsSupported && !busy);
-        EditEntryCommand = new RelayCommand(StartEdit, () => SelectedEntry is not null && !busy);
-        RotateEntryCommand = new RelayCommand(StartRotate, () => SelectedEntry is { Status: not KeyVaultStatuses.Revoked } && !busy);
+        NewEntryCommand = new RelayCommand(StartNewEntry, () => IsSupported && !busy && Editor is null);
+        EditEntryCommand = new RelayCommand(StartEdit, () => SelectedEntry is not null && !busy && Editor is null);
+        RotateEntryCommand = new RelayCommand(StartRotate, () => SelectedEntry is { Status: not KeyVaultStatuses.Revoked } && !busy && Editor is null);
         SaveEntryCommand = new RelayCommand(() => _ = SaveEntryAsync(), () => Editor is { IsSaving: false });
         CancelEditorCommand = new RelayCommand(CloseEditor, () => Editor is { IsSaving: false });
         ApproveEntryCommand = new RelayCommand(() => _ = ApproveAsync(), () => SelectedEntry is { Status: KeyVaultStatuses.PendingApproval } && !busy);
@@ -849,25 +851,43 @@ public sealed class KeyVaultViewModel : ObservableObject
 
     private void StartNewEntry()
     {
+        if (Editor is not null)
+        {
+            EditorRequested?.Invoke();
+            return;
+        }
         GrantEditor = null;
         Editor = new KeyVaultEntryEditor();
         Editor.Reset(null, KeyVaultKinds.Token, rotate: false);
+        EditorRequested?.Invoke();
     }
 
     private void StartEdit()
     {
+        if (Editor is not null)
+        {
+            EditorRequested?.Invoke();
+            return;
+        }
         if (SelectedEntry is not { } entry) return;
         GrantEditor = null;
         Editor = new KeyVaultEntryEditor();
         Editor.Reset(entry, entry.Kind, rotate: false);
+        EditorRequested?.Invoke();
     }
 
     private void StartRotate()
     {
+        if (Editor is not null)
+        {
+            EditorRequested?.Invoke();
+            return;
+        }
         if (SelectedEntry is not { } entry) return;
         GrantEditor = null;
         Editor = new KeyVaultEntryEditor();
         Editor.Reset(entry, entry.Kind, rotate: true);
+        EditorRequested?.Invoke();
     }
 
     private void CloseEditor()

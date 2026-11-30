@@ -1,0 +1,66 @@
+<Window x:Class="HarnessHub.Client.Views.Settings.WebsiteAccountEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
+        xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        Title="{Binding AccountEditor.Title}" Width="560" Height="640" MinWidth="440" MinHeight="480"
+        behaviors:HubWindowChrome.TitleIcon="Settings" Style="{StaticResource HubWindow}"
+        WindowStartupLocation="CenterOwner" behaviors:HubWindowChrome.UseBackdrop="False"
+        FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
+        Background="{DynamicResource Brush.Surface.ReadingSolid}" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Ideal" AutomationProperties.Name="{Binding AccountEditor.Title}">
+    <Border Style="{StaticResource Secondary.CanvasSurface}">
+        <DockPanel>
+            <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.HeaderBar}">
+                <TextBlock Text="{Binding AccountEditor.Title}" Style="{StaticResource Secondary.SectionTitle}" />
+            </Border>
+            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
+                <StackPanel>
+                    <TextBlock Text="{Binding AccountEditor.Error}" Style="{StaticResource Secondary.FieldError}"
+                               Margin="0,0,0,8" TextWrapping="Wrap"
+                               Visibility="{Binding AccountEditor.Error, Converter={StaticResource VisibleWhen}}"
+                               behaviors:LiveRegion.IsLive="True" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="{loc:T Common.Cancel}" Command="{Binding CancelAccountCommand}"
+                                Style="{StaticResource GhostButton}" Margin="0,0,8,0" />
+                        <Button Content="{loc:T Common.Save}" Command="{Binding SaveAccountCommand}"
+                                Style="{StaticResource CardPrimaryButton}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+            <ScrollViewer Style="{StaticResource DialogScrollViewer}" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="22,14,22,16" DataContext="{Binding AccountEditor}">
+                    <TextBlock Text="{loc:T KeyVault.Website.Editor.Note}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
+                    <TextBlock Text="{loc:T KeyVault.Website.Editor.Origin}" Style="{StaticResource Text.Caption}" Margin="0,12,0,4" />
+                    <TextBox Text="{Binding SiteOrigin, UpdateSourceTrigger=PropertyChanged}" MaxLength="270"
+                             AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Origin}" />
+                    <TextBlock Text="{loc:T KeyVault.Website.Editor.AccountLabel}" Style="{StaticResource Text.Caption}" Margin="0,10,0,4" />
+                    <TextBox Text="{Binding AccountLabel, UpdateSourceTrigger=PropertyChanged}" MaxLength="120"
+                             AutomationProperties.Name="{loc:T KeyVault.Website.Editor.AccountLabel}" />
+                    <TextBlock Text="{loc:T KeyVault.Website.Editor.DisplayName}" Style="{StaticResource Text.Caption}" Margin="0,10,0,4" />
+                    <TextBox Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="100"
+                             AutomationProperties.Name="{loc:T KeyVault.Website.Editor.DisplayName}" />
+                    <TextBlock Text="{loc:T KeyVault.Website.Editor.Description}" Style="{StaticResource Text.Caption}" Margin="0,10,0,4" />
+                    <TextBox Text="{Binding Description, UpdateSourceTrigger=PropertyChanged}" MaxLength="1000" AcceptsReturn="True"
+                             MinHeight="56" TextWrapping="Wrap" AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Description}" />
+                    <Grid Margin="0,10,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                            <TextBlock Text="{loc:T KeyVault.Website.Editor.Username}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
+                            <PasswordBox x:Name="UsernameBox" PasswordChanged="OnSecretChanged" Tag="username" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                            <TextBlock Text="{loc:T KeyVault.Website.Editor.Password}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
+                            <PasswordBox x:Name="PasswordBox" PasswordChanged="OnSecretChanged" Tag="password" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Text="{loc:T KeyVault.Website.LoginNotConnected}" Style="{StaticResource Text.Caption}"
+                               Margin="0,12,0,0" TextWrapping="Wrap" />
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</Window>
