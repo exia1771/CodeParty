@@ -26,7 +26,14 @@
 
 ## npm 包与前台总控
 
-新安装统一采用独立的 `@codeparty/receiver` npm 包。包内含公共层、四个适配器、运行资源与预构建管理页，安装后无需仓库、Vite 构建或系统服务。当前包仍为 private，npm registry 尚未发布；使用本地生成或已取得的 tarball。
+新安装统一采用独立的 `@codeparty/receiver` npm 包。包内含公共层、四个适配器、运行资源与预构建管理页，安装后无需仓库、Vite 构建或系统服务。正式版本发布到 npm registry 后，可直接安装；尚未发布的版本使用本地生成或已取得的 tarball。
+
+```bash
+npm install -g @codeparty/receiver
+codeparty-receiver up
+```
+
+Windows PowerShell 使用 `npm.cmd` 与 `codeparty-receiver.cmd`。
 
 在 `Receiver/` 目录生成安装包并安装（已有 `.tgz` 可跳过打包，直接使用实际文件路径）：
 
@@ -126,7 +133,7 @@ Windows PowerShell 使用 `codeparty-receiver.cmd up` 和相同参数。Windows 
 
 ## 更新并重启接收端
 
-在原总控终端按 `Ctrl+C` 停止，使用同一 npm prefix 安装新版 tarball，再运行 `codeparty-receiver up`。回退时安装旧版 tarball 即可；升级与回退仅替换程序包，不覆盖用户配置、凭据和状态。
+在原总控终端按 `Ctrl+C` 停止，使用同一 npm prefix 执行 `npm install -g @codeparty/receiver@<版本>`（或安装对应版本 tarball），再运行 `codeparty-receiver up`。升级与回退仅替换程序包，不覆盖用户配置、凭据和状态。
 
 若从源码重新打包，在 `Receiver/` 中执行：
 
@@ -183,3 +190,9 @@ npm --prefix claude-code test
 npm --prefix antigravity test
 npm --prefix dsh-acp test
 ```
+
+## npm 发布（维护者）
+
+正式包应从干净的已提交源码构建。运行 `node packaging/pack.mjs --release --build-ui --require-entry`，核对生成的 `packaging/out/manifest.json` 和 tarball，确认 `publishable: true`。首次发布由 npm 组织维护者登录并验证 2FA，仅发布审核过的文件：`npm publish ./packaging/out/codeparty-receiver-0.1.0.tgz --access public`（按实际版本替换路径），不要从源码目录直接发布。
+
+后续发布使用独立的 GitHub Actions `npm-publish.yml`：在 npm 包设置里配置 GitHub Trusted publishing（仓库 `exia1771/CodeParty`，工作流 `npm-publish.yml`，允许 `npm publish`）。手动运行 workflow 默认仅验证和上传 tarball；主分支勾选发布或推送与 `package.json` 版本匹配的 `receiver-v<版本>` 标签时才发布。预发布版本使用 `next`，正式版本使用 `latest`，Hub 的 `v<版本>` 标签不触发 Receiver 发布。

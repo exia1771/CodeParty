@@ -178,7 +178,7 @@ The client uses its saved server URL and tenant credentials. If the server is al
 
 New Receiver installations use the standalone `@codeparty/receiver` npm package. It can run alongside Hub or on another machine or WSL2 environment. The package includes the prebuilt console; no separate frontend build or system service is required after installation.
 
-The npm package is not yet published. Build a tarball from the repository root as shown below, or install an existing `.tgz` using its actual path.
+Once a version is published to the npm registry, install with `npm install -g @codeparty/receiver` (`npm.cmd` on Windows PowerShell), then run `codeparty-receiver up`. For an unpublished version, build a tarball from the repository root as shown below, or install an existing `.tgz` using its actual path.
 
 #### Windows
 
@@ -296,7 +296,7 @@ bash Hub/scripts/update-server.sh --system-service
 
 ### Update Receiver
 
-Press `Ctrl+C` in the supervisor terminal, install the newer `.tgz` using the same npm prefix, then run `codeparty-receiver up` again (use `npm.cmd` and `codeparty-receiver.cmd` on Windows). Installing an older package likewise rolls back the program without overwriting user data.
+Press `Ctrl+C` in the supervisor terminal, run `npm install -g @codeparty/receiver@<version>` or install the corresponding `.tgz` using the same npm prefix, then run `codeparty-receiver up` again (use `npm.cmd` and `codeparty-receiver.cmd` on Windows). Installing an older package likewise rolls back the program without overwriting user data.
 
 To build an updated tarball from source, rerun `node Receiver/packaging/pack.mjs --build-ui` and install the resulting package. See [Receiver update and legacy compatibility](Receiver/README.en.md#updating--restarting-receivers).
 

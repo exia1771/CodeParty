@@ -178,7 +178,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Clie
 
 Receiver 采用统一 npm 包 `@codeparty/receiver`，可与 Hub 同机，也可在其他机器或 WSL2 中运行。包内含预构建管理页，不必单独构建前端或安装系统服务。
 
-当前 npm 包尚未发布；有本仓库源码时，可在仓库根目录生成安装包，或使用已取得的对应 `.tgz` 安装包（用实际路径替换示例）。
+正式版本发布到 npm registry 后，可直接使用 `npm install -g @codeparty/receiver`（Windows PowerShell 用 `npm.cmd`），然后运行 `codeparty-receiver up`。验证尚未发布的版本时，可在仓库根目录生成安装包，或使用已取得的对应 `.tgz` 安装包（用实际路径替换示例）。
 
 #### Windows
 
@@ -296,7 +296,7 @@ bash Hub/scripts/update-server.sh --system-service
 
 ### 更新 Receiver
 
-在运行总控的终端按 `Ctrl+C`，使用与首次安装相同的 npm prefix 安装新版 `.tgz`，再运行 `codeparty-receiver up`（Windows 用 `npm.cmd` 和 `codeparty-receiver.cmd`）。同样的操作可回退至旧版包，程序包替换不会覆盖用户数据。
+在运行总控的终端按 `Ctrl+C`，使用与首次安装相同的 npm prefix 执行 `npm install -g @codeparty/receiver@<版本>` 或安装对应的 `.tgz`，再运行 `codeparty-receiver up`（Windows 用 `npm.cmd` 和 `codeparty-receiver.cmd`）。同样的操作可回退至旧版包，程序包替换不会覆盖用户数据。
 
 从源码生成最新版包时，重新运行 `node Receiver/packaging/pack.mjs --build-ui`，再安装生成的 tarball。详见 [Receiver 使用与旧版兼容说明](Receiver/README.md#更新并重启接收端)。
 

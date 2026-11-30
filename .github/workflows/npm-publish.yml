@@ -1,0 +1,132 @@
+name: Publish Receiver to npm
+
+on:
+  push:
+    tags:
+      - 'receiver-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Exact version in Receiver/package.json (without receiver-v)'
+        type: string
+        required: true
+      publish:
+        description: 'Publish to npm (unchecked only builds and verifies the tarball)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: receiver-npm-release
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Build and verify npm release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: Receiver
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      dist_tag: ${{ steps.version.outputs.dist_tag }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Validate release version and tag
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+          const version = pkg.version;
+          const expected = process.env.GITHUB_EVENT_NAME === 'push'
+            ? process.env.GITHUB_REF_NAME.replace(/^receiver-v/, '')
+            : process.env.REQUESTED_VERSION;
+          if (pkg.name !== '@codeparty/receiver' || pkg.private === true ||
+              !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version) ||
+              version !== expected) {
+            throw new Error('Receiver package name, public visibility or requested version is invalid.');
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\ndist_tag=${version.includes('-') ? 'next' : 'latest'}\n`);
+          NODE
+
+      - name: Build audited release tarball
+        run: node packaging/pack.mjs --release --build-ui --require-entry --out packaging/out/release
+
+      - name: Verify frontend types and package installation
+        run: |
+          npm --prefix ui/app run typecheck
+          node --test packaging/test/package.test.mjs
+          npm install -g --prefix "$RUNNER_TEMP/receiver-release-smoke" --ignore-scripts --no-audit --no-fund \
+            "packaging/out/release/codeparty-receiver-${{ steps.version.outputs.version }}.tgz"
+          "$RUNNER_TEMP/receiver-release-smoke/bin/codeparty-receiver" --help
+
+      - name: Upload verified release tarball
+        uses: actions/upload-artifact@v6
+        with:
+          name: receiver-npm-${{ steps.version.outputs.version }}
+          path: |
+            Receiver/packaging/out/release/*.tgz
+            Receiver/packaging/out/release/manifest.json
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish verified package via npm OIDC
+    needs: package
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
+
+      - name: Download verified tarball
+        uses: actions/download-artifact@v7
+        with:
+          name: receiver-npm-${{ needs.package.outputs.version }}
+          path: receiver-release
+
+      - name: Confirm tarball identity and integrity
+        working-directory: receiver-release
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          const manifest = JSON.parse(readFileSync('manifest.json', 'utf8'));
+          const filename = `codeparty-receiver-${process.env.VERSION}.tgz`;
+          if (manifest.name !== '@codeparty/receiver' || manifest.version !== process.env.VERSION ||
+              manifest.filename !== filename || manifest.publishable !== true ||
+              manifest.source?.commit !== process.env.GITHUB_SHA ||
+              manifest.source?.dirty?.length !== 0 ||
+              manifest.sha256 !== createHash('sha256').update(readFileSync(filename)).digest('hex')) {
+            throw new Error('Verified release artifact does not match the requested source or checksum.');
+          }
+          NODE
+
+      - name: Publish to npm registry
+        working-directory: receiver-release
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+          DIST_TAG: ${{ needs.package.outputs.dist_tag }}
+        run: npm publish "./codeparty-receiver-${VERSION}.tgz" --access public --tag "$DIST_TAG"

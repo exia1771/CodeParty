@@ -129,6 +129,15 @@ test('tarball keeps the runtime layout and drops non-runtime content', () => {
   assert.ok(manifest.size < 5 * 1024 * 1024, `tarball unexpectedly large: ${manifest.size}`);
 });
 
+test('installed package has the public npm scope and trusted-publishing repository metadata', () => {
+  const pkg = JSON.parse(readFileSync(path.join(installed, 'package.json'), 'utf8'));
+  assert.equal(pkg.name, '@codeparty/receiver');
+  assert.notEqual(pkg.private, true);
+  assert.equal(pkg.repository.url, 'git+https://github.com/exia1771/CodeParty.git');
+  assert.equal(pkg.repository.directory, 'Receiver');
+  assert.deepEqual(pkg.publishConfig, { access: 'public', registry: 'https://registry.npmjs.org/' });
+});
+
 test('the positive allowlist rejects local secrets and extra files by construction', () => {
   const tracked = [
     'README.md',

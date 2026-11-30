@@ -26,7 +26,14 @@ Once installed, `codeparty-receiver` runs from any directory. Only packaging, so
 
 ## npm Package & Foreground Supervisor
 
-New installations use the standalone `@codeparty/receiver` npm package. It includes the common layer, four adapters, runtime resources, and a prebuilt web console. No checkout, Vite build, or system service is needed after installation. The package is still private and not published to the npm registry; use a locally built or existing tarball.
+New installations use the standalone `@codeparty/receiver` npm package. It includes the common layer, four adapters, runtime resources, and a prebuilt web console. No checkout, Vite build, or system service is needed after installation. Install published versions directly from the npm registry; for unpublished versions use a locally built or existing tarball.
+
+```bash
+npm install -g @codeparty/receiver
+codeparty-receiver up
+```
+
+Use `npm.cmd` and `codeparty-receiver.cmd` in Windows PowerShell.
 
 Build and install from `Receiver/` (skip packaging if you already have a `.tgz`; use its actual path):
 
@@ -126,7 +133,7 @@ The following names apply only to instances installed by legacy system service s
 
 ## Updating & Restarting Receivers
 
-Stop the supervisor with `Ctrl+C`, install the newer tarball using the same npm prefix, and run `codeparty-receiver up` again. Installing an older tarball rolls back program files without overwriting user configuration, credentials, or state.
+Stop the supervisor with `Ctrl+C`, run `npm install -g @codeparty/receiver@<version>` (or install the corresponding tarball) using the same npm prefix, and start `codeparty-receiver up` again. Upgrades and rollbacks replace program files without overwriting user configuration, credentials, or state.
 
 To build a new tarball from source, run from `Receiver/`:
 
@@ -183,3 +190,9 @@ npm --prefix claude-code test
 npm --prefix antigravity test
 npm --prefix dsh-acp test
 ```
+
+## npm Publishing (Maintainers)
+
+Build release packages from a clean, committed checkout. Run `node packaging/pack.mjs --release --build-ui --require-entry`, inspect `packaging/out/manifest.json` and the tarball, and confirm `publishable: true`. For the initial publication, an npm organization maintainer logs in with 2FA and publishes only the audited file: `npm publish ./packaging/out/codeparty-receiver-0.1.0.tgz --access public` (substitute the actual version), not the source directory.
+
+For subsequent releases, configure GitHub Trusted publishing in the npm package settings (repository `exia1771/CodeParty`, workflow `npm-publish.yml`, allow `npm publish`). The separate GitHub Actions workflow defaults to building and uploading a verified tarball on manual dispatch. Publishing requires selecting the publish option on main or pushing a `receiver-v<version>` tag matching `package.json`. Prereleases use `next`, stable versions use `latest`; Hub `v<version>` tags do not trigger Receiver publication.
