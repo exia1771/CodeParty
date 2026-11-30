@@ -17,7 +17,7 @@ node --test packaging/test/             # 打包、安装、只读与降级验�
 
 产物在 `packaging/out/`：`codeparty-receiver-<版本>.tgz` 与 `manifest.json`（SHA-256、文件清单、来源 commit、Node 版本、`publishable`、警告）。`packaging/.stage` 是临时白名单目录，默认打包后删除；`--keep-stage` 可保留检查。
 
-默认产物的 `publishable` 为 `false`：源码 `package.json` 仍是 `private`，且 CLI 入口尚未合入时不会生成可发布包。`--release` 只有在 `private` 已移除、入口已打包、`ui/dist` 不旧于 `ui/app` 且运行文件无未提交改动时才通过。
+默认产物的 `publishable` 为 `false`：源码 `package.json` 仍是 `private`，且 CLI 入口尚未合入时不会生成可发布包。`--release` 必须与本轮 `--build-ui` 同时使用：它会先拒绝 `private` 或未提交的运行文件，再重建 `ui/dist`；缺失 CLI 入口或构建不是本轮产物时不会生成可发布包。
 
 ## 包内范围
 
@@ -51,11 +51,11 @@ npm install -g @anthropic-ai/claude-agent-sdk@0.3.319
 `packaging/test/package.test.mjs` 会：
 
 1. 运行真实 `npm pack`，断言必需文件在、测试/前端源码/凭据不在，且体积合理；
-2. 把 tarball 装进独立 prefix，确认程序树自包含、不依赖仓库；
+2. 用真实 `npm install -g --prefix <隔离目录>` 装进全局布局，确认包位于 `lib/node_modules`（Windows 为 `node_modules`）、程序树自包含；
 3. 在同一 prefix 放入 pinned 可选依赖，从任意 cwd 解析成功；在另一个 prefix 放置时断言明确缺失，不谎报；
 4. 覆盖版本不匹配的 `VERSION_MISMATCH`；
-5. 在 POSIX 把安装目录设为只读后再加载管理页入口与状态探测；
-6. 运行入口烟测；`scripts/receiver-cli.mjs` 尚未合入时明确 skip，合入后自动执行 `--help`。
+5. 在 POSIX 把全局安装目录设为只读后再加载管理页入口与状态探测；
+6. 运行 npm 生成的全局命令入口；`scripts/receiver-cli.mjs` 尚未合入时明确 skip，合入后执行 `--help`，并用 `up` 启动 loopback 管理页、读取构建后的静态资源后退出。
 
 CI 的 Receiver Linux/Windows 任务在构建 `ui/dist` 后运行该测试。两分支集成后，用 `--require-entry` 再打一次包，确认 `bin` 指向的入口真实存在。
 

@@ -25,7 +25,7 @@ function usage() {
     '  --out <dir>       tarball output directory (default: packaging/out)',
     '  --keep-stage      keep packaging/.stage for inspection',
     '  --require-entry   fail when scripts/receiver-cli.mjs is not present yet',
-    '  --release         require a clean tree, non-private package and fresh ui/dist',
+    '  --release         require --build-ui, a clean tree and a non-private package',
     '  --json            print the manifest as JSON',
   ].join('\n');
 }
@@ -164,6 +164,16 @@ function main() {
   const options = parseArgs(process.argv.slice(2));
   const out = path.resolve(options.out ?? path.join(HERE, 'out'));
   const stage = path.join(HERE, '.stage');
+
+  if (options.release && !options.buildUi) {
+    throw new Error('Release builds must rebuild ui/dist in the same run: pass --build-ui together with --release.');
+  }
+  if (options.release) {
+    const sourcePackage = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    if (sourcePackage.private === true) throw new Error('Release build blocked: package.json is private; remove private for a release build');
+    const dirty = sourceState().dirty ?? [];
+    if (dirty.length) throw new Error(`Release build blocked: runtime files have uncommitted changes: ${dirty.join(', ')}`);
+  }
 
   if (options.buildUi) buildUi();
   const dist = distFreshness();

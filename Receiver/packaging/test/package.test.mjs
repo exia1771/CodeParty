@@ -23,12 +23,38 @@ const packed = execFileSync(process.execPath, [PACK, '--json'], { cwd: RECEIVER,
 const manifest = JSON.parse(packed);
 const entries = new Set(manifest.files);
 
-function installInto(prefix) {
+function globalRoot(prefix) {
+  return process.platform === 'win32' ? path.join(prefix, 'node_modules') : path.join(prefix, 'lib', 'node_modules');
+}
+
+function globalBin(prefix) {
+  return process.platform === 'win32' ? path.join(prefix, 'codeparty-receiver.cmd') : path.join(prefix, 'bin', 'codeparty-receiver');
+}
+
+function installGlobal(prefix) {
   mkdirSync(prefix, { recursive: true });
-  runNpm(['install', '--prefix', prefix, '--no-audit', '--no-fund', '--ignore-scripts', manifest.tarball], { cwd: temporary, env: cleanEnv });
-  const installed = path.join(prefix, 'node_modules', '@codeparty', 'receiver');
-  assert.ok(existsSync(path.join(installed, 'package.json')), 'installed package.json is missing');
+  runNpm(['install', '-g', '--prefix', prefix, '--no-audit', '--no-fund', '--ignore-scripts', manifest.tarball], { cwd: temporary, env: cleanEnv });
+  const installed = path.join(globalRoot(prefix), '@codeparty', 'receiver');
+  assert.ok(existsSync(path.join(installed, 'package.json')), 'globally installed package.json is missing');
   return installed;
+}
+
+function runGlobalBin(args, options = {}) {
+  if (process.platform !== 'win32') return spawnSync(globalBin(samePrefix), args, { cwd: temporary, encoding: 'utf8', env: cleanEnv, ...options });
+  const command = `"${globalBin(samePrefix)}" ${args.map(arg => `"${arg}"`).join(' ')}`;
+  return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], {
+    cwd: temporary, encoding: 'utf8', env: cleanEnv, windowsVerbatimArguments: true, ...options,
+  });
+}
+
+function spawnGlobalBin(args, env) {
+  if (process.platform !== 'win32') {
+    return spawn(globalBin(samePrefix), args, { cwd: temporary, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+  const command = `"${globalBin(samePrefix)}" ${args.map(arg => `"${arg}"`).join(' ')}`;
+  return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], {
+    cwd: temporary, env, stdio: ['ignore', 'pipe', 'pipe'], windowsVerbatimArguments: true,
+  });
 }
 
 function writePackage(root, name, version, extra = {}) {
@@ -62,8 +88,10 @@ function probe(installed, cwd) {
 
 const samePrefix = path.join(temporary, 'prefix-shared');
 const otherPrefix = path.join(temporary, 'prefix-other');
-const installed = installInto(samePrefix);
-const installedOther = installInto(otherPrefix);
+const installed = installGlobal(samePrefix);
+const installedOther = installGlobal(otherPrefix);
+const globalBase = path.dirname(globalRoot(samePrefix));
+const installedBin = globalBin(samePrefix);
 
 test('tarball keeps the runtime layout and drops non-runtime content', () => {
   for (const required of [
@@ -142,10 +170,10 @@ test('a direct npm pack from the source tree is refused', () => {
   );
 });
 
-test('--release refuses a private package before it can be published', () => {
+test('--release requires a fresh build in the same run', () => {
   const result = spawnSync(process.execPath, [PACK, '--release', '--json'], { cwd: RECEIVER, encoding: 'utf8', env: cleanEnv });
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /private/);
+  assert.match(result.stderr, /build-ui/);
 });
 
 test('installing the tarball produces a standalone Receiver tree', () => {
@@ -159,6 +187,12 @@ test('installing the tarball produces a standalone Receiver tree', () => {
   const stat = lstatSync(path.join(installed, 'common', 'connector.mjs'));
   assert.equal(stat.isSymbolicLink(), false);
   assert.ok(path.resolve(installed).startsWith(path.resolve(samePrefix)));
+});
+
+test('npm install -g uses the real global prefix layout', () => {
+  assert.equal(path.dirname(path.dirname(installed)), globalRoot(samePrefix));
+  assert.ok(!existsSync(path.join(samePrefix, 'node_modules', '@codeparty', 'receiver')), 'package used a local install layout');
+  if (existsSync(path.join(installed, ENTRY))) assert.ok(existsSync(installedBin), 'npm did not create the global command shim');
 });
 
 test('the installed console serves its page from an arbitrary working directory', async () => {
@@ -187,10 +221,10 @@ test('the installed console serves its page from an arbitrary working directory'
 });
 
 test('the installed package resolves optional dependencies from the same npm prefix', () => {
-  const playwright = writePackage(samePrefix, 'playwright-core', '1.65.1');
+  const playwright = writePackage(globalBase, 'playwright-core', '1.65.1');
   writeFileSync(path.join(playwright, 'index.js'), '');
-  writePackage(samePrefix, '@anthropic-ai/claude-agent-sdk', '0.3.319', { claudeCodeVersion: '2.1.0' });
-  const native = writePackage(samePrefix, '@anthropic-ai/claude-agent-sdk-linux-x64', '0.3.319');
+  writePackage(globalBase, '@anthropic-ai/claude-agent-sdk', '0.3.319', { claudeCodeVersion: '2.1.0' });
+  const native = writePackage(globalBase, '@anthropic-ai/claude-agent-sdk-linux-x64', '0.3.319');
   writeFileSync(path.join(native, 'claude'), '#!/bin/sh\n');
 
   const status = probe(installed, temporary);
@@ -211,10 +245,10 @@ test('a different prefix is not mistaken for an installed optional dependency', 
 });
 
 test('version mismatches are reported instead of being accepted', () => {
-  const playwright = writePackage(samePrefix, 'playwright-core', '1.64.0');
+  const playwright = writePackage(globalBase, 'playwright-core', '1.64.0');
   writeFileSync(path.join(playwright, 'index.js'), '');
-  writePackage(samePrefix, '@anthropic-ai/claude-agent-sdk', '0.3.318', { claudeCodeVersion: '2.0.0' });
-  const native = writePackage(samePrefix, '@anthropic-ai/claude-agent-sdk-linux-x64', '0.3.318');
+  writePackage(globalBase, '@anthropic-ai/claude-agent-sdk', '0.3.318', { claudeCodeVersion: '2.0.0' });
+  const native = writePackage(globalBase, '@anthropic-ai/claude-agent-sdk-linux-x64', '0.3.318');
   writeFileSync(path.join(native, 'claude'), '#!/bin/sh\n');
 
   const status = probe(installed, temporary);
@@ -253,14 +287,41 @@ test('the console entry loads from a read-only program directory', { skip: proce
   }
 });
 
-test('the CLI entry is smoke-tested once the runtime branch provides it', { skip: !existsSync(path.join(installed, ENTRY)) }, () => {
+test('the npm-generated CLI entry runs from an arbitrary cwd', { skip: !existsSync(installedBin) }, () => {
   const home = path.join(temporary, 'cli-home');
   mkdirSync(home, { recursive: true });
-  const output = execFileSync(process.execPath, [path.join(installed, ENTRY), '--help'], {
-    cwd: temporary,
-    encoding: 'utf8',
+  const result = runGlobalBin(['--help'], {
     timeout: 15000,
     env: { ...cleanEnv, HOME: home, USERPROFILE: home, HARNESSHUB_LANG: 'en' },
   });
-  assert.ok(output.trim().length > 0, 'CLI --help produced no output');
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(`${result.stdout}${result.stderr}`.trim().length > 0, 'CLI --help produced no output');
+});
+
+test('the npm-generated CLI starts the loopback console and serves static assets', { skip: !existsSync(installedBin) }, async () => {
+  const port = 5900 + Math.floor(Math.random() * 90);
+  const home = path.join(temporary, 'up-home');
+  mkdirSync(home, { recursive: true });
+  const child = spawnGlobalBin(['up'], {
+    ...cleanEnv, HOME: home, USERPROFILE: home, HUB_URL: 'http://127.0.0.1:5617', UI_PORT: String(port), HARNESSHUB_LANG: 'en',
+  });
+  try {
+    let page = '';
+    for (let attempt = 0; attempt < 150; attempt += 1) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/`);
+        if (response.ok) { page = await response.text(); break; }
+      } catch { /* not listening yet */ }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.match(page, /<!doctype html>/i, 'CLI up did not serve the console');
+    const asset = /(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"/.exec(page)?.[1];
+    assert.ok(asset, 'console page did not reference a built asset');
+    const assetResponse = await fetch(`http://127.0.0.1:${port}${asset}`);
+    assert.equal(assetResponse.status, 200);
+    assert.ok((await assetResponse.text()).length > 0);
+  } finally {
+    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    else child.kill('SIGTERM');
+  }
 });
