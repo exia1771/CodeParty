@@ -1022,6 +1022,7 @@ export async function initializeInstanceConfig(shared, instance, {
   bin = null,
   env = process.env,
   lang = null,
+  root = RECEIVER_ROOT,
 } = {}) {
   const cleanHubUrl = validateHubUrl(rawHubUrl || await inferHubUrl(shared, null, env), lang);
   const existing = await readJsonSafe(instance.configFile, null);
@@ -1029,12 +1030,14 @@ export async function initializeInstanceConfig(shared, instance, {
 
   let executable = null;
   if (instance.integration.name === 'claude-code') {
-    if (bin || env[instance.integration.binVar]?.trim()) {
-      executable = await resolveExecutable(instance.integration, bin || env[instance.integration.binVar], { env, platform: shared.platform, lang });
+    const explicitOrEnv = bin || env[instance.integration.binVar]?.trim() || null;
+    const requestedBin = explicitOrEnv || existingExecutable || null;
+    await ensureClaudeDependencies({ env, lang, bin: requestedBin, root });
+    if (explicitOrEnv) {
+      executable = await resolveExecutable(instance.integration, explicitOrEnv, { env, platform: shared.platform, lang });
     } else if (existingExecutable) {
-      executable = existingExecutable;
+      executable = await resolveExecutable(instance.integration, existingExecutable, { env, platform: shared.platform, lang });
     } else {
-      await ensureClaudeDependencies({ env, lang, bin: bin || env[instance.integration.binVar] || null });
       executable = null; // bundled Agent SDK resolved dynamically
     }
   } else {

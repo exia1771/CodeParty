@@ -321,6 +321,14 @@ class ManagedWorker {
     const { env: workerEnv } = await buildInstanceEnvironment(this.supervisor.shared, this.instance, config, this.supervisor.env, {
       lang: this.supervisor.lang,
     });
+    if (this.instance.integration.name === 'claude-code') {
+      await ensureClaudeDependencies({
+        env: { ...this.supervisor.env, ...workerEnv },
+        lang: this.supervisor.lang,
+        bin: config?.claude?.executable || null,
+        root: this.supervisor.capabilityRoot || RECEIVER_ROOT,
+      });
+    }
     const secrets = await collectInstanceSecrets(this.supervisor.shared, this.instance, workerEnv);
     const redact = secretRedactor(secrets);
 
@@ -493,7 +501,15 @@ function externalManagedHint(target, lock, lang = null) {
   );
 }
 
-export function createSupervisor({ shared, mode = 'up', env = process.env, lang = null, onLog = null, onStateChange = null } = {}) {
+export function createSupervisor({
+  shared,
+  mode = 'up',
+  env = process.env,
+  lang = null,
+  onLog = null,
+  onStateChange = null,
+  capabilityRoot = RECEIVER_ROOT,
+} = {}) {
   const workers = new Map();
   let shuttingDown = false;
   const supervisorPid = process.pid;
@@ -525,6 +541,7 @@ export function createSupervisor({ shared, mode = 'up', env = process.env, lang 
     env,
     lang,
     onLog,
+    capabilityRoot,
     emitChange(target) {
       onStateChange?.(target);
     },
@@ -914,14 +931,14 @@ export async function inspectTargetStatus(shared, instance, { supervisor = null,
   };
 }
 
-export function createRuntimeController({ shared, env = process.env, supervisor = null } = {}) {
+export function createRuntimeController({ shared, env = process.env, supervisor = null, capabilityRoot = RECEIVER_ROOT } = {}) {
   const ctrl = {
     shared,
     supervisor,
     env,
 
     async capabilities({ lang = null } = {}) {
-      return inspectOptionalCapabilities({ env, platform: shared.platform, lang });
+      return inspectOptionalCapabilities({ env, platform: shared.platform, lang, root: capabilityRoot });
     },
 
     async describe({ lang = null } = {}) {
@@ -930,7 +947,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       const consoleCfg = await readConsoleConfig(shared);
       const activeControl = await readActiveControl(shared);
       const legacyConsole = await inspectLegacyConsole({ env, platform: shared.platform });
-      const capabilities = await inspectOptionalCapabilities({ env, platform: shared.platform, lang });
+      const capabilities = await inspectOptionalCapabilities({ env, platform: shared.platform, lang, root: capabilityRoot });
       const targetDetails = await Promise.all(targets.map(item => inspectTargetStatus(shared, item, { supervisor, env, lang })));
       return {
         manager: 'node',
@@ -993,6 +1010,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
         bin,
         env,
         lang,
+        root: capabilityRoot,
       });
 
       if (token) {
@@ -1113,6 +1131,10 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       const instance = targetInstance(shared, rawTarget);
       if (!(await existsRegularFile(instance.configFile))) {
         throw runtimeFault('NOT_INSTALLED', msg(`实例 ${instance.target} 尚未配置。`, `Instance ${instance.target} is not configured.`, lang), 404);
+      }
+      if (enabled && instance.integration.name === 'claude-code') {
+        const cfg = await readJsonSafe(instance.configFile, null);
+        await ensureClaudeDependencies({ env, lang, bin: cfg?.claude?.executable || null, root: capabilityRoot });
       }
       await writeUnitMetadata(instance, { enabled: Boolean(enabled), acceptedExperimental: true });
       return { ok: true, target: instance.target, autostart: Boolean(enabled) };
@@ -1317,6 +1339,9 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       const nextExec = input.executable !== undefined
         ? (input.executable === null ? null : await resolveExecutable(instance.integration, input.executable, { env, platform: shared.platform, lang }))
         : config[section]?.executable ?? null;
+      if (instance.integration.name === 'claude-code') {
+        await ensureClaudeDependencies({ env, lang, bin: nextExec, root: capabilityRoot });
+      }
 
       validateConnectionUpdate(config, section, expectedVersion, {
         hubUrl: nextHubUrl,

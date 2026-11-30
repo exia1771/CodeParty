@@ -15,6 +15,7 @@ import {
   DEFAULT_HUB_URL,
   acquireInstanceLock,
   buildInstanceEnvironment,
+  initializeInstanceConfig,
   inspectOptionalCapabilities,
   isProcessAlive,
   parseTargetName,
@@ -589,6 +590,76 @@ test('optional capability probing consumes browserPreviewStatus and claudeSdkSta
   assert.equal(mismatchCaps.claudeCode.code, 'VERSION_MISMATCH');
   assert.equal(mismatchCaps.claudeCode.expectedVersion, '0.3.319');
   assert.equal(mismatchCaps.claudeCode.installedVersion, '0.3.300');
+
+  // 6) Install/init/enable enforcement on Linux: explicit --bin or saved executable cannot bypass missing/mismatched JS SDK
+  if (process.platform === 'linux') {
+    const installHome = await makeTempRoot(t, 'cp-claude-install-gate-');
+    const installShared = resolveSharedPaths(process.env, { root: installHome });
+    const fakeToken = 'hhc.88888888-8888-4888-8888-888888888888.claudesdkgate';
+    const fakeClaudeNode = path.join(installHome, 'fake-claude.mjs');
+    await writeFile(fakeClaudeNode, 'if (process.argv.includes("--version")) { console.log("2.1.10"); process.exit(0); }\n');
+
+    const missingRoot = await makeTempRoot(t, 'cp-opt-missing-');
+    const missingSdkCtrl = createRuntimeController({ shared: installShared, env: process.env, capabilityRoot: missingRoot });
+    await assert.rejects(
+      () => missingSdkCtrl.install('claude-code@blocked', {
+        hubUrl: 'http://127.0.0.1:5617',
+        bin: fakeClaudeNode,
+        token: fakeToken,
+        acceptExperimental: true,
+        startNow: false,
+        lang: 'en',
+      }),
+      { code: 'CLAUDE_SDK_MISSING' },
+    );
+    assert.equal(existsSync(targetInstance(installShared, 'claude-code@blocked').configFile), false);
+    assert.equal(existsSync(targetInstance(installShared, 'claude-code@blocked').unitFile), false);
+
+    const mismatchCtrl = createRuntimeController({ shared: installShared, env: process.env, capabilityRoot: mismatchRoot });
+    await assert.rejects(
+      () => mismatchCtrl.install('claude-code@mismatch', {
+        hubUrl: 'http://127.0.0.1:5617',
+        bin: fakeClaudeNode,
+        token: fakeToken,
+        acceptExperimental: true,
+        startNow: false,
+        lang: 'en',
+      }),
+      { code: 'CLAUDE_SDK_MISSING' },
+    );
+    assert.equal(existsSync(targetInstance(installShared, 'claude-code@mismatch').configFile), false);
+
+    // Matching JS SDK (sdkInstalled=true) + NATIVE_MISSING + explicit --bin succeeds cleanly
+    const extCtrl = createRuntimeController({ shared: installShared, env: process.env, capabilityRoot: contractRoot });
+    const installed = await extCtrl.install('claude-code@ext', {
+      hubUrl: 'http://127.0.0.1:5617',
+      bin: fakeClaudeNode,
+      token: fakeToken,
+      acceptExperimental: true,
+      enable: true,
+      startNow: false,
+      lang: 'en',
+    });
+    assert.equal(installed.ok, true);
+    assert.equal(installed.executable, fakeClaudeNode);
+    assert.equal(existsSync(targetInstance(installShared, 'claude-code@ext').configFile), true);
+
+    // Existing saved executable still cannot bypass JS SDK check during re-init/upgrade or enable
+    const extInst = targetInstance(installShared, 'claude-code@ext');
+    await assert.rejects(
+      () => initializeInstanceConfig(installShared, extInst, {
+        hubUrl: 'http://127.0.0.1:5617',
+        env: process.env,
+        lang: 'en',
+        root: missingRoot,
+      }),
+      { code: 'CLAUDE_SDK_MISSING' },
+    );
+    await assert.rejects(
+      () => missingSdkCtrl.setAutostart('claude-code@ext', true, { lang: 'en' }),
+      { code: 'CLAUDE_SDK_MISSING' },
+    );
+  }
 });
 
 test('bare environment without HUB_URL or UI_PORT defaults to Hub 5617 and console 5619', async t => {
