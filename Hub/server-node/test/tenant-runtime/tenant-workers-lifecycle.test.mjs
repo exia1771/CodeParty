@@ -653,8 +653,8 @@ test(
         registry,
         workerEntryPath,
         readyTimeoutMs: START_READY_TIMEOUT_MS,
-        gracefulStopMs: isWin ? 2000 : 1200,
-        finalKillMs: 300,
+        gracefulStopMs: STOP_GRACEFUL_MS,
+        finalKillMs: STOP_KILL_MS,
         diagnosticDrainTimeoutMs: 120,
         alwaysSweepDescendants: false,
         onDiagnostic: (_tid, diag) => diagReceived.push(diag),
@@ -702,105 +702,117 @@ test(
         await drainWorkers.stopAll();
       }
 
-      // 2. Startup readiness failure + stop failure keeps slot populated, releases startupSlots, and blocks unready reuse
+      // 2. Startup readiness failure + stop failure (tight expected timeout isolated from real starts),
+      //    semaphore release, and separate partial stopAll() failure/retry (normal START_READY_TIMEOUT_MS).
       let blockStop = true;
       const children = new Map();
-      const startupWorkers = new TenantWorkers({
-        registry,
-        workerEntryPath,
+      const createFaultWorkers = (extraOpts, allowKillTenants = new Set()) => {
+        const ownedChildren = new Map();
+        const instance = new TenantWorkers({
+          registry,
+          workerEntryPath,
+          forceExitWaitMs: 60,
+          reapWaitMs: 40,
+          diagnosticDrainTimeoutMs: 60,
+          alwaysSweepDescendants: false,
+          _spawnProcess: (execPath, args, opts) => {
+            const tid = args[args.indexOf('--tenant-id') + 1];
+            const child = spawn(execPath, args, opts);
+            const origKill = child.kill.bind(child);
+            const origStdinEnd = child.stdin?.end?.bind(child.stdin);
+            const entry = { tid, child, origKill, origStdinEnd };
+            ownedChildren.set(tid, entry);
+            children.set(`${Date.now()}-${Math.random()}-${tid}`, entry);
+            if (!allowKillTenants.has(tid) && child.stdin && origStdinEnd) {
+              child.stdin.end = () => {
+                if (!blockStop) origStdinEnd();
+              };
+            }
+            child.kill = (sig) => {
+              if (blockStop && !allowKillTenants.has(tid)) {
+                throw Object.assign(new Error('Injected stop block'), { code: 'EPERM' });
+              }
+              return origKill(sig);
+            };
+            return child;
+          },
+          _terminateProcessTree: async (tracker, opts) => {
+            const match = Array.from(ownedChildren.values()).find((c) => c.child.pid === tracker?.rootPid);
+            if (blockStop && opts?.force) {
+              if (match && allowKillTenants.has(match.tid)) {
+                return { platform: tracker?.platform ?? process.platform, signaledPids: [], remainingPids: [] };
+              }
+              throw new TenantRuntimeError(500, 'PROCESS_TREE_OP_FAILED', 'Blocked tree stop');
+            }
+            if (opts?.force && match && match.child.exitCode === null) {
+              try {
+                match.origKill('SIGKILL');
+              } catch {}
+            }
+            return { platform: tracker?.platform ?? process.platform, signaledPids: [], remainingPids: [] };
+          },
+          ...extraOpts,
+        });
+        return { instance, ownedChildren };
+      };
+
+      const { instance: readyFailWorkers } = createFaultWorkers({
         maxConcurrentStarts: 1,
-        readyTimeoutMs: isWin ? 450 : 200,
+        readyTimeoutMs: HANG_READY_TIMEOUT_MS,
         readyPollMs: 40,
         gracefulStopMs: 60,
         finalKillMs: 60,
-        forceExitWaitMs: 60,
-        reapWaitMs: 40,
-        diagnosticDrainTimeoutMs: 60,
-        alwaysSweepDescendants: false,
-        stopSignal: {
-          enabled: true,
-          dataDirectory: path.join(dir, 'sig-dir'),
-          watchPosixSignals: false,
-        },
-        _spawnProcess: (execPath, args, opts) => {
-          const tid = args[args.indexOf('--tenant-id') + 1];
-          const child = spawn(execPath, args, opts);
-          const origKill = child.kill.bind(child);
-          const origStdinEnd = child.stdin?.end?.bind(child.stdin);
-          children.set(tid, { child, origKill, origStdinEnd });
-          if (child.stdin && origStdinEnd) {
-            child.stdin.end = () => {
-              if (!blockStop || tid === tenantOk.tenant_id) {
-                origStdinEnd();
-              }
-            };
-          }
-          child.kill = (sig) => {
-            if (blockStop && tid !== tenantOk.tenant_id) {
-              throw Object.assign(new Error('Injected stop block'), { code: 'EPERM' });
-            }
-            return origKill(sig);
-          };
-          return child;
-        },
-        _terminateProcessTree: async (tracker, opts) => {
-          if (blockStop && opts?.force) {
-            const match = Array.from(children.values()).find((c) => c.child.pid === tracker?.rootPid);
-            if (match && match.child === children.get(tenantOk.tenant_id)?.child) {
-              return { platform: tracker?.platform ?? process.platform, signaledPids: [], remainingPids: [] };
-            }
-            throw new TenantRuntimeError(500, 'PROCESS_TREE_OP_FAILED', 'Blocked tree stop');
-          }
-          if (opts?.force) {
-            for (const entry of children.values()) {
-              if (entry.child.pid === tracker?.rootPid && entry.child.exitCode === null) {
-                try {
-                  entry.origKill('SIGKILL');
-                } catch {}
-              }
-            }
-          }
-          return { platform: tracker?.platform ?? process.platform, signaledPids: [], remainingPids: [] };
-        },
       });
 
-      try {
-        await startupWorkers.startStopSignal();
-        assert.equal(startupWorkers.stopSignal.isRunning(), true);
+      const { instance: stopAllWorkers, ownedChildren: stopAllChildren } = createFaultWorkers(
+        {
+          readyTimeoutMs: START_READY_TIMEOUT_MS,
+          gracefulStopMs: 300,
+          finalKillMs: 150,
+          stopSignal: {
+            enabled: true,
+            dataDirectory: path.join(dir, 'sig-dir'),
+            watchPosixSignals: false,
+          },
+        },
+        new Set([tenantOk.tenant_id]),
+      );
 
+      try {
         await assert.rejects(
-          () => startupWorkers.getWorker(tenantReady, { extraWorkerArgs: ['--mode', 'slow-hang'] }),
+          () => readyFailWorkers.getWorker(tenantReady, { extraWorkerArgs: ['--mode', 'slow-hang'] }),
           (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED',
         );
-        assert.equal(startupWorkers.activeStartupCount, 0, 'Startup semaphore must be released even when cleanup fails');
-        assert.equal(startupWorkers.peekWorker(tenantReady.tenant_id), null);
+        assert.equal(readyFailWorkers.activeStartupCount, 0, 'Startup semaphore must be released even when cleanup fails');
+        assert.equal(readyFailWorkers.peekWorker(tenantReady.tenant_id), null);
 
         // Second getWorker for tenantReady MUST STILL attempt stop & reject rather than returning unready slot.worker
         await assert.rejects(
-          () => startupWorkers.getWorker(tenantReady),
+          () => readyFailWorkers.getWorker(tenantReady),
           (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED',
         );
 
-        // Clear fault briefly so tenantReady cleans up cleanly, then start tenantOk + tenantBad to verify partial stopAll failure
         blockStop = false;
-        await startupWorkers.stopTenant(tenantReady.tenant_id);
+        await readyFailWorkers.stopTenant(tenantReady.tenant_id);
 
-        await startupWorkers.getWorker(tenantOk);
-        await startupWorkers.getWorker(tenantBad, { extraWorkerArgs: ['--mode', 'ignore-sigterm'] });
+        // Partial stopAll() failure + stopSignal shutdown + retry on workers started with normal readiness budget
+        await stopAllWorkers.startStopSignal();
+        assert.equal(stopAllWorkers.stopSignal.isRunning(), true);
+
+        await stopAllWorkers.getWorker(tenantOk);
+        await stopAllWorkers.getWorker(tenantBad, { extraWorkerArgs: ['--mode', 'ignore-sigterm'] });
         blockStop = true;
 
         await assert.rejects(
-          () => startupWorkers.stopAll(),
+          () => stopAllWorkers.stopAll(),
           (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED',
         );
-        // Healthy tenantOk stopped cleanly & stopSignal stopped, while tenantBad stayed retained
-        assert.equal(startupWorkers.peekWorker(tenantOk.tenant_id), null);
-        assert.equal(startupWorkers.stopSignal.isRunning(), false);
+        assert.equal(stopAllWorkers.peekWorker(tenantOk.tenant_id), null);
+        assert.equal(stopAllWorkers.stopSignal.isRunning(), false);
 
-        // Retry stopAll after clearing fault stops tenantBad cleanly
         blockStop = false;
-        await startupWorkers.stopAll();
-        for (const { child } of children.values()) {
+        await stopAllWorkers.stopAll();
+        for (const { child } of stopAllChildren.values()) {
           assert.ok(child.exitCode !== null || child.signalCode !== null);
         }
       } finally {
@@ -810,7 +822,8 @@ test(
             if (child.exitCode === null && child.signalCode === null) origKill('SIGKILL');
           } catch {}
         }
-        await startupWorkers.stopAll();
+        await readyFailWorkers.stopAll();
+        await stopAllWorkers.stopAll();
       }
 
       // 3. Windows C# parity (`alwaysSweepDescendants=false`): clean exit=0 skips PowerShell kill-tree, while held pipe
@@ -822,8 +835,8 @@ test(
         registry,
         workerEntryPath,
         readyTimeoutMs: START_READY_TIMEOUT_MS,
-        gracefulStopMs: 300,
-        finalKillMs: 150,
+        gracefulStopMs: STOP_GRACEFUL_MS,
+        finalKillMs: STOP_KILL_MS,
         diagnosticDrainTimeoutMs: 120,
         alwaysSweepDescendants: false,
         windowsOptions: {
