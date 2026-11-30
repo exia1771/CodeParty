@@ -27,6 +27,17 @@ import { SudoPrompts, withPageAuthorization } from './sudo-prompts.mjs';
 import { readProgramProxy, setProgramProxy } from '../common/program-transfer.mjs';
 import { listProgramProviders, normalizeProgramDownloads, programPathMismatch, programProviderForIntegration, resolveProgramExecutable } from '../common/program-providers.mjs';
 import { currentLang, getRequestLang, msg, normalizeAcceptLanguage, normalizeLang, parseCliLangArgs, runWithLang } from '../common/locale.mjs';
+import {
+  DEFAULT_HUB_URL,
+  inspectOptionalCapabilities,
+  integrationByName,
+  resolveSharedPaths,
+  targetInstance,
+} from '../scripts/runtime-config.mjs';
+import {
+  createRuntimeController,
+  spawnLoginProcess,
+} from '../scripts/runtime-control.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVICE = path.resolve(HERE, '..', 'scripts', 'service.sh');
@@ -34,6 +45,226 @@ const WINDOWS_SERVICE = path.resolve(HERE, '..', 'scripts', 'windows-service.mjs
 const TARGET = /^[a-z0-9][a-z0-9-]*(@[a-z0-9][a-z0-9-]*)?$/;
 const serviceIsStopped = (active, mainPid) => (active === 'inactive' || active === 'failed')
   && !(Number.isSafeInteger(mainPid) && mainPid > 0);
+const useLegacyManager = env => env?.HARNESSHUB_RECEIVER_MANAGER === 'legacy' || env?.HARNESSHUB_TEST_WINDOWS_SCM === '1';
+
+function createNodeRuntimeBridge({ shared = null, supervisor = null, env = process.env, platform = process.platform } = {}) {
+  const effectivePlatform = env?.HARNESSHUB_TEST_PLATFORM || platform;
+
+  const run = async (args, input = '', { env: callEnv = env } = {}) => {
+    const reqLang = getRequestLang() ?? normalizeLang(callEnv?.HARNESSHUB_LANG) ?? currentLang(null, callEnv);
+    const activeShared = callEnv === env && shared ? shared : resolveSharedPaths(callEnv, { platform: effectivePlatform });
+    const ctrl = createRuntimeController({ shared: activeShared, env: callEnv, supervisor });
+    const [head, second, third, fourth] = args;
+    try {
+      if (head === 'describe') {
+        const desc = await ctrl.describe({ lang: reqLang });
+        const consoleCfg = await ctrl.consoleConfig().catch(() => null);
+        const hubUrl = callEnv?.HUB_URL || consoleCfg?.hubUrl || desc.targets[0]?.hubUrl || DEFAULT_HUB_URL;
+        const lines = [
+          `hub\t${hubUrl}`,
+          `credential\t${activeShared.credentialFile}\t${desc.credentialHubUrl ?? ''}`,
+          `systemd\tno`,
+          `manager\tnode`,
+          `platform\t${desc.platform}`,
+        ];
+        for (const intg of desc.integrations) {
+          lines.push([
+            'integration',
+            intg.name,
+            intg.description,
+            intg.secrets.join(' '),
+            intg.login.join(' '),
+            intg.binVar ?? '',
+            intg.experimental ?? '',
+            intg.native.join(' '),
+          ].join('\t'));
+          for (const t of intg.targets) {
+            const inst = targetInstance(activeShared, t.target, { allowUnsupported: true });
+            lines.push(['target', t.target, inst.serviceName, inst.configDir, inst.dataDir, ''].join('\t'));
+          }
+        }
+        return { ok: true, code: 0, output: lines.join('\n') };
+      }
+
+      if (head === 'credential') {
+        const res = await ctrl.setCredential(input, { noRestart: true, hubUrl: callEnv?.HUB_URL ?? null, lang: reqLang });
+        return { ok: true, code: 0, output: msg(`已保存接收端凭据（Hub：${res.hubUrl}）。`, `Saved receiver credential (Hub: ${res.hubUrl}).`, reqLang) };
+      }
+
+      if (second === 'candidates') {
+        const items = await ctrl.candidates(head, { lang: reqLang });
+        return { ok: true, code: 0, output: items.map(item => `${item.path}\t${item.label}`).join('\n') };
+      }
+
+      if (second === 'resolve-program') {
+        const resolved = await ctrl.resolveProgram(head, third, { lang: reqLang });
+        return { ok: true, code: 0, output: resolved };
+      }
+
+      const target = head;
+      const integration = integrationByName(target.split('@')[0]);
+      if (second === 'status' && third === '--json') {
+        const st = await ctrl.status(target, { lang: reqLang });
+        return {
+          ok: true,
+          code: 0,
+          output: JSON.stringify({
+            active: st.active,
+            sub: st.substate,
+            exitStatus: st.exitRecord?.exitStatus != null ? String(st.exitRecord.exitStatus) : null,
+            autostart: st.autostart,
+            pid: st.pid,
+            managedBy: st.managedBy,
+            externalManaged: Boolean(st.externalManaged),
+            controllable: st.controllable !== false,
+            managementHint: st.managementHint ?? null,
+            legacyService: st.legacyService,
+          }),
+        };
+      }
+      if (second === 'logs') {
+        return { ok: true, code: 0, output: await ctrl.logs(target) };
+      }
+      if (second === 'token') {
+        const res = await ctrl.setToken(target, input, { lang: reqLang, hubUrl: callEnv?.HUB_URL ?? null });
+        return { ok: true, code: 0, output: msg(`已保存 ${target} 的访问 Token（${res.hubUrl}）。`, `Saved access token for ${target} (${res.hubUrl}).`, reqLang) };
+      }
+      if (second === 'secret') {
+        await ctrl.setSecret(target, third, input, { lang: reqLang });
+        return { ok: true, code: 0, output: msg(`已保存密钥 ${third}。`, `Saved secret ${third}.`, reqLang) };
+      }
+      if (second === 'install') {
+        const bin = integration?.binVar ? (callEnv?.[integration.binVar] ?? null) : null;
+        const res = await ctrl.install(target, {
+          hubUrl: callEnv?.HUB_URL ?? null,
+          bin,
+          acceptExperimental: args.includes('--accept-experimental'),
+          enable: true,
+          startNow: true,
+          lang: reqLang,
+        });
+        return {
+          ok: true,
+          code: 0,
+          output: msg(
+            `已配置 ${res.target}${res.started ? ' 并已启动' : ''}。`,
+            `Configured ${res.target}${res.started ? ' and started' : ''}.`,
+            reqLang,
+          ),
+        };
+      }
+      if (second === 'uninstall') {
+        await ctrl.uninstall(target, { purge: args.includes('--purge'), lang: reqLang });
+        return { ok: true, code: 0, output: msg(`已卸载 ${target}。`, `Uninstalled ${target}.`, reqLang) };
+      }
+      if (second === 'start') {
+        await ctrl.start(target, { lang: reqLang });
+        return { ok: true, code: 0, output: msg(`已启动 ${target}。`, `Started ${target}.`, reqLang) };
+      }
+      if (second === 'stop') {
+        const res = await ctrl.stop(target, { lang: reqLang });
+        return {
+          ok: true,
+          code: 0,
+          output: res?.alreadyStopped || res?.stopped === false
+            ? msg(`${target} 未在运行（已处于停止状态）。`, `${target} is already stopped.`, reqLang)
+            : msg(`已停止 ${target}。`, `Stopped ${target}.`, reqLang),
+        };
+      }
+      if (second === 'restart') {
+        await ctrl.restart(target, { lang: reqLang });
+        return { ok: true, code: 0, output: msg(`已重启 ${target}。`, `Restarted ${target}.`, reqLang) };
+      }
+      if (second === 'discover') {
+        await ctrl.discover(target, { lang: reqLang });
+        return { ok: true, code: 0, output: msg(`已切换到发现模式。`, `Switched to discovery mode.`, reqLang) };
+      }
+      if (second === 'autostart') {
+        const en = third === 'enable';
+        await ctrl.setAutostart(target, en, { lang: reqLang });
+        return { ok: true, code: 0, output: msg(en ? '已启用自动启动。' : '已关闭自动启动。', en ? 'Auto-start enabled.' : 'Auto-start disabled.', reqLang) };
+      }
+      if (second === 'connection' && third === 'set') {
+        await ctrl.connectionSet(target, fourth, JSON.parse(input), { lang: reqLang });
+        return { ok: true, code: 0, output: msg('连接配置已保存。', 'Connection settings saved.', reqLang) };
+      }
+      if (second === 'browse-roots' && third === 'set') {
+        await ctrl.browseRootsSet(target, fourth, JSON.parse(input));
+        return { ok: true, code: 0, output: msg('可浏览目录已保存。', 'Browsable roots saved.', reqLang) };
+      }
+      if (second === 'settings' && third === 'set') {
+        await ctrl.setSettings(target, fourth, JSON.parse(input));
+        return { ok: true, code: 0, output: msg('模型设置已保存。', 'Model settings saved.', reqLang) };
+      }
+      if (second === 'extensions' && third === 'set') {
+        await ctrl.setExtensions(target, fourth, JSON.parse(input));
+        return { ok: true, code: 0, output: msg('扩展目录已保存。', 'Extensions saved.', reqLang) };
+      }
+      if (second === 'extensions' && third === 'bindings-set') {
+        await ctrl.setSharedBindings(target, fourth, JSON.parse(input));
+        return { ok: true, code: 0, output: msg('共享 MCP 绑定已保存。', 'Shared MCP bindings saved.', reqLang) };
+      }
+      if (second === 'proxy' && third === 'clear') {
+        await ctrl.setProxy(target, { clear: true }, { lang: reqLang });
+        return { ok: true, code: 0, output: msg('代理设置已清除。', 'Proxy cleared.', reqLang) };
+      }
+      if (second === 'proxy' && third === 'set') {
+        const [url = '', noProxy = ''] = String(input).split(/\r?\n/);
+        await ctrl.setProxy(target, { http: url, https: url, all: url, noProxy }, { lang: reqLang });
+        return { ok: true, code: 0, output: msg('代理设置已保存。', 'Proxy saved.', reqLang) };
+      }
+      if (second === 'env' && third === 'set') {
+        await ctrl.setCustomEnv(target, fourth, JSON.parse(input), { lang: reqLang });
+        return { ok: true, code: 0, output: msg('环境变量已保存。', 'Custom environment variables saved.', reqLang) };
+      }
+      if (second === 'login' && third === 'api_key') {
+        const res = await ctrl.login(target, 'api_key', { stdinText: input, lang: reqLang });
+        return { ok: true, code: 0, output: res.output ?? '' };
+      }
+      if (second === 'login-status') {
+        const res = await ctrl.loginStatus(target, { lang: reqLang });
+        return { ok: res.state === 'signed_in', code: res.state === 'signed_in' ? 0 : 1, output: `${res.state}\t${res.label}` };
+      }
+      if (second === 'logout') {
+        await ctrl.logout(target, { lang: reqLang });
+        return { ok: true, code: 0, output: msg('已退出登录。', 'Signed out.', reqLang) };
+      }
+      if (second === 'native-models') {
+        const res = await ctrl.nativeModels(target, { lang: reqLang });
+        return { ok: true, code: 0, output: JSON.stringify(res) };
+      }
+      if (second === 'follow' && third === 'show') {
+        const saved = await ctrl.followShow(target);
+        let detected = { sources: [] };
+        try { detected = await ctrl.followDetect(target, { lang: reqLang }); } catch (err) {
+          detected = { sources: [], error: err.message };
+        }
+        return { ok: true, code: 0, output: JSON.stringify({ ...saved, detected }) };
+      }
+      if (second === 'follow' && third === 'set') {
+        await ctrl.followSet(target, fourth, JSON.parse(input));
+        return { ok: true, code: 0, output: msg('跟随配置已保存。', 'Follow settings saved.', reqLang) };
+      }
+      return { ok: false, code: 2, output: `Unsupported node runtime action: ${args.join(' ')}` };
+    } catch (error) {
+      return { ok: false, code: typeof error.code === 'number' ? error.code : 1, output: error?.message ?? String(error) };
+    }
+  };
+
+  const start = async (args, callEnv = env) => {
+    const reqLang = getRequestLang() ?? normalizeLang(callEnv?.HARNESSHUB_LANG) ?? currentLang(null, callEnv);
+    const activeShared = callEnv === env && shared ? shared : resolveSharedPaths(callEnv, { platform: effectivePlatform });
+    const [target, action, method] = args;
+    if (action !== 'login') throw badRequest(`Unsupported interactive operation: ${args.join(' ')}`);
+    const instance = targetInstance(activeShared, target);
+    const configText = await readFile(instance.configFile, 'utf8').catch(() => '');
+    const config = configText ? JSON.parse(configText) : null;
+    if (!config) throw badRequest(msg(`实例 ${target} 尚未配置。`, `Instance ${target} is not configured.`, reqLang));
+    return await spawnLoginProcess(activeShared, instance, config, method, callEnv, { lang: reqLang });
+  };
+
+  return { run, start };
+}
 const updateManagers = new Map();
 function harnessUpdates(env = process.env) {
   const key = env.HARNESSHUB_UPDATE_STATE_DIR ?? '';
@@ -129,13 +360,17 @@ function capture(file, args) {
 }
 
 export function parseDescribe(text) {
-  const state = { hubUrl: null, credentialFile: null, systemd: false, integrations: [] };
+  const state = { hubUrl: null, credentialFile: null, credentialHubUrl: null, systemd: false, platform: null, integrations: [] };
   for (const line of text.split('\n')) {
     const [kind, ...fields] = line.split('\t');
     if (kind === 'hub') state.hubUrl = fields[0];
-    else if (kind === 'credential') state.credentialFile = fields[0];
+    else if (kind === 'credential') {
+      state.credentialFile = fields[0];
+      if (fields[1]) state.credentialHubUrl = fields[1];
+    }
     else if (kind === 'systemd') state.systemd = fields[0] === 'yes';
-    else if (kind === 'manager' && fields[0] === 'windows') state.manager = 'windows';
+    else if (kind === 'manager' && (fields[0] === 'windows' || fields[0] === 'node')) state.manager = fields[0];
+    else if (kind === 'platform') state.platform = fields[0] || null;
     else if (kind === 'integration') {
       state.integrations.push({
         name: fields[0], description: fields[1], secrets: (fields[2] ?? '').split(' ').filter(Boolean),
@@ -503,18 +738,18 @@ export function forgetLoginStatus(target) {
   }
 }
 
-async function loginStatusOf(target, env) {
+async function loginStatusOf(target, env, serviceRunner = runService) {
   const lang = currentLang(null, env);
   const key = `${target}\0${lang}`;
   const cached = loginStatusCache.get(key);
   if (cached && Date.now() - cached.at < LOGIN_STATUS_TTL_MS) return cached.value;
-  const value = parseLoginStatus((await runService([target, 'login-status'], '', { env, timeoutMs: 30000 })).output);
+  const value = parseLoginStatus((await serviceRunner([target, 'login-status'], '', { env, timeoutMs: 30000 })).output);
   loginStatusCache.set(key, { at: Date.now(), value });
   return value;
 }
 
 async function managerStatus(target, manager, env, serviceRunner = runService) {
-  if (manager === 'windows') {
+  if (manager === 'windows' || manager === 'node') {
     const [status, log] = await Promise.all([
       serviceRunner([target.target, 'status', '--json'], '', { env, timeoutMs: 10000 }),
       serviceRunner([target.target, 'logs'], '', { env, timeoutMs: 10000 }),
@@ -524,7 +759,19 @@ async function managerStatus(target, manager, env, serviceRunner = runService) {
       try { value = JSON.parse(status.output); } catch { /* keep status unknown */ }
     }
     const mainPid = Number.isSafeInteger(value.pid) && value.pid > 0 ? value.pid : null;
-    return { active: value.active, sub: value.sub, exitStatus: value.exitStatus, autostart: value.autostart, mainPid, unit: '', journalText: log.ok ? log.output : '' };
+    return {
+      active: value.active,
+      sub: value.sub,
+      exitStatus: value.exitStatus,
+      autostart: value.autostart,
+      mainPid,
+      unit: '',
+      journalText: log.ok ? log.output : '',
+      managedBy: value.managedBy ?? null,
+      externalManaged: Boolean(value.externalManaged),
+      managementHint: value.managementHint ?? null,
+      legacyService: value.legacyService ?? null,
+    };
   }
   const [show, journalText, unit] = await Promise.all([
     capture('systemctl', ['show', `${target.service}.service`, '-p', 'ActiveState', '-p', 'SubState', '-p', 'ExecMainStatus', '-p', 'MainPID']),
@@ -534,18 +781,18 @@ async function managerStatus(target, manager, env, serviceRunner = runService) {
   const props = Object.fromEntries(show.split('\n').filter(Boolean).map(line => line.split(/=(.*)/s).slice(0, 2)));
   const parsedPid = Number.parseInt(props.MainPID ?? '', 10);
   const mainPid = Number.isSafeInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
-  return { active: props.ActiveState, sub: props.SubState, exitStatus: props.ExecMainStatus, mainPid, unit, journalText };
+  return { active: props.ActiveState, sub: props.SubState, exitStatus: props.ExecMainStatus, mainPid, unit, journalText, managedBy: 'systemd', legacyService: null };
 }
 
-async function inspectTarget(target, integration, credentialSaved, env, manager) {
+async function inspectTarget(target, integration, credentialSaved, env, manager, serviceRunner = runService) {
   const [managed, hasToken, secretsText, configText, proxyText] = await Promise.all([
-    managerStatus(target, manager, env),
+    managerStatus(target, manager, env, serviceRunner),
     exists(path.join(target.configDir, 'token.env')),
     readFile(path.join(target.configDir, 'secrets.env'), 'utf8').catch(() => ''),
     readFile(path.join(target.configDir, 'config.json'), 'utf8').catch(() => ''),
     readFile(path.join(target.configDir, 'proxy.env'), 'utf8').catch(() => ''),
   ]);
-  const { active, sub, exitStatus, autostart, mainPid, unit, journalText } = managed;
+  const { active, sub, exitStatus, autostart, mainPid, unit, journalText, managedBy, externalManaged, managementHint, legacyService } = managed;
   let config = null;
   try {
     config = JSON.parse(configText);
@@ -557,7 +804,7 @@ async function inspectTarget(target, integration, credentialSaved, env, manager)
   const configFile = path.join(target.configDir, 'config.json');
   const [sharedMcp, login, browseRoots, customEnv] = await Promise.all([
     config ? readSharedMcpCache(config, { configFile }) : [],
-    integration.login.length && !followingNativeHome ? loginStatusOf(target.target, env) : null,
+    integration.login.length && !followingNativeHome ? loginStatusOf(target.target, env, serviceRunner) : null,
     config ? browseRootsOf(config, SETTINGS_SECTION[integration.name], env, { targetKey: target.target, active, mainPid, waitDiagnostics: false }) : null,
     readCustomEnvState(configFile),
   ]);
@@ -610,6 +857,10 @@ async function inspectTarget(target, integration, credentialSaved, env, manager)
     sharedMcp: { entries: sharedMcp, bindings: normalizeSharedBindings(config?.shared_mcp_bindings ?? {}), version: sharedBindingsVersion(config?.shared_mcp_bindings ?? {}) },
     status,
     updates,
+    managedBy: managedBy ?? null,
+    externalManaged: Boolean(externalManaged),
+    managementHint: managementHint ?? null,
+    legacyService: legacyService ?? null,
     lastEventAt: journal.last?.at ?? null,
   };
 }
@@ -625,9 +876,10 @@ async function hubStatus(url) {
   }
 }
 
-export async function collectState(env = process.env) {
+export async function collectState(env = process.env, { supervisor = null, run = null, platform = process.platform } = {}) {
   return runWithLang(currentLang(null, env), async () => {
-    const described = parseDescribe((await runService(['describe'], '', { env, timeoutMs: 20000 })).output);
+    const serviceRunner = run ?? (useLegacyManager(env) ? runService : createNodeRuntimeBridge({ supervisor, env, platform }).run);
+    const described = parseDescribe((await serviceRunner(['describe'], '', { env, timeoutMs: 20000 })).output);
     const credentialSaved = described.credentialFile ? await exists(described.credentialFile) : false;
     const [hub, integrations] = await Promise.all([
       hubStatus(described.hubUrl),
@@ -639,7 +891,7 @@ export async function collectState(env = process.env) {
         binVar: integration.binVar,
         experimental: integration.experimental,
         native: integration.native,
-        targets: await Promise.all(integration.targets.map(target => inspectTarget(target, integration, credentialSaved, env, described.manager))),
+        targets: await Promise.all(integration.targets.map(target => inspectTarget(target, integration, credentialSaved, env, described.manager, serviceRunner))),
       }))),
     ]);
     const updateListing = await harnessUpdates(env).list({ entries: [] }).catch(() => null);
@@ -647,8 +899,14 @@ export async function collectState(env = process.env) {
     const programs = await Promise.all(catalog.map(async provider => ({
       ...provider, managed_installs: await harnessUpdates(env).managedPrograms(provider.integration),
     })));
+    const effectivePlatform = described.platform ?? platform;
+    const capabilities = described.manager === 'node'
+      ? await inspectOptionalCapabilities({ env, platform: effectivePlatform })
+      : null;
     return {
       hub: { url: described.hubUrl, ...hub }, credentialSaved, systemd: described.systemd, manager: described.manager,
+      platform: effectivePlatform, runtimeMode: supervisor?.mode ?? null,
+      ...(capabilities ? { capabilities } : {}),
       terminalProxy: terminalProxyOf(env), integrations,
       updates: updateListing
         ? { allow_execute: updateListing.allow_execute, state_dir: updateListing.state_dir, jobs: updateListing.jobs, programs }
@@ -675,8 +933,19 @@ export function spawnService(args, env, script = SERVICE) {
   return launchService(args, env, script, true);
 }
 
-export function createActions({ env = process.env, platform = process.platform, run = runService, start = spawnService, loginTimeoutMs = LOGIN_TIMEOUT_MS, providers = loadProgramProviders,
-  programDownloader = (manager, request) => manager.downloadProgram(request), updateManager = harnessUpdates } = {}) {
+export function createActions(options = {}) {
+  const {
+    env = process.env, platform = process.platform, supervisor = null,
+    loginTimeoutMs = LOGIN_TIMEOUT_MS, providers = loadProgramProviders,
+    programDownloader = (manager, request) => manager.downloadProgram(request), updateManager = harnessUpdates,
+  } = options;
+  const hasCustomRun = Object.prototype.hasOwnProperty.call(options, 'run') && options.run !== undefined;
+  const hasCustomStart = Object.prototype.hasOwnProperty.call(options, 'start') && options.start !== undefined;
+  const bridge = (!hasCustomRun && !useLegacyManager(env))
+    ? createNodeRuntimeBridge({ supervisor, env, platform })
+    : null;
+  const run = hasCustomRun ? options.run : (bridge ? bridge.run : runService);
+  const start = hasCustomStart ? options.start : (bridge ? bridge.start : spawnService);
   let chain = Promise.resolve();
   // One service.sh change at a time: two installs must not interleave their systemctl calls.
   const serial = operation => {
@@ -1422,7 +1691,7 @@ export function createActions({ env = process.env, platform = process.platform, 
         return { ok: false, code: 'PROGRAM_UPDATE_ACTIVE', output: msg('这份程序正在更新、恢复或尚未确认可用，未启动接收端。', 'Program is updating, restoring, or unverified; receiver not started.') };
       if (body.action === 'autostart-enable' || body.action === 'autostart-disable') {
         const { state } = await integrationOf(body.target.split('@')[0]);
-        if (state.manager !== 'windows') throw badRequest(msg('此运行方式由系统服务管理。', 'Managed by system service.'));
+        if (state.manager !== 'windows' && state.manager !== 'node') throw badRequest(msg('此运行方式由系统服务管理。', 'Managed by system service.'));
         return steps([[[body.target, 'autostart', body.action === 'autostart-enable' ? 'enable' : 'disable'], '']]);
       }
       const args = ACTIONS[body.action];
@@ -1465,7 +1734,7 @@ export function createActions({ env = process.env, platform = process.platform, 
     logs: async target => {
       await installedTarget(target);
       const { state } = await integrationOf(target.split('@')[0]);
-      if (state.manager === 'windows') return (await exec([target, 'logs'], '')).output;
+      if (state.manager === 'windows' || state.manager === 'node') return (await exec([target, 'logs'], '')).output;
       const service = state.integrations.flatMap(item => item.targets).find(item => item.target === target).service;
       return capture('journalctl', ['-u', `${service}.service`, '-n', '200', '--no-pager', '-o', 'short-iso']);
     },
@@ -1478,10 +1747,20 @@ export const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; fon
 // Fixed, non-secret application marker used by the service lifecycle to recognise its own page
 // (never a page title). It still passes the loopback Host check and exposes no configuration.
 export const HEALTH_APP = 'code-party-receiver-console';
-export function createServer({ port, token = randomBytes(24).toString('base64url'), lang = null, env = process.env, actions = createActions({ env }), state = () => collectState(env) }) {
+export function createServer({
+  port,
+  token = randomBytes(24).toString('base64url'),
+  lang = null,
+  env = process.env,
+  actions = createActions({ env }),
+  state = () => collectState(env),
+  supervisor = null,
+  controlToken = null,
+}) {
   const sudo = new SudoPrompts();
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
   const expected = Buffer.from(token);
+  const expectedControl = controlToken ? Buffer.from(String(controlToken)) : null;
   // Read per request: a rebuild of ui/dist takes effect without restarting the page server.
   const page = () => readFile(path.join(DIST, 'index.html'), 'utf8').catch(() => null);
 
@@ -1537,6 +1816,30 @@ export function createServer({ port, token = randomBytes(24).toString('base64url
           return response.end(body);
         }
         if (!url.pathname.startsWith('/api/')) return send(response, 404, { error: 'not found' });
+        if (request.method === 'POST' && url.pathname === '/api/internal/supervisor' && expectedControl && supervisor) {
+          const ctrlGiven = Buffer.from(String(request.headers['x-control-token'] ?? ''));
+          if (ctrlGiven.length !== expectedControl.length || !timingSafeEqual(ctrlGiven, expectedControl)) {
+            return send(response, 403, { error: 'forbidden' });
+          }
+          const body = await readBody(request);
+          const actionName = body?.action;
+          if (!['start', 'stop', 'restart', 'status'].includes(actionName) || typeof body?.target !== 'string') {
+            return send(response, 400, { ok: false, error: 'invalid supervisor command' });
+          }
+          try {
+            if (actionName === 'start') return send(response, 200, { ok: true, supervisorPid: process.pid, controlMode: supervisor.mode, ...(await supervisor.start(body.target)) });
+            if (actionName === 'stop') return send(response, 200, { ok: true, supervisorPid: process.pid, controlMode: supervisor.mode, ...(await supervisor.stop(body.target)) });
+            if (actionName === 'restart') return send(response, 200, { ok: true, supervisorPid: process.pid, controlMode: supervisor.mode, ...(await supervisor.restart(body.target)) });
+            return send(response, 200, {
+              ok: true,
+              supervisorPid: process.pid,
+              controlMode: supervisor.mode,
+              ...(supervisor.getStatus(body.target) ?? { target: body.target, active: 'inactive', pid: null, managedBy: supervisor.mode, startedAt: null }),
+            });
+          } catch (err) {
+            return send(response, err.status ?? 500, { ok: false, code: err.code || 'CONTROL_ERROR', error: err.message });
+          }
+        }
         const given = Buffer.from(String(request.headers['x-ui-token'] ?? ''));
         if (given.length !== expected.length || !timingSafeEqual(given, expected)) return send(response, 403, { error: 'forbidden' });
 
@@ -1587,7 +1890,66 @@ export function createServer({ port, token = randomBytes(24).toString('base64url
       }
     });
   });
+  server.once('listening', () => {
+    const addr = server.address();
+    if (addr && typeof addr === 'object' && addr.port) {
+      hosts.add(`127.0.0.1:${addr.port}`);
+      hosts.add(`localhost:${addr.port}`);
+      hosts.add(`[::1]:${addr.port}`);
+    }
+  });
   return { server, token };
+}
+
+export async function startConsoleHost({
+  port = 5619,
+  hubUrl = null,
+  lang = null,
+  env = process.env,
+  noOpen = false,
+  supervisor = null,
+  controlToken = null,
+} = {}) {
+  let activeEnv = lang ? { ...env, HARNESSHUB_LANG: lang } : { ...env };
+  if (hubUrl) activeEnv = { ...activeEnv, HUB_URL: hubUrl };
+  const actions = createActions({ env: activeEnv, supervisor });
+  const { server, token } = createServer({
+    port,
+    lang,
+    env: activeEnv,
+    actions,
+    state: () => collectState(activeEnv, { supervisor }),
+    supervisor,
+    controlToken,
+  });
+
+  await new Promise((resolve, reject) => {
+    const onError = error => reject(error);
+    server.once('error', onError);
+    server.listen(port, '127.0.0.1', () => {
+      server.removeListener('error', onError);
+      resolve();
+    });
+  });
+
+  const addr = server.address();
+  const actualPort = addr && typeof addr === 'object' ? addr.port : port;
+  const url = `http://127.0.0.1:${actualPort}/`;
+  void actions.resumeUpdateRestorations?.();
+  runWithLang(lang, () => {
+    process.stdout.write(msg(
+      `Code Party 接收端管理页：${url}\n只在本机可用；按 Ctrl+C 停止总控与管理页。\n`,
+      `Code Party Receiver console: ${url}\nAvailable on localhost only; press Ctrl+C to stop.\n`,
+    ));
+    if (!noOpen) openBrowser(url);
+  });
+
+  const close = () => new Promise(resolve => {
+    actions.stopLogins();
+    server.closeAllConnections?.();
+    server.close(() => resolve());
+  });
+  return { server, port: actualPort, url, actions, token, close };
 }
 
 function openBrowser(url) {

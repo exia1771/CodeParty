@@ -238,8 +238,8 @@ export function Models({ integration, target }: { integration: Integration; targ
 
   if (target.settings?.invalid) {
     return <div class="tab-body"><Notice tone="error" title={t('已保存的模型设置无法读取', 'Saved model settings cannot be read')}>{t(
-      <>配置文件里的 models / prices 不合规。用 <code>scripts/service.sh {target.target} settings show</code> 查看并修正后刷新。</>,
-      <>models / prices in config.json are invalid. Inspect with <code>scripts/service.sh {target.target} settings show</code>, fix, and refresh.</>,
+      <>配置文件里的 models / prices 不合规。用 <code>codeparty-receiver {target.target} settings show</code> 查看并修正后刷新。</>,
+      <>models / prices in config.json are invalid. Inspect with <code>codeparty-receiver {target.target} settings show</code>, fix, and refresh.</>,
     )}</Notice></div>;
   }
   return (
@@ -254,8 +254,8 @@ export function Models({ integration, target }: { integration: Integration; targ
 
       {mode === 'json' ? (
         <Section title={t('模型设置 JSON', 'Model Settings JSON')} icon="braces" description={t(
-          <>与 <code>scripts/service.sh {target.target} settings set</code> 读取的格式相同。可整段粘贴或批量修改。</>,
-          <>Same JSON schema accepted by <code>scripts/service.sh {target.target} settings set</code>.</>,
+          <>与 <code>codeparty-receiver {target.target} settings set</code> 读取的格式相同。可整段粘贴或批量修改。</>,
+          <>Same JSON schema accepted by <code>codeparty-receiver {target.target} settings set</code>.</>,
         )}>
           <JsonEditor label={t('模型设置 JSON', 'Model Settings JSON')} value={jsonText} error={jsonError} onChange={text => {
             setJsonText(text);

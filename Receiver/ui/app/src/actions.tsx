@@ -4,6 +4,7 @@ import { ask, run } from './store.ts';
 import type { Target } from './types.ts';
 
 export const isRunning = (target: Target) => target.active === 'active' || target.active === 'activating';
+export const isExternalManaged = (target: Target) => Boolean(target.externalManaged);
 
 export const startLabel = (target: Target) => t(`启动 ${target.target}`, `Start ${target.target}`);
 export const stopLabel = (target: Target) => t(`停止 ${target.target}`, `Stop ${target.target}`);
@@ -43,8 +44,8 @@ export async function uninstall(target: Target) {
   const answer = await ask({
     title: t(`卸载 ${target.target}`, `Uninstall ${target.target}`),
     body: t(
-      <p>停止并移除这个接收端的系统服务。运行数据（会话、费用记录）都会保留。</p>,
-      <p>Stop and remove this receiver's system service. Runtime data (sessions, usage records) is preserved.</p>,
+      <p>停止并移除这个接收端实例。已保存的运行数据（会话、费用记录）都会保留。</p>,
+      <p>Stop and remove this receiver instance. Saved runtime data (sessions, usage records) is preserved.</p>,
     ),
     confirm: t('停止并卸载', 'Stop & Uninstall'),
     danger: true,

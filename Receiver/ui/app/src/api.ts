@@ -35,7 +35,7 @@ export async function api<T = unknown>(path: string, body?: unknown, timeoutMs =
       });
     } catch {
       if (controller.signal.aborted) throw timeout;
-      throw new Offline(t('页面连不上管理服务：终端里的 scripts/service.sh ui 还开着吗？', 'Cannot reach the management service: is scripts/service.sh ui still running in the terminal?'));
+      throw new Offline(t('页面连不上管理服务：终端里的 codeparty-receiver up（或 ui）还开着吗？', 'Cannot reach the management console: is codeparty-receiver up (or ui) still running in the terminal?'));
     }
     const isJson = (response.headers.get('content-type') ?? '').includes('json');
     const data = isJson ? await response.json() : await response.text();

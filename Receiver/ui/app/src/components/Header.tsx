@@ -1,6 +1,6 @@
-import { isRunning, restart, restartLabel, start, startLabel, stop, stopLabel } from '../actions.tsx';
+import { isExternalManaged, isRunning, restart, restartLabel, start, startLabel, stop, stopLabel } from '../actions.tsx';
 import { resolvedLang, t } from '../i18n.ts';
-import { busy, run, selectTab, tab, TABS } from '../store.ts';
+import { busy, run, selectTab, state, tab, TABS } from '../store.ts';
 import type { Integration, Target } from '../types.ts';
 import { Icon } from './icons.tsx';
 import { Beacon, Button, relativeTime, TONE_LABEL } from './ui.tsx';
@@ -18,6 +18,7 @@ export function availableTabs(integration: Integration, target: Target) {
 export function Header({ integration, target }: { integration: Integration; target: Target }) {
   const lang = resolvedLang.value;
   const running = isRunning(target);
+  const externalManaged = isExternalManaged(target);
   const tabs = availableTabs(integration, target);
   const experimental = target.experimental || integration.experimental;
   return (
@@ -37,20 +38,28 @@ export function Header({ integration, target }: { integration: Integration; targ
             <span>{integration.description}</span>
             <span class="mono">{target.service}</span>
             <span>{t('上次事件', 'Last event')} {relativeTime(target.lastEventAt, lang)}</span>
+            {externalManaged && <span class="tag tag-warn" title={target.managementHint ?? undefined}>{t('外部托管（只读）', 'External (Read-Only)')}</span>}
             {experimental && <span class="tag tag-warn" title={experimental}>{t('实验性', 'Experimental')}</span>}
           </p>
         </div>
         <div class="instance-actions">
           {typeof target.autostart === 'boolean' && (
             <Button disabled={Boolean(busy.value)} onClick={() => void run(
-              target.autostart ? t('关闭开机启动', 'Disable autostart') : t('开启开机启动', 'Enable autostart'), '/api/action',
+              state.value?.manager === 'node'
+                ? (target.autostart ? t('关闭随总控自启', 'Disable auto-start') : t('开启随总控自启', 'Enable auto-start'))
+                : (target.autostart ? t('关闭开机启动', 'Disable autostart') : t('开启开机启动', 'Enable autostart')),
+              '/api/action',
               { target: target.target, action: target.autostart ? 'autostart-disable' : 'autostart-enable' },
-            )}>{target.autostart ? t('关闭开机启动', 'Disable autostart') : t('开机时启动', 'Start on boot')}</Button>
+            )}>
+              {state.value?.manager === 'node'
+                ? (target.autostart ? t('关闭随总控自启', 'Disable auto-start') : t('随总控自启', 'Auto-start with console'))
+                : (target.autostart ? t('关闭开机启动', 'Disable autostart') : t('开机时启动', 'Start on boot'))}
+            </Button>
           )}
           {running
-            ? <Button icon="stop" onClick={() => stop(target)} busy={busy.value === stopLabel(target)}>{t('停止', 'Stop')}</Button>
-            : <Button icon="play" variant="primary" onClick={() => start(target)} busy={busy.value === startLabel(target)}>{t('启动', 'Start')}</Button>}
-          <Button icon="restart" onClick={() => restart(target)} busy={busy.value === restartLabel(target)}>{t('重启', 'Restart')}</Button>
+            ? <Button icon="stop" disabled={externalManaged} title={externalManaged ? (target.managementHint ?? undefined) : undefined} onClick={() => stop(target)} busy={busy.value === stopLabel(target)}>{t('停止', 'Stop')}</Button>
+            : <Button icon="play" variant="primary" disabled={externalManaged} title={externalManaged ? (target.managementHint ?? undefined) : undefined} onClick={() => start(target)} busy={busy.value === startLabel(target)}>{t('启动', 'Start')}</Button>}
+          <Button icon="restart" disabled={externalManaged} title={externalManaged ? (target.managementHint ?? undefined) : undefined} onClick={() => restart(target)} busy={busy.value === restartLabel(target)}>{t('重启', 'Restart')}</Button>
         </div>
       </div>
       <nav class="tabs" role="tablist" aria-label={t('实例页面', 'Instance tabs')}>

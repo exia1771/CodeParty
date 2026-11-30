@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { isRunning, restart } from '../actions.tsx';
+import { isExternalManaged, isRunning, restart } from '../actions.tsx';
 import { Icon } from '../components/icons.tsx';
 import { Button, copyText, IconButton, Notice } from '../components/ui.tsx';
 import { draftFor, markDirty } from '../drafts.ts';
@@ -124,9 +124,11 @@ export function BrowseRootsSettings({ target }: { target: Target }) {
       {pendingRestart && (
         <Notice tone="warn" title={t('已保存的配置尚未生效', 'Saved configuration not yet active')}>
           {t('当前运行中的接收端仍对外发布旧列表，重启后才会按最新配置发布。', 'The running receiver still publishes the previous list until restarted.')}
-          <div class="row-actions">
-            <Button size="sm" variant="primary" icon="restart" onClick={() => restart(target)}>{t('重启接收端', 'Restart Receiver')}</Button>
-          </div>
+          {!isExternalManaged(target) && (
+            <div class="row-actions">
+              <Button size="sm" variant="primary" icon="restart" onClick={() => restart(target)}>{t('重启接收端', 'Restart Receiver')}</Button>
+            </div>
+          )}
         </Notice>
       )}
 

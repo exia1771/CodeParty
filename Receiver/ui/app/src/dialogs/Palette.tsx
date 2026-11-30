@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { isRunning, restart, start, stop } from '../actions.tsx';
+import { isExternalManaged, isRunning, restart, start, stop } from '../actions.tsx';
 import { availableTabs } from '../components/Header.tsx';
 import { Icon } from '../components/icons.tsx';
 import { Beacon, Kbd } from '../components/ui.tsx';
@@ -42,9 +42,11 @@ export function Palette() {
       for (const item of availableTabs(integration, target)) {
         result.push({ id: `tab:${item.id}`, label: t(`打开${item.label}`, `Open ${item.label}`), hint: target.target, icon: 'chevron', run: () => select(target.target, item.id), keywords: item.id });
       }
-      if (isRunning(target)) result.push({ id: 'stop', label: t(`停止 ${target.target}`, `Stop ${target.target}`), icon: 'stop', run: () => stop(target), keywords: 'stop 停止' });
-      else result.push({ id: 'start', label: t(`启动 ${target.target}`, `Start ${target.target}`), icon: 'play', run: () => start(target), keywords: 'start 启动' });
-      result.push({ id: 'restart', label: t(`重启 ${target.target}`, `Restart ${target.target}`), icon: 'restart', run: () => restart(target), keywords: 'restart 重启' });
+      if (!isExternalManaged(target)) {
+        if (isRunning(target)) result.push({ id: 'stop', label: t(`停止 ${target.target}`, `Stop ${target.target}`), icon: 'stop', run: () => stop(target), keywords: 'stop 停止' });
+        else result.push({ id: 'start', label: t(`启动 ${target.target}`, `Start ${target.target}`), icon: 'play', run: () => start(target), keywords: 'start 启动' });
+        result.push({ id: 'restart', label: t(`重启 ${target.target}`, `Restart ${target.target}`), icon: 'restart', run: () => restart(target), keywords: 'restart 重启' });
+      }
     }
     for (const { target } of targets.value) {
       result.push({ id: `go:${target.target}`, label: target.target, hint: target.status.text, tone: target.status.tone, run: () => select(target.target), keywords: 'go switch 切换' });

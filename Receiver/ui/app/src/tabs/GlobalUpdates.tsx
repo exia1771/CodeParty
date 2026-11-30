@@ -2,6 +2,7 @@ import { signal } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, Offline } from '../api.ts';
 import { isRunning } from '../actions.tsx';
+import { Icon } from '../components/icons.tsx';
 import { Button, IconButton, Modal } from '../components/ui.tsx';
 import { langMsg, resolvedLang, t, type Lang } from '../i18n.ts';
 import { intlLocale } from '../lib/i18n.ts';
@@ -739,7 +740,8 @@ export function GlobalUpdates() {
   const [logRow, setLogRow] = useState<ProgramRow | null>(null);
   const [showProxy, setShowProxy] = useState(false);
   const rows = programRows(state.value?.updates?.programs ?? [], state.value?.integrations ?? [], allJobs());
-  const windows = state.value?.manager === 'windows';
+  const windows = state.value?.manager === 'windows' || state.value?.platform === 'win32';
+  const capabilities = state.value?.capabilities;
   const updateable = rows.filter(row => row.action === 'update');
   const disabled = locked();
 
@@ -757,6 +759,17 @@ export function GlobalUpdates() {
         </div>
       </header>
       {windows && <p class="muted" id="download-platform">{t('一键下载安装仅支持 Linux / WSL。在 Windows 上请先安装官方 CLI，再到「添加接收端」选择程序。', 'One-click download & install is only available on Linux / WSL. On Windows, install the official CLI separately and select it under Add Receiver.')}</p>}
+      {capabilities && (!capabilities.browserPreview.available || (!windows && !capabilities.claudeCode.available)) && (
+        <div class="banner banner-warn" role="status">
+          <Icon name="info" />
+          <span>
+            {t('可选依赖状态：', 'Optional capabilities: ')}
+            {!capabilities.browserPreview.available && t('浏览器预览未就绪（缺少 playwright-core）', 'Browser Preview unavailable (missing playwright-core)')}
+            {!capabilities.browserPreview.available && !windows && !capabilities.claudeCode.available && t('；', '; ')}
+            {!windows && !capabilities.claudeCode.available && t('Claude Code 不可用（缺少 @anthropic-ai/claude-agent-sdk）', 'Claude Code unavailable (missing @anthropic-ai/claude-agent-sdk)')}
+          </span>
+        </div>
+      )}
       {!rows.length && <p class="program-empty muted">{t('当前环境没有已接入的程序。', 'No integrated programs found in this environment.')}</p>}
       <ul class="program-list" aria-label={t('程序列表', 'Program list')}>
         {rows.map(row => {
