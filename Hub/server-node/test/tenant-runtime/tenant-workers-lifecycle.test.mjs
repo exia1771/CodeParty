@@ -14,9 +14,11 @@ import {
 import { pinnedWorkerGet } from '../../src/tenant/worker-transport.mjs';
 
 const workerEntryPath = fileURLToPath(new URL('./synthetic-worker.mjs', import.meta.url));
-const windowsCredSkip = process.platform === 'win32'
-  ? 'Requires verified Windows NTFS ACL backend before running credential-backed worker lifecycle tests'
-  : false;
+const isWin = process.platform === 'win32';
+const START_READY_TIMEOUT_MS = isWin ? 12_000 : 6_000;
+const HANG_READY_TIMEOUT_MS = isWin ? 1_600 : 450;
+const STOP_GRACEFUL_MS = isWin ? 4_000 : 2_500;
+const STOP_KILL_MS = isWin ? 2_000 : 1_000;
 
 async function withTempGateway(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-workers-test-'));
@@ -42,7 +44,6 @@ async function enrollSyntheticTenant(registry, rootToken, name) {
 
 test(
   'TenantWorkers manages isolated child processes, stripped env, OS locks, crash recovery, and exclusive storage maintenance',
-  { skip: windowsCredSkip },
   async () => {
     await withTempGateway(async ({ rootToken, registry }) => {
       const tenantA = await enrollSyntheticTenant(registry, rootToken, 'Tenant A');
@@ -59,9 +60,9 @@ test(
       const workers = new TenantWorkers({
         registry,
         workerEntryPath,
-        readyTimeoutMs: 6000,
-        gracefulStopMs: 2500,
-        finalKillMs: 1000,
+        readyTimeoutMs: START_READY_TIMEOUT_MS,
+        gracefulStopMs: STOP_GRACEFUL_MS,
+        finalKillMs: STOP_KILL_MS,
       });
 
       try {
@@ -194,7 +195,6 @@ test(
 
 test(
   'TenantWorkers stops all workers and refuses new operations if bound gatewayLock is lost unexpectedly',
-  { skip: windowsCredSkip },
   async () => {
     await withTempGateway(async ({ dir, rootToken, registry }) => {
       const tenant = await enrollSyntheticTenant(registry, rootToken, 'GatewayBound');
@@ -203,9 +203,9 @@ test(
         registry,
         workerEntryPath,
         gatewayLock,
-        readyTimeoutMs: 6000,
-        gracefulStopMs: 2000,
-        finalKillMs: 1000,
+        readyTimeoutMs: START_READY_TIMEOUT_MS,
+        gracefulStopMs: STOP_GRACEFUL_MS,
+        finalKillMs: STOP_KILL_MS,
       });
 
       try {
@@ -245,18 +245,26 @@ test(
 
 test(
   'TenantWorkers handles startup failures, timeouts, mismatched identities, SIGTERM->SIGKILL escalation, diagnostics, and startup semaphore',
-  { skip: windowsCredSkip },
   async () => {
     await withTempGateway(async ({ rootToken, registry }) => {
       const diagnostics = [];
+      const shortStopMs = isWin ? 1000 : 120;
+      const slowHangWorkers = new TenantWorkers({
+        registry,
+        workerEntryPath,
+        readyTimeoutMs: HANG_READY_TIMEOUT_MS,
+        readyPollMs: 40,
+        gracefulStopMs: shortStopMs,
+        finalKillMs: shortStopMs,
+      });
       const workers = new TenantWorkers({
         registry,
         workerEntryPath,
         maxConcurrentStarts: 2,
-        readyTimeoutMs: 450,
+        readyTimeoutMs: START_READY_TIMEOUT_MS,
         readyPollMs: 40,
-        gracefulStopMs: 120,
-        finalKillMs: 120,
+        gracefulStopMs: shortStopMs,
+        finalKillMs: shortStopMs,
         onDiagnostic: (tid, diag) => diagnostics.push({ tid, diag }),
       });
 
@@ -270,7 +278,7 @@ test(
 
         const tHang = await enrollSyntheticTenant(registry, rootToken, 'SlowHang');
         await assert.rejects(
-          () => workers.getWorker(tHang, { extraWorkerArgs: ['--mode', 'slow-hang'] }),
+          () => slowHangWorkers.getWorker(tHang, { extraWorkerArgs: ['--mode', 'slow-hang'] }),
           (err) => err instanceof TenantRuntimeError && err.statusCode === 503,
         );
         const afterHangLock = await acquireInstanceLock(registry.directoryFor(tHang), { role: 'maintenance' });
@@ -315,6 +323,7 @@ test(
         assert.ok(peakActive <= 2, `Startup semaphore exceeded cap 2 (observed ${peakActive})`);
         assert.equal(workers.activeStartupCount, 0);
       } finally {
+        await slowHangWorkers.stopAll();
         await workers.stopAll();
       }
     });

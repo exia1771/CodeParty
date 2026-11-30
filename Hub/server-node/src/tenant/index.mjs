@@ -14,9 +14,21 @@ export {
   sha256Hex,
   timingSafeHashMatch,
   tryReadTenantToken,
+  validatePrivateDirectoryPermissions,
   validatePrivateFilePermissions,
   writeProtectedFile,
 } from './data-directory.mjs';
+
+export {
+  WINDOWS_ALLOWED_WELL_KNOWN_SIDS,
+  WINDOWS_FORBIDDEN_SIDS,
+  WINDOWS_SENSITIVE_RIGHTS_MASK,
+  buildWindowsSecurityCommandScript,
+  createWindowsSecurityBackend,
+  encodePowerShellUtf16Base64,
+  parseWindowsAclFailure,
+  resolveWindowsPowerShellExecutable,
+} from './windows-security.mjs';
 
 export {
   INSTANCE_LOCK_FILE,

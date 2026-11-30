@@ -36,31 +36,31 @@ function syntheticEnrollmentKey(seed = 'k') {
   return `${seed.repeat(8)}-${crypto.randomBytes(16).toString('hex')}`;
 }
 
-test('Windows credential & private directory security boundary fails closed without NTFS DACL verification', async () => {
+test('Windows credential & private directory security boundary fails closed when NTFS DACL backend is unavailable or rejects weak ACLs', async () => {
   await withTempDir((tmp) => {
-    const winBackend = resolveSecurityBackend({ platform: 'win32' });
-    assert.equal(winBackend.supported, false);
-    assert.equal(winBackend, UNSUPPORTED_WINDOWS_SECURITY_BACKEND);
-    assert.equal(PLATFORM_CAPABILITIES.supportsWindowsDacl, false);
+    const winDisabled = resolveSecurityBackend({ platform: 'win32', windowsBackendAvailable: false });
+    assert.equal(winDisabled.supported, false);
+    assert.equal(winDisabled, UNSUPPORTED_WINDOWS_SECURITY_BACKEND);
+    assert.equal(PLATFORM_CAPABILITIES.supportsWindowsDacl, true);
 
     const credDir = path.join(tmp, 'win-protected');
     const tokenPath = path.join(credDir, 'desktop-access-token');
     const regFile = path.join(credDir, 'tenants.json');
 
     assert.throws(
-      () => ensurePrivateDirectory(credDir, { platform: 'win32' }),
+      () => ensurePrivateDirectory(credDir, { platform: 'win32', windowsBackendAvailable: false }),
       (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
     );
     assert.throws(
-      () => validatePrivateFilePermissions(tokenPath, { platform: 'win32' }),
+      () => validatePrivateFilePermissions(tokenPath, { platform: 'win32', windowsBackendAvailable: false }),
       (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
     );
     assert.throws(
-      () => readOrCreateDesktopToken(tokenPath, null, { platform: 'win32' }),
+      () => readOrCreateDesktopToken(tokenPath, null, { platform: 'win32', windowsBackendAvailable: false }),
       (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
     );
     assert.throws(
-      () => writeProtectedFile(regFile, '{"version":1}', { platform: 'win32' }),
+      () => writeProtectedFile(regFile, '{"version":1}', { platform: 'win32', windowsBackendAvailable: false }),
       (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
     );
     assert.throws(
@@ -68,6 +68,7 @@ test('Windows credential & private directory security boundary fails closed with
         dataDirectory: credDir,
         rootToken: crypto.randomBytes(32).toString('hex'),
         platform: 'win32',
+        windowsBackendAvailable: false,
       }),
       (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
     );
@@ -106,7 +107,7 @@ test('Windows credential & private directory security boundary fails closed with
 
 test(
   'ensurePrivateDirectory, desktop token files, and token helpers enforce POSIX security invariants',
-  { skip: process.platform === 'win32' ? 'Requires verified Windows NTFS ACL backend before Windows execution' : false },
+  { skip: process.platform === 'win32' ? 'POSIX mode bits test (Windows NTFS DACL covered in windows-security.test.mjs)' : false },
   () => withTempDir((tmp) => {
     assert.equal(resolveSecurityBackend(), POSIX_SECURITY_BACKEND);
 
@@ -156,7 +157,6 @@ test(
 
 test(
   'TenantRegistry persists isolated tenants, enforces idempotent proof, leaves legacy DB untouched, and enforces max capacity',
-  { skip: process.platform === 'win32' ? 'Requires verified Windows NTFS ACL backend before Windows execution' : false },
   async () => {
     await withTempDir(async (tmp) => {
       const rootDir = path.join(tmp, 'gateway-root');

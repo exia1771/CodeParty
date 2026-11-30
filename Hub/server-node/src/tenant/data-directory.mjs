@@ -2,12 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sha256Hex, timingSafeHashMatch, tryReadTenantToken } from '../crypto/secrets.mjs';
+import { TenantRuntimeError } from './errors.mjs';
+import { createWindowsSecurityBackend } from './windows-security.mjs';
 
 const ZERO_UUID_D = '00000000-0000-0000-0000-000000000000';
 const UUID_DASHED_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const MAX_TOKEN_FILE_BYTES = 260;
 
-export { sha256Hex, timingSafeHashMatch, tryReadTenantToken };
+export { TenantRuntimeError, sha256Hex, timingSafeHashMatch, tryReadTenantToken };
 
 /**
  * Runtime capability summary reported honestly by the current OS host.
@@ -15,16 +17,19 @@ export { sha256Hex, timingSafeHashMatch, tryReadTenantToken };
  * - `windowsCrossImplementationLockVerified`: Codex verified `acquireInstanceLock`
  *   interoperates bidirectionally with C# `FileStream(..., FileShare.None)` on both
  *   Windows and WSL.
- * - `supportsWindowsDacl`: Windows NTFS DACL creation & permission rejection (`Users`,
- *   `Everyone`, `Authenticated Users`) is NOT implemented/verified yet in Node; credential
- *   persistence on `win32` therefore fails closed (`WINDOWS_ACL_UNSUPPORTED`).
+ * - `supportsWindowsDacl`: Windows NTFS DACL creation, atomic protected writes, and
+ *   read validation are implemented via `windows-security.mjs` (`DirectorySecurity` /
+ *   `FileSecurity`, fail-closed whenever ACL verification fails or backend is disabled).
+ * - `windowsDaclHostVerified`: Live Windows Node 24 NTFS execution/acceptance is owned by
+ *   Windows CI / host verification (Linux/WSL runs cover unit & fail-closed checks).
  * - `supportsWin32JobTreeKill`: Child process tree termination on Windows remains unverified.
  */
 export const PLATFORM_CAPABILITIES = Object.freeze({
   platform: process.platform,
   supportsUnixPrivateModes: process.platform !== 'win32',
-  supportsCredentialPersistence: process.platform !== 'win32',
-  supportsWindowsDacl: false,
+  supportsCredentialPersistence: true,
+  supportsWindowsDacl: true,
+  windowsDaclHostVerified: false,
   instanceLockMechanism: process.platform === 'win32'
     ? 'win32-powershell-fileshare-none'
     : 'posix-flock-nofork',
@@ -32,30 +37,25 @@ export const PLATFORM_CAPABILITIES = Object.freeze({
   supportsWin32JobTreeKill: false,
 });
 
-/**
- * Structured gateway / tenant-runtime failure carrying HTTP status and wire code,
- * matching `GatewayFailure` in `TenantRegistry.cs` / `TenantWorkers.cs`.
- */
-export class TenantRuntimeError extends Error {
-  /**
-   * @param {number} statusCode
-   * @param {string} code
-   * @param {string} message
-   * @param {{ cause?: unknown }} [options]
-   */
-  constructor(statusCode, code, message, options = {}) {
-    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
-    this.name = 'TenantRuntimeError';
-    this.statusCode = statusCode;
-    this.code = code;
+function resolveForInput(targetPath) {
+  if (process.platform === 'win32' || /^[A-Za-z]:[\\/]|^\\\\/.test(targetPath)) {
+    return path.win32.resolve(targetPath);
   }
+  return path.resolve(targetPath);
+}
+
+function dirnameForInput(resolvedPath) {
+  if (process.platform === 'win32' || /^[A-Za-z]:[\\/]|^\\\\/.test(resolvedPath)) {
+    return path.win32.dirname(resolvedPath);
+  }
+  return path.dirname(resolvedPath);
 }
 
 function windowsUnsupportedError() {
   return new TenantRuntimeError(
     500,
     'WINDOWS_ACL_UNSUPPORTED',
-    'Windows NTFS DACL protection backend is not implemented or verified; refusing to persist or trust unprotected private directories or credentials on disk.',
+    'Windows NTFS DACL protection backend is disabled or unavailable; refusing to persist or trust unprotected private directories or credentials on disk.',
   );
 }
 
@@ -95,6 +95,17 @@ export const POSIX_SECURITY_BACKEND = Object.freeze({
       );
     }
     return resolved;
+  },
+
+  validatePrivateDirectoryPermissions(dirPath) {
+    const resolved = path.resolve(dirPath);
+    const stat = fs.lstatSync(resolved);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error('The private state directory must be a regular non-symlink directory.');
+    }
+    if ((stat.mode & 0o066) !== 0) {
+      throw new Error('The private state directory must not be accessible by other users.');
+    }
   },
 
   validatePrivateFilePermissions(filePath) {
@@ -139,13 +150,16 @@ export const POSIX_SECURITY_BACKEND = Object.freeze({
 });
 
 /**
- * Explicit fail-closed Windows security boundary: refuses to create credential directories or
- * persist/trust private credential files until a real NTFS DACL backend is wired and verified.
+ * Explicit fail-closed Windows security guard used when callers disable the NTFS DACL backend
+ * (`windowsBackendAvailable: false`). Refuses directory creation or credential writes.
  */
 export const UNSUPPORTED_WINDOWS_SECURITY_BACKEND = Object.freeze({
   platform: 'win32',
   supported: false,
   ensurePrivateDirectory() {
+    throw windowsUnsupportedError();
+  },
+  validatePrivateDirectoryPermissions() {
     throw windowsUnsupportedError();
   },
   validatePrivateFilePermissions() {
@@ -154,12 +168,22 @@ export const UNSUPPORTED_WINDOWS_SECURITY_BACKEND = Object.freeze({
   createExclusiveProtectedFile() {
     throw windowsUnsupportedError();
   },
+  writeProtectedFile() {
+    throw windowsUnsupportedError();
+  },
 });
 
 /**
- * Resolve the active security backend (`POSIX_SECURITY_BACKEND` on non-Windows; fail-closed
- * `UNSUPPORTED_WINDOWS_SECURITY_BACKEND` on Windows unless an explicit verified backend is passed).
- * @param {{ platform?: NodeJS.Platform, securityBackend?: typeof POSIX_SECURITY_BACKEND }} [options]
+ * Resolve the active security backend (`POSIX_SECURITY_BACKEND` on POSIX; PowerShell/.NET NTFS
+ * DACL backend via `createWindowsSecurityBackend` on `win32`; `UNSUPPORTED_WINDOWS_SECURITY_BACKEND`
+ * when explicitly disabled). Never silently falls back to unprotected file operations on Windows.
+ *
+ * @param {{
+ *   platform?: NodeJS.Platform,
+ *   securityBackend?: typeof POSIX_SECURITY_BACKEND,
+ *   windowsBackendAvailable?: boolean,
+ *   windowsOptions?: Parameters<typeof createWindowsSecurityBackend>[0],
+ * }} [options]
  */
 export function resolveSecurityBackend(options = {}) {
   if (options?.securityBackend) {
@@ -167,7 +191,10 @@ export function resolveSecurityBackend(options = {}) {
   }
   const targetPlatform = options?.platform ?? process.platform;
   if (targetPlatform === 'win32') {
-    return UNSUPPORTED_WINDOWS_SECURITY_BACKEND;
+    if (options?.windowsBackendAvailable === false) {
+      return UNSUPPORTED_WINDOWS_SECURITY_BACKEND;
+    }
+    return createWindowsSecurityBackend(options?.windowsOptions);
   }
   return POSIX_SECURITY_BACKEND;
 }
@@ -234,11 +261,11 @@ export function formatGuidN(value) {
 }
 
 /**
- * Create a private tenant state directory (`0700` on Unix) without silently changing
- * permissions of an already-existing directory (`ServerDataDirectory.EnsureExists`).
- * Fails closed on Windows when no NTFS DACL backend is available.
+ * Create a private tenant state directory (`0700` on Unix, NTFS protected `DirectorySecurity` on Windows)
+ * without silently changing permissions of an already-existing directory (`ServerDataDirectory.EnsureExists`).
+ * Fails closed whenever Windows NTFS DACL security cannot be verified.
  * @param {string} dirPath
- * @param {{ platform?: NodeJS.Platform, securityBackend?: typeof POSIX_SECURITY_BACKEND }} [options]
+ * @param {Parameters<typeof resolveSecurityBackend>[0]} [options]
  * @returns {string}
  */
 export function ensurePrivateDirectory(dirPath, options = {}) {
@@ -246,7 +273,21 @@ export function ensurePrivateDirectory(dirPath, options = {}) {
     throw new Error('A private state directory path is required.');
   }
   const backend = resolveSecurityBackend(options);
-  return backend.ensurePrivateDirectory(path.resolve(dirPath));
+  return backend.ensurePrivateDirectory(resolveForInput(dirPath));
+}
+
+/**
+ * Explicitly verify permissions on an existing private state directory (`0o066 === 0` on Unix;
+ * no broad SID read/write/change permissions on Windows NTFS DACL).
+ * @param {string} dirPath
+ * @param {Parameters<typeof resolveSecurityBackend>[0]} [options]
+ */
+export function validatePrivateDirectoryPermissions(dirPath, options = {}) {
+  const backend = resolveSecurityBackend(options);
+  if (typeof backend.validatePrivateDirectoryPermissions !== 'function') {
+    throw windowsUnsupportedError();
+  }
+  backend.validatePrivateDirectoryPermissions(resolveForInput(dirPath));
 }
 
 function ensureAncestorComponentsNotSymlinks(targetPath) {
@@ -272,23 +313,23 @@ function ensureAncestorComponentsNotSymlinks(targetPath) {
 
 /**
  * Validate permissions of an existing credential or registry file (`DesktopTokenFile.ValidatePermissions`).
- * On Unix, rejects symlinks, non-regular files, and any group/other read or write mode bits (`0o066`).
- * Fails closed on Windows when no NTFS DACL backend is available.
+ * On Unix, rejects symlinks, non-regular files, and `0o066`. On Windows, validates NTFS DACL
+ * rejecting `WorldSid`, `AuthenticatedUserSid`, and `BuiltinUsersSid` read/write/change access.
  * @param {string} filePath
- * @param {{ platform?: NodeJS.Platform, securityBackend?: typeof POSIX_SECURITY_BACKEND }} [options]
+ * @param {Parameters<typeof resolveSecurityBackend>[0]} [options]
  */
 export function validatePrivateFilePermissions(filePath, options = {}) {
   const backend = resolveSecurityBackend(options);
-  backend.validatePrivateFilePermissions(path.resolve(filePath));
+  backend.validatePrivateFilePermissions(resolveForInput(filePath));
 }
 
 /**
- * Read an existing private token file (`64..256` chars, no whitespace, <= 260 bytes, `0600`)
- * or create it atomically (`O_CREAT | O_EXCL`, `0600`) matching `DesktopTokenFile.ReadOrCreate`.
- * Fails closed on Windows if NTFS DACL protection cannot be guaranteed.
+ * Read an existing private token file (`64..256` chars, no whitespace, <= 260 bytes, `0600` / NTFS DACL)
+ * or create it atomically with protected permissions matching `DesktopTokenFile.ReadOrCreate`.
+ * Fails closed whenever Windows NTFS DACL security cannot be guaranteed.
  * @param {string} tokenFilePath
  * @param {(() => string) | null} [createToken]
- * @param {{ platform?: NodeJS.Platform, securityBackend?: typeof POSIX_SECURITY_BACKEND }} [options]
+ * @param {Parameters<typeof resolveSecurityBackend>[0]} [options]
  * @returns {string}
  */
 export function readOrCreateDesktopToken(tokenFilePath, createToken = null, options = {}) {
@@ -296,8 +337,8 @@ export function readOrCreateDesktopToken(tokenFilePath, createToken = null, opti
     throw new Error('A desktop credential file path is required.');
   }
   const backend = resolveSecurityBackend(options);
-  const resolved = path.resolve(tokenFilePath);
-  backend.ensurePrivateDirectory(path.dirname(resolved));
+  const resolved = resolveForInput(tokenFilePath);
+  backend.ensurePrivateDirectory(dirnameForInput(resolved));
 
   if (!fs.existsSync(resolved)) {
     const token = createToken ? createToken() : crypto.randomBytes(32).toString('hex');
@@ -326,18 +367,23 @@ function validateTokenFormat(token) {
 }
 
 /**
- * Atomically write a private file via protected temp file creation + ACL check + rename
- * (`DesktopTokenFile.WriteProtectedAsync`). Fails closed on Windows without a verified ACL backend.
+ * Atomically write a private file via protected temp file creation + ACL check + rename/replace
+ * (`DesktopTokenFile.WriteProtectedAsync`). Fails closed whenever ACL enforcement fails.
  * @param {string} targetPath
  * @param {string} contents
- * @param {{ platform?: NodeJS.Platform, securityBackend?: typeof POSIX_SECURITY_BACKEND }} [options]
+ * @param {Parameters<typeof resolveSecurityBackend>[0]} [options]
  */
 export function writeProtectedFile(targetPath, contents, options = {}) {
   const backend = resolveSecurityBackend(options);
-  const resolved = path.resolve(targetPath);
-  backend.ensurePrivateDirectory(path.dirname(resolved));
-
+  const resolved = resolveForInput(targetPath);
   const tempPath = `${resolved}.${crypto.randomBytes(16).toString('hex')}.tmp`;
+
+  if (typeof backend.writeProtectedFile === 'function') {
+    backend.writeProtectedFile(resolved, contents, tempPath);
+    return;
+  }
+
+  backend.ensurePrivateDirectory(dirnameForInput(resolved));
   try {
     backend.createExclusiveProtectedFile(tempPath, contents);
     backend.validatePrivateFilePermissions(tempPath);
