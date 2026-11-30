@@ -47,7 +47,6 @@ async function main() {
   const workerKeyHash = sha256Hex(workerKey);
   const { certPem, keyPem } = takeWorkerCertificateFromEnv(process.env);
 
-  // Verify gateway stripped inherited override & secret-key env vars before launch
   const forbiddenInherited = [
     'HARNESSHUB_SERVER_URL',
     'HARNESSHUB_DESKTOP_TOKEN_FILE',
@@ -61,14 +60,23 @@ async function main() {
     throw new Error('Tenant token mismatch.');
   }
 
-  // Acquire and hold OS server-instance.lock for the worker's entire lifetime
+  let shuttingDown = false;
+  let writable = true;
+  let lockLostError = null;
+  let server = null;
+
   const instanceLock = await acquireInstanceLock(dataDir, {
     role: 'tenant-worker',
     tenantId,
+    onLost: (err) => {
+      // Unexpected lock loss must immediately block writes and stop this worker runtime.
+      writable = false;
+      lockLostError = err;
+      void shutdown(1, 'lock_lost');
+    },
   });
 
   if (mode === 'emit-diag') {
-    // Emit both allowlisted diagnostics and unallowlisted/oversized secrets to verify filtering.
     process.stdout.write('PLAIN_SECRET_TOKEN=must_never_leak_to_gateway\n');
     process.stdout.write(`HARNESSHUB_DIAG/v1 ${'x'.repeat(4200)}\n`);
     process.stdout.write(
@@ -94,12 +102,11 @@ async function main() {
 
   if (mode === 'ignore-sigterm') {
     process.on('SIGTERM', () => {
-      // Intentionally ignore SIGTERM to test parent escalation to SIGKILL.
+      // Intentionally ignore SIGTERM to verify SIGTERM->SIGKILL escalation.
     });
   }
 
-  let shuttingDown = false;
-  const server = new https.Server({ key: keyPem, cert: certPem }, (req, res) => {
+  server = new https.Server({ key: keyPem, cert: certPem }, (req, res) => {
     const provided = req.headers[TENANT_PROTOCOL.workerHeader.toLowerCase()];
     if (typeof provided !== 'string' || !timingSafeHashMatch(provided, workerKeyHash)) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -107,10 +114,31 @@ async function main() {
       return;
     }
 
+    if (req.url === '/probe-write') {
+      try {
+        if (!writable || shuttingDown) {
+          throw lockLostError ?? new Error('Worker is shutting down.');
+        }
+        instanceLock.assertHeld();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ wrote: true, holder_pid: instanceLock.holderPid }));
+      } catch (err) {
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ wrote: false, code: err?.code ?? 'INSTANCE_LOCK_LOST', error: err?.message ?? 'lost' }));
+      }
+      return;
+    }
+
     if (req.url === '/health/ready') {
       if (mode === 'slow-hang') {
         res.writeHead(503, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ status: 'starting' }));
+        return;
+      }
+
+      if (!writable || !instanceLock.isHeld()) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'lock_lost', code: lockLostError?.code ?? 'INSTANCE_LOCK_LOST' }));
         return;
       }
 
@@ -125,6 +153,7 @@ async function main() {
         tenant_id: reportedTenant,
         client_id: clientId,
         pid: process.pid,
+        holder_pid: instanceLock.holderPid,
         forbidden_inherited: forbiddenInherited,
         worker_env_scrubbed:
           !Object.hasOwn(process.env, TENANT_PROTOCOL.workerKeyEnv) &&
@@ -148,25 +177,38 @@ async function main() {
     server.listen(Number(uri.port), '127.0.0.1', resolve);
   });
 
-  const shutdown = async () => {
+  async function shutdown(exitCode = 0, reason = 'normal') {
     if (shuttingDown) return;
     shuttingDown = true;
-    await new Promise((resolve) => server.close(() => resolve()));
-    await instanceLock.release();
-    process.exit(0);
-  };
+    writable = false;
+    try {
+      if (server) {
+        await new Promise((resolve) => server.close(() => resolve()));
+      }
+    } catch {
+      // Ignore server close race.
+    }
+    try {
+      await instanceLock.release();
+    } catch (err) {
+      if (reason !== 'lock_lost') {
+        process.stderr.write(`lock release error: ${err?.code ?? err?.message}\n`);
+        process.exit(2);
+      }
+    }
+    process.exit(exitCode);
+  }
 
   if (mode !== 'ignore-sigterm') {
     watchParentStdinLifetime({
       onParentClosed: () => {
-        void shutdown();
+        void shutdown(0, 'stdin_eof');
       },
     });
     process.on('SIGTERM', () => {
-      void shutdown();
+      void shutdown(0, 'sigterm');
     });
   } else {
-    // Drain stdin without exiting so ignore-sigterm exercises SIGTERM + SIGKILL escalation.
     process.stdin.resume();
   }
 

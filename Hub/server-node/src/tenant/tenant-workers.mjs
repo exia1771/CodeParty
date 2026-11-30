@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { TENANT_PROTOCOL } from '../contracts/constants.mjs';
 import { TenantRuntimeError, normalizeGuidD } from './data-directory.mjs';
-import { acquireInstanceLock } from './instance-lock.mjs';
+import { withInstanceLock } from './instance-lock.mjs';
 import {
   createDiagnosticDrain,
   createEphemeralWorkerCertificate,
@@ -64,7 +64,6 @@ class AsyncSemaphore {
   release() {
     if (this.#waiters.length > 0) {
       const next = this.#waiters.shift();
-      // Handoff keeps inUse incremented for the woken waiter.
       next.resolve();
       return;
     }
@@ -109,7 +108,7 @@ export function watchParentStdinLifetime(options) {
   };
 
   const onData = () => {
-    // Discard any unexpected input bytes; only EOF/close matters.
+    // Discard unexpected input bytes; only pipe EOF/close matters.
   };
 
   const cleanup = () => {
@@ -133,8 +132,10 @@ export function watchParentStdinLifetime(options) {
  * - Serialized per-tenant `Slot` gate + global `startupSlots` cold-start cap (default 4)
  * - Ephemeral loopback HTTPS + ECDSA P-256 certificate SHA-256 pinning
  * - Stdin EOF graceful shutdown (`stopAll` / `stopTenant`) + escalated SIGTERM -> SIGKILL
- * - True lifetime-held exclusivity via `withExclusiveTenantMaintenance`, guaranteeing worker
- *   process termination + OS `server-instance.lock` acquisition before offline storage recovery
+ * - Optional `gatewayLock` ownership binding: if the gateway loses its root instance lock
+ *   unexpectedly, immediately shuts down all workers and rejects further runtime operations
+ * - True lifetime-held exclusivity via `withExclusiveTenantMaintenance`, guaranteeing confirmed
+ *   worker OS exit + held OS `server-instance.lock` + loss/release-failure propagation
  */
 export class TenantWorkers {
   #registry;
@@ -146,15 +147,24 @@ export class TenantWorkers {
   #gracefulStopMs;
   #finalKillMs;
   #onDiagnostic;
+  #gatewayLock;
+  #lockLostError = null;
   #slots = new Map();
   #startupSlots;
   #stopping = false;
+  #stopAllPromise = null;
 
   /**
    * @param {{
    *   registry: import('./tenant-registry.mjs').TenantRegistry,
    *   workerEntryPath: string,
    *   execPath?: string,
+   *   gatewayLock?: {
+   *     signal: AbortSignal,
+   *     isHeld: () => boolean,
+   *     assertHeld: () => void,
+   *     getLossError: () => TenantRuntimeError | null,
+   *   } | null,
    *   maxConcurrentStarts?: number,
    *   readyTimeoutMs?: number,
    *   readyPollMs?: number,
@@ -175,7 +185,9 @@ export class TenantWorkers {
     this.#registry = options.registry;
     this.#workerEntryPath = options.workerEntryPath;
     this.#execPath = options.execPath ?? process.execPath;
-    this.#maxStartupCheck(options.maxConcurrentStarts);
+    if (options.maxConcurrentStarts !== undefined && (!Number.isInteger(options.maxConcurrentStarts) || options.maxConcurrentStarts < 1)) {
+      throw new RangeError('maxConcurrentStarts must be a positive integer.');
+    }
     this.#startupSlots = new AsyncSemaphore(options.maxConcurrentStarts ?? MAX_CONCURRENT_STARTUP_SLOTS);
     this.#readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
     this.#readyPollMs = options.readyPollMs ?? DEFAULT_READY_POLL_MS;
@@ -183,11 +195,14 @@ export class TenantWorkers {
     this.#gracefulStopMs = options.gracefulStopMs ?? DEFAULT_GRACEFUL_STOP_MS;
     this.#finalKillMs = options.finalKillMs ?? DEFAULT_FINAL_KILL_MS;
     this.#onDiagnostic = options.onDiagnostic ?? null;
-  }
+    this.#gatewayLock = options.gatewayLock ?? null;
 
-  #maxStartupCheck(val) {
-    if (val !== undefined && (!Number.isInteger(val) || val < 1)) {
-      throw new RangeError('maxConcurrentStarts must be a positive integer.');
+    if (this.#gatewayLock?.signal) {
+      if (this.#gatewayLock.signal.aborted) {
+        this.#onGatewayLockLost();
+      } else {
+        this.#gatewayLock.signal.addEventListener('abort', () => this.#onGatewayLockLost(), { once: true });
+      }
     }
   }
 
@@ -195,14 +210,14 @@ export class TenantWorkers {
     return this.#stopping;
   }
 
+  get lockLostError() {
+    return this.#lockLostError;
+  }
+
   get activeStartupCount() {
     return this.#startupSlots.inUse;
   }
 
-  /**
-   * Snapshot active (unexited) worker PIDs / addresses for diagnostics & testing.
-   * @param {string} tenantId
-   */
   peekWorker(tenantId) {
     const normalized = normalizeGuidD(tenantId);
     if (!normalized) return null;
@@ -211,17 +226,8 @@ export class TenantWorkers {
     return slot.worker;
   }
 
-  /**
-   * Lazily start (or reuse) a healthy isolated tenant worker process, authenticating readiness over
-   * certificate-pinned loopback HTTPS before returning.
-   *
-   * @param {{ tenant_id: string, client_id: string, name: string }} tenant
-   * @param {{ signal?: AbortSignal, extraWorkerArgs?: string[] }} [options]
-   */
   async getWorker(tenant, options = {}) {
-    if (this.#stopping) {
-      throw new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'The tenant gateway is stopping.');
-    }
+    this.#assertRuntimeHealthy();
     const tenantId = normalizeGuidD(tenant?.tenant_id);
     if (!tenantId) {
       throw new TenantRuntimeError(422, 'VALIDATION_ERROR', 'A valid tenant is required.');
@@ -229,9 +235,7 @@ export class TenantWorkers {
 
     const slot = this.#getOrCreateSlot(tenantId);
     return this.#withSlotGate(slot, async () => {
-      if (this.#stopping) {
-        throw new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'The tenant gateway is stopping.');
-      }
+      this.#assertRuntimeHealthy();
 
       if (slot.worker && !slot.worker.hasExited()) {
         return slot.worker;
@@ -243,14 +247,30 @@ export class TenantWorkers {
 
       await this.#startupSlots.acquire(options.signal);
       try {
+        this.#assertRuntimeHealthy();
+        const combinedController = new AbortController();
+        const abortOnParent = () => combinedController.abort(options.signal?.reason);
+        const abortOnLockLoss = () => combinedController.abort(this.#gatewayLock?.getLossError() ?? this.#lockLostError);
+        if (options.signal) {
+          if (options.signal.aborted) abortOnParent();
+          else options.signal.addEventListener('abort', abortOnParent, { once: true });
+        }
+        if (this.#gatewayLock?.signal) {
+          if (this.#gatewayLock.signal.aborted) abortOnLockLoss();
+          else this.#gatewayLock.signal.addEventListener('abort', abortOnLockLoss, { once: true });
+        }
+
         const worker = await this.#startWorker(tenant, options.extraWorkerArgs ?? []);
         slot.worker = worker;
         try {
-          await this.#waitReady(worker, tenantId, options.signal);
+          await this.#waitReady(worker, tenantId, combinedController.signal);
         } catch (error) {
           await this.#stopWorker(worker);
           slot.worker = null;
-          throw error;
+          throw this.#lockLostError ?? error;
+        } finally {
+          options.signal?.removeEventListener('abort', abortOnParent);
+          this.#gatewayLock?.signal?.removeEventListener('abort', abortOnLockLoss);
         }
         return worker;
       } finally {
@@ -259,10 +279,6 @@ export class TenantWorkers {
     });
   }
 
-  /**
-   * Gracefully stop a single tenant's worker if running and wait until OS exit + drain complete.
-   * @param {string} tenantId
-   */
   async stopTenant(tenantId) {
     const normalized = normalizeGuidD(tenantId);
     if (!normalized) return;
@@ -278,22 +294,25 @@ export class TenantWorkers {
 
   /**
    * Quiesce the tenant lifecycle, wait for confirmed worker exit, acquire and HOLD the tenant's
-   * OS `server-instance.lock` (`role='maintenance'`), run `fn`, and release the OS lock before
-   * lifting the per-tenant lifecycle gate.
+   * OS `server-instance.lock` (`role='maintenance'`), run `fn`, and confirm lock release cleanly.
    *
-   * This implements the real held stop/exclusivity boundary required by future storage recovery
-   * rather than probing worker health or lock existence before proceeding.
+   * Propagates unexpected lock loss (`409 INSTANCE_LOCK_LOST`) and release failures
+   * (`503 LOCK_RELEASE_FAILED`) directly rather than allowing maintenance to report success.
    *
    * @template T
    * @param {{ tenant_id: string, client_id: string }} tenant
-   * @param {(ctx: { tenantDir: string, tokenFile: string, lock: Awaited<ReturnType<typeof acquireInstanceLock>> }) => Promise<T> | T} fn
-   * @param {{ acquireTimeoutMs?: number }} [options]
+   * @param {(ctx: {
+   *   tenantDir: string,
+   *   tokenFile: string,
+   *   lock: Awaited<ReturnType<typeof import('./instance-lock.mjs').acquireInstanceLock>>,
+   *   signal: AbortSignal,
+   *   assertWritable: () => void,
+   * }) => Promise<T> | T} fn
+   * @param {Parameters<typeof withInstanceLock>[1]} [options]
    * @returns {Promise<T>}
    */
   async withExclusiveTenantMaintenance(tenant, fn, options = {}) {
-    if (this.#stopping) {
-      throw new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'The tenant gateway is stopping.');
-    }
+    this.#assertRuntimeHealthy();
     const tenantId = normalizeGuidD(tenant?.tenant_id);
     if (!tenantId) {
       throw new TenantRuntimeError(422, 'VALIDATION_ERROR', 'A valid tenant is required.');
@@ -301,9 +320,7 @@ export class TenantWorkers {
 
     const slot = this.#getOrCreateSlot(tenantId);
     return this.#withSlotGate(slot, async () => {
-      if (this.#stopping) {
-        throw new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'The tenant gateway is stopping.');
-      }
+      this.#assertRuntimeHealthy();
       if (slot.worker) {
         await this.#stopWorker(slot.worker);
         slot.worker = null;
@@ -311,35 +328,66 @@ export class TenantWorkers {
 
       const tenantDir = this.#registry.directoryFor(tenant);
       const tokenFile = this.#registry.tokenFileFor(tenant);
-      const lock = await acquireInstanceLock(tenantDir, {
-        role: 'maintenance',
-        tenantId,
-        acquireTimeoutMs: options.acquireTimeoutMs ?? 5000,
-      });
-      try {
-        return await fn({ tenantDir, tokenFile, lock });
-      } finally {
-        await lock.release();
-      }
+      return withInstanceLock(
+        tenantDir,
+        {
+          ...options,
+          role: 'maintenance',
+          tenantId,
+        },
+        (lock) => fn({
+          tenantDir,
+          tokenFile,
+          lock,
+          signal: lock.signal,
+          assertWritable: () => {
+            this.#assertRuntimeHealthy();
+            lock.assertHeld();
+          },
+        }),
+      );
     });
   }
 
-  /**
-   * Stop all running tenant workers concurrently, honoring each tenant slot gate
-   * and waiting until every subprocess exits cleanly (`TenantWorkers.StopAsync`).
-   */
   async stopAll() {
     this.#stopping = true;
-    const entries = Array.from(this.#slots.values());
-    await Promise.all(
-      entries.map((slot) =>
-        this.#withSlotGate(slot, async () => {
-          if (slot.worker) {
-            await this.#stopWorker(slot.worker);
-            slot.worker = null;
-          }
-        })),
-    );
+    if (!this.#stopAllPromise) {
+      const entries = Array.from(this.#slots.values());
+      this.#stopAllPromise = Promise.all(
+        entries.map((slot) =>
+          this.#withSlotGate(slot, async () => {
+            if (slot.worker) {
+              await this.#stopWorker(slot.worker);
+              slot.worker = null;
+            }
+          })),
+      ).then(() => undefined);
+    }
+    return this.#stopAllPromise;
+  }
+
+  #onGatewayLockLost() {
+    this.#lockLostError = this.#gatewayLock?.getLossError()
+      ?? new TenantRuntimeError(409, 'INSTANCE_LOCK_LOST', 'Gateway instance lock was lost unexpectedly.');
+    void this.stopAll();
+  }
+
+  #assertRuntimeHealthy() {
+    if (this.#gatewayLock) {
+      try {
+        this.#gatewayLock.assertHeld();
+      } catch (error) {
+        this.#lockLostError = error;
+        void this.stopAll();
+        throw error;
+      }
+    }
+    if (this.#lockLostError) {
+      throw this.#lockLostError;
+    }
+    if (this.#stopping) {
+      throw new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'The tenant gateway is stopping.');
+    }
   }
 
   #getOrCreateSlot(tenantId) {
@@ -444,6 +492,7 @@ export class TenantWorkers {
 
     while (Date.now() < deadlineAt) {
       if (signal?.aborted) {
+        if (this.#lockLostError) throw this.#lockLostError;
         throw new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'Worker startup was cancelled.');
       }
       if (worker.hasExited()) {
@@ -474,7 +523,6 @@ export class TenantWorkers {
         }
       } catch (error) {
         if (error instanceof TenantRuntimeError) throw error;
-        // Transient connection refused / TLS startup error while worker initializes.
       }
 
       if (worker.hasExited()) {
@@ -494,7 +542,7 @@ export class TenantWorkers {
             worker.process.stdin.end();
           }
         } catch {
-          // Ignore pipe error if process exited concurrently.
+          // Ignore broken pipe on concurrent exit.
         }
 
         const stoppedGracefully = await waitForPromise(worker.exitPromise, this.#gracefulStopMs);
@@ -503,7 +551,7 @@ export class TenantWorkers {
             try {
               worker.process.kill('SIGTERM');
             } catch {
-              // Ignore race if process exited concurrently.
+              // Ignore concurrent exit.
             }
           }
           const stoppedOnTerm = await waitForPromise(worker.exitPromise, this.#finalKillMs);
@@ -511,7 +559,7 @@ export class TenantWorkers {
             try {
               worker.process.kill('SIGKILL');
             } catch {
-              // Ignore race if process exited concurrently.
+              // Ignore concurrent exit.
             }
             await worker.exitPromise;
           }

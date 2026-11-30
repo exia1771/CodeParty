@@ -2,48 +2,63 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { formatUtcTimestamp } from '../contracts/json.mjs';
-import { TenantRuntimeError, ensurePrivateDirectory } from './data-directory.mjs';
+import { TenantRuntimeError, ensureLockDirectory } from './data-directory.mjs';
 
 export const INSTANCE_LOCK_FILE = 'server-instance.lock';
 
 /**
- * In-process registry of actively held lock paths (`Map<resolvedLockPath, releaseRecord>`)
- * so duplicate acquisitions inside the same Node process reject immediately alongside the
- * kernel-level cross-process exclusive file lock.
+ * In-process registry of held lock paths (`Map<resolvedLockPath, record>`).
+ * Entries are removed ONLY once the underlying OS holder process is confirmed exited.
  */
 const activeProcessLocks = new Map();
+
+function isProcessExited(proc) {
+  return proc.exitCode !== null || proc.signalCode !== null;
+}
 
 /**
  * Acquire and hold a genuine OS-enforced exclusive instance lock (`server-instance.lock`)
  * for the entire active lifetime of a gateway, tenant worker, or offline storage maintenance
  * session (mirroring `new FileStream(..., FileShare.None)` in `Program.cs:44`).
  *
- * Unlike liveness or PID probes, this returns a live handle whose underlying OS lock descriptor
- * remains locked until `release()` completes or the owning OS process terminates (at which
- * point stdin pipe EOF / OS handle closure forces kernel release automatically).
- *
- * Note: the lock file is intentionally never unlinked during release to avoid Unix inode races.
+ * Lifecycle invariants:
+ * - Exposes `signal` (`AbortSignal`), `holderPid`, `assertHeld()`, `getLossError()`, and `onLost`
+ *   so any unexpected exit of the OS lock-holder process immediately cancels active work and
+ *   causes subsequent writes to fail closed (`409 INSTANCE_LOCK_LOST`).
+ * - `release()` confirms the OS lock holder actually terminated before completing and clearing
+ *   in-process ownership; if termination fails within deadline, `release()` throws
+ *   `503 LOCK_RELEASE_FAILED` rather than silently reporting success.
+ * - Never unlinks `server-instance.lock` on normal release, unexpected loss, or error cleanup,
+ *   avoiding Unix inode races.
  *
  * @param {string} dataDirectory
  * @param {{
  *   role?: 'gateway' | 'tenant-worker' | 'maintenance',
  *   tenantId?: string | null,
  *   acquireTimeoutMs?: number,
+ *   releaseTimeoutMs?: number,
+ *   onLost?: (error: TenantRuntimeError) => void,
+ *   _spawnHolder?: (lockPath: string, timeoutMs: number) => Promise<{ process: import('node:child_process').ChildProcess, mechanism: string }>,
  * }} [options]
  * @returns {Promise<{
  *   lockPath: string,
  *   mechanism: string,
+ *   holderPid: number | null,
+ *   signal: AbortSignal,
  *   metadata: { pid: number, role: string, tenant_id: string | null, acquired_at: string },
  *   isHeld: () => boolean,
+ *   getLossError: () => TenantRuntimeError | null,
+ *   assertHeld: () => void,
  *   release: () => Promise<void>,
  * }>}
  */
 export async function acquireInstanceLock(dataDirectory, options = {}) {
-  const resolvedDir = ensurePrivateDirectory(dataDirectory);
+  const resolvedDir = ensureLockDirectory(dataDirectory);
   const lockPath = path.join(resolvedDir, INSTANCE_LOCK_FILE);
   const role = options.role ?? 'gateway';
   const tenantId = options.tenantId ?? null;
   const acquireTimeoutMs = options.acquireTimeoutMs ?? 5000;
+  const releaseTimeoutMs = options.releaseTimeoutMs ?? 2000;
 
   let existingStat = null;
   try {
@@ -63,11 +78,11 @@ export async function acquireInstanceLock(dataDirectory, options = {}) {
     throw new TenantRuntimeError(
       409,
       'INSTANCE_LOCKED',
-      'Another active server or maintenance session already owns this instance directory.',
+      'Another active server or maintenance session already owns or is tearing down this instance directory.',
     );
   }
 
-  // Ensure the lock file exists with private permissions without truncating or unlinking an
+  // Ensure the lock file exists with private mode without truncating or unlinking an
   // existing inode that another active process may currently hold.
   if (!existingStat) {
     try {
@@ -89,18 +104,17 @@ export async function acquireInstanceLock(dataDirectory, options = {}) {
     acquired_at: formatUtcTimestamp(Date.now()),
   });
 
-  // Reserve in-process entry eagerly across the async lock spawn so two same-process callers
-  // cannot race before the OS lock holder finishes startup.
   const reservation = { pending: true };
   activeProcessLocks.set(lockPath, reservation);
 
   let holder = null;
   try {
-    holder = process.platform === 'win32'
-      ? await spawnWindowsLockHolder(lockPath, acquireTimeoutMs)
-      : await spawnPosixFlockHolder(lockPath, acquireTimeoutMs);
+    holder = options._spawnHolder
+      ? await options._spawnHolder(lockPath, acquireTimeoutMs)
+      : process.platform === 'win32'
+        ? await spawnWindowsLockHolder(lockPath, acquireTimeoutMs)
+        : await spawnPosixFlockHolder(lockPath, acquireTimeoutMs);
 
-    // Safe to update non-sensitive lock metadata only AFTER OS exclusive lock is held.
     try {
       const fd = fs.openSync(lockPath, fs.constants.O_WRONLY | fs.constants.O_TRUNC, 0o600);
       try {
@@ -109,89 +123,209 @@ export async function acquireInstanceLock(dataDirectory, options = {}) {
         fs.closeSync(fd);
       }
     } catch {
-      // Lock exclusivity rests strictly on the OS kernel lock descriptor, not file bytes.
+      // Exclusivity relies strictly on the OS kernel lock descriptor, never file contents.
     }
 
+    const lossController = new AbortController();
+    let releasing = false;
     let released = false;
+    let releasePromise = null;
+    let releaseError = null;
+    let lostError = null;
+
+    const clearReservationIfExited = () => {
+      if (isProcessExited(holder.process) && activeProcessLocks.get(lockPath) === reservation) {
+        activeProcessLocks.delete(lockPath);
+      }
+    };
+
+    const recordUnexpectedLoss = (code, signal) => {
+      clearReservationIfExited();
+      if (releasing || released || lostError !== null) return;
+      lostError = new TenantRuntimeError(
+        409,
+        'INSTANCE_LOCK_LOST',
+        `Exclusive instance lock at ${lockPath} was lost unexpectedly (holder exited code=${code ?? 'null'}, signal=${signal ?? 'null'}).`,
+      );
+      if (!lossController.signal.aborted) {
+        lossController.abort(lostError);
+      }
+      if (typeof options.onLost === 'function') {
+        try {
+          options.onLost(lostError);
+        } catch {
+          // Do not mask lock loss state if user listener throws.
+        }
+      }
+    };
+
     const exitPromise = new Promise((resolve) => {
-      if (holder.process.exitCode !== null || holder.process.signalCode !== null) {
-        resolve();
+      if (isProcessExited(holder.process)) {
+        clearReservationIfExited();
+        resolve({ code: holder.process.exitCode, signal: holder.process.signalCode });
         return;
       }
-      holder.process.once('close', () => resolve());
+      holder.process.once('exit', (code, signal) => {
+        recordUnexpectedLoss(code, signal);
+      });
+      holder.process.once('close', (code, signal) => {
+        recordUnexpectedLoss(code, signal);
+        resolve({ code, signal });
+      });
     });
 
-    const release = async () => {
-      if (released) {
-        await exitPromise;
-        return;
+    const isHeld = () =>
+      !releasing &&
+      !released &&
+      lostError === null &&
+      !isProcessExited(holder.process);
+
+    const assertHeld = () => {
+      if (isProcessExited(holder.process)) {
+        recordUnexpectedLoss(holder.process.exitCode, holder.process.signalCode);
       }
-      released = true;
-      try {
+      if (lostError) {
+        throw lostError;
+      }
+      if (releasing || released) {
+        throw new TenantRuntimeError(
+          409,
+          'INSTANCE_LOCK_RELEASED',
+          `Instance lock at ${lockPath} has already been released.`,
+        );
+      }
+    };
+
+    const performRelease = async () => {
+      // Check synchronously whether holder already died unexpectedly before release began.
+      if (isProcessExited(holder.process) && !releasing && !released) {
+        recordUnexpectedLoss(holder.process.exitCode, holder.process.signalCode);
+      }
+
+      releasing = true;
+
+      if (!isProcessExited(holder.process)) {
         try {
           if (holder.process.stdin && !holder.process.stdin.destroyed) {
             holder.process.stdin.end();
           }
         } catch {
-          // Ignore broken pipe if child already terminated.
+          // Ignore broken pipe if child exited concurrently.
         }
 
-        const exitedCleanly = await waitWithTimeout(exitPromise, 2000);
-        if (!exitedCleanly && holder.process.exitCode === null) {
+        const stoppedGracefully = await waitWithTimeout(exitPromise, releaseTimeoutMs);
+        if (!stoppedGracefully && !isProcessExited(holder.process)) {
           try {
             holder.process.kill('SIGKILL');
           } catch {
-            // Ignore race if child already exited.
+            // Ignore race if child exited concurrently.
           }
-          await waitWithTimeout(exitPromise, 2000);
+          await waitWithTimeout(exitPromise, releaseTimeoutMs);
         }
-      } finally {
-        if (activeProcessLocks.get(lockPath) === reservation) {
-          activeProcessLocks.delete(lockPath);
-        }
+      }
+
+      if (!isProcessExited(holder.process)) {
+        // Never clear activeProcessLocks or report success while the OS holder is still alive.
+        void exitPromise.then(() => {
+          clearReservationIfExited();
+        });
+        releaseError = new TenantRuntimeError(
+          503,
+          'LOCK_RELEASE_FAILED',
+          `Timed out waiting for instance lock holder at ${lockPath} to exit and release OS lock.`,
+        );
+        throw releaseError;
+      }
+
+      await exitPromise;
+      clearReservationIfExited();
+      released = true;
+
+      if (lostError) {
+        throw lostError;
       }
     };
 
-    holder.process.once('exit', () => {
+    const release = () => {
+      if (!releasePromise) {
+        releasePromise = performRelease();
+      }
+      return releasePromise;
+    };
+
+    reservation.pending = false;
+    return Object.freeze({
+      lockPath,
+      mechanism: holder.mechanism,
+      holderPid: holder.process.pid ?? null,
+      signal: lossController.signal,
+      metadata,
+      isHeld,
+      getLossError: () => lostError,
+      assertHeld,
+      release,
+    });
+  } catch (error) {
+    if (!holder || isProcessExited(holder.process)) {
       if (activeProcessLocks.get(lockPath) === reservation) {
         activeProcessLocks.delete(lockPath);
       }
-    });
-
-    const lockHandle = Object.freeze({
-      lockPath,
-      mechanism: holder.mechanism,
-      metadata,
-      isHeld: () => !released && holder.process.exitCode === null && holder.process.signalCode === null,
-      release,
-    });
-    reservation.pending = false;
-    return lockHandle;
-  } catch (error) {
-    if (activeProcessLocks.get(lockPath) === reservation) {
-      activeProcessLocks.delete(lockPath);
     }
     throw error;
   }
 }
 
 /**
- * Run an asynchronous exclusive operation (such as future offline storage restore or maintenance)
- * while genuinely holding `server-instance.lock` for the full operation duration.
+ * Run an exclusive operation (such as offline storage restore or maintenance) while genuinely
+ * holding `server-instance.lock` for the full duration.
+ *
+ * Completion semantics:
+ * - If the lock holder exits unexpectedly mid-operation, `lock.signal` aborts immediately and
+ *   `withInstanceLock` rejects with `409 INSTANCE_LOCK_LOST` even if `fn` otherwise finished.
+ * - If `release()` cannot confirm OS lock release, `withInstanceLock` rejects with
+ *   `503 LOCK_RELEASE_FAILED` rather than silently succeeding.
  *
  * @template T
  * @param {string} dataDirectory
- * @param {{ role?: 'gateway' | 'tenant-worker' | 'maintenance', tenantId?: string | null, acquireTimeoutMs?: number }} options
+ * @param {Parameters<typeof acquireInstanceLock>[1]} options
  * @param {(lock: Awaited<ReturnType<typeof acquireInstanceLock>>) => Promise<T> | T} fn
  * @returns {Promise<T>}
  */
 export async function withInstanceLock(dataDirectory, options, fn) {
   const lock = await acquireInstanceLock(dataDirectory, options);
+  let primaryError = null;
+  let result;
   try {
-    return await fn(lock);
-  } finally {
-    await lock.release();
+    result = await fn(lock);
+    lock.assertHeld();
+  } catch (error) {
+    primaryError = error;
   }
+
+  let releaseError = null;
+  try {
+    await lock.release();
+  } catch (error) {
+    releaseError = error;
+  }
+
+  if (primaryError !== null) {
+    if (releaseError !== null && releaseError !== primaryError && primaryError !== lock.getLossError()) {
+      throw new TenantRuntimeError(
+        releaseError.statusCode ?? 503,
+        releaseError.code ?? 'LOCK_RELEASE_FAILED',
+        `Operation failed (${primaryError.message}) and instance lock cleanup reported ${releaseError.code ?? 'error'}: ${releaseError.message}`,
+        { cause: new AggregateError([primaryError, releaseError], releaseError.message) },
+      );
+    }
+    throw primaryError;
+  }
+
+  if (releaseError !== null) {
+    throw releaseError;
+  }
+
+  return result;
 }
 
 function spawnPosixFlockHolder(lockPath, timeoutMs) {
@@ -205,7 +339,6 @@ function spawnPosixFlockHolder(lockPath, timeoutMs) {
 }
 
 function spawnWindowsLockHolder(lockPath, timeoutMs) {
-  // Structural parity with FileStream(..., FileShare.None); unverified on Linux host until Windows CI.
   const psScript = [
     '$ErrorActionPreference = "Stop"',
     '$fs = [System.IO.File]::Open($env:HH_LOCK_PATH, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)',
@@ -237,7 +370,6 @@ function awaitLockHolderReady(child, mechanism, lockPath, timeoutMs) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let stdoutBuf = '';
-    let stderrBuf = '';
 
     const timer = setTimeout(() => {
       if (settled) return;
@@ -257,7 +389,7 @@ function awaitLockHolderReady(child, mechanism, lockPath, timeoutMs) {
       } catch {
         // Ignore cleanup failure.
       }
-      if (child.exitCode === null) {
+      if (!isProcessExited(child)) {
         try {
           child.kill('SIGKILL');
         } catch {
@@ -285,12 +417,6 @@ function awaitLockHolderReady(child, mechanism, lockPath, timeoutMs) {
         settled = true;
         clearTimeout(timer);
         resolve({ process: child, mechanism });
-      }
-    });
-
-    child.stderr.on('data', (chunk) => {
-      if (stderrBuf.length < 512) {
-        stderrBuf += chunk.toString('utf8');
       }
     });
 

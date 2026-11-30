@@ -5,10 +5,10 @@ import { formatUtcTimestamp, parseUtcTimestamp, strictParseJson } from '../contr
 import {
   TenantRuntimeError,
   createDesktopTenantToken,
-  ensurePrivateDirectory,
   formatGuidN,
   normalizeGuidD,
   readOrCreateDesktopToken,
+  resolveSecurityBackend,
   sha256Hex,
   timingSafeHashMatch,
   tryReadTenantToken,
@@ -22,16 +22,24 @@ const HEX64_RE = /^[0-9a-fA-F]{64}$/;
 /**
  * Private registry of enrolled client installations (`tenants.json` v1),
  * matching `TenantRegistry.cs`. Never opens or scans tenant SQLite databases or
- * orphaned un-enrolled directories.
+ * orphaned un-enrolled directories, and fails closed if the OS security backend cannot
+ * guarantee private ACL protection on credentials or registry files.
  */
 export class TenantRegistry {
   #root;
   #rootTokenHash;
+  #securityOptions;
+  #securityBackend;
   #tenants = new Map();
   #gate = Promise.resolve();
 
   /**
-   * @param {{ dataDirectory: string, rootToken: string }} options
+   * @param {{
+   *   dataDirectory: string,
+   *   rootToken: string,
+   *   platform?: NodeJS.Platform,
+   *   securityBackend?: ReturnType<typeof resolveSecurityBackend>,
+   * }} options
    */
   constructor(options) {
     if (!options || typeof options.dataDirectory !== 'string' || options.dataDirectory.trim().length === 0) {
@@ -39,6 +47,16 @@ export class TenantRegistry {
     }
     if (typeof options.rootToken !== 'string' || options.rootToken.length === 0) {
       throw new Error('TenantRegistry requires a root enrollment token.');
+    }
+
+    this.#securityOptions = Object.freeze({
+      platform: options.platform,
+      securityBackend: options.securityBackend,
+    });
+    this.#securityBackend = resolveSecurityBackend(this.#securityOptions);
+    if (!this.#securityBackend.supported) {
+      // Trigger the backend's structured unsupported-platform error immediately before trusting or writing disk state.
+      this.#securityBackend.validatePrivateFilePermissions(path.resolve(options.dataDirectory, 'tenants.json'));
     }
 
     this.#root = path.resolve(options.dataDirectory);
@@ -54,40 +72,20 @@ export class TenantRegistry {
     return path.join(this.#root, 'tenants.json');
   }
 
-  /**
-   * Determine whether `token` matches the root gateway enrollment credential.
-   * @param {string} token
-   * @returns {boolean}
-   */
   isEnrollmentToken(token) {
     return typeof token === 'string' && timingSafeHashMatch(token, this.#rootTokenHash);
   }
 
-  /**
-   * Find an enrolled tenant record by `tenantId`.
-   * @param {string} tenantId
-   * @returns {{ tenant_id: string, client_id: string, name: string, token_hash: string, enrollment_key_hash: string, created_at: string } | null}
-   */
   find(tenantId) {
     const normalized = normalizeGuidD(tenantId);
     if (!normalized) return null;
     return this.#tenants.get(normalized) ?? null;
   }
 
-  /**
-   * Return an immutable snapshot array of enrolled tenants.
-   * @returns {Array<{ tenant_id: string, client_id: string, name: string, token_hash: string, enrollment_key_hash: string, created_at: string }>}
-   */
   snapshot() {
     return Array.from(this.#tenants.values());
   }
 
-  /**
-   * Authenticate a desktop `hht.<tenantId:N>.<secret>` token against both its client ID and
-   * its SHA-256 hash stored in `tenants.json`.
-   * @param {string} token
-   * @param {string} clientId
-   */
   authenticateDesktop(token, clientId) {
     const normalizedClientId = normalizeGuidD(clientId);
     if (!normalizedClientId || typeof token !== 'string') return null;
@@ -101,35 +99,20 @@ export class TenantRegistry {
     return tenant;
   }
 
-  /**
-   * Compute isolated state directory `<root>/tenants/<tenantId:N>`.
-   * @param {{ tenant_id: string }} tenant
-   * @returns {string}
-   */
   directoryFor(tenant) {
     return path.join(this.#root, 'tenants', formatGuidN(tenant.tenant_id));
   }
 
-  /**
-   * Compute isolated credential file `<root>/tenants/<tenantId:N>/desktop-access-token`.
-   * @param {{ tenant_id: string }} tenant
-   * @returns {string}
-   */
   tokenFileFor(tenant) {
     return path.join(this.directoryFor(tenant), 'desktop-access-token');
   }
 
-  /**
-   * Read and validate a tenant's desktop access token file against registry metadata.
-   * @param {{ tenant_id: string, token_hash: string }} tenant
-   * @returns {string}
-   */
   readToken(tenant) {
     const tokenPath = this.tokenFileFor(tenant);
     if (!fs.existsSync(tokenPath)) {
       throw new Error('A tenant credential file is missing.');
     }
-    const token = readOrCreateDesktopToken(tokenPath);
+    const token = readOrCreateDesktopToken(tokenPath, null, this.#securityOptions);
     const tokenTenant = tryReadTenantToken(token, 'hht');
     if (tokenTenant !== tenant.tenant_id || !timingSafeHashMatch(token, tenant.token_hash)) {
       throw new Error('A tenant credential file does not match its registry entry.');
@@ -137,14 +120,6 @@ export class TenantRegistry {
     return token;
   }
 
-  /**
-   * Enroll a new tenant or idempotently recover credentials for an existing `client_id`
-   * matching `TenantRegistry.EnrollAsync`.
-   *
-   * @param {{ client_id?: unknown, client_name?: unknown, enrollment_key?: unknown }} request
-   * @param {string} credential
-   * @returns {Promise<{ tenant_id: string, client_id: string, access_token: string, name: string }>}
-   */
   async enroll(request, credential) {
     const clientId = normalizeGuidD(request?.client_id);
     const rawName = typeof request?.client_name === 'string' ? request.client_name.trim() : '';
@@ -232,9 +207,9 @@ export class TenantRegistry {
         created_at: formatUtcTimestamp(Date.now()),
       });
 
-      ensurePrivateDirectory(path.join(this.#root, 'tenants'));
-      ensurePrivateDirectory(this.directoryFor(tenant));
-      writeProtectedFile(this.tokenFileFor(tenant), token);
+      this.#securityBackend.ensurePrivateDirectory(path.join(this.#root, 'tenants'));
+      this.#securityBackend.ensurePrivateDirectory(this.directoryFor(tenant));
+      writeProtectedFile(this.tokenFileFor(tenant), token, this.#securityOptions);
 
       // Publish durable registry before exposing tenant in memory so interrupted
       // enrollments never attach orphaned directories to future requests.
@@ -242,7 +217,7 @@ export class TenantRegistry {
         .concat(tenant)
         .sort((a, b) => parseUtcTimestamp(a.created_at) - parseUtcTimestamp(b.created_at));
       const filePayload = JSON.stringify({ version: 1, tenants: records });
-      writeProtectedFile(this.registryFilePath, filePayload);
+      writeProtectedFile(this.registryFilePath, filePayload, this.#securityOptions);
 
       this.#tenants.set(tenantId, tenant);
       return {
@@ -258,6 +233,7 @@ export class TenantRegistry {
     const filePath = this.registryFilePath;
     if (!fs.existsSync(filePath)) return;
 
+    this.#securityBackend.validatePrivateFilePermissions(filePath);
     const stat = fs.lstatSync(filePath);
     if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_REGISTRY_BYTES) {
       throw new Error('Tenant registry is invalid.');
@@ -307,7 +283,6 @@ export class TenantRegistry {
         throw new Error('Tenant registry contains invalid or duplicate identities.');
       }
 
-      // Enforce valid contract timestamp format.
       const normalizedCreatedAt = formatUtcTimestamp(parseUtcTimestamp(createdAt));
       seenClients.add(clientId);
 
