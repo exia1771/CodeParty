@@ -802,6 +802,7 @@ internal static class KeyVaultChecks
             SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
             new AvatarStore(clientDir),
             entries: new MetaEntriesView { Http = true, Mcp = true, A2a = false, EventStream = true });
+        shell.Settings.IsReducedMotion = true;
         var settings = shell.AllSettings;
         var keyVault = settings.KeyVault!;
         Assert(settings.HasKeyVault && !settings.SupportsKeyVault && !keyVault.IsSupported,
@@ -827,9 +828,13 @@ internal static class KeyVaultChecks
             Assert(settings.IsKeyVaultCategory && panel.Visibility == Visibility.Visible && panel.IsVisible,
                 "selecting the Key Vault settings item did not show its panel");
             WaitFor(() => keyVault.IsUnavailable && keyVault.StatusText.Length > 0, "unsupported Key Vault status");
+            WaitStable(panel);
             var unavailableText = keyVault.UnavailableText;
-            Assert(calls == 0 && HasVisibleText(panel, unavailableText),
-                "the unsupported Key Vault page sent a request or hid its unavailable hint");
+            var sections = (TabControl)panel.FindName("Sections");
+            var warningCount = Descendants<TextBlock>(panel).Count(block => block.IsVisible && block.Text == unavailableText);
+            Assert(calls == 0 && warningCount == 1 && sections.Visibility == Visibility.Collapsed
+                && !Descendants<WebsiteAccountsView>(panel).Any(view => view.IsVisible),
+                "the unsupported Key Vault page sent a request, duplicated its hint, or left management content visible");
             Save(window, screenshots, "key-vault-settings-unsupported.png");
 
             settings.SearchText = "vault";
@@ -849,13 +854,29 @@ internal static class KeyVaultChecks
 
             navKeyVault.IsChecked = true;
             Drain();
-            SetKeyVaultCapability(shell.GatewayForTest, supported: true);
+            SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: true);
             settings.OnConnectionChanged();
             WaitFor(() => settings.SupportsKeyVault && keyVault.IsSupported && !keyVault.IsUnavailable
                 && keyVault.Entries.Count == 1 && calls > 0, "Key Vault capability restore in the settings window");
-            Drain();
-            Assert(panel.Visibility == Visibility.Visible && !HasVisibleText(panel, unavailableText),
+            WaitStable(panel);
+            Assert(panel.Visibility == Visibility.Visible && !HasVisibleText(panel, unavailableText)
+                && sections.Visibility == Visibility.Visible,
                 "the supported Key Vault kept the unavailable panel or lost its navigation state");
+
+            SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: false);
+            settings.OnConnectionChanged();
+            WaitFor(() => settings.SupportsKeyVault && !keyVault.IsUnavailable && keyVault.Websites.IsUnavailable,
+                "website-only capability loss");
+            WaitStable(panel);
+            Assert(sections.Visibility == Visibility.Visible && !HasVisibleText(panel, unavailableText)
+                && HasVisibleText(panel, keyVault.Websites.UnavailableText)
+                && Descendants<WebsiteAccountsView>(panel).Any(view => view.IsVisible)
+                && !keyVault.Websites.ShowsEmptyState,
+                "website-only capability loss did not show exactly one website hint and keep the credential page");
+            Save(window, screenshots, "key-vault-settings-website-unsupported.png");
+            SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: true);
+            settings.OnConnectionChanged();
+            WaitFor(() => !keyVault.Websites.IsUnavailable, "website capability restore");
 
             keyVault.NewEntryCommand.Execute(null);
             Assert(keyVault.Editor is not null, "the supported Key Vault editor did not open");
@@ -875,14 +896,21 @@ internal static class KeyVaultChecks
             window.Show();
             window.Width = 560;
             Drain();
-            Drain();
             var narrowPanel = (KeyVaultView)window.FindName("KeyVaultPanel");
-            Assert(narrowPanel.Visibility == Visibility.Visible && narrowPanel.ActualWidth > 0,
-                "the Key Vault panel did not remain reachable at the minimum window width");
+            var layoutRoot = (Grid)window.FindName("LayoutRoot");
+            var contentScroll = (ScrollViewer)window.FindName("ContentScroll");
+            WaitFor(() => Math.Abs(window.ActualWidth - 560) < 1 && layoutRoot.ColumnDefinitions[0].ActualWidth < 170
+                && Math.Abs(contentScroll.Padding.Left - 18) < 0.5, "responsive narrow settings layout");
+            WaitStable(narrowPanel);
+            Assert(narrowPanel.Visibility == Visibility.Visible && narrowPanel.ActualWidth > 0
+                && narrowPanel.TranslatePoint(new Point(narrowPanel.ActualWidth, 0), window).X <= window.ActualWidth + 0.5,
+                "the Key Vault panel did not remain inside the 560px window");
             WithPalette("Dark", () =>
             {
-                Drain();
-                Assert(narrowPanel.IsVisible, "the Key Vault panel disappeared in the dark theme");
+                WaitStable(narrowPanel);
+                var tabs = ((TabControl)narrowPanel.FindName("Sections")).Items.OfType<TabItem>().ToArray();
+                Assert(tabs.Length == 2 && tabs.All(tab => Luminance(tab.Foreground) > 0.35),
+                    "dark Key Vault tab titles did not use a readable dynamic theme brush");
                 Save(window, screenshots, "key-vault-settings-dark-560.png");
             });
         }
@@ -892,7 +920,7 @@ internal static class KeyVaultChecks
         }
     }
 
-    private static void SetKeyVaultCapability(ServiceGateway gateway, bool supported)
+    private static void SetKeyVaultCapability(ServiceGateway gateway, bool keyVault, bool website)
     {
         var field = typeof(ServiceGateway).GetField("fixedEntries", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("ServiceGateway.fixedEntries was not found");
@@ -902,10 +930,40 @@ internal static class KeyVaultChecks
             Mcp = true,
             A2a = false,
             EventStream = true,
-            KeyVault = supported,
-            KeyVaultWebsiteAccounts = supported
+            KeyVault = keyVault,
+            KeyVaultWebsiteAccounts = website
         });
     }
+
+    private static void WaitStable(FrameworkElement element)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var stable = 0;
+        var width = -1d;
+        var height = -1d;
+        while (DateTime.UtcNow < deadline)
+        {
+            Drain();
+            var settled = element.IsVisible && element.Opacity >= 0.999 && element.ActualWidth > 0
+                && Math.Abs(element.ActualWidth - width) < 0.5 && Math.Abs(element.ActualHeight - height) < 0.5;
+            stable = settled ? stable + 1 : 0;
+            if (stable >= 3)
+            {
+                element.UpdateLayout();
+                return;
+            }
+
+            width = element.ActualWidth;
+            height = element.ActualHeight;
+            Thread.Sleep(30);
+        }
+
+        Assert(element.IsVisible && element.Opacity >= 0.999, "the settings panel did not finish its reveal animation");
+    }
+
+    private static double Luminance(Brush brush) => brush is SolidColorBrush solid
+        ? (0.2126 * solid.Color.R + 0.7152 * solid.Color.G + 0.0722 * solid.Color.B) / 255
+        : 1;
 
     private static bool HasVisibleText(DependencyObject root, string text) =>
         Descendants<TextBlock>(root).Any(block => block.IsVisible && block.Text == text);

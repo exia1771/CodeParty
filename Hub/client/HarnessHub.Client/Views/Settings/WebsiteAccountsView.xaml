@@ -39,7 +39,7 @@
         </Border>
 
         <TextBlock Text="{loc:T KeyVault.Website.Empty}" Style="{StaticResource Text.Caption}" Margin="2,8,0,0"
-                   Visibility="{Binding HasGroups, Converter={StaticResource CollapsedWhen}}" />
+                   Visibility="{Binding ShowsEmptyState, Converter={StaticResource VisibleWhen}}" />
 
         <ListBox ItemsSource="{Binding Groups}" SelectedItem="{Binding SelectedGroup}" MaxHeight="190"
                  BorderThickness="0" Background="Transparent" HorizontalContentAlignment="Stretch"

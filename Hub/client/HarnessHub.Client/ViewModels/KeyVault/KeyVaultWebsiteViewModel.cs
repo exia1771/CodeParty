@@ -303,6 +303,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     }
 
     public bool HasGroups => Groups.Count > 0;
+    public bool ShowsEmptyState => !IsUnavailable && Groups.Count == 0;
     public bool HasAccounts => SelectedGroup is { Accounts.Count: > 0 };
     public bool HasSelection => SelectedAccount is not null;
     public string StatusText { get => statusText; private set => SetProperty(ref statusText, value); }
@@ -392,6 +393,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             CommandManager.InvalidateRequerySuggested();
             StatusText = Loc.F("KeyVault.Website.Loaded", Groups.Count);
             OnPropertyChanged(nameof(HasGroups));
+            OnPropertyChanged(nameof(ShowsEmptyState));
         }
         catch (Exception)
         {
@@ -435,6 +437,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSupported));
         OnPropertyChanged(nameof(IsUnavailable));
         OnPropertyChanged(nameof(HasGroups));
+        OnPropertyChanged(nameof(ShowsEmptyState));
         OnPropertyChanged(nameof(HasAccounts));
         OnPropertyChanged(nameof(HasSelection));
         if (IsSupported && opened) _ = RefreshAsync();

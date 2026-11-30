@@ -14,9 +14,11 @@
                 Visibility="{Binding IsUnavailable, Converter={StaticResource VisibleWhen}}">
             <TextBlock Text="{Binding UnavailableText}" TextWrapping="Wrap" />
         </Border>
-        <TabControl Grid.Row="1" x:Name="Sections" Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch">
+        <TabControl Grid.Row="1" x:Name="Sections" Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch"
+                    Visibility="{Binding IsUnavailable, Converter={StaticResource CollapsedWhen}}">
         <TabControl.Resources>
             <Style TargetType="TabItem">
+                <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="TabItem">
@@ -27,6 +29,7 @@
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsSelected" Value="True">
                                     <Setter TargetName="TabBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
                                 </Trigger>
                                 <Trigger Property="IsMouseOver" Value="True">
                                     <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
