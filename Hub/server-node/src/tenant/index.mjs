@@ -55,6 +55,7 @@ export {
 } from './worker-transport.mjs';
 
 export {
+  DEFAULT_DIAGNOSTIC_DRAIN_MS,
   DEFAULT_FINAL_KILL_MS,
   DEFAULT_GRACEFUL_STOP_MS,
   DEFAULT_READY_POLL_MS,

@@ -199,7 +199,7 @@ async function main() {
       '} else {',
       '  process.stdout.write(String(process.pid) + "," + String(gc.pid) + "\\n");',
       '}',
-      'process.on("message", (m) => { if (m === "stop") { try { gc.kill("SIGKILL"); } catch {} process.exit(0); } });',
+      'process.on("message", (m) => { if (m === "stop") { const t = setTimeout(() => process.exit(0), 500); gc.once("exit", () => { clearTimeout(t); process.exit(0); }); try { gc.kill("SIGKILL"); } catch { clearTimeout(t); process.exit(0); } } });',
       'setInterval(() => {}, 10000);',
     ].join('\n');
 

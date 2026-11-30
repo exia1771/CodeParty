@@ -354,6 +354,7 @@ export function buildWindowsProcessTreeScript(operation) {
   } else {
     lines.push(
       '$killed = New-Object System.Collections.Generic.List[int]',
+      '$remaining = New-Object System.Collections.Generic.List[int]',
       'foreach ($targetId in $postOrder) {',
       '  if ($targetId -le 4 -or $targetId -eq $selfPid -or $targetId -eq $currentPsPid) { continue }',
       '  $proc = $null',
@@ -367,16 +368,22 @@ export function buildWindowsProcessTreeScript(operation) {
       '        if ($procStart -lt $minCreatedUtc -or $procStart -gt $maxChildCreatedUtc) { continue }',
       '      }',
       '      $proc.Kill()',
-      '      [void]$proc.WaitForExit(3000)',
-      '      $killed.Add($targetId)',
+      '      if ($proc.WaitForExit(3000) -and $proc.HasExited) {',
+      '        $killed.Add($targetId)',
+      '      } else {',
+      '        $remaining.Add($targetId)',
+      '      }',
       '    }',
       '  } catch [System.ArgumentException] {',
       '  } catch [System.InvalidOperationException] {',
+      '  } catch {',
+      '    $remaining.Add($targetId)',
+      '    throw',
       '  } finally {',
       '    if ($null -ne $proc) { $proc.Dispose(); $proc = $null }',
       '  }',
       '}',
-      '[Console]::Out.WriteLine((@{ pids = @($postOrder.ToArray()); terminated = @($killed.ToArray()); skipped_reused_root = $false } | ConvertTo-Json -Compress))',
+      '[Console]::Out.WriteLine((@{ pids = @($postOrder.ToArray()); terminated = @($killed.ToArray()); remaining = @($remaining.ToArray()); skipped_reused_root = $false } | ConvertTo-Json -Compress))',
     );
   }
 
@@ -403,11 +410,15 @@ export function parseWindowsTreeResult(stdout) {
   const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
   const raw = JSON.parse(lines[lines.length - 1]);
   const toArray = (val) => (Array.isArray(val) ? val : val == null ? [] : [val]).filter((n) => Number.isInteger(n));
-  return {
+  const parsed = {
     pids: toArray(raw?.pids),
     terminated: toArray(raw?.terminated),
     skippedReusedRoot: Boolean(raw?.skipped_reused_root),
   };
+  if (raw && Object.hasOwn(raw, 'remaining')) {
+    parsed.remaining = toArray(raw.remaining);
+  }
+  return parsed;
 }
 
 function runWindowsTreeOperation(tracker, operation, windowsOptions = {}) {
@@ -478,6 +489,7 @@ export function collectProcessTreeSnapshot(tracker, options = {}) {
  *   waitMs?: number,
  *   killFn?: (pid: number, signal: NodeJS.Signals) => void,
  *   windowsOptions?: Parameters<typeof runWindowsTreeOperation>[2],
+ *   collectLinuxTree?: () => Array<{ pid: number }>,
  * }} [options]
  * @returns {Promise<{ platform: string, signaledPids: number[], remainingPids: number[] }>}
  */
@@ -495,7 +507,7 @@ export async function terminateProcessTree(tracker, options = {}) {
       return {
         platform: 'win32',
         signaledPids: res.terminated,
-        remainingPids: [],
+        remainingPids: res.remaining ?? [],
       };
     }
     return { platform: 'win32', signaledPids: [], remainingPids: [] };
@@ -506,20 +518,55 @@ export async function terminateProcessTree(tracker, options = {}) {
     if (tracker.rootPid !== process.pid && tracker.rootPid !== process.ppid) {
       try {
         killFn(tracker.rootPid, signal);
-        return { platform, signaledPids: [tracker.rootPid], remainingPids: [] };
-      } catch {
-        return { platform, signaledPids: [], remainingPids: [] };
+      } catch (error) {
+        if (error?.code === 'ESRCH') {
+          return { platform, signaledPids: [], remainingPids: [] };
+        }
+        throw new TenantRuntimeError(
+          500,
+          'PROCESS_TREE_OP_FAILED',
+          `POSIX process signal failed for PID ${tracker.rootPid} (${error?.code ?? 'KILL_FAILED'}).`,
+          { cause: error },
+        );
       }
+
+      const waitMs = options.waitMs ?? (options.force ? PROC_REAP_TIMEOUT_MS : 0);
+      if (options.force && waitMs > 0) {
+        const deadline = Date.now() + waitMs;
+        while (Date.now() < deadline) {
+          try {
+            killFn(tracker.rootPid, 0);
+          } catch (error) {
+            if (error?.code === 'ESRCH') {
+              return { platform, signaledPids: [tracker.rootPid], remainingPids: [] };
+            }
+            break;
+          }
+          await delayMs(Math.min(PROC_REAP_POLL_MS, Math.max(5, deadline - Date.now())));
+        }
+        try {
+          killFn(tracker.rootPid, 0);
+          return { platform, signaledPids: [tracker.rootPid], remainingPids: [tracker.rootPid] };
+        } catch (error) {
+          if (error?.code === 'ESRCH') {
+            return { platform, signaledPids: [tracker.rootPid], remainingPids: [] };
+          }
+        }
+      }
+
+      return { platform, signaledPids: [tracker.rootPid], remainingPids: [] };
     }
     return { platform, signaledPids: [], remainingPids: [] };
   }
 
   const killFn = options.killFn ?? ((pid, sig) => process.kill(pid, sig));
+  const collectTree = options.collectLinuxTree ?? (() => collectVerifiedLinuxTree(tracker));
   const signaledSet = new Set();
+  const killErrors = [];
 
   // Two passes catch newly spawned descendants that forked during signal delivery.
   for (let pass = 0; pass < 2; pass += 1) {
-    const nodes = collectVerifiedLinuxTree(tracker);
+    const nodes = collectTree();
     if (nodes.length === 0) break;
     let signaledInPass = 0;
     for (const node of nodes) {
@@ -529,7 +576,7 @@ export async function terminateProcessTree(tracker, options = {}) {
         signaledInPass += 1;
       } catch (error) {
         if (error?.code !== 'ESRCH') {
-          // Best-effort per PID within verified boundary.
+          killErrors.push({ pid: node.pid, error });
         }
       }
     }
@@ -541,7 +588,7 @@ export async function terminateProcessTree(tracker, options = {}) {
   if (waitMs > 0) {
     const deadline = Date.now() + waitMs;
     while (Date.now() < deadline) {
-      const remaining = collectVerifiedLinuxTree(tracker);
+      const remaining = collectTree();
       if (remaining.length === 0) {
         return { platform, signaledPids: Array.from(signaledSet), remainingPids: [] };
       }
@@ -550,8 +597,10 @@ export async function terminateProcessTree(tracker, options = {}) {
           try {
             killFn(node.pid, 'SIGKILL');
             signaledSet.add(node.pid);
-          } catch {
-            // Ignore ESRCH race.
+          } catch (error) {
+            if (error?.code !== 'ESRCH') {
+              killErrors.push({ pid: node.pid, error });
+            }
           }
         }
       }
@@ -559,7 +608,16 @@ export async function terminateProcessTree(tracker, options = {}) {
     }
   }
 
-  const remainingPids = collectVerifiedLinuxTree(tracker).map((node) => node.pid);
+  const remainingPids = collectTree().map((node) => node.pid);
+  if (killErrors.length > 0 && remainingPids.length > 0) {
+    const first = killErrors[0];
+    throw new TenantRuntimeError(
+      500,
+      'PROCESS_TREE_OP_FAILED',
+      `Failed to terminate verified Linux process ${first.pid} (${first.error?.code ?? 'KILL_FAILED'}).`,
+      { cause: first.error },
+    );
+  }
   return {
     platform,
     signaledPids: Array.from(signaledSet),

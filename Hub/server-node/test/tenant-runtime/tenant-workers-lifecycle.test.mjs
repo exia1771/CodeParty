@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -350,7 +351,7 @@ async function waitForPidExit(pid, timeoutMs = 4000) {
 }
 
 test(
-  'TenantWorkers enforces verified process-tree graceful stop, timeout escalation, orphan cleanup, and external process isolation',
+  'TenantWorkers default config enforces verified process-tree graceful stop, timeout escalation, orphan cleanup, and external process isolation',
   async () => {
     await withTempGateway(async ({ dir, rootToken, registry }) => {
       // Unrelated external synthetic process that MUST NEVER be touched by any TenantWorkers tree cleanup.
@@ -360,17 +361,19 @@ test(
       });
 
       const shortStopMs = isWin ? 1000 : 180;
+      // Intentionally omit `alwaysSweepDescendants` so Windows exercises default `false` (C# parity)
+      // and Linux exercises default `true`.
       const workers = new TenantWorkers({
         registry,
         workerEntryPath,
         readyTimeoutMs: START_READY_TIMEOUT_MS,
         gracefulStopMs: shortStopMs,
         finalKillMs: shortStopMs,
-        alwaysSweepDescendants: true,
+        diagnosticDrainTimeoutMs: isWin ? 400 : 250,
       });
 
       try {
-        // 1. Graceful shutdown stops descendant subtree cleanly before timeout
+        // 1. Normal graceful shutdown stops descendant subtree cleanly under default production config
         const tGraceful = await enrollSyntheticTenant(registry, rootToken, 'GracefulTree');
         const gracefulMarker = path.join(dir, 'graceful-descendants.json');
         const wGraceful = await workers.getWorker(tGraceful, {
@@ -382,8 +385,11 @@ test(
 
         await workers.stopTenant(tGraceful.tenant_id);
         assert.equal(wGraceful.hasExited(), true);
+        assert.equal(workers.peekWorker(tGraceful.tenant_id), null);
         assert.equal(await waitForPidExit(gracefulTree.childPid, 3000), true);
         assert.equal(await waitForPidExit(gracefulTree.grandchildPid, 3000), true);
+        const lockAfterGraceful = await acquireInstanceLock(registry.directoryFor(tGraceful), { role: 'maintenance' });
+        await lockAfterGraceful.release();
 
         // 2. Stubborn worker + detached child + grandchild escalate cleanly and terminate entire tree
         const tStubborn = await enrollSyntheticTenant(registry, rootToken, 'StubbornTree');
@@ -403,7 +409,7 @@ test(
         const lockAfterStubborn = await acquireInstanceLock(registry.directoryFor(tStubborn), { role: 'maintenance' });
         await lockAfterStubborn.release();
 
-        // 3. Pipe-holding grandchild when worker root exits cleanly MUST NOT hang stopTenant
+        // 3. Pipe-holding grandchild when worker root exits 0 cleanly MUST NOT hang stopTenant even under Windows default config
         const tPipe = await enrollSyntheticTenant(registry, rootToken, 'PipeOrphan');
         const pipeMarker = path.join(dir, 'pipe-descendants.json');
         await workers.getWorker(tPipe, {
@@ -430,11 +436,438 @@ test(
         // External sentinel process stays alive throughout all worker tree cleanups!
         assert.equal(sentinel.exitCode, null);
         assert.equal(isPidAlive(sentinel.pid), true);
+
+        // 5. Out-of-the-box `new TenantWorkers({ registry, workerEntryPath })` (ALL defaults) stops GracefulTree promptly
+        const pureDefaultWorkers = new TenantWorkers({ registry, workerEntryPath });
+        try {
+          const tPure = await enrollSyntheticTenant(registry, rootToken, 'PureDefault');
+          const pureMarker = path.join(dir, 'pure-default-descendants.json');
+          const wPure = await pureDefaultWorkers.getWorker(tPure, {
+            extraWorkerArgs: ['--descendant-mode', 'graceful', '--descendant-marker', pureMarker],
+          });
+          const pureTree = JSON.parse(fs.readFileSync(pureMarker, 'utf8'));
+          const startStopAt = Date.now();
+          await pureDefaultWorkers.stopTenant(tPure.tenant_id);
+          assert.ok(Date.now() - startStopAt < 5_000, 'Default production shutdown should complete promptly without timeout escalation');
+          assert.equal(wPure.hasExited(), true);
+          assert.equal(await waitForPidExit(pureTree.childPid, 3000), true);
+          assert.equal(await waitForPidExit(pureTree.grandchildPid, 3000), true);
+        } finally {
+          await pureDefaultWorkers.stopAll();
+        }
       } finally {
         await workers.stopAll();
         if (sentinel.exitCode === null) {
           sentinel.kill('SIGKILL');
         }
+      }
+    });
+  },
+);
+
+test(
+  'TenantWorkers fault injection: failed OS exit or descendant cleanup retains Slot, blocks maintenance, closes resources cleanly, and recovers on retry',
+  async () => {
+    await withTempGateway(async ({ rootToken, registry }) => {
+      const tenantA = await enrollSyntheticTenant(registry, rootToken, 'FaultExit');
+      const tenantB = await enrollSyntheticTenant(registry, rootToken, 'FaultTree');
+
+      // 1. OS root exit failure (`EPERM` / unkillable) preserves slot, blocks maintenance & getWorker, destroys agent, and recovers
+      let allowKill = false;
+      let blockTreeKill = true;
+      let failTreeErr = new TenantRuntimeError(500, 'PROCESS_TREE_OP_FAILED', 'Simulated kill-tree failure');
+      let realChild = null;
+      let realChildKill = null;
+
+      const workers = new TenantWorkers({
+        registry,
+        workerEntryPath,
+        readyTimeoutMs: START_READY_TIMEOUT_MS,
+        gracefulStopMs: 80,
+        finalKillMs: 60,
+        forceExitWaitMs: 60,
+        reapWaitMs: 40,
+        diagnosticDrainTimeoutMs: 100,
+        alwaysSweepDescendants: false,
+        _spawnProcess: (execPath, args, opts) => {
+          const child = spawn(execPath, args, opts);
+          const origKill = child.kill.bind(child);
+          realChild = child;
+          realChildKill = origKill;
+          child.kill = (sig) => {
+            if (!allowKill) {
+              throw Object.assign(new Error('Simulated unkillable EPERM'), { code: 'EPERM' });
+            }
+            return origKill(sig);
+          };
+          return child;
+        },
+        _terminateProcessTree: async (tracker, opts) => {
+          if (blockTreeKill && opts?.force) {
+            if (failTreeErr) throw failTreeErr;
+            return { platform: tracker?.platform ?? process.platform, signaledPids: [], remainingPids: [999001] };
+          }
+          if (opts?.force && realChild && realChild.exitCode === null && realChild.signalCode === null) {
+            realChildKill('SIGKILL');
+          }
+          return { platform: tracker?.platform ?? process.platform, signaledPids: [], remainingPids: [] };
+        },
+      });
+
+      try {
+        // Keep root stubborn so stdin/SIGTERM don't stop it before force kill
+        const wA = await workers.getWorker(tenantA, { extraWorkerArgs: ['--mode', 'ignore-sigterm'] });
+        let agentDestroyCount = 0;
+        const origDestroy = wA.agent.destroy.bind(wA.agent);
+        wA.agent.destroy = () => {
+          agentDestroyCount += 1;
+          return origDestroy();
+        };
+
+        await assert.rejects(
+          () => workers.stopTenant(tenantA.tenant_id),
+          (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED',
+        );
+        assert.equal(agentDestroyCount >= 1, true, 'Agent sockets must be destroyed even on stop failure');
+        assert.equal(workers.peekWorker(tenantA.tenant_id), null, 'Stop-failed worker must never be exposed by peekWorker');
+        assert.equal(wA.hasExited(), false);
+
+        let maintenanceEntered = false;
+        await assert.rejects(
+          () =>
+            workers.withExclusiveTenantMaintenance(tenantA, () => {
+              maintenanceEntered = true;
+              return 'must-not-run';
+            }),
+          (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED',
+        );
+        assert.equal(maintenanceEntered, false, 'Maintenance MUST NOT start while previous stop failed');
+
+        await assert.rejects(
+          () => workers.getWorker(tenantA),
+          (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED',
+        );
+
+        // Allow kill now and verify retry inside maintenance succeeds cleanly
+        allowKill = true;
+        blockTreeKill = false;
+        const recovered = await workers.withExclusiveTenantMaintenance(tenantA, async ({ lock }) => {
+          assert.equal(wA.hasExited(), true);
+          assert.equal(lock.isHeld(), true);
+          return 'recovered-after-retry';
+        });
+        assert.equal(recovered, 'recovered-after-retry');
+
+        // 2. Root exits 0 cleanly, yet descendant sweep fails (`remainingPids` non-empty, then `PROCESS_TREE_OP_FAILED`)
+        //    under `alwaysSweepDescendants: false` (requires explicit initial trigger / retry)
+        let injectedTreeCalls = 0;
+        let simMode = 'remaining';
+        const treeWorkers = new TenantWorkers({
+          registry,
+          workerEntryPath,
+          readyTimeoutMs: START_READY_TIMEOUT_MS,
+          gracefulStopMs: 80,
+          finalKillMs: 60,
+          forceExitWaitMs: 60,
+          reapWaitMs: 40,
+          diagnosticDrainTimeoutMs: 80,
+          alwaysSweepDescendants: false,
+          _terminateProcessTree: async (tracker) => {
+            injectedTreeCalls += 1;
+            if (simMode === 'remaining') {
+              return { platform: tracker?.platform ?? process.platform, signaledPids: [], remainingPids: [888001, 888002] };
+            }
+            if (simMode === 'throw') {
+              throw new TenantRuntimeError(500, 'PROCESS_TREE_OP_FAILED', 'Simulated Win32Exception');
+            }
+            return { platform: tracker?.platform ?? process.platform, signaledPids: [], remainingPids: [] };
+          },
+        });
+
+        try {
+          // Use ignore-sigterm so graceful timeout forces escalated tree sweep (`escalatedToForce=true`), then simulate survivor
+          const wB = await treeWorkers.getWorker(tenantB, { extraWorkerArgs: ['--mode', 'ignore-sigterm'] });
+          assert.ok(wB.pid > 0);
+          await assert.rejects(
+            () => treeWorkers.stopTenant(tenantB.tenant_id),
+            (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED' && err.message.includes('888001'),
+          );
+          assert.equal(wB.hasExited(), true, 'Root exited via direct SIGKILL fallback even though descendants survived');
+
+          // Next retry (with `alwaysSweepDescendants: false`) MUST STILL sweep because `pendingTreeCleanup` persisted
+          simMode = 'throw';
+          let enteredMaintB = false;
+          const callsBeforeMaint = injectedTreeCalls;
+          await assert.rejects(
+            () =>
+              treeWorkers.withExclusiveTenantMaintenance(tenantB, () => {
+                enteredMaintB = true;
+              }),
+            (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED',
+          );
+          assert.equal(enteredMaintB, false);
+          assert.ok(injectedTreeCalls > callsBeforeMaint, 'Retry must re-run process tree sweep even with alwaysSweepDescendants=false');
+
+          // Clear fault -> retry succeeds & releases slot for maintenance
+          simMode = 'clear';
+          const maintOk = await treeWorkers.withExclusiveTenantMaintenance(tenantB, ({ lock }) => {
+            assert.equal(lock.isHeld(), true);
+            return 'maint-ok';
+          });
+          assert.equal(maintOk, 'maint-ok');
+        } finally {
+          simMode = 'clear';
+          await treeWorkers.stopAll();
+        }
+      } finally {
+        allowKill = true;
+        blockTreeKill = false;
+        try {
+          if (realChild && realChild.exitCode === null && realChild.signalCode === null) {
+            realChildKill?.('SIGKILL');
+          }
+        } catch {
+          // Ignore cleanup race.
+        }
+        await workers.stopAll();
+      }
+    });
+  },
+);
+
+test(
+  'TenantWorkers fault injection: bounded diagnostic drain, waitReady cleanup failure semaphore release, stopAll retry, and C# default Windows parity',
+  async () => {
+    await withTempGateway(async ({ dir, rootToken, registry }) => {
+      const tenantDrain = await enrollSyntheticTenant(registry, rootToken, 'HungDrain');
+      const tenantReady = await enrollSyntheticTenant(registry, rootToken, 'ReadyFail');
+      const tenantOk = await enrollSyntheticTenant(registry, rootToken, 'StopAllOk');
+      const tenantBad = await enrollSyntheticTenant(registry, rootToken, 'StopAllBad');
+
+      // 1. Hung diagnostic stdout/stderr streams converge within bounded diagnosticDrainTimeoutMs and destroy streams
+      const diagReceived = [];
+      let wrappedOut = null;
+      let wrappedErr = null;
+      let hungDrainChild = null;
+      const drainWorkers = new TenantWorkers({
+        registry,
+        workerEntryPath,
+        readyTimeoutMs: START_READY_TIMEOUT_MS,
+        gracefulStopMs: isWin ? 2000 : 1200,
+        finalKillMs: 300,
+        diagnosticDrainTimeoutMs: 120,
+        alwaysSweepDescendants: false,
+        onDiagnostic: (_tid, diag) => diagReceived.push(diag),
+        _spawnProcess: (execPath, args, opts) => {
+          const child = spawn(execPath, args, opts);
+          hungDrainChild = child;
+          const outProxy = new PassThrough();
+          const errProxy = new PassThrough();
+          child.stdout.on('data', (c) => {
+            if (!outProxy.destroyed) outProxy.write(c);
+          });
+          child.stderr.on('data', (c) => {
+            if (!errProxy.destroyed) errProxy.write(c);
+          });
+          // Intentionally never end outProxy/errProxy when child exits, simulating a permanently wedged pipe
+          wrappedOut = outProxy;
+          wrappedErr = errProxy;
+          Object.defineProperty(child, 'stdout', { value: outProxy, configurable: true });
+          Object.defineProperty(child, 'stderr', { value: errProxy, configurable: true });
+          return child;
+        },
+      });
+
+      try {
+        const wDrain = await drainWorkers.getWorker(tenantDrain, { extraWorkerArgs: ['--mode', 'emit-diag'] });
+        const stopStart = Date.now();
+        await drainWorkers.stopTenant(tenantDrain.tenant_id);
+        const stopElapsed = Date.now() - stopStart;
+
+        assert.equal(wDrain.hasExited(), true);
+        assert.ok(stopElapsed < 4000, `Bounded drain should not hang (elapsed=${stopElapsed}ms)`);
+        assert.equal(diagReceived.length, 1);
+        assert.equal(diagReceived[0].request_id, 'req-synth-1');
+        assert.equal(wrappedOut.destroyed, true, 'Hung stdout must be destroyed on drain timeout');
+        assert.equal(wrappedErr.destroyed, true, 'Hung stderr must be destroyed on drain timeout');
+        assert.equal(wrappedOut.listenerCount('data'), 0);
+        assert.equal(wrappedErr.listenerCount('data'), 0);
+        assert.equal(drainWorkers.peekWorker(tenantDrain.tenant_id), null);
+      } finally {
+        if (hungDrainChild && hungDrainChild.exitCode === null) {
+          try {
+            hungDrainChild.kill('SIGKILL');
+          } catch {}
+        }
+        await drainWorkers.stopAll();
+      }
+
+      // 2. Startup readiness failure + stop failure keeps slot populated, releases startupSlots, and blocks unready reuse
+      let blockStop = true;
+      const children = new Map();
+      const startupWorkers = new TenantWorkers({
+        registry,
+        workerEntryPath,
+        maxConcurrentStarts: 1,
+        readyTimeoutMs: isWin ? 450 : 200,
+        readyPollMs: 40,
+        gracefulStopMs: 60,
+        finalKillMs: 60,
+        forceExitWaitMs: 60,
+        reapWaitMs: 40,
+        diagnosticDrainTimeoutMs: 60,
+        alwaysSweepDescendants: false,
+        stopSignal: {
+          enabled: true,
+          dataDirectory: path.join(dir, 'sig-dir'),
+          watchPosixSignals: false,
+        },
+        _spawnProcess: (execPath, args, opts) => {
+          const tid = args[args.indexOf('--tenant-id') + 1];
+          const child = spawn(execPath, args, opts);
+          const origKill = child.kill.bind(child);
+          const origStdinEnd = child.stdin?.end?.bind(child.stdin);
+          children.set(tid, { child, origKill, origStdinEnd });
+          if (child.stdin && origStdinEnd) {
+            child.stdin.end = () => {
+              if (!blockStop || tid === tenantOk.tenant_id) {
+                origStdinEnd();
+              }
+            };
+          }
+          child.kill = (sig) => {
+            if (blockStop && tid !== tenantOk.tenant_id) {
+              throw Object.assign(new Error('Injected stop block'), { code: 'EPERM' });
+            }
+            return origKill(sig);
+          };
+          return child;
+        },
+        _terminateProcessTree: async (tracker, opts) => {
+          if (blockStop && opts?.force) {
+            const match = Array.from(children.values()).find((c) => c.child.pid === tracker?.rootPid);
+            if (match && match.child === children.get(tenantOk.tenant_id)?.child) {
+              return { platform: tracker?.platform ?? process.platform, signaledPids: [], remainingPids: [] };
+            }
+            throw new TenantRuntimeError(500, 'PROCESS_TREE_OP_FAILED', 'Blocked tree stop');
+          }
+          if (opts?.force) {
+            for (const entry of children.values()) {
+              if (entry.child.pid === tracker?.rootPid && entry.child.exitCode === null) {
+                try {
+                  entry.origKill('SIGKILL');
+                } catch {}
+              }
+            }
+          }
+          return { platform: tracker?.platform ?? process.platform, signaledPids: [], remainingPids: [] };
+        },
+      });
+
+      try {
+        await startupWorkers.startStopSignal();
+        assert.equal(startupWorkers.stopSignal.isRunning(), true);
+
+        await assert.rejects(
+          () => startupWorkers.getWorker(tenantReady, { extraWorkerArgs: ['--mode', 'slow-hang'] }),
+          (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED',
+        );
+        assert.equal(startupWorkers.activeStartupCount, 0, 'Startup semaphore must be released even when cleanup fails');
+        assert.equal(startupWorkers.peekWorker(tenantReady.tenant_id), null);
+
+        // Second getWorker for tenantReady MUST STILL attempt stop & reject rather than returning unready slot.worker
+        await assert.rejects(
+          () => startupWorkers.getWorker(tenantReady),
+          (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED',
+        );
+
+        // Clear fault briefly so tenantReady cleans up cleanly, then start tenantOk + tenantBad to verify partial stopAll failure
+        blockStop = false;
+        await startupWorkers.stopTenant(tenantReady.tenant_id);
+
+        await startupWorkers.getWorker(tenantOk);
+        await startupWorkers.getWorker(tenantBad, { extraWorkerArgs: ['--mode', 'ignore-sigterm'] });
+        blockStop = true;
+
+        await assert.rejects(
+          () => startupWorkers.stopAll(),
+          (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED',
+        );
+        // Healthy tenantOk stopped cleanly & stopSignal stopped, while tenantBad stayed retained
+        assert.equal(startupWorkers.peekWorker(tenantOk.tenant_id), null);
+        assert.equal(startupWorkers.stopSignal.isRunning(), false);
+
+        // Retry stopAll after clearing fault stops tenantBad cleanly
+        blockStop = false;
+        await startupWorkers.stopAll();
+        for (const { child } of children.values()) {
+          assert.ok(child.exitCode !== null || child.signalCode !== null);
+        }
+      } finally {
+        blockStop = false;
+        for (const { child, origKill } of children.values()) {
+          try {
+            if (child.exitCode === null && child.signalCode === null) origKill('SIGKILL');
+          } catch {}
+        }
+        await startupWorkers.stopAll();
+      }
+
+      // 3. Windows C# parity (`alwaysSweepDescendants=false`): clean exit=0 skips PowerShell kill-tree, while held pipe
+      //    after exit=0 triggers single sweep automatically via bounded diagnostic drain timeout.
+      let winRunnerCalls = 0;
+      let holdNextPipe = false;
+      const heldWinChildren = [];
+      const winDefaultWorkers = new TenantWorkers({
+        registry,
+        workerEntryPath,
+        readyTimeoutMs: START_READY_TIMEOUT_MS,
+        gracefulStopMs: 300,
+        finalKillMs: 150,
+        diagnosticDrainTimeoutMs: 120,
+        alwaysSweepDescendants: false,
+        windowsOptions: {
+          existsSync: () => true,
+          env: { ...process.env, SystemRoot: 'C:\\Windows' },
+          runner: () => {
+            winRunnerCalls += 1;
+            return '{"pids":[],"terminated":[],"remaining":[],"skipped_reused_root":false}\r\n';
+          },
+        },
+        _spawnProcess: (execPath, args, opts) => {
+          const child = spawn(execPath, args, opts);
+          if (holdNextPipe) {
+            heldWinChildren.push(child);
+            const outHold = new PassThrough();
+            child.stdout.on('data', (c) => {
+              if (!outHold.destroyed) outHold.write(c);
+            });
+            Object.defineProperty(child, 'stdout', { value: outHold, configurable: true });
+          }
+          return child;
+        },
+      });
+
+      const tenantWinNormal = await enrollSyntheticTenant(registry, rootToken, 'WinDefaultNormal');
+      const tenantWinHeldPipe = await enrollSyntheticTenant(registry, rootToken, 'WinDefaultHeldPipe');
+      try {
+        const wNorm = await winDefaultWorkers.getWorker(tenantWinNormal);
+        wNorm.treeTracker.platform = 'win32';
+        await winDefaultWorkers.stopTenant(tenantWinNormal.tenant_id);
+        assert.equal(winRunnerCalls, 0, 'Normal clean exit=0 with closed pipes must not invoke Windows PowerShell tree sweep');
+
+        holdNextPipe = true;
+        const wHeld = await winDefaultWorkers.getWorker(tenantWinHeldPipe);
+        wHeld.treeTracker.platform = 'win32';
+        await winDefaultWorkers.stopTenant(tenantWinHeldPipe.tenant_id);
+        assert.equal(winRunnerCalls, 1, 'Held diagnostic pipe after clean exit=0 must invoke bounded post-exit tree sweep once');
+      } finally {
+        for (const c of heldWinChildren) {
+          try {
+            if (c.exitCode === null) c.kill('SIGKILL');
+          } catch {}
+        }
+        await winDefaultWorkers.stopAll();
       }
     });
   },

@@ -120,4 +120,19 @@ test('WorkerDiagnosticProtocol parser and drain accept allowlisted records and d
 
   await drainDone;
   assert.deepEqual(collected, [validRequest, validBusy]);
+
+  // Destroyed/hung stream converges cleanly via `'close'` and detaches all listeners.
+  const destroyedStream = new PassThrough();
+  let closeCollected = 0;
+  const closeDrainDone = createDiagnosticDrain(destroyedStream, () => {
+    closeCollected += 1;
+  });
+  destroyedStream.write(`${DIAGNOSTIC_PREFIX}${JSON.stringify(validRequest)}`); // partial line without \n
+  destroyedStream.destroy();
+  await closeDrainDone;
+  assert.equal(closeCollected, 0);
+  assert.equal(destroyedStream.listenerCount('data'), 0);
+  assert.equal(destroyedStream.listenerCount('end'), 0);
+  assert.equal(destroyedStream.listenerCount('close'), 0);
+  assert.equal(destroyedStream.listenerCount('error'), 0);
 });

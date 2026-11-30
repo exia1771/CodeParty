@@ -27,6 +27,7 @@ import {
   parseWindowsTreeResult,
   requestServerStop,
   sanitizePowerShellErrorCategory,
+  terminateProcessTree,
 } from '../../src/tenant/index.mjs';
 
 const workerEntryPath = fileURLToPath(new URL('./synthetic-worker.mjs', import.meta.url));
@@ -94,6 +95,9 @@ test('Windows stop-signal and process-tree scripts stay static, secret-free, and
     assert.match(script, /HH_WINPROC_MIN_CREATED_MS/);
     assert.equal(Buffer.from(encodePowerShellUtf16Base64(script), 'base64').toString('utf16le'), script);
   }
+  const killTreeScript = buildWindowsProcessTreeScript('kill-tree');
+  assert.match(killTreeScript, /\$proc\.WaitForExit\(3000\) -and \$proc\.HasExited/);
+  assert.match(killTreeScript, /remaining\s*=/);
 
   // Error sanitization strips -EncodedCommand / raw command lines
   const encodedStopBlob = encodePowerShellUtf16Base64(buildWindowsStopSignalScript('signal'));
@@ -214,7 +218,56 @@ test('Windows stop-signal and process-tree scripts stay static, secret-free, and
     terminated: [],
     skippedReusedRoot: true,
   });
+  assert.deepEqual(
+    parseWindowsTreeResult('{"pids":[2222,1111],"terminated":2222,"remaining":1111,"skipped_reused_root":false}'),
+    {
+      pids: [2222, 1111],
+      terminated: [2222],
+      remaining: [1111],
+      skippedReusedRoot: false,
+    },
+  );
   assert.equal(sanitizePowerShellErrorCategory({ code: 'ENOENT' }), 'ENOENT');
+
+  // Simulated Windows/Linux/POSIX terminateProcessTree failure & remainingPids propagation
+  const winTracker = { platform: 'win32', rootPid: 4444, spawnedAtMs: Date.now(), exitedAtMs: null };
+  const winRemainingRes = await terminateProcessTree(winTracker, {
+    force: true,
+    windowsOptions: {
+      existsSync: () => true,
+      env: { ...process.env, SystemRoot: 'C:\\Windows' },
+      runner: () => '{"pids":[4444],"terminated":[],"remaining":[4444],"skipped_reused_root":false}\r\n',
+    },
+  });
+  assert.deepEqual(winRemainingRes.remainingPids, [4444]);
+  await assert.rejects(
+    () =>
+      terminateProcessTree(winTracker, {
+        force: true,
+        windowsOptions: {
+          existsSync: () => true,
+          env: { ...process.env, SystemRoot: 'C:\\Windows' },
+          runner: () => {
+            throw Object.assign(new Error('denied'), { status: 1, stderr: 'System.ComponentModel.Win32Exception' });
+          },
+        },
+      }),
+    (err) => err instanceof TenantRuntimeError && err.code === 'PROCESS_TREE_OP_FAILED',
+  );
+
+  const linuxTracker = { platform: 'linux', rootPid: 5555, spawnedAtMs: Date.now(), exitedAtMs: null };
+  await assert.rejects(
+    () =>
+      terminateProcessTree(linuxTracker, {
+        force: true,
+        waitMs: 10,
+        collectLinuxTree: () => [{ pid: 5555, ppid: 1, pgid: 5555, startTimeTicks: '10' }],
+        killFn: () => {
+          throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+        },
+      }),
+    (err) => err instanceof TenantRuntimeError && err.code === 'PROCESS_TREE_OP_FAILED',
+  );
 });
 
 test('process-tree identity verification handles comm parentheses, zombies, PID reuse, and unrelated processes', () => {

@@ -24,6 +24,7 @@ export const DEFAULT_READY_TIMEOUT_MS = 40_000;
 export const DEFAULT_READY_POLL_MS = 100;
 export const DEFAULT_GRACEFUL_STOP_MS = 12_000;
 export const DEFAULT_FINAL_KILL_MS = 3_000;
+export const DEFAULT_DIAGNOSTIC_DRAIN_MS = 1_500;
 
 /**
  * Lifecycle & shutdown signal capability report for the Node.js worker supervisor.
@@ -174,9 +175,16 @@ export class TenantWorkers {
   #readyRequestTimeoutMs;
   #gracefulStopMs;
   #finalKillMs;
+  #diagnosticDrainTimeoutMs;
+  #forceExitWaitMs;
+  #reapWaitMs;
   #onDiagnostic;
+  #onStopError;
   #gatewayLock;
   #windowsOptions;
+  #killFn;
+  #spawnProcess;
+  #terminateProcessTree;
   #alwaysSweepDescendants;
   #stopSignal = null;
   #stopSignalStartPromise = null;
@@ -203,10 +211,17 @@ export class TenantWorkers {
    *   readyRequestTimeoutMs?: number,
    *   gracefulStopMs?: number,
    *   finalKillMs?: number,
+   *   diagnosticDrainTimeoutMs?: number,
+   *   forceExitWaitMs?: number,
+   *   reapWaitMs?: number,
    *   alwaysSweepDescendants?: boolean,
    *   windowsOptions?: Record<string, unknown>,
+   *   killFn?: (pid: number, signal: NodeJS.Signals | number) => void,
    *   stopSignal?: { enabled?: boolean, dataDirectory?: string, watchPosixSignals?: boolean, processObj?: import('node:events').EventEmitter, windowsOptions?: Record<string, unknown>, onError?: (err: Error) => void } | null,
    *   onDiagnostic?: (tenantId: string, diag: Record<string, unknown>) => void,
+   *   onStopError?: (err: Error) => void,
+   *   _spawnProcess?: typeof spawn,
+   *   _terminateProcessTree?: typeof terminateProcessTree,
    * }} options
    */
   constructor(options) {
@@ -229,9 +244,18 @@ export class TenantWorkers {
     this.#readyRequestTimeoutMs = options.readyRequestTimeoutMs ?? 2000;
     this.#gracefulStopMs = options.gracefulStopMs ?? DEFAULT_GRACEFUL_STOP_MS;
     this.#finalKillMs = options.finalKillMs ?? DEFAULT_FINAL_KILL_MS;
+    this.#diagnosticDrainTimeoutMs = options.diagnosticDrainTimeoutMs ?? DEFAULT_DIAGNOSTIC_DRAIN_MS;
+    this.#forceExitWaitMs = options.forceExitWaitMs ?? 2_000;
+    this.#reapWaitMs = options.reapWaitMs ?? 1_000;
     this.#onDiagnostic = options.onDiagnostic ?? null;
+    this.#onStopError = options.onStopError ?? options.stopSignal?.onError ?? null;
     this.#gatewayLock = options.gatewayLock ?? null;
     this.#windowsOptions = options.windowsOptions ?? {};
+    this.#killFn = options.killFn;
+    this.#spawnProcess = options._spawnProcess ?? spawn;
+    this.#terminateProcessTree = options._terminateProcessTree ?? terminateProcessTree;
+    // Mirror C# `TenantWorkers.StopWorkerAsync`: clean exit=0 skips Windows PowerShell tree sweeps
+    // unless pipes stay open or exit failed/timed out; Linux uses cheap `/proc` inspection by default.
     this.#alwaysSweepDescendants = options.alwaysSweepDescendants ?? (process.platform === 'linux');
 
     if (options.stopSignal?.enabled) {
@@ -284,7 +308,9 @@ export class TenantWorkers {
     const normalized = normalizeGuidD(tenantId);
     if (!normalized) return null;
     const slot = this.#slots.get(normalized);
-    if (!slot?.worker || slot.worker.hasExited()) return null;
+    if (!slot?.worker || !slot.worker.isReady || slot.worker.stopInitiated || slot.worker.hasExited()) {
+      return null;
+    }
     return slot.worker;
   }
 
@@ -299,7 +325,7 @@ export class TenantWorkers {
     return this.#withSlotGate(slot, async () => {
       this.#assertRuntimeHealthy();
 
-      if (slot.worker && !slot.worker.hasExited()) {
+      if (slot.worker && slot.worker.isReady && !slot.worker.stopInitiated && !slot.worker.hasExited()) {
         return slot.worker;
       }
       if (slot.worker) {
@@ -326,9 +352,22 @@ export class TenantWorkers {
         slot.worker = worker;
         try {
           await this.#waitReady(worker, tenantId, combinedController.signal);
+          worker.isReady = !worker.stopInitiated && !worker.hasExited();
         } catch (error) {
-          await this.#stopWorker(worker);
-          slot.worker = null;
+          try {
+            await this.#stopWorker(worker);
+            slot.worker = null;
+          } catch (stopError) {
+            // Leave slot.worker intact so retries/maintenance remain blocked until stop succeeds.
+            if (this.#lockLostError) throw this.#lockLostError;
+            if (stopError instanceof TenantRuntimeError) throw stopError;
+            throw new TenantRuntimeError(
+              503,
+              'WORKER_STOP_FAILED',
+              `Failed to stop tenant worker after startup failure: ${stopError?.message ?? stopError}`,
+              { cause: stopError },
+            );
+          }
           throw this.#lockLostError ?? error;
         } finally {
           options.signal?.removeEventListener('abort', abortOnParent);
@@ -414,21 +453,56 @@ export class TenantWorkers {
   async stopAll() {
     this.#stopping = true;
     if (!this.#stopAllPromise) {
-      const entries = Array.from(this.#slots.values());
-      this.#stopAllPromise = Promise.all(
-        entries.map((slot) =>
-          this.#withSlotGate(slot, async () => {
-            if (slot.worker) {
-              await this.#stopWorker(slot.worker);
-              slot.worker = null;
-            }
-          })),
-      )
-        .then(async () => {
-          if (this.#stopSignal) {
+      const runStopAll = async () => {
+        const entries = Array.from(this.#slots.values());
+        const results = await Promise.allSettled(
+          entries.map((slot) =>
+            this.#withSlotGate(slot, async () => {
+              if (slot.worker) {
+                await this.#stopWorker(slot.worker);
+                slot.worker = null;
+              }
+            })),
+        );
+
+        const stopErrors = results
+          .filter((res) => res.status === 'rejected')
+          .map((res) => res.reason);
+
+        let signalError = null;
+        if (this.#stopSignal) {
+          try {
             await this.#stopSignal.stop();
+          } catch (err) {
+            signalError = err;
           }
-        });
+        }
+
+        if (stopErrors.length > 0) {
+          if (stopErrors.length === 1) {
+            throw stopErrors[0];
+          }
+          throw new TenantRuntimeError(
+            503,
+            'WORKER_STOP_FAILED',
+            `Failed to stop ${stopErrors.length} tenant workers cleanly.`,
+            { cause: new AggregateError(stopErrors, 'Multiple tenant worker stops failed.') },
+          );
+        }
+        if (signalError) {
+          throw signalError;
+        }
+      };
+
+      const pending = runStopAll().catch((err) => {
+        // Clear cached promise on failure so subsequent retries can stop remaining slots cleanly
+        // while keeping #stopping = true to reject new worker starts and maintenance.
+        if (this.#stopAllPromise === pending) {
+          this.#stopAllPromise = null;
+        }
+        throw err;
+      });
+      this.#stopAllPromise = pending;
     }
     return this.#stopAllPromise;
   }
@@ -436,7 +510,7 @@ export class TenantWorkers {
   #onGatewayLockLost() {
     this.#lockLostError = this.#gatewayLock?.getLossError()
       ?? new TenantRuntimeError(409, 'INSTANCE_LOCK_LOST', 'Gateway instance lock was lost unexpectedly.');
-    void this.stopAll();
+    void this.stopAll().catch((error) => this.#onStopError?.(error));
   }
 
   #assertRuntimeHealthy() {
@@ -445,7 +519,7 @@ export class TenantWorkers {
         this.#gatewayLock.assertHeld();
       } catch (error) {
         this.#lockLostError = error;
-        void this.stopAll();
+        void this.stopAll().catch((stopErr) => this.#onStopError?.(stopErr));
         throw error;
       }
     }
@@ -509,7 +583,7 @@ export class TenantWorkers {
 
     let child;
     try {
-      child = spawn(this.#execPath, args, {
+      child = this.#spawnProcess(this.#execPath, args, {
         detached: process.platform !== 'win32',
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -522,21 +596,33 @@ export class TenantWorkers {
 
     const treeTracker = captureWorkerTreeTracker(child, { workerInstanceId });
 
-    let exited = false;
+    let osExited = false;
+    let closed = false;
     let spawnError = null;
+    let resolveOsExit;
+    const osExitPromise = new Promise((resolve) => {
+      resolveOsExit = resolve;
+    });
+
+    const markOsExited = () => {
+      osExited = true;
+      markWorkerRootExited(treeTracker);
+      resolveOsExit();
+    };
+
     const exitPromise = new Promise((resolve) => {
       child.once('error', (err) => {
-        exited = true;
+        closed = true;
         spawnError = err;
-        markWorkerRootExited(treeTracker);
+        markOsExited();
         resolve();
       });
       child.once('exit', () => {
-        markWorkerRootExited(treeTracker);
+        markOsExited();
       });
       child.once('close', () => {
-        exited = true;
-        markWorkerRootExited(treeTracker);
+        closed = true;
+        markOsExited();
         resolve();
       });
     });
@@ -559,10 +645,15 @@ export class TenantWorkers {
       agent,
       process: child,
       treeTracker,
+      osExitPromise,
       exitPromise,
       drainStdout,
       drainStderr,
-      hasExited: () => exited || child.exitCode !== null || child.signalCode !== null,
+      isReady: false,
+      stopInitiated: false,
+      pendingTreeCleanup: false,
+      hasOsExited: () => osExited || child.exitCode !== null || child.signalCode !== null,
+      hasExited: () => osExited || closed || child.exitCode !== null || child.signalCode !== null,
       getSpawnError: () => spawnError,
     };
   }
@@ -615,14 +706,37 @@ export class TenantWorkers {
   }
 
   async #stopWorker(worker) {
+    worker.stopInitiated = true;
+    worker.isReady = false;
     let escalatedToForce = false;
+    let sweptAfterExit = false;
+    let sweepFailure = null;
+    let remainingTreePids = [];
+
+    const drainBundlePromise = Promise.allSettled([
+      worker.drainStdout,
+      worker.drainStderr,
+      worker.exitPromise,
+    ]);
+
+    const runTreeTerminate = (opts) =>
+      this.#terminateProcessTree(worker.treeTracker, {
+        ...opts,
+        killFn: this.#killFn,
+        windowsOptions: this.#windowsOptions,
+      });
+
     try {
-      if (process.platform === 'linux') {
+      if ((worker.treeTracker?.platform ?? process.platform) === 'linux') {
         // Capture current live descendants cleanly before closing stdin so orphaned descendants remain bounded.
-        collectProcessTreeSnapshot(worker.treeTracker);
+        try {
+          collectProcessTreeSnapshot(worker.treeTracker);
+        } catch {
+          // Advisory snapshot only; final stop outcome depends on actual OS exit and tree sweep.
+        }
       }
 
-      if (!worker.hasExited()) {
+      if (!worker.hasOsExited()) {
         try {
           if (worker.process.stdin && !worker.process.stdin.destroyed) {
             worker.process.stdin.end();
@@ -632,64 +746,194 @@ export class TenantWorkers {
         }
       }
 
-      const waitBudget = worker.hasExited() ? Math.min(this.#gracefulStopMs, 250) : this.#gracefulStopMs;
-      const stoppedGracefully = await waitForPromise(worker.exitPromise, waitBudget);
-      if (!stoppedGracefully) {
-        if (process.platform !== 'win32') {
-          await terminateProcessTree(worker.treeTracker, {
-            signal: 'SIGTERM',
-            waitMs: 0,
-          });
-        }
-        const stoppedOnTerm = await waitForPromise(worker.exitPromise, this.#finalKillMs);
-        if (!stoppedOnTerm) {
-          escalatedToForce = true;
-          await terminateProcessTree(worker.treeTracker, {
-            force: true,
-            windowsOptions: this.#windowsOptions,
-          });
-          if (!worker.hasExited()) {
-            try {
-              worker.process.kill('SIGKILL');
-            } catch {
-              // Ignore concurrent exit.
-            }
+      const stoppedGracefully = worker.hasOsExited()
+        || await waitForPromise(worker.osExitPromise, this.#gracefulStopMs);
+      let escalationForceSweptCleanly = false;
+      let directSigkillError = null;
+
+      if (!stoppedGracefully && !worker.hasOsExited()) {
+        if ((worker.treeTracker?.platform ?? process.platform) !== 'win32') {
+          try {
+            await runTreeTerminate({ signal: 'SIGTERM', waitMs: 0 });
+          } catch {
+            // Escalates unconditionally to force tree termination if root stays alive.
           }
-          await waitForPromise(worker.exitPromise, 2_000);
+        }
+
+        const stoppedOnTerm = worker.hasOsExited()
+          || await waitForPromise(worker.osExitPromise, this.#finalKillMs);
+        if (!stoppedOnTerm && !worker.hasOsExited()) {
+          escalatedToForce = true;
+          worker.pendingTreeCleanup = true;
+          try {
+            const forceRes = await runTreeTerminate({ force: true, waitMs: this.#reapWaitMs });
+            remainingTreePids = Array.isArray(forceRes?.remainingPids) ? forceRes.remainingPids : [];
+            escalationForceSweptCleanly = remainingTreePids.length === 0;
+          } catch (err) {
+            sweepFailure = err;
+          }
+
+          if (!worker.hasOsExited()) {
+            await waitForPromise(worker.osExitPromise, 20);
+          }
+
+          if (!worker.hasOsExited()) {
+            escalationForceSweptCleanly = false;
+            try {
+              worker.process.kill?.('SIGKILL');
+            } catch (err) {
+              if (err?.code !== 'ESRCH') {
+                directSigkillError = err;
+              }
+            }
+            await waitForPromise(worker.osExitPromise, this.#forceExitWaitMs);
+          }
         }
       }
 
-      markWorkerRootExited(worker.treeTracker);
-      const abnormalExit = worker.process.exitCode !== 0 || worker.process.signalCode !== null;
-      if (escalatedToForce || abnormalExit || this.#alwaysSweepDescendants) {
-        await terminateProcessTree(worker.treeTracker, {
-          force: true,
-          waitMs: 1_000,
-          windowsOptions: this.#windowsOptions,
-        });
+      if (worker.hasOsExited()) {
+        markWorkerRootExited(worker.treeTracker);
       }
 
-      await Promise.allSettled([
-        worker.drainStdout,
-        worker.drainStderr,
-        waitForPromise(worker.exitPromise, 1_000),
-      ]);
+      const abnormalExit = worker.hasOsExited()
+        && (worker.process.exitCode !== 0 || worker.process.signalCode !== null);
+
+      const needsPostExitSweep = !escalationForceSweptCleanly
+        && (escalatedToForce || abnormalExit || this.#alwaysSweepDescendants || worker.pendingTreeCleanup);
+
+      if (needsPostExitSweep) {
+        sweptAfterExit = true;
+        worker.pendingTreeCleanup = true;
+        try {
+          const sweepRes = await runTreeTerminate({ force: true, waitMs: this.#reapWaitMs });
+          remainingTreePids = Array.isArray(sweepRes?.remainingPids) ? sweepRes.remainingPids : [];
+          sweepFailure = null;
+          if (remainingTreePids.length === 0 && worker.hasOsExited()) {
+            worker.pendingTreeCleanup = false;
+          }
+        } catch (err) {
+          sweepFailure = err;
+        }
+      } else if (escalationForceSweptCleanly && worker.hasOsExited()) {
+        sweptAfterExit = true;
+        worker.pendingTreeCleanup = false;
+      }
+
+      const finalRootOsExited = worker.hasOsExited();
+      if (finalRootOsExited) {
+        markWorkerRootExited(worker.treeTracker);
+      }
+
+      if (finalRootOsExited) {
+        let streamsSettled = await waitForPromise(drainBundlePromise, this.#diagnosticDrainTimeoutMs);
+        if (!streamsSettled && !sweptAfterExit) {
+          // Under Windows default config (`alwaysSweepDescendants=false`), a clean exit=0 root with
+          // a pipe-holding grandchild leaves pipes open; perform one verified sweep before aborting streams.
+          sweptAfterExit = true;
+          worker.pendingTreeCleanup = true;
+          try {
+            const pipeSweepRes = await runTreeTerminate({ force: true, waitMs: this.#reapWaitMs });
+            remainingTreePids = Array.isArray(pipeSweepRes?.remainingPids) ? pipeSweepRes.remainingPids : [];
+            sweepFailure = null;
+            if (remainingTreePids.length === 0) {
+              worker.pendingTreeCleanup = false;
+            }
+          } catch (err) {
+            sweepFailure = err;
+          }
+          streamsSettled = await waitForPromise(
+            drainBundlePromise,
+            Math.min(this.#diagnosticDrainTimeoutMs, 500),
+          );
+        }
+
+        if (!streamsSettled) {
+          destroyWorkerStreams(worker);
+          await waitForPromise(drainBundlePromise, 50);
+        }
+      } else {
+        await waitForPromise(drainBundlePromise, 20);
+      }
+
+      if (!finalRootOsExited) {
+        worker.pendingTreeCleanup = true;
+        const cause = sweepFailure ?? directSigkillError;
+        const detail = cause?.message ? ` (${cause.message})` : '';
+        throw new TenantRuntimeError(
+          503,
+          'WORKER_STOP_FAILED',
+          `Tenant worker process${worker.pid ? ` (${worker.pid})` : ''} failed to exit within stop budget${detail}.`,
+          cause ? { cause } : undefined,
+        );
+      }
+
+      if (sweepFailure) {
+        worker.pendingTreeCleanup = true;
+        if (sweepFailure instanceof TenantRuntimeError && sweepFailure.code === 'WORKER_STOP_FAILED') {
+          throw sweepFailure;
+        }
+        throw new TenantRuntimeError(
+          503,
+          'WORKER_STOP_FAILED',
+          `Tenant worker process-tree cleanup failed: ${sweepFailure?.message ?? sweepFailure}`,
+          { cause: sweepFailure },
+        );
+      }
+
+      if (remainingTreePids.length > 0) {
+        worker.pendingTreeCleanup = true;
+        throw new TenantRuntimeError(
+          503,
+          'WORKER_STOP_FAILED',
+          `Tenant worker shutdown left ${remainingTreePids.length} verified descendant process(es) running (PIDs: ${remainingTreePids.join(', ')}).`,
+        );
+      }
     } finally {
       worker.agent.destroy();
     }
   }
 }
 
+function destroyWorkerStreams(worker) {
+  for (const stream of [worker?.process?.stdin, worker?.process?.stdout, worker?.process?.stderr]) {
+    try {
+      if (stream && !stream.destroyed && typeof stream.destroy === 'function') {
+        stream.destroy();
+      }
+    } catch {
+      // Ignore stream teardown errors.
+    }
+  }
+}
+
 function waitForPromise(promise, ms) {
+  if (ms <= 0) {
+    return Promise.race([
+      promise.then(() => true, () => true),
+      Promise.resolve(false),
+    ]);
+  }
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), ms);
-    promise.then(() => {
-      clearTimeout(timer);
-      resolve(true);
-    }, () => {
-      clearTimeout(timer);
-      resolve(true);
-    });
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(false);
+    }, ms);
+    promise.then(
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(true);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(true);
+      },
+    );
   });
 }
 
