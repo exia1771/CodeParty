@@ -4224,5 +4224,7 @@
   "KeyVault.Website.Editor.CredentialsRequired": "Both username and password are required when creating or replacing credentials.",
   "KeyVault.Website.Editor.SaveFailed": "Saving the website account failed. Check the version or label uniqueness and retry.",
   "KeyVault.Website.Usage": "Usage",
-  "KeyVault.Website.LoginNotConnected": "Web sign-in is not connected yet; this screen only manages accounts, grants and usage records. It does not sign in automatically."
+  "KeyVault.Website.LoginNotConnected": "Web sign-in is not connected yet; this screen only manages accounts, grants and usage records. It does not sign in automatically.",
+  "KeyVault.Website.UsageSite": "All site usage",
+  "KeyVault.Website.UsageAccount": "This account"
 }

@@ -74,6 +74,12 @@ internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<
         }, options, cancellationToken));
     }
 
+    public async Task ApproveAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken) =>
+        await gateway.AdminAsync(admin => admin.ApproveKeyVaultEntryAsync(entryId, new ApproveKeyVaultEntryCommand
+        {
+            ExpectedVersion = expectedVersion
+        }, Options("website-approve"), cancellationToken));
+
     public async Task RevokeAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken) =>
         await gateway.AdminAsync(admin => admin.RevokeKeyVaultEntryAsync(entryId, new RevokeKeyVaultEntryCommand
         {
@@ -115,11 +121,12 @@ internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<
             Reason = "user_revoked"
         }, Options("website-grant-revoke"), cancellationToken));
 
-    public async Task<KeyVaultHistoryPage<KeyVaultUsageItem>> GetUsageAsync(string siteOrigin, string? cursor, CancellationToken cancellationToken)
+    public async Task<KeyVaultHistoryPage<KeyVaultUsageItem>> GetUsageAsync(string siteOrigin, Guid? entryId, string? cursor, CancellationToken cancellationToken)
     {
         var page = await gateway.AdminAsync(admin => admin.GetKeyVaultUsageHistoryAsync(new KeyVaultAuditQuery
         {
             SiteOrigin = siteOrigin,
+            EntryId = entryId,
             Cursor = cursor
         }, cancellationToken));
         return new KeyVaultHistoryPage<KeyVaultUsageItem>(page.Items.Select(MapUsage).ToArray(), page.NextCursor);
@@ -137,7 +144,12 @@ internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<
         usage.OutcomeCode,
         usage.IsActiveSession,
         usage.StartedAt,
-        usage.CompletedAt);
+        usage.CompletedAt,
+        usage.SiteOrigin,
+        usage.SiteDomain,
+        usage.ProjectName,
+        usage.BranchId,
+        usage.Note);
 
     private static KeyVaultGrantItem MapGrant(KeyVaultGrantView grant) => new(
         grant.GrantId,

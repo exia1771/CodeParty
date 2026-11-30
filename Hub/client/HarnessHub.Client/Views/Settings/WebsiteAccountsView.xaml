@@ -195,6 +195,8 @@
                 <DockPanel Margin="0,14,0,6">
                     <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Refresh}"
                             Command="{Binding RefreshUsageCommand}" Padding="8,3" MinHeight="26" FontSize="11.5" />
+                    <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" Content="{Binding UsageScopeLabel}"
+                            Command="{Binding ToggleUsageScopeCommand}" Padding="8,3" MinHeight="26" FontSize="11.5" Margin="0,0,6,0" />
                     <TextBlock Text="{loc:T KeyVault.Website.Usage}" FontWeight="SemiBold" VerticalAlignment="Center" />
                 </DockPanel>
                 <TextBlock Text="{loc:T KeyVault.NoUsage}" Style="{StaticResource Text.Caption}"
@@ -202,11 +204,30 @@
                 <ItemsControl ItemsSource="{Binding Usage}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <DockPanel Margin="0,0,0,4">
-                                <TextBlock DockPanel.Dock="Right" Text="{Binding TimeLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
-                                <TextBlock Text="{Binding EntryDisplayName}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
-                            </DockPanel>
+                            <Border Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}"
+                                    BorderThickness="1" CornerRadius="7" Padding="9,6" Margin="0,0,0,5">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding ActiveLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                                        <TextBlock Text="{Binding EntryDisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    </DockPanel>
+                                    <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap">
+                                        <Run Text="{Binding AgentLabel, Mode=OneWay}" />
+                                        <Run Text=" · " />
+                                        <Run Text="{Binding PurposeLabel, Mode=OneWay}" />
+                                        <Run Text=" · " />
+                                        <Run Text="{Binding SiteLabel, Mode=OneWay}" />
+                                    </TextBlock>
+                                    <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap">
+                                        <Run Text="{Binding ProjectLabel, Mode=OneWay}" />
+                                        <Run Text="{Binding Note, Mode=OneWay}" />
+                                    </TextBlock>
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding TimeLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                                        <TextBlock Text="{Binding OutcomeLabel}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" />
+                                    </DockPanel>
+                                </StackPanel>
+                            </Border>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
@@ -221,6 +242,19 @@
                             Command="{Binding EditAccountCommand}" Margin="0,0,6,0" Padding="8,4" MinHeight="28" FontSize="11.5" />
                     <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Grant.Add}"
                             Command="{Binding NewGrantCommand}" Margin="0,0,6,0" Padding="8,4" MinHeight="28" FontSize="11.5" />
+                    <Button Content="{loc:T KeyVault.Approve}" Command="{Binding ApproveAccountCommand}"
+                            Padding="8,4" MinHeight="28" FontSize="11.5" Margin="0,0,6,0">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource CardSecondaryButton}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding SelectedAccount.Status}" Value="pending_approval">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
                     <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Revoke}"
                             Command="{Binding RevokeAccountCommand}" Padding="8,4" MinHeight="28" FontSize="11.5" />
                 </StackPanel>

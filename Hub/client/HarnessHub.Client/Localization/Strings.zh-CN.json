@@ -4224,5 +4224,7 @@
   "KeyVault.Website.Editor.CredentialsRequired": "新建或替换凭据时，用户名和密码都必须填写。",
   "KeyVault.Website.Editor.SaveFailed": "保存网站账号失败，请检查版本或域名唯一性后重试。",
   "KeyVault.Website.Usage": "使用记录",
-  "KeyVault.Website.LoginNotConnected": "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。"
+  "KeyVault.Website.LoginNotConnected": "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。",
+  "KeyVault.Website.UsageSite": "整站记录",
+  "KeyVault.Website.UsageAccount": "仅此账号"
 }

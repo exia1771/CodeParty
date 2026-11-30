@@ -1907,6 +1907,13 @@ public sealed class KeyVaultTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, friendEdited.Status);
         Assert.Equal("https://contrib.example.org", friendEdited.Result!.Data.SiteOrigin);
 
+        var approvedContrib = (await admin.ApproveKeyVaultEntryAsync(submitted.Result.Data.EntryId, new ApproveKeyVaultEntryCommand
+        {
+            ExpectedVersion = friendEdited.Result.Data.Version
+        }, fixture.Options())).Data;
+        Assert.Equal(KeyVaultEntryStatuses.Active, approvedContrib.Status);
+        Assert.Equal("https://contrib.example.org", approvedContrib.SiteOrigin);
+
         // Admin changing appGranted's site_origin immediately revokes existing grants bound to the old origin!
         var updatedEntry = (await admin.UpdateKeyVaultEntryAsync(appGranted.EntryId, new UpdateKeyVaultEntryCommand
         {
@@ -1924,7 +1931,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
 
         var afterOriginChange = await GetDataAsync<KeyVaultFriendCatalogView>(devHttp,
             $"/api/v1/key-vault/entries?project_id={world.Project.ProjectId}&branch_id={world.Project.ActiveBranchId}&category=website_account");
-        Assert.Single(afterOriginChange!.Entries); // only friend-created pending contrib.example.org remains visible
+        Assert.Single(afterOriginChange!.Entries); // only the developer-created contrib.example.org account remains visible
         Assert.DoesNotContain(afterOriginChange.Entries, e => e.EntryId == appGranted.EntryId);
 
         // Usage & Audit query filters support category, site_domain, site_origin snapshots.
@@ -2017,13 +2024,64 @@ public sealed class KeyVaultTests : IAsyncLifetime
             var usedDomain = Assert.Single(execCatalog.WebsiteDomains, d => d.SiteDomain == "exec.example.org");
             Assert.Equal(usedEntry.LastUsedAt, usedDomain.LatestUsedAt);
 
-            var filteredUsage = await execAdmin.GetKeyVaultUsageHistoryAsync(new KeyVaultAuditQuery
+            var execSiteB = (await execAdmin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
+            {
+                DisplayName = "Exec Site Second Account",
+                AccountLabel = "exec-acct-b",
+                Kind = KeyVaultCredentialKinds.UsernamePassword,
+                Category = KeyVaultEntryCategories.WebsiteAccount,
+                SiteOrigin = "https://exec.example.org",
+                AllowedPurposes = ["ci_sync"],
+                Credentials = new()
+                {
+                    Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername + "_b" },
+                    Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+                }
+            }, execFixture.Options())).Data;
+            await execAdmin.SaveKeyVaultGrantAsync(execSiteB.EntryId, new SaveKeyVaultGrantCommand
+            {
+                AgentId = execWorld.Developer.Agent.AgentId,
+                ScopeKind = KeyVaultScopeKinds.Project,
+                ProjectId = execWorld.Project.ProjectId,
+                AllowedPurposes = ["ci_sync"],
+                ConsumerKey = "test_consumer"
+            }, execFixture.Options());
+            using (accessor.Push(devPrincipal))
+            {
+                var okB = await kvService.ExecuteWithCredentialAsync(new KeyVaultConsumeRequest
+                {
+                    EntryId = execSiteB.EntryId,
+                    ConsumerKey = "test_consumer",
+                    Purpose = "ci_sync",
+                    ProjectId = execWorld.Project.ProjectId
+                });
+                Assert.Equal(KeyVaultUsageStatuses.Succeeded, okB.Status);
+            }
+
+            var siteUsage = await execAdmin.GetKeyVaultUsageHistoryAsync(new KeyVaultAuditQuery
             {
                 Category = KeyVaultEntryCategories.WebsiteAccount,
                 SiteOrigin = "https://exec.example.org",
                 Status = KeyVaultUsageStatuses.Succeeded
             });
-            var usageRow = Assert.Single(filteredUsage.Items);
+            Assert.Equal(2, siteUsage.Items.Count);
+            Assert.Contains(siteUsage.Items, item => item.EntryId == execSite.EntryId);
+            Assert.Contains(siteUsage.Items, item => item.EntryId == execSiteB.EntryId);
+            Assert.All(siteUsage.Items, item =>
+            {
+                Assert.Equal("exec.example.org", item.SiteDomain);
+                Assert.Equal("https://exec.example.org", item.SiteOrigin);
+            });
+
+            var accountUsage = await execAdmin.GetKeyVaultUsageHistoryAsync(new KeyVaultAuditQuery
+            {
+                Category = KeyVaultEntryCategories.WebsiteAccount,
+                SiteOrigin = "https://exec.example.org",
+                EntryId = execSite.EntryId,
+                Status = KeyVaultUsageStatuses.Succeeded
+            });
+            var usageRow = Assert.Single(accountUsage.Items);
+            Assert.Equal(execSite.EntryId, usageRow.EntryId);
             Assert.Equal("exec.example.org", usageRow.SiteDomain);
             Assert.Equal("https://exec.example.org", usageRow.SiteOrigin);
         }

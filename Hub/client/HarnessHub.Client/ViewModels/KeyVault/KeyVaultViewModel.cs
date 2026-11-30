@@ -111,10 +111,21 @@ public sealed record KeyVaultUsageItem(
     string? OutcomeCode,
     bool IsActiveSession,
     DateTimeOffset StartedAt,
-    DateTimeOffset? CompletedAt)
+    DateTimeOffset? CompletedAt,
+    string? SiteOrigin = null,
+    string? SiteDomain = null,
+    string? ProjectName = null,
+    Guid? BranchId = null,
+    string? Note = null)
 {
     public string StatusLabel => Loc.T("KeyVault.UsageStatus." + Status);
     public string TimeLabel => (CompletedAt ?? StartedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+    public string SiteLabel => SiteOrigin ?? SiteDomain ?? string.Empty;
+    public string AgentLabel => AgentDisplayName ?? ConsumerKey ?? string.Empty;
+    public string PurposeLabel => Purpose;
+    public string ProjectLabel => ProjectName is { Length: > 0 } name ? name : BranchId is { } id ? id.ToString("N")[..8] : string.Empty;
+    public string OutcomeLabel => OutcomeCode ?? string.Empty;
+    public string ActiveLabel => IsActiveSession ? Loc.T("KeyVault.UsageStatus.in_use") : StatusLabel;
 }
 
 public sealed record KeyVaultAuditItem(

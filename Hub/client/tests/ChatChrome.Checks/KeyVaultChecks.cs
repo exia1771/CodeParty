@@ -22,11 +22,12 @@ internal static class KeyVaultChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckCatalogAndEditor(screenshots);
         CheckWebsiteStructure(screenshots);
+        CheckWebsiteUsageScopeIsolation();
         CheckConnectionIsolation();
         CheckGatewayMapping();
         CheckSettingsIntegration();
         CheckUnavailable();
-        Console.WriteLine("PASS: Key Vault settings maps shared website accounts by normalized origin, creates/edits/revokes accounts and origin-bound grants, paginates usage, isolates website and credential generation/scope on tenant switch, drops late loads/pages and old save receipts, and clears unsaved credentials on hide while retaining failed retry input");
+        Console.WriteLine("PASS: Key Vault settings maps shared website accounts by normalized origin, creates/edits/approves/revokes accounts and origin-bound grants, switches whole-site/account usage filters, paginates usage, isolates website and credential generation/scope on tenant switch, drops late loads/pages and old scope/account/connection usage receipts, and clears unsaved credentials on hide while retaining failed retry input");
     }
 
     private static void CheckCatalogAndEditor(string? screenshots)
@@ -290,6 +291,112 @@ internal static class KeyVaultChecks
         var unavailable = new KeyVaultWebsiteViewModel();
         Assert(unavailable.IsUnavailable && unavailable.Groups.Count == 0,
             "website accounts were presented as available without a contract source");
+    }
+
+    private static void CheckWebsiteUsageScopeIsolation()
+    {
+        var accountA = new KeyVaultWebsiteAccount(Guid.NewGuid(), "工作", "work@example.com", "https://example.com",
+            KeyVaultStatuses.Active, true, 2, DateTimeOffset.UtcNow);
+        var accountB = new KeyVaultWebsiteAccount(Guid.NewGuid(), "个人", "me@example.com", "https://example.com",
+            KeyVaultStatuses.Active, true, 0, null);
+        var source = new FakeWebsiteSource
+        {
+            Groups = [new KeyVaultWebsiteGroup("example.com", ["https://example.com"], [accountA, accountB])]
+        };
+        var model = new KeyVaultWebsiteViewModel(source);
+        Pump(model.OpenAsync());
+        WaitFor(() => model.Usage.Count == 1, "initial website usage");
+        Assert(model.SelectedAccount?.AccountId == accountA.AccountId && source.UsageCalls.Count == 1
+            && source.UsageCalls[0].EntryId is null && !model.ApproveAccountCommand.CanExecute(null),
+            "the website page did not start with whole-site usage or enabled approval for an active account");
+
+        source.UsageCalls.Clear();
+        source.GateUsage = true;
+        source.UsageNextCursor = "usage-next";
+
+        model.ToggleUsageScopeCommand.Execute(null);
+        Assert(!model.ShowAllSiteUsage && model.Usage.Count == 0 && source.UsageCalls.Count == 1
+            && source.UsageCalls[0].EntryId == accountA.AccountId,
+            "switching to this-account usage did not reset the list and request the account filter");
+        var staleAccount = source.UsageCalls[0];
+
+        model.ToggleUsageScopeCommand.Execute(null);
+        Assert(model.ShowAllSiteUsage && source.UsageCalls.Count == 2 && source.UsageCalls[1].EntryId is null,
+            "switching back to whole-site usage did not request the site filter");
+        var currentSite = source.UsageCalls[1];
+
+        staleAccount.Gate.SetResult(true);
+        Drain();
+        Assert(model.Usage.Count == 0, "a late account-filtered usage reply overwrote the current site scope");
+
+        currentSite.Gate.SetResult(true);
+        WaitFor(() => model.Usage.Count == 1 && model.Usage[0].EntryDisplayName == "site:first", "current site usage page");
+        Assert(model.HasMoreUsage, "the current site usage page did not expose its cursor");
+
+        source.UsageCalls.Clear();
+        var staleMore = model.LoadMoreUsageAsync();
+        Assert(source.UsageCalls.Count == 1 && source.UsageCalls[0] is { EntryId: null, Cursor: "usage-next" },
+            "loading more site usage did not keep the site filter and cursor");
+        var staleMoreCall = source.UsageCalls[0];
+        model.ToggleUsageScopeCommand.Execute(null);
+        Assert(source.UsageCalls.Count == 2 && source.UsageCalls[1].EntryId == accountA.AccountId && model.Usage.Count == 0,
+            "switching to the account filter did not issue a fresh first page");
+        staleMoreCall.Gate.SetResult(true);
+        Pump(staleMore);
+        Assert(model.Usage.Count == 0 && !model.HasMoreUsage,
+            "a late site-filtered page was appended after switching to the account filter");
+        var accountFirst = source.UsageCalls[1];
+        accountFirst.Gate.SetResult(true);
+        WaitFor(() => model.Usage.Count == 1 && model.Usage[0].EntryDisplayName == "account:first", "account usage page");
+
+        source.UsageCalls.Clear();
+        var staleAccountMore = model.LoadMoreUsageAsync();
+        Assert(source.UsageCalls.Count == 1 && source.UsageCalls[0] is { EntryId: not null, Cursor: "usage-next" }
+            && source.UsageCalls[0].EntryId == accountA.AccountId,
+            "loading more account usage did not keep the account filter and cursor");
+        var staleAccountMoreCall = source.UsageCalls[0];
+        model.SelectedAccount = accountB;
+        Assert(model.Usage.Count == 0 && source.UsageCalls.Count == 2 && source.UsageCalls[1].EntryId == accountB.AccountId,
+            "switching accounts did not reset usage or request the new account's usage scope");
+        staleAccountMoreCall.Gate.SetResult(true);
+        Pump(staleAccountMore);
+        Assert(model.Usage.Count == 0, "a late page from the previous account was appended to the new account");
+        var accountBFirst = source.UsageCalls[1];
+        accountBFirst.Gate.SetResult(true);
+        WaitFor(() => model.Usage.Count == 1 && model.Usage[0].EntryDisplayName == "account:first", "new account usage page");
+
+        source.UsageCalls.Clear();
+        var staleTenantMore = model.LoadMoreUsageAsync();
+        Assert(source.UsageCalls.Count == 1, "connection-switch setup did not start a page load");
+        var staleTenantCall = source.UsageCalls[0];
+        source.Generation = 21;
+        source.ScopeIdentity = new object();
+        source.Groups = [new KeyVaultWebsiteGroup("example.com", ["https://example.com"], [accountA, accountB])];
+        model.OnConnectionChanged();
+        WaitFor(() => model.SelectedAccount?.AccountId == accountA.AccountId, "new connection website selection");
+        var newTenantCall = source.UsageCalls[^1];
+        Assert(model.Usage.Count == 0 && newTenantCall.EntryId == accountA.AccountId,
+            "connection change did not reload the new tenant's usage scope");
+        staleTenantCall.Gate.SetResult(true);
+        Pump(staleTenantMore);
+        Assert(model.Usage.Count == 0, "a late page from the previous connection overwrote the new tenant view");
+        newTenantCall.Gate.SetResult(true);
+        WaitFor(() => model.Usage.Count == 1 && model.Usage[0].EntryDisplayName == "account:first", "new tenant usage page");
+
+        source.GateUsage = false;
+        var pending = accountA with { Status = KeyVaultStatuses.PendingApproval, Version = 5 };
+        var approvalSource = new FakeWebsiteSource
+        {
+            Groups = [new KeyVaultWebsiteGroup("example.com", ["https://example.com"], [pending])]
+        };
+        var approvalModel = new KeyVaultWebsiteViewModel(approvalSource);
+        Pump(approvalModel.OpenAsync());
+        Assert(approvalModel.ApproveAccountCommand.CanExecute(null),
+            "a pending website account did not enable the approval command");
+        approvalModel.ApproveAccountCommand.Execute(null);
+        WaitFor(() => approvalSource.ApprovedAccounts.Count == 1, "website approval did not reach the source");
+        Assert(approvalSource.ApprovedAccounts[0] == pending.AccountId,
+            "website approval did not target the selected pending account");
     }
 
     private static void CheckConnectionIsolation()
@@ -579,9 +686,13 @@ internal static class KeyVaultChecks
         public long Generation { get; set; } = 1;
         public object ScopeIdentity { get; set; } = new();
         public TaskCompletionSource<bool>? GetGate { get; set; }
+        public bool GateUsage { get; set; }
+        public string? UsageNextCursor { get; set; }
+        public List<UsageCall> UsageCalls { get; } = [];
         public IReadOnlyList<KeyVaultWebsiteGroup> Groups { get; set; } = [];
         public List<KeyVaultWebsiteAccountDraft> SavedAccounts { get; } = [];
         public List<(Guid EntryId, int Version)> RevokedAccounts { get; } = [];
+        public List<Guid> ApprovedAccounts { get; } = [];
         public List<KeyVaultGrantDraft> SavedGrants { get; } = [];
         public List<KeyVaultGrantItem> RevokedGrants { get; } = [];
         public IReadOnlyList<KeyVaultFriendItem> Friends { get; set; } = [new(Guid.NewGuid(), "合成好友")];
@@ -604,6 +715,12 @@ internal static class KeyVaultChecks
             return Task.CompletedTask;
         }
 
+        public Task ApproveAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken)
+        {
+            ApprovedAccounts.Add(entryId);
+            return Task.CompletedTask;
+        }
+
         public Task<IReadOnlyList<KeyVaultFriendItem>> GetFriendsAsync(CancellationToken cancellationToken) =>
             Task.FromResult(Friends);
 
@@ -620,11 +737,19 @@ internal static class KeyVaultChecks
             return Task.CompletedTask;
         }
 
-        public Task<KeyVaultHistoryPage<KeyVaultUsageItem>> GetUsageAsync(string siteOrigin, string? cursor, CancellationToken cancellationToken) =>
-            Task.FromResult(new KeyVaultHistoryPage<KeyVaultUsageItem>(
-                [new KeyVaultUsageItem(Guid.NewGuid(), Guid.NewGuid(), "网站使用", "username_password", "合成好友", null, "browser_login", "succeeded", null, false, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)],
-                null));
+        public async Task<KeyVaultHistoryPage<KeyVaultUsageItem>> GetUsageAsync(string siteOrigin, Guid? entryId, string? cursor, CancellationToken cancellationToken)
+        {
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var label = $"{(entryId is null ? "site" : "account")}:{cursor ?? "first"}";
+            UsageCalls.Add(new UsageCall(siteOrigin, entryId, cursor, label, gate));
+            if (GateUsage) await gate.Task;
+            return new KeyVaultHistoryPage<KeyVaultUsageItem>(
+                [new KeyVaultUsageItem(Guid.NewGuid(), entryId ?? Guid.NewGuid(), label, "username_password", "合成好友", null, "browser_login", "succeeded", null, false, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)],
+                cursor is null ? UsageNextCursor : null);
+        }
     }
+
+    private sealed record UsageCall(string SiteOrigin, Guid? EntryId, string? Cursor, string Label, TaskCompletionSource<bool> Gate);
 
     private sealed class FakeSource : IKeyVaultSource
     {

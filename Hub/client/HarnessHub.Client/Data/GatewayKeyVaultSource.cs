@@ -245,7 +245,12 @@ internal sealed class GatewayKeyVaultSource(ServiceGateway gateway, Func<Task<Gu
         usage.OutcomeCode,
         usage.IsActiveSession,
         usage.StartedAt,
-        usage.CompletedAt);
+        usage.CompletedAt,
+        usage.SiteOrigin,
+        usage.SiteDomain,
+        usage.ProjectName,
+        usage.BranchId,
+        usage.Note);
 
     private static KeyVaultAuditItem MapAudit(KeyVaultAccessLogView audit) => new(
         audit.AuditId,
