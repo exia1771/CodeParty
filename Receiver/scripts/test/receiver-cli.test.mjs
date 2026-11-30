@@ -502,4 +502,30 @@ test('optional capability probing handles missing vs hoisted root optionalDepend
   const cliCaps = JSON.parse(res.stdout);
   assert.equal(typeof cliCaps.browserPreview.available, 'boolean');
   assert.equal(typeof cliCaps.claudeCode.platformSupported, 'boolean');
+
+  // 4) Contract modules: browserPreviewStatus() and claudeSdkStatus() merged with CLAUDE_BIN
+  const contractRoot = await makeTempRoot(t, 'cp-opt-contract-');
+  const fakeClaudeBin = path.join(contractRoot, 'local-claude');
+  await writeFile(fakeClaudeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await mkdir(path.join(contractRoot, 'common', 'browser-preview'), { recursive: true });
+  await mkdir(path.join(contractRoot, 'claude-code'), { recursive: true });
+  await writeFile(path.join(contractRoot, 'common', 'browser-preview', 'package.json'), JSON.stringify({ dependencies: { 'playwright-core': '1.65.1' } }));
+  await writeFile(path.join(contractRoot, 'claude-code', 'package.json'), JSON.stringify({ dependencies: { '@anthropic-ai/claude-agent-sdk': '0.3.319' } }));
+  await writeFile(path.join(contractRoot, 'common', 'browser-preview.mjs'),
+    `export function browserPreviewStatus() { return { available: false, modulePath: null, reason: 'DEPENDENCY_MISSING' }; }\n`);
+  await writeFile(path.join(contractRoot, 'claude-code', 'dependency-status.mjs'),
+    `export function claudeSdkStatus() { return { available: true, version: '0.3.319', nativeExecutable: null, resolvedFrom: '/global/node_modules/@anthropic-ai/claude-agent-sdk', reason: 'SDK_BINARY_MISSING' }; }\n`);
+
+  const mergedCaps = await inspectOptionalCapabilities({
+    root: contractRoot,
+    env: { CLAUDE_BIN: fakeClaudeBin },
+    platform: 'linux',
+    lang: 'en',
+  });
+  assert.equal(mergedCaps.browserPreview.available, false);
+  assert.match(mergedCaps.browserPreview.hint, /npm i -g playwright-core@1\.65\.1/);
+  assert.equal(mergedCaps.claudeCode.available, true);
+  assert.equal(mergedCaps.claudeCode.mode, 'external-cli');
+  assert.equal(mergedCaps.claudeCode.executable, fakeClaudeBin);
+  assert.equal(mergedCaps.claudeCode.resolvedFrom, '/global/node_modules/@anthropic-ai/claude-agent-sdk');
 });
