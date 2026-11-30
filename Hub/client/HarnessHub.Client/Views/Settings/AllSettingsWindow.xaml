@@ -559,7 +559,7 @@
                         </StackPanel>
 
                         <settings:KeyVaultView x:Name="KeyVaultPanel" DataContext="{Binding KeyVault}" behaviors:Motion.RevealOffsetY="6"
-                                               Visibility="{Binding DataContext.IsKeyVaultCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
+                                               Visibility="{Binding DataContext.AllSettings.IsKeyVaultCategory, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
 
                         <!-- 实验室：实验性功能开关。Decision API 默认关闭并持久化，开启且 Hub 支持时显示 Provider / 预设与群规则入口 -->
                         <StackPanel x:Name="LabPanel" behaviors:Motion.RevealOffsetY="6"

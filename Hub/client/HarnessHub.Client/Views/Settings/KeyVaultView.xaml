@@ -5,7 +5,16 @@
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              xmlns:local="clr-namespace:HarnessHub.Client.Views.Settings"
              FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}">
-    <TabControl x:Name="Sections" Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Border Grid.Row="0" Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,8,10"
+                Visibility="{Binding IsUnavailable, Converter={StaticResource VisibleWhen}}">
+            <TextBlock Text="{Binding UnavailableText}" TextWrapping="Wrap" />
+        </Border>
+        <TabControl Grid.Row="1" x:Name="Sections" Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch">
         <TabControl.Resources>
             <Style TargetType="TabItem">
                 <Setter Property="Template">
@@ -71,11 +80,6 @@
                            TextWrapping="Wrap" />
             </StackPanel>
         </Grid>
-
-        <Border Grid.Row="1" Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
-                Visibility="{Binding IsUnavailable, Converter={StaticResource VisibleWhen}}">
-            <TextBlock Text="{Binding UnavailableText}" TextWrapping="Wrap" />
-        </Border>
 
         <Border Grid.Row="2" Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
                 Visibility="{Binding HasNotice, Converter={StaticResource VisibleWhen}}">
@@ -447,5 +451,6 @@
         </Border>
     </Grid>
         </TabItem>
-    </TabControl>
+        </TabControl>
+    </Grid>
 </UserControl>

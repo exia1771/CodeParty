@@ -533,6 +533,8 @@ public sealed class KeyVaultViewModel : ObservableObject
     private string? auditCursor;
     private long currentGeneration;
     private object? currentScope;
+    private bool currentSupported;
+    private long capabilityEpoch;
 
     public KeyVaultViewModel(IKeyVaultSource? source = null, KeyVaultWebsiteViewModel? websites = null)
     {
@@ -540,6 +542,7 @@ public sealed class KeyVaultViewModel : ObservableObject
         Websites = websites ?? new KeyVaultWebsiteViewModel();
         currentGeneration = source?.Generation ?? 0;
         currentScope = source?.ScopeIdentity;
+        currentSupported = source?.IsSupported == true;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
         NewEntryCommand = new RelayCommand(StartNewEntry, () => IsSupported && !busy);
         EditEntryCommand = new RelayCommand(StartEdit, () => SelectedEntry is not null && !busy);
@@ -646,20 +649,23 @@ public sealed class KeyVaultViewModel : ObservableObject
     {
         var nextGeneration = source?.Generation ?? 0;
         var nextScope = source?.ScopeIdentity;
+        var supported = IsSupported;
+        var supportChanged = supported != currentSupported;
+        currentSupported = supported;
+        if (supportChanged) capabilityEpoch++;
         var changed = nextGeneration != currentGeneration || !ReferenceEquals(nextScope, currentScope);
-        if (changed || !IsSupported)
-        {
-            currentGeneration = nextGeneration;
-            currentScope = nextScope;
-        }
-        else
+        if (!changed && !supportChanged)
         {
             OnPropertyChanged(nameof(IsSupported));
             OnPropertyChanged(nameof(IsUnavailable));
+            // 老 Hub 可只变化网站账号能力，普通凭据代次不变时也要把刷新传到网站页。
+            Websites.OnConnectionChanged();
             if (opened && snapshot is null) _ = RefreshAsync();
             return;
         }
 
+        currentGeneration = nextGeneration;
+        currentScope = nextScope;
         snapshot = null;
         Entries.Clear();
         ActiveSessions.Clear();
@@ -672,7 +678,7 @@ public sealed class KeyVaultViewModel : ObservableObject
         GrantEditor = null;
         Notice = null;
         IsBusy = false;
-        StatusText = IsSupported ? string.Empty : Loc.T("KeyVault.Unavailable.Default");
+        StatusText = supported ? string.Empty : Loc.T("KeyVault.Unavailable.Default");
         OnPropertyChanged(nameof(IsSupported));
         OnPropertyChanged(nameof(IsUnavailable));
         OnPropertyChanged(nameof(UnavailableText));
@@ -687,16 +693,20 @@ public sealed class KeyVaultViewModel : ObservableObject
         OnPropertyChanged(nameof(HasMoreAudit));
 
         Websites.OnConnectionChanged();
-        if (IsSupported && opened) _ = RefreshAsync();
+        if (supported && opened) _ = RefreshAsync();
     }
 
-    private bool IsCurrent(long generation, object? scope) =>
-        source is not null && generation == source.Generation && ReferenceEquals(scope, source.ScopeIdentity);
+    private readonly record struct ConnectionStamp(long Generation, long CapabilityEpoch);
+
+    private ConnectionStamp CurrentStamp() => new(source?.Generation ?? 0, capabilityEpoch);
+
+    private bool IsCurrent(ConnectionStamp stamp, object? scope) =>
+        source is not null && stamp == CurrentStamp() && ReferenceEquals(scope, source.ScopeIdentity);
 
     internal async Task LoadMoreUsageAsync()
     {
         if (source is null || usageCursor is not { } cursor) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         try
@@ -721,7 +731,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task LoadMoreAuditAsync()
     {
         if (source is null || auditCursor is not { } cursor) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         try
@@ -751,7 +761,7 @@ public sealed class KeyVaultViewModel : ObservableObject
             return;
         }
 
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         Notice = null;
@@ -876,7 +886,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task SaveGrantAsync()
     {
         if (source is null || GrantEditor is not { } editor || !editor.TryBuildDraft(out var draft)) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         editor.IsSaving = true;
         Notice = null;
@@ -901,7 +911,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task SaveEntryAsync()
     {
         if (source is null || Editor is not { } editor || !editor.TryBuildDraft(out var draft)) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         editor.IsSaving = true;
         Notice = null;
@@ -930,7 +940,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task ApproveAsync()
     {
         if (source is null || SelectedEntry is not { } entry) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         try
@@ -952,7 +962,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task RevokeAsync()
     {
         if (source is null || SelectedEntry is not { } entry) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
         try
@@ -974,7 +984,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task RevokeGrantAsync(KeyVaultGrantItem grant)
     {
         if (source is null) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         try
         {
@@ -991,7 +1001,7 @@ public sealed class KeyVaultViewModel : ObservableObject
     internal async Task RevokeLeaseAsync(KeyVaultUsageItem usage)
     {
         if (source is null) return;
-        var generation = source.Generation;
+        var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         try
         {
