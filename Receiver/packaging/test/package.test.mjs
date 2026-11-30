@@ -39,10 +39,16 @@ function installGlobal(prefix) {
   return installed;
 }
 
+// cmd.exe /s strips the outer quote pair, so wrap the complete line once and quote each token
+// inside it. This is the form that survives paths with spaces and keeps arguments separate.
+function windowsCommandLine(executable, args) {
+  const quote = value => (/[\s"&|<>^]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value);
+  return `"${[quote(executable), ...args.map(quote)].join(' ')}"`;
+}
+
 function runGlobalBin(args, options = {}) {
   if (process.platform !== 'win32') return spawnSync(globalBin(samePrefix), args, { cwd: temporary, encoding: 'utf8', env: cleanEnv, ...options });
-  const command = `"${globalBin(samePrefix)}" ${args.map(arg => `"${arg}"`).join(' ')}`;
-  return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], {
+  return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', windowsCommandLine(globalBin(samePrefix), args)], {
     cwd: temporary, encoding: 'utf8', env: cleanEnv, windowsVerbatimArguments: true, ...options,
   });
 }
@@ -51,8 +57,7 @@ function spawnGlobalBin(args, env) {
   if (process.platform !== 'win32') {
     return spawn(globalBin(samePrefix), args, { cwd: temporary, env, stdio: ['ignore', 'pipe', 'pipe'] });
   }
-  const command = `"${globalBin(samePrefix)}" ${args.map(arg => `"${arg}"`).join(' ')}`;
-  return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], {
+  return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', windowsCommandLine(globalBin(samePrefix), args)], {
     cwd: temporary, env, stdio: ['ignore', 'pipe', 'pipe'], windowsVerbatimArguments: true,
   });
 }
@@ -191,8 +196,12 @@ test('installing the tarball produces a standalone Receiver tree', () => {
 });
 
 test('npm install -g uses the real global prefix layout', () => {
-  assert.equal(path.dirname(path.dirname(installed)), globalRoot(samePrefix));
-  assert.ok(!existsSync(path.join(samePrefix, 'node_modules', '@codeparty', 'receiver')), 'package used a local install layout');
+  assert.equal(path.resolve(path.dirname(path.dirname(installed))), path.resolve(globalRoot(samePrefix)));
+  // On Windows the global root itself is <prefix>/node_modules, so it is indistinguishable from
+  // a local prefix; only POSIX has a separate lib/node_modules layout to reject.
+  if (process.platform !== 'win32') {
+    assert.ok(!existsSync(path.join(samePrefix, 'node_modules', '@codeparty', 'receiver')), 'package used a local install layout');
+  }
   if (existsSync(path.join(installed, ENTRY))) assert.ok(existsSync(installedBin), 'npm did not create the global command shim');
 });
 
