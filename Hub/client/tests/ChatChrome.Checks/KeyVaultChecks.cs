@@ -871,8 +871,10 @@ internal static class KeyVaultChecks
             Drain();
             Assert(keyVault.Editor is null, "closing the settings window did not clear the Key Vault draft");
 
-            window = new AllSettingsWindow(shell, _ => { }) { Width = 560, Height = 620, ShowActivated = false, ShowInTaskbar = false };
+            window = new AllSettingsWindow(shell, _ => { }) { Height = 620, ShowActivated = false, ShowInTaskbar = false };
             window.Show();
+            window.Width = 560;
+            Drain();
             Drain();
             var narrowPanel = (KeyVaultView)window.FindName("KeyVaultPanel");
             Assert(narrowPanel.Visibility == Visibility.Visible && narrowPanel.ActualWidth > 0,
