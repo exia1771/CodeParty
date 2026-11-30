@@ -39,6 +39,8 @@ export class TenantRegistry {
    *   rootToken: string,
    *   platform?: NodeJS.Platform,
    *   securityBackend?: ReturnType<typeof resolveSecurityBackend>,
+   *   windowsBackendAvailable?: boolean,
+   *   windowsOptions?: Parameters<typeof resolveSecurityBackend>[0]['windowsOptions'],
    * }} options
    */
   constructor(options) {
@@ -52,6 +54,8 @@ export class TenantRegistry {
     this.#securityOptions = Object.freeze({
       platform: options.platform,
       securityBackend: options.securityBackend,
+      windowsBackendAvailable: options.windowsBackendAvailable,
+      windowsOptions: options.windowsOptions,
     });
     this.#securityBackend = resolveSecurityBackend(this.#securityOptions);
     if (!this.#securityBackend.supported) {
@@ -257,6 +261,7 @@ export class TenantRegistry {
       throw new Error('Tenant registry version or size is invalid.');
     }
 
+    const candidates = [];
     const seenClients = new Set();
     for (const rawRecord of parsed.tenants) {
       const tenantId = normalizeGuidD(rawRecord?.tenant_id);
@@ -270,7 +275,7 @@ export class TenantRegistry {
         !tenantId ||
         !clientId ||
         seenClients.has(clientId) ||
-        this.#tenants.has(tenantId) ||
+        candidates.some((c) => c.tenant_id === tenantId) ||
         name.length === 0 ||
         name.length > 80 ||
         hasControlChars(name) ||
@@ -286,18 +291,51 @@ export class TenantRegistry {
       const normalizedCreatedAt = formatUtcTimestamp(parseUtcTimestamp(createdAt));
       seenClients.add(clientId);
 
-      const tenant = Object.freeze({
+      candidates.push(Object.freeze({
         tenant_id: tenantId,
         client_id: clientId,
         name,
         token_hash: tokenHash.toLowerCase(),
         enrollment_key_hash: enrollmentKeyHash.toLowerCase(),
         created_at: normalizedCreatedAt,
-      });
-
-      this.readToken(tenant);
-      this.#tenants.set(tenantId, tenant);
+      }));
     }
+
+    for (const tenant of candidates) {
+      if (!fs.existsSync(this.tokenFileFor(tenant))) {
+        throw new Error('A tenant credential file is missing.');
+      }
+    }
+
+    if (typeof this.#securityBackend.validatePrivateFilesBatch === 'function') {
+      this.#securityBackend.validatePrivateFilesBatch(candidates.map((t) => this.tokenFileFor(t)));
+    }
+
+    for (const tenant of candidates) {
+      if (typeof this.#securityBackend.validatePrivateFilesBatch === 'function') {
+        this.#readVerifiedTokenContent(tenant);
+      } else {
+        this.readToken(tenant);
+      }
+      this.#tenants.set(tenant.tenant_id, tenant);
+    }
+  }
+
+  #readVerifiedTokenContent(tenant) {
+    const tokenPath = this.tokenFileFor(tenant);
+    const stat = fs.lstatSync(tokenPath);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 260) {
+      throw new Error('The desktop credential file is invalid.');
+    }
+    const token = fs.readFileSync(tokenPath, 'utf8').trim();
+    if (token.length < 64 || token.length > 256 || /\s/.test(token)) {
+      throw new Error('A tenant credential file does not match its registry entry.');
+    }
+    const tokenTenant = tryReadTenantToken(token, 'hht');
+    if (tokenTenant !== tenant.tenant_id || !timingSafeHashMatch(token, tenant.token_hash)) {
+      throw new Error('A tenant credential file does not match its registry entry.');
+    }
+    return token;
   }
 
   async #withGate(fn) {

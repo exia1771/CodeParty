@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -36,31 +37,31 @@ function syntheticEnrollmentKey(seed = 'k') {
   return `${seed.repeat(8)}-${crypto.randomBytes(16).toString('hex')}`;
 }
 
-test('Windows credential & private directory security boundary fails closed without NTFS DACL verification', async () => {
+test('Windows credential & private directory security boundary fails closed when NTFS DACL backend is unavailable or rejects weak ACLs', async () => {
   await withTempDir((tmp) => {
-    const winBackend = resolveSecurityBackend({ platform: 'win32' });
-    assert.equal(winBackend.supported, false);
-    assert.equal(winBackend, UNSUPPORTED_WINDOWS_SECURITY_BACKEND);
-    assert.equal(PLATFORM_CAPABILITIES.supportsWindowsDacl, false);
+    const winDisabled = resolveSecurityBackend({ platform: 'win32', windowsBackendAvailable: false });
+    assert.equal(winDisabled.supported, false);
+    assert.equal(winDisabled, UNSUPPORTED_WINDOWS_SECURITY_BACKEND);
+    assert.equal(PLATFORM_CAPABILITIES.supportsWindowsDacl, true);
 
     const credDir = path.join(tmp, 'win-protected');
     const tokenPath = path.join(credDir, 'desktop-access-token');
     const regFile = path.join(credDir, 'tenants.json');
 
     assert.throws(
-      () => ensurePrivateDirectory(credDir, { platform: 'win32' }),
+      () => ensurePrivateDirectory(credDir, { platform: 'win32', windowsBackendAvailable: false }),
       (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
     );
     assert.throws(
-      () => validatePrivateFilePermissions(tokenPath, { platform: 'win32' }),
+      () => validatePrivateFilePermissions(tokenPath, { platform: 'win32', windowsBackendAvailable: false }),
       (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
     );
     assert.throws(
-      () => readOrCreateDesktopToken(tokenPath, null, { platform: 'win32' }),
+      () => readOrCreateDesktopToken(tokenPath, null, { platform: 'win32', windowsBackendAvailable: false }),
       (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
     );
     assert.throws(
-      () => writeProtectedFile(regFile, '{"version":1}', { platform: 'win32' }),
+      () => writeProtectedFile(regFile, '{"version":1}', { platform: 'win32', windowsBackendAvailable: false }),
       (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
     );
     assert.throws(
@@ -68,6 +69,7 @@ test('Windows credential & private directory security boundary fails closed with
         dataDirectory: credDir,
         rootToken: crypto.randomBytes(32).toString('hex'),
         platform: 'win32',
+        windowsBackendAvailable: false,
       }),
       (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
     );
@@ -106,7 +108,7 @@ test('Windows credential & private directory security boundary fails closed with
 
 test(
   'ensurePrivateDirectory, desktop token files, and token helpers enforce POSIX security invariants',
-  { skip: process.platform === 'win32' ? 'Requires verified Windows NTFS ACL backend before Windows execution' : false },
+  { skip: process.platform === 'win32' ? 'POSIX mode bits test (Windows NTFS DACL covered in windows-security.test.mjs)' : false },
   () => withTempDir((tmp) => {
     assert.equal(resolveSecurityBackend(), POSIX_SECURITY_BACKEND);
 
@@ -156,7 +158,6 @@ test(
 
 test(
   'TenantRegistry persists isolated tenants, enforces idempotent proof, leaves legacy DB untouched, and enforces max capacity',
-  { skip: process.platform === 'win32' ? 'Requires verified Windows NTFS ACL backend before Windows execution' : false },
   async () => {
     await withTempDir(async (tmp) => {
       const rootDir = path.join(tmp, 'gateway-root');
@@ -262,6 +263,91 @@ test(
       assert.equal(diskJson.tenants.length, MAX_TENANTS);
       assert.match(diskJson.tenants[0].created_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
       assert.deepEqual(fs.readFileSync(legacyDbPath), sentinelBytes);
+    });
+  },
+);
+
+test(
+  'TenantRegistry multiple updates and legacy unprotected file migration enforce fail-closed security',
+  async () => {
+    await withTempDir(async (tmp) => {
+      const rootDir = path.join(tmp, 'migration-root');
+      ensurePrivateDirectory(rootDir);
+
+      // 1. Multiple sequential enrollments update tenants.json atomically and preserve readable protected state.
+      const rootToken = crypto.randomBytes(32).toString('hex');
+      const registry = new TenantRegistry({ dataDirectory: rootDir, rootToken });
+      const enrolled = [];
+      for (let i = 0; i < 3; i += 1) {
+        enrolled.push(await registry.enroll({
+          client_id: crypto.randomUUID(),
+          client_name: `Update Tenant ${i + 1}`,
+          enrollment_key: syntheticEnrollmentKey(`u${i}`),
+        }, rootToken));
+      }
+      validatePrivateFilePermissions(path.join(rootDir, 'tenants.json'));
+      const leftRootEntries = fs.readdirSync(rootDir).filter((name) => name.endsWith('.tmp') || name.endsWith('.bak'));
+      assert.deepEqual(leftRootEntries, []);
+
+      const reopened = new TenantRegistry({ dataDirectory: rootDir, rootToken });
+      assert.equal(reopened.snapshot().length, 3);
+      for (const t of enrolled) {
+        assert.equal(reopened.find(t.tenant_id)?.name, t.name);
+      }
+
+      // 2. Old/unprotected file: fail-closed when migration cannot guarantee ACL, tightens ACL on protected write.
+      const legacyFile = path.join(rootDir, 'legacy-secret.txt');
+      fs.writeFileSync(legacyFile, 'legacy-unprotected-v1', 'utf8');
+      if (process.platform !== 'win32') {
+        fs.chmodSync(legacyFile, 0o644);
+        assert.throws(() => validatePrivateFilePermissions(legacyFile), /must not be readable by other users/);
+      } else {
+        execFileSync('icacls.exe', [legacyFile, '/grant', '*S-1-5-32-545:(R)'], { stdio: 'ignore' });
+        assert.throws(
+          () => validatePrivateFilePermissions(legacyFile),
+          (err) => err instanceof TenantRuntimeError && err.code === 'CREDENTIAL_PROTECTION_FAILED',
+        );
+      }
+
+      // Simulated failed migration must leave legacy content intact with zero temp/backup leftovers.
+      assert.throws(
+        () => writeProtectedFile(legacyFile, 'new-secret-must-not-replace', {
+          platform: 'win32',
+          windowsOptions: {
+            runner() {
+              throw Object.assign(new Error('fail'), { stderr: 'WINSEC_BROAD_ACL: simulated rollback' });
+            },
+          },
+        }),
+        (err) => err instanceof TenantRuntimeError && err.code === 'CREDENTIAL_PROTECTION_FAILED',
+      );
+      assert.equal(fs.readFileSync(legacyFile, 'utf8'), 'legacy-unprotected-v1');
+
+      // Real protected overwrite migrates old file cleanly and tightens permissions.
+      writeProtectedFile(legacyFile, 'migrated-protected-v2');
+      assert.equal(fs.readFileSync(legacyFile, 'utf8'), 'migrated-protected-v2');
+      validatePrivateFilePermissions(legacyFile);
+      if (process.platform !== 'win32') {
+        assert.equal(fs.statSync(legacyFile).mode & 0o066, 0);
+      }
+      const leftoverMigrationFiles = fs.readdirSync(rootDir).filter((name) => name.includes('legacy-secret.txt.'));
+      assert.deepEqual(leftoverMigrationFiles, []);
+
+      // 3. Unprotected legacy tenants.json in an ordinary directory must be rejected until migrated via writeProtectedFile.
+      const legacyRegDir = path.join(tmp, 'legacy-reg-dir');
+      fs.mkdirSync(legacyRegDir);
+      const legacyRegPath = path.join(legacyRegDir, 'tenants.json');
+      fs.writeFileSync(legacyRegPath, '{"version":1,"tenants":[]}', 'utf8');
+      if (process.platform !== 'win32') {
+        fs.chmodSync(legacyRegPath, 0o644);
+      } else {
+        execFileSync('icacls.exe', [legacyRegPath, '/grant', '*S-1-5-32-545:(R)'], { stdio: 'ignore' });
+      }
+      assert.throws(() => new TenantRegistry({ dataDirectory: legacyRegDir, rootToken }));
+      writeProtectedFile(legacyRegPath, '{"version":1,"tenants":[]}');
+      const migratedRegistry = new TenantRegistry({ dataDirectory: legacyRegDir, rootToken });
+      assert.deepEqual(migratedRegistry.snapshot(), []);
+      validatePrivateFilePermissions(legacyRegPath);
     });
   },
 );
