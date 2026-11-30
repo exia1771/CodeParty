@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import { getAppliedMigrations } from '../../src/storage/migrations/index.mjs';
 import { startStorageWorkerHost } from '../../src/storage/runtime/index.mjs';
 
@@ -118,8 +117,5 @@ async function main() {
 
 main().catch((err) => {
   process.stderr.write(`storage-test-worker fatal: ${err?.code ?? ''} ${err?.message ?? err}\n`);
-  if (fs.existsSync('/dev/null') && err?.code === 'WINDOWS_ACL_UNSUPPORTED') {
-    process.exit(3);
-  }
   process.exit(1);
 });

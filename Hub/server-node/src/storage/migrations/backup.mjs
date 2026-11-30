@@ -184,13 +184,29 @@ function rollbackMovedPairs(movedPairs) {
   }
 }
 
+function assertOperationNotAborted(signal, operation) {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof Error) {
+    throw signal.reason;
+  }
+  throw new MigrationError(
+    MIGRATION_ERROR_CODES.RestoreFailed,
+    `${operation} aborted before commit.`,
+    { details: { operation, reason: signal.reason ?? null } },
+  );
+}
+
 /**
  * Create a consistent online backup copy of a SQLite database using `node:sqlite`'s `backup()`,
  * verifying the resulting backup file before atomically renaming it into place.
  *
  * @param {string} sourcePath
  * @param {string} destinationPath
- * @param {{ busyTimeoutMs?: number }} [options]
+ * @param {{
+ *   busyTimeoutMs?: number,
+ *   signal?: AbortSignal | null,
+ *   beforeCommit?: (ctx: { sourcePath: string, destinationPath: string, stagedPath: string, totalPages: number }) => Promise<void> | void,
+ * }} [options]
  * @returns {Promise<{ sourcePath: string, destinationPath: string, totalPages: number }>}
  */
 export async function createDatabaseBackup(sourcePath, destinationPath, options = {}) {
@@ -198,6 +214,7 @@ export async function createDatabaseBackup(sourcePath, destinationPath, options 
   const resolvedDest = assertFilePath(destinationPath, 'destinationPath');
   const busyTimeoutMs = options.busyTimeoutMs ?? 5000;
 
+  assertOperationNotAborted(options.signal, 'Database backup');
   assertValidRegularFileTarget(resolvedSource, 'sourcePath', { mustExist: true });
   assertValidRegularFileTarget(resolvedDest, 'destinationPath', { mustExist: false });
   assertDistinctDatabasePaths(resolvedSource, resolvedDest, 'sourcePath', 'destinationPath');
@@ -209,6 +226,16 @@ export async function createDatabaseBackup(sourcePath, destinationPath, options 
   try {
     const totalPages = await backup(source, tempPath);
     verifyDatabaseBackup(tempPath, { busyTimeoutMs });
+    assertOperationNotAborted(options.signal, 'Database backup');
+    if (typeof options.beforeCommit === 'function') {
+      await options.beforeCommit({
+        sourcePath: resolvedSource,
+        destinationPath: resolvedDest,
+        stagedPath: tempPath,
+        totalPages,
+      });
+    }
+    assertOperationNotAborted(options.signal, 'Database backup');
     fs.renameSync(tempPath, resolvedDest);
     return {
       sourcePath: resolvedSource,
@@ -358,7 +385,12 @@ function assertExclusiveTargetOffline(resolvedTarget, exclusiveLockTimeoutMs) {
  *
  * @param {string} backupPath
  * @param {string} targetPath
- * @param {{ busyTimeoutMs?: number, exclusiveLockTimeoutMs?: number }} [options]
+ * @param {{
+ *   busyTimeoutMs?: number,
+ *   exclusiveLockTimeoutMs?: number,
+ *   signal?: AbortSignal | null,
+ *   beforeSwap?: (ctx: { backupPath: string, targetPath: string, stagedPath: string, totalPages: number }) => Promise<void> | void,
+ * }} [options]
  * @returns {Promise<{ backupPath: string, targetPath: string, totalPages: number }>}
  */
 export async function restoreDatabaseBackup(backupPath, targetPath, options = {}) {
@@ -368,6 +400,7 @@ export async function restoreDatabaseBackup(backupPath, targetPath, options = {}
   const exclusiveLockTimeoutMs = options.exclusiveLockTimeoutMs ?? 0;
 
   // Stage 1: Validate paths and verify backup before touching any target files.
+  assertOperationNotAborted(options.signal, 'Database restore');
   assertValidRegularFileTarget(resolvedBackup, 'backupPath', { mustExist: true });
   assertValidRegularFileTarget(resolvedTarget, 'targetPath', { mustExist: false });
   assertDistinctDatabasePaths(resolvedBackup, resolvedTarget, 'backupPath', 'targetPath');
@@ -376,6 +409,7 @@ export async function restoreDatabaseBackup(backupPath, targetPath, options = {}
   fs.mkdirSync(path.dirname(resolvedTarget), { recursive: true });
 
   // Stage 2: Refuse restore if target is currently locked / active.
+  assertOperationNotAborted(options.signal, 'Database restore');
   assertExclusiveTargetOffline(resolvedTarget, exclusiveLockTimeoutMs);
 
   // Stage 3: Materialize and verify a standalone staged database from the backup.
@@ -407,6 +441,23 @@ export async function restoreDatabaseBackup(backupPath, targetPath, options = {}
       `Staged restore copy failed integrity verification: ${error instanceof Error ? error.message : String(error)}`,
       { cause: error, details: { backupPath: resolvedBackup, targetPath: resolvedTarget } },
     );
+  }
+
+  // Re-verify caller lock/abort guard AFTER async staging and BEFORE touching target files.
+  try {
+    assertOperationNotAborted(options.signal, 'Database restore');
+    if (typeof options.beforeSwap === 'function') {
+      await options.beforeSwap({
+        backupPath: resolvedBackup,
+        targetPath: resolvedTarget,
+        stagedPath,
+        totalPages,
+      });
+    }
+    assertOperationNotAborted(options.signal, 'Database restore');
+  } catch (error) {
+    cleanupUnlinkedTemp(stagedPath);
+    throw error;
   }
 
   // Stage 4: Reversible swap — move existing target + sidecars to rollback staging rather than deleting them.

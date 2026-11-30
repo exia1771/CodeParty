@@ -11,6 +11,8 @@ import {
   TenantRuntimeError,
   TenantWorkers,
   acquireInstanceLock,
+  createDesktopTenantToken,
+  writeProtectedFile,
 } from '../../src/tenant/index.mjs';
 import { pinnedWorkerGet } from '../../src/tenant/worker-transport.mjs';
 import {
@@ -425,6 +427,194 @@ test(
         }
         const postFailLock = await acquireInstanceLock(tenantDir, { role: 'maintenance' });
         await postFailLock.release();
+      } finally {
+        await workers.stopAll();
+      }
+    });
+  },
+);
+
+test(
+  'restoreTenantDatabase and backupTenantDatabase re-verify exclusive lock right before swap/publish (Stage 3->4 guard)',
+  { skip: windowsCredSkip },
+  async () => {
+    await withTempGateway(async ({ dir, rootToken, registry }) => {
+      const tenant = await enrollTenant(registry, rootToken, 'MaintLockGuardTenant');
+      const tenantDir = registry.directoryFor(tenant);
+      const dbPath = path.join(tenantDir, 'harnesshub.db');
+      const extBackupDir = path.join(tmpRootBackupDir(dir), 'lock-guard-backups');
+      const goodBackupPath = path.join(extBackupDir, 'good-backup.db');
+      const abortedBackupPath = path.join(extBackupDir, 'aborted-publish.db');
+
+      // Seed valid backup and subsequent live row while gateway lock is held.
+      const gatewayLockDir1 = path.join(dir, 'gateway-lock-1');
+      const gatewayLock1 = await acquireInstanceLock(gatewayLockDir1, { role: 'gateway' });
+      const workers1 = new TenantWorkers({
+        registry,
+        workerEntryPath: testWorkerEntryPath,
+        gatewayLock: gatewayLock1,
+        readyTimeoutMs: 8000,
+        gracefulStopMs: 3000,
+        finalKillMs: 1000,
+      });
+
+      try {
+        const w1 = await workers1.getWorker(tenant);
+        assert.equal((await pinnedWorkerGet(w1, '/_test/write-team?name=BeforeBackupRow')).statusCode, 200);
+        await backupTenantDatabase({ registry, workers: workers1, tenant, destinationPath: goodBackupPath });
+
+        const w2 = await workers1.getWorker(tenant);
+        assert.equal((await pinnedWorkerGet(w2, '/_test/write-team?name=PostBackupLiveRow')).statusCode, 200);
+        await workers1.stopTenant(tenant.tenant_id);
+
+        // Losing gatewayLock right inside beforeSwap AFTER Stage 3 staging must abort restore cleanly.
+        await assert.rejects(
+          () => restoreTenantDatabase({
+            registry,
+            workers: workers1,
+            tenant,
+            backupPath: goodBackupPath,
+            beforeSwap: async ({ stagedPath }) => {
+              assert.equal(fs.existsSync(stagedPath), true);
+              process.kill(gatewayLock1.holderPid, 'SIGKILL');
+              await new Promise((r) => gatewayLock1.signal.addEventListener('abort', r, { once: true }));
+            },
+          }),
+          (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCK_LOST',
+        );
+
+        assert.deepEqual(
+          fs.readdirSync(tenantDir).filter((n) => n.includes('.restore-stage-') || n.includes('.pre-restore-')),
+          [],
+        );
+        const liveCheck = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          const teamNames = liveCheck.prepare('SELECT name FROM teams ORDER BY name ASC').all().map((r) => r.name);
+          assert.deepEqual(teamNames, ['BeforeBackupRow', 'PostBackupLiveRow']);
+        } finally {
+          liveCheck.close();
+        }
+      } finally {
+        await workers1.stopAll();
+        await gatewayLock1.release().catch(() => {});
+      }
+
+      // Now test backupTenantDatabase losing lock right inside beforePublish before exposing destinationPath.
+      const gatewayLockDir2 = path.join(dir, 'gateway-lock-2');
+      const gatewayLock2 = await acquireInstanceLock(gatewayLockDir2, { role: 'gateway' });
+      const workers2 = new TenantWorkers({
+        registry,
+        workerEntryPath: testWorkerEntryPath,
+        gatewayLock: gatewayLock2,
+        readyTimeoutMs: 8000,
+        gracefulStopMs: 3000,
+        finalKillMs: 1000,
+      });
+
+      try {
+        await assert.rejects(
+          () => backupTenantDatabase({
+            registry,
+            workers: workers2,
+            tenant,
+            destinationPath: abortedBackupPath,
+            beforePublish: async ({ stagedPath }) => {
+              assert.equal(fs.existsSync(stagedPath), true);
+              process.kill(gatewayLock2.holderPid, 'SIGKILL');
+              await new Promise((r) => gatewayLock2.signal.addEventListener('abort', r, { once: true }));
+            },
+          }),
+          (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCK_LOST',
+        );
+
+        assert.equal(fs.existsSync(abortedBackupPath), false);
+        assert.deepEqual(
+          fs.readdirSync(extBackupDir).filter((n) => n.includes('.maint-stage-')),
+          [],
+        );
+      } finally {
+        await workers2.stopAll();
+        await gatewayLock2.release().catch(() => {});
+      }
+    });
+  },
+);
+
+test(
+  'Real child worker refuses startup when desktop-access-token is missing or mismatched without creating credentials or DB',
+  { skip: windowsCredSkip },
+  async () => {
+    await withTempGateway(async ({ rootToken, registry }) => {
+      const tenant = await enrollTenant(registry, rootToken, 'CredPreconditionChild');
+      const tenantDir = registry.directoryFor(tenant);
+      const tokenFile = registry.tokenFileFor(tenant);
+      const dbPath = path.join(tenantDir, 'harnesshub.db');
+
+      const workers = new TenantWorkers({
+        registry,
+        workerEntryPath: testWorkerEntryPath,
+        readyTimeoutMs: 3000,
+        gracefulStopMs: 1000,
+        finalKillMs: 500,
+      });
+
+      try {
+        // Case 1: missing credential file must fail closed without creating tokenFile or DB.
+        fs.unlinkSync(tokenFile);
+        await assert.rejects(() => workers.getWorker(tenant));
+        assert.equal(fs.existsSync(tokenFile), false);
+        assert.equal(fs.existsSync(dbPath), false);
+
+        // Case 2: mismatched tenant hht token must fail closed without overwriting tokenFile or creating DB.
+        const wrongToken = createDesktopTenantToken(crypto.randomUUID());
+        writeProtectedFile(tokenFile, wrongToken);
+        await assert.rejects(() => workers.getWorker(tenant));
+        assert.equal(fs.readFileSync(tokenFile, 'utf8'), wrongToken);
+        assert.equal(fs.existsSync(dbPath), false);
+      } finally {
+        await workers.stopAll();
+      }
+    });
+  },
+);
+
+test(
+  'Aborting or stopping real child worker during startup converges cleanly and releases server-instance.lock',
+  { skip: windowsCredSkip },
+  async () => {
+    await withTempGateway(async ({ rootToken, registry }) => {
+      const tenant = await enrollTenant(registry, rootToken, 'AbortStartupChild');
+      const tenantDir = registry.directoryFor(tenant);
+
+      const workers = new TenantWorkers({
+        registry,
+        workerEntryPath: testWorkerEntryPath,
+        readyTimeoutMs: 8000,
+        gracefulStopMs: 1500,
+        finalKillMs: 500,
+      });
+
+      try {
+        const ac = new AbortController();
+        const startPromise = workers.getWorker(tenant, { signal: ac.signal });
+        setTimeout(() => ac.abort(new Error('abort child startup cleanly')), 15);
+        await assert.rejects(() => startPromise);
+        assert.equal(workers.peekWorker(tenant.tenant_id), null);
+
+        const postAbortLock = await acquireInstanceLock(tenantDir, { role: 'maintenance' });
+        await postAbortLock.release();
+
+        // Concurrent stopTenant serializes cleanly through the per-tenant slot gate and stops any started worker.
+        const startPromise2 = workers.getWorker(tenant);
+        const stopPromise = workers.stopTenant(tenant.tenant_id);
+        await Promise.all([
+          startPromise2.catch(() => null),
+          stopPromise,
+        ]);
+        assert.equal(workers.peekWorker(tenant.tenant_id), null);
+
+        const postStopLock = await acquireInstanceLock(tenantDir, { role: 'maintenance' });
+        await postStopLock.release();
       } finally {
         await workers.stopAll();
       }

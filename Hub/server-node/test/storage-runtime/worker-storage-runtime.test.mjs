@@ -7,11 +7,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { TENANT_PROTOCOL } from '../../src/contracts/constants.mjs';
 import {
   INSTANCE_LOCK_FILE,
   POSIX_SECURITY_BACKEND,
   TenantRuntimeError,
   acquireInstanceLock,
+  createDesktopTenantToken,
+  createEphemeralWorkerCertificate,
+  findAvailableLoopbackPort,
+  writeProtectedFile,
 } from '../../src/tenant/index.mjs';
 import {
   LATEST_MIGRATION_ID,
@@ -26,7 +31,12 @@ import {
   WorkerStorageRuntime,
   assertIsolatedBackupPath,
   resolveTenantDatabasePath,
+  startStorageWorkerHost,
 } from '../../src/storage/runtime/index.mjs';
+
+const windowsHostCredSkip = process.platform === 'win32'
+  ? 'Requires verified Windows NTFS ACL backend before testing ACL-protected host token files'
+  : false;
 
 const runtimeIndexUrl = new URL('../../src/storage/runtime/index.mjs', import.meta.url).href;
 const tenantIndexUrl = new URL('../../src/tenant/index.mjs', import.meta.url).href;
@@ -647,3 +657,416 @@ test('OS-locked child process and WorkerStorageRuntime coordinate isolation acro
     }
   });
 });
+
+test('WorkerStorageRuntime startup failure rollback aborts safely when lock is lost before swap', async () => {
+    await withTempDir(async (tmp) => {
+      const dataDir = path.join(tmp, 'tenant-rollback-lock-loss');
+      const dbPath = resolveTenantDatabasePath(dataDir);
+      const backupPath = path.join(tmp, 'backups', 'pre-upgrade.db');
+      const tenantId = crypto.randomUUID();
+      const { lock, simulateLoss } = await createControllableLock(dataDir, 'tenant-worker', tenantId);
+      const seed = await seedLegacyCSharpLikeDb(dbPath, '20261107080611_AddReceiverQuotas');
+
+      let intercepted = false;
+      const runtime = new WorkerStorageRuntime({
+        dataDir,
+        tenantId,
+        instanceLock: lock,
+        acquireLock: false,
+        securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+        backupBeforeUpgrade: true,
+        rollbackOnFailure: true,
+        backupPath,
+        openDatabase: (target, opts) => {
+          const db = new DatabaseSync(target, opts);
+          if (!opts?.readOnly && !intercepted) {
+            const origPrepare = db.prepare.bind(db);
+            db.prepare = (sql, ...rest) => {
+              if (!intercepted && typeof sql === 'string' && sql.includes('__EFMigrationsHistory') && /INSERT/i.test(sql)) {
+                intercepted = true;
+                simulateLoss();
+                throw new Error('simulated upgrade failure after lock loss');
+              }
+              return origPrepare(sql, ...rest);
+            };
+          }
+          return db;
+        },
+      });
+
+      try {
+        let caught = null;
+        try {
+          await runtime.start();
+        } catch (err) {
+          caught = err;
+        }
+        assert.ok(caught, 'Expected start() to reject on simulated upgrade failure');
+        assert.equal(caught.restoredFromBackup, false);
+        assert.equal(caught.backupPath, backupPath);
+        assert.equal(caught.rollbackError?.code, 'INSTANCE_LOCK_LOST');
+        assert.equal(fs.existsSync(backupPath), true);
+
+        const verifyDb = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          const applied = getAppliedMigrations(verifyDb);
+          assert.equal(applied.latestAppliedId, seed.latestAppliedId);
+        } finally {
+          verifyDb.close();
+        }
+      } finally {
+        await runtime.close({ forceAbort: true }).catch(() => {});
+        await lock.release().catch(() => {});
+      }
+    });
+  });
+
+  test('WorkerStorageRuntime.close() during in-flight start() converges cleanly to closed without marking ready', async () => {
+    await withTempDir(async (tmp) => {
+      // Case A: delayed async lock spawn completes after close() drain timeout.
+      const dirA = path.join(tmp, 'close-during-start-timeout');
+      fs.mkdirSync(dirA, { recursive: true });
+      const tenantId = crypto.randomUUID();
+      let spawnedHolder = null;
+      const runtimeA = new WorkerStorageRuntime({
+        dataDir: dirA,
+        tenantId,
+        acquireLock: true,
+        securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+        lockOptions: {
+          _spawnHolder: async () => {
+            await new Promise((r) => setTimeout(r, 35));
+            spawnedHolder = new (class extends EventEmitter {
+              constructor() {
+                super();
+                this.pid = 515151;
+                this.exitCode = null;
+                this.signalCode = null;
+                this.stdin = {
+                  destroyed: false,
+                  end: () => {
+                    this.exitCode = 0;
+                    this.emit('exit', 0, null);
+                    this.emit('close', 0, null);
+                  },
+                };
+              }
+              kill(sig = 'SIGKILL') {
+                this.signalCode = sig;
+                this.emit('exit', null, sig);
+                this.emit('close', null, sig);
+                return true;
+              }
+            })();
+            return { process: spawnedHolder, mechanism: 'delayed-test-holder' };
+          },
+        },
+      });
+
+      const startA = runtimeA.start();
+      assert.equal(runtimeA.state, 'starting');
+      const closeA = runtimeA.close({ drainTimeoutMs: 15 });
+
+      await assert.rejects(() => startA, (err) => err instanceof Error);
+      await closeA;
+
+      assert.equal(runtimeA.state, 'closed');
+      assert.equal(runtimeA.isInitialized, false);
+      assert.equal(await runtimeA.isReady(), false);
+      assert.ok(spawnedHolder);
+      await assert.rejects(
+        () => runtimeA.start(),
+        (err) => err instanceof TenantRuntimeError && err.code === 'SERVICE_UNREACHABLE',
+      );
+      await assert.rejects(
+        () => runtimeA.withRead(() => {}),
+        (err) => err instanceof TenantRuntimeError && err.code === 'SERVICE_UNREACHABLE',
+      );
+
+      // Owned lock must have been released after aborted startup settled.
+      const freshA = await acquireInstanceLock(dirA, { role: 'maintenance' });
+      await freshA.release();
+
+      // Case B: close() invoked before fast startup promise settles must still reject start() and stay closed.
+      const dirB = path.join(tmp, 'close-before-start-resolves');
+      fs.mkdirSync(dirB, { recursive: true });
+      const { lock: lockB } = await createControllableLock(dirB, 'tenant-worker', tenantId);
+      const runtimeB = new WorkerStorageRuntime({
+        dataDir: dirB,
+        tenantId,
+        instanceLock: lockB,
+        acquireLock: false,
+        securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+      });
+
+      const startB = runtimeB.start();
+      const closeB = runtimeB.close({ drainTimeoutMs: 500 });
+      await assert.rejects(() => startB, (err) => err instanceof Error);
+      await closeB;
+      assert.equal(runtimeB.state, 'closed');
+      assert.equal(runtimeB.isInitialized, false);
+      assert.equal(await runtimeB.isReady(), false);
+      await lockB.release();
+    });
+  });
+
+  test('WorkerStorageRuntime.close() propagates LOCK_RELEASE_FAILED instead of swallowing release errors', async () => {
+    await withTempDir(async (tmp) => {
+      const dataDir = path.join(tmp, 'close-release-fail');
+      fs.mkdirSync(dataDir, { recursive: true });
+      const tenantId = crypto.randomUUID();
+
+      class StubbornHolder extends EventEmitter {
+        constructor() {
+          super();
+          this.pid = 999998;
+          this.exitCode = null;
+          this.signalCode = null;
+          this.stdin = { destroyed: false, end() {} };
+        }
+        kill() {
+          return true;
+        }
+        forceFinish() {
+          this.exitCode = 0;
+          this.emit('exit', 0, null);
+          this.emit('close', 0, null);
+        }
+      }
+
+      const holder = new StubbornHolder();
+      const runtime = new WorkerStorageRuntime({
+        dataDir,
+        tenantId,
+        acquireLock: true,
+        securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+        lockOptions: {
+          releaseTimeoutMs: 40,
+          _spawnHolder: async () => ({ process: holder, mechanism: 'stubborn-test-holder' }),
+        },
+      });
+
+      try {
+        await runtime.start();
+        assert.equal(runtime.isInitialized, true);
+        assert.equal(await runtime.isReady(), true);
+
+        await assert.rejects(
+          () => runtime.close(),
+          (err) => err instanceof TenantRuntimeError && err.code === 'LOCK_RELEASE_FAILED',
+        );
+        assert.equal(runtime.state, 'closed');
+      } finally {
+        holder.forceFinish();
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    });
+  });
+
+  test('startStorageWorkerHost fails closed on missing token file without creating credentials, lock, or DB', async () => {
+    await withTempDir(async (tmp) => {
+      const tenantId = crypto.randomUUID();
+      const clientId = crypto.randomUUID();
+      const dataDir = path.join(tmp, 'worker-missing-token');
+      fs.mkdirSync(dataDir, { recursive: true });
+      const tokenFile = path.join(dataDir, 'desktop-access-token');
+      const cert = createEphemeralWorkerCertificate();
+      const port = await findAvailableLoopbackPort();
+
+      await assert.rejects(
+        () => startStorageWorkerHost({
+          argv: [
+            '--tenant-id', tenantId,
+            '--client-id', clientId,
+            '--urls', `https://127.0.0.1:${port}`,
+            '--data-dir', dataDir,
+            '--desktop-token-file', tokenFile,
+          ],
+          env: {
+            [TENANT_PROTOCOL.workerKeyEnv]: crypto.randomBytes(32).toString('hex'),
+            [TENANT_PROTOCOL.workerCertificateEnv]: cert.encodedEnvValue,
+          },
+          exitOnShutdown: false,
+          watchStdin: false,
+        }),
+        (err) => err instanceof TenantRuntimeError && err.statusCode === 401 && err.code === 'DESKTOP_UNAUTHORIZED',
+      );
+
+      assert.equal(fs.existsSync(tokenFile), false);
+      assert.equal(fs.existsSync(path.join(dataDir, INSTANCE_LOCK_FILE)), false);
+      assert.equal(fs.existsSync(resolveTenantDatabasePath(dataDir)), false);
+    });
+  });
+
+  test(
+    'startStorageWorkerHost enforces matching protected hht token and rejects extraStorageOptions worker binding overrides',
+    { skip: windowsHostCredSkip },
+    async () => {
+      await withTempDir(async (tmp) => {
+        const tenantId = crypto.randomUUID();
+        const otherTenantId = crypto.randomUUID();
+        const clientId = crypto.randomUUID();
+        const dataDir = path.join(tmp, 'worker-token-preconditions');
+        const tokenFile = path.join(dataDir, 'desktop-access-token');
+        const cert = createEphemeralWorkerCertificate();
+
+        const buildEnv = () => ({
+          [TENANT_PROTOCOL.workerKeyEnv]: crypto.randomBytes(32).toString('hex'),
+          [TENANT_PROTOCOL.workerCertificateEnv]: cert.encodedEnvValue,
+        });
+        const buildArgv = async () => [
+          '--tenant-id', tenantId,
+          '--client-id', clientId,
+          '--urls', `https://127.0.0.1:${await findAvailableLoopbackPort()}`,
+          '--data-dir', dataDir,
+          '--desktop-token-file', tokenFile,
+        ];
+
+        // Case 1: token belongs to a different tenant -> fail closed without initializing DB or lock.
+        const wrongToken = createDesktopTenantToken(otherTenantId);
+        writeProtectedFile(tokenFile, wrongToken);
+        await assert.rejects(
+          async () => startStorageWorkerHost({
+            argv: await buildArgv(),
+            env: buildEnv(),
+            exitOnShutdown: false,
+            watchStdin: false,
+          }),
+          (err) => err instanceof TenantRuntimeError && err.code === 'DESKTOP_UNAUTHORIZED',
+        );
+        assert.equal(fs.readFileSync(tokenFile, 'utf8'), wrongToken);
+        assert.equal(fs.existsSync(path.join(dataDir, INSTANCE_LOCK_FILE)), false);
+        assert.equal(fs.existsSync(resolveTenantDatabasePath(dataDir)), false);
+
+        // Case 2: matching token with insecure permissions (0o644) -> fail closed.
+        const validToken = createDesktopTenantToken(tenantId);
+        writeProtectedFile(tokenFile, validToken);
+        fs.chmodSync(tokenFile, 0o644);
+        await assert.rejects(
+          async () => startStorageWorkerHost({
+            argv: await buildArgv(),
+            env: buildEnv(),
+            exitOnShutdown: false,
+            watchStdin: false,
+          }),
+          (err) => err instanceof Error,
+        );
+        assert.equal(fs.existsSync(path.join(dataDir, INSTANCE_LOCK_FILE)), false);
+        assert.equal(fs.existsSync(resolveTenantDatabasePath(dataDir)), false);
+
+        // Restore 0o600, then verify forbidden extraStorageOptions override keys fail closed with 422 VALIDATION_ERROR.
+        writeProtectedFile(tokenFile, validToken);
+        const forbiddenOverrides = [
+          { dataDir: tmp },
+          { tenantId: otherTenantId },
+          { instanceLock: {} },
+          { acquireLock: true },
+          { lockOptions: { role: 'gateway' } },
+          { registry: {} },
+          { platform: 'linux' },
+          { securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND },
+        ];
+        for (const extraStorageOptions of forbiddenOverrides) {
+          await assert.rejects(
+            async () => startStorageWorkerHost({
+              argv: await buildArgv(),
+              env: buildEnv(),
+              extraStorageOptions,
+              exitOnShutdown: false,
+              watchStdin: false,
+            }),
+            (err) => err instanceof TenantRuntimeError && err.statusCode === 422 && err.code === 'VALIDATION_ERROR',
+          );
+          assert.equal(fs.existsSync(path.join(dataDir, INSTANCE_LOCK_FILE)), false);
+          assert.equal(fs.existsSync(resolveTenantDatabasePath(dataDir)), false);
+        }
+      });
+    },
+  );
+
+  test(
+    'startStorageWorkerHost propagates storage close errors on shutdown and converges cleanly on SIGTERM mid-startup',
+    { skip: windowsHostCredSkip },
+    async () => {
+      await withTempDir(async (tmp) => {
+        const cert = createEphemeralWorkerCertificate();
+
+        // Part A: close/checkpoint error during shutdown(0, 'normal') must propagate instead of silently succeeding.
+        const tenantA = crypto.randomUUID();
+        const dirA = path.join(tmp, 'host-close-error');
+        const tokenA = path.join(dirA, 'desktop-access-token');
+        writeProtectedFile(tokenA, createDesktopTenantToken(tenantA));
+
+        let failNextWriteOpen = false;
+        const hostA = await startStorageWorkerHost({
+          argv: [
+            '--tenant-id', tenantA,
+            '--client-id', crypto.randomUUID(),
+            '--urls', `https://127.0.0.1:${await findAvailableLoopbackPort()}`,
+            '--data-dir', dirA,
+            '--desktop-token-file', tokenA,
+          ],
+          env: {
+            [TENANT_PROTOCOL.workerKeyEnv]: crypto.randomBytes(32).toString('hex'),
+            [TENANT_PROTOCOL.workerCertificateEnv]: cert.encodedEnvValue,
+          },
+          extraStorageOptions: {
+            openDatabase: (target, opts) => {
+              if (failNextWriteOpen && !opts?.readOnly) {
+                throw new Error('simulated checkpoint close failure');
+              }
+              return new DatabaseSync(target, opts);
+            },
+          },
+          exitOnShutdown: false,
+          watchStdin: false,
+        });
+
+        failNextWriteOpen = true;
+        await assert.rejects(
+          () => hostA.shutdown(0, 'normal'),
+          /simulated checkpoint close failure/,
+        );
+        const verifyLockA = await acquireInstanceLock(dirA, { role: 'maintenance' });
+        await verifyLockA.release();
+
+        // Part B: SIGTERM firing while storage.start() is still in flight converges cleanly and releases lock.
+        const tenantB = crypto.randomUUID();
+        const dirB = path.join(tmp, 'host-sigterm-mid-start');
+        const tokenB = path.join(dirB, 'desktop-access-token');
+        writeProtectedFile(tokenB, createDesktopTenantToken(tenantB));
+
+        let sigtermSent = false;
+        await assert.rejects(
+          async () => startStorageWorkerHost({
+            argv: [
+              '--tenant-id', tenantB,
+              '--client-id', crypto.randomUUID(),
+              '--urls', `https://127.0.0.1:${await findAvailableLoopbackPort()}`,
+              '--data-dir', dirB,
+              '--desktop-token-file', tokenB,
+            ],
+            env: {
+              [TENANT_PROTOCOL.workerKeyEnv]: crypto.randomBytes(32).toString('hex'),
+              [TENANT_PROTOCOL.workerCertificateEnv]: cert.encodedEnvValue,
+            },
+            extraStorageOptions: {
+              openDatabase: (target, opts) => {
+                if (!sigtermSent && !opts?.readOnly) {
+                  sigtermSent = true;
+                  process.emit('SIGTERM');
+                }
+                return new DatabaseSync(target, opts);
+              },
+            },
+            exitOnShutdown: false,
+            watchStdin: false,
+          }),
+          (err) => err instanceof Error,
+        );
+        assert.equal(sigtermSent, true);
+        const verifyLockB = await acquireInstanceLock(dirB, { role: 'maintenance' });
+        await verifyLockB.release();
+      });
+    },
+  );

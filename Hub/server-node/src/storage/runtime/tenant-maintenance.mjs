@@ -115,11 +115,25 @@ export async function backupTenantDatabase(options) {
       fs.mkdirSync(path.dirname(resolvedDest), { recursive: true });
       const stagedDest = `${resolvedDest}.maint-stage-${crypto.randomBytes(8).toString('hex')}.tmp`;
       try {
-        const result = await createDatabaseBackup(lockedDbPath, stagedDest, { busyTimeoutMs });
+        const result = await createDatabaseBackup(lockedDbPath, stagedDest, {
+          busyTimeoutMs,
+          signal,
+          beforeCommit: async (ctx) => {
+            assertMaintenanceWritable(assertWritable, signal);
+            if (typeof options.beforeCommit === 'function') {
+              await options.beforeCommit(ctx);
+            }
+            assertMaintenanceWritable(assertWritable, signal);
+          },
+        });
         // Re-check exclusive maintenance lock BEFORE exposing the backup file at destinationPath.
         assertMaintenanceWritable(assertWritable, signal);
         const verification = verifyDatabaseBackup(stagedDest, { busyTimeoutMs });
         assertMaintenanceWritable(assertWritable, signal);
+        if (typeof options.beforePublish === 'function') {
+          await options.beforePublish({ sourcePath: lockedDbPath, destinationPath: resolvedDest, stagedPath: stagedDest });
+          assertMaintenanceWritable(assertWritable, signal);
+        }
         fs.renameSync(stagedDest, resolvedDest);
         return {
           tenantId: enrolled.tenant_id,
@@ -199,6 +213,14 @@ export async function restoreTenantDatabase(options) {
       const restored = await restoreDatabaseBackup(resolvedBackup, targetDbPath, {
         busyTimeoutMs,
         exclusiveLockTimeoutMs,
+        signal,
+        beforeSwap: async (ctx) => {
+          assertMaintenanceWritable(assertWritable, signal);
+          if (typeof options.beforeSwap === 'function') {
+            await options.beforeSwap(ctx);
+          }
+          assertMaintenanceWritable(assertWritable, signal);
+        },
       });
       assertMaintenanceWritable(assertWritable, signal);
       const postRestore = verifyDatabaseBackup(targetDbPath, { busyTimeoutMs });
@@ -265,13 +287,31 @@ export async function initializeTenantStorageExclusive(options) {
         now: options.now,
       });
 
+      let result;
+      let startError = null;
+      let closeError = null;
       try {
-        const result = await runtime.start({ signal });
+        result = await runtime.start({ signal });
         assertMaintenanceWritable(assertWritable, signal);
-        return result;
+      } catch (err) {
+        startError = err;
       } finally {
-        await runtime.close({ forceAbort: Boolean(signal.aborted || !lock.isHeld()) }).catch(() => {});
+        try {
+          await runtime.close({ forceAbort: Boolean(signal.aborted || !lock.isHeld() || startError) });
+        } catch (err) {
+          closeError = err;
+        }
       }
+      if (startError) {
+        if (closeError && closeError !== startError && startError && typeof startError === 'object') {
+          startError.closeError = closeError;
+        }
+        throw startError;
+      }
+      if (closeError) {
+        throw closeError;
+      }
+      return result;
     },
     options.lockOptions,
   );

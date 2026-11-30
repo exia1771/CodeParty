@@ -633,3 +633,88 @@ test('standalone applyMigrations reads plan and applies inside one BEGIN IMMEDIA
     assert.equal(result2.alreadyAppliedCount, 55);
   });
 });
+
+test('createDatabaseBackup beforeCommit and restoreDatabaseBackup beforeSwap/signal abort preserve target DB and clean stage files', async () => {
+  await withTempDir(async (dir) => {
+    const targetPath = path.join(dir, 'target.db');
+    await initializeStorageFile(targetPath);
+
+    const seededDb = new DatabaseSync(targetPath);
+    try {
+      seededDb.exec('PRAGMA journal_mode = WAL;');
+      seededDb.prepare('INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?)').run(
+        crypto.randomUUID(),
+        'BeforeTeam',
+        '2026-12-01T00:00:00.000Z',
+      );
+    } finally {
+      seededDb.close();
+    }
+
+    const abortedBackupPath = path.join(dir, 'aborted-backup.db');
+    await assert.rejects(
+      () => createDatabaseBackup(targetPath, abortedBackupPath, {
+        beforeCommit: async () => {
+          throw new Error('simulated lock lost before backup commit');
+        },
+      }),
+      /simulated lock lost before backup commit/,
+    );
+    assert.equal(fs.existsSync(abortedBackupPath), false);
+
+    const goodBackupPath = path.join(dir, 'good-backup.db');
+    await createDatabaseBackup(targetPath, goodBackupPath);
+
+    const liveDb = new DatabaseSync(targetPath);
+    try {
+      liveDb.exec('PRAGMA journal_mode = WAL;');
+      liveDb.prepare('INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?)').run(
+        crypto.randomUUID(),
+        'AfterTeam',
+        '2026-12-01T00:01:00.000Z',
+      );
+    } finally {
+      liveDb.close();
+    }
+
+    // Case 1: beforeSwap rejects after Stage 3 verification.
+    await assert.rejects(
+      () => restoreDatabaseBackup(goodBackupPath, targetPath, {
+        beforeSwap: async ({ stagedPath }) => {
+          assert.equal(fs.existsSync(stagedPath), true);
+          throw new Error('simulated lock lost before restore swap');
+        },
+      }),
+      /simulated lock lost before restore swap/,
+    );
+
+    // Case 2: AbortController signal aborts inside beforeSwap right before Stage 4 target swap.
+    const controller = new AbortController();
+    await assert.rejects(
+      () => restoreDatabaseBackup(goodBackupPath, targetPath, {
+        signal: controller.signal,
+        beforeSwap: async ({ stagedPath }) => {
+          assert.equal(fs.existsSync(stagedPath), true);
+          controller.abort(new Error('maintenance aborted right before swap'));
+        },
+      }),
+      (err) => err instanceof Error,
+    );
+
+    // No leftover restore stage or pre-restore backup files in target dir; target WAL data intact.
+    const dirEntries = fs.readdirSync(dir);
+    assert.deepEqual(
+      dirEntries.filter((name) => name.includes('.restore-stage-') || name.includes('.pre-restore-')),
+      [],
+    );
+    assert.equal(fs.existsSync(goodBackupPath), true);
+
+    const verifyLive = new DatabaseSync(targetPath, { readOnly: true });
+    try {
+      const rows = verifyLive.prepare('SELECT name FROM teams ORDER BY name ASC').all();
+      assert.deepEqual(rows.map((r) => r.name), ['AfterTeam', 'BeforeTeam']);
+    } finally {
+      verifyLive.close();
+    }
+  });
+});

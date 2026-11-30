@@ -1,11 +1,14 @@
+import fs from 'node:fs';
 import https from 'node:https';
+import path from 'node:path';
 import { TENANT_PROTOCOL } from '../../contracts/constants.mjs';
 import {
+  TenantRuntimeError,
   normalizeGuidD,
-  readOrCreateDesktopToken,
   sha256Hex,
   timingSafeHashMatch,
   tryReadTenantToken,
+  validatePrivateFilePermissions,
 } from '../../tenant/data-directory.mjs';
 import { acquireInstanceLock } from '../../tenant/instance-lock.mjs';
 import { watchParentStdinLifetime } from '../../tenant/tenant-workers.mjs';
@@ -13,11 +16,96 @@ import {
   takeWorkerCertificateFromEnv,
   takeWorkerKeyFromEnv,
 } from '../../tenant/worker-transport.mjs';
+import { assertNoSymlinkAncestors } from './paths.mjs';
 import { WorkerStorageRuntime } from './worker-storage-runtime.mjs';
+
+const MAX_TOKEN_FILE_BYTES = 260;
+const ALLOWED_EXTRA_STORAGE_OPTION_KEYS = Object.freeze([
+  'databaseFileName',
+  'backupBeforeUpgrade',
+  'backupPath',
+  'alwaysBackup',
+  'rollbackOnFailure',
+  'targetMigrationId',
+  'productVersion',
+  'verifyForeignKeys',
+  'busyTimeoutMs',
+  'drainTimeoutMs',
+  'checkpointOnClose',
+  'now',
+  'openDatabase',
+]);
+const FORBIDDEN_WORKER_OVERRIDE_KEYS = Object.freeze([
+  'dataDir',
+  'tenantId',
+  'instanceLock',
+  'acquireLock',
+  'lockOptions',
+  'registry',
+  'platform',
+  'securityBackend',
+]);
 
 function readArgValue(argv, flag) {
   const index = argv.indexOf(flag);
   return index >= 0 && index + 1 < argv.length ? argv[index + 1] : null;
+}
+
+/**
+ * Enforce C# `Program.cs` worker credential precondition: an enrolled tenant worker MUST hold
+ * an already-existing, protected, matching `hht.<tenantId:N>.<hex64>` token file and MUST NOT
+ * create new credentials or initialize storage when missing/mismatched.
+ */
+function readExistingVerifiedTenantToken(tokenFile, expectedTenantId) {
+  const resolvedTokenFile = path.resolve(tokenFile);
+  assertNoSymlinkAncestors(resolvedTokenFile, 'file');
+
+  if (!fs.existsSync(resolvedTokenFile)) {
+    throw new TenantRuntimeError(401, 'DESKTOP_UNAUTHORIZED', 'The tenant credential file is missing.');
+  }
+
+  const stat = fs.lstatSync(resolvedTokenFile);
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_TOKEN_FILE_BYTES) {
+    throw new TenantRuntimeError(401, 'DESKTOP_UNAUTHORIZED', 'The tenant credential file is invalid.');
+  }
+
+  validatePrivateFilePermissions(resolvedTokenFile);
+
+  const existing = fs.readFileSync(resolvedTokenFile, 'utf8').trim();
+  if (existing.length < 64 || existing.length > 256 || /\s/.test(existing)) {
+    throw new TenantRuntimeError(401, 'DESKTOP_UNAUTHORIZED', 'The tenant credential file format is invalid.');
+  }
+  if (tryReadTenantToken(existing, TENANT_PROTOCOL.desktopPrefix) !== expectedTenantId) {
+    throw new TenantRuntimeError(401, 'DESKTOP_UNAUTHORIZED', 'The worker credential does not match its tenant identity.');
+  }
+  return existing;
+}
+
+function sanitizeExtraStorageOptions(extraOptions) {
+  if (extraOptions === undefined || extraOptions === null) {
+    return {};
+  }
+  if (typeof extraOptions !== 'object' || Array.isArray(extraOptions)) {
+    throw new TenantRuntimeError(422, 'VALIDATION_ERROR', 'extraStorageOptions must be a plain object.');
+  }
+
+  for (const key of FORBIDDEN_WORKER_OVERRIDE_KEYS) {
+    if (Object.hasOwn(extraOptions, key) && extraOptions[key] !== undefined) {
+      throw new TenantRuntimeError(
+        422,
+        'VALIDATION_ERROR',
+        `extraStorageOptions cannot override bound worker property "${key}".`,
+      );
+    }
+  }
+
+  const safe = {};
+  for (const key of ALLOWED_EXTRA_STORAGE_OPTION_KEYS) {
+    if (Object.hasOwn(extraOptions, key) && extraOptions[key] !== undefined) {
+      safe[key] = extraOptions[key];
+    }
+  }
+  return safe;
 }
 
 /**
@@ -69,11 +157,13 @@ export async function startStorageWorkerHost(options = {}) {
   const workerKeyHash = sha256Hex(workerKey);
   const { certPem, keyPem } = takeWorkerCertificateFromEnv(env);
 
-  // Enforce private credential boundary (fails closed with WINDOWS_ACL_UNSUPPORTED on Windows without ACL backend).
-  const token = readOrCreateDesktopToken(tokenFile);
-  if (tryReadTenantToken(token, TENANT_PROTOCOL.desktopPrefix) !== tenantId) {
-    throw new Error('The tenant worker credential file does not match its tenant identity.');
-  }
+  const resolvedDataDir = path.resolve(dataDir);
+  assertNoSymlinkAncestors(resolvedDataDir, 'directory');
+
+  // Verify pre-existing private credential BEFORE acquiring OS lock or initializing storage.
+  // Fails closed on missing/mismatched credentials or unsupported Windows ACL without touching disk.
+  readExistingVerifiedTenantToken(tokenFile, tenantId);
+  const safeExtraStorageOptions = sanitizeExtraStorageOptions(options.extraStorageOptions);
 
   let shuttingDown = false;
   let server = null;
@@ -82,7 +172,7 @@ export async function startStorageWorkerHost(options = {}) {
   let shutdownPromise = null;
   let shutdown = null;
 
-  const instanceLock = await acquireInstanceLock(dataDir, {
+  const instanceLock = await acquireInstanceLock(resolvedDataDir, {
     role: 'tenant-worker',
     tenantId,
     onLost: () => {
@@ -94,11 +184,11 @@ export async function startStorageWorkerHost(options = {}) {
 
   try {
     storage = new WorkerStorageRuntime({
-      dataDir,
+      ...safeExtraStorageOptions,
+      dataDir: resolvedDataDir,
       tenantId,
       instanceLock,
       acquireLock: false,
-      ...(options.extraStorageOptions ?? {}),
     });
 
     server = new https.Server({ key: keyPem, cert: certPem }, async (req, res) => {
@@ -163,7 +253,7 @@ export async function startStorageWorkerHost(options = {}) {
         const handled = await options.onRequest(req, res, {
           tenantId,
           clientId,
-          dataDir,
+          dataDir: resolvedDataDir,
           storage,
           instanceLock,
         });
@@ -188,12 +278,13 @@ export async function startStorageWorkerHost(options = {}) {
           : Promise.resolve();
         server?.closeIdleConnections?.();
 
+        let storageCloseError = null;
         try {
           if (storage) {
             await storage.close({ forceAbort: reason === 'lock_lost' });
           }
-        } catch {
-          // Storage close/drain errors still require lock release attempt below.
+        } catch (err) {
+          storageCloseError = err;
         }
 
         // Allow active responses (e.g., 409 INSTANCE_LOCK_LOST) to flush briefly, then tear down
@@ -208,14 +299,31 @@ export async function startStorageWorkerHost(options = {}) {
           await serverClosed.catch(() => {});
         }
 
+        let lockReleaseError = null;
         try {
           await instanceLock.release();
         } catch (err) {
-          if (reason !== 'lock_lost') {
-            process.stderr.write(`lock release error: ${err?.code ?? err?.message}\n`);
+          lockReleaseError = err;
+        }
+
+        if (reason === 'lock_lost') {
+          if (lockReleaseError && lockReleaseError.code !== 'INSTANCE_LOCK_LOST') {
+            process.stderr.write(`lock release error: ${lockReleaseError?.code ?? lockReleaseError?.message}\n`);
             if (exitOnShutdown) process.exit(2);
-            return;
+            throw lockReleaseError;
           }
+          if (exitOnShutdown) process.exit(exitCode);
+          return;
+        }
+
+        // Normal shutdown paths must never swallow storage close or lock release failures.
+        const failure = storageCloseError && lockReleaseError && storageCloseError !== lockReleaseError
+          ? new AggregateError([storageCloseError, lockReleaseError], lockReleaseError.message)
+          : (lockReleaseError ?? storageCloseError);
+        if (failure) {
+          process.stderr.write(`worker shutdown error: ${failure?.code ?? failure?.message}\n`);
+          if (exitOnShutdown) process.exit(2);
+          throw failure;
         }
 
         if (exitOnShutdown) {
@@ -249,7 +357,7 @@ export async function startStorageWorkerHost(options = {}) {
     return {
       tenantId,
       clientId,
-      dataDir,
+      dataDir: resolvedDataDir,
       address: urlStr,
       storage,
       instanceLock,
@@ -257,6 +365,14 @@ export async function startStorageWorkerHost(options = {}) {
       shutdown,
     };
   } catch (error) {
+    if (shutdownPromise) {
+      await shutdownPromise;
+      if (exitOnShutdown) {
+        return null;
+      }
+      throw error;
+    }
+
     if (storage) {
       await storage.close({ forceAbort: true }).catch(() => {});
     }

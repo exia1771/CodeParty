@@ -279,10 +279,13 @@ export class WorkerStorageRuntime {
   }
 
   #assertAcceptingNewOperations(callerSignal = null) {
-    this.#assertLockStillHeld();
+    if (this.#lockLostError) {
+      throw this.#lockLostError;
+    }
     if (this.isClosingOrClosed) {
       throw new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'Tenant storage runtime is closing or closed.');
     }
+    this.#assertLockStillHeld();
     if (this.#forceAbortController.signal.aborted) {
       throw createAbortError(this.#forceAbortController.signal.reason, 'Tenant storage runtime has been aborted.');
     }
@@ -305,6 +308,16 @@ export class WorkerStorageRuntime {
     this.#assertAcceptingNewOperations(callerSignal);
     if (this.#state !== 'ready') {
       throw new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'Tenant storage runtime is not initialized.');
+    }
+  }
+
+  #assertStartupActive() {
+    this.#assertLockStillHeld();
+    if (this.isClosingOrClosed) {
+      throw new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'Tenant storage runtime closed during startup.');
+    }
+    if (this.#forceAbortController.signal.aborted) {
+      throw createAbortError(this.#forceAbortController.signal.reason, 'Tenant storage startup was aborted.');
     }
   }
 
@@ -334,6 +347,11 @@ export class WorkerStorageRuntime {
       this.#state = 'starting';
       this.#startPromise = this.#performStartup().then(
         (result) => {
+          // Never transition to 'ready' if close() or lock loss occurred while startup was in flight.
+          if (this.isClosingOrClosed || this.#forceAbortController.signal.aborted || this.#lockLostError) {
+            throw this.#lockLostError
+              ?? createAbortError(this.#forceAbortController.signal.reason, 'Tenant storage runtime closed during startup.');
+          }
           this.#startupResult = result;
           this.#state = 'ready';
           return result;
@@ -398,7 +416,7 @@ export class WorkerStorageRuntime {
 
     let createdBackupPath = null;
     try {
-      this.#assertAcceptingNewOperations();
+      this.#assertStartupActive();
 
       if (this.#requestedBackupPath) {
         assertIsolatedBackupPath(this.#requestedBackupPath, {
@@ -420,6 +438,7 @@ export class WorkerStorageRuntime {
           inspectPlan.unknownApplied.length === 0 &&
           !inspectPlan.downgradeRequested;
         if (executable && (this.#alwaysBackup || inspectPlan.pending.length > 0)) {
+          this.#assertStartupActive();
           const targetBackupPath = this.#requestedBackupPath
             ? path.resolve(this.#requestedBackupPath)
             : buildDefaultPreUpgradeBackupPath(this.#databasePath);
@@ -427,6 +446,8 @@ export class WorkerStorageRuntime {
           this.#lastBackupPath = createdBackupPath;
         }
       }
+
+      this.#assertStartupActive();
 
       // 4. Initialize/upgrade SQLite database inside FIFO write gate + BEGIN IMMEDIATE + lock guard.
       let initResult;
@@ -444,32 +465,47 @@ export class WorkerStorageRuntime {
         );
       } catch (primaryError) {
         if (createdBackupPath && this.#rollbackOnFailure) {
-          // Never overwrite files on disk after losing OS lock ownership.
-          if (this.#lock?.isHeld() && !this.#lockLostError && !this.isClosingOrClosed) {
-            try {
-              await restoreDatabaseBackup(createdBackupPath, this.#databasePath, {
-                busyTimeoutMs: this.#busyTimeoutMs,
-              });
-              if (primaryError && typeof primaryError === 'object') {
-                primaryError.restoredFromBackup = true;
-                primaryError.backupPath = createdBackupPath;
-              }
-            } catch (rollbackError) {
-              if (primaryError && typeof primaryError === 'object') {
-                primaryError.restoredFromBackup = false;
-                primaryError.backupPath = createdBackupPath;
-                primaryError.rollbackError = rollbackError;
-              }
+          // Never overwrite files on disk after losing OS lock ownership or closing/aborting.
+          const assertRollbackSafe = () => {
+            if (
+              !this.#lock?.isHeld() ||
+              this.#lockLostError ||
+              this.isClosingOrClosed ||
+              this.#forceAbortController.signal.aborted
+            ) {
+              throw this.#lockLostError
+                ?? createAbortError(
+                  this.#forceAbortController.signal.reason,
+                  'Skipped rollback restore because instance lock or lifecycle state was aborted.',
+                );
             }
-          } else if (primaryError && typeof primaryError === 'object') {
-            primaryError.restoredFromBackup = false;
-            primaryError.backupPath = createdBackupPath;
-            primaryError.rollbackError = this.#lockLostError
-              ?? new TenantRuntimeError(409, 'INSTANCE_LOCK_LOST', 'Skipped rollback restore because instance lock was lost.');
+          };
+
+          try {
+            assertRollbackSafe();
+            await restoreDatabaseBackup(createdBackupPath, this.#databasePath, {
+              busyTimeoutMs: this.#busyTimeoutMs,
+              signal: this.#forceAbortController.signal,
+              beforeSwap: () => {
+                assertRollbackSafe();
+              },
+            });
+            if (primaryError && typeof primaryError === 'object') {
+              primaryError.restoredFromBackup = true;
+              primaryError.backupPath = createdBackupPath;
+            }
+          } catch (rollbackError) {
+            if (primaryError && typeof primaryError === 'object') {
+              primaryError.restoredFromBackup = false;
+              primaryError.backupPath = createdBackupPath;
+              primaryError.rollbackError = rollbackError;
+            }
           }
         }
         throw primaryError;
       }
+
+      this.#assertStartupActive();
 
       // 5. Confirm readiness state and record singleton hubInstanceId.
       const readiness = await this.#runGuardedOperation(
@@ -488,6 +524,7 @@ export class WorkerStorageRuntime {
         );
       }
 
+      this.#assertStartupActive();
       this.#hubInstanceId = initResult.hubInstanceId ?? readiness.hubInstanceId ?? null;
       return {
         tenantId: this.#tenantId,
@@ -497,8 +534,15 @@ export class WorkerStorageRuntime {
         ...initResult,
       };
     } catch (error) {
-      if (this.#ownsLock && this.#lock) {
-        await this.#releaseOwnedLockQuietly();
+      // When close() is actively closing, close() itself owns awaiting & surfacing release() failures.
+      if (this.#ownsLock && this.#lock && !this.isClosingOrClosed) {
+        try {
+          await this.#lock.release();
+        } catch (releaseErr) {
+          if (error && typeof error === 'object' && error !== releaseErr) {
+            error.lockReleaseError = releaseErr;
+          }
+        }
       }
       throw error;
     }
@@ -529,7 +573,13 @@ export class WorkerStorageRuntime {
     fs.mkdirSync(path.dirname(resolvedDest), { recursive: true });
     const stagedPath = `${resolvedDest}.stage-${crypto.randomBytes(8).toString('hex')}.tmp`;
     try {
-      await createDatabaseBackup(sourceDbPath, stagedPath, { busyTimeoutMs: this.#busyTimeoutMs });
+      await createDatabaseBackup(sourceDbPath, stagedPath, {
+        busyTimeoutMs: this.#busyTimeoutMs,
+        signal: this.#forceAbortController.signal,
+        beforeCommit: () => {
+          this.#assertInFlightContinue();
+        },
+      });
       // Re-verify OS lock is STILL held before committing the backup file rename.
       this.#assertInFlightContinue();
       fs.renameSync(stagedPath, resolvedDest);
@@ -756,19 +806,38 @@ export class WorkerStorageRuntime {
       return this.#closePromise;
     }
 
+    const priorState = this.#state;
     this.#state = 'closing';
     const drainTimeoutMs = options.drainTimeoutMs ?? this.#drainTimeoutMs;
     const forceAbort = Boolean(options.forceAbort || this.#lockLostError);
 
     this.#closePromise = (async () => {
-      if (this.#startPromise) {
-        await this.#startPromise.catch(() => {});
-      }
-
       if (forceAbort && !this.#forceAbortController.signal.aborted) {
         this.#forceAbortController.abort(
           this.#lockLostError ?? new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'Storage runtime aborted during shutdown.'),
         );
+      }
+
+      if (this.#startPromise) {
+        const settledStartup = this.#startPromise.catch(() => {});
+        if (!forceAbort && drainTimeoutMs > 0) {
+          let startTimer = null;
+          const startupFinished = await Promise.race([
+            settledStartup.then(() => true),
+            new Promise((resolve) => {
+              startTimer = setTimeout(() => resolve(false), drainTimeoutMs);
+            }),
+          ]);
+          if (startTimer) clearTimeout(startTimer);
+          if (!startupFinished && !this.#forceAbortController.signal.aborted) {
+            this.#forceAbortController.abort(
+              new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'Storage startup drain timed out during shutdown.'),
+            );
+            await settledStartup;
+          }
+        } else {
+          await settledStartup;
+        }
       }
 
       if (this.#inFlight.size > 0) {
@@ -793,6 +862,7 @@ export class WorkerStorageRuntime {
         }
       }
 
+      let checkpointError = null;
       // Flush WAL cleanly on normal shutdown only while we still cleanly hold the lock.
       if (
         this.#checkpointOnClose &&
@@ -811,30 +881,37 @@ export class WorkerStorageRuntime {
             enableForeignKeyConstraints: true,
           });
           db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-        } catch {
-          // Best-effort checkpoint on graceful close; ignore contention/read-only cases.
+        } catch (err) {
+          checkpointError = err;
         } finally {
           if (db?.isOpen) db.close();
         }
       }
 
+      let releaseError = null;
       if (this.#ownsLock && this.#lock) {
-        await this.#lock.release();
+        try {
+          await this.#lock.release();
+        } catch (err) {
+          releaseError = err;
+        }
       }
 
       this.#state = 'closed';
+
+      // Normal completion path never swallows lock release failures or unexpected lock loss.
+      if (releaseError) {
+        throw releaseError;
+      }
+      if (!options.forceAbort && priorState !== 'failed' && this.#lockLostError) {
+        throw this.#lockLostError;
+      }
+      if (!options.forceAbort && checkpointError) {
+        throw checkpointError;
+      }
     })();
 
     return this.#closePromise;
-  }
-
-  async #releaseOwnedLockQuietly() {
-    if (!this.#ownsLock || !this.#lock) return;
-    try {
-      await this.#lock.release();
-    } catch {
-      // Preserve primary startup/shutdown failure if lock cleanup also errors.
-    }
   }
 
   async #acquireExplicitSession(mode, callerSignal) {
