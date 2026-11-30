@@ -39,6 +39,7 @@ import {
   inferHubUrl,
   initializeInstanceConfig,
   inspectInstanceLock,
+  inspectOptionalCapabilities,
   integrationByName,
   integrationDescription,
   isProcessAlive,
@@ -785,17 +786,23 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
     supervisor,
     env,
 
+    async capabilities({ lang = null } = {}) {
+      return inspectOptionalCapabilities({ env, platform: shared.platform, lang });
+    },
+
     async describe({ lang = null } = {}) {
       const credMap = await readEnvFile(shared.credentialFile);
       const targets = await discoverTargets(shared);
       const consoleCfg = await readConsoleConfig(shared);
       const activeControl = await readActiveControl(shared);
       const legacyConsole = await inspectLegacyConsole({ env, platform: shared.platform });
+      const capabilities = await inspectOptionalCapabilities({ env, platform: shared.platform, lang });
       const targetDetails = await Promise.all(targets.map(item => inspectTargetStatus(shared, item, { supervisor, env, lang })));
       return {
         manager: 'node',
         platform: shared.platform,
         systemd: null,
+        capabilities,
         credentialSaved: Boolean(credMap[CREDENTIAL_ENV_NAME]),
         credentialHubUrl: credMap.HARNESSHUB_MANAGED_HUB_URL ?? null,
         console: {

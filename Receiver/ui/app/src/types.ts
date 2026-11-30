@@ -195,6 +195,27 @@ export interface Integration {
   native?: string[];
 }
 
+export interface OptionalCapabilities {
+  browserPreview: {
+    available: boolean;
+    version: string | null;
+    reason: string | null;
+    hint: string | null;
+  };
+  claudeCode: {
+    platformSupported: boolean;
+    available: boolean;
+    sdkAvailable: boolean;
+    bundledBinaryAvailable: boolean;
+    cliAvailable: boolean;
+    mode: string;
+    sdkVersion: string | null;
+    executable: string | null;
+    reason: string | null;
+    hint: string | null;
+  };
+}
+
 export interface State {
   updates?: HarnessUpdates | null;
   program_downloads?: ProgramDownloadReceipt[];
@@ -203,6 +224,7 @@ export interface State {
   manager?: 'windows' | 'node';
   platform?: string;
   runtimeMode?: string | null;
+  capabilities?: OptionalCapabilities;
   terminalProxy: { url: string; fill: string | null } | null;
   integrations: Integration[];
 }

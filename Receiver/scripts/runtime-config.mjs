@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -763,31 +764,176 @@ export function wslCodexDataRoot(instance, executable, env = process.env, lang =
   return path.join(match[1], 'AppData', 'Local', 'HarnessHub', instance.slug);
 }
 
-export async function ensureClaudeDependencies({ env = process.env, lang = null } = {}) {
-  const bundled = await resolveProgramExecutable('claude-code', {}, { platform: 'linux' });
-  if (bundled) return bundled;
-  const sdkPkg = path.join(RECEIVER_ROOT, 'claude-code', 'node_modules', '@anthropic-ai', 'claude-agent-sdk');
-  if (existsSync(sdkPkg)) return null;
-  // Never fail blindly if package dir is read-only (e.g. global npm prefix); check user override first.
-  if (env.CLAUDE_BIN?.trim()) return null;
-  const onPath = findOnPath('claude', env, 'linux');
-  if (onPath) return onPath;
+function safeCreateRequire(anchor) {
+  try {
+    if (existsSync(anchor)) return createRequire(anchor);
+  } catch { /* fall through */ }
+  return createRequire(import.meta.url);
+}
 
-  const claudeDir = path.join(RECEIVER_ROOT, 'claude-code');
-  const lockExists = existsSync(path.join(claudeDir, 'package-lock.json'));
-  const writable = (() => {
-    try { accessSync(claudeDir, fsConstants.W_OK); return true; } catch { return false; }
-  })();
-  if (!lockExists || !writable) {
-    throw runtimeFault('CLAUDE_SDK_MISSING', msg(
-      '缺少 @anthropic-ai/claude-agent-sdk（且当前安装目录不可写）。请安装该 SDK 或设置 CLAUDE_BIN / --bin 指向本机 claude 可执行文件。',
-      'Missing @anthropic-ai/claude-agent-sdk in read-only package dir; install it or pass --bin / CLAUDE_BIN pointing to local claude.',
-      lang,
-    ));
+function resolvePackageFromAnchors(anchors, packageJsonSpecifier) {
+  for (const anchor of anchors) {
+    if (!anchor || !existsSync(anchor)) continue;
+    try {
+      const req = safeCreateRequire(anchor);
+      const pkgPath = req.resolve(packageJsonSpecifier);
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+      return { pkgPath, pkg };
+    } catch { /* continue checking next anchor */ }
   }
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  await execFileAsync(npmCmd, ['ci', '--omit=dev'], { cwd: claudeDir, env, timeout: 10 * 60 * 1000 });
-  return await resolveProgramExecutable('claude-code', {}, { platform: 'linux' });
+  return null;
+}
+
+export async function inspectOptionalCapabilities({
+  env = process.env,
+  platform = process.platform,
+  lang = null,
+  root = RECEIVER_ROOT,
+} = {}) {
+  const pkgAnchor = path.join(root, 'package.json');
+  const browserAnchor = path.join(root, 'common', 'browser-preview', 'package.json');
+  const pw = resolvePackageFromAnchors([browserAnchor, pkgAnchor], 'playwright-core/package.json');
+  const browserPreview = pw
+    ? {
+      available: true,
+      version: pw.pkg?.version ?? null,
+      packagePath: pw.pkgPath,
+      reason: null,
+      hint: null,
+    }
+    : {
+      available: false,
+      version: null,
+      packagePath: null,
+      reason: 'DEPENDENCY_MISSING',
+      hint: msg(
+        '未检测到 playwright-core：隔离浏览器预览（browser_open/draft）不可用，其他接收端与核心功能正常。如需启用，请安装包含 optionalDependencies 的完整包或在具备写入权限的可选依赖环境中安装。',
+        'playwright-core is not installed: isolated browser preview (browser_open/draft) is unavailable while core receiver features work normally.',
+        lang,
+      ),
+    };
+
+  if (platform !== 'linux') {
+    return {
+      browserPreview,
+      claudeCode: {
+        platformSupported: false,
+        available: false,
+        sdkAvailable: false,
+        bundledBinaryAvailable: false,
+        cliAvailable: false,
+        mode: 'unsupported',
+        sdkVersion: null,
+        executable: null,
+        reason: 'UNSUPPORTED_PLATFORM',
+        hint: msg(
+          'Claude Code 接收端仅支持 Linux / WSL2，当前平台不启用。',
+          'Claude Code receiver is supported on Linux / WSL2 only.',
+          lang,
+        ),
+      },
+    };
+  }
+
+  const claudeHarnessAnchor = path.join(root, 'claude-code', 'src', 'harness.mjs');
+  const claudePkgAnchor = path.join(root, 'claude-code', 'package.json');
+  const sdk = resolvePackageFromAnchors([claudeHarnessAnchor, claudePkgAnchor, pkgAnchor], '@anthropic-ai/claude-agent-sdk/package.json');
+  const sdkAvailable = Boolean(sdk);
+  const sdkVersion = sdk?.pkg?.version ?? null;
+
+  let bundledBinary = null;
+  if (root === RECEIVER_ROOT) {
+    bundledBinary = await resolveProgramExecutable('claude-code', {}, { platform }).catch(() => null);
+  }
+  if (!bundledBinary && sdk?.pkgPath && ['x64', 'arm64'].includes(process.arch)) {
+    const base = `@anthropic-ai/claude-agent-sdk-linux-${process.arch}`;
+    const glibc = Boolean(process.report?.getReport()?.header?.glibcVersionRuntime);
+    for (const candidate of glibc ? [base, `${base}-musl`] : [`${base}-musl`, base]) {
+      const resolved = resolvePackageFromAnchors([sdk.pkgPath, claudePkgAnchor, pkgAnchor], `${candidate}/package.json`);
+      if (resolved) {
+        const bin = path.join(path.dirname(resolved.pkgPath), 'claude');
+        if (existsSync(bin)) {
+          bundledBinary = bin;
+          break;
+        }
+      }
+    }
+  }
+  const bundledBinaryAvailable = Boolean(bundledBinary);
+
+  const configuredBin = env.CLAUDE_BIN?.trim() || null;
+  let externalCli = null;
+  if (configuredBin && existsSync(configuredBin) && isExecutableFileSync(configuredBin) && !configuredBin.toLowerCase().endsWith('.exe')) {
+    externalCli = configuredBin;
+  } else {
+    const onPath = findOnPath('claude', env, 'linux');
+    if (onPath && !onPath.toLowerCase().endsWith('.exe')) externalCli = onPath;
+  }
+  const cliAvailable = Boolean(externalCli);
+  const available = sdkAvailable && (bundledBinaryAvailable || cliAvailable);
+  const mode = !sdkAvailable ? 'unavailable' : bundledBinaryAvailable ? 'bundled-sdk' : cliAvailable ? 'external-cli' : 'unavailable';
+
+  let reason = null;
+  let hint = null;
+  if (!sdkAvailable) {
+    reason = 'SDK_MISSING';
+    hint = cliAvailable
+      ? msg(
+        `检测到本机 claude (${externalCli})，但缺少 @anthropic-ai/claude-agent-sdk；Claude Code 接收端需该 SDK 包才能启动（其他接收端不受影响，勿向只读程序目录写入 node_modules）。`,
+        `Found local claude (${externalCli}), but @anthropic-ai/claude-agent-sdk is missing; Claude Code receiver requires the SDK package to run (other receivers are unaffected).`,
+        lang,
+      )
+      : msg(
+        '未检测到 @anthropic-ai/claude-agent-sdk，Claude Code 接收端不可用（其他接收端不受影响）；请使用包含可选依赖的完整包安装后启用。',
+        '@anthropic-ai/claude-agent-sdk is not installed; Claude Code receiver is unavailable (other receivers are unaffected).',
+        lang,
+      );
+  } else if (!bundledBinaryAvailable && !cliAvailable) {
+    reason = 'SDK_BINARY_MISSING';
+    hint = msg(
+      '已安装 @anthropic-ai/claude-agent-sdk JS 包但未检测到内置平台二进制文件，也未找到本机 claude；请安装可用 claude 并通过 --bin / CLAUDE_BIN 指定。',
+      '@anthropic-ai/claude-agent-sdk JS package is present without a bundled native binary and no claude CLI was found; pass --bin / CLAUDE_BIN.',
+      lang,
+    );
+  } else if (!bundledBinaryAvailable && cliAvailable) {
+    reason = 'SDK_BINARY_MISSING';
+    hint = msg(
+      `Agent SDK 未附带内置二进制，将使用本机 claude（${externalCli}）。`,
+      `Agent SDK has no bundled binary; using local claude (${externalCli}).`,
+      lang,
+    );
+  }
+
+  return {
+    browserPreview,
+    claudeCode: {
+      platformSupported: true,
+      available,
+      sdkAvailable,
+      bundledBinaryAvailable,
+      cliAvailable,
+      mode,
+      sdkVersion,
+      executable: bundledBinary ?? externalCli ?? null,
+      reason,
+      hint,
+    },
+  };
+}
+
+export async function ensureClaudeDependencies({ env = process.env, lang = null, bin = null, root = RECEIVER_ROOT } = {}) {
+  const { claudeCode } = await inspectOptionalCapabilities({ env, platform: 'linux', lang, root });
+  if (!claudeCode.sdkAvailable) {
+    throw runtimeFault('CLAUDE_SDK_MISSING', claudeCode.hint, 400);
+  }
+  if (bin || claudeCode.bundledBinaryAvailable || claudeCode.cliAvailable) {
+    return claudeCode.executable;
+  }
+  throw runtimeFault('EXECUTABLE_NOT_FOUND', claudeCode.hint || msg(
+    '找不到 Claude Code 可执行文件，请通过 --bin 或 CLAUDE_BIN 指定本机 claude 路径。',
+    'Could not locate Claude Code executable; pass --bin or set CLAUDE_BIN.',
+    lang,
+  ), 400);
 }
 
 export async function initializeInstanceConfig(shared, instance, {
@@ -807,7 +953,7 @@ export async function initializeInstanceConfig(shared, instance, {
     } else if (existingExecutable) {
       executable = existingExecutable;
     } else {
-      await ensureClaudeDependencies({ env, lang });
+      await ensureClaudeDependencies({ env, lang, bin: bin || env[instance.integration.binVar] || null });
       executable = null; // bundled Agent SDK resolved dynamically
     }
   } else {

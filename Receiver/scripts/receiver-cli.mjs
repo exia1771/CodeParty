@@ -18,6 +18,7 @@ import {
   discoverTargets,
   initializeInstanceConfig,
   inspectInstanceLock,
+  inspectOptionalCapabilities,
   integrationByName,
   isProcessAlive,
   listIntegrations,
@@ -128,6 +129,7 @@ function helpText(lang = null) {
   codeparty-receiver ui [--port <端口>] [--hub-url <URL>] [--no-open] [--root <目录>]
   codeparty-receiver list [--json]
   codeparty-receiver describe [--json]
+  codeparty-receiver capabilities [--json]
   codeparty-receiver credential [show|set|clear] [--hub-url <URL>] [--no-restart]
   codeparty-receiver candidates <类型> [--json]
   codeparty-receiver resolve-program <类型> <路径或命令>
@@ -160,6 +162,7 @@ Usage:
   codeparty-receiver ui [--port <port>] [--hub-url <url>] [--no-open] [--root <dir>]
   codeparty-receiver list [--json]
   codeparty-receiver describe [--json]
+  codeparty-receiver capabilities [--json]
   codeparty-receiver credential [show|set|clear] [--hub-url <url>] [--no-restart]
   codeparty-receiver candidates <integration> [--json]
   codeparty-receiver resolve-program <integration> <path-or-cmd>
@@ -338,6 +341,21 @@ async function handleConsoleCommand(mode, shared, parsed, lang, env) {
       process.stdout.write(msg(
         '当前没有启用的接收端实例；可在管理页点击“添加接收端”或通过 CLI 安装实例。\n',
         'No enabled receiver instances found yet; add one from the console or CLI.\n',
+        startup.lang,
+      ));
+    }
+    const caps = await inspectOptionalCapabilities({ env, platform: shared.platform, lang: startup.lang });
+    if (!caps.browserPreview.available) {
+      process.stderr.write(msg(
+        `[可选能力] 浏览器预览不可用：${caps.browserPreview.hint}\n`,
+        `[Optional capability] browser preview unavailable: ${caps.browserPreview.hint}\n`,
+        startup.lang,
+      ));
+    }
+    if (shared.platform === 'linux' && !caps.claudeCode.available) {
+      process.stderr.write(msg(
+        `[可选能力] Claude Code 不可用：${caps.claudeCode.hint}\n`,
+        `[Optional capability] Claude Code unavailable: ${caps.claudeCode.hint}\n`,
         startup.lang,
       ));
     }
@@ -835,6 +853,19 @@ async function main() {
       return 0;
     }
 
+    if (cmd === 'capabilities') {
+      const caps = await ctrl.capabilities({ lang });
+      if (parsed.flags.has('json')) {
+        process.stdout.write(`${JSON.stringify(caps, null, 2)}\n`);
+      } else {
+        const bp = caps.browserPreview;
+        const cc = caps.claudeCode;
+        process.stdout.write(`browser-preview\t${bp.available ? 'available' : 'unavailable'}\t${bp.version ?? '-'}\t${bp.hint ?? ''}\n`);
+        process.stdout.write(`claude-code\t${cc.available ? 'available' : 'unavailable'}\t${cc.sdkVersion ?? '-'}\t${cc.hint ?? cc.mode}\n`);
+      }
+      return 0;
+    }
+
     if (cmd === 'describe') {
       const desc = await ctrl.describe({ lang });
       if (parsed.flags.has('json')) {
@@ -843,6 +874,11 @@ async function main() {
         process.stdout.write(`manager\t${desc.manager}\n`);
         process.stdout.write(`platform\t${desc.platform}\n`);
         process.stdout.write(`credential_saved\t${desc.credentialSaved ? 'yes' : 'no'}\n`);
+        if (desc.capabilities) {
+          const { browserPreview: bp, claudeCode: cc } = desc.capabilities;
+          process.stdout.write(`capability\tbrowser-preview\t${bp.available ? 'available' : 'unavailable'}\t${bp.version ?? '-'}\t${bp.reason ?? ''}\n`);
+          process.stdout.write(`capability\tclaude-code\t${cc.available ? 'available' : 'unavailable'}\t${cc.sdkVersion ?? '-'}\t${cc.reason ?? ''}\n`);
+        }
         for (const intg of desc.integrations) {
           process.stdout.write(`integration\t${intg.name}\t${intg.service}\t${intg.dirname}\t${intg.description}\n`);
         }

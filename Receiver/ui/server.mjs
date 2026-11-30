@@ -28,6 +28,7 @@ import { readProgramProxy, setProgramProxy } from '../common/program-transfer.mj
 import { listProgramProviders, normalizeProgramDownloads, programPathMismatch, programProviderForIntegration, resolveProgramExecutable } from '../common/program-providers.mjs';
 import { currentLang, getRequestLang, msg, normalizeAcceptLanguage, normalizeLang, parseCliLangArgs, runWithLang } from '../common/locale.mjs';
 import {
+  inspectOptionalCapabilities,
   integrationByName,
   resolveSharedPaths,
   targetInstance,
@@ -884,9 +885,14 @@ export async function collectState(env = process.env, { supervisor = null, run =
     const programs = await Promise.all(catalog.map(async provider => ({
       ...provider, managed_installs: await harnessUpdates(env).managedPrograms(provider.integration),
     })));
+    const effectivePlatform = described.platform ?? platform;
+    const capabilities = described.manager === 'node'
+      ? await inspectOptionalCapabilities({ env, platform: effectivePlatform })
+      : null;
     return {
       hub: { url: described.hubUrl, ...hub }, credentialSaved, systemd: described.systemd, manager: described.manager,
-      platform: described.platform ?? platform, runtimeMode: supervisor?.mode ?? null,
+      platform: effectivePlatform, runtimeMode: supervisor?.mode ?? null,
+      ...(capabilities ? { capabilities } : {}),
       terminalProxy: terminalProxyOf(env), integrations,
       updates: updateListing
         ? { allow_execute: updateListing.allow_execute, state_dir: updateListing.state_dir, jobs: updateListing.jobs, programs }

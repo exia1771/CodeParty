@@ -74,6 +74,9 @@ test('ui/server collectState and createActions operate natively in Node runtime 
   assert.equal(stateRes.status, 200);
   const payload = await stateRes.json();
   assert.equal(payload.manager, 'node');
+  assert.ok(payload.capabilities);
+  assert.equal(typeof payload.capabilities.browserPreview?.available, 'boolean');
+  assert.equal(typeof payload.capabilities.claudeCode?.available, 'boolean');
   assert.equal(JSON.stringify(payload).includes(token), false);
 
   const toggleRes = await fetch(`http://127.0.0.1:${port}/api/action`, {
@@ -105,4 +108,5 @@ test('frontend build suppresses systemd warning and sudo dialog in Node manager 
   const bundle = await readFile(new URL(`../dist${scriptPath}`, import.meta.url), 'utf8');
   assert.match(bundle, /codeparty-receiver up/);
   assert.match(bundle, /随总控自启/);
+  assert.match(bundle, /可选依赖状态|Optional capabilities/);
 });

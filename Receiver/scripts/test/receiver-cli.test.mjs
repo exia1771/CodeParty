@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
   buildInstanceEnvironment,
+  inspectOptionalCapabilities,
   parseTargetName,
   readConsoleConfig,
   resolveSharedPaths,
@@ -438,4 +439,67 @@ test('CLI supports credential discovery mode, masked proxy, settings/extensions 
   const inst = targetInstance(shared, 'antigravity@cfg');
   assert.equal(existsSync(inst.configDir), false);
   assert.equal(existsSync(inst.dataDir), false);
+});
+
+test('optional capability probing handles missing vs hoisted root optionalDependencies and arbitrary cwd safely', async t => {
+  const pkgRoot = await makeTempRoot(t, 'cp-opt-pkg-');
+  const arbitraryCwd = await makeTempRoot(t, 'cp-opt-cwd-');
+  const dataRoot = await makeTempRoot(t, 'cp-opt-data-');
+
+  await mkdir(path.join(pkgRoot, 'common', 'browser-preview'), { recursive: true });
+  await mkdir(path.join(pkgRoot, 'claude-code', 'src'), { recursive: true });
+  await writeFile(path.join(pkgRoot, 'package.json'), JSON.stringify({ name: '@codeparty/receiver', version: '0.0.0-test' }));
+  await writeFile(path.join(pkgRoot, 'common', 'browser-preview', 'package.json'), JSON.stringify({ name: 'bp' }));
+  await writeFile(path.join(pkgRoot, 'claude-code', 'package.json'), JSON.stringify({ name: 'cc' }));
+  await writeFile(path.join(pkgRoot, 'claude-code', 'src', 'harness.mjs'), '// harness');
+
+  // 1) Missing optional deps in read-only synthetic package dir -> unavailable with clear non-null hint
+  const emptyCaps = await inspectOptionalCapabilities({ root: pkgRoot, env: {}, platform: 'linux', lang: 'en' });
+  assert.equal(emptyCaps.browserPreview.available, false);
+  assert.equal(emptyCaps.browserPreview.reason, 'DEPENDENCY_MISSING');
+  assert.match(emptyCaps.browserPreview.hint, /playwright-core/);
+  assert.equal(emptyCaps.claudeCode.available, false);
+  assert.equal(emptyCaps.claudeCode.reason, 'SDK_MISSING');
+  assert.match(emptyCaps.claudeCode.hint, /claude-agent-sdk/);
+
+  // 2) Root-level hoisted optionalDependencies (Receiver/node_modules/...) resolve cleanly
+  await mkdir(path.join(pkgRoot, 'node_modules', 'playwright-core'), { recursive: true });
+  await writeFile(path.join(pkgRoot, 'node_modules', 'playwright-core', 'package.json'), JSON.stringify({ name: 'playwright-core', version: '1.65.1' }));
+  await mkdir(path.join(pkgRoot, 'node_modules', '@anthropic-ai', 'claude-agent-sdk'), { recursive: true });
+  await writeFile(path.join(pkgRoot, 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-agent-sdk', version: '0.3.319' }));
+  const nativePkg = path.join(pkgRoot, 'node_modules', '@anthropic-ai', `claude-agent-sdk-linux-${process.arch}`);
+  await mkdir(nativePkg, { recursive: true });
+  await writeFile(path.join(nativePkg, 'package.json'), JSON.stringify({ name: `@anthropic-ai/claude-agent-sdk-linux-${process.arch}`, version: '0.3.319' }));
+  await writeFile(path.join(nativePkg, 'claude'), '#!/bin/sh\nexit 0\n');
+
+  const readyCaps = await inspectOptionalCapabilities({ root: pkgRoot, env: {}, platform: 'linux', lang: 'en' });
+  assert.equal(readyCaps.browserPreview.available, true);
+  assert.equal(readyCaps.browserPreview.version, '1.65.1');
+  if (['x64', 'arm64'].includes(process.arch)) {
+    assert.equal(readyCaps.claudeCode.available, true);
+    assert.equal(readyCaps.claudeCode.mode, 'bundled-sdk');
+    assert.equal(readyCaps.claudeCode.sdkVersion, '0.3.319');
+  }
+
+  // 3) CLI `capabilities --json` works from an unrelated cwd against isolated --root
+  const res = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_PATH, '--root', dataRoot, 'capabilities', '--json', '--lang', 'en'], {
+      cwd: arbitraryCwd,
+      env: { ...process.env, CI: '1' },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', code => resolve({ code, stdout, stderr }));
+  });
+  assert.equal(res.code, 0, res.stderr);
+  const cliCaps = JSON.parse(res.stdout);
+  assert.equal(typeof cliCaps.browserPreview.available, 'boolean');
+  assert.equal(typeof cliCaps.claudeCode.platformSupported, 'boolean');
 });

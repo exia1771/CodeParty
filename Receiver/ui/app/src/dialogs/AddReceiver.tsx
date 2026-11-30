@@ -25,6 +25,7 @@ export function AddReceiver() {
   const destination = hubAddress(hubUrl);
   const customHub = destination !== null && destination !== hubAddress(state.value?.hub.url ?? '');
   const authMode = customHub ? 'token' : mode;
+  const claudeCapability = integration?.name === 'claude-code' ? state.value?.capabilities?.claudeCode : null;
 
   const chooseIntegration = (next: string) => {
     setName(next);
@@ -118,6 +119,11 @@ export function AddReceiver() {
               ? t('装好后在「凭据与代理」查看本机配置目录或登录此实例。', 'After install, choose a local config directory or sign in under Credentials & Proxy.')
               : t(`装好后在“凭据与代理”里用 ${integration.name} 自己的官方账号登录。`, `After install, sign in with ${integration.name}'s official account under Credentials & Proxy.`)}
           </p>}
+          {claudeCapability && !claudeCapability.available && (
+            <Notice tone="warn" title={t('Claude Code 可选依赖未就绪', 'Claude Code Optional Dependency Missing')}>
+              <p>{claudeCapability.hint}</p>
+            </Notice>
+          )}
           {integration.experimental && (
             <Notice tone="warn" title={t('实验性接入', 'Experimental integration')}>
               <p>{integration.experimental}</p>
