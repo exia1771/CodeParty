@@ -6,7 +6,7 @@
 
 | 文件 | C# 对照源码 | 核心职责 |
 | --- | --- | --- |
-| [tenant-gateway.mjs](tenant-gateway.mjs) | `TenantGateway.cs`、`Program.cs` | 回环 HTTP/HTTPS 宿主组装：先校验监听 URL（拒绝明文非回环地址于落盘之前），再建立受保护根目录、独占根 `server-instance.lock` 与根 `desktop-access-token`、初始化 `TenantRegistry` 与 `TenantWorkers`（零预启 Worker，永不打开遗留根库）、绑定停机信号与锁丢失联动停机 |
+| [tenant-gateway.mjs](tenant-gateway.mjs) | `TenantGateway.cs`、`Program.cs`、`ServerStopSignal.cs` | 回环 HTTP/HTTPS 宿主组装：先校验监听 URL（拒绝明文非回环地址于落盘之前），再建立受保护根目录、独占根 `server-instance.lock` 与根 `desktop-access-token`、初始化 `TenantRegistry` 与 `TenantWorkers`（零预启 Worker，永不打开遗留根库）；由宿主直接挂载 `createServerStopSignal` 在收到 `SIGTERM`/`SIGINT` 或 Windows 命名事件时触发整体 `stop()` 收口，停止中拒绝新写入并等待在途注册收敛，仅在 Worker 与监听器全部收口确认后才释放尚持有的根锁（清理失败保留可重试与锁定状态），启动失败清理亦保留原始及清理失败追踪 |
 | [http-guards.mjs](http-guards.mjs) | `TenantGateway.ValidateHostAndOrigin`、`RequireVersion`、`Bearer`、`ClientId`、`PublicMeta`、`HopHeaders` | Host 白名单与非空 Origin 拦截（`403`）、64 MiB 全局 / 4 KiB 注册体积限流（`413`）、桌面协议版本（`409`）与 `X-HarnessHub-Client-Id`（`401`/`403`）校验、逐跳与伪造 `X-HarnessHub-Worker-Key` 头剥离、公共 `MetaView`（如实声明未启能力） |
 | [worker-proxy.mjs](worker-proxy.mjs) | `TenantGateway.RouteAsync` | 经 `TenantWorkers.getWorker()` 获取按指纹 Pinning 的回环 HTTPS Agent 与单次随启随生成 `X-HarnessHub-Worker-Key`，转发受认证的 `/desktop/v1/*` 请求，并对 `GET /desktop/v1/connection` 响应二次核对 `probe.tenant_id === tenant.tenant_id`（不匹配即 `503` 拒放行） |
 | [errors.mjs](errors.mjs) | `TenantGateway.WriteErrorAsync`、`ServiceText.LocalizeGatewayMessage` | 统一 `{ request_id, error: { code, message, retryable } }` 响应格式、`Cache-Control: no-store` 与 `Accept-Language`（`zh-CN` / `en`）错误消息本地化，绝不外泄令牌、路径或异常栈 |

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -7,13 +8,19 @@ import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startTenantGateway } from '../../src/gateway/index.mjs';
 import { DESKTOP_PROTOCOL } from '../../src/contracts/constants.mjs';
-import { TenantRuntimeError } from '../../src/tenant/index.mjs';
+import {
+  TenantRuntimeError,
+  acquireInstanceLock,
+  requestServerStop,
+} from '../../src/tenant/index.mjs';
 
 const workerEntryPath = fileURLToPath(new URL('./synthetic-gateway-worker.mjs', import.meta.url));
+const gatewayRunnerPath = fileURLToPath(new URL('./synthetic-gateway-runner.mjs', import.meta.url));
 const isWin = process.platform === 'win32';
 const START_READY_TIMEOUT_MS = isWin ? 12_000 : 8_000;
 const STOP_GRACEFUL_MS = isWin ? 4_000 : 2_500;
@@ -554,7 +561,7 @@ test(
         await spoofGw.stop();
       }
 
-      // 2. POSIX stopSignal shutdown and unexpected root lock loss both stop workers and fail /health/ready
+      // 2. Host-owned stopSignal automatically tears down workers + HTTP listener + root lock (no manual gw.stop())
       if (!isWin) {
         const signalDir = path.join(rootTmp, 'sig-gw');
         const sigSource = new EventEmitter();
@@ -587,21 +594,23 @@ test(
           const worker = sigGw.workers.peekWorker(enrolled.json.tenant_id);
           assert.ok(worker);
 
+          // Signal alone MUST complete full gateway shutdown without calling sigGw.stop().
           sigSource.emit('SIGTERM');
-          await new Promise((r) => setTimeout(r, 40));
-          await sigGw.workers.stopAll();
-          assert.equal(worker.hasExited(), true);
+          const deadline = Date.now() + 8_000;
+          while (!sigGw.isStopped() && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          assert.equal(sigGw.isStopped(), true);
           assert.equal(sigGw.isStopping(), true);
-          assert.equal((await httpRequest(sigGw.url, '/health/ready')).status, 503);
-          assert.equal(
-            (await httpRequest(sigGw.url, '/desktop/v1/connection', {
-              token: enrolled.json.access_token,
-              clientId,
-            })).status,
-            503,
-          );
+          assert.equal(worker.hasExited(), true);
+          assert.equal(sigGw.stopSignal.wasSignaled(), true);
+          assert.equal(sigGw.stopSignal.isRunning(), false);
+          assert.equal(sigGw.gatewayLock.isHeld(), false);
+          await assert.rejects(() => httpRequest(sigGw.url, '/health/ready'));
+          const relock = await acquireInstanceLock(signalDir, { role: 'gateway' });
+          await relock.release();
         } finally {
-          await sigGw.stop();
+          await sigGw.stop().catch(() => {});
         }
       }
 
@@ -693,6 +702,488 @@ test(
           stopSignal: false,
         });
         await recoveredAfterChmod.stop();
+      }
+    });
+  },
+);
+
+test(
+  'S2.3 gateway stop preserves held root lock and retry state on cleanup failures, drains in-flight enrollments, and surfaces startup rollback errors',
+  async () => {
+    await withTempDir(async (rootTmp) => {
+      // 1. Worker cleanup failure during stop() + signal auto-shutdown retains root lock & stopped=false and converges on retry
+      const retryDir = path.join(rootTmp, 'retry-stop-gw');
+      let blockStop = true;
+      let capturedChild = null;
+      let capturedKill = null;
+      const sigSource = new EventEmitter();
+      const recordedStopErrors = [];
+
+      const faultGw = await startTenantGateway({
+        dataDirectory: retryDir,
+        serverUrl: 'http://127.0.0.1:0',
+        workerEntryPath,
+        readyTimeoutMs: START_READY_TIMEOUT_MS,
+        gracefulStopMs: 80,
+        finalKillMs: 60,
+        forceExitWaitMs: 60,
+        reapWaitMs: 40,
+        diagnosticDrainTimeoutMs: 60,
+        alwaysSweepDescendants: false,
+        stopSignal: isWin
+          ? false
+          : {
+              enabled: true,
+              dataDirectory: retryDir,
+              processObj: sigSource,
+            },
+        onStopError: (err) => recordedStopErrors.push(err),
+        _spawnProcess: (execPath, args, opts) => {
+          const child = spawn(execPath, args, opts);
+          const origKill = child.kill.bind(child);
+          const origStdinEnd = child.stdin?.end?.bind(child.stdin);
+          capturedChild = child;
+          capturedKill = origKill;
+          if (child.stdin && origStdinEnd) {
+            child.stdin.end = () => {
+              if (!blockStop) origStdinEnd();
+            };
+          }
+          child.kill = (sig) => {
+            if (blockStop) {
+              throw Object.assign(new Error('Injected unkillable root EPERM'), { code: 'EPERM' });
+            }
+            return origKill(sig);
+          };
+          return child;
+        },
+        _terminateProcessTree: async (tracker, opts) => {
+          if (blockStop && opts?.force) {
+            throw new TenantRuntimeError(500, 'PROCESS_TREE_OP_FAILED', 'Simulated tree failure');
+          }
+          if (opts?.force && capturedChild && capturedChild.exitCode === null) {
+            try {
+              capturedKill('SIGKILL');
+            } catch {}
+          }
+          return { platform: tracker?.platform ?? process.platform, signaledPids: [], remainingPids: [] };
+        },
+      });
+
+      try {
+        const rootToken = fs.readFileSync(faultGw.tokenFile, 'utf8').trim();
+        const clientId = crypto.randomUUID();
+        const client2Id = crypto.randomUUID();
+        const enrolled = await httpRequest(faultGw.url, '/desktop/v1/tenants/enroll', {
+          method: 'POST',
+          token: rootToken,
+          body: { client_id: clientId, client_name: 'RetryStop', enrollment_key: crypto.randomBytes(24).toString('hex') },
+        });
+        assert.equal(enrolled.status, 200);
+        assert.equal(
+          (await httpRequest(faultGw.url, '/desktop/v1/connection', {
+            token: enrolled.json.access_token,
+            clientId,
+          })).status,
+          200,
+        );
+
+        // Attempt 1 (triggered via signal on POSIX, or direct stop() on Windows) fails worker cleanup
+        if (!isWin) {
+          sigSource.emit('SIGTERM');
+          const errDeadline = Date.now() + 4_000;
+          while (recordedStopErrors.length === 0 && Date.now() < errDeadline) {
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          assert.equal(recordedStopErrors.length, 1);
+          assert.equal(recordedStopErrors[0].code, 'WORKER_STOP_FAILED');
+        } else {
+          await assert.rejects(
+            () => faultGw.stop(),
+            (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED',
+          );
+        }
+
+        // Gateway MUST remain stopping=true, stopped=false, holding root server-instance.lock, rejecting new writes
+        assert.equal(faultGw.isStopping(), true);
+        assert.equal(faultGw.isStopped(), false);
+        assert.equal(faultGw.gatewayLock.isHeld(), true);
+        await assert.rejects(
+          () => acquireInstanceLock(retryDir, { role: 'gateway' }),
+          (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCKED',
+        );
+
+        // Retry stop while fault still active MUST reject again (NEVER falsely report stopped=true)
+        await assert.rejects(
+          () => faultGw.stop(),
+          (err) => err instanceof TenantRuntimeError && err.code === 'WORKER_STOP_FAILED',
+        );
+        assert.equal(faultGw.isStopped(), false);
+        assert.equal(faultGw.gatewayLock.isHeld(), true);
+
+        // Note: HTTP listener already closed during first stop attempt OR rejects 503 if still open; validate neither lets enrollment through
+        try {
+          const postStopEnroll = await httpRequest(faultGw.url, '/desktop/v1/tenants/enroll', {
+            method: 'POST',
+            token: rootToken,
+            body: { client_id: client2Id, client_name: 'RejectedEnroll', enrollment_key: crypto.randomBytes(24).toString('hex') },
+          });
+          assert.equal(postStopEnroll.status, 503);
+        } catch (err) {
+          assert.equal(err?.code, 'ECONNREFUSED');
+        }
+
+        // Clear fault and retry stop(): MUST succeed and release root lock cleanly now
+        blockStop = false;
+        await faultGw.stop();
+        assert.equal(faultGw.isStopped(), true);
+        assert.equal(faultGw.gatewayLock.isHeld(), false);
+        assert.ok(capturedChild.exitCode !== null || capturedChild.signalCode !== null);
+
+        const freshGw = await startTenantGateway({
+          dataDirectory: retryDir,
+          serverUrl: 'http://127.0.0.1:0',
+          workerEntryPath,
+          stopSignal: false,
+        });
+        await freshGw.stop();
+      } finally {
+        blockStop = false;
+        if (capturedChild && capturedChild.exitCode === null) {
+          try {
+            capturedKill?.('SIGKILL');
+          } catch {}
+        }
+        await faultGw.stop().catch(() => {});
+      }
+
+      // 2. Stopping refuses new enrollments while awaiting already in-flight enrollments before releasing root lock
+      const inflightDir = path.join(rootTmp, 'inflight-enroll-gw');
+      const inflightGw = await startTenantGateway({
+        dataDirectory: inflightDir,
+        serverUrl: 'http://127.0.0.1:0',
+        workerEntryPath,
+        readyTimeoutMs: START_READY_TIMEOUT_MS,
+        stopSignal: false,
+      });
+
+      const rootToken = fs.readFileSync(inflightGw.tokenFile, 'utf8').trim();
+      const c1 = crypto.randomUUID();
+      const c2 = crypto.randomUUID();
+      const key1 = crypto.randomBytes(24).toString('hex');
+      const key2 = crypto.randomBytes(24).toString('hex');
+
+      let markEnrollEntered;
+      const enrollEntered = new Promise((r) => {
+        markEnrollEntered = r;
+      });
+      let releaseInflightEnroll;
+      const holdInflightEnroll = new Promise((r) => {
+        releaseInflightEnroll = r;
+      });
+
+      const origEnroll = inflightGw.registry.enroll.bind(inflightGw.registry);
+      inflightGw.registry.enroll = async (reqBody, cred) => {
+        markEnrollEntered();
+        await holdInflightEnroll;
+        return origEnroll(reqBody, cred);
+      };
+
+      const inflightReq = httpRequest(inflightGw.url, '/desktop/v1/tenants/enroll', {
+        method: 'POST',
+        token: rootToken,
+        body: { client_id: c1, client_name: 'InFlightTenant', enrollment_key: key1 },
+      });
+      await enrollEntered;
+
+      const stopPromise = inflightGw.stop();
+      await new Promise((r) => setTimeout(r, 25));
+
+      // Root lock MUST stay held and new enrollment MUST reject 503 while in-flight enrollment is still converging
+      assert.equal(inflightGw.isStopping(), true);
+      assert.equal(inflightGw.isStopped(), false);
+      assert.equal(inflightGw.gatewayLock.isHeld(), true);
+
+      const postStopReq = await httpRequest(inflightGw.url, '/desktop/v1/tenants/enroll', {
+        method: 'POST',
+        token: rootToken,
+        body: { client_id: c2, client_name: 'RejectedNew', enrollment_key: key2 },
+      });
+      assert.equal(postStopReq.status, 503);
+      assert.equal(postStopReq.json.error.code, 'SERVICE_UNREACHABLE');
+
+      // Release in-flight enrollment -> finishes 200 OK atomically, THEN stopPromise releases root lock
+      releaseInflightEnroll();
+      const inflightRes = await inflightReq;
+      assert.equal(inflightRes.status, 200);
+      assert.equal(inflightRes.json.client_id, c1);
+      await stopPromise;
+      assert.equal(inflightGw.isStopped(), true);
+      assert.equal(inflightGw.gatewayLock.isHeld(), false);
+
+      // Verify c1 persisted atomically and c2 never existed
+      const verifyGw = await startTenantGateway({
+        dataDirectory: inflightDir,
+        serverUrl: 'http://127.0.0.1:0',
+        workerEntryPath,
+        stopSignal: false,
+      });
+      try {
+        assert.equal(verifyGw.registry.snapshot().length, 1);
+        assert.equal(verifyGw.registry.snapshot()[0].client_id, c1);
+      } finally {
+        await verifyGw.stop();
+      }
+
+      // 3. Startup failure rollback preserves cleanup failure tracing rather than swallowing release error
+      const rollbackDir = path.join(rootTmp, 'rollback-trace-gw');
+      const blocker = new http.Server();
+      await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+      const busyPort = blocker.address().port;
+      let mockLockHeld = true;
+      try {
+        await assert.rejects(
+          () =>
+            startTenantGateway({
+              dataDirectory: rollbackDir,
+              serverUrl: `http://127.0.0.1:${busyPort}`,
+              workerEntryPath,
+              stopSignal: false,
+              _acquireInstanceLock: async () => ({
+                holderPid: null,
+                signal: new AbortController().signal,
+                isHeld: () => mockLockHeld,
+                assertHeld: () => {},
+                getLossError: () => null,
+                release: async () => {
+                  throw new TenantRuntimeError(503, 'LOCK_RELEASE_FAILED', 'Simulated startup rollback lock failure.');
+                },
+              }),
+            }),
+          (err) =>
+            err instanceof TenantRuntimeError
+            && err.code === 'EADDRINUSE'
+            && err.cause instanceof AggregateError
+            && err.cause.errors.some((e) => e?.code === 'EADDRINUSE')
+            && err.cause.errors.some((e) => e?.code === 'LOCK_RELEASE_FAILED'),
+        );
+      } finally {
+        mockLockHeld = false;
+        await new Promise((resolve) => blocker.close(() => resolve()));
+      }
+    });
+  },
+);
+
+test(
+  'S2.3 default-config gateway auto-closes workers, listener, and root lock on real OS/Windows stop signal',
+  async () => {
+    await withTempDir(async (rootTmp) => {
+      // 1. Cross-platform simulated win32 host contract: omitting manual gw.stop(), SIGNALED shuts down whole gateway
+      const winSimDir = path.join(rootTmp, 'win-sim-default');
+      class MockPsStopChild extends EventEmitter {
+        constructor() {
+          super();
+          this.pid = 54321;
+          this.exitCode = null;
+          this.signalCode = null;
+          this.stdout = new PassThrough();
+          this.stderr = new PassThrough();
+          this.stdin = {
+            destroyed: false,
+            end: () => {
+              this.stdin.destroyed = true;
+              this.exitCode = 0;
+              this.emit('exit', 0, null);
+              this.emit('close', 0, null);
+            },
+          };
+        }
+      }
+      const mockPs = new MockPsStopChild();
+      const winSimGw = await startTenantGateway({
+        dataDirectory: winSimDir,
+        serverUrl: 'http://127.0.0.1:0',
+        workerEntryPath,
+        readyTimeoutMs: START_READY_TIMEOUT_MS,
+        gracefulStopMs: STOP_GRACEFUL_MS,
+        finalKillMs: STOP_KILL_MS,
+        stopSignal: {
+          platform: 'win32',
+          dataDirectory: winSimDir,
+          windowsOptions: {
+            spawner: () => {
+              queueMicrotask(() => mockPs.stdout.write('READY\r\n'));
+              return mockPs;
+            },
+          },
+        },
+      });
+      try {
+        const rootToken = fs.readFileSync(winSimGw.tokenFile, 'utf8').trim();
+        const clientId = crypto.randomUUID();
+        const enrolled = await httpRequest(winSimGw.url, '/desktop/v1/tenants/enroll', {
+          method: 'POST',
+          token: rootToken,
+          body: { client_id: clientId, client_name: 'WinSimSignal', enrollment_key: crypto.randomBytes(24).toString('hex') },
+        });
+        assert.equal(
+          (await httpRequest(winSimGw.url, '/desktop/v1/connection', {
+            token: enrolled.json.access_token,
+            clientId,
+          })).status,
+          200,
+        );
+        const w = winSimGw.workers.peekWorker(enrolled.json.tenant_id);
+        assert.ok(w);
+
+        mockPs.stdout.write('SIGNALED\r\n');
+        const deadline = Date.now() + 8_000;
+        while (!winSimGw.isStopped() && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        assert.equal(winSimGw.isStopped(), true);
+        assert.equal(w.hasExited(), true);
+        assert.equal(winSimGw.gatewayLock.isHeld(), false);
+        assert.equal(winSimGw.stopSignal.isRunning(), false);
+        await assert.rejects(() => httpRequest(winSimGw.url, '/health/ready'));
+      } finally {
+        await winSimGw.stop().catch(() => {});
+      }
+
+      // 2. Real OS subprocess default-config SIGTERM regression (Linux/WSL)
+      if (!isWin) {
+        const posixDefaultDir = path.join(rootTmp, 'posix-default-sig');
+        const child = spawn(
+          process.execPath,
+          [gatewayRunnerPath, '--data-dir', posixDefaultDir, '--urls', 'http://127.0.0.1:0'],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        let childExited = false;
+        const exitInfo = new Promise((resolve) => {
+          child.once('close', (code, signal) => {
+            childExited = true;
+            resolve({ code, signal });
+          });
+        });
+
+        try {
+          const bootInfo = await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Timed out waiting for synthetic gateway runner')), 10_000);
+            let outBuf = '';
+            child.stdout.on('data', (chunk) => {
+              outBuf += chunk.toString('utf8');
+              const line = outBuf.split(/\r?\n/).find((l) => l.trim().startsWith('{'));
+              if (line) {
+                clearTimeout(timer);
+                resolve(JSON.parse(line));
+              }
+            });
+            child.once('error', (err) => {
+              clearTimeout(timer);
+              reject(err);
+            });
+            child.once('exit', (code) => {
+              if (!outBuf.includes('{')) {
+                clearTimeout(timer);
+                reject(new Error(`Gateway runner exited early (${code})`));
+              }
+            });
+          });
+
+          const rootToken = fs.readFileSync(path.join(posixDefaultDir, 'desktop-access-token'), 'utf8').trim();
+          const clientId = crypto.randomUUID();
+          const enrolled = await httpRequest(bootInfo.url, '/desktop/v1/tenants/enroll', {
+            method: 'POST',
+            token: rootToken,
+            body: { client_id: clientId, client_name: 'RealSigterm', enrollment_key: crypto.randomBytes(24).toString('hex') },
+          });
+          assert.equal(enrolled.status, 200);
+          const canaryWrite = await httpRequest(bootInfo.url, '/desktop/v1/_test/canary', {
+            method: 'POST',
+            token: enrolled.json.access_token,
+            clientId,
+            body: { name: 'PERSIST_BEFORE_SIGTERM' },
+          });
+          assert.equal(canaryWrite.status, 200);
+          const canaryRead = await httpRequest(bootInfo.url, '/desktop/v1/_test/canary', {
+            token: enrolled.json.access_token,
+            clientId,
+          });
+          const workerPid = canaryRead.json.pid;
+          assert.ok(isPidAlive(workerPid));
+
+          // Root lock must be held before SIGTERM
+          await assert.rejects(
+            () => acquireInstanceLock(posixDefaultDir, { role: 'gateway' }),
+            (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCKED',
+          );
+
+          // Real OS SIGTERM automatically stops worker, listener, and root lock without any manual stop()
+          process.kill(child.pid, 'SIGTERM');
+          const result = await exitInfo;
+          assert.equal(result.code, 0);
+          assert.equal(isPidAlive(workerPid), false);
+          await assert.rejects(() => httpRequest(bootInfo.url, '/health/ready'));
+          const relock = await acquireInstanceLock(posixDefaultDir, { role: 'gateway' });
+          await relock.release();
+        } finally {
+          if (!childExited) {
+            try {
+              child.kill('SIGKILL');
+            } catch {}
+            await exitInfo;
+          }
+        }
+      }
+
+      // 3. Live Windows EventWaitHandle cross-process default-config regression (Windows host only)
+      if (isWin) {
+        const winLiveDir = path.join(rootTmp, 'win-live-default-sig');
+        const winLiveGw = await startTenantGateway({
+          dataDirectory: winLiveDir,
+          serverUrl: 'http://127.0.0.1:0',
+          workerEntryPath,
+          readyTimeoutMs: START_READY_TIMEOUT_MS,
+          gracefulStopMs: STOP_GRACEFUL_MS,
+          finalKillMs: STOP_KILL_MS,
+        });
+        try {
+          const rootToken = fs.readFileSync(winLiveGw.tokenFile, 'utf8').trim();
+          const clientId = crypto.randomUUID();
+          const enrolled = await httpRequest(winLiveGw.url, '/desktop/v1/tenants/enroll', {
+            method: 'POST',
+            token: rootToken,
+            body: { client_id: clientId, client_name: 'WinLiveSig', enrollment_key: crypto.randomBytes(24).toString('hex') },
+          });
+          assert.equal(
+            (await httpRequest(winLiveGw.url, '/desktop/v1/connection', {
+              token: enrolled.json.access_token,
+              clientId,
+            })).status,
+            200,
+          );
+          const w = winLiveGw.workers.peekWorker(enrolled.json.tenant_id);
+          assert.ok(w);
+
+          const sigRes = requestServerStop(winLiveDir);
+          assert.equal(sigRes.ok, true);
+          assert.equal(sigRes.signaled, true);
+          assert.equal(sigRes.exitCode, 0);
+
+          const deadline = Date.now() + 12_000;
+          while (!winLiveGw.isStopped() && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 30));
+          }
+          assert.equal(winLiveGw.isStopped(), true);
+          assert.equal(w.hasExited(), true);
+          assert.equal(winLiveGw.gatewayLock.isHeld(), false);
+          await assert.rejects(() => httpRequest(winLiveGw.url, '/health/ready'));
+          const relock = await acquireInstanceLock(winLiveDir, { role: 'gateway' });
+          await relock.release();
+        } finally {
+          await winLiveGw.stop().catch(() => {});
+        }
       }
     });
   },

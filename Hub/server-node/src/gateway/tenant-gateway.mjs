@@ -7,6 +7,7 @@ import {
   TenantRuntimeError,
   TenantWorkers,
   acquireInstanceLock,
+  createServerStopSignal,
   ensurePrivateDirectory,
   normalizeGuidD,
   readOrCreateDesktopToken,
@@ -47,6 +48,28 @@ function rejectUpgrade(socket, statusCode, statusText) {
   }
 }
 
+function createHostStopSignal(rawStopSignal, defaultDataDir, defaultWindowsOptions, onStop, onError) {
+  if (rawStopSignal === false) {
+    return null;
+  }
+  const signalOpts = rawStopSignal && typeof rawStopSignal === 'object' ? rawStopSignal : {};
+  if (signalOpts.enabled === false) {
+    return null;
+  }
+  const targetDir = signalOpts.dataDirectory ?? defaultDataDir;
+  return createServerStopSignal(targetDir, {
+    platform: signalOpts.platform,
+    watchPosixSignals: signalOpts.watchPosixSignals,
+    processObj: signalOpts.processObj,
+    windowsOptions: signalOpts.windowsOptions ?? defaultWindowsOptions,
+    onError: (err) => {
+      signalOpts.onError?.(err);
+      onError?.(err);
+    },
+    onStop,
+  });
+}
+
 /**
  * Boot and bind a multi-tenant Node.js root gateway matching `TenantGateway.cs` and root host
  * composition in `Program.cs`:
@@ -58,7 +81,9 @@ function rejectUpgrade(socket, statusCode, statusText) {
  *   `/desktop/v1/connection` `tenant_id` verification
  * - Explicit `501 NOT_IMPLEMENTED` / `401 UNAUTHENTICATED` on deferred `/updates/*`, `/api/v1/*`,
  *   `/mcp*`, and WebSocket upgrade routes (never fakes capability or spawns workers prematurely)
- * - Clean lifecycle shutdown stopping all tenant workers, listener, stop signal, and root OS lock
+ * - Host-owned `stopSignal` + lock-loss + explicit `stop()` lifecycle: rejects new writes once stopping,
+ *   drains in-flight enrollments, confirms worker + listener + signal teardown before releasing held root
+ *   OS lock, and retains retryable non-stopped state on cleanup failures
  *
  * @param {Record<string, unknown>} options
  */
@@ -78,50 +103,101 @@ export async function startTenantGateway(options = {}) {
   // Fail closed on private data directory before writing tokens or holding locks.
   ensurePrivateDirectory(config.dataDirectory, securityOptions);
 
-  const gatewayLock = await acquireInstanceLock(config.dataDirectory, {
+  const acquireLockFn = options._acquireInstanceLock ?? acquireInstanceLock;
+  const gatewayLock = await acquireLockFn(config.dataDirectory, {
     role: 'gateway',
     timeoutMs: options.gatewayLockTimeoutMs,
   });
 
   let workers = null;
+  let stopSignal = null;
   let server = null;
   let stopPromise = null;
+  let stopping = false;
   let stopped = false;
-  let shutdownAbortController = new AbortController();
+  let workersStopped = false;
+  let serverClosed = false;
+  let stopSignalStopped = false;
+  let lockReleased = false;
+  const inFlightEnrollments = new Set();
+  const shutdownAbortController = new AbortController();
 
   const stop = async () => {
+    if (stopped) return;
     if (stopPromise) return stopPromise;
 
     const runStop = async () => {
       if (stopped) return;
+      stopping = true;
       shutdownAbortController.abort(new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'The tenant gateway is stopping.'));
 
+      // Converge any already-accepted enrollment writes + responses before tearing down listener/lock.
+      if (inFlightEnrollments.size > 0) {
+        await Promise.allSettled(Array.from(inFlightEnrollments));
+      }
+
       const errors = [];
-      if (workers) {
+
+      if (!workersStopped) {
+        if (!workers) {
+          workersStopped = true;
+        } else {
+          try {
+            await workers.stopAll();
+            workersStopped = true;
+          } catch (err) {
+            errors.push(err);
+          }
+        }
+      }
+
+      if (!serverClosed) {
+        if (!server) {
+          serverClosed = true;
+        } else {
+          try {
+            await closeHttpServerBounded(server);
+            serverClosed = true;
+          } catch (err) {
+            errors.push(err);
+          }
+        }
+      }
+
+      if (!stopSignalStopped) {
+        if (!stopSignal) {
+          stopSignalStopped = true;
+        } else {
+          try {
+            await stopSignal.stop();
+            stopSignalStopped = true;
+          } catch (err) {
+            errors.push(err);
+          }
+        }
+      }
+
+      // Only release a still-held root lock once workers, HTTP listener, and stop signal are confirmed down;
+      // if cleanup failed, keep the root lock held and `stopped=false` so callers can retry safely.
+      if (workersStopped && serverClosed && stopSignalStopped && !lockReleased) {
         try {
-          await workers.stopAll();
+          await gatewayLock.release();
+          lockReleased = true;
         } catch (err) {
-          errors.push(err);
+          if (err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCK_LOST') {
+            // OS root lock already lost (e.g., holder died externally); report stopped once runtime stopped cleanly.
+            lockReleased = !gatewayLock.isHeld();
+          } else {
+            errors.push(err);
+          }
         }
       }
 
-      if (server) {
-        try {
-          await closeHttpServerBounded(server);
-        } catch (err) {
-          errors.push(err);
-        }
+      if (workersStopped && serverClosed && stopSignalStopped && lockReleased && errors.length === 0) {
+        stopped = true;
+        return;
       }
 
-      try {
-        await gatewayLock.release();
-      } catch (err) {
-        if (!(err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCK_LOST')) {
-          errors.push(err);
-        }
-      }
-
-      stopped = true;
       if (errors.length === 1) {
         throw errors[0];
       }
@@ -133,6 +209,11 @@ export async function startTenantGateway(options = {}) {
           { cause: new AggregateError(errors, 'Multiple gateway shutdown errors.') },
         );
       }
+      throw new TenantRuntimeError(
+        503,
+        'GATEWAY_STOP_FAILED',
+        'Tenant gateway shutdown did not converge all runtime resources cleanly.',
+      );
     };
 
     const pending = runStop().catch((err) => {
@@ -153,10 +234,6 @@ export async function startTenantGateway(options = {}) {
       ...securityOptions,
     });
 
-    const stopSignalConfig = options.stopSignal === false
-      ? null
-      : (options.stopSignal ?? { enabled: true, dataDirectory: config.dataDirectory });
-
     workers = new TenantWorkers({
       registry,
       workerEntryPath: options.workerEntryPath,
@@ -169,12 +246,35 @@ export async function startTenantGateway(options = {}) {
       gracefulStopMs: options.gracefulStopMs,
       finalKillMs: options.finalKillMs,
       diagnosticDrainTimeoutMs: options.diagnosticDrainTimeoutMs,
+      forceExitWaitMs: options.forceExitWaitMs,
+      reapWaitMs: options.reapWaitMs,
       alwaysSweepDescendants: options.alwaysSweepDescendants,
       windowsOptions: options.windowsOptions,
-      stopSignal: stopSignalConfig,
+      killFn: options.killFn,
+      stopSignal: false,
       onDiagnostic: options.onDiagnostic,
       onStopError: options.onStopError,
+      _spawnProcess: options._spawnProcess,
+      _terminateProcessTree: options._terminateProcessTree,
     });
+
+    stopSignal = createHostStopSignal(
+      options.stopSignal,
+      config.dataDirectory,
+      options.windowsOptions,
+      () => stop(),
+      options.onStopError,
+    );
+
+    const assertGatewayActive = () => {
+      if (stopping || stopped || workers.isStopping) {
+        throw new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'The tenant gateway is stopping.');
+      }
+      if (!gatewayLock.isHeld()) {
+        throw gatewayLock.getLossError()
+          ?? new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'The tenant gateway is stopping.');
+      }
+    };
 
     const handleRequest = async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -185,6 +285,7 @@ export async function startTenantGateway(options = {}) {
           GATEWAY_BODY_LIMIT_BYTES,
           'The request exceeds the gateway body limit.',
         );
+        assertGatewayActive();
 
         const parsedUrl = parseRelativeRequestUrl(req.url ?? '/');
         const pathname = parsedUrl.pathname;
@@ -193,17 +294,11 @@ export async function startTenantGateway(options = {}) {
         const isGetOrHead = method === 'GET' || method === 'HEAD';
 
         if (isGetOrHead && lowerPath === '/health/live') {
-          if (workers.isStopping || !gatewayLock.isHeld()) {
-            throw new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'The tenant gateway is stopping.');
-          }
           writeGatewayJson(res, 200, { status: 'alive', mode: 'tenant_gateway' }, method);
           return;
         }
 
         if (isGetOrHead && lowerPath === '/health/ready') {
-          if (workers.isStopping || !gatewayLock.isHeld()) {
-            throw new TenantRuntimeError(503, 'SERVICE_UNREACHABLE', 'The tenant gateway is stopping.');
-          }
           writeGatewayJson(
             res,
             200,
@@ -256,6 +351,7 @@ export async function startTenantGateway(options = {}) {
             ENROLLMENT_BODY_LIMIT_BYTES,
             'The enrollment request exceeds 4 KiB.',
           );
+          assertGatewayActive();
           const parsedBody = strictParseJson(rawBytes.toString('utf8'), { rejectDuplicateKeys: true });
           const enrollmentBody = requireStrictObject(parsedBody, ENROLLMENT_ALLOWED_KEYS, 'enrollment request');
 
@@ -269,8 +365,17 @@ export async function startTenantGateway(options = {}) {
           }
 
           const token = parseBearerToken(req, 'DESKTOP_UNAUTHORIZED');
-          const enrolled = await registry.enroll(enrollmentBody, token);
-          writeGatewayJson(res, 200, enrolled, method);
+          assertGatewayActive();
+          const enrollOp = (async () => {
+            const enrolled = await registry.enroll(enrollmentBody, token);
+            writeGatewayJson(res, 200, enrolled, method);
+          })();
+          inFlightEnrollments.add(enrollOp);
+          try {
+            await enrollOp;
+          } finally {
+            inFlightEnrollments.delete(enrollOp);
+          }
           return;
         }
 
@@ -282,8 +387,6 @@ export async function startTenantGateway(options = {}) {
         }
 
         if (isNative) {
-          // Enforce fail-closed auth separation before refusing unimplemented Connector/MCP routing:
-          // anonymous callers, root enrollment credentials, and `hht.` desktop tokens are strictly 401.
           const token = parseBearerToken(req, 'UNAUTHENTICATED');
           if (registry.isEnrollmentToken(token) || token.startsWith('hht.')) {
             throw new TenantRuntimeError(401, 'UNAUTHENTICATED', 'The credential does not authorize this tenant route.');
@@ -295,8 +398,7 @@ export async function startTenantGateway(options = {}) {
           );
         }
 
-        // Desktop route forwarding (`/desktop/v1/*`): authenticate device + token strictly, then lazily
-        // start/reuse isolated tenant worker and proxy via ephemeral certificate-pinned loopback HTTPS.
+        // Desktop route forwarding (`/desktop/v1/*`)
         const token = parseBearerToken(req, 'DESKTOP_UNAUTHORIZED');
         requireDesktopVersion(req);
         const clientId = requireDesktopClientId(req);
@@ -305,6 +407,7 @@ export async function startTenantGateway(options = {}) {
           throw new TenantRuntimeError(401, 'DESKTOP_UNAUTHORIZED', 'The credential does not authorize this tenant route.');
         }
 
+        assertGatewayActive();
         const reqAbortController = new AbortController();
         const abortOnClose = () => reqAbortController.abort();
         const abortOnStop = () => reqAbortController.abort(shutdownAbortController.signal.reason);
@@ -338,6 +441,10 @@ export async function startTenantGateway(options = {}) {
     const handleUpgrade = (req, socket) => {
       try {
         validateHostAndOrigin(req, config.allowedHosts);
+        if (stopping || stopped || workers.isStopping || !gatewayLock.isHeld()) {
+          rejectUpgrade(socket, 503, 'Service Unavailable');
+          return;
+        }
         const parsed = parseRelativeRequestUrl(req.url ?? '/');
         const lowerPath = parsed.pathname.toLowerCase();
         const isDesktop = pathMatchesSegment(lowerPath, '/desktop/v1');
@@ -361,7 +468,11 @@ export async function startTenantGateway(options = {}) {
         rejectUpgrade(socket, 501, 'Not Implemented');
       } catch (err) {
         const status = err instanceof TenantRuntimeError && Number.isInteger(err.statusCode) ? err.statusCode : 400;
-        const text = status === 401 ? 'Unauthorized' : status === 403 ? 'Forbidden' : status === 409 ? 'Conflict' : 'Bad Request';
+        const text = status === 401 ? 'Unauthorized'
+          : status === 403 ? 'Forbidden'
+          : status === 409 ? 'Conflict'
+          : status === 503 ? 'Service Unavailable'
+          : 'Bad Request';
         rejectUpgrade(socket, status, text);
       }
     };
@@ -380,8 +491,8 @@ export async function startTenantGateway(options = {}) {
       });
     });
 
-    if (workers.stopSignal) {
-      await workers.startStopSignal();
+    if (stopSignal) {
+      await stopSignal.start();
     }
 
     const boundAddress = server.address();
@@ -391,7 +502,7 @@ export async function startTenantGateway(options = {}) {
       : config.listenHost;
     const url = `${config.protocol}//${formattedHost}:${boundPort}`;
 
-    // Automatically drain listener and lock if stop signal or lock loss triggers background stopAll().
+    // Automatically shut down full host (workers + listener + stopSignal) if root lock is lost externally.
     if (gatewayLock.signal) {
       if (gatewayLock.signal.aborted) {
         void stop().catch((err) => options.onStopError?.(err));
@@ -414,26 +525,54 @@ export async function startTenantGateway(options = {}) {
       allowedHosts: Array.from(config.allowedHosts),
       registry,
       workers,
+      stopSignal,
       gatewayLock,
       stop,
-      isStopping: () => workers.isStopping,
+      isStopping: () => stopping || workers.isStopping,
       isStopped: () => stopped,
     });
-  } catch (error) {
-    await stop().catch(() => {});
-    throw error;
+  } catch (startupError) {
+    try {
+      await stop();
+    } catch (cleanupError) {
+      throw new TenantRuntimeError(
+        startupError instanceof TenantRuntimeError ? startupError.statusCode : 503,
+        startupError instanceof TenantRuntimeError
+          ? startupError.code
+          : (typeof startupError?.code === 'string' ? startupError.code : 'GATEWAY_START_FAILED'),
+        `${startupError?.message ?? String(startupError)} (Rollback cleanup failed: ${cleanupError?.message ?? cleanupError})`,
+        { cause: new AggregateError([startupError, cleanupError], 'Gateway start and rollback cleanup failed.') },
+      );
+    }
+    throw startupError;
   }
 }
 
 async function closeHttpServerBounded(server) {
+  if (!server || !server.listening) return;
+  let isClosed = false;
+  let closeError = null;
   const closed = new Promise((resolve) => {
-    server.close(() => resolve());
+    server.close((err) => {
+      if (err && err.code !== 'ERR_SERVER_NOT_RUNNING') {
+        closeError = err;
+      } else {
+        isClosed = true;
+      }
+      resolve();
+    });
   });
+
   server.closeIdleConnections?.();
-  await Promise.race([
-    closed,
-    new Promise((resolve) => setTimeout(resolve, 1_000)),
-  ]);
-  server.closeAllConnections?.();
-  await closed.catch(() => {});
+  await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1_000))]);
+  if (!isClosed && !closeError) {
+    server.closeAllConnections?.();
+    await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1_500))]);
+  }
+  if (closeError) {
+    throw closeError;
+  }
+  if (!isClosed || server.listening) {
+    throw new TenantRuntimeError(503, 'GATEWAY_STOP_FAILED', 'Gateway HTTP listener did not close cleanly within budget.');
+  }
 }
