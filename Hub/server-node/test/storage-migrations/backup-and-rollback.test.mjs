@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
 import {
   EF_PRODUCT_VERSION,
   LATEST_MIGRATION_ID,
@@ -168,7 +169,7 @@ test('verifyForeignKeys rolls back transaction atomically when pre-existing orph
 });
 
 test('migration guardrails reject untracked tables, unknown future migrations, downgrades, and corrupted backups', async () => {
-  // 1. Untracked schema without __EFMigrationsHistory.
+  // 1. Untracked schema without __EFMigrationsHistory, and with an empty __EFMigrationsHistory.
   const untracked = new DatabaseSync(':memory:');
   try {
     untracked.exec('CREATE TABLE legacy_custom (id TEXT PRIMARY KEY);');
@@ -176,11 +177,54 @@ test('migration guardrails reject untracked tables, unknown future migrations, d
       () => initializeStorageDatabase(untracked),
       (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.UntrackedSchema,
     );
+    assert.equal(isStorageReady(untracked).ready, false);
+    assert.equal(isStorageReady(untracked).untrackedSchema, true);
+
+    untracked.exec(
+      `CREATE TABLE "${MIGRATIONS_HISTORY_TABLE}" ("MigrationId" TEXT NOT NULL PRIMARY KEY, "ProductVersion" TEXT NOT NULL);`,
+    );
+    assert.throws(
+      () => applyMigrations(untracked),
+      (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.UntrackedSchema,
+    );
   } finally {
     untracked.close();
   }
 
-  // 2. Unknown future migration recorded in __EFMigrationsHistory.
+  // 2. Discontinuous __EFMigrationsHistory (gap in prefix or missing InitialCreate).
+  const gappedDb = new DatabaseSync(':memory:');
+  try {
+    applyMigrations(gappedDb, { targetMigrationId: '20261021181313_AddAutomaticParticipation' });
+    gappedDb.prepare(`DELETE FROM "${MIGRATIONS_HISTORY_TABLE}" WHERE "MigrationId" = ?;`)
+      .run('20261021154815_AddProjectMembers');
+
+    assert.throws(
+      () => applyMigrations(gappedDb),
+      (err) =>
+        err instanceof MigrationError &&
+        err.code === MIGRATION_ERROR_CODES.DiscontinuousHistory &&
+        Array.isArray(err.details?.missingMigrationIds) &&
+        err.details.missingMigrationIds.includes('20261021154815_AddProjectMembers'),
+    );
+    const readiness = isStorageReady(gappedDb);
+    assert.equal(readiness.ready, false);
+    assert.equal(readiness.discontinuousHistory, true);
+    assert.equal(readiness.missingHistoryCount, 1);
+
+    gappedDb.prepare(`DELETE FROM "${MIGRATIONS_HISTORY_TABLE}" WHERE "MigrationId" = ?;`)
+      .run('20261021115849_InitialCreate');
+    assert.throws(
+      () => applyMigrations(gappedDb),
+      (err) =>
+        err instanceof MigrationError &&
+        err.code === MIGRATION_ERROR_CODES.DiscontinuousHistory &&
+        err.details?.missingMigrationIds?.includes('20261021115849_InitialCreate'),
+    );
+  } finally {
+    gappedDb.close();
+  }
+
+  // 3. Unknown future migration recorded in __EFMigrationsHistory.
   const futureDb = new DatabaseSync(':memory:');
   try {
     applyMigrations(futureDb, { targetMigrationId: '20261021115849_InitialCreate' });
@@ -194,7 +238,7 @@ test('migration guardrails reject untracked tables, unknown future migrations, d
     futureDb.close();
   }
 
-  // 3. Downgrade target rejected cleanly.
+  // 4. Downgrade target rejected cleanly.
   const latestDb = new DatabaseSync(':memory:');
   try {
     initializeStorageDatabase(latestDb);
@@ -210,7 +254,7 @@ test('migration guardrails reject untracked tables, unknown future migrations, d
     latestDb.close();
   }
 
-  // 4. Backup error handling (missing and corrupted).
+  // 5. Backup error handling (missing and corrupted).
   await withTempDir(async (dir) => {
     const missing = path.join(dir, 'missing.db');
     const dest = path.join(dir, 'copy.db');
@@ -233,5 +277,299 @@ test('migration guardrails reject untracked tables, unknown future migrations, d
       () => restoreDatabaseBackup(corrupt, dest),
       (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.BackupCorrupted,
     );
+  });
+});
+
+test('backup and restore reject identical paths, sidecar paths, directories, and symlinks', async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = path.join(dir, 'harnesshub.db');
+    const backupPath = path.join(dir, 'backup.db');
+    const subDir = path.join(dir, 'subdir');
+    fs.mkdirSync(subDir);
+
+    await initializeStorageFile(dbPath);
+    await createDatabaseBackup(dbPath, backupPath);
+
+    const symlinkToDb = path.join(dir, 'link.db');
+    try {
+      fs.symlinkSync(dbPath, symlinkToDb);
+    } catch {
+      // Symlinks may require privilege on some Windows hosts; test remaining guards unconditionally.
+    }
+
+    // Identical source/destination or sidecar paths rejected for backup.
+    await assert.rejects(
+      () => createDatabaseBackup(dbPath, dbPath),
+      (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.InvalidBackupPath,
+    );
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      await assert.rejects(
+        () => createDatabaseBackup(dbPath, `${dbPath}${suffix}`),
+        (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.InvalidBackupPath,
+      );
+      await assert.rejects(
+        () => restoreDatabaseBackup(backupPath, `${dbPath}${suffix}`),
+        (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.InvalidBackupPath,
+      );
+    }
+    await assert.rejects(
+      () => createDatabaseBackup(dbPath, subDir),
+      (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.InvalidBackupPath,
+    );
+    await assert.rejects(
+      () => restoreDatabaseBackup(backupPath, backupPath),
+      (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.InvalidBackupPath,
+    );
+    await assert.rejects(
+      () => restoreDatabaseBackup(backupPath, subDir),
+      (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.InvalidBackupPath,
+    );
+    await assert.rejects(
+      () => initializeStorageFile(dbPath, { backupPath: dbPath }),
+      (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.InvalidBackupPath,
+    );
+    await assert.rejects(
+      () => initializeStorageFile(dbPath, { backupPath: `${dbPath}-wal` }),
+      (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.InvalidBackupPath,
+    );
+
+    if (fs.existsSync(symlinkToDb)) {
+      await assert.rejects(
+        () => createDatabaseBackup(dbPath, symlinkToDb),
+        (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.InvalidBackupPath,
+      );
+      await assert.rejects(
+        () => restoreDatabaseBackup(backupPath, symlinkToDb),
+        (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.InvalidBackupPath,
+      );
+    }
+  });
+});
+
+test('restoreDatabaseBackup fails non-destructively when target is locked, preserving target, WAL/SHM, and backup', async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = path.join(dir, 'live.db');
+    const backupPath = path.join(dir, 'pre-change.bak');
+
+    await initializeStorageFile(dbPath);
+    await createDatabaseBackup(dbPath, backupPath);
+
+    // Mutate target DB in WAL mode and keep an active write transaction open.
+    const teamId = crypto.randomUUID();
+    const writer = new DatabaseSync(dbPath);
+    try {
+      writer.exec('PRAGMA foreign_keys = ON;');
+      writer.prepare('INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?);')
+        .run(teamId, 'Committed WAL Row', '2026-12-01T00:00:00.000Z');
+      writer.exec('BEGIN IMMEDIATE;');
+
+      await assert.rejects(
+        () => restoreDatabaseBackup(backupPath, dbPath, { exclusiveLockTimeoutMs: 0 }),
+        (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.RestoreTargetBusy,
+      );
+
+      assert.equal(fs.existsSync(dbPath), true);
+      assert.equal(fs.existsSync(backupPath), true);
+      assert.equal(verifyDatabaseBackup(backupPath).ok, true);
+      writer.exec('COMMIT;');
+    } finally {
+      writer.close();
+    }
+
+    // Target and its committed WAL data remain completely intact after rejected restore.
+    const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(checkDb.prepare('PRAGMA integrity_check;').get().integrity_check, 'ok');
+      assert.equal(checkDb.prepare('SELECT name FROM teams WHERE id = ?;').get(teamId).name, 'Committed WAL Row');
+    } finally {
+      checkDb.close();
+    }
+  });
+});
+
+test('restoreDatabaseBackup fails non-destructively on read-only target or directory without deleting target or WAL/SHM', async () => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+
+  await withTempDir(async (dir) => {
+    const targetDir = path.join(dir, 'protected');
+    fs.mkdirSync(targetDir);
+    const dbPath = path.join(targetDir, 'harnesshub.db');
+    const backupPath = path.join(dir, 'backup.db');
+
+    await initializeStorageFile(dbPath);
+    await createDatabaseBackup(dbPath, backupPath);
+
+    // Keep WAL file populated on disk by opening and checkpointing nothing via unclosed-style write or active WAL.
+    const teamId = crypto.randomUUID();
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.prepare('INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?);')
+        .run(teamId, 'Preserved Row', '2026-12-01T00:00:00.000Z');
+    } finally {
+      db.close();
+    }
+
+    // Case 1: Read-only database file causes exclusive probe failure before touching any files.
+    fs.chmodSync(dbPath, 0o444);
+    try {
+      await assert.rejects(
+        () => restoreDatabaseBackup(backupPath, dbPath),
+        (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.RestoreFailed && err.cause != null,
+      );
+      assert.equal(fs.existsSync(dbPath), true);
+      assert.equal(fs.existsSync(backupPath), true);
+    } finally {
+      fs.chmodSync(dbPath, 0o644);
+    }
+
+    // Case 2: Read-only directory fails staging without deleting original dbPath or backupPath.
+    fs.chmodSync(targetDir, 0o555);
+    try {
+      await assert.rejects(
+        () => restoreDatabaseBackup(backupPath, dbPath),
+        (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.RestoreFailed && err.cause != null,
+      );
+    } finally {
+      fs.chmodSync(targetDir, 0o755);
+    }
+
+    const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(checkDb.prepare('SELECT name FROM teams WHERE id = ?;').get(teamId).name, 'Preserved Row');
+    } finally {
+      checkDb.close();
+    }
+  });
+});
+
+test('restoreDatabaseBackup replaces a corrupted offline non-SQLite target file cleanly while keeping backup', async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = path.join(dir, 'corrupted-target.db');
+    const backupPath = path.join(dir, 'clean.bak');
+
+    await initializeStorageFile(dbPath);
+    await createDatabaseBackup(dbPath, backupPath);
+
+    fs.writeFileSync(dbPath, Buffer.from('corrupted-non-sqlite-bytes'));
+
+    await restoreDatabaseBackup(backupPath, dbPath);
+    assert.equal(fs.existsSync(backupPath), true);
+
+    const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(checkDb.prepare('PRAGMA integrity_check;').get().integrity_check, 'ok');
+      assert.equal(isStorageReady(checkDb).ready, true);
+    } finally {
+      checkDb.close();
+    }
+  });
+});
+
+test('initializeStorageFile preserves primary error, rollbackError, and backup when rollback restore is blocked', async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = path.join(dir, 'blocked-rollback.db');
+    const backupPath = path.join(dir, 'blocked-rollback.pre.bak');
+
+    await initializeStorageFile(dbPath, { targetMigrationId: '20261022171330_AddReceiverReports' });
+
+    const seed = new DatabaseSync(dbPath);
+    try {
+      seed.prepare('INSERT INTO hub_instance (id, instance_id, created_at) VALUES (2, ?, ?);')
+        .run(crypto.randomUUID(), '2026-10-22T18:01:00.000Z');
+    } finally {
+      seed.close();
+    }
+
+    // Hold a shared read transaction open so upgrade fails in StorageInitializer backfill AND
+    // exclusive rollback restore is rejected with RestoreTargetBusy without masking primaryError.
+    const reader = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      reader.exec('BEGIN DEFERRED;');
+      reader.prepare('SELECT COUNT(*) AS c FROM hub_instance;').get();
+
+      await assert.rejects(
+        () => initializeStorageFile(dbPath, {
+          backupBeforeUpgrade: true,
+          backupPath,
+          rollbackOnFailure: true,
+          exclusiveLockTimeoutMs: 0,
+        }),
+        (err) =>
+          err instanceof MigrationError &&
+          err.code === MIGRATION_ERROR_CODES.InconsistentHubInstance &&
+          err.restoredFromBackup === false &&
+          err.backupPath === backupPath &&
+          err.rollbackError instanceof MigrationError &&
+          err.rollbackError.code === MIGRATION_ERROR_CODES.RestoreTargetBusy,
+      );
+
+      assert.equal(verifyDatabaseBackup(backupPath).appliedCount, 7);
+    } finally {
+      if (reader.isTransaction) reader.exec('ROLLBACK;');
+      reader.close();
+    }
+
+    // Once reader closes, manual restore from the preserved backup succeeds.
+    await restoreDatabaseBackup(backupPath, dbPath);
+    const restoredDb = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(getAppliedMigrations(restoredDb).applied.length, 7);
+    } finally {
+      restoredDb.close();
+    }
+  });
+});
+
+test('standalone applyMigrations reads plan and applies inside one BEGIN IMMEDIATE boundary across concurrent threads', async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = path.join(dir, 'concurrent.db');
+    const migrationsIndexUrl = new URL('../../src/storage/migrations/index.mjs', import.meta.url).href;
+
+    const workerScript = `
+      import { parentPort, workerData } from 'node:worker_threads';
+      import { DatabaseSync } from 'node:sqlite';
+      import { applyMigrations } from ${JSON.stringify(migrationsIndexUrl)};
+
+      const db = new DatabaseSync(workerData.dbPath, { timeout: 5000 });
+      db.exec('PRAGMA busy_timeout = 5000;');
+      db.exec('PRAGMA foreign_keys = ON;');
+      db.exec('BEGIN IMMEDIATE;');
+      parentPort.postMessage('locked');
+      // Hold the write lock briefly while applying migrations so the main thread blocks on BEGIN IMMEDIATE.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120);
+      const res = applyMigrations(db);
+      db.exec('COMMIT;');
+      db.close();
+      parentPort.postMessage({ done: true, appliedCount: res.appliedNow.length });
+    `;
+
+    const worker = new Worker(workerScript, { eval: true, workerData: { dbPath } });
+    await new Promise((resolve, reject) => {
+      worker.once('error', reject);
+      worker.once('message', (msg) => {
+        if (msg === 'locked') resolve();
+      });
+    });
+
+    const db2 = new DatabaseSync(dbPath, { timeout: 5000 });
+    let result2;
+    try {
+      db2.exec('PRAGMA busy_timeout = 5000;');
+      // Standalone applyMigrations enters BEGIN IMMEDIATE before reading getMigrationPlan, so it waits
+      // for the worker commit and then observes all 55 migrations already applied cleanly.
+      result2 = applyMigrations(db2);
+    } finally {
+      db2.close();
+    }
+
+    const workerResult = await new Promise((resolve, reject) => {
+      worker.once('error', reject);
+      worker.once('message', resolve);
+    });
+    await worker.terminate();
+
+    assert.equal(workerResult.appliedCount, 55);
+    assert.equal(result2.appliedNow.length, 0);
+    assert.equal(result2.alreadyAppliedCount, 55);
   });
 });

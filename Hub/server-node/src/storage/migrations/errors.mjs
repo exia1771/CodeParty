@@ -5,12 +5,16 @@
 export const MIGRATION_ERROR_CODES = Object.freeze({
   UnknownTargetMigration: 'MIGRATION_UNKNOWN_TARGET',
   UnknownAppliedMigrations: 'MIGRATION_UNKNOWN_APPLIED',
+  DiscontinuousHistory: 'MIGRATION_DISCONTINUOUS_HISTORY',
   DowngradeNotSupported: 'MIGRATION_DOWNGRADE_NOT_SUPPORTED',
   UntrackedSchema: 'MIGRATION_UNTRACKED_SCHEMA',
   InconsistentHubInstance: 'MIGRATION_INCONSISTENT_HUB_INSTANCE',
   ForeignKeyViolation: 'MIGRATION_FOREIGN_KEY_VIOLATION',
+  InvalidBackupPath: 'MIGRATION_INVALID_BACKUP_PATH',
   BackupNotFound: 'MIGRATION_BACKUP_NOT_FOUND',
   BackupCorrupted: 'MIGRATION_BACKUP_CORRUPTED',
+  RestoreTargetBusy: 'MIGRATION_RESTORE_TARGET_BUSY',
+  RestoreFailed: 'MIGRATION_RESTORE_FAILED',
   ExecutionFailed: 'MIGRATION_EXECUTION_FAILED',
 });
 
@@ -26,6 +30,7 @@ export class MigrationError extends Error {
    *   cause?: unknown,
    *   restoredFromBackup?: boolean,
    *   backupPath?: string | null,
+   *   rollbackError?: unknown,
    * }} [options]
    */
   constructor(code, message, options = {}) {
@@ -35,5 +40,8 @@ export class MigrationError extends Error {
     this.details = options.details ?? null;
     this.restoredFromBackup = options.restoredFromBackup ?? false;
     this.backupPath = options.backupPath ?? null;
+    if (options.rollbackError !== undefined) {
+      this.rollbackError = options.rollbackError;
+    }
   }
 }

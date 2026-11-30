@@ -74,6 +74,8 @@ export function getAppliedMigrations(db) {
 
 /**
  * Compute the migration execution plan without mutating the database.
+ * Call inside `BEGIN IMMEDIATE` whenever deciding and executing a write migration.
+ *
  * @param {import('node:sqlite').DatabaseSync} db
  * @param {{ targetMigrationId?: string | null }} [options]
  */
@@ -95,6 +97,17 @@ export function getMigrationPlan(db, options = {}) {
     }
   }
 
+  // Every applied history for this linear chain must form an unbroken prefix 1..highestKnownOrdinal.
+  const missingHistoryIds = highestKnownOrdinal > 0
+    ? MIGRATIONS
+        .filter((migration) => migration.ordinal <= highestKnownOrdinal && !appliedIds.has(migration.id))
+        .map((migration) => migration.id)
+    : [];
+
+  const untrackedSchema = existingUserTables.length > 0 && applied.length === 0;
+  const discontinuousHistory = missingHistoryIds.length > 0;
+  const downgradeRequested = target.ordinal < highestKnownOrdinal;
+
   const pending = MIGRATIONS.filter(
     (migration) => migration.ordinal <= target.ordinal && !appliedIds.has(migration.id),
   );
@@ -104,13 +117,20 @@ export function getMigrationPlan(db, options = {}) {
     existingUserTables,
     applied,
     unknownApplied,
+    missingHistoryIds,
     highestKnownOrdinal,
     targetMigrationId: target.id,
     targetOrdinal: target.ordinal,
-    downgradeRequested: target.ordinal < highestKnownOrdinal,
-    untrackedSchema: !historyTableExists && existingUserTables.length > 0,
+    downgradeRequested,
+    untrackedSchema,
+    discontinuousHistory,
     pending,
-    isUpToDate: pending.length === 0 && unknownApplied.length === 0 && target.ordinal >= highestKnownOrdinal,
+    isUpToDate:
+      !untrackedSchema &&
+      !discontinuousHistory &&
+      unknownApplied.length === 0 &&
+      !downgradeRequested &&
+      pending.length === 0,
   };
 }
 
@@ -118,8 +138,13 @@ function assertPlanExecutable(plan) {
   if (plan.untrackedSchema) {
     throw new MigrationError(
       MIGRATION_ERROR_CODES.UntrackedSchema,
-      `Database contains ${plan.existingUserTables.length} user table(s) without ${MIGRATIONS_HISTORY_TABLE}.`,
-      { details: { existingUserTables: plan.existingUserTables } },
+      `Database contains ${plan.existingUserTables.length} user table(s) without ${MIGRATIONS_HISTORY_TABLE} records.`,
+      {
+        details: {
+          historyTableExists: plan.historyTableExists,
+          existingUserTables: plan.existingUserTables,
+        },
+      },
     );
   }
   if (plan.unknownApplied.length > 0) {
@@ -127,6 +152,19 @@ function assertPlanExecutable(plan) {
       MIGRATION_ERROR_CODES.UnknownAppliedMigrations,
       `Database contains unrecognized applied migration(s): ${plan.unknownApplied.join(', ')}.`,
       { details: { unknownApplied: plan.unknownApplied } },
+    );
+  }
+  if (plan.discontinuousHistory) {
+    throw new MigrationError(
+      MIGRATION_ERROR_CODES.DiscontinuousHistory,
+      `Applied migration history has gap(s) before ordinal ${plan.highestKnownOrdinal}; missing: ${plan.missingHistoryIds.join(', ')}.`,
+      {
+        details: {
+          highestKnownOrdinal: plan.highestKnownOrdinal,
+          missingMigrationIds: plan.missingHistoryIds,
+          appliedMigrationIds: plan.applied.map((row) => row.migrationId),
+        },
+      },
     );
   }
   if (plan.downgradeRequested) {
@@ -167,8 +205,8 @@ function runInImmediateTransaction(db, fn) {
 
 /**
  * Apply pending EF Core SQL migrations onto a `node:sqlite` `DatabaseSync` instance.
- * Runs inside the caller's active transaction when `db.isTransaction` is true; otherwise
- * wraps the entire upgrade atomically in `BEGIN IMMEDIATE ... COMMIT`.
+ * Reads the migration plan and executes pending migrations inside the same protected
+ * `BEGIN IMMEDIATE` transaction boundary (or reuses the caller's active transaction).
  *
  * @param {import('node:sqlite').DatabaseSync} db
  * @param {{
@@ -178,19 +216,9 @@ function runInImmediateTransaction(db, fn) {
  * }} [options]
  */
 export function applyMigrations(db, options = {}) {
+  const target = resolveTargetMigration(options.targetMigrationId);
   const productVersion = options.productVersion ?? EF_PRODUCT_VERSION;
   const verifyForeignKeys = options.verifyForeignKeys ?? false;
-  const plan = getMigrationPlan(db, { targetMigrationId: options.targetMigrationId });
-  assertPlanExecutable(plan);
-
-  if (plan.pending.length === 0) {
-    return {
-      appliedNow: [],
-      alreadyAppliedCount: plan.applied.length,
-      latestAppliedId: plan.applied.length > 0 ? MIGRATIONS[plan.highestKnownOrdinal - 1]?.id ?? null : null,
-      rolledBack: false,
-    };
-  }
 
   // Enable foreign keys before starting a transaction when not already inside one
   // (SQLite ignores PRAGMA foreign_keys changes inside an active transaction).
@@ -199,6 +227,18 @@ export function applyMigrations(db, options = {}) {
   }
 
   return runInImmediateTransaction(db, () => {
+    const plan = getMigrationPlan(db, { targetMigrationId: target.id });
+    assertPlanExecutable(plan);
+
+    if (plan.pending.length === 0) {
+      return {
+        appliedNow: [],
+        alreadyAppliedCount: plan.applied.length,
+        latestAppliedId: plan.highestKnownOrdinal > 0 ? MIGRATIONS[plan.highestKnownOrdinal - 1].id : null,
+        rolledBack: false,
+      };
+    }
+
     ensureMigrationsHistoryTable(db);
     const insertHistory = db.prepare(
       `INSERT INTO "${MIGRATIONS_HISTORY_TABLE}" ("MigrationId", "ProductVersion") VALUES (?, ?);`,
@@ -247,6 +287,7 @@ export function applyMigrations(db, options = {}) {
 
 /**
  * Execute pending migrations and `StorageInitializer` post-migration backfills atomically.
+ * Plan inspection, DDL/DML migrations, and post-migration backfills share one `BEGIN IMMEDIATE` boundary.
  * Mirrors `StorageInitializer.InitializeCoreAsync`.
  *
  * @param {import('node:sqlite').DatabaseSync} db
@@ -258,15 +299,14 @@ export function applyMigrations(db, options = {}) {
  * }} [options]
  */
 export function initializeStorageDatabase(db, options = {}) {
-  const plan = getMigrationPlan(db, { targetMigrationId: options.targetMigrationId });
-  assertPlanExecutable(plan);
+  const target = resolveTargetMigration(options.targetMigrationId);
 
   if (!db.isTransaction) {
     db.exec('PRAGMA foreign_keys = ON;');
   }
 
   return runInImmediateTransaction(db, () => {
-    const migration = applyMigrations(db, options);
+    const migration = applyMigrations(db, { ...options, targetMigrationId: target.id });
     const backfill = applyStorageBackfills(db, { now: options.now });
     return {
       migration,
@@ -298,6 +338,7 @@ export function isStorageReady(db) {
   const ready =
     plan.historyTableExists &&
     !plan.untrackedSchema &&
+    !plan.discontinuousHistory &&
     plan.pending.length === 0 &&
     plan.unknownApplied.length === 0 &&
     missingTables.length === 0 &&
@@ -306,6 +347,9 @@ export function isStorageReady(db) {
   return {
     ready,
     historyTableExists: plan.historyTableExists,
+    untrackedSchema: plan.untrackedSchema,
+    discontinuousHistory: plan.discontinuousHistory,
+    missingHistoryCount: plan.missingHistoryIds.length,
     pendingCount: plan.pending.length,
     unknownCount: plan.unknownApplied.length,
     missingTables,
