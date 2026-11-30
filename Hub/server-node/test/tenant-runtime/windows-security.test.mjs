@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import util from 'node:util';
 import {
   TenantRegistry,
   TenantRuntimeError,
@@ -46,9 +47,15 @@ test('windows-security constructs secret-free PowerShell EncodedCommand invocati
       assert.match(script, /BuiltinUsersSid/);
       assert.match(script, /WorldSid/);
       assert.match(script, /AuthenticatedUserSid/);
+      // Never pass PowerShell $null as destinationBackupFileName to File.Replace (PS 5.1 coerces $null to "" -> ArgumentException).
+      assert.equal(/Replace\([^)]*\$null/.test(script), false);
       const decoded = Buffer.from(encodePowerShellUtf16Base64(script), 'base64').toString('utf16le');
       assert.equal(decoded, script);
     }
+    const writeAtomicScript = buildWindowsSecurityCommandScript('write-atomic');
+    assert.match(writeAtomicScript, /File\]::Replace\(\$temp,\s*\$target,\s*\$backup,\s*\$true\)/);
+    assert.match(writeAtomicScript, /File\]::Replace\(\$backup,\s*\$target,\s*\$rollback,\s*\$true\)/);
+    assert.match(writeAtomicScript, /Set-FileAclCompat \$target \$fs/);
     assert.equal(WINDOWS_FORBIDDEN_SIDS.BuiltinUsersSid, 'S-1-5-32-545');
 
     const calls = [];
@@ -76,6 +83,7 @@ test('windows-security constructs secret-free PowerShell EncodedCommand invocati
     assert.equal(JSON.stringify(call.opts.env).includes(secretPayload), false);
     assert.equal(call.opts.env.HH_WINSEC_PATH, targetFile);
     assert.ok(call.opts.env.HH_WINSEC_TEMP_PATH?.startsWith(`${targetFile}.`));
+    assert.ok(call.opts.env.HH_WINSEC_BACKUP_PATH?.startsWith(`${targetFile}.`));
     assert.equal(call.opts.input, secretPayload);
   });
 });
@@ -152,10 +160,58 @@ test('windows-security fails closed and writes zero bytes when backend is unavai
     );
     assert.equal(fs.existsSync(tokenFile), false);
 
+    // Error redaction: raw child_process command lines / -EncodedCommand Base64 must NEVER leak into thrown error or cause.
+    const encodedBlob = encodePowerShellUtf16Base64(buildWindowsSecurityCommandScript('write-atomic'));
+    let thrownExecError;
+    try {
+      writeProtectedFile(tokenFile, 'secret-must-not-leak', {
+        platform: 'win32',
+        windowsOptions: {
+          runner(_exe, args) {
+            throw Object.assign(
+              new Error(`Command failed: powershell.exe -EncodedCommand ${encodedBlob}`),
+              {
+                status: 1,
+                cmd: `powershell.exe -EncodedCommand ${encodedBlob}`,
+                spawnargs: args,
+                stderr: 'Exception calling "Replace" with "4" argument(s): System.ArgumentException',
+              },
+            );
+          },
+        },
+      });
+    } catch (err) {
+      thrownExecError = err;
+    }
+    assert.ok(thrownExecError instanceof TenantRuntimeError);
+    assert.equal(thrownExecError.code, 'CREDENTIAL_PROTECTION_FAILED');
+    assert.match(thrownExecError.message, /ArgumentException/);
+    assert.equal(thrownExecError.cause, undefined);
+    const inspected = util.inspect(thrownExecError, { depth: 5 });
+    assert.equal(inspected.includes('-EncodedCommand'), false);
+    assert.equal(inspected.includes(encodedBlob), false);
+    assert.equal(inspected.includes('secret-must-not-leak'), false);
+
+    // Pre-existing file stays intact if writeProtectedFile fails during migration/overwrite
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(tokenFile, 'original-untouched-content', 'utf8');
+    assert.throws(
+      () => writeProtectedFile(tokenFile, 'new-content-rejected', {
+        platform: 'win32',
+        windowsOptions: {
+          runner() {
+            throw Object.assign(new Error('fail'), { stderr: 'WINSEC_BROAD_ACL: simulated' });
+          },
+        },
+      }),
+      (err) => err instanceof TenantRuntimeError && err.code === 'CREDENTIAL_PROTECTION_FAILED',
+    );
+    assert.equal(fs.readFileSync(tokenFile, 'utf8'), 'original-untouched-content');
+
     // TenantRegistry with failing Windows runner rejects startup/enrollment cleanly
     assert.throws(
       () => new TenantRegistry({
-        dataDirectory: dir,
+        dataDirectory: path.join(tmp, 'nonexistent-reg-dir'),
         rootToken: crypto.randomBytes(32).toString('hex'),
         platform: 'win32',
         windowsBackendAvailable: false,
@@ -186,7 +242,7 @@ test(
       assert.throws(() => ensurePrivateDirectory(junctionPath), TenantRuntimeError);
       assert.throws(() => ensurePrivateDirectory(path.join(junctionPath, 'child')), TenantRuntimeError);
 
-      // Token creation & atomic overwrite preserve AreAccessRulesProtected and exclude broad SIDs
+      // Token creation & atomic overwrites preserve AreAccessRulesProtected and exclude broad SIDs
       const tokenPath = path.join(privDir, 'desktop-access-token');
       const token = readOrCreateDesktopToken(tokenPath);
       assert.match(token, /^[0-9a-f]{64}$/);
@@ -197,6 +253,51 @@ test(
       writeProtectedFile(tokenPath, newToken);
       assert.equal(readOrCreateDesktopToken(tokenPath), newToken);
       validatePrivateFilePermissions(tokenPath);
+
+      const thirdToken = crypto.randomBytes(32).toString('hex');
+      writeProtectedFile(tokenPath, thirdToken);
+      assert.equal(readOrCreateDesktopToken(tokenPath), thirdToken);
+      validatePrivateFilePermissions(tokenPath);
+
+      // Migrating an old/unprotected file tightens NTFS DACL (breaks inheritance & removes broad SIDs)
+      const legacyFile = path.join(tmp, 'legacy-unprotected.txt');
+      fs.writeFileSync(legacyFile, 'legacy-v1-content', 'utf8');
+      execFileSync('icacls.exe', [legacyFile, '/grant', '*S-1-5-32-545:(R)'], { stdio: 'ignore' });
+      assert.throws(
+        () => validatePrivateFilePermissions(legacyFile),
+        (err) => err instanceof TenantRuntimeError && err.code === 'CREDENTIAL_PROTECTION_FAILED',
+      );
+      assert.throws(
+        () => writeProtectedFile(legacyFile, 'should-not-overwrite', {
+          platform: 'win32',
+          windowsOptions: {
+            runner() {
+              throw Object.assign(new Error('fail'), { stderr: 'WINSEC_UNSUPPORTED_ACL: simulated' });
+            },
+          },
+        }),
+        (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
+      );
+      assert.equal(fs.readFileSync(legacyFile, 'utf8'), 'legacy-v1-content');
+
+      writeProtectedFile(legacyFile, 'migrated-v2-secret');
+      assert.equal(fs.readFileSync(legacyFile, 'utf8'), 'migrated-v2-secret');
+      validatePrivateFilePermissions(legacyFile);
+      const isProtected = execFileSync(
+        resolveWindowsPowerShellExecutable(),
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          '(Get-Acl -LiteralPath $env:HH_CHECK_FILE).AreAccessRulesProtected',
+        ],
+        { encoding: 'utf8', env: { ...process.env, HH_CHECK_FILE: legacyFile }, windowsHide: true },
+      ).trim();
+      assert.equal(isProtected, 'True');
+      assert.deepEqual(
+        fs.readdirSync(tmp).filter((name) => name.includes('legacy-unprotected.txt.')),
+        [],
+      );
 
       // Explicit negative test: granting BUILTIN\Users (S-1-5-32-545) Read access must be rejected on read
       execFileSync('icacls.exe', [tokenPath, '/grant', '*S-1-5-32-545:(R)'], { stdio: 'ignore' });
@@ -209,7 +310,7 @@ test(
         (err) => err instanceof TenantRuntimeError && err.code === 'CREDENTIAL_PROTECTION_FAILED',
       );
 
-      // Also verify Directory junction pointing to credential file fails validation
+      // Also verify weak Everyone ACL fails validation
       const fileSymlinkCheck = path.join(tmp, 'bad-file.txt');
       fs.writeFileSync(fileSymlinkCheck, 'x'.repeat(64));
       execFileSync('icacls.exe', [fileSymlinkCheck, '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' });

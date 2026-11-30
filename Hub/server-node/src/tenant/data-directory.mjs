@@ -376,10 +376,12 @@ function validateTokenFormat(token) {
 export function writeProtectedFile(targetPath, contents, options = {}) {
   const backend = resolveSecurityBackend(options);
   const resolved = resolveForInput(targetPath);
-  const tempPath = `${resolved}.${crypto.randomBytes(16).toString('hex')}.tmp`;
+  const suffix = crypto.randomBytes(12).toString('hex');
+  const tempPath = `${resolved}.${suffix}.tmp`;
+  const backupPath = `${resolved}.${suffix}.bak`;
 
   if (typeof backend.writeProtectedFile === 'function') {
-    backend.writeProtectedFile(resolved, contents, tempPath);
+    backend.writeProtectedFile(resolved, contents, tempPath, backupPath);
     return;
   }
 

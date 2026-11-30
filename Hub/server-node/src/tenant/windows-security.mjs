@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { TenantRuntimeError } from './errors.mjs';
@@ -26,10 +27,48 @@ function resolveHostOrWin32Path(targetPath) {
 }
 
 /**
- * Create the structured security error without leaking secrets.
+ * Extract only a concise, safe failure category from a child PowerShell / Node execution error.
+ * Never returns raw command lines, `-EncodedCommand` Base64 blobs, paths, or secret payloads.
+ * @param {unknown} error
+ * @returns {string}
  */
-function makeAclError(code, message, cause) {
-  return new TenantRuntimeError(500, code, message, cause !== undefined ? { cause } : undefined);
+function classifyWindowsAclErrorDetail(error) {
+  if (!error || typeof error !== 'object') {
+    return 'EXECUTION_FAILED';
+  }
+  const errCode = typeof error.code === 'string' && error.code.length > 0 ? error.code : null;
+  if (errCode === 'ENOENT' || errCode === 'ETIMEDOUT' || error.killed) {
+    return errCode ?? 'TIMEOUT';
+  }
+
+  const stderr = typeof error.stderr === 'string' ? error.stderr : '';
+  const rawMessage = typeof error.message === 'string' ? error.message : '';
+  // Look for our structured WINSEC_* error marker first (stderr preferred; safe even if appended to error.message).
+  const winsecTag = stderr.match(/\b(WINSEC_[A-Z0-9_]+)\b/)?.[1]
+    ?? rawMessage.match(/\b(WINSEC_[A-Z0-9_]+)\b/)?.[1];
+  if (winsecTag) {
+    return winsecTag;
+  }
+
+  const exceptionType = stderr.match(/\b([A-Za-z0-9_.]+Exception)\b/)?.[1]
+    ?? (!rawMessage.includes('-EncodedCommand')
+      ? rawMessage.match(/\b([A-Za-z0-9_.]+Exception)\b/)?.[1]
+      : null);
+  if (exceptionType) {
+    return exceptionType;
+  }
+
+  if (Number.isInteger(error.status) && error.status !== 0) {
+    return errCode ? `${errCode};exit=${error.status}` : `exit=${error.status}`;
+  }
+  return errCode ?? 'EXECUTION_FAILED';
+}
+
+/**
+ * Create a structured security error without echoing command invocations or secrets.
+ */
+function makeAclError(code, message) {
+  return new TenantRuntimeError(500, code, message);
 }
 
 /**
@@ -280,6 +319,8 @@ export function buildWindowsSecurityCommandScript(operation) {
       body = [
         '$target = [System.IO.Path]::GetFullPath($env:HH_WINSEC_PATH)',
         '$temp = [System.IO.Path]::GetFullPath($env:HH_WINSEC_TEMP_PATH)',
+        '$backup = if ($env:HH_WINSEC_BACKUP_PATH) { [System.IO.Path]::GetFullPath($env:HH_WINSEC_BACKUP_PATH) } else { "$target." + [System.Guid]::NewGuid().ToString("N") + ".bak" }',
+        '$rollback = "$backup.rbk"',
         '$parent = [System.IO.Path]::GetDirectoryName($target)',
         'if ([string]::IsNullOrEmpty($parent)) { throw "WINSEC_INVALID_PATH: Parent directory required." }',
         'Ensure-ProtectedDir $parent',
@@ -287,18 +328,37 @@ export function buildWindowsSecurityCommandScript(operation) {
         'if ([System.IO.Directory]::Exists($target)) { throw "WINSEC_INVALID_TYPE: Target exists as directory." }',
         '$data = Read-StdinBytes',
         '$fs = New-ProtectedFileSecurity',
+        '$createdTarget = $false',
+        '$replacedExisting = $false',
         'try {',
         '  Create-ProtectedFileBytes $temp $data $fs',
         '  if ([System.IO.File]::Exists($target)) {',
-        '    [System.IO.File]::Replace($temp, $target, $null, $true)',
+        '    [System.IO.File]::Replace($temp, $target, $backup, $true)',
+        '    $replacedExisting = $true',
         '    Set-FileAclCompat $target $fs',
         '  } else {',
         '    [System.IO.File]::Move($temp, $target)',
+        '    $createdTarget = $true',
         '  }',
         '  Assert-SafeAcl $target $false $true',
+        '} catch {',
+        '  if ($replacedExisting -and [System.IO.File]::Exists($backup)) {',
+        '    try {',
+        '      if ([System.IO.File]::Exists($target)) {',
+        '        [System.IO.File]::Replace($backup, $target, $rollback, $true)',
+        '      } else {',
+        '        [System.IO.File]::Move($backup, $target)',
+        '      }',
+        '    } catch { }',
+        '  } elseif ($createdTarget -and [System.IO.File]::Exists($target)) {',
+        '    try { [System.IO.File]::Delete($target) } catch { }',
+        '  }',
+        '  throw',
         '} finally {',
-        '  if ([System.IO.File]::Exists($temp)) {',
-        '    try { [System.IO.File]::Delete($temp) } catch { }',
+        '  foreach ($cleanup in @($temp, $backup, $rollback)) {',
+        '    if ([System.IO.File]::Exists($cleanup)) {',
+        '      try { [System.IO.File]::Delete($cleanup) } catch { }',
+        '    }',
         '  }',
         '}',
         'Write-Output "OK"',
@@ -313,53 +373,45 @@ export function buildWindowsSecurityCommandScript(operation) {
 
 /**
  * Map a failed Windows PowerShell ACL backend call into a deterministic fail-closed error
- * without echoing any file contents.
+ * containing only the safe failure category (never `-EncodedCommand` scripts, paths, or secrets).
  * @param {unknown} error
  * @param {string} operation
  */
 export function parseWindowsAclFailure(error, operation) {
   const errCode = error && typeof error === 'object' ? error.code : undefined;
-  const stderr = error && typeof error === 'object' && error.stderr
-    ? String(error.stderr)
-    : '';
-  const msg = `${error?.message ?? ''}\n${stderr}`;
+  const category = classifyWindowsAclErrorDetail(error);
 
   if (errCode === 'ENOENT' || errCode === 'ETIMEDOUT' || error?.killed) {
     return makeAclError(
       'WINDOWS_ACL_UNSUPPORTED',
-      `Windows NTFS DACL backend could not verify safety for '${operation}' (${errCode ?? 'timeout'}); refusing to proceed with unprotected credentials.`,
-      error,
+      `Windows NTFS DACL backend could not verify safety for '${operation}' (${category}); refusing to proceed with unprotected credentials.`,
     );
   }
 
-  if (msg.includes('WINSEC_BROAD_ACL')) {
+  if (category === 'WINSEC_BROAD_ACL') {
     return makeAclError(
       'CREDENTIAL_PROTECTION_FAILED',
-      'The desktop credential file must not be readable or writable by broad user groups.',
-      error,
+      `The desktop credential file must not be readable or writable by broad user groups (${category}).`,
     );
   }
 
-  if (msg.includes('WINSEC_REPARSE') || msg.includes('WINSEC_INVALID_TYPE')) {
+  if (category === 'WINSEC_REPARSE' || category === 'WINSEC_INVALID_TYPE') {
     return makeAclError(
       'CREDENTIAL_PROTECTION_FAILED',
-      'The protected state path must be a regular non-symlink directory/file.',
-      error,
+      `The protected state path must be a regular non-symlink directory/file (${category}).`,
     );
   }
 
-  if (msg.includes('WINSEC_UNSUPPORTED_ACL') || msg.includes('WINSEC_NO_IDENTITY')) {
+  if (category === 'WINSEC_UNSUPPORTED_ACL' || category === 'WINSEC_NO_IDENTITY') {
     return makeAclError(
       'WINDOWS_ACL_UNSUPPORTED',
-      `Target Windows volume or identity does not support required NTFS DACL protection for '${operation}'.`,
-      error,
+      `Target Windows volume or identity does not support required NTFS DACL protection for '${operation}' (${category}).`,
     );
   }
 
   return makeAclError(
     'CREDENTIAL_PROTECTION_FAILED',
-    `Windows NTFS DACL enforcement failed during '${operation}'; refusing unprotected persistence.`,
-    error,
+    `Windows NTFS DACL enforcement failed during '${operation}' (${category}); refusing unprotected persistence.`,
   );
 }
 
@@ -481,12 +533,19 @@ export function createWindowsSecurityBackend(options = {}) {
       invoke('create-file', { HH_WINSEC_PATH: resolved }, contents);
     },
 
-    writeProtectedFile(targetPath, contents, tempPath) {
+    writeProtectedFile(targetPath, contents, tempPath, backupPath) {
       const resolvedTarget = resolveHostOrWin32Path(targetPath);
-      const resolvedTemp = resolveHostOrWin32Path(tempPath);
+      const suffix = tempPath && backupPath ? null : crypto.randomBytes(12).toString('hex');
+      const resolvedTemp = tempPath
+        ? resolveHostOrWin32Path(tempPath)
+        : `${resolvedTarget}.${suffix}.tmp`;
+      const resolvedBackup = backupPath
+        ? resolveHostOrWin32Path(backupPath)
+        : `${resolvedTarget}.${suffix}.bak`;
       invoke('write-atomic', {
         HH_WINSEC_PATH: resolvedTarget,
         HH_WINSEC_TEMP_PATH: resolvedTemp,
+        HH_WINSEC_BACKUP_PATH: resolvedBackup,
       }, contents);
     },
   });
