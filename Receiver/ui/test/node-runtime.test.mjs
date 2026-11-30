@@ -20,7 +20,7 @@ async function isolatedEnv(t) {
       ...process.env,
       HARNESSHUB_RECEIVER_HOME: dir,
       HARNESSHUB_UPDATE_STATE_DIR: path.join(dir, 'updates'),
-      HUB_URL: 'http://127.0.0.1:5080',
+      HUB_URL: 'http://127.0.0.1:5617',
     },
   };
 }
@@ -34,13 +34,25 @@ test('ui/server collectState and createActions operate natively in Node runtime 
   const ctrl = createRuntimeController({ shared, env });
   const token = 'hhc.66666666-6666-4666-8666-666666666666.uinode';
   await ctrl.install('dsh-acp@ui', {
-    hubUrl: 'http://127.0.0.1:5080',
+    hubUrl: 'http://127.0.0.1:5617',
     bin: fakeDsh,
     token,
     acceptExperimental: true,
     enable: true,
     startNow: false,
   });
+
+  // Bare environment (no HUB_URL / UI_PORT) defaults cleanly to 127.0.0.1:5617
+  const bareDir = await mkdtemp(path.join(tmpdir(), 'cp-ui-bare-'));
+  t.after(() => rm(bareDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {}));
+  const bareState = await collectState({
+    PATH: process.env.PATH,
+    SYSTEMROOT: process.env.SYSTEMROOT,
+    HARNESSHUB_RECEIVER_HOME: bareDir,
+    HARNESSHUB_UPDATE_STATE_DIR: path.join(bareDir, 'updates'),
+  });
+  assert.equal(bareState.hub.url, 'http://127.0.0.1:5617');
+  assert.equal(bareState.manager, 'node');
 
   const actions = createActions({ env });
   const state = await collectState(env);

@@ -25,7 +25,7 @@ import { consolePort, defaultConsolePort } from './windows-console.mjs';
 const execFileAsync = promisify(execFile);
 
 export const RECEIVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const DEFAULT_HUB_URL = 'http://127.0.0.1:5080';
+export const DEFAULT_HUB_URL = 'http://127.0.0.1:5617';
 export const TOKEN_ENV_NAME = 'HARNESSHUB_TOKEN';
 export const CREDENTIAL_ENV_NAME = 'HARNESSHUB_RECEIVER_CREDENTIAL';
 export const MANAGED_HUB_URL_ENV = 'HARNESSHUB_MANAGED_HUB_URL';
@@ -819,9 +819,12 @@ async function probeBrowserPreviewModule(root, browserAnchor, pkgAnchor) {
         if (res && typeof res === 'object') {
           return {
             available: Boolean(res.available),
-            version: readPackageVersionAt(res.modulePath),
+            version: res.installedVersion ?? readPackageVersionAt(res.modulePath),
             modulePath: res.modulePath ?? null,
             packagePath: res.modulePath ?? null,
+            code: res.code ?? (res.available ? null : 'PLAYWRIGHT_MISSING'),
+            expectedVersion: res.expectedVersion ?? null,
+            installedVersion: res.installedVersion ?? null,
             reason: res.reason ?? null,
           };
         }
@@ -830,8 +833,26 @@ async function probeBrowserPreviewModule(root, browserAnchor, pkgAnchor) {
   }
   const pw = resolvePackageFromAnchors([browserAnchor, pkgAnchor], 'playwright-core/package.json');
   return pw
-    ? { available: true, version: pw.pkg?.version ?? null, modulePath: pw.pkgPath, packagePath: pw.pkgPath, reason: null }
-    : { available: false, version: null, modulePath: null, packagePath: null, reason: 'DEPENDENCY_MISSING' };
+    ? {
+      available: true,
+      version: pw.pkg?.version ?? null,
+      modulePath: pw.pkgPath,
+      packagePath: pw.pkgPath,
+      code: null,
+      expectedVersion: null,
+      installedVersion: pw.pkg?.version ?? null,
+      reason: null,
+    }
+    : {
+      available: false,
+      version: null,
+      modulePath: null,
+      packagePath: null,
+      code: 'PLAYWRIGHT_MISSING',
+      expectedVersion: null,
+      installedVersion: null,
+      reason: null,
+    };
 }
 
 async function probeClaudeSdkModule(root, claudeHarnessAnchor, claudePkgAnchor, pkgAnchor, platform) {
@@ -844,9 +865,12 @@ async function probeClaudeSdkModule(root, claudeHarnessAnchor, claudePkgAnchor, 
         if (res && typeof res === 'object') {
           return {
             sdkAvailable: Boolean(res.available),
-            sdkVersion: res.version ?? null,
+            sdkVersion: res.installedVersion ?? res.version ?? null,
             bundledBinary: res.nativeExecutable ?? null,
             resolvedFrom: res.resolvedFrom ?? null,
+            contractCode: res.code ?? null,
+            expectedVersion: res.expectedVersion ?? null,
+            installedVersion: res.installedVersion ?? res.version ?? null,
             contractReason: res.reason ?? null,
           };
         }
@@ -879,6 +903,9 @@ async function probeClaudeSdkModule(root, claudeHarnessAnchor, claudePkgAnchor, 
     sdkVersion,
     bundledBinary,
     resolvedFrom: sdk?.pkgPath ? path.dirname(sdk.pkgPath) : null,
+    contractCode: null,
+    expectedVersion: null,
+    installedVersion: sdkVersion,
     contractReason: null,
   };
 }
@@ -893,23 +920,31 @@ export async function inspectOptionalCapabilities({
   const browserAnchor = path.join(root, 'common', 'browser-preview', 'package.json');
   const pwVer = declaredDependencyVersion(browserAnchor, 'playwright-core', '1.65.1');
   const pwSpec = pwVer ? `playwright-core@${pwVer}` : 'playwright-core';
+  const isReadableReason = value => typeof value === 'string' && value.trim().length > 0 && !/^[A-Z0-9_]+$/.test(value.trim());
   const bpStatus = await probeBrowserPreviewModule(root, browserAnchor, pkgAnchor);
+  const bpExpected = bpStatus.expectedVersion ?? (pwVer || null);
   const browserPreview = bpStatus.available
     ? {
       available: true,
       version: bpStatus.version,
       modulePath: bpStatus.modulePath,
       packagePath: bpStatus.packagePath,
+      code: null,
+      expectedVersion: bpExpected,
+      installedVersion: bpStatus.installedVersion ?? bpStatus.version,
       reason: null,
       hint: null,
     }
     : {
       available: false,
-      version: null,
-      modulePath: null,
-      packagePath: null,
-      reason: bpStatus.reason || 'DEPENDENCY_MISSING',
-      hint: msg(
+      version: bpStatus.installedVersion ?? null,
+      modulePath: bpStatus.modulePath ?? null,
+      packagePath: bpStatus.packagePath ?? null,
+      code: bpStatus.code || 'PLAYWRIGHT_MISSING',
+      expectedVersion: bpExpected,
+      installedVersion: bpStatus.installedVersion ?? null,
+      reason: bpStatus.code || 'DEPENDENCY_MISSING',
+      hint: (isReadableReason(bpStatus.reason) ? bpStatus.reason.trim() : null) || msg(
         `未检测到 playwright-core：隔离浏览器预览（browser_open/draft）不可用，其他接收端与核心功能正常。如需启用，可在同一 npm 前缀执行 npm i -g ${pwSpec}（勿写入只读程序目录）。`,
         `playwright-core is not installed: isolated browser preview (browser_open/draft) is unavailable while core receiver features work normally. Install with npm i -g ${pwSpec} in the same global prefix to enable it.`,
         lang,
@@ -927,8 +962,11 @@ export async function inspectOptionalCapabilities({
         cliAvailable: false,
         mode: 'unsupported',
         sdkVersion: null,
+        expectedVersion: null,
+        installedVersion: null,
         executable: null,
         resolvedFrom: null,
+        code: 'UNSUPPORTED_PLATFORM',
         reason: 'UNSUPPORTED_PLATFORM',
         hint: msg(
           'Claude Code 接收端仅支持 Linux / WSL2，当前平台不启用。',
@@ -943,9 +981,9 @@ export async function inspectOptionalCapabilities({
   const claudePkgAnchor = path.join(root, 'claude-code', 'package.json');
   const sdkPin = declaredDependencyVersion(claudePkgAnchor, '@anthropic-ai/claude-agent-sdk', '0.3.319');
   const sdkSpec = sdkPin ? `@anthropic-ai/claude-agent-sdk@${sdkPin}` : '@anthropic-ai/claude-agent-sdk';
-  const { sdkAvailable, sdkVersion, bundledBinary, resolvedFrom, contractReason } = await probeClaudeSdkModule(
-    root, claudeHarnessAnchor, claudePkgAnchor, pkgAnchor, platform,
-  );
+  const {
+    sdkAvailable, sdkVersion, bundledBinary, resolvedFrom, contractCode, expectedVersion: ccExpected, installedVersion: ccInstalled, contractReason,
+  } = await probeClaudeSdkModule(root, claudeHarnessAnchor, claudePkgAnchor, pkgAnchor, platform);
   const bundledBinaryAvailable = Boolean(bundledBinary);
 
   const configuredBin = env.CLAUDE_BIN?.trim() || null;
@@ -957,33 +995,44 @@ export async function inspectOptionalCapabilities({
     if (onPath && !onPath.toLowerCase().endsWith('.exe')) externalCli = onPath;
   }
   const cliAvailable = Boolean(externalCli);
-  const available = sdkAvailable && (bundledBinaryAvailable || cliAvailable);
-  const mode = !sdkAvailable ? 'unavailable' : bundledBinaryAvailable ? 'bundled-sdk' : cliAvailable ? 'external-cli' : 'unavailable';
+  const mismatch = contractCode === 'VERSION_MISMATCH';
+  const available = !mismatch && sdkAvailable && (bundledBinaryAvailable || cliAvailable);
+  const mode = mismatch || !sdkAvailable
+    ? 'unavailable'
+    : bundledBinaryAvailable
+      ? 'bundled-sdk'
+      : cliAvailable
+        ? 'external-cli'
+        : 'unavailable';
 
+  let code = null;
   let reason = null;
   let hint = null;
-  if (!sdkAvailable) {
-    reason = contractReason || 'SDK_MISSING';
-    hint = cliAvailable
+  if (mismatch || !sdkAvailable) {
+    code = contractCode || 'SDK_MISSING';
+    reason = code;
+    hint = (isReadableReason(contractReason) ? contractReason.trim() : null) || (cliAvailable
       ? msg(
-        `检测到本机 claude (${externalCli})，但缺少 @anthropic-ai/claude-agent-sdk；Claude Code 接收端不可用（其他接收端不受影响）。可按需在同 npm 前缀执行：npm i -g ${sdkSpec}`,
-        `Found local claude (${externalCli}), but @anthropic-ai/claude-agent-sdk is missing; Claude Code receiver is unavailable (other receivers are unaffected). Enable via: npm i -g ${sdkSpec}`,
+        `检测到本机 claude (${externalCli})，但缺少匹配版本的 @anthropic-ai/claude-agent-sdk；Claude Code 接收端不可用（其他接收端不受影响）。可按需在同 npm 前缀执行：npm i -g ${sdkSpec}`,
+        `Found local claude (${externalCli}), but matching @anthropic-ai/claude-agent-sdk is missing; Claude Code receiver is unavailable (other receivers are unaffected). Enable via: npm i -g ${sdkSpec}`,
         lang,
       )
       : msg(
-        `未检测到 @anthropic-ai/claude-agent-sdk，Claude Code 接收端不可用（其他接收端不受影响）；如需启用请在同 npm 前缀执行：npm i -g ${sdkSpec}`,
-        `@anthropic-ai/claude-agent-sdk is not installed; Claude Code receiver is unavailable (other receivers are unaffected). Enable via: npm i -g ${sdkSpec}`,
+        `未检测到匹配版本的 @anthropic-ai/claude-agent-sdk，Claude Code 接收端不可用（其他接收端不受影响）；如需启用请在同 npm 前缀执行：npm i -g ${sdkSpec}`,
+        `Matching @anthropic-ai/claude-agent-sdk is not installed; Claude Code receiver is unavailable (other receivers are unaffected). Enable via: npm i -g ${sdkSpec}`,
         lang,
-      );
+      ));
   } else if (!bundledBinaryAvailable && !cliAvailable) {
-    reason = contractReason || 'SDK_BINARY_MISSING';
-    hint = msg(
+    code = contractCode || 'NATIVE_MISSING';
+    reason = 'SDK_BINARY_MISSING';
+    hint = (isReadableReason(contractReason) ? contractReason.trim() : null) || msg(
       '已安装 @anthropic-ai/claude-agent-sdk JS 包但未检测到内置平台二进制文件，也未找到本机 claude；请安装本机 claude 并通过 --bin / CLAUDE_BIN 指定。',
       '@anthropic-ai/claude-agent-sdk JS package is present without a bundled native binary and no claude CLI was found; pass --bin / CLAUDE_BIN.',
       lang,
     );
   } else if (!bundledBinaryAvailable && cliAvailable) {
-    reason = contractReason || 'SDK_BINARY_MISSING';
+    code = contractCode || 'NATIVE_MISSING';
+    reason = 'SDK_BINARY_MISSING';
     hint = msg(
       `Agent SDK 未附带内置二进制，将使用本机 claude（${externalCli}）。`,
       `Agent SDK has no bundled binary; using local claude (${externalCli}).`,
@@ -996,13 +1045,16 @@ export async function inspectOptionalCapabilities({
     claudeCode: {
       platformSupported: true,
       available,
-      sdkAvailable,
+      sdkAvailable: !mismatch && sdkAvailable,
       bundledBinaryAvailable,
       cliAvailable,
       mode,
       sdkVersion,
+      expectedVersion: ccExpected ?? (sdkPin || null),
+      installedVersion: ccInstalled ?? sdkVersion,
       executable: bundledBinary ?? externalCli ?? null,
       resolvedFrom,
+      code,
       reason,
       hint,
     },

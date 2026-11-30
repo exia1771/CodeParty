@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
+  DEFAULT_HUB_URL,
   buildInstanceEnvironment,
   inspectOptionalCapabilities,
   parseTargetName,
@@ -20,6 +21,7 @@ import {
   targetInstance,
 } from '../runtime-config.mjs';
 import { inspectLegacyService, readActiveControl } from '../runtime-control.mjs';
+import { defaultConsolePort } from '../windows-console.mjs';
 
 const CLI_PATH = fileURLToPath(new URL('../receiver-cli.mjs', import.meta.url));
 const RECEIVER_ROOT = path.resolve(path.dirname(CLI_PATH), '..');
@@ -456,7 +458,7 @@ test('optional capability probing handles missing vs hoisted root optionalDepend
   // 1) Missing optional deps in read-only synthetic package dir -> unavailable with clear non-null hint
   const emptyCaps = await inspectOptionalCapabilities({ root: pkgRoot, env: {}, platform: 'linux', lang: 'en' });
   assert.equal(emptyCaps.browserPreview.available, false);
-  assert.equal(emptyCaps.browserPreview.reason, 'DEPENDENCY_MISSING');
+  assert.equal(emptyCaps.browserPreview.code, 'PLAYWRIGHT_MISSING');
   assert.match(emptyCaps.browserPreview.hint, /playwright-core/);
   assert.equal(emptyCaps.claudeCode.available, false);
   assert.equal(emptyCaps.claudeCode.reason, 'SDK_MISSING');
@@ -528,4 +530,78 @@ test('optional capability probing handles missing vs hoisted root optionalDepend
   assert.equal(mergedCaps.claudeCode.mode, 'external-cli');
   assert.equal(mergedCaps.claudeCode.executable, fakeClaudeBin);
   assert.equal(mergedCaps.claudeCode.resolvedFrom, '/global/node_modules/@anthropic-ai/claude-agent-sdk');
+
+  // 5) VERSION_MISMATCH surfaced cleanly even if local CLI binary exists
+  const mismatchRoot = await makeTempRoot(t, 'cp-opt-mismatch-');
+  await mkdir(path.join(mismatchRoot, 'common', 'browser-preview'), { recursive: true });
+  await mkdir(path.join(mismatchRoot, 'claude-code'), { recursive: true });
+  await writeFile(path.join(mismatchRoot, 'common', 'browser-preview.mjs'),
+    `export function browserPreviewStatus() { return { available: false, code: 'VERSION_MISMATCH', expectedVersion: '1.65.1', installedVersion: '1.64.0', modulePath: '/p', reason: 'Install playwright-core@1.65.1' }; }\n`);
+  await writeFile(path.join(mismatchRoot, 'claude-code', 'dependency-status.mjs'),
+    `export function claudeSdkStatus() { return { available: false, code: 'VERSION_MISMATCH', expectedVersion: '0.3.319', installedVersion: '0.3.300', nativeExecutable: null, resolvedFrom: '/p', reason: 'Install @anthropic-ai/claude-agent-sdk@0.3.319' }; }\n`);
+  const mismatchCaps = await inspectOptionalCapabilities({ root: mismatchRoot, env: { CLAUDE_BIN: fakeClaudeBin }, platform: 'linux', lang: 'en' });
+  assert.equal(mismatchCaps.browserPreview.available, false);
+  assert.equal(mismatchCaps.browserPreview.code, 'VERSION_MISMATCH');
+  assert.equal(mismatchCaps.browserPreview.installedVersion, '1.64.0');
+  assert.equal(mismatchCaps.claudeCode.available, false);
+  assert.equal(mismatchCaps.claudeCode.code, 'VERSION_MISMATCH');
+  assert.equal(mismatchCaps.claudeCode.expectedVersion, '0.3.319');
+});
+
+test('bare environment without HUB_URL or UI_PORT defaults to Hub 5617 and console 5619', async t => {
+  assert.equal(DEFAULT_HUB_URL, 'http://127.0.0.1:5617');
+  assert.equal(defaultConsolePort, 5619);
+
+  const bareRoot = await makeTempRoot(t, 'cp-bare-defaults-');
+  const bareEnv = {
+    PATH: process.env.PATH,
+    SYSTEMROOT: process.env.SYSTEMROOT,
+    TEMP: process.env.TEMP,
+    TMP: process.env.TMP,
+    TMPDIR: process.env.TMPDIR,
+    CI: '1',
+  };
+  const descRes = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_PATH, '--root', bareRoot, 'describe', '--json'], {
+      cwd: RECEIVER_ROOT,
+      env: bareEnv,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', code => resolve({ code, stdout, stderr }));
+  });
+  assert.equal(descRes.code, 0, descRes.stderr);
+  const desc = JSON.parse(descRes.stdout);
+  assert.equal(desc.console.port, 5619);
+
+  const fakeBin = path.join(bareRoot, 'dsh.mjs');
+  await writeFile(fakeBin, syntheticHarnessSource('dsh-acp'));
+  const installRes = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_PATH, '--root', bareRoot, 'dsh-acp@bare', 'install', '--accept-experimental', '--bin', fakeBin], {
+      cwd: RECEIVER_ROOT,
+      env: bareEnv,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', code => resolve({ code, stdout, stderr }));
+    child.stdin.end('hhc.99999999-9999-4999-8999-999999999999.bare\n');
+  });
+  assert.equal(installRes.code, 0, installRes.stderr);
+  const inst = targetInstance(resolveSharedPaths(bareEnv, { root: bareRoot }), 'dsh-acp@bare');
+  const cfg = JSON.parse(await readFile(inst.configFile, 'utf8'));
+  assert.equal(cfg.hub.base_url, 'http://127.0.0.1:5617');
 });

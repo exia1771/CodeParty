@@ -199,6 +199,9 @@ export interface OptionalCapabilities {
   browserPreview: {
     available: boolean;
     version: string | null;
+    code?: string | null;
+    expectedVersion?: string | null;
+    installedVersion?: string | null;
     reason: string | null;
     hint: string | null;
   };
@@ -210,7 +213,10 @@ export interface OptionalCapabilities {
     cliAvailable: boolean;
     mode: string;
     sdkVersion: string | null;
+    expectedVersion?: string | null;
+    installedVersion?: string | null;
     executable: string | null;
+    code?: string | null;
     reason: string | null;
     hint: string | null;
   };

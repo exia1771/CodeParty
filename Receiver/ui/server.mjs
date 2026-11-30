@@ -28,6 +28,7 @@ import { readProgramProxy, setProgramProxy } from '../common/program-transfer.mj
 import { listProgramProviders, normalizeProgramDownloads, programPathMismatch, programProviderForIntegration, resolveProgramExecutable } from '../common/program-providers.mjs';
 import { currentLang, getRequestLang, msg, normalizeAcceptLanguage, normalizeLang, parseCliLangArgs, runWithLang } from '../common/locale.mjs';
 import {
+  DEFAULT_HUB_URL,
   inspectOptionalCapabilities,
   integrationByName,
   resolveSharedPaths,
@@ -58,7 +59,7 @@ function createNodeRuntimeBridge({ shared = null, supervisor = null, env = proce
       if (head === 'describe') {
         const desc = await ctrl.describe({ lang: reqLang });
         const consoleCfg = await ctrl.consoleConfig().catch(() => null);
-        const hubUrl = callEnv?.HUB_URL || consoleCfg?.hubUrl || desc.targets[0]?.hubUrl || 'http://127.0.0.1:5080';
+        const hubUrl = callEnv?.HUB_URL || consoleCfg?.hubUrl || desc.targets[0]?.hubUrl || DEFAULT_HUB_URL;
         const lines = [
           `hub\t${hubUrl}`,
           `credential\t${activeShared.credentialFile}\t${desc.credentialHubUrl ?? ''}`,
