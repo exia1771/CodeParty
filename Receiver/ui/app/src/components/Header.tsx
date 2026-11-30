@@ -1,6 +1,6 @@
 import { isRunning, restart, restartLabel, start, startLabel, stop, stopLabel } from '../actions.tsx';
 import { resolvedLang, t } from '../i18n.ts';
-import { busy, run, selectTab, tab, TABS } from '../store.ts';
+import { busy, run, selectTab, state, tab, TABS } from '../store.ts';
 import type { Integration, Target } from '../types.ts';
 import { Icon } from './icons.tsx';
 import { Beacon, Button, relativeTime, TONE_LABEL } from './ui.tsx';
@@ -43,9 +43,16 @@ export function Header({ integration, target }: { integration: Integration; targ
         <div class="instance-actions">
           {typeof target.autostart === 'boolean' && (
             <Button disabled={Boolean(busy.value)} onClick={() => void run(
-              target.autostart ? t('关闭开机启动', 'Disable autostart') : t('开启开机启动', 'Enable autostart'), '/api/action',
+              state.value?.manager === 'node'
+                ? (target.autostart ? t('关闭随总控自启', 'Disable auto-start') : t('开启随总控自启', 'Enable auto-start'))
+                : (target.autostart ? t('关闭开机启动', 'Disable autostart') : t('开启开机启动', 'Enable autostart')),
+              '/api/action',
               { target: target.target, action: target.autostart ? 'autostart-disable' : 'autostart-enable' },
-            )}>{target.autostart ? t('关闭开机启动', 'Disable autostart') : t('开机时启动', 'Start on boot')}</Button>
+            )}>
+              {state.value?.manager === 'node'
+                ? (target.autostart ? t('关闭随总控自启', 'Disable auto-start') : t('随总控自启', 'Auto-start with console'))
+                : (target.autostart ? t('关闭开机启动', 'Disable autostart') : t('开机时启动', 'Start on boot'))}
+            </Button>
           )}
           {running
             ? <Button icon="stop" onClick={() => stop(target)} busy={busy.value === stopLabel(target)}>{t('停止', 'Stop')}</Button>

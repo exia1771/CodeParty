@@ -739,7 +739,7 @@ export function GlobalUpdates() {
   const [logRow, setLogRow] = useState<ProgramRow | null>(null);
   const [showProxy, setShowProxy] = useState(false);
   const rows = programRows(state.value?.updates?.programs ?? [], state.value?.integrations ?? [], allJobs());
-  const windows = state.value?.manager === 'windows';
+  const windows = state.value?.manager === 'windows' || state.value?.platform === 'win32';
   const updateable = rows.filter(row => row.action === 'update');
   const disabled = locked();
 

@@ -143,6 +143,10 @@ function useShortcuts() {
 export function App() {
   useShortcuts();
   const systemd = state.value?.systemd;
+  const legacyMode = state.value && state.value.manager !== 'windows' && state.value.manager !== 'node';
+  const legacyServices = (state.value?.integrations ?? [])
+    .flatMap(item => item.targets)
+    .filter(item => item.legacyService?.exists);
   return (
     <div class="shell">
       <div class="aurora" aria-hidden="true"><span /><span /><span /></div>
@@ -151,7 +155,7 @@ export function App() {
         {offline.value && (
           <div class="banner banner-error" role="alert"><Icon name="alert" />{offline.value}<Button size="sm" onClick={() => refresh()}>{t('重试', 'Retry')}</Button></div>
         )}
-        {state.value && state.value.manager !== 'windows' && systemd === false && (
+        {legacyMode && systemd === false && (
           <div class="banner banner-warn" role="alert">
             <Icon name="alert" />
             <span>{t(
@@ -160,11 +164,20 @@ export function App() {
             )}</span>
           </div>
         )}
+        {legacyServices.length > 0 && (
+          <div class="banner banner-warn" role="status">
+            <Icon name="alert" />
+            <span>{t(
+              <>检测到旧版系统服务实例：{legacyServices.map(item => item.target).join('、')}。当前总控不会自动停用或抢占它们；如需切换，请先用原服务工具停用。</>,
+              <>Legacy system service detected for: {legacyServices.map(item => item.target).join(', ')}. The Node console will not forcibly stop or steal their locks; disable old units first when migrating.</>,
+            )}</span>
+          </div>
+        )}
         <Main />
       </main>
       <Toasts />
       <Dialogs />
-      {state.value && state.value.manager !== 'windows' && <SudoAuthorization />}
+      {legacyMode && <SudoAuthorization />}
     </div>
   );
 }

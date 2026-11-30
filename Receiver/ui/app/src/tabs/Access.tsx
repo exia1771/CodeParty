@@ -475,7 +475,7 @@ export function Access({ integration, target }: { integration: Integration; targ
         <div class="access-stack">
           {integration.login.length > 0 && !followsDirectory && <Login integration={integration} target={target} />}
           {names.length > 0 && (
-            <Section title={t('密钥', 'Keys')} icon="key" description={t('只经标准输入交给 service.sh，存本机（0600），不显示、不回传 Hub。保存后重启服务。', 'Passed to service.sh on stdin only, stored locally (0600), and never displayed or sent to Hub. Restarts on save.')}>
+            <Section title={t('密钥', 'Keys')} icon="key" description={t('只经标准输入保存至本机（0600），不显示、不回传 Hub。保存后重启生效。', 'Passed on stdin only, stored locally (0600), and never displayed or sent to Hub. Restarts on save.')}>
               <div class="secret-list">{names.map(name => <SecretRow target={target} name={name} saved={target.secrets[name]} />)}</div>
             </Section>
           )}

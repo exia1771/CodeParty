@@ -175,6 +175,16 @@ export interface Target {
   settings: Settings | null; extensions: Extensions | null; sharedMcp?: SharedMcp;
   nativeFollow?: { follow: NativeFollow | null; invalid: boolean; version: string } | null;
   status: { tone: Tone; text: string; detail?: string | null };
+  managedBy?: string | null;
+  legacyService?: {
+    exists: boolean;
+    manager: string | null;
+    unitName: string | null;
+    scope?: string | null;
+    active: string;
+    enabled: boolean | null;
+    hint?: string | null;
+  } | null;
   lastEventAt: string | null;
 }
 
@@ -190,7 +200,9 @@ export interface State {
   program_downloads?: ProgramDownloadReceipt[];
   hub: { url: string | null; reachable: boolean; discovery: boolean; version: string | null };
   credentialSaved: boolean; systemd: boolean;
-  manager?: 'windows';
+  manager?: 'windows' | 'node';
+  platform?: string;
+  runtimeMode?: string | null;
   terminalProxy: { url: string; fill: string | null } | null;
   integrations: Integration[];
 }

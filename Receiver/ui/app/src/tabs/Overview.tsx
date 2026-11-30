@@ -188,11 +188,20 @@ export function Overview({ integration, target }: { integration: Integration; ta
         </Section>
       )}
 
+      {target.legacyService?.exists && (
+        <Notice tone="warn" title={t('存在旧版系统服务', 'Legacy System Service Detected')}>
+          {target.legacyService.hint ?? t(
+            `发现旧版 ${target.legacyService.manager ?? '服务'} (${target.legacyService.unitName ?? target.service})；请先停止或卸载旧服务，再由总控托管。`,
+            `Legacy ${target.legacyService.manager ?? 'service'} (${target.legacyService.unitName ?? target.service}) exists; disable/stop it before migrating to console management.`,
+          )}
+        </Notice>
+      )}
+
       <Section title={t('维护', 'Maintenance')} icon="terminal">
         <div class="maintenance">
           <div>
             <strong>{t('卸载', 'Uninstall')}</strong>
-            <span>{t('停止并移除系统服务；可选择是否连同配置和 Key 一起删除。', 'Stop and remove the system service; optionally delete config and keys.')}</span>
+            <span>{t('停止并移除接收端实例；可选择是否连同配置和 Key 一起删除。', 'Stop and remove the receiver instance; optionally delete config and keys.')}</span>
           </div>
           <Button variant="danger" icon="trash" onClick={() => uninstall(target)}>{t('卸载…', 'Uninstall…')}</Button>
         </div>

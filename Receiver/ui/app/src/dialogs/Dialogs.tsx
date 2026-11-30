@@ -57,7 +57,7 @@ function Credential() {
           onInput={event => setValue((event.currentTarget as HTMLInputElement).value)} onKeyDown={event => { if (event.key === 'Enter') save(); }} />
         {value.trim() && !valid
           ? <span class="field-error">{t('请从 Hub 的「发现好友 → 接收端凭证」重新复制完整凭证。', 'Copy the complete credential from Hub Discover Friends → Receiver Credential.')}</span>
-          : <span class="field-hint">{t('只经标准输入交给 service.sh，不显示、不回传。', 'Passed to service.sh on stdin only; never displayed or sent to Hub.')}</span>}
+          : <span class="field-hint">{t('只经标准输入保存，不显示、不回传。', 'Passed on stdin only; never displayed or sent to Hub.')}</span>}
       </label>
     </Modal>
   );
