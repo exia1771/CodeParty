@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -325,6 +326,115 @@ test(
       } finally {
         await slowHangWorkers.stopAll();
         await workers.stopAll();
+      }
+    });
+  },
+);
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code !== 'ESRCH';
+  }
+}
+
+async function waitForPidExit(pid, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return true;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  return !isPidAlive(pid);
+}
+
+test(
+  'TenantWorkers enforces verified process-tree graceful stop, timeout escalation, orphan cleanup, and external process isolation',
+  async () => {
+    await withTempGateway(async ({ dir, rootToken, registry }) => {
+      // Unrelated external synthetic process that MUST NEVER be touched by any TenantWorkers tree cleanup.
+      const sentinel = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000);'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+
+      const shortStopMs = isWin ? 1000 : 180;
+      const workers = new TenantWorkers({
+        registry,
+        workerEntryPath,
+        readyTimeoutMs: START_READY_TIMEOUT_MS,
+        gracefulStopMs: shortStopMs,
+        finalKillMs: shortStopMs,
+        alwaysSweepDescendants: true,
+      });
+
+      try {
+        // 1. Graceful shutdown stops descendant subtree cleanly before timeout
+        const tGraceful = await enrollSyntheticTenant(registry, rootToken, 'GracefulTree');
+        const gracefulMarker = path.join(dir, 'graceful-descendants.json');
+        const wGraceful = await workers.getWorker(tGraceful, {
+          extraWorkerArgs: ['--descendant-mode', 'graceful', '--descendant-marker', gracefulMarker],
+        });
+        const gracefulTree = JSON.parse(fs.readFileSync(gracefulMarker, 'utf8'));
+        assert.ok(isPidAlive(gracefulTree.childPid));
+        assert.ok(isPidAlive(gracefulTree.grandchildPid));
+
+        await workers.stopTenant(tGraceful.tenant_id);
+        assert.equal(wGraceful.hasExited(), true);
+        assert.equal(await waitForPidExit(gracefulTree.childPid, 3000), true);
+        assert.equal(await waitForPidExit(gracefulTree.grandchildPid, 3000), true);
+
+        // 2. Stubborn worker + detached child + grandchild escalate cleanly and terminate entire tree
+        const tStubborn = await enrollSyntheticTenant(registry, rootToken, 'StubbornTree');
+        const stubbornMarker = path.join(dir, 'stubborn-descendants.json');
+        const wStubborn = await workers.getWorker(tStubborn, {
+          extraWorkerArgs: ['--descendant-mode', 'stubborn-tree', '--descendant-marker', stubbornMarker],
+        });
+        const stubbornTree = JSON.parse(fs.readFileSync(stubbornMarker, 'utf8'));
+        assert.ok(isPidAlive(stubbornTree.childPid));
+        assert.ok(isPidAlive(stubbornTree.grandchildPid));
+
+        await workers.stopTenant(tStubborn.tenant_id);
+        assert.equal(wStubborn.hasExited(), true);
+        assert.equal(await waitForPidExit(wStubborn.pid, 3000), true);
+        assert.equal(await waitForPidExit(stubbornTree.childPid, 3000), true);
+        assert.equal(await waitForPidExit(stubbornTree.grandchildPid, 3000), true);
+        const lockAfterStubborn = await acquireInstanceLock(registry.directoryFor(tStubborn), { role: 'maintenance' });
+        await lockAfterStubborn.release();
+
+        // 3. Pipe-holding grandchild when worker root exits cleanly MUST NOT hang stopTenant
+        const tPipe = await enrollSyntheticTenant(registry, rootToken, 'PipeOrphan');
+        const pipeMarker = path.join(dir, 'pipe-descendants.json');
+        await workers.getWorker(tPipe, {
+          extraWorkerArgs: ['--descendant-mode', 'pipe-orphan', '--descendant-marker', pipeMarker],
+        });
+        const pipeTree = JSON.parse(fs.readFileSync(pipeMarker, 'utf8'));
+        await workers.stopTenant(tPipe.tenant_id);
+        assert.equal(await waitForPidExit(pipeTree.grandchildPid, 3000), true);
+
+        // 4. Worker crash (SIGKILL) leaving orphaned descendants still reaps subtree on stopTenant/stopAll
+        const tCrash = await enrollSyntheticTenant(registry, rootToken, 'CrashOrphan');
+        const crashMarker = path.join(dir, 'crash-descendants.json');
+        const wCrash = await workers.getWorker(tCrash, {
+          extraWorkerArgs: ['--descendant-mode', 'crash-orphan', '--descendant-marker', crashMarker],
+        });
+        const crashTree = JSON.parse(fs.readFileSync(crashMarker, 'utf8'));
+        process.kill(wCrash.pid, 'SIGKILL');
+        await waitForPidExit(wCrash.pid, 3000);
+
+        await workers.stopTenant(tCrash.tenant_id);
+        assert.equal(await waitForPidExit(crashTree.childPid, 3000), true);
+        assert.equal(await waitForPidExit(crashTree.grandchildPid, 3000), true);
+
+        // External sentinel process stays alive throughout all worker tree cleanups!
+        assert.equal(sentinel.exitCode, null);
+        assert.equal(isPidAlive(sentinel.pid), true);
+      } finally {
+        await workers.stopAll();
+        if (sentinel.exitCode === null) {
+          sentinel.kill('SIGKILL');
+        }
       }
     });
   },

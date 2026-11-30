@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
@@ -21,6 +22,8 @@ function readArg(flag) {
 
 const mode = readArg('--mode') ?? 'normal';
 const delayReadyMs = Number(readArg('--ready-delay-ms') ?? '0');
+const descendantMode = readArg('--descendant-mode');
+const descendantMarkerFile = readArg('--descendant-marker');
 
 async function main() {
   const tenantId = normalizeGuidD(readArg('--tenant-id'));
@@ -172,6 +175,87 @@ async function main() {
     await new Promise((resolve) => setTimeout(resolve, delayReadyMs));
   }
 
+  async function spawnSyntheticDescendantTree() {
+    if (!descendantMode || !descendantMarkerFile) return null;
+    const isStubborn = descendantMode === 'stubborn-tree' || descendantMode === 'crash-orphan';
+    const isPipeOrphan = descendantMode === 'pipe-orphan';
+
+    // Child process spawns a live grandchild process and reports both PIDs via stdout before idling.
+    const grandchildCode = [
+      isStubborn || isPipeOrphan ? 'process.on("SIGTERM", () => {});' : '',
+      'process.stdout.write("GC:" + process.pid + "\\n");',
+      'setInterval(() => {}, 10000);',
+    ].join(' ');
+
+    const childCode = [
+      'const { spawn } = require("node:child_process");',
+      isStubborn ? 'process.on("SIGTERM", () => {});' : '',
+      `const stdio = ${isPipeOrphan ? '["ignore", "pipe", "inherit"]' : '["ignore", "pipe", "ignore"]'};`,
+      `const gc = spawn(process.execPath, ["-e", ${JSON.stringify(grandchildCode)}], { detached: ${isStubborn ? 'true' : 'false'}, stdio, windowsHide: true });`,
+      'if (gc.stdout) {',
+      '  gc.stdout.once("data", (d) => {',
+      '    process.stdout.write(String(process.pid) + "," + String(d).trim().replace("GC:", "") + "\\n");',
+      '  });',
+      '} else {',
+      '  process.stdout.write(String(process.pid) + "," + String(gc.pid) + "\\n");',
+      '}',
+      'process.on("message", (m) => { if (m === "stop") { try { gc.kill("SIGKILL"); } catch {} process.exit(0); } });',
+      'setInterval(() => {}, 10000);',
+    ].join('\n');
+
+    const child = spawn(process.execPath, ['-e', childCode], {
+      detached: descendantMode === 'stubborn-tree' || descendantMode === 'crash-orphan',
+      stdio: ['ignore', 'pipe', isPipeOrphan ? 'inherit' : 'ignore', 'ipc'],
+      windowsHide: true,
+    });
+
+    const [childPid, grandchildPid] = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for synthetic descendant tree')), 8000);
+      let buf = '';
+      child.once('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.stdout.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const line = buf.split(/\r?\n/).find((l) => /^\d+,\d+$/.test(l.trim()));
+        if (line) {
+          clearTimeout(timer);
+          const [c, g] = line.trim().split(',').map(Number);
+          resolve([c, g]);
+        }
+      });
+    });
+
+    fs.writeFileSync(
+      path.resolve(descendantMarkerFile),
+      JSON.stringify({ workerPid: process.pid, childPid, grandchildPid }),
+      'utf8',
+    );
+    return {
+      child,
+      childPid,
+      grandchildPid,
+      stopGracefully: async () => {
+        if (descendantMode !== 'graceful') return;
+        try {
+          child.send('stop');
+        } catch {
+          // Ignore already exited.
+        }
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, 1000);
+          child.once('exit', () => {
+            clearTimeout(t);
+            resolve();
+          });
+        });
+      },
+    };
+  }
+
+  const descendants = await spawnSyntheticDescendantTree();
+
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(Number(uri.port), '127.0.0.1', resolve);
@@ -181,6 +265,9 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     writable = false;
+    if (descendants && descendantMode === 'graceful') {
+      await descendants.stopGracefully();
+    }
     try {
       if (server) {
         await new Promise((resolve) => server.close(() => resolve()));
@@ -199,7 +286,7 @@ async function main() {
     process.exit(exitCode);
   }
 
-  if (mode !== 'ignore-sigterm') {
+  if (mode !== 'ignore-sigterm' && descendantMode !== 'stubborn-tree') {
     watchParentStdinLifetime({
       onParentClosed: () => {
         void shutdown(0, 'stdin_eof');
@@ -209,6 +296,9 @@ async function main() {
       void shutdown(0, 'sigterm');
     });
   } else {
+    if (descendantMode === 'stubborn-tree') {
+      process.on('SIGTERM', () => {});
+    }
     process.stdin.resume();
   }
 
