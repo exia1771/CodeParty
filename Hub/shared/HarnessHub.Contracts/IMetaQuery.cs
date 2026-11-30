@@ -336,6 +336,16 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverDisplayMetadata { get; init; }
 
+    /// <summary>Tenant-scoped Key Vault credential metadata, grants and audit ledger. Opt-in via <c>X-HarnessHub-Key-Vault: 1</c>.</summary>
+    [JsonPropertyName("key_vault")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KeyVault { get; init; }
+
+    /// <summary>Domain-categorized, HTTPS-origin-bound website account management in Key Vault. Opt-in via <c>X-HarnessHub-Key-Vault-Website-Accounts: 1</c>.</summary>
+    [JsonPropertyName("key_vault_website_accounts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KeyVaultWebsiteAccounts { get; init; }
+
 }
 
 public sealed record MetaView

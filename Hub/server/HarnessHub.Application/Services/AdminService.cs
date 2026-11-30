@@ -3,6 +3,7 @@ using HarnessHub.Application.Abstractions;
 using HarnessHub.Application.Commands;
 using HarnessHub.Application.Decisions;
 using HarnessHub.Application.Errors;
+using HarnessHub.Application.KeyVault;
 using HarnessHub.Application.Mapping;
 using HarnessHub.Application.Membership;
 using HarnessHub.Application.Roles;
@@ -38,6 +39,7 @@ public sealed partial class AdminService : IAdminService
     private readonly IReceiverEndpointService receiverEndpoints;
     private readonly IBrowserPreviewService browserPreviews;
     private readonly DecisionService decisions;
+    private readonly KeyVaultService keyVault;
     private readonly ReceiverModelCatalogRefresh modelCatalogRefresh;
 
     public AdminService(
@@ -50,6 +52,7 @@ public sealed partial class AdminService : IAdminService
         IReceiverEndpointService receiverEndpoints,
         IBrowserPreviewService browserPreviews,
         DecisionService decisions,
+        KeyVaultService keyVault,
         ReceiverModelCatalogRefresh modelCatalogRefresh)
     {
         this.executor = executor;
@@ -61,6 +64,7 @@ public sealed partial class AdminService : IAdminService
         this.receiverEndpoints = receiverEndpoints;
         this.browserPreviews = browserPreviews;
         this.decisions = decisions;
+        this.keyVault = keyVault;
         this.modelCatalogRefresh = modelCatalogRefresh;
     }
 
@@ -512,6 +516,7 @@ public sealed partial class AdminService : IAdminService
                 // archived friend's tokens, and a running receiver may be discovered again.
                 if (command.Archived == true)
                 {
+                    KeyVaultService.RevokeAgentAccess(context.Session, agent.Id, context.Now);
                     AgentQuotas.Drop(context.Session, agent.Id);
                     var clone = context.Session.Query<FriendCloneState>().SingleOrDefault(item => item.AgentId == agent.Id);
                     if (clone is not null)
@@ -685,6 +690,7 @@ public sealed partial class AdminService : IAdminService
                     ?? throw Fail.NotFound("Connector");
 
                 connector.Revoke(context.Now);
+                KeyVaultService.RevokeConnectorLeases(context.Session, connectorId, context.Now);
                 var tokens = context.Session.Query<AccessToken>()
                     .Where(t => t.ConnectorId == connectorId && t.RevokedAt == null)
                     .ToList();

@@ -4,6 +4,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Decisions;
+using HarnessHub.Client.ViewModels.KeyVault;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -23,6 +24,8 @@ public enum SettingsCategory
     Update,
     /// <summary>“扩展 → Skill”。</summary>
     Skills,
+    /// <summary>“Key Vault”：租户凭据保险库。</summary>
+    KeyVault,
     /// <summary>“实验室”：实验性功能的开关。</summary>
     Lab
 }
@@ -35,6 +38,7 @@ public sealed class AllSettingsViewModel : ObservableObject
 {
     private readonly LabPreferencesStore? labStore;
     private readonly Func<bool>? supportsBrowserPreviews;
+    private readonly Func<bool>? supportsKeyVault;
     private SettingsCategory category = SettingsCategory.Appearance;
     private string searchText = string.Empty;
     private bool decisionApiEnabled;
@@ -52,10 +56,14 @@ public sealed class AllSettingsViewModel : ObservableObject
         DecisionPresetsViewModel? decisionPresets = null,
         DecisionServerProxyViewModel? serverProxy = null,
         LabPreferencesStore? labStore = null,
-        Func<bool>? supportsBrowserPreviews = null)
+        Func<bool>? supportsBrowserPreviews = null,
+        KeyVaultViewModel? keyVault = null,
+        Func<bool>? supportsKeyVault = null)
     {
         this.labStore = labStore;
         this.supportsBrowserPreviews = supportsBrowserPreviews;
+        this.supportsKeyVault = supportsKeyVault;
+        KeyVault = keyVault;
         decisionApiEnabled = labStore?.Current.DecisionApiEnabled ?? false;
         browserUseEnabled = labStore?.Current.BrowserUseEnabled ?? false;
         Settings = settings;
@@ -104,6 +112,15 @@ public sealed class AllSettingsViewModel : ObservableObject
     public DecisionServerProxyViewModel? ServerProxy { get; }
 
     public bool HasDecision => DecisionProviders is not null && DecisionPresets is not null;
+
+    /// <summary>“Key Vault” settings page; null until the client adapter is available.</summary>
+    public KeyVaultViewModel? KeyVault { get; }
+
+    public bool HasKeyVault => KeyVault is not null;
+
+    public bool SupportsKeyVault => supportsKeyVault?.Invoke() == true;
+
+    public bool ShowsKeyVaultNav => HasKeyVault && SupportsKeyVault;
 
     /// <summary>当前连接的 Hub 是否支持 Decision API。</summary>
     public bool SupportsDecisionApi => DecisionProviders?.IsSupported == true;
@@ -174,10 +191,14 @@ public sealed class AllSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowsDecisionLabHubUnsupported));
         OnPropertyChanged(nameof(SupportsBrowserUse));
         OnPropertyChanged(nameof(ShowsBrowserUseLabHubUnsupported));
+        OnPropertyChanged(nameof(SupportsKeyVault));
+        OnPropertyChanged(nameof(ShowsKeyVaultNav));
+        KeyVault?.OnConnectionChanged();
         Nav.Refresh();
         DecisionApiEnabledChanged?.Invoke();
         BrowserUseEnabledChanged?.Invoke();
         if (IsDecisionCategory && !ShowsDecisionNav) Category = SettingsCategory.Lab;
+        if (Category == SettingsCategory.KeyVault && !ShowsKeyVaultNav) Category = SettingsCategory.Appearance;
         if (Category == SettingsCategory.Proxy && !ShowsDecisionServerProxy) ServerProxy?.Close();
     }
 
@@ -225,6 +246,7 @@ public sealed class AllSettingsViewModel : ObservableObject
     {
         SettingsCategory.DecisionProviders or SettingsCategory.DecisionPresets => ShowsDecisionNav,
         SettingsCategory.Proxy or SettingsCategory.Server => HasServer,
+        SettingsCategory.KeyVault => ShowsKeyVaultNav,
         SettingsCategory.Update => HasUpdate,
         _ => true
     };
@@ -256,6 +278,7 @@ public sealed class AllSettingsViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsDecisionPresetsCategory));
                 OnPropertyChanged(nameof(IsProxyCategory));
                 OnPropertyChanged(nameof(IsServerCategory));
+                OnPropertyChanged(nameof(IsKeyVaultCategory));
                 OnPropertyChanged(nameof(IsLabCategory));
                 OnPropertyChanged(nameof(IsUpdateCategory));
                 // 连接服务 and 代理 edit one connection draft (address + token + client proxy): entering the pair from
@@ -269,6 +292,7 @@ public sealed class AllSettingsViewModel : ObservableObject
                     Server?.Close();
                 }
                 if (value == SettingsCategory.Update) Update?.Open();
+                if (value == SettingsCategory.KeyVault) _ = KeyVault?.OpenAsync();
                 if (value == SettingsCategory.Profile) _ = Profile.LoadAsync();
                 if (value == SettingsCategory.Deleted)
                 {
@@ -372,6 +396,12 @@ public sealed class AllSettingsViewModel : ObservableObject
         set => Select(value, SettingsCategory.Server);
     }
 
+    public bool IsKeyVaultCategory
+    {
+        get => Category == SettingsCategory.KeyVault;
+        set => Select(value, SettingsCategory.KeyVault);
+    }
+
     public bool IsLabCategory
     {
         get => Category == SettingsCategory.Lab;
@@ -392,6 +422,8 @@ public sealed class AllSettingsViewModel : ObservableObject
     {
         if (value)
         {
+            if (Category == SettingsCategory.KeyVault && target != SettingsCategory.KeyVault)
+                KeyVault?.ClearSensitiveDraft();
             Category = target;
         }
     }
@@ -422,6 +454,7 @@ public sealed class SettingsNavFilter : ObservableObject
         new(SettingsCategory.DecisionPresets, "预设", "Presets", DecisionGroup, ["规则", "preset", "rule"]),
         new(SettingsCategory.Proxy, "代理", "Proxy", null, ["HTTP", "直连", "proxy", "direct"]),
         new(SettingsCategory.Server, "连接服务", "Server", null, ["服务器地址", "令牌", "token", "租户", "设备", "重新连接", "server", "connection", "tenant", "reconnect"]),
+        new(SettingsCategory.KeyVault, "Key Vault", "Key Vault", null, ["密钥", "凭据", "Vault", "secret", "credential", "token", "api key", "password"]),
         new(SettingsCategory.Lab, "实验室", "Labs", null, ["实验", "实验性", "Decision API", "Browser Use", "browser", "浏览器", "实时观察", "lab", "labs", "experimental"]),
         new(SettingsCategory.Update, "应用更新", "App Updates", null, ["版本", "更新", "安装", "GitHub", "Release", "Releases", "update", "updates", "version", "install"])
     ];

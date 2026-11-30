@@ -414,6 +414,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--key-vault-only"))
+            {
+                KeyVaultChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--decision-only"))
             {
                 DecisionChecks.Run(output);
@@ -490,6 +496,7 @@ internal static class Program
             WebPreviewChecks.Run(output);
             LiveWebDraftChecks.Run(output);
             ServerConnectionChecks.Run();
+            KeyVaultChecks.Run(output);
             DecisionChecks.Run(output);
             DecisionDeleteChecks.Run(output);
             LocalizationChecks.Run(output);

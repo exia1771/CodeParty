@@ -98,6 +98,11 @@ public sealed class HarnessHubDbContext : DbContext
     public DbSet<DecisionTenantSettings> DecisionSettings => Set<DecisionTenantSettings>();
     public DbSet<DecisionPresetRecord> DecisionPresets => Set<DecisionPresetRecord>();
     public DbSet<DecisionProjectRulesRecord> DecisionProjectRules => Set<DecisionProjectRulesRecord>();
+    public DbSet<KeyVaultEntry> KeyVaultEntries => Set<KeyVaultEntry>();
+    public DbSet<KeyVaultSecretField> KeyVaultSecretFields => Set<KeyVaultSecretField>();
+    public DbSet<KeyVaultGrant> KeyVaultGrants => Set<KeyVaultGrant>();
+    public DbSet<KeyVaultUsageLog> KeyVaultUsageLogs => Set<KeyVaultUsageLog>();
+    public DbSet<KeyVaultAuditLog> KeyVaultAuditLogs => Set<KeyVaultAuditLog>();
 
     public DbSet<ReceiverCostScopeState> ReceiverCostScopes => Set<ReceiverCostScopeState>();
     public DbSet<ReceiverUsageEntryState> ReceiverUsageEntries => Set<ReceiverUsageEntryState>();

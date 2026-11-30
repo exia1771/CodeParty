@@ -1561,6 +1561,590 @@ namespace HarnessHub.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("HarnessHub.Domain.KeyVaultAuditLog", b =>
+                {
+                    b.Property<string>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("action");
+
+                    b.Property<string>("ActorAgentId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("actor_agent_id");
+
+                    b.Property<string>("ActorDisplayNameSnapshot")
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("actor_display_name_snapshot");
+
+                    b.Property<string>("ActorKind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("actor_kind");
+
+                    b.Property<string>("BranchId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("branch_id");
+
+                    b.Property<string>("CategorySnapshot")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("general")
+                        .HasColumnName("category_snapshot");
+
+                    b.Property<string>("EntryDisplayNameSnapshot")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("entry_display_name_snapshot");
+
+                    b.Property<string>("EntryId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("entry_id");
+
+                    b.Property<string>("FixedSummary")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("fixed_summary");
+
+                    b.Property<string>("GrantId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("grant_id");
+
+                    b.Property<string>("OccurredAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("occurred_at");
+
+                    b.Property<string>("ProjectId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("project_id");
+
+                    b.Property<string>("PurposeSnapshot")
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("purpose_snapshot");
+
+                    b.Property<string>("SanitizedNote")
+                        .HasMaxLength(240)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("sanitized_note");
+
+                    b.Property<string>("SiteDomainSnapshot")
+                        .HasMaxLength(253)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_domain_snapshot");
+
+                    b.Property<string>("SiteOriginSnapshot")
+                        .HasMaxLength(270)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_origin_snapshot");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("status");
+
+                    b.Property<string>("TargetAgentId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("target_agent_id");
+
+                    b.Property<string>("TargetDisplayNameSnapshot")
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("target_display_name_snapshot");
+
+                    b.Property<string>("UsageId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("usage_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OccurredAt");
+
+                    b.HasIndex("EntryId", "OccurredAt");
+
+                    b.HasIndex("CategorySnapshot", "SiteDomainSnapshot", "OccurredAt");
+
+                    b.ToTable("key_vault_audit_logs", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_key_vault_audit_actor_kind", "actor_kind IN ('user', 'agent', 'system')");
+                        });
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.KeyVaultEntry", b =>
+                {
+                    b.Property<string>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AccountLabel")
+                        .HasMaxLength(120)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("account_label");
+
+                    b.Property<string>("AllowedPurposes")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("allowed_purposes_json");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("general")
+                        .HasColumnName("category");
+
+                    b.Property<string>("CreatedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("CreatedByConnectorId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_by_connector_id");
+
+                    b.Property<string>("CreatedByPrincipalId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_by_principal_id");
+
+                    b.Property<string>("CreatedInBranchId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_in_branch_id");
+
+                    b.Property<string>("CreatedInProjectId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_in_project_id");
+
+                    b.Property<string>("DeletedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("description");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("display_name");
+
+                    b.Property<bool>("HasApiKey")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("has_api_key");
+
+                    b.Property<bool>("HasPassword")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("has_password");
+
+                    b.Property<bool>("HasToken")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("has_token");
+
+                    b.Property<bool>("HasUsername")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("has_username");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("OwnerAgentId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("owner_agent_id");
+
+                    b.Property<string>("OwnerKind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("owner_kind");
+
+                    b.Property<string>("RevokedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("revoked_at");
+
+                    b.Property<string>("RotatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("rotated_at");
+
+                    b.Property<string>("SecretHealth")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("secret_health");
+
+                    b.Property<string>("SecretHint")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("secret_hint");
+
+                    b.Property<int>("SecretVersion")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("secret_version");
+
+                    b.Property<string>("SiteDomain")
+                        .HasMaxLength(253)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_domain");
+
+                    b.Property<string>("SiteOrigin")
+                        .HasMaxLength(270)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_origin");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("status");
+
+                    b.Property<string>("UpdatedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UsernameHint")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("username_hint");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedByConnectorId");
+
+                    b.HasIndex("CreatedInProjectId");
+
+                    b.HasIndex("OwnerAgentId");
+
+                    b.HasIndex("DeletedAt", "UpdatedAt");
+
+                    b.HasIndex("SiteOrigin", "DeletedAt");
+
+                    b.HasIndex("Category", "SiteDomain", "DeletedAt", "UpdatedAt");
+
+                    b.ToTable("key_vault_entries", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_key_vault_entries_health", "secret_health IN ('ok', 'missing', 'unreadable')");
+
+                            t.HasCheckConstraint("ck_key_vault_entries_kind", "kind IN ('token', 'api_key', 'username_password')");
+
+                            t.HasCheckConstraint("ck_key_vault_entries_owner", "owner_kind IN ('user', 'agent')");
+
+                            t.HasCheckConstraint("ck_key_vault_entries_status", "status IN ('pending_approval', 'active', 'revoked')");
+
+                            t.HasCheckConstraint("ck_key_vault_entries_versions", "version >= 1 AND secret_version >= 1");
+                        });
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.KeyVaultGrant", b =>
+                {
+                    b.Property<string>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AgentId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("agent_id");
+
+                    b.Property<string>("AllowedPurposes")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("allowed_purposes_json");
+
+                    b.Property<string>("BranchId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("branch_id");
+
+                    b.Property<string>("ConsumerKey")
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("consumer_key");
+
+                    b.Property<string>("CreatedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("EntryId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("entry_id");
+
+                    b.Property<string>("ExpiresAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(240)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("note");
+
+                    b.Property<string>("ProjectId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("project_id");
+
+                    b.Property<string>("RevokedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("revoked_at");
+
+                    b.Property<string>("ScopeKind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("scope_kind");
+
+                    b.Property<string>("SiteOrigin")
+                        .HasMaxLength(270)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_origin");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("status");
+
+                    b.Property<string>("UpdatedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("updated_at");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProjectId");
+
+                    b.HasIndex("AgentId", "Status");
+
+                    b.HasIndex("EntryId", "AgentId");
+
+                    b.ToTable("key_vault_grants", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_key_vault_grants_scope", "scope_kind IN ('any_authorized_session', 'project', 'branch')");
+
+                            t.HasCheckConstraint("ck_key_vault_grants_status", "status IN ('active', 'revoked')");
+
+                            t.HasCheckConstraint("ck_key_vault_grants_version", "version >= 1");
+                        });
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.KeyVaultSecretField", b =>
+                {
+                    b.Property<string>("EntryId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("entry_id");
+
+                    b.Property<string>("FieldKey")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("field_key");
+
+                    b.Property<string>("Ciphertext")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ciphertext");
+
+                    b.Property<int>("SecretVersion")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("secret_version");
+
+                    b.Property<string>("UpdatedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("EntryId", "FieldKey");
+
+                    b.ToTable("key_vault_secrets", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_key_vault_secrets_field", "field_key IN ('token', 'api_key', 'username', 'password')");
+
+                            t.HasCheckConstraint("ck_key_vault_secrets_version", "secret_version >= 1");
+                        });
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.KeyVaultUsageLog", b =>
+                {
+                    b.Property<string>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AgentDisplayNameSnapshot")
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("agent_display_name_snapshot");
+
+                    b.Property<string>("AgentId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("agent_id");
+
+                    b.Property<string>("BranchId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("branch_id");
+
+                    b.Property<string>("CategorySnapshot")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("general")
+                        .HasColumnName("category_snapshot");
+
+                    b.Property<string>("CompletedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("completed_at");
+
+                    b.Property<string>("ConnectorId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("connector_id");
+
+                    b.Property<string>("ConsumerKey")
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("consumer_key");
+
+                    b.Property<string>("CredentialKindSnapshot")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("credential_kind_snapshot");
+
+                    b.Property<string>("EntryDisplayNameSnapshot")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("entry_display_name_snapshot");
+
+                    b.Property<string>("EntryId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("entry_id");
+
+                    b.Property<string>("ExpiresAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("GrantId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("grant_id");
+
+                    b.Property<string>("MembershipId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("membership_id");
+
+                    b.Property<string>("NativeSessionRef")
+                        .HasMaxLength(120)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("native_session_ref");
+
+                    b.Property<string>("OutcomeCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("outcome_code");
+
+                    b.Property<string>("ProjectId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("project_id");
+
+                    b.Property<string>("ProjectNameSnapshot")
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("project_name_snapshot");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("purpose");
+
+                    b.Property<string>("RevokedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("revoked_at");
+
+                    b.Property<string>("SanitizedNote")
+                        .HasMaxLength(240)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("sanitized_note");
+
+                    b.Property<int>("SecretVersion")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("secret_version");
+
+                    b.Property<string>("SiteDomainSnapshot")
+                        .HasMaxLength(253)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_domain_snapshot");
+
+                    b.Property<string>("SiteOriginSnapshot")
+                        .HasMaxLength(270)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("site_origin_snapshot");
+
+                    b.Property<string>("StartedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("started_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("status");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("GrantId");
+
+                    b.HasIndex("StartedAt");
+
+                    b.HasIndex("AgentId", "StartedAt");
+
+                    b.HasIndex("EntryId", "StartedAt");
+
+                    b.HasIndex("Status", "StartedAt");
+
+                    b.HasIndex("CategorySnapshot", "SiteDomainSnapshot", "StartedAt");
+
+                    b.ToTable("key_vault_usage_logs", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_key_vault_usage_kind", "credential_kind_snapshot IN ('token', 'api_key', 'username_password')");
+
+                            t.HasCheckConstraint("ck_key_vault_usage_secret_version", "secret_version >= 0");
+
+                            t.HasCheckConstraint("ck_key_vault_usage_status", "status IN ('in_use', 'succeeded', 'failed', 'revoked', 'expired', 'denied')");
+                        });
+                });
+
             modelBuilder.Entity("HarnessHub.Domain.Message", b =>
                 {
                     b.Property<string>("Id")
@@ -4292,6 +4876,81 @@ namespace HarnessHub.Infrastructure.Migrations
                     b.HasOne("HarnessHub.Domain.TaskItem", null)
                         .WithMany()
                         .HasForeignKey("TaskId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.KeyVaultAuditLog", b =>
+                {
+                    b.HasOne("HarnessHub.Domain.KeyVaultEntry", null)
+                        .WithMany()
+                        .HasForeignKey("EntryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.KeyVaultEntry", b =>
+                {
+                    b.HasOne("HarnessHub.Domain.Connector", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByConnectorId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("HarnessHub.Domain.Project", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedInProjectId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("HarnessHub.Domain.Agent", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerAgentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.KeyVaultGrant", b =>
+                {
+                    b.HasOne("HarnessHub.Domain.Agent", null)
+                        .WithMany()
+                        .HasForeignKey("AgentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("HarnessHub.Domain.KeyVaultEntry", null)
+                        .WithMany()
+                        .HasForeignKey("EntryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("HarnessHub.Domain.Project", null)
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.KeyVaultSecretField", b =>
+                {
+                    b.HasOne("HarnessHub.Domain.KeyVaultEntry", null)
+                        .WithMany()
+                        .HasForeignKey("EntryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.KeyVaultUsageLog", b =>
+                {
+                    b.HasOne("HarnessHub.Domain.Agent", null)
+                        .WithMany()
+                        .HasForeignKey("AgentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("HarnessHub.Domain.KeyVaultEntry", null)
+                        .WithMany()
+                        .HasForeignKey("EntryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("HarnessHub.Domain.KeyVaultGrant", null)
+                        .WithMany()
+                        .HasForeignKey("GrantId")
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 

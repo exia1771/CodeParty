@@ -9,6 +9,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | decision-api.md | Hub Decision API v1：租户单活 Provider、命名预设、群规则与独立代理、桌面管理/RPC、MCP 封闭判定及兼容/错误语义 |
+| key-vault.md | Hub Key Vault v1：租户独立主密钥与 AES-GCM 密文隔离存储、网站账号域名归类与明确 HTTPS 起源绑定、好友受控引用创建与元数据维护、好友/用途/会话授权范围、只写掩码、活跃租约与不可变审计 |
 | mcp-tool-help.md | Hub MCP 只读 `tool_help(topic)` 与 `meta.entries.tool_help`（`X-HarnessHub-Tool-Help: 1` opt-in）、12 个静态主题格式；阶段 B 的 legacy `/mcp` 26 项与模型面 `/mcp/model` 17 项（`X-HarnessHub-Model-Mcp: 1` / `model_mcp_surface`）兼容契约 |
 | runtime-report.schema.json | Draft 2020-12，全量节点快照的结构、类型和空值约束 |
 | runtime-report.example.json | 一个有模型、思考级别、上下文、累计用量与估算 Cost 的示例 |

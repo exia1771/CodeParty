@@ -1,0 +1,885 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.KeyVault;
+using HarnessHub.Client.Views.Settings;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.KeyVault;
+using HarnessHub.Contracts.Queries;
+
+internal static class KeyVaultChecks
+{
+    public static void Run(string? screenshots)
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckCatalogAndEditor(screenshots);
+        CheckWebsiteStructure(screenshots);
+        CheckWebsiteUsageScopeIsolation();
+        CheckConnectionIsolation();
+        CheckGatewayMapping();
+        CheckSettingsIntegration();
+        CheckUnavailable();
+        Console.WriteLine("PASS: Key Vault settings maps shared website accounts by normalized origin, creates/edits/approves/revokes accounts and origin-bound grants, switches whole-site/account usage filters, paginates usage, isolates website and credential generation/scope on tenant switch, drops late loads/pages and old scope/account/connection usage receipts, and clears unsaved credentials on hide while retaining failed retry input");
+    }
+
+    private static void CheckCatalogAndEditor(string? screenshots)
+    {
+        var source = new FakeSource();
+        var friend = new KeyVaultFriendItem(Guid.NewGuid(), "合成好友");
+        var entry = Entry("合成 Token", KeyVaultKinds.Token, KeyVaultStatuses.Active, consumable: false);
+        entry = entry with
+        {
+            Grants =
+            [
+                new KeyVaultGrantItem(Guid.NewGuid(), entry.EntryId, 1, friend.AgentId, friend.DisplayName,
+                    KeyVaultGrantScopes.AnyAuthorizedSession, null, null, null, ["chat"], null, "合成说明",
+                    "active", null, DateTimeOffset.UtcNow)
+            ],
+            ActiveLeaseCount = 1
+        };
+        var pending = Entry("待批准 API", KeyVaultKinds.ApiKey, KeyVaultStatuses.PendingApproval, consumable: false);
+        source.Snapshot = new KeyVaultSnapshot(true, null, [], [friend], [entry, pending],
+            [new KeyVaultUsageItem(Guid.NewGuid(), entry.EntryId, entry.DisplayName, entry.Kind, "合成好友", null,
+                "chat", "in_use", null, true, DateTimeOffset.UtcNow, null)],
+            [new KeyVaultUsageItem(Guid.NewGuid(), entry.EntryId, entry.DisplayName, entry.Kind, "合成好友", null,
+                "chat", "succeeded", null, false, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddMinutes(-4))],
+            [new KeyVaultAuditItem(Guid.NewGuid(), entry.EntryId, entry.DisplayName, "entry_created", "合成好友", null,
+                "创建条目", null, "ok", DateTimeOffset.UtcNow)]);
+        var model = new KeyVaultViewModel(source);
+        Pump(model.OpenAsync());
+        Assert(model.IsSupported && model.Entries.Count == 2 && model.SelectedEntry?.EntryId == entry.EntryId,
+            "the Key Vault catalog did not load or select its first entry");
+        Assert(model.SelectedEntry!.Consumable == false
+            && model.SelectedConsumptionText.Contains("没有已注册消费者", StringComparison.Ordinal)
+            && model.Grants.Count == 1 && model.HasActiveSessions && model.HasUsage && model.HasAudit,
+            "non-consumable state, grants, active sessions, usage or audit were hidden");
+        var forbidden = new[] { "Token", "ApiKey", "Password", "Username", "SecretValue" };
+        Assert(!typeof(KeyVaultEntryItem).GetProperties().Any(info => forbidden.Contains(info.Name, StringComparer.OrdinalIgnoreCase)),
+            "the entry projection exposes a secret value property");
+
+        var view = new KeyVaultView { DataContext = model, Width = 584 };
+        var window = new Window { Content = view, Width = 680, Height = 760, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            Drain();
+            var sections = (TabControl)view.FindName("Sections");
+            sections.SelectedIndex = 1;
+            Drain();
+            var list = (ListBox)view.FindName("EntryList");
+            Assert(list.Items.Count == 2 && list.IsVisible, "the Key Vault entry list did not render");
+            Save(view, screenshots, "key-vault-settings.png");
+
+            model.NewEntryCommand.Execute(null);
+            Assert(model.Editor is not null && model.IsEditorOpen, "the new-entry editor did not open");
+            Drain();
+            Save(view, screenshots, "key-vault-editor.png");
+            model.Editor!.DisplayName = "新 Token";
+            model.Editor.Kind = KeyVaultKinds.Token;
+            model.Editor.PurposesText = "chat, code";
+            model.Editor.Token = "synthetic-secret";
+            Pump(model.SaveEntryAsync());
+            Assert(source.Drafts.Count == 1 && source.Drafts[0].Token == "synthetic-secret"
+                && source.Drafts[0].Purposes.SequenceEqual(["chat", "code"]) && model.Editor is null,
+                "saving did not pass the write-only secret draft or close the editor");
+
+            source.Snapshot = source.Snapshot with { UsageCursor = "usage-next", AuditCursor = "audit-next" };
+            Pump(model.RefreshAsync());
+            var usageBefore = model.Usage.Count;
+            Pump(model.LoadMoreUsageAsync());
+            Assert(source.UsageCursors.SequenceEqual(["usage-next"]) && model.Usage.Count == usageBefore + 1 && !model.HasMoreUsage,
+                "loading more usage did not use the cursor or append the page");
+
+            model.SelectedEntry = model.Entries.First(item => item.EntryId == entry.EntryId);
+            model.NewGrantCommand.Execute(null);
+            Assert(model.IsGrantEditorOpen && model.GrantEditor is { Friends.Count: 1 }, "the grant editor did not open with friends");
+            Drain();
+            ((FrameworkElement)view.FindName("GrantEditorPanel")).BringIntoView();
+            Drain();
+            Save(view, screenshots, "key-vault-grant-editor.png");
+            var grantEditor = model.GrantEditor!;
+            grantEditor.Friend = friend;
+            grantEditor.ScopeKind = KeyVaultGrantScopes.Project;
+            grantEditor.ProjectIdText = Guid.NewGuid().ToString();
+            grantEditor.PurposesText = "chat, code";
+            grantEditor.ExpiresDate = DateTime.Today.AddDays(7);
+            Pump(model.SaveGrantAsync());
+            Assert(source.SavedGrants.Count == 1
+                && source.SavedGrants[0].ScopeKind == KeyVaultGrantScopes.Project
+                && source.SavedGrants[0].Purposes.SequenceEqual(["chat", "code"])
+                && source.SavedGrants[0].ExpiresAt is not null,
+                "saving a grant did not pass the selected friend/scope/purposes/expiry");
+
+            model.SelectedEntry = model.Entries.First(item => item.EntryId == entry.EntryId);
+            model.EditGrantCommand.Execute(entry.Grants[0]);
+            Assert(model.GrantEditor is { GrantId: not null }, "editing an existing grant did not open its editor");
+            var editGrant = model.GrantEditor!;
+            Assert(editGrant.PurposesText == "chat", "editing an existing grant did not load its values");
+            editGrant.PurposesText = "chat, review";
+            Pump(model.SaveGrantAsync());
+            Assert(source.SavedGrants.Count == 2 && source.SavedGrants[1].Purposes.SequenceEqual(["chat", "review"]),
+                "updating an existing grant did not reach the source");
+
+            model.SelectedEntry = model.Entries.First(item => item.EntryId == pending.EntryId);
+            Pump(model.ApproveAsync());
+            Assert(source.Approved.Contains(pending.EntryId), "approving the pending entry did not reach the source");
+
+            model.SelectedEntry = model.Entries.First(item => item.EntryId == entry.EntryId);
+            Pump(model.RevokeAsync());
+            Assert(source.Revoked.Contains(entry.EntryId), "revoking the active entry did not reach the source");
+
+            Pump(model.RevokeGrantAsync(entry.Grants[0]));
+            Assert(source.RevokedGrants.Count == 1, "revoking a grant did not reach the source");
+            Pump(model.RevokeLeaseAsync(model.ActiveSessions[0]));
+            Assert(source.RevokedLeases.Count == 1, "revoking an active use did not reach the source");
+
+            model.NewEntryCommand.Execute(null);
+            model.Editor!.DisplayName = "失败重试";
+            model.Editor.Token = "retry-secret";
+            source.FailSave = true;
+            Pump(model.SaveEntryAsync());
+            Assert(model.Editor is not null && model.Editor.Token == "retry-secret" && model.Editor.Error is { Length: > 0 },
+                "a failed save discarded the in-progress credential input instead of allowing retry");
+            source.FailSave = false;
+
+            model.NewEntryCommand.Execute(null);
+            var tokenBox = (PasswordBox)view.FindName("TokenBox");
+            tokenBox.Password = "synthetic-sensitive-value";
+            Assert(model.Editor?.Token == "synthetic-sensitive-value", "typing a secret did not reach the editor draft");
+            view.Visibility = Visibility.Collapsed;
+            Drain();
+            Assert(model.Editor is null && tokenBox.Password.Length == 0,
+                "hiding the settings page left an unsaved credential draft or PasswordBox value");
+
+            view.Visibility = Visibility.Visible;
+            model.NewEntryCommand.Execute(null);
+            tokenBox.Password = "unload-secret";
+            window.Content = null;
+            Drain();
+            Assert(model.Editor is null && tokenBox.Password.Length == 0,
+                "unloading the settings page left an unsaved credential draft or PasswordBox value");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static void CheckWebsiteStructure(string? screenshots)
+    {
+        var websiteSource = new FakeWebsiteSource
+        {
+            Groups =
+            [
+                new KeyVaultWebsiteGroup("example.com", ["https://example.com"],
+                [
+                    new KeyVaultWebsiteAccount(Guid.NewGuid(), "工作", "work@example.com", "https://example.com", KeyVaultStatuses.Active, true, 2, DateTimeOffset.UtcNow),
+                    new KeyVaultWebsiteAccount(Guid.NewGuid(), "个人", null, "https://example.com", KeyVaultStatuses.Active, true, 0, null)
+                ]),
+                new KeyVaultWebsiteGroup("example.org", ["https://example.org"], [])
+            ]
+        };
+        var originalGroups = websiteSource.Groups;
+        var source = new FakeSource();
+        source.Snapshot = new KeyVaultSnapshot(true, null, [], [], [], [], [], []);
+        var model = new KeyVaultViewModel(source, new KeyVaultWebsiteViewModel(websiteSource));
+        Pump(model.Websites.OpenAsync());
+        Assert(KeyVaultWebsiteOrigin.TryNormalize("https://EXAMPLE.com:443", out var normalizedOrigin, out var normalizedDomain)
+            && normalizedOrigin == "https://example.com" && normalizedDomain == "example.com"
+            && !KeyVaultWebsiteOrigin.TryNormalize("http://example.com", out _, out _)
+            && !KeyVaultWebsiteOrigin.TryNormalize("https://example.com/path", out _, out _)
+            && !KeyVaultWebsiteOrigin.TryNormalize("https://localhost", out _, out _),
+            "website origin normalization accepted a non-origin or non-HTTPS input");
+
+        var withPort = new KeyVaultWebsiteGroup("example.com", ["https://example.com:8443"],
+            [new KeyVaultWebsiteAccount(Guid.NewGuid(), "端口", null, "https://example.com:8443", KeyVaultStatuses.Active, true, 0, null)]);
+        Assert(withPort.DisplayOrigin == "https://example.com:8443" && withPort.DisplayOrigin != model.Websites.Groups[0].DisplayOrigin,
+            "non-default HTTPS port was not visible in the normalized origin");
+        Assert(model.Websites.Groups.Count == 2 && model.Websites.SelectedGroup?.SiteDomain == "example.com"
+            && model.Websites.HasAccounts && model.Websites.SelectedAccount?.Label == "工作"
+            && model.Websites.SelectedAccount.UsernameHint == "work@example.com",
+            "website groups or same-domain account selection did not load");
+
+        model.Websites.SelectedGroup = model.Websites.Groups[1];
+        Assert(!model.Websites.HasAccounts && model.Websites.SelectedAccount is null,
+            "selecting a domain without accounts kept another domain's account selected");
+
+        model.Websites.SelectedGroup = model.Websites.Groups[0];
+        model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
+        model.Websites.NewAccountCommand.Execute(null);
+        var accountEditor = model.Websites.AccountEditor!;
+        accountEditor.SiteOrigin = "https://example.com:8443";
+        accountEditor.AccountLabel = "新账号";
+        accountEditor.DisplayName = "新账号";
+        accountEditor.Username = "user@example.com";
+        accountEditor.Password = "synthetic-password";
+        Pump(model.Websites.SaveAccountAsync());
+        Assert(websiteSource.SavedAccounts.Count == 1
+            && websiteSource.SavedAccounts[0].SiteOrigin == "https://example.com:8443"
+            && websiteSource.SavedAccounts[0].ReplaceSecret
+            && websiteSource.SavedAccounts[0].Username == "user@example.com",
+            "saving a website account did not send the normalized origin or write-only credentials");
+
+        model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
+        model.Websites.EditAccountCommand.Execute(null);
+        Assert(model.Websites.AccountEditor is { EntryId: not null }, "editing a website account did not open its editor");
+        model.Websites.AccountEditor!.Description = "改说明";
+        Pump(model.Websites.SaveAccountAsync());
+        Assert(websiteSource.SavedAccounts.Count == 2 && !websiteSource.SavedAccounts[1].ReplaceSecret,
+            "metadata-only account edit did not keep the existing secret");
+
+        model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
+        Pump(model.Websites.RevokeAccountAsync());
+        Assert(websiteSource.RevokedAccounts.Count == 1, "revoking a website account did not reach the source");
+
+        model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
+        model.Websites.NewGrantCommand.Execute(null);
+        Assert(model.Websites.IsGrantEditorOpen && model.Websites.GrantEditor is { Friends.Count: 1 },
+            "website grant editor did not open with friends");
+        var websiteGrant = model.Websites.GrantEditor!;
+        websiteGrant.Friend = websiteSource.Friends[0];
+        websiteGrant.PurposesText = "browser_login";
+        Pump(model.Websites.SaveGrantAsync());
+        Assert(websiteSource.SavedGrants.Count == 1
+            && websiteSource.SavedGrants[0].SiteOrigin == "https://example.com"
+            && websiteSource.SavedGrants[0].Purposes.SequenceEqual(["browser_login"]),
+            "website grant did not carry its pinned origin/purpose");
+
+        var oldWebsiteGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        websiteSource.GetGate = oldWebsiteGate;
+        var staleWebsite = model.Websites.RefreshAsync();
+        websiteSource.Generation = 7;
+        websiteSource.ScopeIdentity = new object();
+        websiteSource.Groups = [new KeyVaultWebsiteGroup("new.example", ["https://new.example"], [])];
+        websiteSource.GetGate = null;
+        model.Websites.OnConnectionChanged();
+        WaitFor(() => model.Websites.Groups.Count == 1 && model.Websites.Groups[0].DisplayOrigin == "https://new.example", "new website catalog");
+        oldWebsiteGate.SetResult(true);
+        Pump(staleWebsite);
+        Assert(model.Websites.Groups.Count == 1 && model.Websites.Groups[0].DisplayOrigin == "https://new.example",
+            "a late website directory response overwrote the new connection");
+
+        websiteSource.Groups = originalGroups;
+        websiteSource.Generation = 8;
+        websiteSource.ScopeIdentity = new object();
+        Pump(model.Websites.RefreshAsync());
+        model.Websites.SelectedGroup = model.Websites.Groups[0];
+        var view = new KeyVaultView { DataContext = model, Width = 584 };
+        var window = new Window { Content = view, Width = 680, Height = 760, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            Drain();
+            var sections = (TabControl)view.FindName("Sections");
+            Assert(sections.Items.Count == 2 && sections.SelectedIndex == 0,
+                "the Key Vault page did not default to the website-account section");
+            Save(view, screenshots, "key-vault-website-accounts.png");
+        }
+        finally
+        {
+            window.Close();
+        }
+
+        var unavailable = new KeyVaultWebsiteViewModel();
+        Assert(unavailable.IsUnavailable && unavailable.Groups.Count == 0,
+            "website accounts were presented as available without a contract source");
+    }
+
+    private static void CheckWebsiteUsageScopeIsolation()
+    {
+        var accountA = new KeyVaultWebsiteAccount(Guid.NewGuid(), "工作", "work@example.com", "https://example.com",
+            KeyVaultStatuses.Active, true, 2, DateTimeOffset.UtcNow);
+        var accountB = new KeyVaultWebsiteAccount(Guid.NewGuid(), "个人", "me@example.com", "https://example.com",
+            KeyVaultStatuses.Active, true, 0, null);
+        var source = new FakeWebsiteSource
+        {
+            Groups = [new KeyVaultWebsiteGroup("example.com", ["https://example.com"], [accountA, accountB])]
+        };
+        var model = new KeyVaultWebsiteViewModel(source);
+        Pump(model.OpenAsync());
+        WaitFor(() => model.Usage.Count == 1, "initial website usage");
+        Assert(model.SelectedAccount?.AccountId == accountA.AccountId && source.UsageCalls.Count == 1
+            && source.UsageCalls[0].EntryId is null && !model.ApproveAccountCommand.CanExecute(null),
+            "the website page did not start with whole-site usage or enabled approval for an active account");
+
+        source.UsageCalls.Clear();
+        source.GateUsage = true;
+        source.UsageNextCursor = "usage-next";
+
+        model.ToggleUsageScopeCommand.Execute(null);
+        Assert(!model.ShowAllSiteUsage && model.Usage.Count == 0 && source.UsageCalls.Count == 1
+            && source.UsageCalls[0].EntryId == accountA.AccountId,
+            "switching to this-account usage did not reset the list and request the account filter");
+        var staleAccount = source.UsageCalls[0];
+
+        model.ToggleUsageScopeCommand.Execute(null);
+        Assert(model.ShowAllSiteUsage && source.UsageCalls.Count == 2 && source.UsageCalls[1].EntryId is null,
+            "switching back to whole-site usage did not request the site filter");
+        var currentSite = source.UsageCalls[1];
+
+        staleAccount.Gate.SetResult(true);
+        Drain();
+        Assert(model.Usage.Count == 0, "a late account-filtered usage reply overwrote the current site scope");
+
+        currentSite.Gate.SetResult(true);
+        WaitFor(() => model.Usage.Count == 1 && model.Usage[0].EntryDisplayName == "site:first", "current site usage page");
+        Assert(model.HasMoreUsage, "the current site usage page did not expose its cursor");
+
+        source.UsageCalls.Clear();
+        var staleMore = model.LoadMoreUsageAsync();
+        Assert(source.UsageCalls.Count == 1 && source.UsageCalls[0] is { EntryId: null, Cursor: "usage-next" },
+            "loading more site usage did not keep the site filter and cursor");
+        var staleMoreCall = source.UsageCalls[0];
+        model.ToggleUsageScopeCommand.Execute(null);
+        Assert(source.UsageCalls.Count == 2 && source.UsageCalls[1].EntryId == accountA.AccountId && model.Usage.Count == 0,
+            "switching to the account filter did not issue a fresh first page");
+        staleMoreCall.Gate.SetResult(true);
+        Pump(staleMore);
+        Assert(model.Usage.Count == 0 && !model.HasMoreUsage,
+            "a late site-filtered page was appended after switching to the account filter");
+        var accountFirst = source.UsageCalls[1];
+        accountFirst.Gate.SetResult(true);
+        WaitFor(() => model.Usage.Count == 1 && model.Usage[0].EntryDisplayName == "account:first", "account usage page");
+
+        source.UsageCalls.Clear();
+        var staleAccountMore = model.LoadMoreUsageAsync();
+        Assert(source.UsageCalls.Count == 1 && source.UsageCalls[0] is { EntryId: not null, Cursor: "usage-next" }
+            && source.UsageCalls[0].EntryId == accountA.AccountId,
+            "loading more account usage did not keep the account filter and cursor");
+        var staleAccountMoreCall = source.UsageCalls[0];
+        model.SelectedAccount = accountB;
+        Assert(model.Usage.Count == 0 && source.UsageCalls.Count == 2 && source.UsageCalls[1].EntryId == accountB.AccountId,
+            "switching accounts did not reset usage or request the new account's usage scope");
+        staleAccountMoreCall.Gate.SetResult(true);
+        Pump(staleAccountMore);
+        Assert(model.Usage.Count == 0, "a late page from the previous account was appended to the new account");
+        var accountBFirst = source.UsageCalls[1];
+        accountBFirst.Gate.SetResult(true);
+        WaitFor(() => model.Usage.Count == 1 && model.Usage[0].EntryDisplayName == "account:first", "new account usage page");
+
+        source.UsageCalls.Clear();
+        var staleTenantMore = model.LoadMoreUsageAsync();
+        Assert(source.UsageCalls.Count == 1, "connection-switch setup did not start a page load");
+        var staleTenantCall = source.UsageCalls[0];
+        source.Generation = 21;
+        source.ScopeIdentity = new object();
+        source.Groups = [new KeyVaultWebsiteGroup("example.com", ["https://example.com"], [accountA, accountB])];
+        model.OnConnectionChanged();
+        WaitFor(() => model.SelectedAccount?.AccountId == accountA.AccountId, "new connection website selection");
+        var newTenantCall = source.UsageCalls[^1];
+        Assert(model.Usage.Count == 0 && newTenantCall.EntryId == accountA.AccountId,
+            "connection change did not reload the new tenant's usage scope");
+        staleTenantCall.Gate.SetResult(true);
+        Pump(staleTenantMore);
+        Assert(model.Usage.Count == 0, "a late page from the previous connection overwrote the new tenant view");
+        newTenantCall.Gate.SetResult(true);
+        WaitFor(() => model.Usage.Count == 1 && model.Usage[0].EntryDisplayName == "account:first", "new tenant usage page");
+
+        source.GateUsage = false;
+        var pending = accountA with { Status = KeyVaultStatuses.PendingApproval, Version = 5 };
+        var approvalSource = new FakeWebsiteSource
+        {
+            Groups = [new KeyVaultWebsiteGroup("example.com", ["https://example.com"], [pending])]
+        };
+        var approvalModel = new KeyVaultWebsiteViewModel(approvalSource);
+        Pump(approvalModel.OpenAsync());
+        Assert(approvalModel.ApproveAccountCommand.CanExecute(null),
+            "a pending website account did not enable the approval command");
+        approvalModel.ApproveAccountCommand.Execute(null);
+        WaitFor(() => approvalSource.ApprovedAccounts.Count == 1, "website approval did not reach the source");
+        Assert(approvalSource.ApprovedAccounts[0] == pending.AccountId,
+            "website approval did not target the selected pending account");
+    }
+
+    private static void CheckConnectionIsolation()
+    {
+        var source = new FakeSource();
+        var first = Entry("租户 A", KeyVaultKinds.Token, KeyVaultStatuses.Active, consumable: false);
+        var second = Entry("租户 B", KeyVaultKinds.ApiKey, KeyVaultStatuses.Active, consumable: false);
+        source.Snapshot = new KeyVaultSnapshot(true, null, [], [], [first], [], [], []);
+        var model = new KeyVaultViewModel(source);
+        Pump(model.OpenAsync());
+        model.NewEntryCommand.Execute(null);
+        model.Editor!.DisplayName = "A 草稿";
+        model.Editor.Token = "tenant-a-secret";
+
+        var oldGate = new TaskCompletionSource<KeyVaultSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.GetOverride = _ => oldGate.Task;
+        var staleRefresh = model.RefreshAsync();
+
+        source.Generation = 4;
+        source.ScopeIdentity = new object();
+        source.Snapshot = new KeyVaultSnapshot(true, null, [], [], [second], [], [], []);
+        source.GetOverride = null;
+        model.OnConnectionChanged();
+        WaitFor(() => model.Entries.Count == 1 && model.Entries[0].EntryId == second.EntryId, "new tenant catalog");
+        Assert(model.Editor is null && model.SelectedEntry?.EntryId == second.EntryId && !model.HasMoreUsage && !model.HasMoreAudit,
+            "connection change did not clear the old editor, catalog cursors or selection");
+
+        oldGate.SetResult(new KeyVaultSnapshot(true, null, [], [], [first], [], [], [], "stale-usage", "stale-audit"));
+        Pump(staleRefresh);
+        Assert(model.Entries.Count == 1 && model.Entries[0].EntryId == second.EntryId
+            && model.Usage.Count == 0 && !model.HasMoreUsage,
+            "a late catalog response overwrote the new tenant view");
+
+        source.UsageGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.Snapshot = source.Snapshot with { UsageCursor = "stale-usage" };
+        Pump(model.RefreshAsync());
+        var stalePage = model.LoadMoreUsageAsync();
+        source.Generation = 5;
+        source.ScopeIdentity = new object();
+        source.Snapshot = new KeyVaultSnapshot(true, null, [], [], [Entry("租户 C", KeyVaultKinds.Token, KeyVaultStatuses.Active, consumable: false)], [], [], []);
+        model.OnConnectionChanged();
+        WaitFor(() => model.Entries.Count == 1 && model.Entries[0].DisplayName == "租户 C", "third tenant catalog");
+        source.UsageGate.SetResult(true);
+        Pump(stalePage);
+        Assert(model.Usage.Count == 0 && !model.HasMoreUsage,
+            "a late page from the old tenant was appended to the new view");
+
+        model.NewEntryCommand.Execute(null);
+        model.Editor!.DisplayName = "A 保存";
+        model.Editor.Token = "old-secret";
+        source.SaveGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldSave = model.SaveEntryAsync();
+        source.Generation = 6;
+        source.ScopeIdentity = new object();
+        source.Snapshot = new KeyVaultSnapshot(true, null, [], [], [Entry("租户 C", KeyVaultKinds.Token, KeyVaultStatuses.Active, consumable: false)], [], [], []);
+        model.OnConnectionChanged();
+        WaitFor(() => model.Entries.Count == 1 && model.Entries[0].DisplayName == "租户 C", "third tenant catalog");
+        source.SaveGate.SetResult(true);
+        Pump(oldSave);
+        Assert(model.Editor is null && model.Entries.Count == 1 && model.Entries[0].DisplayName == "租户 C",
+            "an old editor save receipt closed or overwrote the new tenant view");
+    }
+
+    private static void CheckGatewayMapping()
+    {
+        var grant = new KeyVaultGrantView
+        {
+            GrantId = Guid.NewGuid(),
+            EntryId = Guid.NewGuid(),
+            Version = 4,
+            AgentId = Guid.NewGuid(),
+            AgentDisplayName = "合成好友",
+            ScopeKind = KeyVaultScopeKinds.Project,
+            ProjectId = Guid.NewGuid(),
+            ProjectName = "合成项目",
+            AllowedPurposes = ["chat"],
+            Status = KeyVaultGrantStatuses.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        var entry = new KeyVaultEntryView
+        {
+            EntryId = grant.EntryId,
+            Version = 3,
+            SecretVersion = 2,
+            DisplayName = "合成 Token",
+            Kind = KeyVaultCredentialKinds.Token,
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteDomain = "example.com",
+            SiteOrigin = "https://example.com",
+            AccountLabel = "工作",
+            UsernameHint = "w•••@example.com",
+            LastUsedAt = DateTimeOffset.UtcNow,
+            OwnerKind = KeyVaultOwnerKinds.User,
+            AllowedPurposes = ["chat"],
+            Status = KeyVaultEntryStatuses.Active,
+            SecretHealth = KeyVaultSecretHealthStates.Ok,
+            HasSecret = true,
+            HasUsername = false,
+            HasPassword = false,
+            SecretHint = "••••",
+            Consumable = false,
+            ConsumptionStatus = KeyVaultConsumptionStatuses.NoRegisteredConsumer,
+            SupportedConsumers = [],
+            ActiveLeaseCount = 0,
+            Grants = [grant],
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        var catalog = new KeyVaultCatalogView
+        {
+            Consumers = [],
+            Entries = [entry],
+            ActiveSessions = [],
+            WebsiteDomains =
+            [
+                new KeyVaultWebsiteDomainGroupView
+                {
+                    SiteDomain = "example.com",
+                    Origins = ["https://example.com"],
+                    TotalAccounts = 1,
+                    ActiveAccounts = 1,
+                    PendingApprovalAccounts = 0,
+                    RevokedAccounts = 0,
+                    GrantedFriendsCount = 1,
+                    ActiveLeaseCount = 0,
+                    EntryIds = [entry.EntryId],
+                    LatestUpdatedAt = DateTimeOffset.UtcNow,
+                    LatestUsedAt = DateTimeOffset.UtcNow
+                }
+            ]
+        };
+        var usage = new PageResult<KeyVaultUsageRecordView> { Items = [], NextCursor = "usage-next" };
+        var audit = new PageResult<KeyVaultAccessLogView> { Items = [], NextCursor = "audit-next" };
+        CreateKeyVaultEntryCommand? created = null;
+        UpdateKeyVaultEntryCommand? updated = null;
+        SaveKeyVaultGrantCommand? savedGrant = null;
+        RevokeKeyVaultGrantCommand? revokedGrant = null;
+        RevokeKeyVaultEntryCommand? revokedEntry = null;
+        var admin = SearchChecksProxy.Make<IAdminService>((method, args) => method.Name switch
+        {
+            nameof(IAdminService.GetKeyVaultCatalogAsync) => Task.FromResult(catalog),
+            nameof(IAdminService.GetKeyVaultUsageHistoryAsync) => Task.FromResult(usage),
+            nameof(IAdminService.GetKeyVaultAuditLogsAsync) => Task.FromResult(audit),
+            nameof(IAdminService.CreateKeyVaultEntryAsync) => Task.FromResult(Captured<CreateKeyVaultEntryCommand, KeyVaultEntryView>(args, 0, value => created = value, entry)),
+            nameof(IAdminService.UpdateKeyVaultEntryAsync) => Task.FromResult(Captured<UpdateKeyVaultEntryCommand, KeyVaultEntryView>(args, 1, value => updated = value, entry)),
+            nameof(IAdminService.SaveKeyVaultGrantAsync) => Task.FromResult(Captured<SaveKeyVaultGrantCommand, KeyVaultEntryView>(args, 1, value => savedGrant = value, entry)),
+            nameof(IAdminService.RevokeKeyVaultGrantAsync) => Task.FromResult(Captured<RevokeKeyVaultGrantCommand, KeyVaultEntryView>(args, 2, value => revokedGrant = value, entry)),
+            nameof(IAdminService.RevokeKeyVaultEntryAsync) => Task.FromResult(Captured<RevokeKeyVaultEntryCommand, KeyVaultEntryView>(args, 1, value => revokedEntry = value, entry)),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var gateway = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            admin,
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, KeyVault = true, KeyVaultWebsiteAccounts = true });
+        var source = new GatewayKeyVaultSource(gateway, () => Task.FromResult<Guid?>(null));
+        Assert(source.IsSupported, "Key Vault capability was not read from Hub meta");
+        var snapshot = PumpResult(source.GetAsync(CancellationToken.None));
+        Assert(snapshot.Entries.Count == 1 && snapshot.Entries[0].Grants.Count == 1
+            && snapshot.Entries[0].Grants[0].ProjectName == "合成项目"
+            && snapshot.Entries[0].Consumable == false,
+            "Key Vault catalog/grants were not mapped into the settings seam");
+
+        Pump(source.SaveEntryAsync(new KeyVaultEntryDraft(
+            "新 Token", null, KeyVaultCredentialKinds.Token, null, ["chat"], "secret", null, null, null, true),
+            null, 0, CancellationToken.None));
+        Assert(created?.Credentials.Token is { Action: KeyVaultSecretActions.Replace, Value: "secret" },
+            "create did not map the write-only token draft");
+
+        Pump(source.SaveEntryAsync(new KeyVaultEntryDraft(
+            "改 Token", null, KeyVaultCredentialKinds.Token, null, ["chat"], null, null, null, null, false),
+            entry.EntryId, 3, CancellationToken.None));
+        Assert(updated?.ExpectedVersion == 3 && updated.Credentials is null,
+            "metadata update did not keep the existing secret");
+
+        Pump(source.SaveGrantAsync(entry.EntryId, grant.GrantId, grant.Version, new KeyVaultGrantDraft(
+            grant.AgentId, KeyVaultScopeKinds.Project, grant.ProjectId, null, ["chat"], null, null, null),
+            CancellationToken.None));
+        Assert(savedGrant?.GrantId == grant.GrantId && savedGrant.ExpectedVersion == grant.Version,
+            "grant update did not map its identity/version");
+
+        Pump(source.RevokeGrantAsync(entry.EntryId, grant.GrantId, grant.Version, CancellationToken.None));
+        Assert(revokedGrant?.ExpectedVersion == grant.Version, "grant revoke did not carry the expected version");
+
+        var uncapable = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            admin,
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true });
+        Assert(!new GatewayKeyVaultSource(uncapable, () => Task.FromResult<Guid?>(null)).IsSupported,
+            "Key Vault was enabled without the Hub meta capability");
+
+        var website = new GatewayKeyVaultWebsiteSource(gateway, () => Task.FromResult<Guid?>(null));
+        Assert(website.IsSupported, "website account capability was not read from Hub meta");
+        var groups = PumpResult(website.GetAsync(CancellationToken.None));
+        Assert(groups.Count == 1 && groups[0].SiteDomain == "example.com"
+            && groups[0].Accounts.Count == 1 && groups[0].Accounts[0].UsernameHint == "w•••@example.com"
+            && groups[0].Accounts[0].GrantCount == 1,
+            "website catalog groups or masked account metadata were not mapped");
+
+        Pump(website.SaveAccountAsync(new KeyVaultWebsiteAccountDraft(
+            null, 0, "https://example.com", "工作", "工作", null, ["browser_login"], "user", "password", true),
+            CancellationToken.None));
+        Assert(created is { Category: KeyVaultEntryCategories.WebsiteAccount, SiteOrigin: "https://example.com", SiteDomain: "example.com" }
+            && created.Credentials.Username is { Action: KeyVaultSecretActions.Replace, Value: "user" },
+            "website account create did not map its category/origin/credentials");
+
+        Pump(website.SaveGrantAsync(entry.EntryId, null, 0, new KeyVaultGrantDraft(
+            grant.AgentId, KeyVaultScopeKinds.AnyAuthorizedSession, null, null, ["browser_login"], null, null, null, "https://example.com"),
+            CancellationToken.None));
+        Assert(savedGrant?.SiteOrigin == "https://example.com",
+            "website grant did not pin the site origin");
+
+        Pump(website.RevokeAccountAsync(entry.EntryId, entry.Version, CancellationToken.None));
+        Assert(revokedEntry?.ExpectedVersion == entry.Version,
+            "website account revoke did not carry the expected version");
+    }
+
+    private static CommandResult<TResult> Captured<TCommand, TResult>(object?[]? args, int index, Action<TCommand> capture, TResult result)
+    {
+        capture((TCommand)args![index]!);
+        return Result(result);
+    }
+
+    private static CommandResult<T> Result<T>(T data) => new()
+    {
+        RequestId = "synthetic", CommandId = Guid.NewGuid(), Data = data
+    };
+
+    private static void CheckSettingsIntegration()
+    {
+        var source = new FakeSource();
+        var vm = new AllSettingsViewModel(
+            new SettingsViewModel(),
+            new ArchivedConversationsViewModel(Gateway(), () => Task.FromResult<Guid?>(null)),
+            new RoleManagementViewModel(Gateway(), () => Task.FromResult<Guid?>(null), new TeamRoleCatalog(Gateway(), () => Task.FromResult<Guid?>(null))),
+            new ExtensionCatalogViewModel(Gateway(), () => Task.FromResult<Guid?>(null)),
+            new UserProfileViewModel(Gateway(), () => Task.FromResult<Guid?>(null)),
+            keyVault: new KeyVaultViewModel(source),
+            supportsKeyVault: () => true);
+        Assert(vm.SupportsKeyVault && vm.ShowsKeyVaultNav && vm.Nav["KeyVault"] && vm.IsAvailable(SettingsCategory.KeyVault),
+            "a capable Hub did not expose the Key Vault navigation page");
+        vm.Category = SettingsCategory.KeyVault;
+        Assert(vm.IsKeyVaultCategory, "selecting Key Vault did not open its settings page");
+
+        var unsupported = new AllSettingsViewModel(
+            new SettingsViewModel(),
+            new ArchivedConversationsViewModel(Gateway(), () => Task.FromResult<Guid?>(null)),
+            new RoleManagementViewModel(Gateway(), () => Task.FromResult<Guid?>(null), new TeamRoleCatalog(Gateway(), () => Task.FromResult<Guid?>(null))),
+            new ExtensionCatalogViewModel(Gateway(), () => Task.FromResult<Guid?>(null)),
+            new UserProfileViewModel(Gateway(), () => Task.FromResult<Guid?>(null)),
+            keyVault: new KeyVaultViewModel(source),
+            supportsKeyVault: () => false);
+        Assert(!unsupported.ShowsKeyVaultNav && !unsupported.Nav["KeyVault"],
+            "Key Vault navigation appeared without capability");
+    }
+
+    private static ServiceGateway Gateway() => new(
+        SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+        SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+        SearchChecksProxy.Make<IAdminService>((method, _) => throw new NotSupportedException(method.Name)),
+        SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)));
+
+    private static void CheckUnavailable()
+    {
+        var model = new KeyVaultViewModel();
+        Pump(model.OpenAsync());
+        Assert(model.IsUnavailable && model.StatusText.Length > 0 && model.Entries.Count == 0,
+            "an unavailable Key Vault still presented entries or no status");
+    }
+
+    private static KeyVaultEntryItem Entry(string name, string kind, string status, bool consumable) => new(
+        Guid.NewGuid(), 1, 1, name, null, kind, status, "user", "Exia", "合成说明", ["chat"],
+        HasSecret: kind != KeyVaultKinds.UsernamePassword,
+        HasUsername: kind == KeyVaultKinds.UsernamePassword,
+        HasPassword: kind == KeyVaultKinds.UsernamePassword,
+        SecretHint: "••••••••", Consumable: consumable,
+        ConsumptionStatus: consumable ? "supported" : "no_registered_consumer", ActiveLeaseCount: 0,
+        Grants: [], UpdatedAt: DateTimeOffset.UtcNow, RotatedAt: null, RevokedAt: null);
+
+    private sealed class FakeWebsiteSource : IKeyVaultWebsiteSource
+    {
+        public bool IsSupported => true;
+        public long Generation { get; set; } = 1;
+        public object ScopeIdentity { get; set; } = new();
+        public TaskCompletionSource<bool>? GetGate { get; set; }
+        public bool GateUsage { get; set; }
+        public string? UsageNextCursor { get; set; }
+        public List<UsageCall> UsageCalls { get; } = [];
+        public IReadOnlyList<KeyVaultWebsiteGroup> Groups { get; set; } = [];
+        public List<KeyVaultWebsiteAccountDraft> SavedAccounts { get; } = [];
+        public List<(Guid EntryId, int Version)> RevokedAccounts { get; } = [];
+        public List<Guid> ApprovedAccounts { get; } = [];
+        public List<KeyVaultGrantDraft> SavedGrants { get; } = [];
+        public List<KeyVaultGrantItem> RevokedGrants { get; } = [];
+        public IReadOnlyList<KeyVaultFriendItem> Friends { get; set; } = [new(Guid.NewGuid(), "合成好友")];
+        public async Task<IReadOnlyList<KeyVaultWebsiteGroup>> GetAsync(CancellationToken cancellationToken)
+        {
+            var gate = GetGate;
+            if (gate is not null) await gate.Task;
+            return Groups;
+        }
+
+        public Task SaveAccountAsync(KeyVaultWebsiteAccountDraft draft, CancellationToken cancellationToken)
+        {
+            SavedAccounts.Add(draft);
+            return Task.CompletedTask;
+        }
+
+        public Task RevokeAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken)
+        {
+            RevokedAccounts.Add((entryId, expectedVersion));
+            return Task.CompletedTask;
+        }
+
+        public Task ApproveAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken)
+        {
+            ApprovedAccounts.Add(entryId);
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<KeyVaultFriendItem>> GetFriendsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(Friends);
+
+        public Task SaveGrantAsync(Guid entryId, Guid? grantId, int expectedVersion, KeyVaultGrantDraft draft, CancellationToken cancellationToken)
+        {
+            SavedGrants.Add(draft);
+            return Task.CompletedTask;
+        }
+
+        public Task RevokeGrantAsync(Guid entryId, Guid grantId, int expectedVersion, CancellationToken cancellationToken)
+        {
+            RevokedGrants.Add(new KeyVaultGrantItem(grantId, entryId, expectedVersion, Guid.Empty, null,
+                KeyVaultGrantScopes.AnyAuthorizedSession, null, null, null, [], null, null, KeyVaultStatuses.Active, null, DateTimeOffset.UtcNow));
+            return Task.CompletedTask;
+        }
+
+        public async Task<KeyVaultHistoryPage<KeyVaultUsageItem>> GetUsageAsync(string siteOrigin, Guid? entryId, string? cursor, CancellationToken cancellationToken)
+        {
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var label = $"{(entryId is null ? "site" : "account")}:{cursor ?? "first"}";
+            UsageCalls.Add(new UsageCall(siteOrigin, entryId, cursor, label, gate));
+            if (GateUsage) await gate.Task;
+            return new KeyVaultHistoryPage<KeyVaultUsageItem>(
+                [new KeyVaultUsageItem(Guid.NewGuid(), entryId ?? Guid.NewGuid(), label, "username_password", "合成好友", null, "browser_login", "succeeded", null, false, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)],
+                cursor is null ? UsageNextCursor : null);
+        }
+    }
+
+    private sealed record UsageCall(string SiteOrigin, Guid? EntryId, string? Cursor, string Label, TaskCompletionSource<bool> Gate);
+
+    private sealed class FakeSource : IKeyVaultSource
+    {
+        public object ScopeIdentity { get; set; } = new();
+        public long Generation { get; set; } = 3;
+        public Func<CancellationToken, Task<KeyVaultSnapshot>>? GetOverride { get; set; }
+        public TaskCompletionSource<bool>? SaveGate { get; set; }
+        public TaskCompletionSource<bool>? UsageGate { get; set; }
+        public bool IsSupported => true;
+        public KeyVaultSnapshot Snapshot { get; set; } = new(true, null, [], [], [], [], [], []);
+        public List<KeyVaultEntryDraft> Drafts { get; } = [];
+        public List<Guid> Approved { get; } = [];
+        public List<Guid> Revoked { get; } = [];
+        public List<Guid> RevokedGrants { get; } = [];
+        public List<Guid> RevokedLeases { get; } = [];
+        public List<KeyVaultGrantDraft> SavedGrants { get; } = [];
+        public List<string?> UsageCursors { get; } = [];
+        public List<string?> AuditCursors { get; } = [];
+        public bool FailSave { get; set; }
+
+        public Task<KeyVaultSnapshot> GetAsync(CancellationToken cancellationToken) =>
+            GetOverride?.Invoke(cancellationToken) ?? Task.FromResult(Snapshot);
+
+        public async Task SaveEntryAsync(KeyVaultEntryDraft draft, Guid? entryId, int expectedVersion, CancellationToken cancellationToken)
+        {
+            if (SaveGate is { } gate) await gate.Task;
+            if (FailSave) throw new InvalidOperationException("synthetic save failure");
+            Drafts.Add(draft);
+        }
+
+        public Task ApproveEntryAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken)
+        {
+            Approved.Add(entryId);
+            return Task.CompletedTask;
+        }
+
+        public Task RevokeEntryAsync(Guid entryId, int expectedVersion, string? reason, CancellationToken cancellationToken)
+        {
+            Revoked.Add(entryId);
+            return Task.CompletedTask;
+        }
+
+        public Task RotateEntryAsync(Guid entryId, int expectedVersion, int expectedSecretVersion, KeyVaultEntryDraft draft, CancellationToken cancellationToken)
+        {
+            Drafts.Add(draft);
+            return Task.CompletedTask;
+        }
+
+        public async Task<KeyVaultHistoryPage<KeyVaultUsageItem>> GetUsageAsync(string? cursor, CancellationToken cancellationToken)
+        {
+            UsageCursors.Add(cursor);
+            if (UsageGate is { } gate) await gate.Task;
+            return new KeyVaultHistoryPage<KeyVaultUsageItem>(
+                [new KeyVaultUsageItem(Guid.NewGuid(), Guid.NewGuid(), "下一页", "token", null, null, "chat", "succeeded", null, false, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)],
+                null);
+        }
+
+        public Task<KeyVaultHistoryPage<KeyVaultAuditItem>> GetAuditAsync(string? cursor, CancellationToken cancellationToken)
+        {
+            AuditCursors.Add(cursor);
+            return Task.FromResult(new KeyVaultHistoryPage<KeyVaultAuditItem>([], null));
+        }
+
+        public Task SaveGrantAsync(Guid entryId, Guid? grantId, int expectedVersion, KeyVaultGrantDraft draft, CancellationToken cancellationToken)
+        {
+            SavedGrants.Add(draft);
+            return Task.CompletedTask;
+        }
+
+        public Task RevokeGrantAsync(Guid entryId, Guid grantId, int expectedVersion, CancellationToken cancellationToken)
+        {
+            RevokedGrants.Add(grantId);
+            return Task.CompletedTask;
+        }
+
+        public Task RevokeLeaseAsync(Guid usageId, CancellationToken cancellationToken)
+        {
+            RevokedLeases.Add(usageId);
+            return Task.CompletedTask;
+        }
+    }
+
+    private static void Save(FrameworkElement element, string? folder, string name)
+    {
+        if (folder is null) return;
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(element.ActualWidth), (int)Math.Ceiling(element.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(element);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = File.Create(Path.Combine(folder, name));
+        encoder.Save(stream);
+    }
+
+    private static void Drain()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void WaitFor(Func<bool> condition, string description)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition() && DateTime.UtcNow < deadline)
+        {
+            Drain();
+            Thread.Sleep(5);
+        }
+        Assert(condition(), "timed out waiting for " + description);
+    }
+
+    private static T PumpResult<T>(Task<T> task)
+    {
+        Pump(task);
+        return task.GetAwaiter().GetResult();
+    }
+
+    private static void Pump(Task task)
+    {
+        while (!task.IsCompleted)
+        {
+            Drain();
+            Thread.Sleep(5);
+        }
+        task.GetAwaiter().GetResult();
+        Drain();
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

@@ -64,6 +64,11 @@ public static class BusinessErrorCodes
     public const string DecisionProviderTimeout = "DECISION_PROVIDER_TIMEOUT";
     public const string DecisionProxyError = "DECISION_PROXY_ERROR";
     public const string DecisionProviderProtocolError = "DECISION_PROVIDER_PROTOCOL_ERROR";
+    public const string KeyVaultSecretUnreadable = "KEY_VAULT_SECRET_UNREADABLE";
+    public const string KeyVaultCredentialRevoked = "KEY_VAULT_CREDENTIAL_REVOKED";
+    public const string KeyVaultGrantRequired = "KEY_VAULT_GRANT_REQUIRED";
+    public const string KeyVaultConsumerUnavailable = "KEY_VAULT_CONSUMER_UNAVAILABLE";
+    public const string KeyVaultLeaseExpired = "KEY_VAULT_LEASE_EXPIRED";
     public const string InternalError = "INTERNAL_ERROR";
 }
 
@@ -119,6 +124,9 @@ public static class BusinessErrorStatus
         BusinessErrorCodes.DecisionRateLimited => 429,
         BusinessErrorCodes.DecisionProviderUnavailable or BusinessErrorCodes.DecisionProxyError => 503,
         BusinessErrorCodes.DecisionProviderTimeout => 504,
+        BusinessErrorCodes.KeyVaultGrantRequired => 403,
+        BusinessErrorCodes.KeyVaultSecretUnreadable or BusinessErrorCodes.KeyVaultCredentialRevoked or BusinessErrorCodes.KeyVaultLeaseExpired => 409,
+        BusinessErrorCodes.KeyVaultConsumerUnavailable => 422,
         _ => 500
     };
 

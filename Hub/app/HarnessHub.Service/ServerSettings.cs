@@ -8,7 +8,8 @@ internal sealed record ServerSettings(
     string TokenFile,
     IReadOnlyList<string> AllowedHosts,
     bool HasExplicitDataDirectory,
-    string? DecisionSecretKeyFile)
+    string? DecisionSecretKeyFile,
+    string? KeyVaultSecretKeyFile)
 {
     public static ServerSettings Parse(string[] args)
     {
@@ -39,13 +40,18 @@ internal sealed record ServerSettings(
         decisionSecretKeyFile = string.IsNullOrWhiteSpace(decisionSecretKeyFile)
             ? null
             : decisionSecretKeyFile.Trim();
+        var keyVaultSecretKeyFile = Argument(args, "--key-vault-secret-key-file")
+            ?? Environment.GetEnvironmentVariable("HARNESSHUB_KEY_VAULT_SECRET_KEY_FILE");
+        keyVaultSecretKeyFile = string.IsNullOrWhiteSpace(keyVaultSecretKeyFile)
+            ? null
+            : keyVaultSecretKeyFile.Trim();
         var allowedHosts = (Argument(args, "--allowed-hosts")
                 ?? Environment.GetEnvironmentVariable("HARNESSHUB_ALLOWED_HOSTS")
                 ?? $"127.0.0.1;localhost;[::1];{uri.Host}")
             .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         return new ServerSettings(url.TrimEnd('/'), directory, Path.GetFullPath(tokenFile), allowedHosts,
-            explicitDirectory, decisionSecretKeyFile);
+            explicitDirectory, decisionSecretKeyFile, keyVaultSecretKeyFile);
     }
 
     public static string? Argument(string[] args, string key)

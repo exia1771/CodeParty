@@ -125,6 +125,7 @@ public partial class AllSettingsWindow : Window
             viewModel.AllSettings.DecisionProviders?.Close();
             viewModel.AllSettings.DecisionPresets?.Close();
             viewModel.AllSettings.ServerProxy?.Close();
+            viewModel.AllSettings.KeyVault?.ClearSensitiveDraft();
         };
 
         // The token is typed into a PasswordBox: it is copied to the view model on change and never bound

@@ -5,6 +5,7 @@ using HarnessHub.Application.Commands;
 using HarnessHub.Application.Decisions;
 using HarnessHub.Application.Diagnostics;
 using HarnessHub.Application.Events;
+using HarnessHub.Application.KeyVault;
 using HarnessHub.Application.Security;
 using HarnessHub.Application.Services;
 using HarnessHub.Application.Telemetry;
@@ -17,6 +18,7 @@ using HarnessHub.Contracts.Telemetry;
 using HarnessHub.Domain;
 using HarnessHub.Infrastructure.Storage;
 using HarnessHub.Infrastructure.Decisions;
+using HarnessHub.Infrastructure.KeyVault;
 using HarnessHub.Transports.Diagnostics;
 using HarnessHub.Transports.Http;
 using HarnessHub.Transports.Mcp;
@@ -76,6 +78,10 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IDecisionSecretProtector>(_ => new DeferredDecisionSecretProtector(
             () => new DecisionSecretProtector(options.ResolveDecisionSecretKeyPath())));
         services.AddSingleton<DecisionService>();
+        services.AddSingleton<IKeyVaultSecretProtector>(_ => new DeferredKeyVaultSecretProtector(
+            () => new KeyVaultSecretProtector(options.ResolveKeyVaultSecretKeyPath())));
+        services.AddSingleton<KeyVaultService>();
+        services.AddSingleton<IKeyVaultService>(provider => provider.GetRequiredService<KeyVaultService>());
         services.AddSingleton<IEventNotifier, EventNotifier>();
         services.AddSingleton<ReceiverInboxNotifier>();
         services.AddSingleton<IEventStreamService, ProjectEventStreamService>();
@@ -153,5 +159,26 @@ public static class ServiceCollectionExtensions
 
         public string Unprotect(Guid providerId, string fieldKey, string ciphertext) =>
             Resolve().Unprotect(providerId, fieldKey, ciphertext);
+    }
+
+    private sealed class DeferredKeyVaultSecretProtector(Func<IKeyVaultSecretProtector> factory) : IKeyVaultSecretProtector
+    {
+        private readonly Lazy<IKeyVaultSecretProtector> implementation = new(factory);
+
+        private IKeyVaultSecretProtector Resolve()
+        {
+            try { return implementation.Value; }
+            catch (Exception)
+            {
+                throw new KeyVaultSecretException(BusinessErrorCodes.KeyVaultSecretUnreadable,
+                    "The Key Vault protection configuration is unavailable.");
+            }
+        }
+
+        public string Protect(Guid entryId, int secretVersion, string fieldKey, string plaintext) =>
+            Resolve().Protect(entryId, secretVersion, fieldKey, plaintext);
+
+        public string Unprotect(Guid entryId, int secretVersion, string fieldKey, string ciphertext) =>
+            Resolve().Unprotect(entryId, secretVersion, fieldKey, ciphertext);
     }
 }

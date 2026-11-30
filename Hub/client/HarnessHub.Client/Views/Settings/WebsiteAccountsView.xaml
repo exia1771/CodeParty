@@ -1,0 +1,368 @@
+<UserControl x:Class="HarnessHub.Client.Views.Settings.WebsiteAccountsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}">
+    <StackPanel Margin="0,0,8,0">
+        <Grid Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                <TextBlock Text="{loc:T KeyVault.Website.Title}" FontSize="15" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding StatusText}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,8,0"
+                        Command="{Binding RefreshCommand}" ToolTip="{loc:T KeyVault.Refresh}"
+                        AutomationProperties.Name="{loc:T KeyVault.Refresh}">
+                    <controls:HubIcon Kind="Refresh" Width="13" Height="13" />
+                </Button>
+                <Button Style="{StaticResource CardPrimaryButton}" MinWidth="112"
+                        Command="{Binding NewAccountCommand}"
+                        ToolTip="{loc:T KeyVault.Website.LoginNotConnected}"
+                        AutomationProperties.Name="{loc:T KeyVault.Website.Add}">
+                    <StackPanel Orientation="Horizontal">
+                        <controls:HubIcon Kind="Add" Width="11" Height="11" Margin="0,0,6,0"
+                                          Foreground="{DynamicResource Brush.OnAccent}" />
+                        <TextBlock Text="{loc:T KeyVault.Website.Add}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,10"
+                Visibility="{Binding IsUnavailable, Converter={StaticResource VisibleWhen}}">
+            <TextBlock Text="{Binding UnavailableText}" TextWrapping="Wrap" />
+        </Border>
+
+        <TextBlock Text="{loc:T KeyVault.Website.Empty}" Style="{StaticResource Text.Caption}" Margin="2,8,0,0"
+                   Visibility="{Binding HasGroups, Converter={StaticResource CollapsedWhen}}" />
+
+        <ListBox ItemsSource="{Binding Groups}" SelectedItem="{Binding SelectedGroup}" MaxHeight="190"
+                 BorderThickness="0" Background="Transparent" HorizontalContentAlignment="Stretch"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 Visibility="{Binding HasGroups, Converter={StaticResource VisibleWhen}}">
+            <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="Margin" Value="0,0,0,6" />
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+                </Style>
+            </ListBox.ItemContainerStyle>
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <Border Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}"
+                            BorderThickness="1" CornerRadius="8" Padding="12,9">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="{Binding DisplayOrigin}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding SiteDomain}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <TextBlock Grid.Column="1" Text="{Binding CountLabel}" Style="{StaticResource Text.Caption}"
+                                       VerticalAlignment="Center" Margin="8,0,0,0" />
+                        </Grid>
+                    </Border>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+
+        <Border Margin="0,10,0,0" Style="{StaticResource Secondary.SectionFlushPanel}"
+                Visibility="{Binding HasAccounts, Converter={StaticResource VisibleWhen}}">
+            <StackPanel Margin="16,12,16,14">
+                <DockPanel>
+                    <TextBlock Text="{Binding SelectedGroup.Domain}" FontSize="14" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding SelectedGroup.CountLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                </DockPanel>
+                <ListBox ItemsSource="{Binding SelectedGroup.Accounts}" SelectedItem="{Binding SelectedAccount}"
+                         Margin="0,8,0,0" MaxHeight="160" BorderThickness="0" Background="Transparent"
+                         HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="Margin" Value="0,0,0,5" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Border Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}"
+                                    BorderThickness="1" CornerRadius="7" Padding="10,7">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding UsernameHint, TargetNullValue=—}" Style="{StaticResource Text.Caption}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="1" Text="{Binding StatusLabel}" Style="{StaticResource Text.Caption}"
+                                               VerticalAlignment="Center" Margin="8,0,0,0" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </StackPanel>
+        </Border>
+
+        <Border Margin="0,10,0,0" Style="{StaticResource Secondary.SectionFlushPanel}"
+                Visibility="{Binding HasSelection, Converter={StaticResource VisibleWhen}}">
+            <StackPanel Margin="16,12,16,14">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="{Binding SelectedAccount.Label}" FontSize="14" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding SelectedAccount.UsernameHint, TargetNullValue=—}" Style="{StaticResource Text.Caption}"
+                                   Margin="0,2,0,0" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="1" Text="{Binding SelectedAccount.StatusLabel}" Style="{StaticResource Text.Caption}"
+                               VerticalAlignment="Center" />
+                </Grid>
+
+                <Grid Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="{loc:T KeyVault.Website.Origin}" Style="{StaticResource Text.Caption}" Margin="0,0,16,4" />
+                    <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding SelectedAccount.SiteOrigin}" Margin="0,0,0,4" TextWrapping="Wrap" />
+                    <TextBlock Grid.Row="1" Text="{loc:T KeyVault.Website.Secret}" Style="{StaticResource Text.Caption}" Margin="0,0,16,4" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SelectedAccount.SecretLabel}" Margin="0,0,0,4" />
+                    <TextBlock Grid.Row="2" Text="{loc:T KeyVault.Website.Grants}" Style="{StaticResource Text.Caption}" Margin="0,0,16,4" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding SelectedAccount.GrantCount}" Margin="0,0,0,4" />
+                    <TextBlock Grid.Row="3" Text="{loc:T KeyVault.Website.LastUsed}" Style="{StaticResource Text.Caption}" Margin="0,0,16,4" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SelectedAccount.LastUsedLabel}" Margin="0,0,0,4" />
+                    <TextBlock Grid.Row="4" Text="{loc:T KeyVault.Website.Scope}" Style="{StaticResource Text.Caption}" Margin="0,0,16,0" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" Text="{loc:T KeyVault.Website.ScopeValue}" TextWrapping="Wrap" />
+                </Grid>
+
+                <TextBlock Text="{loc:T KeyVault.Website.Grants}" FontWeight="SemiBold" Margin="0,14,0,6" />
+                <TextBlock Text="{loc:T KeyVault.NoGrants}" Style="{StaticResource Text.Caption}"
+                           Visibility="{Binding HasGrants, Converter={StaticResource CollapsedWhen}}" />
+                <ItemsControl ItemsSource="{Binding SelectedAccount.Grants}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}"
+                                    BorderThickness="1" CornerRadius="7" Padding="10,7" Margin="0,0,0,5">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{Binding AgentLabel}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding ScopeLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                                            <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding PurposesText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0,0,0" VerticalAlignment="Center">
+                                        <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Grant.Edit}"
+                                                Command="{Binding DataContext.EditGrantCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}" Padding="8,3" MinHeight="26" FontSize="11.5" Margin="0,0,4,0" />
+                                        <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.RevokeGrant}"
+                                                Command="{Binding DataContext.RevokeGrantCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}" Padding="8,3" MinHeight="26" FontSize="11.5" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <DockPanel Margin="0,14,0,6">
+                    <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Refresh}"
+                            Command="{Binding RefreshUsageCommand}" Padding="8,3" MinHeight="26" FontSize="11.5" />
+                    <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" Content="{Binding UsageScopeLabel}"
+                            Command="{Binding ToggleUsageScopeCommand}" Padding="8,3" MinHeight="26" FontSize="11.5" Margin="0,0,6,0" />
+                    <TextBlock Text="{loc:T KeyVault.Website.Usage}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                </DockPanel>
+                <TextBlock Text="{loc:T KeyVault.NoUsage}" Style="{StaticResource Text.Caption}"
+                           Visibility="{Binding HasUsage, Converter={StaticResource CollapsedWhen}}" />
+                <ItemsControl ItemsSource="{Binding Usage}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}"
+                                    BorderThickness="1" CornerRadius="7" Padding="9,6" Margin="0,0,0,5">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding ActiveLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                                        <TextBlock Text="{Binding EntryDisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    </DockPanel>
+                                    <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap">
+                                        <Run Text="{Binding AgentLabel, Mode=OneWay}" />
+                                        <Run Text=" · " />
+                                        <Run Text="{Binding PurposeLabel, Mode=OneWay}" />
+                                        <Run Text=" · " />
+                                        <Run Text="{Binding SiteLabel, Mode=OneWay}" />
+                                    </TextBlock>
+                                    <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap">
+                                        <Run Text="{Binding ProjectLabel, Mode=OneWay}" />
+                                        <Run Text="{Binding Note, Mode=OneWay}" />
+                                    </TextBlock>
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding TimeLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                                        <TextBlock Text="{Binding OutcomeLabel}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" />
+                                    </DockPanel>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.LoadMore}" HorizontalAlignment="Left"
+                        Command="{Binding LoadMoreUsageCommand}" Padding="8,3" MinHeight="26" FontSize="11.5"
+                        Visibility="{Binding HasMoreUsage, Converter={StaticResource VisibleWhen}}" />
+
+                <TextBlock Text="{loc:T KeyVault.Website.LoginNotConnected}" Style="{StaticResource Text.Caption}"
+                           Margin="0,12,0,0" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                    <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Edit}"
+                            Command="{Binding EditAccountCommand}" Margin="0,0,6,0" Padding="8,4" MinHeight="28" FontSize="11.5" />
+                    <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Grant.Add}"
+                            Command="{Binding NewGrantCommand}" Margin="0,0,6,0" Padding="8,4" MinHeight="28" FontSize="11.5" />
+                    <Button Content="{loc:T KeyVault.Approve}" Command="{Binding ApproveAccountCommand}"
+                            Padding="8,4" MinHeight="28" FontSize="11.5" Margin="0,0,6,0">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource CardSecondaryButton}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding SelectedAccount.Status}" Value="pending_approval">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Revoke}"
+                            Command="{Binding RevokeAccountCommand}" Padding="8,4" MinHeight="28" FontSize="11.5" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Border Margin="0,10,0,0" Style="{StaticResource Secondary.SectionFlushPanel}"
+                Visibility="{Binding IsAccountEditorOpen, Converter={StaticResource VisibleWhen}}">
+            <StackPanel Margin="16,12,16,14" DataContext="{Binding AccountEditor}">
+                <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" />
+                <TextBlock Text="{loc:T KeyVault.Website.Editor.Note}" Style="{StaticResource Text.Caption}"
+                           Margin="0,3,0,10" TextWrapping="Wrap" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                        <TextBlock Text="{loc:T KeyVault.Website.Editor.Origin}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
+                        <TextBox Text="{Binding SiteOrigin, UpdateSourceTrigger=PropertyChanged}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                        <TextBlock Text="{loc:T KeyVault.Website.Editor.AccountLabel}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
+                        <TextBox Text="{Binding AccountLabel, UpdateSourceTrigger=PropertyChanged}" MaxLength="120" />
+                    </StackPanel>
+                </Grid>
+                <TextBlock Text="{loc:T KeyVault.Website.Editor.DisplayName}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                <TextBox Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="100" />
+                <TextBlock Text="{loc:T KeyVault.Website.Editor.Purposes}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                <TextBox Text="{Binding PurposesText, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Text="{loc:T KeyVault.Website.Editor.Description}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                <TextBox Text="{Binding Description, UpdateSourceTrigger=PropertyChanged}" MaxLength="1000" AcceptsReturn="True" MinHeight="48" TextWrapping="Wrap" />
+                <Grid Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                        <TextBlock Text="{loc:T KeyVault.Website.Editor.Username}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
+                        <PasswordBox x:Name="WebsiteUsernameBox" PasswordChanged="OnSecretChanged" Tag="username" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                        <TextBlock Text="{loc:T KeyVault.Website.Editor.Password}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
+                        <PasswordBox x:Name="WebsitePasswordBox" PasswordChanged="OnSecretChanged" Tag="password" />
+                    </StackPanel>
+                </Grid>
+                <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Brush.Warning}" FontSize="11.5"
+                           Margin="0,8,0,0" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                    <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Cancel}" Margin="0,0,6,0"
+                            Command="{Binding DataContext.CancelAccountCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                    <Button Style="{StaticResource CardPrimaryButton}" Content="{loc:T KeyVault.Save}"
+                            Command="{Binding DataContext.SaveAccountCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Border Margin="0,10,0,0" Style="{StaticResource Secondary.SectionFlushPanel}"
+                Visibility="{Binding IsGrantEditorOpen, Converter={StaticResource VisibleWhen}}">
+            <StackPanel Margin="16,12,16,14" DataContext="{Binding GrantEditor}">
+                <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" />
+                <TextBlock Text="{loc:T KeyVault.GrantEditor.Note}" Style="{StaticResource Text.Caption}" Margin="0,3,0,10" TextWrapping="Wrap" />
+                <TextBlock Text="{loc:T KeyVault.GrantEditor.Friend}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
+                <ComboBox ItemsSource="{Binding Friends}" DisplayMemberPath="DisplayName" SelectedItem="{Binding Friend}"
+                          Style="{StaticResource Secondary.ComboBox}" />
+                <TextBlock Text="{loc:T KeyVault.GrantEditor.Scope}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                <ComboBox SelectedValuePath="Tag" SelectedValue="{Binding ScopeKind}" Style="{StaticResource Secondary.ComboBox}">
+                    <ComboBoxItem Content="{loc:T KeyVault.Scope.AnySession}" Tag="any_authorized_session" />
+                    <ComboBoxItem Content="{loc:T KeyVault.Scope.ProjectUnknown}" Tag="project" />
+                    <ComboBoxItem Content="{loc:T KeyVault.Scope.Branch}" Tag="branch" />
+                </ComboBox>
+                <StackPanel Visibility="{Binding IsProjectScope, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock Text="{loc:T KeyVault.GrantEditor.ProjectId}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                    <TextBox Text="{Binding ProjectIdText, UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+                <StackPanel Visibility="{Binding IsBranchScope, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock Text="{loc:T KeyVault.GrantEditor.ProjectId}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                    <TextBox Text="{Binding ProjectIdText, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Text="{loc:T KeyVault.GrantEditor.BranchId}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                    <TextBox Text="{Binding BranchIdText, UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+                <TextBlock Text="{loc:T KeyVault.GrantEditor.Purposes}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                <TextBox Text="{Binding PurposesText, UpdateSourceTrigger=PropertyChanged}" />
+                <Grid Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                        <TextBlock Text="{loc:T KeyVault.GrantEditor.Consumer}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
+                        <TextBox Text="{Binding ConsumerKey, UpdateSourceTrigger=PropertyChanged}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                        <TextBlock Text="{loc:T KeyVault.GrantEditor.Expires}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
+                        <DatePicker SelectedDate="{Binding ExpiresDate}" />
+                    </StackPanel>
+                </Grid>
+                <TextBlock Text="{loc:T KeyVault.GrantEditor.NoteLabel}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
+                <TextBox Text="{Binding Note, UpdateSourceTrigger=PropertyChanged}" MaxLength="240" />
+                <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Brush.Warning}" FontSize="11.5"
+                           Margin="0,8,0,0" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                    <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Cancel}" Margin="0,0,6,0"
+                            Command="{Binding DataContext.CancelGrantCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                    <Button Style="{StaticResource CardPrimaryButton}" Content="{loc:T KeyVault.Save}"
+                            Command="{Binding DataContext.SaveGrantCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>
