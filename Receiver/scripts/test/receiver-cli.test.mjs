@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -955,4 +955,60 @@ test('sendControlRequest verifies supervisor ownership and stop confirmation, an
     () => sendControlRequest(fakeShared, { action: 'stop', target: 'dsh-acp@ext' }),
     { code: 'STOP_FAILED' },
   );
+});
+
+test('receiver-cli runs main() when invoked via an npm bin symlink while remaining passive on import', async t => {
+  const root = await makeTempRoot(t, 'cp-cli-symlink-');
+  const binDir = path.join(root, 'bin');
+  const dataRoot = path.join(root, 'data');
+  await mkdir(binDir, { recursive: true });
+  const symlinkBin = path.join(binDir, 'codeparty-receiver');
+
+  try {
+    await symlink(CLI_PATH, symlinkBin);
+  } catch (err) {
+    if (process.platform === 'win32' && ['EPERM', 'ENOTSUP'].includes(err?.code)) {
+      t.skip('Windows symlink creation requires Developer Mode or elevated privilege');
+      return;
+    }
+    throw err;
+  }
+
+  const runExec = (cmd, args) => new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd: root,
+      env: { ...process.env, CI: '1' },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', code => resolve({ code: code ?? 1, stdout, stderr }));
+  });
+
+  const helpRes = await runExec(process.execPath, [symlinkBin, '--help', '--lang', 'en']);
+  assert.equal(helpRes.code, 0, helpRes.stderr);
+  assert.match(helpRes.stdout, /codeparty-receiver up/);
+  assert.match(helpRes.stdout, /codeparty-receiver run <target>/);
+
+  const descRes = await runExec(process.execPath, [symlinkBin, '--root', dataRoot, 'describe', '--json']);
+  assert.equal(descRes.code, 0, descRes.stderr);
+  const desc = JSON.parse(descRes.stdout);
+  assert.equal(desc.manager, 'node');
+
+  // Importing receiver-cli.mjs as a library module must not trigger CLI execution
+  const importRes = await runExec(process.execPath, [
+    '--input-type=module',
+    '-e',
+    `import { parseCliArgs } from ${JSON.stringify(pathToFileURL(CLI_PATH).href)}; console.log(JSON.stringify(parseCliArgs(['--json'])));`,
+  ]);
+  assert.equal(importRes.code, 0, importRes.stderr);
+  const imported = JSON.parse(importRes.stdout);
+  assert.deepEqual(imported.positionals, []);
+  assert.equal(imported.options.root, undefined);
 });

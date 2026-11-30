@@ -4,7 +4,7 @@
 // standalone console (`ui`), and full instance lifecycle & configuration commands.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { watch } from 'node:fs';
+import { realpathSync, watch } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -928,7 +928,15 @@ async function main() {
   });
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === CLI_PATH) {
+function resolveEntryRealpath(target) {
+  try {
+    return realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+if (process.argv[1] && resolveEntryRealpath(process.argv[1]) === resolveEntryRealpath(CLI_PATH)) {
   try {
     const code = await main();
     if (typeof code === 'number' && code !== 0) process.exitCode = code;
