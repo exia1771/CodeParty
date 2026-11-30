@@ -1,0 +1,36 @@
+{
+  "source_repository": "CodeParty",
+  "source_commit": "4d5588ce870114a32c95102ecbde3caa98122312",
+  "source_paths": [
+    "Hub/server/HarnessHub.Transports/Mcp/HarnessHubMcpSurfaces.cs",
+    "Hub/server/HarnessHub.Transports/Mcp/HarnessHubMcpTools.cs",
+    "Hub/server/HarnessHub.Transports/Mcp/HarnessHubMcpTools.Attachments.cs",
+    "Hub/server/HarnessHub.Transports/Mcp/HarnessHubMcpTools.Decisions.cs",
+    "Hub/server/HarnessHub.Transports/Mcp/HarnessHubMcpTools.Help.cs"
+  ],
+  "capture_method": "Temporary xUnit test using the official ModelContextProtocol client against an isolated synthetic ServerTestFixture world, calling ListToolsAsync() and tool_help for the index plus all twelve canonical topics on /mcp and /mcp/model.",
+  "captured_at": "2026-11-30",
+  "fixtures": {
+    "csharp-tools-legacy.json": {
+      "sha256": "946016064b1a3dbccd926dbca4616ab6ea35beb13899f181c0f05f57a77b40c2",
+      "bytes": 20013
+    },
+    "csharp-tools-model.json": {
+      "sha256": "5aa3261b992279ca4107d470d17b672eb09c633dcfec745d87c8191cf6e92de2",
+      "bytes": 15320
+    },
+    "csharp-tool-help-legacy.json": {
+      "sha256": "cf1468655100bbc703b47e804194be25aac2e89ec193c70dbe083b1e8fb39ec2",
+      "bytes": 23338
+    },
+    "csharp-tool-help-model.json": {
+      "sha256": "78b50e117a8348b306f8aa799975093349d3b70654a90ed7ad0ef8729a0d3865",
+      "bytes": 23049
+    }
+  },
+  "counts": {
+    "legacy_tools": 26,
+    "model_tools": 17,
+    "help_topics": 12
+  }
+}
