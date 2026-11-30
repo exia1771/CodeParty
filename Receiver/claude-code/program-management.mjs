@@ -2,25 +2,18 @@
 // Its bundled Agent SDK is a separately downloadable, pinned dependency, not
 // an independently updatable CLI installation.
 import { readFileSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
+import { resolveClaudeNativeExecutable } from './src/sdk-package.mjs';
 
 const sdkPackage = '@anthropic-ai/claude-agent-sdk';
 const sdkVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).dependencies?.[sdkPackage];
 if (typeof sdkVersion !== 'string') throw new Error('Claude Receiver Agent SDK must declare a fixed dependency version.');
 
-// Resolve the actual installed native SDK component, not its JS SDK version number.
+// Resolve the actual installed native SDK component, not its JS SDK version number. The SDK may
+// live in the adapter's own node_modules or in an ancestor node_modules (for example the npm
+// global prefix shared with the installed Receiver); nothing is installed or written here.
 async function resolveBundledExecutable(section) {
-  if (!section || section.executable != null || !['x64', 'arm64'].includes(process.arch) || process.platform !== 'linux') return null;
-  const root = fileURLToPath(new URL('./node_modules/@anthropic-ai/', import.meta.url));
-  const base = `claude-agent-sdk-linux-${process.arch}`;
-  const glibc = Boolean(process.report?.getReport()?.header?.glibcVersionRuntime);
-  for (const name of glibc ? [base, `${base}-musl`] : [`${base}-musl`, base]) {
-    const file = path.join(root, name, 'claude');
-    if (await stat(file).then(info => info.isFile(), () => false)) return file;
-  }
-  return null;
+  if (!section || section.executable != null) return null;
+  return resolveClaudeNativeExecutable();
 }
 
 export default Object.freeze({

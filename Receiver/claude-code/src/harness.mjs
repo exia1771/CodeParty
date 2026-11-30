@@ -4,14 +4,14 @@ import { readFile } from 'node:fs/promises';
 import { harnessVersion } from '../../codex-app-server/src/discovery.mjs';
 import { NativeRuntime } from './native/runtime.mjs';
 import { RouteInsights } from '../../codex-app-server/src/insights.mjs';
+import { resolveClaudeSdk } from './sdk-package.mjs';
 
 const manifest = async url => JSON.parse(await readFile(new URL(url, import.meta.url), 'utf8'));
 
 /** The configured binary's version, or the Claude Code version the Agent SDK bundles. */
 export async function claudeVersion(executable) {
   if (executable) return harnessVersion(executable);
-  try { return (await manifest('../node_modules/@anthropic-ai/claude-agent-sdk/package.json')).claudeCodeVersion ?? null; }
-  catch { return null; }
+  return resolveClaudeSdk()?.claudeCodeVersion ?? null;
 }
 
 export const CLAUDE_HARNESS = Object.freeze({
