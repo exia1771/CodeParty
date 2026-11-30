@@ -142,7 +142,7 @@ public partial class ChatNavigator
             }
             else if (item is InteractionCardViewModel interaction) rootPositions.TryAdd(interaction.MessageId, index);
             else if (item is DecisionCardViewModel decision) rootPositions.TryAdd(decision.MessageId, index);
-            else if (item is MessageItemViewModel message)
+            else if (item is MessageItemViewModel { IsReply: false } message)
             {
                 if (message.MessageId is { } id) rootPositions.TryAdd(id, index);
                 if ((message.IsMine || MentionText.MentionsSelf(message.Body, markerGroup?.UserCallName))

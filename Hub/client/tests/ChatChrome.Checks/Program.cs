@@ -37,6 +37,8 @@ internal static class Program
         if (args.Contains("--composer-perf")) return ComposerBenchmark.Run();
         if (args.Contains("--long-chat-perf")) return LongChatBenchmark.Run();
         if (args.Contains("--long-chat-profile")) return LongChatBenchmark.Run(profile: true);
+        if (args.Contains("--reply-perf")) return ReplyPerfBenchmark.Run();
+        if (args.Contains("--reply-profile")) return ReplyPerfBenchmark.Run(profile: true);
         var outputIndex = Array.IndexOf(args, "--screenshots");
         var output = outputIndex >= 0 && outputIndex + 1 < args.Length ? args[outputIndex + 1] : null;
         if (output is not null) Directory.CreateDirectory(output);
@@ -621,7 +623,7 @@ internal static class Program
         group.Thread.Append(new MessageItemViewModel(null, "我的回复", DateTimeOffset.Now) { MessageId = Guid.NewGuid(), ParentMessageId = parent, SupportsReply = false });
         Assert(root.IsThreadExpanded && ReferenceEquals(root.InlineThread, group.Thread), "open thread did not unfold under its root");
         var view = new ChatView { DataContext = new ChatFixture(group) };
-        var window = Show(view, 560, 760);
+        var window = Show(view, 560, 840);
         try
         {
             var bodies = Descendants<SelectableMessage>(view).ToArray();

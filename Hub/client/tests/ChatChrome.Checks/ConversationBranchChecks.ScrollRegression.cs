@@ -27,6 +27,7 @@ internal static partial class ConversationBranchChecks
         VerifyThreadToggleClicks();
         VerifyEventBeforeAckKeepsSingleBubble();
         VerifyFoldedReplyConfirmationLocally();
+        VerifyLargeThreadVirtualizationAndStickyFlow();
     }, "PASS: scroll regression checks");
 
     /// <summary>Green on master: button-level reply toggles (bubble and sticky fold).</summary>
@@ -280,6 +281,8 @@ internal static partial class ConversationBranchChecks
 
     private static Rect? ReplyBounds(ListBox list, ScrollViewer viewer, MessageItemViewModel root, MessageItemViewModel reply)
     {
+        if (list.ItemContainerGenerator.ContainerFromItem(reply) is FrameworkElement direct)
+            return BoundsInViewer(direct, viewer);
         if (list.ItemContainerGenerator.ContainerFromItem(root) is not FrameworkElement container) return null;
         var replies = Descendants<ItemsControl>(container).FirstOrDefault(control => control.Name == "Replies");
         if (replies is null || replies.ItemContainerGenerator.ContainerFromItem(reply) is not FrameworkElement presenter) return null;
@@ -417,6 +420,15 @@ internal static partial class ConversationBranchChecks
 
     private static Visibility RepliesVisibility(ListBox list, MessageItemViewModel root)
     {
+        if (root.InlineThread is { } thread)
+        {
+            var replyItems = thread.Replies.OfType<MessageItemViewModel>().ToArray();
+            if (replyItems.Length > 0)
+            {
+                var inList = replyItems.Any(reply => list.Items.Contains(reply));
+                return inList ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
         if (list.ItemContainerGenerator.ContainerFromItem(root) is not FrameworkElement container) return Visibility.Collapsed;
         var replies = Descendants<ItemsControl>(container).FirstOrDefault(control => control.Name == "Replies");
         return replies?.Visibility ?? Visibility.Collapsed;
@@ -424,6 +436,8 @@ internal static partial class ConversationBranchChecks
 
     private static FrameworkElement ReplyPresenter(ListBox list, MessageItemViewModel root, MessageItemViewModel reply)
     {
+        if (list.ItemContainerGenerator.ContainerFromItem(reply) is FrameworkElement direct)
+            return direct;
         var container = (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(root)!;
         var replies = Descendants<ItemsControl>(container).First(control => control.Name == "Replies");
         var presenter = replies.ItemContainerGenerator.ContainerFromItem(reply) as FrameworkElement
@@ -467,6 +481,131 @@ internal static partial class ConversationBranchChecks
 
         viewer.UpdateLayout();
         Drain();
+    }
+
+    /// <summary>
+    /// 2026-11-30 large-reply virtualization regression: replies of an expanded thread are virtualized
+    /// as individual timeline rows, keeping realized visuals bounded while preserving reply counts,
+    /// StickyRoot appear/hide across virtualized roots, StickyJump return-to-root, StickyFold, and
+    /// bubble ThreadToggle expand/fold without inflating UnseenCount.
+    /// </summary>
+    private static void VerifyLargeThreadVirtualizationAndStickyFlow()
+    {
+        var channel = new DelayMessageChannel(TimeSpan.FromMilliseconds(20));
+        var group = new GroupViewModel("大量回复虚拟化回归", "固定测试", [Colors.Teal, Colors.CadetBlue], [], channel);
+        var mediumMd = string.Join("\n\n", Enumerable.Range(1, 5).Select(n => $"Large-thread paragraph {n} for realistic bubble height."));
+        for (var i = 0; i < 15; i++)
+        {
+            group.Append(new MessageItemViewModel(null, $"前置主楼 #{i}\n\n{mediumMd}", DateTimeOffset.UtcNow.AddMinutes(-40 + i))
+            { MessageId = Guid.NewGuid() });
+        }
+
+        var root = new MessageItemViewModel(null, "带 18 条回复的主楼原消息", DateTimeOffset.UtcNow.AddMinutes(-20))
+        { MessageId = Guid.NewGuid() };
+        group.Append(root);
+
+        for (var i = 0; i < 15; i++)
+        {
+            group.Append(new MessageItemViewModel(null, $"后续主楼 #{i}\n\n{mediumMd}", DateTimeOffset.UtcNow.AddMinutes(-15 + i))
+            { MessageId = Guid.NewGuid() });
+        }
+
+        var thread = BuildThread(group, root, channel, replyCount: 18, mediumMd);
+        var replyItems = thread.Replies.OfType<MessageItemViewModel>().ToList();
+        var vm = new SingleGroupChatHost(group);
+        var view = new ChatView { DataContext = vm };
+        var win = new Window { Content = view, Width = 1100, Height = 760, ShowActivated = false, ShowInTaskbar = false };
+        try
+        {
+            win.Show();
+            var host = (ChatHistoryHost)view.FindName("MessageHistory")!;
+            var sticky = (Grid)view.FindName("StickyRoot")!;
+            var stickyJump = (Button)view.FindName("StickyJump")!;
+            WaitUntilPassive(() => !host.IsPreparing, 4000, "large-thread host ready");
+            var list = host.ActiveList!;
+            var viewer = Descendants<ScrollViewer>(list).First();
+
+            // 1) Jump from bottom to reply #16 (0-based index 15) while root is virtualized away.
+            var deepReply = replyItems[15];
+            var jumpTask = view.JumpToMessageAsync(group, deepReply.MessageId!.Value, CancellationToken.None);
+            WaitUntilPassive(() => jumpTask.IsCompleted, 4000, "jump to deep reply #16 timed out");
+            jumpTask.GetAwaiter().GetResult();
+            Drain();
+
+            Assert(sticky.Visibility == Visibility.Visible && ReferenceEquals(sticky.DataContext, root),
+                "StickyRoot did not appear for virtualized root while viewing reply #16");
+            Assert(root.ThreadSummary == "18 条回复", $"unexpected reply summary '{root.ThreadSummary}'");
+            var realizedBodies = Descendants<SelectableMessage>(list).Count(b => b.Name == "BodyText");
+            Assert(realizedBodies <= 10, $"replies were not virtualized: realized BodyText count={realizedBodies}");
+            Assert(list.ItemContainerGenerator.ContainerFromItem(root) is null,
+                "far-above root container stayed realized instead of virtualizing while viewing deep reply");
+            Assert(ChatScroll.GetUnseenCount(list) == 0,
+                $"inline thread projection falsely raised UnseenCount={ChatScroll.GetUnseenCount(list)}");
+
+            var deepPresenter = ReplyPresenter(list, root, deepReply);
+            var deepRect = BoundsInViewer(deepPresenter, viewer);
+            var inset = sticky.ActualHeight + 12;
+            Assert(IsVisibleInViewer(deepRect, viewer, inset),
+                $"reply #16 not visible below StickyRoot (top={deepRect.Top:F1}, inset={inset:F1})");
+
+            // 2) Scroll down past the end of the thread: StickyRoot must hide.
+            list.ScrollIntoView(group.Items.Last());
+            WaitUntilPassive(() => sticky.Visibility != Visibility.Visible, 2000,
+                "StickyRoot stayed visible after scrolling past the thread");
+
+            // 3) Jump back to reply #16, then click StickyJump to return to root.
+            var jumpAgain = view.JumpToMessageAsync(group, deepReply.MessageId!.Value, CancellationToken.None);
+            WaitUntilPassive(() => jumpAgain.IsCompleted, 4000, "second jump to deep reply timed out");
+            jumpAgain.GetAwaiter().GetResult();
+            WaitUntilPassive(() => sticky.Visibility == Visibility.Visible, 2000, "StickyRoot did not reappear");
+
+            Invoke(stickyJump);
+            WaitUntilPassive(() => RootRowVisible(list, viewer, root) && sticky.Visibility != Visibility.Visible, 4000,
+                "StickyJump did not return to root and hide StickyRoot");
+
+            // 4) Jump back to reply #16, click StickyFold: folds once, hides replies & StickyRoot, returns to root.
+            var jumpBeforeFold = view.JumpToMessageAsync(group, deepReply.MessageId!.Value, CancellationToken.None);
+            WaitUntilPassive(() => jumpBeforeFold.IsCompleted, 4000, "jump before sticky fold timed out");
+            jumpBeforeFold.GetAwaiter().GetResult();
+            WaitUntilPassive(() => sticky.Visibility == Visibility.Visible, 2000, "StickyRoot not visible before fold");
+
+            var stickyFold = Descendants<Button>(sticky)
+                .FirstOrDefault(b => AutomationProperties.GetName(b) == "收起回复")
+                ?? throw new InvalidOperationException("sticky fold button missing");
+            Invoke(stickyFold);
+            WaitUntilPassive(() => root.IsThreadFolded && sticky.Visibility != Visibility.Visible && RootRowVisible(list, viewer, root), 3000,
+                "StickyFold did not fold, hide StickyRoot, and return to root");
+            Assert(RepliesVisibility(list, root) == Visibility.Collapsed, "folded thread kept replies in timeline");
+            Assert(root.ThreadSummary == "18 条回复", "folding lost reply count summary");
+
+            // 5) Re-expand via bubble ThreadToggle: replies return virtualized without inflating UnseenCount.
+            var bubbleToggle = FindThreadToggle(list, root) ?? throw new InvalidOperationException("bubble toggle missing after sticky fold");
+            Invoke(bubbleToggle);
+            WaitUntilPassive(() => root.IsThreadExpanded && RepliesVisibility(list, root) == Visibility.Visible, 3000,
+                "bubble toggle did not re-expand virtualized thread");
+            Assert(root.ThreadToggleText == "收起回复", $"expanded toggle text is '{root.ThreadToggleText}'");
+            Assert(ChatScroll.GetUnseenCount(list) == 0,
+                $"re-expanding thread inflated UnseenCount={ChatScroll.GetUnseenCount(list)}");
+            Assert(Descendants<SelectableMessage>(list).Count(b => b.Name == "BodyText") <= 10,
+                "re-expanded thread realized too many bubbles");
+
+            // 6) Prepending older replies inserts them into TimelineItems in order.
+            var countBeforePrepend = list.Items.Count;
+            var older = Enumerable.Range(1, 5).Select(n => new MessageItemViewModel(null, $"更早的合成回复 #{n}", DateTimeOffset.UtcNow.AddMinutes(-30 - n))
+            {
+                MessageId = Guid.NewGuid(),
+                ParentMessageId = root.MessageId,
+                SupportsReply = false
+            }).ToList();
+            thread.Prepend(older);
+            Drain();
+            Assert(list.Items.Count == countBeforePrepend + 5 && older.All(r => list.Items.Contains(r)),
+                $"prepending older replies did not update timeline projection ({countBeforePrepend}->{list.Items.Count})");
+        }
+        finally
+        {
+            win.Close();
+        }
     }
 
 }

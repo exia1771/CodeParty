@@ -173,6 +173,9 @@ public sealed class HistoryEdgeViewModel : ChatItemViewModel
     /// <summary>"已经是最早的消息了" only after the reader actually paged back; a fresh short chat shows nothing.</summary>
     public bool IsVisible => HasMore || IsLoading || Error is not null || HasPaged;
 
+    /// <summary>True when this edge belongs to an inline thread rather than the main timeline.</summary>
+    public bool IsThreadEdge { get; internal set; }
+
     public override bool IsInteractive => IsVisible;
 
     public bool HasPaged { get; set; }
