@@ -82,7 +82,7 @@
                             <TextBlock DockPanel.Dock="Right" Text="{Binding TimeText}" Style="{StaticResource Text.Caption}" Margin="10,0,0,0" />
                             <TextBlock Text="{Binding AuthorName}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
                         </DockPanel>
-                        <controls:SelectableMessage behaviors:RichText.Text="{Binding Body}" FontSize="14" LineHeight="21" Foreground="{DynamicResource Brush.Text}" AutomationProperties.Name="{loc:T Chat.0749}"
+                        <controls:SelectableMessage behaviors:RichText.Text="{Binding Body}" behaviors:RichText.IsPlainText="{Binding IsMine}" FontSize="14" LineHeight="21" Foreground="{DynamicResource Brush.Text}" AutomationProperties.Name="{loc:T Chat.0749}"
                                                     behaviors:RichText.Folder="{Binding DataContext.ResourceFolder, ElementName=DetailView}" />
                         <ItemsControl ItemsSource="{Binding Attachments}" ItemTemplate="{StaticResource MessageAttachmentTemplate}" Focusable="False" Margin="0,6,0,0">
                             <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>

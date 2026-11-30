@@ -607,9 +607,12 @@ public sealed class SelectableMessage : RichTextBox
             menu.Items.Add(new MenuItem { Header = Loc.T("Chat.0064"), Command = copy, CommandParameter = message });
         }
 
-        var copySource = new MenuItem { Header = Loc.T("Chat.0065") };
-        copySource.Click += (_, _) => Presentation.ClipboardText.TrySet(RichText.GetText(this) ?? Text ?? string.Empty);
-        menu.Items.Add(copySource);
+        if (!RichText.GetIsPlainText(this) || group?.CopyCommand is null)
+        {
+            var copySource = new MenuItem { Header = Loc.T(RichText.GetIsPlainText(this) ? "Chat.0064" : "Chat.0065") };
+            copySource.Click += (_, _) => Presentation.ClipboardText.TrySet(RichText.GetText(this) ?? Text ?? string.Empty);
+            menu.Items.Add(copySource);
+        }
         return menu;
     }
 

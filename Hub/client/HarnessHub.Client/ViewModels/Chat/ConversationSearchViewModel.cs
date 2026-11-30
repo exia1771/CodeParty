@@ -740,6 +740,7 @@ public sealed class HistoryMessageViewModel
         MessageId = message.MessageId;
         BranchId = message.BranchId;
         Body = message.Body;
+        IsMine = message.AuthorAgentId is null;
         AuthorName = message.AuthorName ?? (message.AuthorAgentId is null ? Loc.T("Shell.0003") : Loc.T("Ui.0046"));
         TimeText = message.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
         IsTarget = MessageId == target;
@@ -750,6 +751,7 @@ public sealed class HistoryMessageViewModel
     public Guid MessageId { get; }
     public Guid? BranchId { get; }
     public string Body { get; }
+    public bool IsMine { get; }
     public string AuthorName { get; }
     public string TimeText { get; }
     public bool IsTarget { get; }

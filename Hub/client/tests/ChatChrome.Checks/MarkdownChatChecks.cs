@@ -36,7 +36,7 @@ internal static class MarkdownChatChecks
             await CheckMainAsync(output, width);
             await CheckThreadAsync(output, width);
         }
-        Console.WriteLine("PASS: real Markdown ChatView/inline-thread templates, outgoing table/code palette, source-copy bindings, attachment cards and flat inline message rows at 760/420 widths");
+        Console.WriteLine("PASS: real ChatView/inline-thread templates, literal outgoing text, friend Markdown palette, source-copy bindings, attachment cards and flat inline message rows at 760/420 widths");
     }
 
     private static async Task CheckMainAsync(string? output, double width)
@@ -59,7 +59,8 @@ internal static class MarkdownChatChecks
             foreach (var message in new[] { mine, other })
             {
                 var body = await BodyAsync(view, list, message);
-                CheckMarkdown(body, message, hasTableAndFences: true);
+                if (message.IsMine) CheckPlainText(body, message);
+                else CheckMarkdown(body, message, hasTableAndFences: true);
                 Program.CheckMessageRow(body);
                 CheckSelectionMenu(body, message, group);
                 CheckCopyMenu(list, message, group);
@@ -67,8 +68,8 @@ internal static class MarkdownChatChecks
             }
             var shortBody = await BodyAsync(view, list, shortMessage);
             CheckShortBody(shortBody, view);
-            var mineBody = await BodyAsync(view, list, mine);
-            CheckReadablePanels(mineBody);
+            var friendBody = await BodyAsync(view, list, other);
+            CheckReadablePanels(friendBody);
             Save(window, output, Name("markdown-chat-light", width));
             var dark = Palette("Dark");
             Application.Current.Resources.MergedDictionaries.Add(dark);
@@ -76,7 +77,8 @@ internal static class MarkdownChatChecks
             {
                 Drain();
                 window.UpdateLayout();
-                CheckReadablePanels(mineBody);
+                CheckReadablePanels(friendBody);
+                CheckPlainText(await BodyAsync(view, list, mine), mine);
                 await CheckAttachmentAsync(view, list, group, mine);
                 Save(window, output, Name("markdown-chat-dark", width));
             }
@@ -116,7 +118,8 @@ internal static class MarkdownChatChecks
             foreach (var message in new[] { mine, other })
             {
                 var body = await BodyAsync(view, list, message);
-                CheckMarkdown(body, message, hasTableAndFences: true);
+                if (message.IsMine) CheckPlainText(body, message);
+                else CheckMarkdown(body, message, hasTableAndFences: true);
                 Program.CheckMessageRow(body);
                 CheckSelectionMenu(body, message, group);
                 CheckBubbleMenu(body, message, group);
@@ -124,8 +127,8 @@ internal static class MarkdownChatChecks
             }
             var shortBody = await BodyAsync(view, list, shortMessage);
             CheckShortBody(shortBody, view);
-            var mineBody = await BodyAsync(view, list, mine);
-            CheckReadablePanels(mineBody);
+            var friendBody = await BodyAsync(view, list, other);
+            CheckReadablePanels(friendBody);
             Save(window, output, Name("markdown-chat-thread", width));
             var dark = Palette("Dark");
             Application.Current.Resources.MergedDictionaries.Add(dark);
@@ -133,7 +136,8 @@ internal static class MarkdownChatChecks
             {
                 Drain();
                 window.UpdateLayout();
-                CheckReadablePanels(mineBody);
+                CheckReadablePanels(friendBody);
+                CheckPlainText(await BodyAsync(view, list, mine), mine);
                 Save(window, output, Name("markdown-chat-thread-dark", width));
             }
             finally { Application.Current.Resources.MergedDictionaries.Remove(dark); }
@@ -141,8 +145,22 @@ internal static class MarkdownChatChecks
         finally { window.Close(); }
     }
 
+    private static void CheckPlainText(SelectableMessage body, MessageItemViewModel message)
+    {
+        Assert(RichText.GetIsPlainText(body) && RichText.GetText(body) == message.Body,
+            "outgoing message lost its literal rendering mode or authoritative text");
+        Assert(body.Document.Blocks.Count == 1 && body.Document.Blocks.FirstBlock is Paragraph,
+            "outgoing text was parsed into Markdown blocks");
+        var paragraph = (Paragraph)body.Document.Blocks.FirstBlock;
+        var text = new TextRange(paragraph.ContentStart, paragraph.ContentEnd).Text;
+        Assert(text.ReplaceLineEndings("\n") == message.Body.ReplaceLineEndings("\n"),
+            "outgoing text lost literal Markdown/HTML syntax or line breaks");
+        Assert(body.Foreground.Equals(body.FindResource("Brush.Text")), "outgoing text lost bubble contrast");
+    }
+
     private static void CheckMarkdown(SelectableMessage body, MessageItemViewModel message, bool hasTableAndFences)
     {
+        Assert(!RichText.GetIsPlainText(body), "friend message lost Markdown rendering mode");
         Assert(RichText.GetText(body) == message.Body, "real message template changed the authoritative Markdown source");
         Assert(body.Document.Blocks.Count >= 2, "real message template did not render a multi-block document");
         var text = new TextRange(body.Document.ContentStart, body.Document.ContentEnd).Text;
@@ -227,8 +245,8 @@ internal static class MarkdownChatChecks
             body.RaiseEvent(opening);
             Drain();
             var menu = body.ContextMenu ?? throw new InvalidOperationException("selected Markdown body lost its menu");
-            Assert(opening.Handled && menu.IsOpen && menu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "复制 Markdown 源文")),
-                "selected Markdown body lost its source-copy action");
+            Assert(opening.Handled && menu.IsOpen && menu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "复制 Markdown 源文")) == !message.IsMine,
+                "source-copy action was not restricted to rendered Markdown");
             var copy = menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "复制全部"));
             Assert(ReferenceEquals(copy.Command, group.CopyCommand) && ReferenceEquals(copy.CommandParameter, message),
                 "selected Markdown body's copy-all action lost its original message binding");

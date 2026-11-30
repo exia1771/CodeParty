@@ -434,7 +434,7 @@
 
                                 <!-- 正文完整显示，不限高、不折叠（2026-11-08 用户：“这个展开就不要了，默认直接展开，也不用收缩了”） -->
                                     <StackPanel>
-                                        <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}" behaviors:RichText.Text="{Binding Body}" AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
+                                        <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}" behaviors:RichText.Text="{Binding Body}" behaviors:RichText.IsPlainText="{Binding IsMine}" AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
                                                    behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                    behaviors:RichText.SelfName="{Binding DataContext.SelectedGroup.UserSelfName, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                    behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}"

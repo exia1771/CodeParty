@@ -57,6 +57,14 @@ public static partial class RichText
 
     public static void SetText(DependencyObject element, string? value) => element.SetValue(TextProperty, value);
 
+    /// <summary>User-authored chat text keeps its literal markup; mentions and real workspace paths remain usable.</summary>
+    public static readonly DependencyProperty IsPlainTextProperty = DependencyProperty.RegisterAttached(
+        "IsPlainText", typeof(bool), typeof(RichText), new PropertyMetadata(false, OnTextChanged));
+
+    public static bool GetIsPlainText(DependencyObject element) => (bool)element.GetValue(IsPlainTextProperty);
+
+    public static void SetIsPlainText(DependencyObject element, bool value) => element.SetValue(IsPlainTextProperty, value);
+
     /// <summary>The group's friends, so "@名字 with spaces" is highlighted as one mention.</summary>
     public static readonly DependencyProperty NamesProperty = DependencyProperty.RegisterAttached(
         "Names",
@@ -121,10 +129,10 @@ public static partial class RichText
     private static readonly DependencyProperty RenderStateProperty = DependencyProperty.RegisterAttached(
         "RenderState", typeof(RenderState), typeof(RichText), new PropertyMetadata(null));
 
-    private sealed record RenderRequest(string Text, string? Folder, string Brush, IReadOnlyList<string> Names)
+    private sealed record RenderRequest(string Text, string? Folder, string Brush, IReadOnlyList<string> Names, bool IsPlainText)
     {
         public bool SameAs(RenderRequest? other) => other is not null && Text == other.Text && Folder == other.Folder &&
-            Brush == other.Brush && Names.SequenceEqual(other.Names, StringComparer.Ordinal);
+            Brush == other.Brush && IsPlainText == other.IsPlainText && Names.SequenceEqual(other.Names, StringComparer.Ordinal);
     }
 
     private sealed class RenderState
@@ -245,19 +253,25 @@ public static partial class RichText
         var request = new RenderRequest(GetText(target) ?? string.Empty, GetFolder(target), GetMentionBrushKey(target),
             MentionText.NamesOf(GetNames(target)).Concat(GetSelfName(target) is { Length: > 0 } self ? [self] : Array.Empty<string>())
                 .Distinct(StringComparer.Ordinal).OrderByDescending(name => name.Length)
-                .ThenBy(name => name, StringComparer.Ordinal).ToArray());
+                .ThenBy(name => name, StringComparer.Ordinal).ToArray(), GetIsPlainText(target));
         if (request.SameAs(state.Request) && (state.Enriched || state.Probe is not null)) return;
 
         CancelRender(target, state);
         var version = (int)target.GetValue(RenderVersionProperty);
+        if (state.Request?.IsPlainText != request.IsPlainText)
+        {
+            state.Markdown = null;
+            state.AppliedTokens = null;
+            state.AppliedText = null;
+        }
         state.Request = request;
         state.Enriched = false;
-        if (target is SelectableMessage message)
+        if (target is SelectableMessage message && !request.IsPlainText)
         {
             StartMarkdown(message, state, request, version);
             return;
         }
-        var tokens = ParseTokensCore(request.Text, request.Names, null, false);
+        var tokens = ParseTokensCore(request.Text, request.Names, null, false, literal: request.IsPlainText);
         ApplyTokens(target, state, request, tokens);
         if (request.Text.Length == 0)
         {
@@ -276,7 +290,7 @@ public static partial class RichText
         {
             // Stop obsolete work between path candidates, before posting any dispatcher work.
             var tokens = await Task.Run(() => ParseTokensCore(request.Text, request.Names,
-                WorkspaceIndex.For(request.Folder), true, cancellationToken), cancellationToken).ConfigureAwait(false);
+                WorkspaceIndex.For(request.Folder), true, cancellationToken, literal: request.IsPlainText), cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             if (!reference.TryGetTarget(out var target) || target.Dispatcher.HasShutdownStarted) return;
             await target.Dispatcher.InvokeAsync(() =>
@@ -350,10 +364,15 @@ public static partial class RichText
         => ParseTokensCore(text, names, index, true);
 
     private static List<Token> ParseTokensCore(string text, IReadOnlyList<string> names, WorkspaceIndex? index, bool resolveFiles,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool literal = false)
     {
         // Code spans first; mentions and paths are only looked for in the text between them.
         var tokens = new List<Token>();
+        if (literal)
+        {
+            AddInline(tokens, text, 0, text.Length, names, index, resolveFiles, cancellationToken);
+            return tokens;
+        }
         var position = 0;
         foreach (Match code in CodePattern().Matches(text))
         {

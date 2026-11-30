@@ -73,7 +73,8 @@ internal static class ChatLinkSwitchChecks
                     }
                     var links = paragraph.Inlines.OfType<Hyperlink>().ToArray();
                     Assert(Equals(((Run)links[0].Inlines.FirstInline).FontFamily, body.FontFamily), "ordinary link changed the body font");
-                    Assert(!Equals(((Run)links[1].Inlines.FirstInline).FontFamily, body.FontFamily), "inline code lost its explicit code font");
+                    Assert(Equals(((Run)links[1].Inlines.FirstInline).FontFamily, body.FontFamily), "literal outgoing path acquired Markdown code font");
+                    Assert(text.Contains($"`{file}`", StringComparison.Ordinal), "literal outgoing path lost its backticks");
                     Console.WriteLine($"PASS: real ChatView link geometry, width={width:F0}, three cached returns, character_drift_px=0.00");
                 }
                 finally { window.Close(); }

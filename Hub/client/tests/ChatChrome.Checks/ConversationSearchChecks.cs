@@ -116,6 +116,12 @@ internal static class ConversationSearchChecks
             var topicList = (ListBox)palette.FindName("ContextList"); await Until(() => TargetHeaderInViewport(topicList, topicModel), () => DescribeTarget(topicList, topicModel));
             var targetCard = Find<Border>(topicList).First(border => border.DataContext is HistoryMessageViewModel { IsTarget: true } && border.Name == "HistoryMessageRow");
             Assert(!ReferenceEquals(targetCard.BorderBrush, palette.FindResource("Brush.Accent")), "topic target uses a dark accent highlight border");
+            var historyRootCard = (ContentControl)palette.FindName("RootMessage");
+            var rootText = Find<SelectableMessage>(historyRootCard).Single();
+            Assert(topicModel.Root!.IsMine && RichText.GetIsPlainText(rootText)
+                && new TextRange(rootText.Document.ContentStart, rootText.Document.ContentEnd).Text.Contains("**literal source**", StringComparison.Ordinal),
+                "outgoing history root did not preserve literal Markdown");
+            Assert(!RichText.GetIsPlainText(Find<SelectableMessage>(targetCard).Single()), "friend history reply lost rich rendering");
             Save(chat, output, "search-palette-topic.png");
             Press(keyword, Key.Escape);
             await Until(() => resultsView.IsVisible && !detail.IsVisible);
@@ -762,9 +768,9 @@ internal static class ConversationSearchChecks
         private MessageView Message(Guid project, Guid id, bool reply) => new()
         {
             ProjectId = project, MessageId = id, ThreadId = RootId, ParentMessageId = reply ? RootId : null,
-            AuthorPrincipalId = "fixed.synthetic", AuthorAgentId = Guid.NewGuid(), AuthorName = "固定测试好友",
+            AuthorPrincipalId = "fixed.synthetic", AuthorAgentId = id == RootId ? null : Guid.NewGuid(), AuthorName = id == RootId ? null : "固定测试好友",
             Kind = id == ReplyId ? "interaction" : "text", InteractionId = id == ReplyId ? Guid.NewGuid() : null,
-            Body = id == RootId ? "这是尚未加载的话题原消息。" : id == ReplyId
+            Body = id == RootId ? "这是尚未加载的话题原消息。 **literal source**" : id == ReplyId
                 ? "<p>这是定位到的较早公开回复，包含 <b>needle</b>。</p>" + string.Concat(Enumerable.Repeat("<p>固定长正文：检查高于视口的历史消息，定位后应能看见作者和正文开头，原聊天继续接收。</p>", 12))
                 : "<p>固定相邻公开回复，用于验证有界历史窗口中的真实定位。</p>",
             CreatedAt = new DateTimeOffset(2026, 1, 2, 10, 30, 0, TimeSpan.Zero), Mentions = [], ReplyCount = reply ? 0 : 82,
