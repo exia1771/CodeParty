@@ -1,7 +1,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -270,30 +270,37 @@ test('version mismatches are reported instead of being accepted', () => {
 });
 
 test('the console entry loads from a read-only program directory', { skip: process.platform === 'win32' }, () => {
-  const makeReadOnly = root => {
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
-      const target = path.join(root, entry.name);
-      if (entry.isDirectory()) makeReadOnly(target);
-      else chmodSync(target, 0o444);
+  // Snapshot exact modes, remove only write bits for the read-only phase, then restore the
+  // snapshot. Never flatten modes to 0444/0644: npm's bin target needs its executable bit.
+  const modes = new Map();
+  const snapshot = root => {
+    const info = statSync(root);
+    modes.set(root, info.mode & 0o7777);
+    if (info.isDirectory()) {
+      for (const entry of readdirSync(root, { withFileTypes: true })) snapshot(path.join(root, entry.name));
     }
-    chmodSync(root, 0o555);
   };
-  makeReadOnly(installed);
+  snapshot(installed);
   try {
+    for (const [target, mode] of modes) chmodSync(target, mode & ~0o222);
     const status = probe(installed, temporary);
     assert.equal(typeof status.browser.available, 'boolean');
     assert.equal(typeof status.claude.available, 'boolean');
     assert.ok(existsSync(path.join(installed, 'ui', 'dist', 'index.html')));
+    if (existsSync(installedBin)) {
+      const home = path.join(temporary, 'readonly-home');
+      mkdirSync(home, { recursive: true });
+      const result = runGlobalBin(['--help'], {
+        timeout: 15000,
+        env: { ...cleanEnv, HOME: home, USERPROFILE: home, HARNESSHUB_LANG: 'en' },
+      });
+      assert.equal(result.status, 0, `CLI must stay executable in a read-only package: ${result.stderr}`);
+    }
   } finally {
-    const makeWritable = root => {
-      chmodSync(root, 0o755);
-      for (const entry of readdirSync(root, { withFileTypes: true })) {
-        const target = path.join(root, entry.name);
-        if (entry.isDirectory()) makeWritable(target);
-        else chmodSync(target, 0o644);
-      }
-    };
-    makeWritable(installed);
+    for (const [target, mode] of modes) chmodSync(target, mode);
+  }
+  for (const [target, mode] of modes) {
+    assert.equal(statSync(target).mode & 0o7777, mode, `mode changed after read-only cycle: ${target}`);
   }
 });
 
