@@ -75,7 +75,7 @@
 | `HarnessHub-Setup-<版本>.exe` | 安装桌面客户端及独立 Hub 服务端；按需配置或注册服务 |
 | `HarnessHub-Portable-<版本>-win-x64.zip` | 便携桌面客户端，解压到当前用户可写目录后运行 `HarnessHub.Host.exe`，连接已有 Hub |
 
-两者均包含 .NET 运行时，Windows 桌面端仍需要 WebView2 Runtime。Receiver 仍按下面的教程独立安装和配置。Linux / WSL2 Hub 服务端从源代码构建及部署，不提供旧版 Linux x64 发布包。
+两者均包含 .NET 运行时，Windows 桌面端仍需要 WebView2 Runtime。Receiver 采用独立 npm 包安装和配置，见下文。Linux / WSL2 Hub 服务端从源代码构建及部署，不提供旧版 Linux x64 发布包。
 
 有兴趣从源码开发或验证未发布版本时，请继续阅读[快速开始](#快速开始)。
 
@@ -89,9 +89,9 @@ Code Party 由三个可独立运行的部分组成：**Hub 桌面客户端**（�
 | --- | --- |
 | Hub 桌面客户端 | Windows 11 x64、[.NET SDK 10.0.103 或更高稳定版](https://dotnet.microsoft.com/download/dotnet/10.0)、Microsoft Edge WebView2 Runtime |
 | Hub 服务端 | Windows 11 x64 或 Linux x64 / WSL2、.NET SDK 10.0.103+（含 ASP.NET Core 10 运行时） |
-| Receiver | [Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)、npm；Linux / WSL2 需启用 `systemd` |
+| Receiver | [Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)、npm（前台运行无需 systemd） |
 
-以下命令均从 **Code Party 仓库根目录**执行。Windows 使用 PowerShell，Linux / WSL2 使用 Bash；需要运行多个前台程序时请另开终端。
+Hub 源码开发命令及 Receiver 打包命令从 **Code Party 仓库根目录**执行；npm 安装后的 Receiver 可在任意目录运行。Windows 使用 PowerShell，Linux / WSL2 使用 Bash；需要运行多个前台程序时请另开终端。
 
 | 你的使用场景 | 启动顺序 |
 | --- | --- |
@@ -176,37 +176,33 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Clie
 
 ### 启动 Receiver 管理页
 
-Receiver 可以与 Hub 同机，也可以放在专门运行 Harness 的其他机器或 WSL2 中。
+Receiver 采用统一 npm 包 `@codeparty/receiver`，可与 Hub 同机，也可在其他机器或 WSL2 中运行。包内含预构建管理页，不必单独构建前端或安装系统服务。
 
-**已安装接收端且管理页随服务运行时**，直接在浏览器访问 `http://127.0.0.1:5619/`（或已配置的端口），无需再运行 `ui` 命令。首次安装前仍可按下面方式构建并打开管理页。
+当前 npm 包尚未发布；有本仓库源码时，可在仓库根目录生成安装包，或使用已取得的对应 `.tgz` 安装包（用实际路径替换示例）。
 
 #### Windows
 
 在普通 PowerShell 中执行：
 
 ```powershell
-npm.cmd --prefix Receiver/ui/app ci
-npm.cmd --prefix Receiver/ui/app run build
-node .\Receiver\scripts\windows-service.mjs ui
+node Receiver/packaging/pack.mjs --build-ui
+npm.cmd install -g ./Receiver/packaging/out/codeparty-receiver-0.1.0.tgz
+codeparty-receiver.cmd up
 ```
-
-浏览器会自动打开 `http://127.0.0.1:5619/`。请先按上游文档安装所需的 Windows CLI（Codex、Antigravity 或 DSH）。管理页仅在安装或启停 Windows 系统服务时请求管理员授权。
 
 #### Linux 或 WSL2
 
 ```bash
-npm --prefix Receiver/ui/app ci
-npm --prefix Receiver/ui/app run build
-bash Receiver/scripts/service.sh ui --no-open
+node Receiver/packaging/pack.mjs --build-ui
+npm install -g ./Receiver/packaging/out/codeparty-receiver-0.1.0.tgz
+codeparty-receiver up
 ```
 
-在浏览器打开 `http://127.0.0.1:5619/`。若尚未安装 Harness，可从管理页左下角 **「程序更新」**（**Program Updates**）下载所需 CLI；管理页会将其安装到独立目录，不修改终端 `PATH`。系统服务操作会请求单次 `sudo` 授权。
-
-上面的前两条 npm 命令用于首次构建或前端更新。首次安装可使用最后一条命令打开管理页；安装后，Linux / WSL2 由共享 `harnesshub-receiver-console.service` 随系统启动，Windows 由安装账号的普通用户后台进程在登录时恢复。后续执行 Receiver 的 `install`、`start` 或 `restart` 命令会确保管理页启动；直接访问浏览器即可。旧 `ui` 命令仍保留，详细生命周期、首次安装接管及 Windows 无人登录时的限制参见 [Receiver 启动管理页](Receiver/README.md#首次构建与启动管理页推荐)。
+打开 `http://127.0.0.1:5619/`（若同时运行 Windows 和 WSL，另一端可用 `up --port 5620`）。前台总控启动管理页与已启用的接收端实例，终端需保持运行。旧系统服务先停用，避免与新总控争用实例和端口；同一系统、用户及数据目录下沿用原配置。详见 [Receiver npm 安装与迁移](Receiver/README.md#npm-包与前台总控)。
 
 #### 连接远程或自定义端口的 Hub
 
-如果 Hub 不在 Receiver 所在机器的默认地址，请在首次启动管理页或安装接收端前设置 `HUB_URL`：
+如果 Hub 不在 Receiver 所在机器的默认地址，请在运行 `codeparty-receiver up` 前设置 `HUB_URL`（也可使用 `up --hub-url <地址>`）：
 
 ```powershell
 $env:HUB_URL = 'https://hub.example.com'
@@ -216,7 +212,7 @@ $env:HUB_URL = 'https://hub.example.com'
 export HUB_URL=https://hub.example.com
 ```
 
-将示例地址换成实际服务端地址。管理页随服务运行时保留已配置的 `HUB_URL` 和端口。「添加接收端」默认选中「接入 Token」模式，只有目标地址与管理页启动时的 `HUB_URL` 一致时，才能切换到 `hhr_`「发现好友」模式；在对话框内手动修改地址会锁定为单好友「接入 Token」模式。
+将示例地址换成实际服务端地址。管理页沿用已配置的 `HUB_URL` 和端口。「添加接收端」默认选中「接入 Token」模式，只有目标地址与管理页启动时的 `HUB_URL` 一致时，才能切换到 `hhr_`「发现好友」模式；在对话框内手动修改地址会锁定为单好友「接入 Token」模式。
 
 ### 添加接收端并加为好友
 
@@ -231,18 +227,18 @@ export HUB_URL=https://hub.example.com
 ### 停止服务与日常使用
 
 - 关闭桌面客户端或浏览器页面不会停止后台服务；只需聊天时，使用 `Start-Client.ps1 -NoBuild` 重新打开客户端即可。
-- 前台 Hub 服务端和手动前台 Receiver 管理页可在各自终端按 `Ctrl+C` 停止；随服务运行的管理页无需保持终端打开，也不影响已安装的 Receiver 系统服务。
+- 前台 Hub 服务端和 Receiver 总控可在各自终端按 `Ctrl+C` 停止；Receiver 会先停止其子进程，再退出。
 - Windows 后台 Hub 开发服务可单独停止：
 
   ```powershell
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Stop-Server.ps1
   ```
 
-- Receiver 系统服务可通过管理页启停；也可在 Windows 执行 `Get-Service harnesshub-*`、在 Linux / WSL2 执行 `systemctl status harnesshub-*.service` 查看状态。详见 [Receiver 实例服务名称](Receiver/README.md#接收端实例服务名称)。
+- 接收端实例可通过管理页启停，或使用 `codeparty-receiver all status` 查看状态、`codeparty-receiver <目标> restart` 重启单个实例。Windows PowerShell 使用对应的 `.cmd` 命令。
 
 ## 更新并重启
 
-先在服务所在机器的仓库根目录拉取最新代码（源码已是最新可跳过）：
+从源码更新 Hub 或重新构建 Receiver npm 包时，先在仓库根目录拉取最新代码（已是最新可跳过；使用现成安装包无需拉取）：
 
 ```bash
 git pull --ff-only
@@ -300,27 +296,9 @@ bash Hub/scripts/update-server.sh --system-service
 
 ### 更新 Receiver
 
-#### Windows 系统服务重启
+在运行总控的终端按 `Ctrl+C`，使用与首次安装相同的 npm prefix 安装新版 `.tgz`，再运行 `codeparty-receiver up`（Windows 用 `npm.cmd` 和 `codeparty-receiver.cmd`）。同样的操作可回退至旧版包，程序包替换不会覆盖用户数据。
 
-用原安装账号的管理员 PowerShell 重启已安装实例：
-
-```powershell
-node .\Receiver\scripts\windows-service.mjs all restart
-```
-
-#### Linux 或 WSL2 系统服务重启
-
-在运行 Receiver 的发行版内，用原安装账号执行并按提示完成 `sudo` 授权：
-
-```bash
-bash Receiver/scripts/service.sh all restart
-```
-
-只重启单个实例时，将 `all` 换成接入名（如 `dsh-acp` 或 `codex-app-server`）。
-
-#### Receiver 管理页更新
-
-若修改了 Receiver 管理页前端（`Receiver/ui/app/`），在仓库根目录重新执行 `npm --prefix Receiver/ui/app run build`（Windows 用 `npm.cmd`）后刷新浏览器即可；若更新了管理页后台脚本（`Receiver/ui/server.mjs` 或 `scripts/`），在运行 `ui` 的终端按 `Ctrl+C` 后重新执行[管理页启动命令](#启动-receiver-管理页)。
+从源码生成最新版包时，重新运行 `node Receiver/packaging/pack.mjs --build-ui`，再安装生成的 tarball。详见 [Receiver 使用与旧版兼容说明](Receiver/README.md#更新并重启接收端)。
 
 ## 界面掠影：一场 Code Party 是如何运转的
 

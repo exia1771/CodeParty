@@ -89,9 +89,9 @@ Code Party has three independently runnable components: the **Hub desktop client
 | --- | --- |
 | Hub desktop client | Windows 11 x64, [.NET SDK 10.0.103 or later stable](https://dotnet.microsoft.com/download/dotnet/10.0), Microsoft Edge WebView2 Runtime |
 | Hub server | Windows 11 x64 or Linux x64 / WSL2, .NET SDK 10.0.103+ (includes the ASP.NET Core 10 runtime) |
-| Receiver | [Node.js 24 LTS or later](https://nodejs.org/en/download), npm; `systemd` enabled on Linux / WSL2 |
+| Receiver | [Node.js 24 LTS or later](https://nodejs.org/en/download), npm (no systemd required for foreground operation) |
 
-Run all commands below from the **Code Party repository root**. Use PowerShell on Windows and Bash on Linux / WSL2; open a separate terminal for each foreground process.
+Hub source and Receiver packaging commands run from the **Code Party repository root**; an installed Receiver runs from any directory. Use PowerShell on Windows and Bash on Linux / WSL2; open a separate terminal for each foreground process.
 
 | Your setup | Startup sequence |
 | --- | --- |
@@ -176,37 +176,33 @@ The client uses its saved server URL and tenant credentials. If the server is al
 
 ### Launch the Receiver console
 
-Receivers can run alongside Hub or on another machine or WSL2 environment dedicated to running harnesses.
+New Receiver installations use the standalone `@codeparty/receiver` npm package. It can run alongside Hub or on another machine or WSL2 environment. The package includes the prebuilt console; no separate frontend build or system service is required after installation.
 
-**If a receiver is already installed and its console runs with the service**, open `http://127.0.0.1:5619/` (or the configured port) directly in your browser; you no longer need a separate `ui` command. Before the first installation, build and open the console as follows.
+The npm package is not yet published. Build a tarball from the repository root as shown below, or install an existing `.tgz` using its actual path.
 
 #### Windows
 
 Run in a regular PowerShell terminal:
 
 ```powershell
-npm.cmd --prefix Receiver/ui/app ci
-npm.cmd --prefix Receiver/ui/app run build
-node .\Receiver\scripts\windows-service.mjs ui
+node Receiver/packaging/pack.mjs --build-ui
+npm.cmd install -g ./Receiver/packaging/out/codeparty-receiver-0.1.0.tgz
+codeparty-receiver.cmd up
 ```
-
-Your browser opens `http://127.0.0.1:5619/`. Install the official Windows CLI you want (Codex, Antigravity, or DSH) according to its upstream docs first. The console requests administrator elevation only for installing or controlling Windows system services.
 
 #### Linux or WSL2
 
 ```bash
-npm --prefix Receiver/ui/app ci
-npm --prefix Receiver/ui/app run build
-bash Receiver/scripts/service.sh ui --no-open
+node Receiver/packaging/pack.mjs --build-ui
+npm install -g ./Receiver/packaging/out/codeparty-receiver-0.1.0.tgz
+codeparty-receiver up
 ```
 
-Open `http://127.0.0.1:5619/` in your browser. If you have not installed a harness, use **Program Updates** in the bottom-left corner to download its CLI into a managed directory without modifying your shell `PATH`. System service operations prompt for one-time `sudo` authorization.
-
-The first two npm commands build the frontend on the first run or after frontend updates. Use the final command to open the console before the first installation. Afterwards, Linux / WSL2 launches the shared `harnesshub-receiver-console.service` at system startup, and Windows restores the background console under the installing user's ordinary account at sign-in. Receiver `install`, `start`, and `restart` commands ensure the console is available; normally just open its URL. The legacy `ui` command remains available. See [Receiver console startup](Receiver/README.en.md#first-build--launching-the-web-console-recommended) for the full lifecycle, initial handoff, and Windows limitations when no user is signed in.
+Open `http://127.0.0.1:5619/` (when running both Windows and WSL, use `up --port 5620` for the other). The foreground supervisor starts the console and enabled instances; keep its terminal open. Retire the old system services first to avoid conflicting instances or ports. The same OS, user, and data directory reuse existing configuration. See [Receiver npm installation and migration](Receiver/README.en.md#npm-package--foreground-supervisor).
 
 #### Connect to a remote or custom-port Hub
 
-If Hub is not at the default address on the Receiver machine, set `HUB_URL` before the first console launch or receiver installation:
+If Hub is not at the default address on the Receiver machine, set `HUB_URL` before running `codeparty-receiver up` (or use `up --hub-url <url>`):
 
 ```powershell
 $env:HUB_URL = 'https://hub.example.com'
@@ -216,7 +212,7 @@ $env:HUB_URL = 'https://hub.example.com'
 export HUB_URL=https://hub.example.com
 ```
 
-Replace the example with the real server URL. The service-managed console keeps its configured `HUB_URL` and port. The **Add Receiver** dialog defaults to **Access Token** mode; switching to `hhr_` **Friend Discovery** mode is available only when the target URL matches the console's startup `HUB_URL`. Editing the URL inside the dialog locks it to single-friend Access Token pairing.
+Replace the example with the real server URL. The console keeps its configured `HUB_URL` and port. The **Add Receiver** dialog defaults to **Access Token** mode; switching to `hhr_` **Friend Discovery** mode is available only when the target URL matches the console's startup `HUB_URL`. Editing the URL inside the dialog locks it to single-friend Access Token pairing.
 
 ### Add a receiver as a friend
 
@@ -231,18 +227,18 @@ For a headless environment, see [Receiver CLI installation and sign-in](Receiver
 ### Stopping services and everyday use
 
 - Closing the desktop client or browser page does not stop background services. To resume chatting, reopen the client with `Start-Client.ps1 -NoBuild`.
-- Stop the foreground Hub server or manually launched foreground Receiver console with `Ctrl+C` in its own terminal. The service-managed console does not require an open terminal and is independent of the installed Receiver system services.
+- Stop the foreground Hub server or Receiver supervisor with `Ctrl+C` in its own terminal. Receiver stops its child processes before exiting.
 - Stop the Windows background Hub dev server separately:
 
   ```powershell
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Stop-Server.ps1
   ```
 
-- Start and stop Receiver system services from the console, or check status with `Get-Service harnesshub-*` on Windows or `systemctl status harnesshub-*.service` on Linux / WSL2. See [Receiver service names](Receiver/README.en.md#receiver-service-names).
+- Start and stop Receiver instances from the console, or use `codeparty-receiver all status` and `codeparty-receiver <target> restart`. Use the corresponding `.cmd` shim in Windows PowerShell.
 
 ## Updating and restarting
 
-Pull the latest changes at the repository root on the machine running the service (skip if already up to date):
+When updating Hub from source or rebuilding the Receiver npm package, pull the latest changes from the repository root (skip if already up to date; no checkout is needed for an existing tarball):
 
 ```bash
 git pull --ff-only
@@ -300,27 +296,9 @@ bash Hub/scripts/update-server.sh --system-service
 
 ### Update Receiver
 
-#### Restart Windows system services
+Press `Ctrl+C` in the supervisor terminal, install the newer `.tgz` using the same npm prefix, then run `codeparty-receiver up` again (use `npm.cmd` and `codeparty-receiver.cmd` on Windows). Installing an older package likewise rolls back the program without overwriting user data.
 
-Run in an Administrator PowerShell under the original installing user:
-
-```powershell
-node .\Receiver\scripts\windows-service.mjs all restart
-```
-
-#### Restart Linux or WSL2 system services
-
-Run inside the Receiver distro as the original installing user and follow the prompts for `sudo` authorization:
-
-```bash
-bash Receiver/scripts/service.sh all restart
-```
-
-To restart a single instance, replace `all` with the integration name (e.g., `dsh-acp` or `codex-app-server`).
-
-#### Update the Receiver web console
-
-If you updated the Receiver web console frontend (`Receiver/ui/app/`), rebuild with `npm --prefix Receiver/ui/app run build` (`npm.cmd` on Windows) from the repository root and refresh your browser. If you updated the console backend (`Receiver/ui/server.mjs` or `scripts/`), press `Ctrl+C` in the `ui` terminal and [launch the console again](#launch-the-receiver-console).
+To build an updated tarball from source, rerun `node Receiver/packaging/pack.mjs --build-ui` and install the resulting package. See [Receiver update and legacy compatibility](Receiver/README.en.md#updating--restarting-receivers).
 
 ## A Look Inside the Party
 
