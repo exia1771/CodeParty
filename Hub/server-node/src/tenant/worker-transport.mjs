@@ -347,25 +347,44 @@ export function parseWorkerDiagnosticLine(line) {
  * @returns {Promise<void>}
  */
 export function createDiagnosticDrain(stream, onDiagnostic) {
+  if (!stream) {
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
+    let settled = false;
     let line = '';
     let overflow = false;
 
-    const flushLine = () => {
-      if (!overflow && line.length > 0 && onDiagnostic) {
+    const cleanup = () => {
+      stream.off?.('data', onData);
+      stream.off?.('end', onEnd);
+      stream.off?.('close', onClose);
+      stream.off?.('error', onError);
+    };
+
+    const finish = (flush) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (flush && !overflow && line.length > 0 && onDiagnostic) {
         const parsed = parseWorkerDiagnosticLine(line);
         if (parsed) onDiagnostic(parsed);
       }
       line = '';
       overflow = false;
+      resolve();
     };
 
-    stream.setEncoding('utf8');
-    stream.on('data', (chunk) => {
+    const onData = (chunk) => {
       for (let i = 0; i < chunk.length; i += 1) {
         const ch = chunk[i];
         if (ch === '\n') {
-          flushLine();
+          if (!overflow && line.length > 0 && onDiagnostic) {
+            const parsed = parseWorkerDiagnosticLine(line);
+            if (parsed) onDiagnostic(parsed);
+          }
+          line = '';
+          overflow = false;
         } else if (ch !== '\r') {
           if (line.length >= MAX_DIAGNOSTIC_LINE_LENGTH) {
             line = '';
@@ -375,16 +394,22 @@ export function createDiagnosticDrain(stream, onDiagnostic) {
           }
         }
       }
-    });
-    stream.once('end', () => {
-      flushLine();
-      resolve();
-    });
-    stream.once('error', () => {
-      line = '';
-      overflow = false;
-      resolve();
-    });
+    };
+
+    const onEnd = () => finish(true);
+    const onClose = () => finish(false);
+    const onError = () => finish(false);
+
+    if (stream.destroyed || stream.readableEnded) {
+      finish(false);
+      return;
+    }
+
+    stream.setEncoding?.('utf8');
+    stream.on('data', onData);
+    stream.once('end', onEnd);
+    stream.once('close', onClose);
+    stream.once('error', onError);
   });
 }
 

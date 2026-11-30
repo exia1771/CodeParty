@@ -55,12 +55,37 @@ export {
 } from './worker-transport.mjs';
 
 export {
+  DEFAULT_DIAGNOSTIC_DRAIN_MS,
   DEFAULT_FINAL_KILL_MS,
   DEFAULT_GRACEFUL_STOP_MS,
   DEFAULT_READY_POLL_MS,
   DEFAULT_READY_TIMEOUT_MS,
   MAX_CONCURRENT_STARTUP_SLOTS,
   TenantWorkers,
+  WORKER_LIFECYCLE_CAPABILITIES,
   buildSanitizedWorkerEnv,
   watchParentStdinLifetime,
 } from './tenant-workers.mjs';
+
+export {
+  WORKER_INSTANCE_ENV,
+  buildWindowsProcessTreeScript,
+  captureWorkerTreeTracker,
+  collectProcessTreeSnapshot,
+  collectVerifiedLinuxTree,
+  markWorkerRootExited,
+  parseLinuxProcStat,
+  parseWindowsTreeResult,
+  readLinuxProcessTable,
+  sanitizePowerShellErrorCategory,
+  terminateProcessTree,
+} from './process-tree.mjs';
+
+export {
+  WINDOWS_STOP_EVENT_PREFIX,
+  buildWindowsStopSignalScript,
+  createServerStopSignal,
+  formatWindowsStopEventName,
+  normalizeStopSignalDirectory,
+  requestServerStop,
+} from './stop-signal.mjs';
