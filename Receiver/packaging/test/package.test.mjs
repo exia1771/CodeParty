@@ -62,6 +62,12 @@ function spawnGlobalBin(args, env) {
   });
 }
 
+function assertHelpText(result, label) {
+  assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+  const text = `${result.stdout}\n${result.stderr}`;
+  assert.match(text, /(?:usage|用法|--help|codeparty-receiver|commands?|命令)/i, `${label} printed no help text`);
+}
+
 function writePackage(root, name, version, extra = {}) {
   const directory = path.join(root, 'node_modules', ...name.split('/'));
   mkdirSync(directory, { recursive: true });
@@ -294,7 +300,7 @@ test('the console entry loads from a read-only program directory', { skip: proce
         timeout: 15000,
         env: { ...cleanEnv, HOME: home, USERPROFILE: home, HARNESSHUB_LANG: 'en' },
       });
-      assert.equal(result.status, 0, `CLI must stay executable in a read-only package: ${result.stderr}`);
+      assertHelpText(result, 'CLI in a read-only package');
     }
   } finally {
     for (const [target, mode] of modes) chmodSync(target, mode);
@@ -311,8 +317,7 @@ test('the npm-generated CLI entry runs from an arbitrary cwd', { skip: !existsSy
     timeout: 15000,
     env: { ...cleanEnv, HOME: home, USERPROFILE: home, HARNESSHUB_LANG: 'en' },
   });
-  assert.equal(result.status, 0, result.stderr);
-  assert.ok(`${result.stdout}${result.stderr}`.trim().length > 0, 'CLI --help produced no output');
+  assertHelpText(result, 'CLI --help');
 });
 
 test('the npm-generated CLI starts the loopback console and serves static assets', { skip: !existsSync(installedBin) }, async () => {
