@@ -14,8 +14,8 @@
 
 ## Windows 与跨平台说明
 
-- 在 `win32` 上若未注入已验证的 NTFS DACL `securityBackend`，私有目录与凭据链路依既定边界 fail-closed 返回 `WINDOWS_ACL_UNSUPPORTED`（Windows ACL 后端由并行工作包实现）。
-- 本套件中的存储生命周期与会话基础用例在双平台运行；依赖 `TenantRegistry` 凭据目录的集成/子进程测试在 Windows 上显式标注跳过原因并待 ACL 接入后验收。
+- 主线已接入 Windows NTFS DACL `securityBackend`（`../../tenant/windows-security.mjs`）：`win32` 默认使用真实 NTFS DACL 验证私有目录与凭据文件，仅在显式禁用（`windowsBackendAvailable: false`）或注入 `UNSUPPORTED_WINDOWS_SECURITY_BACKEND` 时依既定边界 fail-closed 返回 `WINDOWS_ACL_UNSUPPORTED`。
+- `test/storage-runtime/*.test.mjs` 中的存储生命周期、真实 Windows ACL 凭据检验与子进程隔离用例按 `resolveSecurityBackend().supported` 动态控制条件跳过，并在合入真实 ACL 后已在 Windows / WSL 双平台通过全量实测（19/19，0 失败 / 0 跳过）。
 
 ## 独立验证命令
 
