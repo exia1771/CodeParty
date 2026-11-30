@@ -29,16 +29,21 @@ await startStorageWorkerHost({
 
 ## 探测能力
 
-`DESKTOP_WORKER_CAPABILITIES` 覆盖 `MetaEntriesView` 的全部 76 个字段，默认全部 false；只有 `http`
-为 true（worker 暴露 HTTPS 传输）。`mcp`、`a2a`、`event_stream`、`tool_help`、附件/事件/浏览器/
-key-vault 等能力均为 false，不宣称未实现能力。
+`DESKTOP_WORKER_CAPABILITIES` 与已合入 C# 反射快照的 `MetaEntriesView` 全部 77 个字段精确一致，
+默认全部 false；`http=true` **仅表示该 desktop worker 的 HTTPS 传输已挂载，不冒充完整 business API**；
+`delegation_retired=true` 是当前产品已退役的语义标记，不是可调用能力。`mcp`、`a2a`、`event_stream`、
+`tool_help`、`live_permission_modes`、附件/事件/浏览器/key-vault 等能力均为 false，不宣称未实现能力。
 
 worker 没有 update/event 端点，因此会忽略 `X-HarnessHub-Updates` 的 opt-in，避免通用投影把
 `updates` 声明为 true；其他未实现能力保持 false。
 
 `MetaLimits` 使用 `BUSINESS_LIMITS` 的共享值：page 默认 50 / 最大 100、team 16、active runs 16、
-root descendants 500、span depth 8、spans/run 128、command body 64 MiB；未挂载附件/分支端点，相关
-限制为 0。`ui_capabilities` 与 `protocol_support` 为空数组。
+root descendants 500、span depth 8、spans/run 128；`command_body_bytes` 跟随
+`createDesktopWorkerOnRequest` 的 `maxBodyBytes`（默认 64 MiB，与 adapter 实际配置一致）；未挂载
+附件/分支端点，相关限制为 0。`ui_capabilities` 与 `protocol_support` 为空数组。
+
+storage ready 但 `hub_instance_id` 缺失、空 GUID 或非法时 probe 明确失败（500），不返回伪造的
+正常探测。
 
 ## 边界
 
@@ -53,4 +58,4 @@ root descendants 500、span depth 8、spans/run 128、command body 64 MiB；未�
 - C# 参考：`MetaQuery`（版本/时间/entries/limits/ui/protocol）、`ApplicationInfoQuery`、
   `startStorageWorkerHost` 的 tenant/client 绑定。
 - 测试：`node --test "test/desktop-worker/*.test.mjs"`；真实独立 worker 进程通过 HTTPS pinning
-  验证 probe、session、RPC 与身份。
+  验证 probe、session、RPC 与身份；正常退出优先关闭 stdin，超时再用 SIGTERM/SIGKILL 有界兜底。

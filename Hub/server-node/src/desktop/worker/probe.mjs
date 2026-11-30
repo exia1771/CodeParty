@@ -8,6 +8,7 @@
  */
 import { BUSINESS_LIMITS, CONTRACT_INFO } from '../../contracts/constants.mjs';
 import { BusinessError, BUSINESS_ERROR_CODES } from '../../contracts/errors.mjs';
+import { normalizeGuidD } from '../../tenant/index.mjs';
 import { DESKTOP_CONSTANTS } from '../contracts/index.mjs';
 import {
   createDesktopHttpAdapter,
@@ -93,9 +94,12 @@ const CAPABILITY_FIELDS = Object.freeze([
   'receiver_display_metadata',
   'key_vault',
   'key_vault_website_accounts',
+  'live_permission_modes',
 ]);
 
-const IMPLEMENTED_CAPABILITIES = new Set(['http']);
+// `delegation_retired` is a product-semantics marker, not a callable capability. `http` means
+// only this desktop worker's HTTPS transport; it does not claim the full business HTTP API.
+const IMPLEMENTED_CAPABILITIES = new Set(['delegation_retired', 'http']);
 
 /** Frozen capability map exposed for tests/diagnostics. */
 export const DESKTOP_WORKER_CAPABILITIES = Object.freeze(
@@ -109,7 +113,7 @@ function timestamp(now) {
   return date.toISOString();
 }
 
-function workerLimits() {
+function workerLimits(commandBodyBytes) {
   return {
     page_default: BUSINESS_LIMITS.defaultPageSize,
     page_max: BUSINESS_LIMITS.maxPageSize,
@@ -118,7 +122,7 @@ function workerLimits() {
     root_task_descendants: BUSINESS_LIMITS.rootTaskDescendants,
     span_depth: BUSINESS_LIMITS.spanDepth,
     spans_per_run: BUSINESS_LIMITS.spansPerRun,
-    command_body_bytes: BUSINESS_LIMITS.commandBodyBytes,
+    command_body_bytes: commandBodyBytes,
     // No attachment or branch endpoints are mounted on this worker.
     attachment_bytes: 0,
     inline_attachment_bytes: 0,
@@ -136,11 +140,14 @@ function workerLimits() {
  * Build the real worker `MetaView`. Calls storage readiness for the instance id and fails if the
  * tenant storage is not ready, rather than advertising a fake probe.
  *
- * @param {{ storage: { getReadiness: (options?: { probe?: boolean }) => Promise<object> }, now?: () => number | Date }} options
+ * @param {{ storage: { getReadiness: (options?: { probe?: boolean }) => Promise<object> }, now?: () => number | Date, maxBodyBytes?: number }} options
  */
-export async function buildWorkerMeta({ storage, now = Date.now }) {
+export async function buildWorkerMeta({ storage, now = Date.now, maxBodyBytes = BUSINESS_LIMITS.commandBodyBytes }) {
   if (storage === null || typeof storage !== 'object' || typeof storage.getReadiness !== 'function') {
     throw new TypeError('A tenant storage runtime is required for the desktop probe.');
+  }
+  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) {
+    throw new TypeError('maxBodyBytes must be a positive integer.');
   }
   const readiness = await storage.getReadiness({ probe: true });
   if (!readiness || readiness.ready !== true) {
@@ -149,15 +156,22 @@ export async function buildWorkerMeta({ storage, now = Date.now }) {
       'The tenant storage is not ready for a desktop probe.',
     );
   }
+  const hubInstanceId = normalizeGuidD(readiness.hub_instance_id);
+  if (hubInstanceId === null) {
+    throw new BusinessError(
+      BUSINESS_ERROR_CODES.InternalError,
+      'The tenant storage readiness did not provide a valid hub instance id.',
+    );
+  }
 
   return {
     product_name: CONTRACT_INFO.productName,
     application_version: CONTRACT_INFO.applicationVersion,
     contract_version: CONTRACT_INFO.version,
-    hub_instance_id: readiness.hub_instance_id ?? null,
+    hub_instance_id: hubInstanceId,
     server_time: timestamp(now),
     entries: DESKTOP_WORKER_CAPABILITIES,
-    limits: workerLimits(),
+    limits: workerLimits(maxBodyBytes),
     ui_capabilities: [],
     protocol_support: [],
   };
@@ -214,7 +228,7 @@ export function createDesktopWorkerOnRequest({
       sessions,
       ...(maxBodyBytes === undefined ? {} : { maxBodyBytes }),
       authorize: () => identity,
-      getMeta: () => buildWorkerMeta({ storage, now }),
+      getMeta: () => buildWorkerMeta({ storage, now, maxBodyBytes }),
       getApplicationInfo: () => buildWorkerApplicationInfo(),
     });
     await adapter.handleRequest(request, response);

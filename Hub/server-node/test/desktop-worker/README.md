@@ -27,13 +27,14 @@ node --test test/desktop-worker/*.test.mjs
 | 缺少 worker distribution key 返回 401 | `worker.test.mjs` |
 | 错误证书的 pinning 客户端被拒绝 | `worker.test.mjs` |
 | `/desktop/v1/connection` 返回真实版本、时间、storage hub instance、limits、tenant | `worker.test.mjs` |
-| 只宣称 `http`，MCP/A2A/事件/工具帮助/附件等均 false | `worker.test.mjs`/`probe.test.mjs` |
-| `MetaQuery` 必备字段与 `MetaLimits` 使用真实常量/readiness | `probe.test.mjs` |
-| storage 未 ready、invalid now、缺少 storage 时 probe 失败 | `probe.test.mjs` |
+| 77 个能力字段与 C# 反射快照精确一致；`http`/`delegation_retired` true，其余未实现能力 false | `probe.test.mjs`/`worker.test.mjs` |
+| `MetaQuery` 必备字段与 `MetaLimits` 使用真实常量/readiness；body limit 跟随 adapter | `probe.test.mjs`/`worker.test.mjs` |
+| storage 未 ready、hub_instance_id 缺失/非法、invalid now、缺少 storage 时 probe 失败 | `probe.test.mjs` |
 | session renew/release 与 RPC 分发在独立进程中工作 | `worker.test.mjs` |
 | 非 `/desktop/v1` 路径不由桌面 adapter 接管 | `probe.test.mjs` |
+| 子进程 stdin EOF 正常退出（SIGTERM/SIGKILL 有界 fallback） | `worker.test.mjs` |
 
-测试共 6 项。
+测试共 7 项。
 
 ## 合成环境
 
@@ -41,7 +42,7 @@ node --test test/desktop-worker/*.test.mjs
 - 临时 ECDSA P-256 worker 证书，私钥仅存内存；
 - 随机 64 hex worker key，子进程通过环境变量接收；
 - pinned agent 以证书 SHA-256 校验，错误证书请求失败；
-- 子进程通过 SIGTERM 关闭，测试结束清理临时目录。
+- 子进程优先关闭 stdin 验证正常退出，超时再用 SIGTERM/SIGKILL 有界清理；测试结束清理临时目录。
 
 `worker-process.mjs` 是唯一测试进程入口，只注册 `GetProjectsAsync` 合成 handler；不代表业务迁移。
 

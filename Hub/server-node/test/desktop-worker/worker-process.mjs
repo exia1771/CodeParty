@@ -24,8 +24,8 @@ const dispatcher = createDesktopRpcDispatcher({
 
 try {
   await startStorageWorkerHost({
-    onRequest: createDesktopWorkerOnRequest({ dispatcher }),
-    watchStdin: false,
+    onRequest: createDesktopWorkerOnRequest({ dispatcher, maxBodyBytes: 4096 }),
+    watchStdin: true,
   });
 } catch (error) {
   process.stderr.write(`desktop worker failed: ${error?.stack ?? error?.message ?? error}\n`);

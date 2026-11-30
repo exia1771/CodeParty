@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -15,11 +16,20 @@ const READY_STORAGE = Object.freeze({
   },
 });
 
-test('the worker advertises only the HTTP transport it actually serves', () => {
-  assert.equal(CAPABILITY_FIELDS.length, 76);
+test('the worker capability map exactly matches the C# MetaEntriesView snapshot', () => {
+  const fixture = JSON.parse(fs.readFileSync(
+    new URL('../desktop-contracts/fixtures/csharp-desktop-contract.json', import.meta.url),
+    'utf8',
+  ));
+  const expected = fixture.meta_entries.map((entry) => entry.json_name).sort();
+  assert.equal(expected.length, 77);
+  assert.deepEqual([...CAPABILITY_FIELDS].sort(), expected);
   assert.equal(DESKTOP_WORKER_CAPABILITIES.http, true);
+  assert.equal(DESKTOP_WORKER_CAPABILITIES.delegation_retired, true);
   for (const field of CAPABILITY_FIELDS) {
-    if (field !== 'http') assert.equal(DESKTOP_WORKER_CAPABILITIES[field], false, field);
+    if (field !== 'http' && field !== 'delegation_retired') {
+      assert.equal(DESKTOP_WORKER_CAPABILITIES[field], false, field);
+    }
   }
   assert.ok(Object.isFrozen(DESKTOP_WORKER_CAPABILITIES));
 });
@@ -42,7 +52,14 @@ test('worker meta uses contract constants, real readiness and injected time/limi
   assert.equal(meta.limits.attachment_bytes, 0);
   assert.equal(meta.limits.staged_total_bytes, 0);
   assert.equal(meta.entries.http, true);
+  assert.equal(meta.entries.delegation_retired, true);
+  assert.equal(meta.entries.live_permission_modes, false);
   assert.equal(meta.entries.event_stream, false);
+});
+
+test('probe command_body_bytes follows the adapter body limit', async () => {
+  const meta = await buildWorkerMeta({ storage: READY_STORAGE, maxBodyBytes: 4096 });
+  assert.equal(meta.limits.command_body_bytes, 4096);
 });
 
 test('worker meta fails instead of fabricating a probe when storage is unavailable', async () => {
@@ -54,6 +71,16 @@ test('worker meta fails instead of fabricating a probe when storage is unavailab
   await assert.rejects(
     buildWorkerMeta({ storage: READY_STORAGE, now: () => new Date('invalid') }),
     TypeError,
+  );
+  await assert.rejects(
+    buildWorkerMeta({ storage: { getReadiness: async () => ({ ready: true }) } }),
+    (error) => error.code === 'INTERNAL_ERROR' && /hub instance id/.test(error.message),
+  );
+  await assert.rejects(
+    buildWorkerMeta({
+      storage: { getReadiness: async () => ({ ready: true, hub_instance_id: 'not-a-guid' }) },
+    }),
+    (error) => error.code === 'INTERNAL_ERROR' && /hub instance id/.test(error.message),
   );
 });
 

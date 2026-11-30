@@ -76,18 +76,34 @@ async function waitForReady(worker, child, stderr) {
   throw new Error(`worker did not become ready: ${stderr()}`);
 }
 
+function waitForExit(child, timeoutMs) {
+  if (child.exitCode !== null) return Promise.resolve(child.exitCode);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      resolve(code);
+    };
+    const onExit = (code) => finish(code);
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    child.on('exit', onExit);
+  });
+}
+
+/** Prefer stdin EOF (normal worker lifetime), then bounded SIGTERM/SIGKILL fallbacks. */
 async function stopChild(child) {
   if (child.exitCode !== null) return child.exitCode;
-  const exited = new Promise((resolve) => child.once('exit', (code) => resolve(code)));
+  child.stdin?.end();
+  let code = await waitForExit(child, 3000);
+  if (code !== null) return code;
   child.kill('SIGTERM');
-  const timeout = delay(5000).then(() => 'timeout');
-  const result = await Promise.race([exited, timeout]);
-  if (result === 'timeout') {
-    child.kill('SIGKILL');
-    await exited;
-    return 'killed';
-  }
-  return result;
+  code = await waitForExit(child, 2000);
+  if (code !== null) return code;
+  child.kill('SIGKILL');
+  return waitForExit(child, 2000);
 }
 
 test('an independent worker probes real storage/identity over pinned HTTPS and serves desktop sessions/RPC', { timeout: 60_000 }, async () => {
@@ -130,7 +146,7 @@ test('an independent worker probes real storage/identity over pinned HTTPS and s
           [TENANT_PROTOCOL.workerKeyEnv]: workerKey,
           [TENANT_PROTOCOL.workerCertificateEnv]: cert.encodedEnvValue,
         },
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe'],
       },
     );
     child.stdout.on('data', () => {});
@@ -187,7 +203,7 @@ test('an independent worker probes real storage/identity over pinned HTTPS and s
     assert.equal(Math.abs(Date.now() - Date.parse(probeBody.meta.server_time)) < 60_000, true);
     assert.equal(probeBody.meta.limits.page_default, 50);
     assert.equal(probeBody.meta.limits.page_max, 100);
-    assert.equal(probeBody.meta.limits.command_body_bytes, 64 * 1024 * 1024);
+    assert.equal(probeBody.meta.limits.command_body_bytes, 4096);
     assert.equal(probeBody.meta.limits.attachment_bytes, 0);
     assert.equal(probeBody.meta.entries.http, true);
     assert.equal(probeBody.meta.entries.mcp, false);
@@ -241,6 +257,10 @@ test('an independent worker probes real storage/identity over pinned HTTPS and s
     });
     assert.equal(released.status, 200);
     assert.deepEqual(json(released.text), {});
+
+    const exitCode = await stopChild(child);
+    child = null;
+    assert.equal(exitCode, 0, 'worker should exit normally after stdin EOF');
   } finally {
     agent.destroy();
     wrongAgent.destroy();
