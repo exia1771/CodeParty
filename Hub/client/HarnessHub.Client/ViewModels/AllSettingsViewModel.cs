@@ -473,7 +473,7 @@ public sealed class SettingsNavFilter : ObservableObject
     [
         new(SettingsCategory.Profile, "我", "Me", null, ["称呼", "名字", "昵称", "个人资料", "profile", "name", "display name"]),
         new(SettingsCategory.Appearance, "外观", "Appearance", null, ["主题", "浅色", "深色", "玻璃", "透视", "动态效果", "柔光", "好友状态", "语言", "中文", "英文", "简体中文", "English", "theme", "light", "dark", "language", "locale", "glass", "motion", "activity"]),
-        new(SettingsCategory.Input, "聊天输入", "Chat Input", null, ["Enter", "发送", "会话分支", "快速列表", "send", "input", "branch", "quick list"]),
+        new(SettingsCategory.Input, "聊天输入", "Chat Input", null, ["Enter", "发送", "会话分支", "快速列表", "长文本", "粘贴", "附件", "字符", "行数", "send", "input", "branch", "quick list", "paste", "attachment", "characters", "lines"]),
         new(SettingsCategory.Roles, "角色管理", "Roles", null, ["角色", "提示词", "role", "prompt"]),
         new(SettingsCategory.Deleted, "已删除", "Deleted", null, ["已删除的群", "恢复", "归档", "deleted", "restore", "archive"]),
         new(SettingsCategory.Extensions, "MCP", "MCP", ExtensionsGroup, ["共享 MCP", "服务器", "server", "shared mcp", "extension"]),

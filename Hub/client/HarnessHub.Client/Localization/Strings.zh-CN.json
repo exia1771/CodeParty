@@ -1,4 +1,11 @@
 {
+  "Chat.PastedTextFileName": "粘贴的文本",
+  "Chat.PastedTextDetail": "{0} 字符 · {1} 行",
+  "Chat.RestorePastedText": "恢复为正文",
+  "Settings.AttachLongPastes": "长文本粘贴为附件",
+  "Settings.AttachLongPastesHint": "超过任一阈值时转为文本文件，可恢复为正文。",
+  "Settings.PasteCharacterLimit": "字符数阈值",
+  "Settings.PasteLineLimit": "行数阈值",
   "Common.Ok": "确定",
   "Common.Cancel": "取消",
   "Common.Close": "关闭",

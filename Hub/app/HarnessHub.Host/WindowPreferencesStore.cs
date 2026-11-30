@@ -15,7 +15,10 @@ internal static class WindowPreferencesStore
     // ShowFriendActivity is nullable so a file written before 2026-11-24 (no field) keeps the default true.
     internal sealed record Preferences(
         [property: JsonPropertyName("close_to_tray")] bool CloseToTray,
-        [property: JsonPropertyName("show_friend_activity")] bool? ShowFriendActivity = null);
+        [property: JsonPropertyName("show_friend_activity")] bool? ShowFriendActivity = null,
+        [property: JsonPropertyName("attach_long_pastes")] bool? AttachLongPastes = null,
+        [property: JsonPropertyName("paste_character_limit")] int? PasteCharacterLimit = null,
+        [property: JsonPropertyName("paste_line_limit")] int? PasteLineLimit = null);
 
     /// <summary>Null when nothing was saved yet or the file cannot be read; the app keeps its default.</summary>
     internal static Preferences? Load(string dataDirectory)

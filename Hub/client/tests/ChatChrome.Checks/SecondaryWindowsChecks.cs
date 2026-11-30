@@ -465,6 +465,20 @@ internal static class SecondaryWindowsChecks
             Assert(Math.Abs(navCol.Width.Value - 156) < 0.5,
                 $"AllSettings narrow nav column expected 156, got {navCol.Width.Value}");
             Save(window, screenshots, "all-settings-narrow.png");
+            shell.AllSettings.IsInput = true;
+            Drain();
+            var attachLong = (CheckBox)window.FindName("AttachLongPastes");
+            var charLimit = (ComboBox)window.FindName("PasteCharacterLimit");
+            var lineLimit = (ComboBox)window.FindName("PasteLineLimit");
+            Assert(attachLong.IsVisible && attachLong.IsChecked == true && (int)charLimit.SelectedItem == 1000 && (int)lineLimit.SelectedItem == 50,
+                "long text paste settings have no visible defaults");
+            charLimit.SelectedItem = 2000;
+            lineLimit.SelectedItem = 100;
+            Drain();
+            Assert(shell.Settings.PasteCharacterLimit == 2000 && shell.Settings.PasteLineLimit == 100, "long paste settings were not bound two-way");
+            attachLong.IsChecked = false;
+            Drain();
+            Assert(!shell.Settings.AttachLongPastes && !charLimit.IsEnabled && !lineLimit.IsEnabled, "turning off long paste did not disable limits");
         }
         finally
         {

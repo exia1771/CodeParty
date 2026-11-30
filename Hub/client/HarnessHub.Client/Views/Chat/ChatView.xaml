@@ -2238,6 +2238,7 @@
                                              behaviors:MentionPicker.BranchSource="{Binding SelectedGroup}"
                                              behaviors:ResourceMentionDrag.Folder="{Binding SelectedGroup.ResourceFolder}"
                                              behaviors:ComposerAttachmentInput.PasteTarget="{Binding SelectedGroup.Composer}"
+                                             behaviors:ComposerAttachmentInput.PasteSettings="{Binding Settings}"
                                              AutomationProperties.Name="{loc:T Chat.0693}" AutomationProperties.HelpText="{Binding Settings.SendHint}" />
                                     <TextBlock x:Name="ComposerPlaceholder" IsHitTestVisible="False" VerticalAlignment="Center" Margin="12,6,10,6"
                                                Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"

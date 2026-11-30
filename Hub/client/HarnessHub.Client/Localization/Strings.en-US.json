@@ -1,4 +1,11 @@
 {
+  "Chat.PastedTextFileName": "Pasted text",
+  "Chat.PastedTextDetail": "{0} characters · {1} lines",
+  "Chat.RestorePastedText": "Restore as text",
+  "Settings.AttachLongPastes": "Attach long pasted text",
+  "Settings.AttachLongPastesHint": "Pastes beyond either limit become text files and can be restored to the message.",
+  "Settings.PasteCharacterLimit": "Character limit",
+  "Settings.PasteLineLimit": "Line limit",
   "Common.Ok": "OK",
   "Common.Cancel": "Cancel",
   "Common.Close": "Close",

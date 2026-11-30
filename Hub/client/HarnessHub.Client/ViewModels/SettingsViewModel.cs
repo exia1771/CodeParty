@@ -16,6 +16,9 @@ public sealed class SettingsViewModel : ObservableObject
     private bool closeToTray = true;
     private bool showFriendActivity = true;
     private bool enterSends = true;
+    private bool attachLongPastes = true;
+    private int pasteCharacterLimit = 1000;
+    private int pasteLineLimit = 50;
     private string materialStatus = string.Empty;
     private string seeThroughStatus = string.Empty;
 
@@ -225,6 +228,27 @@ public sealed class SettingsViewModel : ObservableObject
     }
 
     public string SendHint => EnterSends ? Loc.T("Settings.0125") : Loc.T("Settings.0126");
+
+    public bool AttachLongPastes
+    {
+        get => attachLongPastes;
+        set => SetProperty(ref attachLongPastes, value);
+    }
+
+    public IReadOnlyList<int> PasteCharacterLimitChoices { get; } = [500, 1000, 2000, 5000, 10000, 32000];
+    public IReadOnlyList<int> PasteLineLimitChoices { get; } = [20, 50, 100, 200, 500];
+
+    public int PasteCharacterLimit
+    {
+        get => pasteCharacterLimit;
+        set { if (PasteCharacterLimitChoices.Contains(value)) SetProperty(ref pasteCharacterLimit, value); }
+    }
+
+    public int PasteLineLimit
+    {
+        get => pasteLineLimit;
+        set { if (PasteLineLimitChoices.Contains(value)) SetProperty(ref pasteLineLimit, value); }
+    }
 
     /// <summary>Rows of the ⌄ branch quick list (default 10); the branch window always lists every branch.</summary>
     public int BranchQuickListLimit

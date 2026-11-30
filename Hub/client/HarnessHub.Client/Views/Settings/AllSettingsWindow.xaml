@@ -1244,6 +1244,22 @@
                                     <TextBlock Text="{Binding SendHint}" Style="{StaticResource Text.Caption}" Margin="0,-2,0,0" />
                                 </StackPanel>
                             </Border>
+                            <Border Style="{StaticResource Group}">
+                                <StackPanel DataContext="{Binding Settings}">
+                                    <CheckBox x:Name="AttachLongPastes" Style="{StaticResource ToggleSwitch}" Content="{loc:T Settings.AttachLongPastes}" IsChecked="{Binding AttachLongPastes}" />
+                                    <TextBlock Text="{loc:T Settings.AttachLongPastesHint}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,-2,0,8" />
+                                    <DockPanel IsEnabled="{Binding AttachLongPastes}" Margin="0,4,0,6">
+                                        <ComboBox DockPanel.Dock="Right" x:Name="PasteCharacterLimit" Style="{StaticResource Secondary.ComboBox}" Width="100"
+                                                  ItemsSource="{Binding PasteCharacterLimitChoices}" SelectedItem="{Binding PasteCharacterLimit}" AutomationProperties.Name="{loc:T Settings.PasteCharacterLimit}" />
+                                        <TextBlock Text="{loc:T Settings.PasteCharacterLimit}" Style="{StaticResource Text.Body}" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                    <DockPanel IsEnabled="{Binding AttachLongPastes}">
+                                        <ComboBox DockPanel.Dock="Right" x:Name="PasteLineLimit" Style="{StaticResource Secondary.ComboBox}" Width="100"
+                                                  ItemsSource="{Binding PasteLineLimitChoices}" SelectedItem="{Binding PasteLineLimit}" AutomationProperties.Name="{loc:T Settings.PasteLineLimit}" />
+                                        <TextBlock Text="{loc:T Settings.PasteLineLimit}" Style="{StaticResource Text.Body}" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                </StackPanel>
+                            </Border>
                             <!-- 会话分支快速列表 -->
                             <Border Style="{StaticResource Group}" BorderThickness="0">
                                 <DockPanel DataContext="{Binding Settings}">

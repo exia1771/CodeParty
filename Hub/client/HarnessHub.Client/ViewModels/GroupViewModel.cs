@@ -98,6 +98,11 @@ public sealed partial class GroupViewModel : ObservableObject
         this.channel = channel;
         clock = activityClock ?? TimeProvider.System;
         Thinking = new ThinkingIndicatorViewModel(activityClock);
+        Composer = new ComposerAttachmentsViewModel(text =>
+        {
+            Draft = string.IsNullOrEmpty(Draft) ? text : Draft + (Draft.EndsWith('\n') ? string.Empty : "\n") + text;
+            ComposerFocusRequested?.Invoke();
+        });
         sendCommand = new LocalCommand(() => Send(), () => CanSend && Composer.IsSendable && (!string.IsNullOrWhiteSpace(Draft) || Composer.HasReady));
         SendCommand = sendCommand;
         Composer.PropertyChanged += (_, changed) =>
@@ -2038,7 +2043,7 @@ public sealed partial class GroupViewModel : ObservableObject
     }
 
     /// <summary>Pictures and files waiting in this conversation's composer; sent with the next message.</summary>
-    public ComposerAttachmentsViewModel Composer { get; } = new();
+    public ComposerAttachmentsViewModel Composer { get; }
 
     private sealed record PendingThreadReply(MessageItemViewModel Target, string Text,
         IReadOnlyList<OutgoingAttachment> Outgoing, IReadOnlyList<MessageAttachmentViewModel> Shown,

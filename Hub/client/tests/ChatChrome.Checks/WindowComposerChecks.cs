@@ -999,6 +999,46 @@ internal static class WindowComposerChecks
             withText.SetText("固定文本");
             withText.SetData(DataFormats.Bitmap, Bitmap(Colors.Purple));
             Assert(ComposerAttachmentInput.PasteData(group.Composer, withText) == 0 && group.Composer.Items.Count == 2, "text paste must stay a text paste");
+            var pasteSettings = ComposerAttachmentInput.GetPasteSettings(composer)!;
+            Assert(pasteSettings is { AttachLongPastes: true, PasteCharacterLimit: 1000, PasteLineLimit: 50 }, "default paste settings not bound to composer");
+            DataObject TextData(string value) => new(DataFormats.UnicodeText, value);
+            var longText = new string('x', 998) + "\r\n末尾";
+            Assert(ComposerAttachmentInput.PasteData(group.Composer, TextData(new string('x', 1000)), pasteSettings) == 0,
+                "exact character threshold should remain ordinary text");
+            Assert(ComposerAttachmentInput.PasteData(group.Composer, TextData(string.Join("\r\n", Enumerable.Repeat("x", 50))), pasteSettings) == 0,
+                "CRLF was counted as two lines or exact threshold converted");
+            pasteSettings.AttachLongPastes = false;
+            Assert(ComposerAttachmentInput.PasteData(group.Composer, TextData(longText), pasteSettings) == 0, "disabled long paste still converted");
+            pasteSettings.AttachLongPastes = true;
+            pasteSettings.PasteCharacterLimit = 2000;
+            Assert(ComposerAttachmentInput.PasteData(group.Composer, TextData(longText), pasteSettings) == 0, "changed character limit was ignored");
+            pasteSettings.PasteCharacterLimit = 1000;
+            group.Draft = "请分析";
+            var pasteEvent = new DataObjectPastingEventArgs(TextData(longText), false, DataFormats.UnicodeText);
+            composer.RaiseEvent(pasteEvent);
+            Assert(pasteEvent.CommandCancelled, "oversized text did not become an attachment through the real WPF paste route");
+            WaitFor(() => group.Composer.Items.Count == 3 && group.Composer.Items[2].IsReady);
+            var textChip = group.Composer.Items[2];
+            Assert(textChip.IsPastedText && !textChip.IsImage && textChip.Name.EndsWith(".txt") && textChip.DetailText.Contains("1002")
+                && File.ReadAllBytes(textChip.FullPath!).SequenceEqual(System.Text.Encoding.UTF8.GetBytes(longText)) && group.Draft == "请分析",
+                "long pasted attachment was not losslessly staged as UTF-8 or changed the existing draft");
+            Drain();
+            var restore = Descendants<Button>(Containers(chips)[2]).Single(button => ReferenceEquals(button.Command, textChip.RestoreTextCommand));
+            Assert(restore.IsVisible && restore.IsEnabled, "restore-as-text action is not keyboard/UI accessible");
+            ((IInvokeProvider)new ButtonAutomationPeer(restore).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Assert(group.Composer.Items.Count == 2 && group.Draft == "请分析\n" + longText, "restore changed or lost the pasted text/draft");
+            group.Draft = string.Empty;
+            var manyLines = string.Join("\n", Enumerable.Repeat("x", 51));
+            Assert(ComposerAttachmentInput.PasteData(group.Composer, TextData(manyLines), pasteSettings) == 1, "line threshold failed to convert short text");
+            WaitFor(() => group.Composer.Items.Count == 3 && group.Composer.Items[2].IsReady);
+            group.Composer.Remove(group.Composer.Items[2]);
+            var signatureText = "GIF89a" + new string('x', 1000);
+            Assert(ComposerAttachmentInput.PasteData(group.Composer, TextData(signatureText), pasteSettings) == 1, "text beginning with image magic was not staged");
+            WaitFor(() => group.Composer.Items.Count == 3 && group.Composer.Items[2].IsReady);
+            Assert(!group.Composer.Items[2].IsImage && File.ReadAllText(group.Composer.Items[2].FullPath!) == signatureText,
+                "text starting with image magic was mistaken for binary image content");
+            group.Composer.Remove(group.Composer.Items[2]);
             var pngOnly = new DataObject();
             pngOnly.SetData("PNG", new MemoryStream(Picture(Colors.Goldenrod, Colors.Black)));
             Assert(ComposerAttachmentInput.PasteData(group.Composer, pngOnly) == 1, "a pasted picture must attach");
@@ -1012,6 +1052,8 @@ internal static class WindowComposerChecks
             WaitFor(() => group.Composer.Items.Count == 4 && !group.Composer.IsReading);
             Assert(group.Composer.Notice?.Contains("最多 4 个") == true, "the fifth item must be refused with a reason");
             var failed = group.Composer.Items[3];
+            Assert(ComposerAttachmentInput.PasteData(group.Composer, TextData(longText), pasteSettings) == 0,
+                "full attachment strip swallowed long text instead of falling back to normal paste");
             Assert(failed is { IsFailed: true } && failed.Error!.Contains("10 MB"), "oversized file must fail with the size limit");
             group.Draft = "看图";
             Drain();
@@ -1078,6 +1120,15 @@ internal static class WindowComposerChecks
             group.SendCommand.Execute(null);
             WaitFor(() => channel.Sent.Count == 2);
             Assert(channel.Sent[1] is { HasBody: false, Attachments.Count: 1 }, "picture-only message not sent as such");
+
+            group.Draft = "请阅读附件";
+            Assert(ComposerAttachmentInput.PasteData(group.Composer, TextData(manyLines), pasteSettings) == 1, "text paste did not create a sendable attachment");
+            WaitFor(() => group.Composer.HasReady);
+            group.SendCommand.Execute(null);
+            WaitFor(() => channel.Sent.Count == 3);
+            Assert(channel.Sent[2].Body == "请阅读附件" && channel.Carried[2].Single() is { IsImage: false, MediaType: "text/plain" } sentText
+                && Convert.FromBase64String(sentText.EncodeInline()).SequenceEqual(System.Text.Encoding.UTF8.GetBytes(manyLines)),
+                "text attachment did not travel through the ordinary send path with exact bytes");
 
             // Read-only conversations accept nothing.
             group.ApplyReadOnly(true, "只读的固定测试会话");

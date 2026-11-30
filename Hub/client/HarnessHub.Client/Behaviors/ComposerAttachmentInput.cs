@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.Localization;
 
@@ -14,7 +15,7 @@ namespace HarnessHub.Client.Behaviors;
 
 /// <summary>
 /// Gets pictures and files into a composer: Ctrl+V of a bitmap or copied files on the input box, and drag
-/// and drop anywhere on the conversation. Text paste is untouched (text on the clipboard always wins), and
+/// and drop anywhere on the conversation. Long text may become a restorable text attachment; ordinary text paste is untouched, and
 /// the resource tree's own @-mention drags pass through. The drop target shows <see cref="IsDragActiveProperty"/>
 /// so the view can draw a highlight. Keyboard: a focused chip is removed with Delete / Backspace.
 /// </summary>
@@ -29,6 +30,12 @@ public static class ComposerAttachmentInput
 
     public static void SetPasteTarget(DependencyObject element, ComposerAttachmentsViewModel? value) => element.SetValue(PasteTargetProperty, value);
 
+    public static readonly DependencyProperty PasteSettingsProperty = DependencyProperty.RegisterAttached(
+        "PasteSettings", typeof(SettingsViewModel), typeof(ComposerAttachmentInput), new PropertyMetadata(null));
+
+    public static SettingsViewModel? GetPasteSettings(DependencyObject element) => (SettingsViewModel?)element.GetValue(PasteSettingsProperty);
+    public static void SetPasteSettings(DependencyObject element, SettingsViewModel? value) => element.SetValue(PasteSettingsProperty, value);
+
     /// <summary>False while the conversation is read-only: nothing is attached, the drop shows "not allowed".</summary>
     public static readonly DependencyProperty CanAttachProperty = DependencyProperty.RegisterAttached(
         "CanAttach", typeof(bool), typeof(ComposerAttachmentInput), new FrameworkPropertyMetadata(true, FrameworkPropertyMetadataOptions.Inherits));
@@ -42,9 +49,11 @@ public static class ComposerAttachmentInput
         if (element is not TextBox box) return;
         CommandManager.RemovePreviewExecutedHandler(box, OnPreviewExecuted);
         CommandManager.RemovePreviewCanExecuteHandler(box, OnPreviewCanExecute);
+        DataObject.RemovePastingHandler(box, OnPasting);
         if (eventArgs.NewValue is null) return;
         CommandManager.AddPreviewExecutedHandler(box, OnPreviewExecuted);
         CommandManager.AddPreviewCanExecuteHandler(box, OnPreviewCanExecute);
+        DataObject.AddPastingHandler(box, OnPasting);
     }
 
     private static void OnPreviewCanExecute(object sender, CanExecuteRoutedEventArgs args)
@@ -64,14 +73,26 @@ public static class ComposerAttachmentInput
         if (args.Command != ApplicationCommands.Paste || sender is not TextBox box || !Accepts(box) || GetPasteTarget(box) is not { } target) return;
         var clip = ReadClipboard();
         if (clip.HasText || !clip.HasAttachable || clip.Data is null) return;
-        args.Handled = PasteData(target, clip.Data) > 0;
+        args.Handled = PasteData(target, clip.Data, GetPasteSettings(box)) > 0;
     }
 
-    /// <summary>Same as Ctrl+V on the composer; returns how many items were added (0 when the clipboard has text or nothing usable).</summary>
-    public static int PasteFromClipboard(ComposerAttachmentsViewModel target)
+    private static void OnPasting(object sender, DataObjectPastingEventArgs args)
+    {
+        if (args.IsDragDrop || sender is not TextBox box || !Accepts(box) || GetPasteTarget(box) is not { } target) return;
+        try
+        {
+            if ((args.DataObject.GetDataPresent(DataFormats.UnicodeText) || args.DataObject.GetDataPresent(DataFormats.Text))
+                && PasteData(target, args.DataObject, GetPasteSettings(box)) > 0)
+                args.CancelCommand();
+        }
+        catch (Exception exception) when (exception is ExternalException or COMException) { }
+    }
+
+    /// <summary>Same attachment rule as Ctrl+V on the composer; 0 leaves ordinary text paste to the editor.</summary>
+    public static int PasteFromClipboard(ComposerAttachmentsViewModel target, SettingsViewModel? settings = null)
     {
         var clip = ReadClipboard();
-        return clip.Data is null ? 0 : PasteData(target, clip.Data);
+        return clip.Data is null ? 0 : PasteData(target, clip.Data, settings);
     }
 
     private static bool Accepts(TextBox box) =>
@@ -203,9 +224,23 @@ public static class ComposerAttachmentInput
         }
     }
 
-    /// <summary>The paste rule on its own: text on the clipboard always pastes as text, otherwise pictures / files attach.</summary>
-    public static int PasteData(ComposerAttachmentsViewModel target, IDataObject data) =>
-        data.GetDataPresent(DataFormats.UnicodeText) || data.GetDataPresent(DataFormats.Text) ? 0 : Add(target, data);
+    /// <summary>Text takes precedence over other clipboard formats; large text can be staged as a file.</summary>
+    public static int PasteData(ComposerAttachmentsViewModel target, IDataObject data, SettingsViewModel? settings = null)
+    {
+        try
+        {
+            if (!data.GetDataPresent(DataFormats.UnicodeText) && !data.GetDataPresent(DataFormats.Text)) return Add(target, data);
+            if (settings?.AttachLongPastes == false) return 0;
+            var text = data.GetData(DataFormats.UnicodeText) as string ?? data.GetData(DataFormats.Text) as string;
+            if (string.IsNullOrEmpty(text)) return 0;
+            if (text.Length <= (settings?.PasteCharacterLimit ?? 1000) && ComposerAttachmentsViewModel.CountLines(text) <= (settings?.PasteLineLimit ?? 50)) return 0;
+            return target.AddPastedText(text) is not null ? 1 : 0;
+        }
+        catch (Exception exception) when (exception is ExternalException or COMException)
+        {
+            return 0; // The normal TextBox paste path may still succeed.
+        }
+    }
 
     /// <summary>Copied / dropped files first, then a dragged browser picture, then raw picture data.</summary>
     public static int Add(ComposerAttachmentsViewModel target, IDataObject data)

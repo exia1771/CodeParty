@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
 using System.Windows.Input;
 using System.Windows.Media;
 using HarnessHub.Client.Data;
@@ -33,7 +34,7 @@ public sealed class OutgoingAttachment
         Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
     }
 
-    internal OutgoingAttachment(ComposerAttachmentPayload snapshot)
+    internal OutgoingAttachment(ComposerAttachmentPayload snapshot, string? pastedText = null)
     {
         Name = snapshot.Name;
         MediaType = snapshot.MediaType;
@@ -41,6 +42,7 @@ public sealed class OutgoingAttachment
         ByteSize = snapshot.ByteSize;
         Sha256 = snapshot.Sha256;
         this.snapshot = snapshot;
+        PastedText = pastedText;
     }
 
     public string Name { get; }
@@ -48,6 +50,7 @@ public sealed class OutgoingAttachment
     public bool IsImage { get; }
     public long ByteSize { get; }
     internal string Sha256 { get; }
+    internal string? PastedText { get; }
 
     internal Stream OpenRead()
     {
@@ -92,12 +95,17 @@ public sealed class ComposerAttachmentViewModel : ObservableObject
     private ComposerAttachmentState state = ComposerAttachmentState.Reading;
     private ComposerAttachmentPayload? payload;
     private string? error;
+    private readonly int pastedLineCount;
 
-    internal ComposerAttachmentViewModel(string name, bool looksLikeImage, Action<ComposerAttachmentViewModel> remove)
+    internal ComposerAttachmentViewModel(string name, bool looksLikeImage, Action<ComposerAttachmentViewModel> remove,
+        string? pastedText = null, Action<ComposerAttachmentViewModel>? restore = null)
     {
         Name = name;
         IsImage = looksLikeImage;
+        PastedText = pastedText;
+        pastedLineCount = pastedText is null ? 0 : ComposerAttachmentsViewModel.CountLines(pastedText);
         RemoveCommand = new RelayCommand(() => remove(this));
+        RestoreTextCommand = new RelayCommand(() => restore?.Invoke(this), () => pastedText is not null && restore is not null);
         OpenCommand = new RelayCommand(() => WorkspaceIndex.OpenWithDefaultApp(payload!.Path), () => payload is not null);
         RevealCommand = new RelayCommand(() => WorkspaceIndex.RevealInExplorer(payload!.Path), () => payload is not null);
     }
@@ -108,6 +116,8 @@ public sealed class ComposerAttachmentViewModel : ObservableObject
     public bool IsImage { get; private set; }
 
     public bool IsFile => !IsImage;
+    internal string? PastedText { get; }
+    public bool IsPastedText => PastedText is not null;
 
     public ComposerAttachmentState State
     {
@@ -150,6 +160,7 @@ public sealed class ComposerAttachmentViewModel : ObservableObject
     {
         ComposerAttachmentState.Reading => Loc.T("Chat.0115"),
         ComposerAttachmentState.Failed => Error ?? Loc.T("Chat.0116"),
+        _ when PastedText is { } text => Loc.F("Chat.PastedTextDetail", text.Length, pastedLineCount),
         _ => payload is { Width: { } w, Height: { } h } ? $"{w} × {h} · {ComposerAttachmentReader.FormatSize(ByteSize)}" : ComposerAttachmentReader.FormatSize(ByteSize)
     };
 
@@ -168,6 +179,7 @@ public sealed class ComposerAttachmentViewModel : ObservableObject
     };
 
     public ICommand RemoveCommand { get; }
+    public ICommand RestoreTextCommand { get; }
 
     public ICommand OpenCommand { get; }
 
@@ -204,7 +216,7 @@ public sealed class ComposerAttachmentViewModel : ObservableObject
         Preview = payload.Thumbnail
     };
 
-    internal OutgoingAttachment ToOutgoing() => new(payload!);
+    internal OutgoingAttachment ToOutgoing() => new(payload!, PastedText);
 }
 
 /// <summary>
@@ -220,9 +232,11 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
     private string? notice;
     private NoticeKind noticeKind;
     private int maxCount = ComposerAttachmentReader.LegacyMaxCount;
+    private readonly Action<string>? restoreText;
 
-    public ComposerAttachmentsViewModel()
+    public ComposerAttachmentsViewModel(Action<string>? restoreText = null)
     {
+        this.restoreText = restoreText;
         Items.CollectionChanged += OnItemsChanged;
         ObserveLanguage(nameof(DropLimitText));
     }
@@ -345,6 +359,50 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
         return item;
     }
 
+    internal static int CountLines(string text)
+    {
+        if (text.Length == 0) return 0;
+        var lines = 1;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\r' || (text[i] == '\n' && (i == 0 || text[i - 1] != '\r'))) lines++;
+        }
+        return lines;
+    }
+
+    /// <summary>Stage a UTF-8 snapshot like any other attachment; never swallow text if attachment capacity is unavailable.</summary>
+    internal ComposerAttachmentViewModel? AddPastedText(string text)
+    {
+        if (restoreText is null || string.IsNullOrEmpty(text) || !HasRoom()) return null;
+        byte[] bytes;
+        try
+        {
+            var encoding = new UTF8Encoding(false, true);
+            if (encoding.GetByteCount(text) > ComposerAttachmentReader.MaxBytes) return null;
+            bytes = encoding.GetBytes(text);
+            // A pasted string can begin with ASCII image signature letters (e.g. "GIF89a" or "BM").
+            // A UTF-8 BOM protects such files from the shared bytes-first image classifier without changing decoded text.
+            if (ComposerAttachmentReader.Sniff(bytes) is not null)
+            {
+                if (bytes.LongLength + 3 > ComposerAttachmentReader.MaxBytes) return null;
+                bytes = [0xef, 0xbb, 0xbf, .. bytes];
+            }
+        }
+        catch (EncoderFallbackException) { return null; }
+        var name = Loc.T("Chat.PastedTextFileName") + ".txt";
+        var item = new ComposerAttachmentViewModel(name, false, Remove, text, RestorePastedText);
+        Items.Add(item);
+        _ = LoadAsync(item, ComposerAttachmentReader.RestageAsync(bytes, name));
+        return item;
+    }
+
+    private void RestorePastedText(ComposerAttachmentViewModel item)
+    {
+        if (!Items.Contains(item) || item.PastedText is not { } text || restoreText is null) return;
+        restoreText(text);
+        Remove(item);
+    }
+
     /// <summary>A bitmap from the clipboard (screenshots); it must already be frozen.</summary>
     public ComposerAttachmentViewModel? AddBitmap(System.Windows.Media.Imaging.BitmapSource frozen, string name)
     {
@@ -373,7 +431,7 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
     {
         foreach (var attachment in outgoing)
         {
-            var item = new ComposerAttachmentViewModel(attachment.Name, attachment.IsImage, Remove);
+            var item = new ComposerAttachmentViewModel(attachment.Name, attachment.IsImage, Remove, attachment.PastedText, RestorePastedText);
             Items.Add(item);
             _ = LoadAsync(item, attachment.RestoreAsync());
         }
