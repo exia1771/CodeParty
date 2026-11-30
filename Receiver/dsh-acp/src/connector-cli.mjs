@@ -20,10 +20,12 @@ function usage() {
 }
 
 function parseArgs(argv) {
-  const options = { config: null, logLevel: 'info' };
+  const options = { config: null, logLevel: 'info', cloneSourceConfig: null };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--config') options.config = argv[++index];
+    else if (arg === '--clone-source-config' && process.env.HARNESSHUB_CLONE_RECEIVER_INSTANCE_ID)
+      options.cloneSourceConfig = argv[++index];
     else if (arg === '--log-level') options.logLevel = argv[++index];
     else if (arg === '--help' || arg === '-h') {
       usage();
@@ -75,7 +77,7 @@ process.on('SIGINT', () => void shutdown('SIGINT'));
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
 try {
-  const config = await loadConfig(options.config);
+  const config = await loadConfig(options.config, process.env, { cloneSourceConfig: options.cloneSourceConfig });
   log.warn('experimental-integration', { integration: 'dsh-acp', feature: 'native-auto-review' });
   if (config.hub.mode === 'token') {
     connector = await createConnector({ config, log });

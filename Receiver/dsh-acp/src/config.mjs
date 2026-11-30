@@ -138,7 +138,7 @@ export function dshSection(raw, environment = process.env) {
   };
 }
 
-export async function loadConfig(file, environment = process.env) {
+export async function loadConfig(file, environment = process.env, { cloneSourceConfig = null } = {}) {
   let raw;
   try {
     raw = JSON.parse(await readFile(file, 'utf8'));
@@ -214,7 +214,8 @@ export async function loadConfig(file, environment = process.env) {
     throw error;
   }
 
-  const customEnv = await readRuntimeCustomEnv(file, {
+  // The clone inherits the instance's environment and uses the same secret metadata for redaction.
+  const customEnv = await readRuntimeCustomEnv(cloneSourceConfig ?? file, {
     declaredSecrets: [tokenEnv, credentialEnv, dshLaunch.apiKeyEnv, ...extensionSecretNames(extensions, [tokenEnv, credentialEnv])],
     env: environment,
   });

@@ -1,5 +1,9 @@
 // The DeepSeek Harness descriptor for the shared receiver connector.
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CloneSupervisor } from '../../common/clone-supervisor.mjs';
+import { extensionSecretNames } from '../../common/extensions.mjs';
 import { DshInsights, DshNativeRuntime } from './native/runtime.mjs';
 
 const manifest = async () => JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
@@ -57,6 +61,29 @@ export const DSH_HARNESS = Object.freeze({
     return model;
   },
   createRuntime: options => new DshNativeRuntime(options),
+  createCloneSupervisor({ config, instanceId }) {
+    if (!config.hub.token || !config.configFile) return null;
+
+    const { baseUrl, tokenEnv, credentialEnv, token } = config.hub;
+    return new CloneSupervisor({
+      hub: { base_url: baseUrl, token_env: tokenEnv, credential_env: credentialEnv },
+      source_receiver_instance_id: instanceId,
+      state_dir: path.join(config.stateDir, 'clone-supervisor'),
+      launch: {
+        command: process.execPath,
+        args: [fileURLToPath(new URL('./connector-cli.mjs', import.meta.url)), '--config', '{config}',
+          '--clone-source-config', config.configFile],
+        config_template: config.configFile,
+        passthrough_env: [config.dsh.apiKeyEnv, 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+          'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'NODE_USE_ENV_PROXY', 'NODE_EXTRA_CA_CERTS',
+          'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'HARNESSHUB_MANAGED_HUB_URL',
+          'HARNESSHUB_MEMORY_STATE_DIR', 'HARNESSHUB_UPDATE_STATE_DIR', 'XDG_STATE_HOME', 'LOCALAPPDATA',
+          ...extensionSecretNames(config.extensions ?? [], [tokenEnv, credentialEnv]),
+          ...(config.customEnv?.names ?? [])],
+        ready_timeout_ms: 120_000,
+      },
+    }, { sourceToken: token });
+  },
   runtimeOptions: config => ({ models: config.models, quotaBalanceUrl: config.quotas?.balanceUrl,
     quotaStaleAfterSeconds: config.quotas?.staleAfterSeconds, quotasEnabled: config.quotas?.enabled !== false }),
   createInsights: options => new DshInsights(options),

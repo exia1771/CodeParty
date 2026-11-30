@@ -200,7 +200,14 @@ export class CloneSupervisor {
     if (windowsNative && workspace && !windowsDrivePath(workspace))
       throw fail('WORKSPACE_UNSUPPORTED', 'Windows Codex needs a Windows drive workspace');
     config.hub = { base_url: this.config.hub.base_url, token_env: 'HARNESSHUB_TOKEN' };
-    delete config.native_follow;
+    if (native === config.dsh) {
+      // DSH follows providers through a separate overlay, while sessions use cloneHome.
+      for (const name of Object.keys(native.extra_env ?? {})) {
+        if (name.toUpperCase() === 'DSH_HOME') delete native.extra_env[name];
+      }
+    } else {
+      delete config.native_follow;
+    }
     native.home = cloneHome;
     native.workspace = workspace ?? path.join(windowsNative ? cloneHome : cloneDir, 'workspace');
     config.state_dir = cloneStateDir;
