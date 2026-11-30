@@ -8,7 +8,7 @@ import { createDesktopHttpAdapter, createDesktopSessionRegistry } from '../../sr
 import { createDesktopRpcDispatcher } from '../../src/desktop/rpc/index.mjs';
 
 export const IDENTITY = Object.freeze({
-  tenantId: 'tenant-synthetic',
+  tenantId: '55555555-5555-5555-5555-555555555555',
   clientId: '11111111-1111-1111-1111-111111111111',
 });
 
@@ -17,6 +17,8 @@ export function createSyntheticDesktopHttpHarness({
   maxBodyBytes,
   sessions = createDesktopSessionRegistry(),
   identity = IDENTITY,
+  getMeta: getMetaOverride,
+  getApplicationInfo: getApplicationInfoOverride,
 } = {}) {
   let currentIdentity = identity;
   const calls = [];
@@ -25,6 +27,9 @@ export function createSyntheticDesktopHttpHarness({
   function meta() {
     return {
       product_name: 'Code Party',
+      application_version: '0.2.0',
+      contract_version: '1.0',
+      server_time: '2026-01-01T00:00:00Z',
       entries: {
         updates: true,
         tool_help: true,
@@ -84,11 +89,13 @@ export function createSyntheticDesktopHttpHarness({
     authorize: () => currentIdentity,
     getMeta(context) {
       probeCalls.push({ kind: 'meta', context });
-      return meta();
+      return getMetaOverride === undefined ? meta() : getMetaOverride(context);
     },
     getApplicationInfo(context) {
       probeCalls.push({ kind: 'application', context });
-      return { product_name: 'Code Party', application_version: '0.2.0' };
+      return getApplicationInfoOverride === undefined
+        ? { product_name: 'Code Party', contract_version: '1.0' }
+        : getApplicationInfoOverride(context);
     },
     sessions,
     ...(maxBodyBytes === undefined ? {} : { maxBodyBytes }),

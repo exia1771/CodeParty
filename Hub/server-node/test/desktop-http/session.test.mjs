@@ -13,6 +13,15 @@ test('session identifiers are canonical UUIDs and invalid values are validation 
   assert.equal(parseDesktopSessionId(undefined), null);
   assert.equal(parseDesktopSessionId(null), null);
   assert.equal(parseDesktopSessionId(SESSION.toUpperCase()), SESSION);
+  // C# RequireSession uses Guid.TryParse, not the JSON Guid converter: whitespace and N/B/P work.
+  for (const value of [
+    `  ${SESSION}  `,
+    SESSION.replaceAll('-', ''),
+    `{${SESSION}}`,
+    `(${SESSION})`,
+  ]) {
+    assert.equal(parseDesktopSessionId(value), SESSION);
+  }
   for (const value of [
     '',
     'not-a-session',
@@ -21,7 +30,7 @@ test('session identifiers are canonical UUIDs and invalid values are validation 
   ]) {
     assert.throws(
       () => parseDesktopSessionId(value),
-      (error) => error.code === 'VALIDATION_ERROR' && error.details.field === 'desktop_session',
+      (error) => error.code === 'VALIDATION_ERROR' && error.details === null,
     );
   }
 });

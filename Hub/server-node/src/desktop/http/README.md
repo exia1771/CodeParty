@@ -45,17 +45,17 @@ const server = http.createServer(adapter.handleRequest);
 server.listen(0, '127.0.0.1');
 ```
 
-`authorize` 的返回值必须是 `{ tenantId: string, clientId: UUID, requestId?: string, ... }`；缺失/非法返回 401 `DESKTOP_UNAUTHORIZED`，发生在版本检查、body 读取和业务分发之前。上下文在 handler 中位于 `context.identity`，并展开为 `tenantId`/`clientId`；`authorize` 返回的其他字段会保留。
+`authorize` 的返回值必须是 `{ tenantId: UUID, clientId: UUID, requestId?: string, ... }`；两者均按 C# `Guid` 语义解析为非空 GUID（D/N/B/P 与首尾空白），缺失/非法/空 GUID 返回 401 `DESKTOP_UNAUTHORIZED`，发生在版本检查、body 读取和业务分发之前。上下文在 handler 中位于 `context.identity`，并展开为 `tenantId`/`clientId`；`authorize` 返回的其他字段会保留。
 
 ## 语义与边界
 
 - **版本**：`X-HarnessHub-Desktop-Version` 必须为 `1`；缺失/错误返回 `400 UNSUPPORTED_CONTRACT_VERSION`（与直接 worker 端一致）。认证先于版本检查。
 - **能力**：使用 `negotiateDesktopHeaders` 的 `effectiveCapabilities` 传给 dispatcher 和探测回调；不再把原始 opt-in 当成生效能力。
-- **请求体**：默认 `BUSINESS_LIMITS.commandBodyBytes`（64 MiB）；声明 `Content-Length` 超限立即 413，chunked body 在跨过限制时停止。测试可注入较小 `maxBodyBytes`。超出返回 `PAYLOAD_TOO_LARGE` 与 `details.limit_bytes`，不调用 dispatcher。
+- **请求体**：默认 `BUSINESS_LIMITS.commandBodyBytes`（64 MiB）；声明 `Content-Length` 超限立即 413，chunked body 在跨过限制时停止，保留连接可写以刷新 413 后关闭/排空。测试可注入较小 `maxBodyBytes`。超出返回 `PAYLOAD_TOO_LARGE` 与 `details.limit_bytes`，不调用 dispatcher。
 - **严格请求**：原始 body 原样交给 dispatcher 的 `strictParseJson`/DTO binder；adapter 不自行宽松解析。非 JSON、未知字段、参数错误由 dispatcher 返回 422。
 - **取消**：每个请求创建 `AbortSignal`，在 request abort、未完成 body 的 close、以及响应提前 close 时中止；dispatcher/handler 收到同一 signal。
-- **会话**：`touch` 创建/刷新，`renew` 刷新，`release` 删除；租约为 45 秒，`isActive/size/expire` 按访问惰性清理（没有后台计时器）。无效 session 头在任意桌面路径返回 422 `VALIDATION_ERROR`。前台分支报告仍属于业务 handler，不在 registry 内模拟。
-- **探测**：要求 `getMeta` 与 `getApplicationInfo`；没有默认假数据。meta 使用 `projectMetaCapabilities`，并按 C# `ResponseOptions` 在未协商 receiver group workflows 时移除 `receiver_endpoint_profiles`/`receiver_directory_verify`。
+- **会话**：`touch` 创建/刷新，`renew` 刷新，`release` 删除；租约为 45 秒，`isActive/size/expire` 按访问惰性清理（没有后台计时器）。session 头按 C# `Guid.TryParse` 语义解析（D/N/B/P 与首尾空白），空 GUID/非法值在任意桌面路径返回 422 `VALIDATION_ERROR`（无 `details.field`，与 `RequireSession` 一致）。前台分支报告仍属于业务 handler，不在 registry 内模拟。
+- **探测**：要求 `getMeta` 与 `getApplicationInfo`；没有默认假数据。provider 缺失、抛错、返回 null/非对象或缺 `MetaView` 必备字段（`product_name`/`application_version`/`contract_version`/`server_time`/`entries`/`limits`）或 `ApplicationInfo` 必备字段时返回 500，不输出缺字段的 200。meta 使用 `projectMetaCapabilities`，并按 C# `ResponseOptions` 在未协商 receiver group workflows 时移除 `receiver_endpoint_profiles`/`receiver_directory_verify`。
 - **响应**：成功返回业务 DTO；错误为 `{ request_id, error: { code, message, details, retryable } }`；`X-Request-Id`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、JSON content type 均由 adapter 设置。未预期异常 500 通用消息。
 - **不安装路由**：本模块只导出 request handler，不调用 `listen`；worker 负责 server/端口/TLS/上游认证。
 

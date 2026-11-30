@@ -13,11 +13,9 @@ import { DESKTOP_CONSTANTS, negotiateDesktopHeaders } from '../contracts/index.m
 import { projectMetaCapabilities } from '../rpc/projections.mjs';
 import { createRequestId, errorEnvelope, internalError } from '../rpc/errors.mjs';
 import { readRequestBody } from './body.mjs';
-import { createDesktopSessionRegistry, parseDesktopSessionId } from './session.mjs';
+import { createDesktopSessionRegistry, parseDesktopSessionId, tryParseGuid, EMPTY_GUID } from './session.mjs';
 
 const DESKTOP_PATH = DESKTOP_CONSTANTS.Path;
-const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const EMPTY_GUID = '00000000-0000-0000-0000-000000000000';
 
 function header(request, name) {
   const value = request.headers[name.toLowerCase()];
@@ -90,12 +88,12 @@ function methodNotAllowed(response, allow) {
 async function resolveIdentity(authorize, request, fallbackRequestId) {
   const identity = await authorize(request);
   if (identity === null || typeof identity !== 'object' || Array.isArray(identity)) throw unauthorized();
-  if (typeof identity.tenantId !== 'string' || identity.tenantId.length === 0) throw unauthorized();
-  if (
-    typeof identity.clientId !== 'string' ||
-    !GUID_RE.test(identity.clientId) ||
-    identity.clientId.toLowerCase() === EMPTY_GUID
-  ) {
+
+  // The trusted worker context carries `DesktopTenantContext.TenantId` and the installation
+  // client id as non-empty GUIDs. Normalize exactly like C# Guid values; malformed/empty fails 401.
+  const tenantId = tryParseGuid(identity.tenantId);
+  const clientId = tryParseGuid(identity.clientId);
+  if (tenantId === null || tenantId === EMPTY_GUID || clientId === null || clientId === EMPTY_GUID) {
     throw unauthorized();
   }
 
@@ -106,10 +104,43 @@ async function resolveIdentity(authorize, request, fallbackRequestId) {
 
   return Object.freeze({
     ...identity,
-    tenantId: identity.tenantId,
-    clientId: identity.clientId.toLowerCase(),
+    tenantId,
+    clientId,
     requestId,
   });
+}
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function invalidProbe(what) {
+  return new BusinessError(
+    BUSINESS_ERROR_CODES.InternalError,
+    `The desktop probe provider returned an invalid ${what} result.`,
+  );
+}
+
+function validateProbeMeta(meta) {
+  if (
+    !isObject(meta) ||
+    typeof meta.product_name !== 'string' ||
+    typeof meta.application_version !== 'string' ||
+    typeof meta.contract_version !== 'string' ||
+    typeof meta.server_time !== 'string' ||
+    !isObject(meta.entries) ||
+    !isObject(meta.limits)
+  ) {
+    throw invalidProbe('meta');
+  }
+  return meta;
+}
+
+function validateApplicationInfo(info) {
+  if (!isObject(info) || typeof info.product_name !== 'string' || typeof info.contract_version !== 'string') {
+    throw invalidProbe('application info');
+  }
+  return info;
 }
 
 function projectProbeMeta(meta, capabilities) {
@@ -217,11 +248,15 @@ export function createDesktopHttpAdapter({
       if (pathname === `${DESKTOP_PATH}/connection`) {
         if (method !== 'GET') return methodNotAllowed(response, 'GET');
         const [meta, applicationInfo] = await Promise.all([getMeta(context), getApplicationInfo(context)]);
-        const projectedMeta = projectProbeMeta(meta, capabilities);
+        const projectedMeta = projectProbeMeta(validateProbeMeta(meta), capabilities);
         return writeJson(
           response,
           200,
-          { meta: projectedMeta, application_info: applicationInfo, tenant_id: identity.tenantId },
+          {
+            meta: projectedMeta,
+            application_info: validateApplicationInfo(applicationInfo),
+            tenant_id: identity.tenantId,
+          },
           requestId,
         );
       }
@@ -262,7 +297,10 @@ export function createDesktopHttpAdapter({
         return;
       }
       if (error instanceof BusinessError) {
-        if (error.code === BUSINESS_ERROR_CODES.PayloadTooLarge) response.shouldKeepAlive = false;
+        if (error.code === BUSINESS_ERROR_CODES.PayloadTooLarge) {
+          response.shouldKeepAlive = false;
+          request.resume();
+        }
         if (!response.writableEnded) writeError(response, error, requestId);
         return;
       }

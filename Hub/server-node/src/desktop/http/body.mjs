@@ -29,7 +29,12 @@ export async function readRequestBody(request, limit) {
 
   const chunks = [];
   let total = 0;
-  for await (const chunk of request) {
+  // Do not let a limit failure destroy the underlying request stream before the adapter can
+  // flush the 413 response. Node's default async iterator uses destroyOnReturn: true.
+  const stream = typeof request.iterator === 'function'
+    ? request.iterator({ destroyOnReturn: false })
+    : request;
+  for await (const chunk of stream) {
     if (!Buffer.isBuffer(chunk)) throw Fail.validation('The request body is not valid contract JSON.');
     total += chunk.length;
     if (total > limit) throw payloadTooLarge(limit);

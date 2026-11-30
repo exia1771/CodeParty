@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { createDesktopHttpAdapter } from '../../src/desktop/http/index.mjs';
 import { IDENTITY, createSyntheticDesktopHttpHarness, desktopFetch } from './harness.mjs';
 
 const SESSION = '22222222-2222-2222-2222-222222222222';
@@ -28,15 +29,18 @@ test('unauthenticated requests fail before probe or RPC work', async () => {
 });
 
 test('an empty or malformed worker identity is rejected before probe', async () => {
-  await withHarness(
-    { identity: { tenantId: 'tenant-synthetic', clientId: '00000000-0000-0000-0000-000000000000' } },
-    async (harness, baseUrl) => {
+  for (const identity of [
+    { tenantId: 'tenant-synthetic', clientId: '11111111-1111-1111-1111-111111111111' },
+    { tenantId: IDENTITY.tenantId, clientId: '00000000-0000-0000-0000-000000000000' },
+    { tenantId: '', clientId: IDENTITY.clientId },
+  ]) {
+    await withHarness({ identity }, async (harness, baseUrl) => {
       const { response, json } = await desktopFetch(baseUrl, '/desktop/v1/connection');
       assert.equal(response.status, 401);
       assert.equal(json.error.code, 'DESKTOP_UNAUTHORIZED');
       assert.equal(harness.probeCalls.length, 0);
-    },
-  );
+    });
+  }
 });
 
 test('the protocol version is required after trusted identity resolution', async () => {
@@ -69,6 +73,33 @@ test('the worker identity context, not a forged client header, reaches the RPC h
   });
 });
 
+test('probe provider functions are mandatory and invalid results fail without a partial 200', async () => {
+  const dispatcher = { dispatchRaw: async () => ({ status: 200, body: {} }) };
+  assert.throws(
+    () => createDesktopHttpAdapter({ dispatcher, authorize: () => IDENTITY, getApplicationInfo: () => ({}) }),
+    /getMeta/,
+  );
+  assert.throws(
+    () => createDesktopHttpAdapter({ dispatcher, authorize: () => IDENTITY, getMeta: () => ({}) }),
+    /getApplicationInfo/,
+  );
+
+  await withHarness({ getMeta: () => ({}) }, async (harness, baseUrl) => {
+    const { response, json } = await desktopFetch(baseUrl, '/desktop/v1/connection');
+    assert.equal(response.status, 500);
+    assert.equal(json.error.code, 'INTERNAL_ERROR');
+    assert.equal(Object.hasOwn(json, 'meta'), false);
+    assert.equal(harness.probeCalls.length, 2);
+  });
+
+  await withHarness({ getApplicationInfo: () => undefined }, async (harness, baseUrl) => {
+    const { response, json } = await desktopFetch(baseUrl, '/desktop/v1/connection');
+    assert.equal(response.status, 500);
+    assert.equal(json.error.code, 'INTERNAL_ERROR');
+    assert.equal(Object.hasOwn(json, 'application_info'), false);
+  });
+});
+
 test('connection probe projects meta capabilities and returns tenant/application context', async () => {
   await withHarness({}, async (harness, baseUrl) => {
     const { response, json } = await desktopFetch(baseUrl, '/desktop/v1/connection', {
@@ -76,7 +107,7 @@ test('connection probe projects meta capabilities and returns tenant/application
     });
     assert.equal(response.status, 200);
     assert.equal(json.tenant_id, IDENTITY.tenantId);
-    assert.equal(json.application_info.application_version, '0.2.0');
+    assert.equal(json.application_info.contract_version, '1.0');
     assert.equal(json.meta.entries.receiver_model_service_tiers, true);
     assert.equal(json.meta.entries.tool_help, false);
     assert.equal(json.meta.entries.attachment_staging, false);
@@ -124,7 +155,7 @@ test('an invalid session header is rejected for every desktop route', async () =
     });
     assert.equal(result.response.status, 422);
     assert.equal(result.json.error.code, 'VALIDATION_ERROR');
-    assert.equal(result.json.error.details.field, 'desktop_session');
+    assert.equal(result.json.error.details, null);
     assert.equal(harness.calls.length, 0);
   });
 });

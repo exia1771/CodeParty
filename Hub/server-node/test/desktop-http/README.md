@@ -23,23 +23,23 @@ node --test test/desktop-http/*.test.mjs
 | 未认证/空 GUID 身份上下文在 probe、body 读取与 RPC 前返回 401 | `adapter.test.mjs` |
 | 缺失/错误版本返回 400 `UNSUPPORTED_CONTRACT_VERSION`，认证优先 | `adapter.test.mjs` |
 | worker 身份上下文优先于伪造的 Client-Id 头，并传入 handler | `adapter.test.mjs` |
-| `/connection` 返回 tenant、application info 与按 effective capability 裁剪的 meta | `adapter.test.mjs` |
+| tenant/client 必须是非空 GUID；`/connection` 返回 tenant、application info 与按 effective capability 裁剪的 meta；provider 缺失/坏返回 500 | `adapter.test.mjs` |
 | 未协商 group workflows 时移除 `receiver_endpoint_profiles`/`receiver_directory_verify` | `adapter.test.mjs` |
-| session renew/release 要求有效头、刷新/释放 presence；RPC 会 touch | `adapter.test.mjs`/`session.test.mjs` |
+| session renew/release 要求有效头（D/N/B/P/空白 Guid.TryParse 形式）、刷新/释放 presence；RPC 会 touch | `adapter.test.mjs`/`session.test.mjs` |
 | 无效 session 头在桌面路径返回 422 | `adapter.test.mjs` |
 | 已知/未知 service、未支持方法、坏 JSON、错误方法分别返回 404/422/405 | `adapter.test.mjs` |
-| 声明与 chunked body 上限；超限 413 且不 dispatch | `adapter.test.mjs`/`body.test.mjs` |
-| 事件循环中的客户端 abort 会中止 dispatcher signal | `adapter.test.mjs` |
+| 声明与真实 chunked body 上限；超限 413 且不 dispatch，服务器随后仍可用 | `adapter.test.mjs`/`body.test.mjs`/`limits.test.mjs` |
+| 客户端 abort 会中止 dispatcher signal；上传中 abort 不启动 handler 且服务器仍可用 | `adapter.test.mjs`/`limits.test.mjs` |
 | 45 秒租约 touch/renew/release/expire 与无效配置 | `session.test.mjs` |
 
-测试共 17 项。
+测试共 20 项。
 
 ## 合成数据
 
 `harness.mjs` 创建：
 
 - 最小 `createDesktopRpcDispatcher`，包含 `GetProjectsAsync` handler；
-- 固定的 `tenant-synthetic` / UUID client 身份；
+- 固定的非空 GUID tenant/client 身份；
 - 可替换的 `getMeta`/`getApplicationInfo` 与临时 session registry；
 - `127.0.0.1:0` 的真实 HTTP server 和 `fetch` 辅助函数。
 
