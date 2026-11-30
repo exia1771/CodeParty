@@ -11,7 +11,6 @@ export {
   enumOf,
   int32Binder,
   int64Binder,
-  jsonBinder,
   nullable,
   numberBinder,
   stringBinder,

@@ -30,6 +30,7 @@ function metaView() {
       receiver_endpoint_wait: true,
       receiver_browser_previews: true,
       receiver_web_drafts: true,
+      receiver_display_metadata: true,
       receiver_browser_preview_stream: true,
       unified_extensions: true,
       message_extension_mentions: true,
@@ -38,6 +39,7 @@ function metaView() {
       receiver_display_metadata: true,
       key_vault: true,
       key_vault_website_accounts: true,
+      attachment_staging: true,
     },
     limits: {
       staged_attachments_per_message: 4,

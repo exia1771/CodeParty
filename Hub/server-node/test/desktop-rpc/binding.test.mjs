@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { RawJsonNumber } from '../../src/contracts/json.mjs';
 import {
   arrayOf,
   bindArguments,
@@ -10,7 +11,6 @@ import {
   enumOf,
   int32Binder,
   int64Binder,
-  jsonBinder,
   nullable,
   numberBinder,
   stringBinder,
@@ -55,7 +55,8 @@ test('primitive binders enforce strict JSON types and ranges', () => {
   assert.throws(() => numberBinder(Number.NaN, 'n'));
   assert.equal(timestampBinder('2026-01-01T00:00:00Z', 't'), '2026-01-01T00:00:00Z');
   assert.throws(() => timestampBinder('2026-01-01', 't'));
-  assert.deepEqual(jsonBinder({ any: [1, true, null] }, 'j'), { any: [1, true, null] });
+  assert.equal(numberBinder(new RawJsonNumber('1.5'), 'n'), 1.5);
+  assert.throws(() => numberBinder(new RawJsonNumber('1e309'), 'n'));
 });
 
 test('array, nullable and enum binders compose', () => {
@@ -200,4 +201,22 @@ test('the supported primitive list includes every non-DTO desktop parameter type
   assert.ok(SUPPORTED_PARAMETER_TYPES.includes('System.Int64'));
   assert.ok(SUPPORTED_PARAMETER_TYPES.includes('System.Nullable`1[System.Guid]'));
   assert.ok(SUPPORTED_PARAMETER_TYPES.includes('System.Collections.Generic.IReadOnlyList`1[System.Guid]'));
+  assert.equal(SUPPORTED_PARAMETER_TYPES.includes('System.Decimal'), false);
+  assert.equal(SUPPORTED_PARAMETER_TYPES.includes('System.Text.Json.JsonElement'), false);
+});
+
+test('unsafe numeric types are rejected instead of being silently materialized', () => {
+  for (const type of ['System.Decimal', 'System.Text.Json.JsonElement']) {
+    const method = {
+      name: 'SyntheticUnsupported',
+      parameters: [
+        { name: 'value', clrType: type, cancellation: false, allowsNull: false, position: 0 },
+        { name: 'cancellationToken', clrType: 'System.Threading.CancellationToken', cancellation: true, allowsNull: false, position: 1 },
+      ],
+    };
+    assert.throws(
+      () => bindArguments(method, [1], { binders: createBinderRegistry(), cancellationToken: TOKEN }),
+      (error) => error.code === 'UNSUPPORTED_CAPABILITY' && error.details.type === type,
+    );
+  }
 });

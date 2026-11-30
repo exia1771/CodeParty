@@ -12,7 +12,6 @@
 import { MESSAGE_RECEIPT_CONSTANTS } from '../contracts/index.mjs';
 
 const META_FIELDS_BY_CAPABILITY = Object.freeze({
-  updates: ['updates'],
   receiver_model_service_tiers: ['receiver_model_service_tiers'],
   receiver_native_model_defaults: ['receiver_native_model_defaults'],
   receiver_background_task_history: ['receiver_background_task_history'],
@@ -28,6 +27,7 @@ const META_FIELDS_BY_CAPABILITY = Object.freeze({
   receiver_display_metadata: ['receiver_display_metadata'],
   key_vault: ['key_vault'],
   key_vault_website_accounts: ['key_vault_website_accounts'],
+  attachment_staging: ['attachment_staging'],
 });
 
 const ATTACHMENT_LIMITS = Object.freeze([
@@ -49,6 +49,9 @@ export function projectMetaCapabilities(result, capabilities = {}) {
   const projected = { ...result };
   if (projected.entries !== null && typeof projected.entries === 'object' && !Array.isArray(projected.entries)) {
     projected.entries = { ...projected.entries };
+    // C# DesktopMeta only sets updates=true when the header is effective; otherwise the business
+    // baseline value is preserved (it is not treated as an ordinary disabled capability).
+    if (capabilities.updates === true) projected.entries.updates = true;
     for (const [capability, fields] of Object.entries(META_FIELDS_BY_CAPABILITY)) {
       if (capabilities[capability] === true) continue;
       for (const field of fields) {
@@ -96,9 +99,13 @@ export function projectMessageReceipts(result, { capabilities = {}, kind = 'mess
     data: result.data,
     client_message_ids: result.clientMessageIds ?? {},
   };
+  // C# includes history cards without conversation_features but strips member/step fields.
+  // This slice does not implement that InteractionView projection, so it omits the cards rather
+  // than leaking fields the old client would not receive.
   if (
     kind === 'message_page' &&
     capabilities.history_cards === true &&
+    capabilities.conversation_features === true &&
     result.historyCards !== undefined &&
     result.historyCards !== null
   ) {

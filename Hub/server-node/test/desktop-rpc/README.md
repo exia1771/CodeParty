@@ -39,11 +39,14 @@ node --test test/desktop-rpc/*.test.mjs
 | 取消令牌按反射位置注入，void Task 输出 `{}` | `dispatcher.test.mjs` |
 | 未注册/未迁移方法明确失败，无任意方法执行 | `dispatcher.test.mjs` |
 | 业务错误保留 code/message/details/status；未预期错误 500 且不泄漏 | `dispatcher.test.mjs` |
-| `meta` 能力字段/attachment limits 按 effective capabilities 裁剪且不修改输入 | `projections.test.mjs` |
+| `meta` 每个能力字段、updates 基线语义、attachment staging 字段与 limits 按 effective capabilities 裁剪且不修改输入 | `projections.test.mjs` |
+| history cards 同时要求 receipts/history/conversation_features，未实现裁剪时省略而非泄漏 | `projections.test.mjs` |
+| Decimal/JsonElement 明确不支持，Double 原始数值边界固定 | `binding.test.mjs` |
+| 非 void undefined 返回 500；合法 nullable null 成功；void Task 始终 `{}` | `dispatcher.test.mjs` |
 | 消息回执只在生效时包装；history cards 需 page + receipts + history 生效 | `projections.test.mjs` |
 | 合成 DTO handler 端到端分发 | `wiring.test.mjs` |
 
-测试共 30 项。
+测试共 34 项。
 
 ## 未覆盖 / 后续接线
 

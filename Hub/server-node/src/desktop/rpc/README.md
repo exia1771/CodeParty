@@ -76,18 +76,18 @@ const result = await dispatcher.dispatchRaw('admin', rawText, {
 
 `SUPPORTED_PARAMETER_TYPES` 是唯二无需 DTO 定义即可绑定的类型集合：
 
-- `System.Guid`、`System.String`、`System.Boolean`、`System.Int32`、`System.Int64`、`System.Double`、`System.Decimal`（按安全 JSON number 处理）；
-- `System.Text.Json.JsonElement`（任意 JSON 值）；
+- `System.Guid`、`System.String`、`System.Boolean`、`System.Int32`、`System.Int64`、`System.Double`；
 - `IReadOnlyList<Guid>`、`IReadOnlyList<String>`；
 - 对应的 `Guid?`、`Int64?`、`Boolean?`。
 
-复杂契约 DTO 必须由调用方用 `defineDto` 注册精确字段；未注册类型返回 `UNSUPPORTED_CAPABILITY`，不会接受任意对象。`int64` 超出 `Number.MAX_SAFE_INTEGER` 会被拒绝，避免静默精度损失；原始 JSON 的 `1.0`/`1e0` 不能绑定整数（与 `System.Text.Json` 一致），解析为对象的调用则由调用方保证数字形态。UUID 仅接受 `D` 形式（可大写）并归一化为小写；`N/B/P` 与 `System.Text.Json` 一样拒绝。
+`System.Decimal` 与 `System.Text.Json.JsonElement` **不在支持列表**：前者无法用 JS `Number` 保持定点精度，后者会丢失原始数字词素/大整数；当前明确返回 `UNSUPPORTED_CAPABILITY`，待精确定点/原始 JSON 表示接入后再支持。复杂契约 DTO 必须由调用方用 `defineDto` 注册精确字段，未注册类型同样明确拒绝。`int64` 超出 `Number.MAX_SAFE_INTEGER` 会被拒绝，避免静默精度损失；原始 JSON 的 `1.0`/`1e0` 不能绑定整数（与 `System.Text.Json` 一致），解析为对象的调用则由调用方保证数字形态。UUID 仅接受 `D` 形式（可大写）并归一化为小写；`N/B/P` 与 `System.Text.Json` 一样拒绝。
 
 DTO binder 拒绝未知字段、缺失必填字段、必填 null 与类型不匹配；可选字段省略时保持省略。测试中的 DTO 是合成定义，不代表已迁移该业务 DTO。
 
 ## 错误与响应
 
-- 成功：HTTP 200，body 为业务 DTO 本身（不额外包 `{data}`）。
+- 成功：HTTP 200，body 为业务 DTO 本身（不额外包 `{data}`）；合法 nullable 结果可以是 `null`。
+- 非 void handler 返回 `undefined` 视为接线错误，返回通用 500，不能以 200 缺失结果伪装完成；void `Task` 始终输出 `{}`，与 C# 相同。
 - 错误：`{ request_id, error: { code, message, details, retryable } }`，状态由 `BusinessErrorStatus` 映射（如 `NOT_FOUND=404`、`VALIDATION_ERROR=422`、`UNSUPPORTED_CAPABILITY=422`、`INTERNAL_ERROR=500`）。
 - 未知 service：`404 NOT_FOUND`；不在 allowlist 的方法：`422 UNSUPPORTED_CAPABILITY`；在 allowlist 但没有注册 handler：`422 UNSUPPORTED_CAPABILITY` 且消息明确 `not implemented`。
 - 未预期异常只返回通用 500，不泄漏堆栈/原始消息；可选 `onInternalError` 仅用于本地诊断。
@@ -95,8 +95,8 @@ DTO binder 拒绝未知字段、缺失必填字段、必填 null 与类型不匹
 
 ## 能力输出
 
-- `meta`：按 effective capabilities 清除 `MetaEntriesView` 能力字段；`attachment_staging` 未生效时把四个 staging limit 置 0。
-- `message` / `message_page`：`message_receipts` 生效时包装 `desktop_receipt_version`、`data`、`client_message_ids`；仅 `message_page` 且在 `history_cards` 生效时附加 `history_cards`。
+- `meta`：按 effective capabilities 清除 `MetaEntriesView` 能力字段；`attachment_staging` 未生效时同时清 `entries.attachment_staging` 并把四个 staging limit 置 0。`updates` 按 C# 特殊处理：effective header 时置 true，header 缺失/无效时保留业务基线，不按普通关闭能力清 false。
+- `message` / `message_page`：`message_receipts` 生效时包装 `desktop_receipt_version`、`data`、`client_message_ids`；仅 `message_page` 且在 `history_cards` 与 `conversation_features` 都生效时附加 `history_cards`。C# 在 conversation_features 缺失时仍返回裁剪后的 history cards；本切片尚未实现 `InteractionView` 的裁剪，因此选择**省略**而不是泄漏未裁剪字段，需精确 history cards 的 handler 暂不接线。
 - 其他 C# 响应投影（分支工作区、模型设置、后台任务详情、接收端组字段、决策规则、Key Vault 网站字段等）**未实现**，handler 必须显式提供 `project`，否则不要接线。
 
 ## 来源与更新

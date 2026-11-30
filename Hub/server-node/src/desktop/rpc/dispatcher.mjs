@@ -159,7 +159,13 @@ export function createDesktopRpcDispatcher({ handlers, binders = createBinderReg
       });
 
       let result = await handler.handle(boundArguments, handlerContext);
-      if (result === undefined && method.isVoidTask) result = {};
+      if (method.isVoidTask) {
+        // C# always returns an empty object for Task (void), regardless of the implementation's
+        // return value; a nullable Task<T?> result of null is still a legitimate JSON null.
+        result = {};
+      } else if (result === undefined) {
+        throw new Error('Desktop handler returned no result for a non-void method.');
+      }
 
       if (typeof handler.response === 'function') {
         result = await handler.response(result, handlerContext);

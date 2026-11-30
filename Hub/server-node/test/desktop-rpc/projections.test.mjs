@@ -16,8 +16,14 @@ function meta() {
       tool_help: true,
       model_mcp_surface: true,
       receiver_model_service_tiers: true,
+      receiver_native_model_defaults: true,
+      receiver_background_task_history: true,
+      receiver_background_task_details: true,
+      receiver_background_task_targets: true,
+      receiver_display_metadata: true,
       receiver_browser_previews: true,
       receiver_web_drafts: true,
+      receiver_browser_preview_stream: true,
       friend_clones: true,
       interaction_forms: true,
       receiver_usage_ledger: true,
@@ -27,6 +33,7 @@ function meta() {
       message_extension_mentions: true,
       key_vault: true,
       key_vault_website_accounts: true,
+      attachment_staging: true,
     },
     limits: {
       staged_attachments_per_message: 4,
@@ -67,9 +74,51 @@ test('meta projection clears only unavailable capability fields without mutating
   assert.equal(projected.entries.message_extension_mentions, false);
   assert.equal(projected.entries.key_vault, true);
   assert.equal(projected.entries.key_vault_website_accounts, false);
+  assert.equal(projected.entries.attachment_staging, true);
+  assert.equal(projected.entries.updates, true);
   assert.equal(projected.limits.staged_attachments_per_message, 4);
   assert.equal(projected.limits.page_max, 50);
   assert.deepEqual(original, snapshot);
+});
+
+test('every DesktopMeta capability clears exactly its documented fields', () => {
+  const cases = {
+    receiver_model_service_tiers: ['receiver_model_service_tiers'],
+    receiver_native_model_defaults: ['receiver_native_model_defaults'],
+    receiver_background_task_history: ['receiver_background_task_history'],
+    receiver_background_task_details: ['receiver_background_task_details'],
+    receiver_background_task_targets: ['receiver_background_task_targets'],
+    conversation_features: ['friend_clones', 'interaction_forms', 'receiver_usage_ledger'],
+    receiver_directory_v2: ['receiver_directory_absolute', 'receiver_endpoint_wait'],
+    browser_previews: ['receiver_browser_previews', 'receiver_web_drafts'],
+    browser_preview_stream: ['receiver_browser_preview_stream'],
+    unified_extensions: ['unified_extensions', 'message_extension_mentions'],
+    tool_help: ['tool_help'],
+    model_mcp_surface: ['model_mcp_surface'],
+    receiver_display_metadata: ['receiver_display_metadata'],
+    key_vault: ['key_vault'],
+    key_vault_website_accounts: ['key_vault_website_accounts'],
+  };
+  const allCapabilities = Object.fromEntries(
+    [...Object.keys(cases), 'updates', 'attachment_staging'].map((capability) => [capability, true]),
+  );
+
+  for (const [capability, fields] of Object.entries(cases)) {
+    const projected = projectMetaCapabilities(meta(), { ...allCapabilities, [capability]: false });
+    for (const field of fields) assert.equal(projected.entries[field], false, `${capability} -> ${field}`);
+    for (const field of Object.values(cases).flat()) {
+      if (!fields.includes(field)) assert.equal(projected.entries[field], true, `${capability} leaves ${field}`);
+    }
+  }
+});
+
+test('updates follows C#: effective header forces true, absence preserves the business baseline', () => {
+  const baselineTrue = { ...meta(), entries: { ...meta().entries, updates: true } };
+  assert.equal(projectMetaCapabilities(baselineTrue, {}).entries.updates, true);
+
+  const baselineFalse = { ...meta(), entries: { ...meta().entries, updates: false } };
+  assert.equal(projectMetaCapabilities(baselineFalse, {}).entries.updates, false);
+  assert.equal(projectMetaCapabilities(baselineFalse, { updates: true }).entries.updates, true);
 });
 
 test('attachment staging absence zeroes the four limits but leaves unrelated limits', () => {
@@ -83,6 +132,7 @@ test('attachment staging absence zeroes the four limits but leaves unrelated lim
     },
     { staged_attachments_per_message: 0, staged_attachment_bytes: 0, staged_total_bytes: 0, attachment_upload_ttl_seconds: 0 },
   );
+  assert.equal(projected.entries.attachment_staging, false);
   assert.equal(projected.limits.page_max, 50);
 
   const enabled = projectMetaCapabilities(meta(), { attachment_staging: true });
@@ -117,10 +167,16 @@ test('history cards require a page, receipts, history capability and a non-null 
   };
 
   const both = projectMessageReceipts(page, {
-    capabilities: { message_receipts: true, history_cards: true },
+    capabilities: { message_receipts: true, history_cards: true, conversation_features: true },
     kind: 'message_page',
   });
   assert.deepEqual(both.history_cards, page.historyCards);
+
+  const withoutConversationFeatures = projectMessageReceipts(page, {
+    capabilities: { message_receipts: true, history_cards: true },
+    kind: 'message_page',
+  });
+  assert.equal(Object.hasOwn(withoutConversationFeatures, 'history_cards'), false);
 
   const receiptsOnly = projectMessageReceipts(page, {
     capabilities: { message_receipts: true },
@@ -129,14 +185,14 @@ test('history cards require a page, receipts, history capability and a non-null 
   assert.equal(Object.hasOwn(receiptsOnly, 'history_cards'), false);
 
   const single = projectMessageReceipts(page, {
-    capabilities: { message_receipts: true, history_cards: true },
+    capabilities: { message_receipts: true, history_cards: true, conversation_features: true },
     kind: 'message',
   });
   assert.equal(Object.hasOwn(single, 'history_cards'), false);
 
   const nullCards = projectMessageReceipts(
     { data: page.data, clientMessageIds: {}, historyCards: null },
-    { capabilities: { message_receipts: true, history_cards: true }, kind: 'message_page' },
+    { capabilities: { message_receipts: true, history_cards: true, conversation_features: true }, kind: 'message_page' },
   );
   assert.equal(Object.hasOwn(nullCards, 'history_cards'), false);
 

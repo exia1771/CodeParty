@@ -85,25 +85,6 @@ export function timestampBinder(value, path) {
   return value;
 }
 
-function materializeJson(value) {
-  if (value instanceof RawJsonNumber) {
-    const number = Number(value.lexeme);
-    if (!Number.isFinite(number)) throw new Error('JSON number is not finite.');
-    return number;
-  }
-  if (Array.isArray(value)) return value.map(materializeJson);
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, materializeJson(child)]));
-  }
-  return value;
-}
-
-/** Bind any JSON value, rejecting JavaScript `undefined`. Raw number tokens become numbers. */
-export function jsonBinder(value, path) {
-  if (value === undefined) throw typeError('valid JSON', path);
-  return materializeJson(value);
-}
-
 /** Build an array binder; `maxLength` mirrors bounded contract lists when specified. */
 export function arrayOf(itemBinder, { maxLength = null } = {}) {
   const bindItem = toBinder(itemBinder);
@@ -202,8 +183,6 @@ const BASE_BINDERS = Object.freeze({
   'System.Int32': int32Binder,
   'System.Int64': int64Binder,
   'System.Double': numberBinder,
-  'System.Decimal': numberBinder,
-  'System.Text.Json.JsonElement': jsonBinder,
   'System.Collections.Generic.IReadOnlyList`1[System.Guid]': arrayOf(uuidBinder),
   'System.Collections.Generic.IReadOnlyList`1[System.String]': arrayOf(stringBinder),
   'System.Nullable`1[System.Guid]': uuidBinder,

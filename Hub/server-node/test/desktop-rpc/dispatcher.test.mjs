@@ -9,7 +9,11 @@ const PROJECT = SYNTHETIC_IDS.PROJECT_ID;
 const MESSAGE = SYNTHETIC_IDS.MESSAGE_ID;
 const PAGE_MESSAGE = SYNTHETIC_IDS.PAGE_MESSAGE_ID;
 const CTX = Object.freeze({ requestId: 'req-synthetic' });
-const RECEIPTS = Object.freeze({ message_receipts: true, history_cards: true });
+const RECEIPTS = Object.freeze({
+  message_receipts: true,
+  history_cards: true,
+  conversation_features: true,
+});
 
 function call(method, args = []) {
   return { method, arguments: args };
@@ -137,6 +141,12 @@ test('message pages include history cards only when receipts and history cards a
   assert.equal(receiptsOnly.body.desktop_receipt_version, '1');
   assert.equal(Object.hasOwn(receiptsOnly.body, 'history_cards'), false);
 
+  const withoutConversationFeatures = await harness.dispatcher.dispatch('queries', pageCall, {
+    ...CTX,
+    capabilities: { message_receipts: true, history_cards: true },
+  });
+  assert.equal(Object.hasOwn(withoutConversationFeatures.body, 'history_cards'), false);
+
   const withoutReceipts = await harness.dispatcher.dispatch('queries', pageCall, { ...CTX, capabilities: {} });
   assert.equal(withoutReceipts.body.items[0].message_id, PAGE_MESSAGE);
   assert.equal(withoutReceipts.body.desktop_receipt_version, undefined);
@@ -155,6 +165,7 @@ test('meta results clear capability fields and attachment limits by effective ca
   assert.equal(result.body.entries.tool_help, false);
   assert.equal(result.body.entries.model_mcp_surface, false);
   assert.equal(result.body.entries.receiver_model_service_tiers, false);
+  assert.equal(result.body.entries.attachment_staging, false);
   assert.equal(result.body.limits.staged_attachments_per_message, 0);
   assert.equal(result.body.limits.staged_total_bytes, 0);
   assert.equal(result.body.limits.page_max, 50);
@@ -288,6 +299,49 @@ test('custom response projections receive effective capabilities and handler con
   );
   assert.equal(result.status, 200);
   assert.deepEqual(result.body, { effective_tool_help: true, result: { hit: true } });
+});
+
+test('non-void undefined fails, legal null succeeds, and void Task always returns {}', async () => {
+  const undefinedResult = await createDesktopRpcDispatcher({
+    handlers: [{
+      service: 'queries',
+      methodKey: 'GetProjectsAsync(System.Boolean)',
+      handle() {
+        return undefined;
+      },
+    }],
+  }).dispatch('queries', call('GetProjectsAsync(System.Boolean)', [false]), CTX);
+  assert.equal(undefinedResult.status, 500);
+  assert.equal(undefinedResult.body.error.code, 'INTERNAL_ERROR');
+  assert.equal(undefinedResult.body.error.message, 'An unexpected server error occurred.');
+
+  const nullResult = await createDesktopRpcDispatcher({
+    handlers: [{
+      service: 'queries',
+      methodKey: 'GetProjectsAsync(System.Boolean)',
+      handle() {
+        return null;
+      },
+    }],
+  }).dispatch('queries', call('GetProjectsAsync(System.Boolean)', [false]), CTX);
+  assert.equal(nullResult.status, 200);
+  assert.equal(nullResult.body, null);
+
+  const voidResult = await createDesktopRpcDispatcher({
+    handlers: [{
+      service: 'admin',
+      methodKey: 'SetForegroundBranchesAsync(System.Guid,System.Collections.Generic.IReadOnlyList`1[System.Guid])',
+      handle() {
+        return { ignored: true };
+      },
+    }],
+  }).dispatch(
+    'admin',
+    call('SetForegroundBranchesAsync(System.Guid,System.Collections.Generic.IReadOnlyList`1[System.Guid])', [PROJECT, []]),
+    CTX,
+  );
+  assert.equal(voidResult.status, 200);
+  assert.deepEqual(voidResult.body, {});
 });
 
 test('business errors keep code/details/status and unexpected errors become a generic 500', async () => {
