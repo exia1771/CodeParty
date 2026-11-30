@@ -68,6 +68,15 @@ test('access tab stacks credentials on the left and custom env on the right, col
   assert.match(css, /@container \(max-width: 360px\)\s*\{[\s\S]*?\.custom-env-row-main > \.btn-icon\s*\{\s*grid-column:\s*2;\s*grid-row:\s*1;[\s\S]*?\.custom-env-row-main > \.segmented\s*\{\s*grid-column:\s*1 \/ -1;\s*grid-row:\s*2;/);
 });
 
+test('aurora background spans the full shell height instead of clipping at a fixed viewport edge', async () => {
+  const app = await read('App.tsx');
+  const css = await read('styles.css');
+  assert.match(app, /<div class="shell">\s*<div class="aurora"/);
+  assert.match(css, /\.shell\s*\{[^}]*position:\s*relative;[^}]*min-height:\s*100vh/s);
+  assert.match(css, /\.aurora\s*\{\s*position:\s*absolute;\s*inset:\s*0;\s*overflow:\s*hidden;[^}]*z-index:\s*0/s);
+  assert.doesNotMatch(css, /\.aurora\s*\{[^}]*position:\s*fixed/s);
+});
+
 
 test('program updates is a global sidebar entry, not a per-instance tab', async () => {
   const store = await read('store.ts');

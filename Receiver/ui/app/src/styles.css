@@ -108,8 +108,9 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { height: 100%; }
+html { min-height: 100%; }
 body {
+  min-height: 100vh;
   margin: 0;
   background: var(--bg);
   color: var(--ink);
@@ -136,7 +137,7 @@ a { color: var(--accent-ink); }
   min-height: 100vh;
   padding: 14px;
 }
-.aurora { position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
+.aurora { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
 .aurora span {
   position: absolute; border-radius: 50%; filter: blur(80px); opacity: var(--aurora-opacity);
   animation: drift 38s var(--ease) infinite alternate;
