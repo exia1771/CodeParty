@@ -32,11 +32,13 @@ node test/desktop-contracts/generate-desktop-contracts.mjs --check
 | admin 已退役任务会话方法、commands 非三项方法、resources `SyncAsync` 不在 allowlist | `IsDesktopMethod` 与 `DesktopTransportTests` |
 | 协议路径、版本、契约版本、会话/客户端/全部 opt-in 头常量准确 | `DesktopProtocol`、`DesktopMessageReceipts`、`AttachmentUploadProtocol` |
 | 24 个协商头的版本、能力位与响应裁剪分组可追溯，且引用真实 `MetaEntriesView` 字段 | `DesktopEndpointExtensions.DesktopMeta/ResponseOptions` |
-| 版本缺失/错误、opt-in 缺失/错误、大小写头名的纯协商结果 | `negotiateDesktopHeaders` 与 C# 头比较逻辑 |
+| 版本缺失/错误、opt-in 缺失/错误、大小写头名、`declared` 与 `effective` 分离 | `negotiateDesktopHeaders` 与 C# 头比较/版本门槛 |
+| 仅 history cards、两者同时、receipts only、版本不支持时的生效结果 | `history_cards.requires` 与 C# 消息回执依赖 |
+| client ID 的直连测试/多租户网关/注册端点/worker 情境要求 | `TenantGateway.ClientId`、注册一致性校验、`Program.cs` worker 校验 |
 | 服务/方法/参数/返回值描述符递归冻结，无 handler/route/endpoint 字段 | 本工作包的非目标约束 |
 | 已提交 `constants.mjs`/`methods.mjs` 与生成器逐字节一致，fixture 哈希/来源提交一致 | `generate-desktop-contracts.mjs`、`fixtures/capture.json` |
 
-测试共 22 项；`verify-desktop-contracts.mjs` 额外提供可重复的独立校验程序（6 服务 / 155 方法 /
+测试共 24 项；`verify-desktop-contracts.mjs` 额外提供可重复的独立校验程序（6 服务 / 155 方法 /
 48 排除 / 3+24 头 / 77 能力字段）。
 
 ## fixtures 来源

@@ -33,7 +33,7 @@ test('core protocol values mirror the reflected C# constants', () => {
     [
       ['protocol_version', 'X-HarnessHub-Desktop-Version', 'required'],
       ['session', 'X-HarnessHub-Desktop-Session', 'optional'],
-      ['client_id', 'X-HarnessHub-Client-Id', 'optional'],
+      ['client_id', 'X-HarnessHub-Client-Id', 'contextual'],
     ],
   );
   assert.deepEqual(CORE_HEADERS[1].requiredForPaths, [
@@ -112,11 +112,12 @@ test('capability and response-trim groups match the documented behavior', () => 
   ]);
 });
 
-test('negotiateDesktopHeaders reports version and opt-ins without executing anything', () => {
+test('negotiateDesktopHeaders separates declared opt-ins from effective capabilities', () => {
   const missing = negotiateDesktopHeaders();
   assert.equal(missing.versionSupported, false);
   assert.equal(missing.protocolVersion, null);
-  assert.ok(Object.values(missing.capabilities).every((enabled) => enabled === false));
+  assert.ok(Object.values(missing.declaredCapabilities).every((enabled) => enabled === false));
+  assert.ok(Object.values(missing.effectiveCapabilities).every((enabled) => enabled === false));
 
   const enabled = negotiateDesktopHeaders({
     'x-harnesshub-desktop-version': '1',
@@ -129,35 +130,111 @@ test('negotiateDesktopHeaders reports version and opt-ins without executing anyt
   assert.equal(enabled.versionSupported, true);
   assert.equal(enabled.sessionId, '11111111-1111-1111-1111-111111111111');
   assert.equal(enabled.clientId, '22222222-2222-2222-2222-222222222222');
-  assert.equal(enabled.capabilities.receiver_model_service_tiers, true);
-  assert.equal(enabled.capabilities.tool_help, true);
-  assert.equal(enabled.capabilities.message_receipts, true);
-  assert.equal(enabled.capabilities.history_cards, false);
-  assert.equal(enabled.capabilities.browser_previews, false);
+  assert.equal(enabled.clientIdPresent, true);
+  assert.equal(enabled.declaredCapabilities.receiver_model_service_tiers, true);
+  assert.equal(enabled.effectiveCapabilities.receiver_model_service_tiers, true);
+  assert.equal(enabled.effectiveCapabilities.tool_help, true);
+  assert.equal(enabled.declaredCapabilities.message_receipts, true);
+  assert.equal(enabled.effectiveCapabilities.message_receipts, true);
+  assert.equal(enabled.declaredCapabilities.history_cards, false);
+  assert.equal(enabled.effectiveCapabilities.history_cards, false);
+  assert.equal(enabled.effectiveCapabilities.browser_previews, false);
   assert.ok(Object.isFrozen(enabled));
-  assert.ok(Object.isFrozen(enabled.capabilities));
+  assert.ok(Object.isFrozen(enabled.declaredCapabilities));
+  assert.ok(Object.isFrozen(enabled.effectiveCapabilities));
 
-  const wrong = negotiateDesktopHeaders({
+  const wrongVersion = negotiateDesktopHeaders({
     'X-HarnessHub-Desktop-Version': '2',
     'X-HarnessHub-Model-Service-Tiers': '1',
+    'X-HarnessHub-Message-Receipts': '1',
+    'X-HarnessHub-History-Cards': '1',
   });
-  assert.equal(wrong.versionSupported, false);
-  assert.equal(wrong.capabilities.receiver_model_service_tiers, true);
+  assert.equal(wrongVersion.versionSupported, false);
+  assert.equal(wrongVersion.declaredCapabilities.receiver_model_service_tiers, true);
+  assert.equal(wrongVersion.declaredCapabilities.message_receipts, true);
+  assert.equal(wrongVersion.declaredCapabilities.history_cards, true);
+  assert.ok(Object.values(wrongVersion.effectiveCapabilities).every((enabled) => enabled === false));
 
   const nativeHeaders = negotiateDesktopHeaders(new Headers({
     'X-HarnessHub-Desktop-Version': '1',
     'X-HarnessHub-Tool-Help': '1',
   }));
   assert.equal(nativeHeaders.versionSupported, true);
-  assert.equal(nativeHeaders.capabilities.tool_help, true);
+  assert.equal(nativeHeaders.effectiveCapabilities.tool_help, true);
 
   const wrongValues = negotiateDesktopHeaders({
     'X-HarnessHub-Desktop-Version': '1',
     'X-HarnessHub-Model-Service-Tiers': '2',
     'X-HarnessHub-Tool-Help': 'yes',
   });
-  assert.equal(wrongValues.capabilities.receiver_model_service_tiers, false);
-  assert.equal(wrongValues.capabilities.tool_help, false);
+  assert.equal(wrongValues.declaredCapabilities.receiver_model_service_tiers, false);
+  assert.equal(wrongValues.effectiveCapabilities.receiver_model_service_tiers, false);
+  assert.equal(wrongValues.declaredCapabilities.tool_help, false);
+  assert.equal(wrongValues.effectiveCapabilities.tool_help, false);
+});
+
+test('history cards is effective only with receipts and a supported protocol version', () => {
+  const cardsOnly = negotiateDesktopHeaders({
+    'X-HarnessHub-Desktop-Version': '1',
+    'X-HarnessHub-History-Cards': '1',
+  });
+  assert.equal(cardsOnly.declaredCapabilities.history_cards, true);
+  assert.equal(cardsOnly.declaredCapabilities.message_receipts, false);
+  assert.equal(cardsOnly.effectiveCapabilities.history_cards, false);
+
+  const both = negotiateDesktopHeaders({
+    'X-HarnessHub-Desktop-Version': '1',
+    'X-HarnessHub-Message-Receipts': '1',
+    'X-HarnessHub-History-Cards': '1',
+  });
+  assert.equal(both.declaredCapabilities.message_receipts, true);
+  assert.equal(both.declaredCapabilities.history_cards, true);
+  assert.equal(both.effectiveCapabilities.message_receipts, true);
+  assert.equal(both.effectiveCapabilities.history_cards, true);
+
+  const receiptsOnly = negotiateDesktopHeaders({
+    'X-HarnessHub-Desktop-Version': '1',
+    'X-HarnessHub-Message-Receipts': '1',
+  });
+  assert.equal(receiptsOnly.effectiveCapabilities.message_receipts, true);
+  assert.equal(receiptsOnly.declaredCapabilities.history_cards, false);
+
+  const unsupportedVersion = negotiateDesktopHeaders({
+    'X-HarnessHub-Desktop-Version': 'unsupported-future-version',
+    'X-HarnessHub-Message-Receipts': '1',
+    'X-HarnessHub-History-Cards': '1',
+  });
+  assert.equal(unsupportedVersion.declaredCapabilities.history_cards, true);
+  assert.equal(unsupportedVersion.effectiveCapabilities.history_cards, false);
+  assert.equal(unsupportedVersion.effectiveCapabilities.message_receipts, false);
+});
+
+test('client id is optional only on the direct test transport, not on the gateway', () => {
+  const clientId = CORE_HEADERS.find((entry) => entry.id === 'client_id');
+  assert.equal(clientId.requirement, 'contextual');
+  assert.deepEqual(clientId.transportRequirements, {
+    directTestTransport: 'optional',
+    multiTenantGateway: 'required',
+    directWorker: 'required_matching_worker',
+    enrollment: 'optional_when_omitted_must_match_when_present',
+  });
+  assert.deepEqual(clientId.failureCodes, {
+    missingInGateway: 'DESKTOP_UNAUTHORIZED',
+    invalidInGateway: 'DESKTOP_UNAUTHORIZED',
+    malformedInEnrollment: 'DESKTOP_UNAUTHORIZED',
+    mismatchInEnrollment: 'FORBIDDEN',
+  });
+
+  const absent = negotiateDesktopHeaders({ 'X-HarnessHub-Desktop-Version': '1' });
+  assert.equal(absent.clientId, null);
+  assert.equal(absent.clientIdPresent, false);
+
+  const present = negotiateDesktopHeaders({
+    'X-HarnessHub-Desktop-Version': '1',
+    'X-HarnessHub-Client-Id': '33333333-3333-3333-3333-333333333333',
+  });
+  assert.equal(present.clientId, '33333333-3333-3333-3333-333333333333');
+  assert.equal(present.clientIdPresent, true);
 });
 
 test('protocol constants cover message receipts and attachment staging exactly', () => {

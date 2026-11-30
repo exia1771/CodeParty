@@ -178,7 +178,7 @@ export function verifyDesktopContracts({ checkGenerated = true } = {}) {
 
   for (const core of contracts.CORE_HEADERS) {
     addHeader(core.group, core.headerConstant, core.header, `core:${core.id}`);
-    if (core.requirement !== 'required' && core.requirement !== 'optional') {
+    if (!['required', 'optional', 'contextual'].includes(core.requirement)) {
       fail(`core:${core.id} has invalid requirement '${core.requirement}'.`);
     }
     for (const methodReference of core.requiredForMethods) {

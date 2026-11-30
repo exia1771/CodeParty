@@ -52,6 +52,8 @@ function coreHeader(id, header, options) {
     requiredForPaths: options.requiredForPaths ?? [],
     requiredForMethods: options.requiredForMethods ?? [],
     failureCode: options.failureCode ?? null,
+    transportRequirements: options.transportRequirements ?? null,
+    failureCodes: options.failureCodes ?? null,
   };
 }
 
@@ -78,8 +80,23 @@ export const CORE_HEADERS = deepFreeze([
   }),
   coreHeader('client_id', DESKTOP_CONSTANTS.ClientIdHeader, {
     headerConstant: 'ClientIdHeader',
-    requirement: 'optional',
+    requirement: 'contextual',
     format: 'uuid',
+    // The direct test transport is lenient; real deployments authenticate with a stable
+    // installation identity. Enrollment is the one route that may omit the header, but a
+    // supplied header must match the body's client_id.
+    transportRequirements: {
+      directTestTransport: 'optional',
+      multiTenantGateway: 'required',
+      directWorker: 'required_matching_worker',
+      enrollment: 'optional_when_omitted_must_match_when_present',
+    },
+    failureCodes: {
+      missingInGateway: 'DESKTOP_UNAUTHORIZED',
+      invalidInGateway: 'DESKTOP_UNAUTHORIZED',
+      malformedInEnrollment: 'DESKTOP_UNAUTHORIZED',
+      mismatchInEnrollment: 'FORBIDDEN',
+    },
   }),
 ]);
 
@@ -215,6 +232,19 @@ export const NEGOTIATED_HEADERS = deepFreeze([
   }),
 ]);
 
+// Dependencies must point at an earlier entry so effective capabilities resolve in one pass.
+{
+  const seen = new Set();
+  for (const entry of NEGOTIATED_HEADERS) {
+    for (const requirement of entry.requires) {
+      if (!seen.has(requirement)) {
+        throw new Error(`Negotiation '${entry.id}' requires '${requirement}' before it is declared.`);
+      }
+    }
+    seen.add(entry.id);
+  }
+}
+
 function readHeader(headers, name) {
   if (headers == null || typeof headers !== 'object') return null;
   if (typeof headers.get === 'function') {
@@ -231,21 +261,41 @@ function readHeader(headers, name) {
 }
 
 /**
- * Pure header-to-capability mapping. It reports whether the protocol version matches and which
- * opt-in headers carry the expected version; it does not authenticate, route or execute calls.
+ * Pure header-to-capability mapping. It reports raw opt-in declarations separately from the
+ * capabilities that would actually take effect, so callers cannot mistake an ignored header for
+ * an enabled feature.
+ *
+ * Effective rules mirror the C# boundary:
+ * - an unsupported/missing `X-HarnessHub-Desktop-Version` rejects the request, so nothing is
+ *   effective even when opt-in headers are present;
+ * - `history_cards` is only effective when `message_receipts` is also declared and effective.
+ *
+ * It does not authenticate, route or execute calls.
  */
 export function negotiateDesktopHeaders(headers = {}) {
   const version = readHeader(headers, DESKTOP_CONSTANTS.VersionHeader);
-  const capabilities = {};
+  const versionSupported = version === DESKTOP_CONSTANTS.Version;
+  const declaredCapabilities = {};
   for (const entry of NEGOTIATED_HEADERS) {
-    capabilities[entry.id] = readHeader(headers, entry.header) === entry.version;
+    declaredCapabilities[entry.id] = readHeader(headers, entry.header) === entry.version;
   }
 
+  const effectiveCapabilities = {};
+  for (const entry of NEGOTIATED_HEADERS) {
+    effectiveCapabilities[entry.id] =
+      versionSupported &&
+      declaredCapabilities[entry.id] === true &&
+      entry.requires.every((requirement) => effectiveCapabilities[requirement] === true);
+  }
+
+  const clientId = readHeader(headers, DESKTOP_CONSTANTS.ClientIdHeader);
   return deepFreeze({
     protocolVersion: version,
-    versionSupported: version === DESKTOP_CONSTANTS.Version,
+    versionSupported,
     sessionId: readHeader(headers, DESKTOP_CONSTANTS.SessionHeader),
-    clientId: readHeader(headers, DESKTOP_CONSTANTS.ClientIdHeader),
-    capabilities,
+    clientId,
+    clientIdPresent: clientId !== null,
+    declaredCapabilities,
+    effectiveCapabilities,
   });
 }
