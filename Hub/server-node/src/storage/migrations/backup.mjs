@@ -343,9 +343,11 @@ function assertExclusiveTargetOffline(resolvedTarget, exclusiveLockTimeoutMs) {
  *
  * **Operational requirement (enforced by tenant lifecycle integration):**
  * Restoration explicitly requires the target database to be offline/stopped with exclusive access
- * (no active tenant worker or concurrent readers/writers). On any failure, the original target
- * database, its WAL/SHM sidecar files, and the original backup file remain intact, and the primary
- * failure is preserved.
+ * (no active tenant worker or concurrent readers/writers). The pre-flight probe inside this function
+ * (`assertExclusiveTargetOffline`) is only an early safety guard to catch active handles before staging;
+ * it does NOT hold an exclusive lock across the filesystem swap, so tenant-lifecycle shutdown remains
+ * mandatory. On any failure, the original target database, its WAL/SHM sidecar files, and the original
+ * backup file remain intact, and the primary failure is preserved.
  *
  * Stages:
  * 1. Validate both paths (regular files, distinct targets, no sidecars/symlinks/directories) and verify backup integrity.

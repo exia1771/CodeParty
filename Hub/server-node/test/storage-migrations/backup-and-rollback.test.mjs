@@ -387,19 +387,19 @@ test('restoreDatabaseBackup fails non-destructively when target is locked, prese
   });
 });
 
-test('restoreDatabaseBackup fails non-destructively on read-only target or directory without deleting target or WAL/SHM', async () => {
+test('restoreDatabaseBackup fails non-destructively when target file or sidecar is read-only without deleting files', async () => {
   if (typeof process.getuid === 'function' && process.getuid() === 0) return;
 
   await withTempDir(async (dir) => {
     const targetDir = path.join(dir, 'protected');
     fs.mkdirSync(targetDir);
     const dbPath = path.join(targetDir, 'harnesshub.db');
+    const walPath = `${dbPath}-wal`;
     const backupPath = path.join(dir, 'backup.db');
 
     await initializeStorageFile(dbPath);
     await createDatabaseBackup(dbPath, backupPath);
 
-    // Keep WAL file populated on disk by opening and checkpointing nothing via unclosed-style write or active WAL.
     const teamId = crypto.randomUUID();
     const db = new DatabaseSync(dbPath);
     try {
@@ -409,7 +409,7 @@ test('restoreDatabaseBackup fails non-destructively on read-only target or direc
       db.close();
     }
 
-    // Case 1: Read-only database file causes exclusive probe failure before touching any files.
+    // Sub-scenario 1 (Windows + POSIX): read-only database file fails pre-flight check without touching files.
     fs.chmodSync(dbPath, 0o444);
     try {
       await assert.rejects(
@@ -422,15 +422,24 @@ test('restoreDatabaseBackup fails non-destructively on read-only target or direc
       fs.chmodSync(dbPath, 0o644);
     }
 
-    // Case 2: Read-only directory fails staging without deleting original dbPath or backupPath.
-    fs.chmodSync(targetDir, 0o555);
+    // Sub-scenario 2 (Windows + POSIX): read-only sidecar file fails pre-flight check without deleting sidecar or DB.
+    if (!fs.existsSync(walPath)) {
+      fs.writeFileSync(walPath, Buffer.alloc(0));
+    }
+    fs.chmodSync(walPath, 0o444);
     try {
       await assert.rejects(
         () => restoreDatabaseBackup(backupPath, dbPath),
         (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.RestoreFailed && err.cause != null,
       );
+      assert.equal(fs.existsSync(dbPath), true);
+      assert.equal(fs.existsSync(walPath), true);
+      assert.equal(fs.existsSync(backupPath), true);
     } finally {
-      fs.chmodSync(targetDir, 0o755);
+      fs.chmodSync(walPath, 0o644);
+      if (fs.statSync(walPath).size === 0) {
+        fs.unlinkSync(walPath);
+      }
     }
 
     const checkDb = new DatabaseSync(dbPath, { readOnly: true });
@@ -441,6 +450,57 @@ test('restoreDatabaseBackup fails non-destructively on read-only target or direc
     }
   });
 });
+
+test(
+  'restoreDatabaseBackup fails non-destructively on POSIX read-only directory without deleting original DB or backup',
+  {
+    skip:
+      process.platform === 'win32'
+        ? 'POSIX chmod(0o555) directory mode does not restrict NTFS directory writes on Windows; Windows NTFS ACL verification is deferred to S2.2/S2.3 ACL integration'
+        : typeof process.getuid === 'function' && process.getuid() === 0
+          ? 'Root user bypasses POSIX directory mode 0o555'
+          : false,
+  },
+  async () => {
+    await withTempDir(async (dir) => {
+      const targetDir = path.join(dir, 'protected-dir');
+      fs.mkdirSync(targetDir);
+      const dbPath = path.join(targetDir, 'harnesshub.db');
+      const backupPath = path.join(dir, 'backup.db');
+
+      await initializeStorageFile(dbPath);
+      await createDatabaseBackup(dbPath, backupPath);
+
+      const teamId = crypto.randomUUID();
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.prepare('INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?);')
+          .run(teamId, 'Preserved Dir Row', '2026-12-01T00:00:00.000Z');
+      } finally {
+        db.close();
+      }
+
+      fs.chmodSync(targetDir, 0o555);
+      try {
+        await assert.rejects(
+          () => restoreDatabaseBackup(backupPath, dbPath),
+          (err) => err instanceof MigrationError && err.code === MIGRATION_ERROR_CODES.RestoreFailed && err.cause != null,
+        );
+        assert.equal(fs.existsSync(dbPath), true);
+        assert.equal(fs.existsSync(backupPath), true);
+      } finally {
+        fs.chmodSync(targetDir, 0o755);
+      }
+
+      const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        assert.equal(checkDb.prepare('SELECT name FROM teams WHERE id = ?;').get(teamId).name, 'Preserved Dir Row');
+      } finally {
+        checkDb.close();
+      }
+    });
+  },
+);
 
 test('restoreDatabaseBackup replaces a corrupted offline non-SQLite target file cleanly while keeping backup', async () => {
   await withTempDir(async (dir) => {

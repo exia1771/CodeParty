@@ -34,7 +34,8 @@
 
 ## 备份与恢复的非破坏性约束
 
-- **停机独占恢复契约**：`restoreDatabaseBackup` 明确要求目标数据库处于**停机独占**状态（由后续租户生命周期调度保证所有 Worker 与连接已停止）。若目标库当前仍被其他连接锁定或占用，`BEGIN EXCLUSIVE` 探针会立即返回 `MIGRATION_RESTORE_TARGET_BUSY`，不修改任何文件。
+- **停机独占契约**：`restoreDatabaseBackup` 明确要求目标数据库处于**停机独占**状态（由后续租户生命周期调度保证所有 Worker 与连接已停止）。函数内部的 `assertExclusiveTargetOffline`（可写性检查 + `PRAGMA locking_mode = EXCLUSIVE;` + `BEGIN EXCLUSIVE;`）仅作**前置安全探测**，用以在暂存阶段前快速拦截仍活跃的读写连接并返回 `MIGRATION_RESTORE_TARGET_BUSY`，**不能替代租户生命周期停机保障全程持锁**。
+- **跨平台权限验证边界**：文件及侧文件只读保护（`chmod 0o444` / NTFS Read-Only）在 Windows 与 POSIX 上均可直接验证；目录级只读约束（`chmod 0o555`）仅适用于 POSIX，Windows 目录级 NTFS ACL 约束（如 `icacls`）将随后续 S2.2/S2.3 租户 ACL 接入统一验收。
 - **路径安全校验**：`createDatabaseBackup`、`restoreDatabaseBackup` 与 `initializeStorageFile` 均校验源/目标路径为常规本地文件，明确拒绝同一源/目标路径（含硬链接/符号链接解析后的同文件）、目录、符号链接以及 `-wal` / `-shm` / `-journal` 侧文件目标（`MIGRATION_INVALID_BACKUP_PATH`）。
 - **分阶段非破坏性替换**：`restoreDatabaseBackup` 先校验恢复副本完整性，再经独立临时文件生成并校验新副本，然后将现有目标库及其侧文件重命名移入可回退暂存前缀（**不直接删除原库或 WAL/SHM**），确认新副本就位并二次校验通过后才清理暂存文件。任何阶段失败均保留原始备份与原数据库/侧文件（或回退原暂存文件），并保留主异常上下文。
 - **`initializeStorageFile` 回退异常隔离**：若升级失败触发自动回退且恢复过程自身受阻（如锁竞争或目标不可写），`initializeStorageFile` 保留原始备份路径、标记 `restoredFromBackup = false`、将恢复错误挂在 `primaryError.rollbackError`，并重新抛出**主升级异常**。
