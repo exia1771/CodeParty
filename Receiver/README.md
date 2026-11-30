@@ -195,4 +195,6 @@ npm --prefix dsh-acp test
 
 正式包应从干净的已提交源码构建。运行 `node packaging/pack.mjs --release --build-ui --require-entry`，核对生成的 `packaging/out/manifest.json` 和 tarball，确认 `publishable: true`。首次发布由 npm 组织维护者登录并验证 2FA，仅发布审核过的文件：`npm publish ./packaging/out/codeparty-receiver-0.1.0.tgz --access public`（按实际版本替换路径），不要从源码目录直接发布。
 
-后续发布使用独立的 GitHub Actions `npm-publish.yml`：在 npm 包设置里配置 GitHub Trusted publishing（仓库 `exia1771/CodeParty`，工作流 `npm-publish.yml`，允许 `npm publish`）。手动运行 workflow 默认仅验证和上传 tarball；主分支勾选发布或推送与 `package.json` 版本匹配的 `receiver-v<版本>` 标签时才发布。预发布版本使用 `next`，正式版本使用 `latest`，Hub 的 `v<版本>` 标签不触发 Receiver 发布。
+后续发布使用独立的 GitHub Actions `npm-publish.yml`：在 npm 包设置里配置 GitHub Trusted publishing（仓库 `exia1771/CodeParty`，工作流 `npm-publish.yml`，保留 `npm stage publish` 权限，不启用直接 `npm publish`）。手动运行 workflow 默认仅验证和上传 tarball；主分支勾选 `stage` 或推送与 `package.json` 版本匹配的 `receiver-v<版本>` 标签时，把已验证的包提交到 npm Staged Packages，不直接公开发布。
+
+维护者在 npmjs.com 的 Staged Packages 页面核对包名、版本与校验信息，点击 Approve 并完成 2FA 后正式上架。预发布版本获批后使用 `next`，正式版本使用 `latest`，Hub 的 `v<版本>` 标签不触发 Receiver 暂存。

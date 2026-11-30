@@ -1,4 +1,4 @@
-name: Publish Receiver to npm
+name: Stage Receiver for npm
 
 on:
   push:
@@ -10,8 +10,8 @@ on:
         description: 'Exact version in Receiver/package.json (without receiver-v)'
         type: string
         required: true
-      publish:
-        description: 'Publish to npm (unchecked only builds and verifies the tarball)'
+      stage:
+        description: 'Submit to npm Staged Packages for approval (unchecked only builds and verifies the tarball)'
         type: boolean
         default: false
 
@@ -83,10 +83,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish:
-    name: Publish verified package via npm OIDC
+  stage:
+    name: Stage verified package via npm OIDC
     needs: package
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish)
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.stage)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -98,6 +98,9 @@ jobs:
           node-version: '24'
           registry-url: https://registry.npmjs.org/
           package-manager-cache: false
+
+      - name: Use npm CLI with staged publishing support
+        run: npm install --global npm@11.17.0 --ignore-scripts --no-audit --no-fund
 
       - name: Download verified tarball
         uses: actions/download-artifact@v7
@@ -124,9 +127,9 @@ jobs:
           }
           NODE
 
-      - name: Publish to npm registry
+      - name: Submit to npm Staged Packages (manual 2FA approval required)
         working-directory: receiver-release
         env:
           VERSION: ${{ needs.package.outputs.version }}
           DIST_TAG: ${{ needs.package.outputs.dist_tag }}
-        run: npm publish "./codeparty-receiver-${VERSION}.tgz" --access public --tag "$DIST_TAG"
+        run: npm stage publish "./codeparty-receiver-${VERSION}.tgz" --access public --tag "$DIST_TAG"
