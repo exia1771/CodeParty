@@ -475,45 +475,48 @@ test('CLI supports credential discovery mode, masked proxy, settings/extensions 
   assert.equal(existsSync(inst.dataDir), false);
 });
 
-test('optional capability probing handles missing vs hoisted root optionalDependencies and arbitrary cwd safely', async t => {
+test('optional capability probing consumes browserPreviewStatus and claudeSdkStatus read-only from arbitrary cwd', async t => {
   const pkgRoot = await makeTempRoot(t, 'cp-opt-pkg-');
   const arbitraryCwd = await makeTempRoot(t, 'cp-opt-cwd-');
   const dataRoot = await makeTempRoot(t, 'cp-opt-data-');
+  const fakeCliEmpty = path.join(pkgRoot, 'local-claude-only');
+  await writeFile(fakeCliEmpty, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 
   await mkdir(path.join(pkgRoot, 'common', 'browser-preview'), { recursive: true });
   await mkdir(path.join(pkgRoot, 'claude-code', 'src'), { recursive: true });
   await writeFile(path.join(pkgRoot, 'package.json'), JSON.stringify({ name: '@codeparty/receiver', version: '0.0.0-test' }));
-  await writeFile(path.join(pkgRoot, 'common', 'browser-preview', 'package.json'), JSON.stringify({ name: 'bp' }));
-  await writeFile(path.join(pkgRoot, 'claude-code', 'package.json'), JSON.stringify({ name: 'cc' }));
-  await writeFile(path.join(pkgRoot, 'claude-code', 'src', 'harness.mjs'), '// harness');
+  await writeFile(path.join(pkgRoot, 'common', 'browser-preview', 'package.json'), JSON.stringify({ dependencies: { 'playwright-core': '1.65.1' } }));
+  await writeFile(path.join(pkgRoot, 'claude-code', 'package.json'), JSON.stringify({ dependencies: { '@anthropic-ai/claude-agent-sdk': '0.3.319' } }));
 
-  // 1) Missing optional deps in read-only synthetic package dir -> unavailable with clear non-null hint
-  const emptyCaps = await inspectOptionalCapabilities({ root: pkgRoot, env: {}, platform: 'linux', lang: 'en' });
+  // 1) Missing status exports + local CLI alone still reports JS SDK unavailable (never mislabelled external-cli)
+  const emptyCaps = await inspectOptionalCapabilities({
+    root: pkgRoot,
+    env: { CLAUDE_BIN: fakeCliEmpty },
+    platform: 'linux',
+    lang: 'en',
+  });
   assert.equal(emptyCaps.browserPreview.available, false);
   assert.equal(emptyCaps.browserPreview.code, 'PLAYWRIGHT_MISSING');
-  assert.match(emptyCaps.browserPreview.hint, /playwright-core/);
+  assert.match(emptyCaps.browserPreview.hint, /npm i -g playwright-core@1\.65\.1/);
   assert.equal(emptyCaps.claudeCode.available, false);
-  assert.equal(emptyCaps.claudeCode.reason, 'SDK_MISSING');
-  assert.match(emptyCaps.claudeCode.hint, /claude-agent-sdk/);
+  assert.equal(emptyCaps.claudeCode.mode, 'unavailable');
+  assert.equal(emptyCaps.claudeCode.code, 'SDK_MISSING');
+  assert.match(emptyCaps.claudeCode.hint, /npm i -g @anthropic-ai\/claude-agent-sdk@0\.3\.319/);
 
-  // 2) Root-level hoisted optionalDependencies (Receiver/node_modules/...) resolve cleanly
-  await mkdir(path.join(pkgRoot, 'node_modules', 'playwright-core'), { recursive: true });
-  await writeFile(path.join(pkgRoot, 'node_modules', 'playwright-core', 'package.json'), JSON.stringify({ name: 'playwright-core', version: '1.65.1' }));
-  await mkdir(path.join(pkgRoot, 'node_modules', '@anthropic-ai', 'claude-agent-sdk'), { recursive: true });
-  await writeFile(path.join(pkgRoot, 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-agent-sdk', version: '0.3.319' }));
-  const nativePkg = path.join(pkgRoot, 'node_modules', '@anthropic-ai', `claude-agent-sdk-linux-${process.arch}`);
-  await mkdir(nativePkg, { recursive: true });
-  await writeFile(path.join(nativePkg, 'package.json'), JSON.stringify({ name: `@anthropic-ai/claude-agent-sdk-linux-${process.arch}`, version: '0.3.319' }));
-  await writeFile(path.join(nativePkg, 'claude'), '#!/bin/sh\nexit 0\n');
+  // 2) Ready package-branch contracts: browserPreviewStatus + claudeSdkStatus bundled-sdk
+  await writeFile(path.join(pkgRoot, 'common', 'browser-preview.mjs'),
+    `export function browserPreviewStatus() { return { available: true, modulePath: '/global/node_modules/playwright-core/index.mjs', installedVersion: '1.65.1', expectedVersion: '1.65.1', code: null, reason: null }; }\n`);
+  await writeFile(path.join(pkgRoot, 'claude-code', 'src', 'sdk-package.mjs'),
+    `export function claudeSdkStatus() { return { available: true, sdkInstalled: true, version: '0.3.319', expectedVersion: '0.3.319', claudeCodeVersion: '2.1.10', nativeExecutable: '/global/native/claude', resolvedFrom: '/global/node_modules/@anthropic-ai/claude-agent-sdk', code: null, reason: null }; }\n`);
 
   const readyCaps = await inspectOptionalCapabilities({ root: pkgRoot, env: {}, platform: 'linux', lang: 'en' });
   assert.equal(readyCaps.browserPreview.available, true);
   assert.equal(readyCaps.browserPreview.version, '1.65.1');
-  if (['x64', 'arm64'].includes(process.arch)) {
-    assert.equal(readyCaps.claudeCode.available, true);
-    assert.equal(readyCaps.claudeCode.mode, 'bundled-sdk');
-    assert.equal(readyCaps.claudeCode.sdkVersion, '0.3.319');
-  }
+  assert.equal(readyCaps.claudeCode.available, true);
+  assert.equal(readyCaps.claudeCode.mode, 'bundled-sdk');
+  assert.equal(readyCaps.claudeCode.sdkVersion, '0.3.319');
+  assert.equal(readyCaps.claudeCode.claudeCodeVersion, '2.1.10');
+  assert.equal(readyCaps.claudeCode.executable, '/global/native/claude');
 
   // 3) CLI `capabilities --json` works from an unrelated cwd against isolated --root
   const res = await new Promise((resolve, reject) => {
@@ -537,18 +540,23 @@ test('optional capability probing handles missing vs hoisted root optionalDepend
   assert.equal(typeof cliCaps.browserPreview.available, 'boolean');
   assert.equal(typeof cliCaps.claudeCode.platformSupported, 'boolean');
 
-  // 4) Contract modules: browserPreviewStatus() and claudeSdkStatus() merged with CLAUDE_BIN
+  // 4) sdkInstalled=true + available=false (NATIVE_MISSING) merges with CLAUDE_BIN into mode: 'external-cli'
   const contractRoot = await makeTempRoot(t, 'cp-opt-contract-');
   const fakeClaudeBin = path.join(contractRoot, 'local-claude');
   await writeFile(fakeClaudeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   await mkdir(path.join(contractRoot, 'common', 'browser-preview'), { recursive: true });
-  await mkdir(path.join(contractRoot, 'claude-code'), { recursive: true });
+  await mkdir(path.join(contractRoot, 'claude-code', 'src'), { recursive: true });
   await writeFile(path.join(contractRoot, 'common', 'browser-preview', 'package.json'), JSON.stringify({ dependencies: { 'playwright-core': '1.65.1' } }));
   await writeFile(path.join(contractRoot, 'claude-code', 'package.json'), JSON.stringify({ dependencies: { '@anthropic-ai/claude-agent-sdk': '0.3.319' } }));
   await writeFile(path.join(contractRoot, 'common', 'browser-preview.mjs'),
-    `export function browserPreviewStatus() { return { available: false, modulePath: null, reason: 'DEPENDENCY_MISSING' }; }\n`);
-  await writeFile(path.join(contractRoot, 'claude-code', 'dependency-status.mjs'),
-    `export function claudeSdkStatus() { return { available: true, version: '0.3.319', nativeExecutable: null, resolvedFrom: '/global/node_modules/@anthropic-ai/claude-agent-sdk', reason: 'SDK_BINARY_MISSING' }; }\n`);
+    `export function browserPreviewStatus() { return { available: false, modulePath: null, installedVersion: null, expectedVersion: '1.65.1', code: 'PLAYWRIGHT_MISSING', reason: 'DEPENDENCY_MISSING' }; }\n`);
+  await writeFile(path.join(contractRoot, 'claude-code', 'src', 'sdk-package.mjs'),
+    `export function claudeSdkStatus() { return { available: false, sdkInstalled: true, version: '0.3.319', expectedVersion: '0.3.319', claudeCodeVersion: '2.1.10', nativeExecutable: null, resolvedFrom: '/global/node_modules/@anthropic-ai/claude-agent-sdk', code: 'NATIVE_MISSING', reason: 'Native binary missing' }; }\n`);
+
+  const noCliCaps = await inspectOptionalCapabilities({ root: contractRoot, env: {}, platform: 'linux', lang: 'en' });
+  assert.equal(noCliCaps.claudeCode.available, false);
+  assert.equal(noCliCaps.claudeCode.mode, 'unavailable');
+  assert.equal(noCliCaps.claudeCode.code, 'NATIVE_MISSING');
 
   const mergedCaps = await inspectOptionalCapabilities({
     root: contractRoot,
@@ -559,25 +567,28 @@ test('optional capability probing handles missing vs hoisted root optionalDepend
   assert.equal(mergedCaps.browserPreview.available, false);
   assert.match(mergedCaps.browserPreview.hint, /npm i -g playwright-core@1\.65\.1/);
   assert.equal(mergedCaps.claudeCode.available, true);
+  assert.equal(mergedCaps.claudeCode.sdkAvailable, true);
   assert.equal(mergedCaps.claudeCode.mode, 'external-cli');
   assert.equal(mergedCaps.claudeCode.executable, fakeClaudeBin);
   assert.equal(mergedCaps.claudeCode.resolvedFrom, '/global/node_modules/@anthropic-ai/claude-agent-sdk');
 
-  // 5) VERSION_MISMATCH surfaced cleanly even if local CLI binary exists
+  // 5) VERSION_MISMATCH & SDK_MISSING stay unavailable even if local CLAUDE_BIN exists
   const mismatchRoot = await makeTempRoot(t, 'cp-opt-mismatch-');
   await mkdir(path.join(mismatchRoot, 'common', 'browser-preview'), { recursive: true });
-  await mkdir(path.join(mismatchRoot, 'claude-code'), { recursive: true });
+  await mkdir(path.join(mismatchRoot, 'claude-code', 'src'), { recursive: true });
   await writeFile(path.join(mismatchRoot, 'common', 'browser-preview.mjs'),
     `export function browserPreviewStatus() { return { available: false, code: 'VERSION_MISMATCH', expectedVersion: '1.65.1', installedVersion: '1.64.0', modulePath: '/p', reason: 'Install playwright-core@1.65.1' }; }\n`);
-  await writeFile(path.join(mismatchRoot, 'claude-code', 'dependency-status.mjs'),
-    `export function claudeSdkStatus() { return { available: false, code: 'VERSION_MISMATCH', expectedVersion: '0.3.319', installedVersion: '0.3.300', nativeExecutable: null, resolvedFrom: '/p', reason: 'Install @anthropic-ai/claude-agent-sdk@0.3.319' }; }\n`);
+  await writeFile(path.join(mismatchRoot, 'claude-code', 'src', 'sdk-package.mjs'),
+    `export function claudeSdkStatus() { return { available: false, sdkInstalled: true, code: 'VERSION_MISMATCH', version: '0.3.300', expectedVersion: '0.3.319', nativeExecutable: null, resolvedFrom: '/p', reason: 'Install @anthropic-ai/claude-agent-sdk@0.3.319' }; }\n`);
   const mismatchCaps = await inspectOptionalCapabilities({ root: mismatchRoot, env: { CLAUDE_BIN: fakeClaudeBin }, platform: 'linux', lang: 'en' });
   assert.equal(mismatchCaps.browserPreview.available, false);
   assert.equal(mismatchCaps.browserPreview.code, 'VERSION_MISMATCH');
   assert.equal(mismatchCaps.browserPreview.installedVersion, '1.64.0');
   assert.equal(mismatchCaps.claudeCode.available, false);
+  assert.equal(mismatchCaps.claudeCode.mode, 'unavailable');
   assert.equal(mismatchCaps.claudeCode.code, 'VERSION_MISMATCH');
   assert.equal(mismatchCaps.claudeCode.expectedVersion, '0.3.319');
+  assert.equal(mismatchCaps.claudeCode.installedVersion, '0.3.300');
 });
 
 test('bare environment without HUB_URL or UI_PORT defaults to Hub 5617 and console 5619', async t => {

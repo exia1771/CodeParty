@@ -4,7 +4,6 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from 'node:fs';
 import { chmod, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -765,26 +764,6 @@ export function wslCodexDataRoot(instance, executable, env = process.env, lang =
   return path.join(match[1], 'AppData', 'Local', 'HarnessHub', instance.slug);
 }
 
-function safeCreateRequire(anchor) {
-  try {
-    if (existsSync(anchor)) return createRequire(anchor);
-  } catch { /* fall through */ }
-  return createRequire(import.meta.url);
-}
-
-function resolvePackageFromAnchors(anchors, packageJsonSpecifier) {
-  for (const anchor of anchors) {
-    if (!anchor || !existsSync(anchor)) continue;
-    try {
-      const req = safeCreateRequire(anchor);
-      const pkgPath = req.resolve(packageJsonSpecifier);
-      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
-      return { pkgPath, pkg };
-    } catch { /* continue checking next anchor */ }
-  }
-  return null;
-}
-
 function declaredDependencyVersion(pkgJsonPath, depName, fallback = '') {
   try {
     const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
@@ -795,22 +774,7 @@ function declaredDependencyVersion(pkgJsonPath, depName, fallback = '') {
   }
 }
 
-function readPackageVersionAt(entryOrDir) {
-  if (!entryOrDir) return null;
-  const normalized = String(entryOrDir);
-  const candidates = normalized.endsWith('package.json')
-    ? [normalized]
-    : [path.join(normalized, 'package.json'), path.join(path.dirname(normalized), 'package.json')];
-  for (const file of candidates) {
-    try {
-      const pkg = JSON.parse(readFileSync(file, 'utf8'));
-      if (typeof pkg?.version === 'string') return pkg.version;
-    } catch { /* try next candidate */ }
-  }
-  return null;
-}
-
-async function probeBrowserPreviewModule(root, browserAnchor, pkgAnchor) {
+async function probeBrowserPreviewModule(root) {
   const entry = path.join(root, 'common', 'browser-preview.mjs');
   if (existsSync(entry)) {
     try {
@@ -820,7 +784,7 @@ async function probeBrowserPreviewModule(root, browserAnchor, pkgAnchor) {
         if (res && typeof res === 'object') {
           return {
             available: Boolean(res.available),
-            version: res.installedVersion ?? readPackageVersionAt(res.modulePath),
+            version: res.installedVersion ?? null,
             modulePath: res.modulePath ?? null,
             packagePath: res.modulePath ?? null,
             code: res.code ?? (res.available ? null : 'PLAYWRIGHT_MISSING'),
@@ -830,83 +794,58 @@ async function probeBrowserPreviewModule(root, browserAnchor, pkgAnchor) {
           };
         }
       }
-    } catch { /* fall back to direct anchor resolution */ }
+    } catch { /* probe unavailable */ }
   }
-  const pw = resolvePackageFromAnchors([browserAnchor, pkgAnchor], 'playwright-core/package.json');
-  return pw
-    ? {
-      available: true,
-      version: pw.pkg?.version ?? null,
-      modulePath: pw.pkgPath,
-      packagePath: pw.pkgPath,
-      code: null,
-      expectedVersion: null,
-      installedVersion: pw.pkg?.version ?? null,
-      reason: null,
-    }
-    : {
-      available: false,
-      version: null,
-      modulePath: null,
-      packagePath: null,
-      code: 'PLAYWRIGHT_MISSING',
-      expectedVersion: null,
-      installedVersion: null,
-      reason: null,
-    };
+  return {
+    available: false,
+    version: null,
+    modulePath: null,
+    packagePath: null,
+    code: 'PLAYWRIGHT_MISSING',
+    expectedVersion: null,
+    installedVersion: null,
+    reason: null,
+  };
 }
 
-async function probeClaudeSdkModule(root, claudeHarnessAnchor, claudePkgAnchor, pkgAnchor, platform) {
-  const statusEntry = path.join(root, 'claude-code', 'dependency-status.mjs');
+async function probeClaudeSdkModule(root) {
+  const statusEntry = path.join(root, 'claude-code', 'src', 'sdk-package.mjs');
   if (existsSync(statusEntry)) {
     try {
       const mod = await import(pathToFileURL(statusEntry).href);
       if (typeof mod.claudeSdkStatus === 'function') {
         const res = await mod.claudeSdkStatus();
         if (res && typeof res === 'object') {
+          const mismatch = res.code === 'VERSION_MISMATCH';
+          const sdkInstalled = !mismatch && (
+            typeof res.sdkInstalled === 'boolean'
+              ? res.sdkInstalled
+              : Boolean(res.available || ((res.version || res.resolvedFrom) && res.code !== 'SDK_MISSING'))
+          );
           return {
-            sdkAvailable: Boolean(res.available),
-            sdkVersion: res.installedVersion ?? res.version ?? null,
+            sdkAvailable: sdkInstalled,
+            sdkVersion: res.version ?? res.installedVersion ?? null,
             bundledBinary: res.nativeExecutable ?? null,
             resolvedFrom: res.resolvedFrom ?? null,
             contractCode: res.code ?? null,
             expectedVersion: res.expectedVersion ?? null,
             installedVersion: res.installedVersion ?? res.version ?? null,
+            claudeCodeVersion: res.claudeCodeVersion ?? null,
             contractReason: res.reason ?? null,
           };
         }
       }
-    } catch { /* fall back to direct resolution */ }
-  }
-  const sdk = resolvePackageFromAnchors([claudeHarnessAnchor, claudePkgAnchor, pkgAnchor], '@anthropic-ai/claude-agent-sdk/package.json');
-  const sdkAvailable = Boolean(sdk);
-  const sdkVersion = sdk?.pkg?.version ?? null;
-  let bundledBinary = null;
-  if (root === RECEIVER_ROOT) {
-    bundledBinary = await resolveProgramExecutable('claude-code', {}, { platform }).catch(() => null);
-  }
-  if (!bundledBinary && sdk?.pkgPath && ['x64', 'arm64'].includes(process.arch)) {
-    const base = `@anthropic-ai/claude-agent-sdk-linux-${process.arch}`;
-    const glibc = Boolean(process.report?.getReport()?.header?.glibcVersionRuntime);
-    for (const candidate of glibc ? [base, `${base}-musl`] : [`${base}-musl`, base]) {
-      const resolved = resolvePackageFromAnchors([sdk.pkgPath, claudePkgAnchor, pkgAnchor], `${candidate}/package.json`);
-      if (resolved) {
-        const bin = path.join(path.dirname(resolved.pkgPath), 'claude');
-        if (existsSync(bin)) {
-          bundledBinary = bin;
-          break;
-        }
-      }
-    }
+    } catch { /* probe unavailable */ }
   }
   return {
-    sdkAvailable,
-    sdkVersion,
-    bundledBinary,
-    resolvedFrom: sdk?.pkgPath ? path.dirname(sdk.pkgPath) : null,
-    contractCode: null,
+    sdkAvailable: false,
+    sdkVersion: null,
+    bundledBinary: null,
+    resolvedFrom: null,
+    contractCode: 'SDK_MISSING',
     expectedVersion: null,
-    installedVersion: sdkVersion,
+    installedVersion: null,
+    claudeCodeVersion: null,
     contractReason: null,
   };
 }
@@ -917,13 +856,12 @@ export async function inspectOptionalCapabilities({
   lang = null,
   root = RECEIVER_ROOT,
 } = {}) {
-  const pkgAnchor = path.join(root, 'package.json');
   const browserAnchor = path.join(root, 'common', 'browser-preview', 'package.json');
   const pwVer = declaredDependencyVersion(browserAnchor, 'playwright-core', '1.65.1');
-  const pwSpec = pwVer ? `playwright-core@${pwVer}` : 'playwright-core';
   const isReadableReason = value => typeof value === 'string' && value.trim().length > 0 && !/^[A-Z0-9_]+$/.test(value.trim());
-  const bpStatus = await probeBrowserPreviewModule(root, browserAnchor, pkgAnchor);
+  const bpStatus = await probeBrowserPreviewModule(root);
   const bpExpected = bpStatus.expectedVersion ?? (pwVer || null);
+  const pwSpec = bpExpected ? `playwright-core@${bpExpected}` : 'playwright-core';
   const browserPreview = bpStatus.available
     ? {
       available: true,
@@ -965,6 +903,7 @@ export async function inspectOptionalCapabilities({
         sdkVersion: null,
         expectedVersion: null,
         installedVersion: null,
+        claudeCodeVersion: null,
         executable: null,
         resolvedFrom: null,
         code: 'UNSUPPORTED_PLATFORM',
@@ -978,13 +917,13 @@ export async function inspectOptionalCapabilities({
     };
   }
 
-  const claudeHarnessAnchor = path.join(root, 'claude-code', 'src', 'harness.mjs');
   const claudePkgAnchor = path.join(root, 'claude-code', 'package.json');
   const sdkPin = declaredDependencyVersion(claudePkgAnchor, '@anthropic-ai/claude-agent-sdk', '0.3.319');
-  const sdkSpec = sdkPin ? `@anthropic-ai/claude-agent-sdk@${sdkPin}` : '@anthropic-ai/claude-agent-sdk';
   const {
-    sdkAvailable, sdkVersion, bundledBinary, resolvedFrom, contractCode, expectedVersion: ccExpected, installedVersion: ccInstalled, contractReason,
-  } = await probeClaudeSdkModule(root, claudeHarnessAnchor, claudePkgAnchor, pkgAnchor, platform);
+    sdkAvailable, sdkVersion, bundledBinary, resolvedFrom, contractCode, expectedVersion: ccExpected, installedVersion: ccInstalled, claudeCodeVersion, contractReason,
+  } = await probeClaudeSdkModule(root);
+  const ccEffectiveExpected = ccExpected ?? (sdkPin || null);
+  const sdkSpec = ccEffectiveExpected ? `@anthropic-ai/claude-agent-sdk@${ccEffectiveExpected}` : '@anthropic-ai/claude-agent-sdk';
   const bundledBinaryAvailable = Boolean(bundledBinary);
 
   const configuredBin = env.CLAUDE_BIN?.trim() || null;
@@ -1051,8 +990,9 @@ export async function inspectOptionalCapabilities({
       cliAvailable,
       mode,
       sdkVersion,
-      expectedVersion: ccExpected ?? (sdkPin || null),
+      expectedVersion: ccEffectiveExpected,
       installedVersion: ccInstalled ?? sdkVersion,
+      claudeCodeVersion: claudeCodeVersion ?? null,
       executable: bundledBinary ?? externalCli ?? null,
       resolvedFrom,
       code,
