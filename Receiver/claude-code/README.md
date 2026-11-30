@@ -12,6 +12,8 @@
 - **运行环境**：**仅支持 Linux / WSL2**（需启用 `systemd` 系统服务），[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download) 与 `npm`。
 - **依赖自动还原**：`bash scripts/service.sh claude-code install` 检测到缺少 `node_modules` 时，会自动在 `Receiver/claude-code/` 下执行 `npm ci --omit=dev` 安装 `@anthropic-ai/claude-agent-sdk`（SDK 自带匹配平台的 Claude Code 二进制，首次下载体积较大，遵循 Anthropic 服务条款；本仓库源码不包含该二进制）。你也可以在管理页「程序更新」中预先下载，或通过 `CLAUDE_BIN` 指定 Linux / WSL2 内已安装的 `claude` 可执行文件。
 
+  通过 npm 全局安装 Receiver 时，程序目录按只读对待：优先使用同一 npm prefix 的全局 SDK（`npm install -g @anthropic-ai/claude-agent-sdk@0.3.319`）或 `CLAUDE_BIN`；只有 `claude-code/` 目录可写时，旧安装流程才会尝试本地还原，不会隐式写入包目录。
+
 ## 安装与登录
 
 ### 1. 通过管理页安装（Linux / WSL2）

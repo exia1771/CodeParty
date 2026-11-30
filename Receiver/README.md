@@ -20,9 +20,47 @@
 | 接收端目录 | 上游 Harness | 原生 Windows 服务 | Linux / WSL2 systemd | 登录 / 凭据方式 | 跟随本机已有配置 |
 | --- | --- | --- | --- | --- | --- |
 | [`codex-app-server/`](codex-app-server/README.md) | OpenAI Codex (`codex app-server`) | 支持 | 支持（亦可跨边界驱动 Windows 桌面版 `codex.exe`） | `device` / `browser` / `api_key` | 支持（`follow`） |
-| [`claude-code/`](claude-code/README.md) | Claude Code (`@anthropic-ai/claude-agent-sdk`) | **不支持** | 支持（`install` 自动 `npm ci` 还原 SDK） | `claudeai` / `console` / `api_key` | 支持（`follow`） |
+| [`claude-code/`](claude-code/README.md) | Claude Code (`@anthropic-ai/claude-agent-sdk`) | **不支持** | 支持（SDK 需显式还原或同 prefix 全局安装） | `claudeai` / `console` / `api_key` | 支持（`follow`） |
 | [`antigravity/`](antigravity/README.md) | Google Antigravity (`agy acp --stdio`) | 支持 | 支持 | `google` / `api_key` | 仅原生模型列表（`models`） |
 | [`dsh-acp/`](dsh-acp/README.md) | DeepSeek Harness (`dsh` ACP) | 支持 | 支持 | `DEEPSEEK_API_KEY` | 支持（`follow`） |
+
+## npm 包与前台总控（验证中）
+
+`Receiver/` 可以打成独立的 `@codeparty/receiver` 包。包内含公共层、四个适配器、运行资源与预构建管理页，安装后不需要仓库或 Vite 构建；当前阶段只验证 `npm pack` 产物，尚未发布。
+
+```bash
+# 从本仓库验证（--build-ui 会先构建 ui/dist）
+node packaging/pack.mjs --build-ui
+npm install -g ./packaging/out/codeparty-receiver-0.1.0.tgz
+
+# 发布后
+npm install -g @codeparty/receiver
+```
+
+统一入口：
+
+```bash
+codeparty-receiver up            # 前台总控；启动管理页与已启用的实例
+codeparty-receiver run dsh-acp   # 只在前台运行一个实例
+codeparty-receiver --help        # 实例启停、状态、日志、配置、认证与程序管理
+```
+
+`up` 沿用 `127.0.0.1:5619` 管理页与现有 `HUB_URL`、端口规则；`Ctrl+C` 会先停止子进程再退出。实例仍是独立子进程，配置、凭据、代理和实验性确认沿用现有规则，不因总控共用而串用。
+
+配置、凭据、实例状态与 Harness 程序仍写入现有用户目录（`~/.config`、`~/.local/share`，Windows 对应用户目录）；程序目录在运行时按只读对待，升级/回退只替换程序，不覆盖这些数据。升级或回退：
+
+```bash
+npm install -g @codeparty/receiver@<版本>
+```
+
+本包不安装系统服务、不承诺开机自启；需要常驻时继续使用现有 systemd / Windows 服务脚本或你自己的进程管理器。旧 `scripts/service.sh`、`scripts/windows-service.mjs` 仍随包提供，兼容旧实例和迁移。
+
+可选能力按需安装，包本身不声明、也不隐式安装：
+
+- 浏览器预览：`npm install -g playwright-core@1.65.1`（与 Receiver 同一 npm prefix）。
+- Claude Agent SDK（仅 Linux）：`npm install -g @anthropic-ai/claude-agent-sdk@0.3.319`（含约 340 MB 原生组件），或配置本机 `claude` 可执行文件。
+
+缺失或版本不符时，CLI/管理页显示真实状态和固定版本安装命令；`up`/`run` 与其他适配器不受影响。
 
 ## 首次构建与启动管理页（推荐）
 

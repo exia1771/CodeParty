@@ -20,9 +20,47 @@ Unless noted otherwise, run all commands below from the **`Receiver/` directory*
 | Adapter Directory | Upstream Harness | Native Windows Service | Linux / WSL2 systemd | Sign-In / Credentials | Follow Local Config |
 | --- | --- | --- | --- | --- | --- |
 | [`codex-app-server/`](codex-app-server/README.en.md) | OpenAI Codex (`codex app-server`) | Supported | Supported (can also drive Windows desktop `codex.exe` across WSL) | `device` / `browser` / `api_key` | Supported (`follow`) |
-| [`claude-code/`](claude-code/README.en.md) | Claude Code (`@anthropic-ai/claude-agent-sdk`) | **Not supported** | Supported (`install` automatically runs `npm ci` to restore the SDK) | `claudeai` / `console` / `api_key` | Supported (`follow`) |
+| [`claude-code/`](claude-code/README.en.md) | Claude Code (`@anthropic-ai/claude-agent-sdk`) | **Not supported** | Supported (restore the SDK explicitly or install it globally into the same prefix) | `claudeai` / `console` / `api_key` | Supported (`follow`) |
 | [`antigravity/`](antigravity/README.en.md) | Google Antigravity (`agy acp --stdio`) | Supported | Supported | `google` / `api_key` | Native model list only (`models`) |
 | [`dsh-acp/`](dsh-acp/README.en.md) | DeepSeek Harness (`dsh` ACP) | Supported | Supported | `DEEPSEEK_API_KEY` | Supported (`follow`) |
+
+## npm Package & Foreground Supervisor (In Verification)
+
+`Receiver/` can be packaged as the standalone `@codeparty/receiver` package. It contains the common layer, all four adapters, runtime resources, and a prebuilt management console, so no checkout or Vite build is needed after installation. This stage only verifies `npm pack` output; the package is not published yet.
+
+```bash
+# Verify from this checkout (--build-ui builds ui/dist first)
+node packaging/pack.mjs --build-ui
+npm install -g ./packaging/out/codeparty-receiver-0.1.0.tgz
+
+# After publication
+npm install -g @codeparty/receiver
+```
+
+Single entry point:
+
+```bash
+codeparty-receiver up            # foreground supervisor: console plus enabled instances
+codeparty-receiver run dsh-acp   # run one instance in the foreground
+codeparty-receiver --help        # instance start/stop, status, logs, config, auth, programs
+```
+
+`up` keeps the console on `127.0.0.1:5619` and preserves the existing `HUB_URL` and port rules; `Ctrl+C` stops child processes before exiting. Every instance remains an independent child process, and configuration, credentials, proxy settings, and experimental confirmations keep their existing isolation.
+
+Configuration, credentials, instance state, and Harness programs remain in the existing user directories (`~/.config`, `~/.local/share`, or the corresponding Windows user directories). The program directory is treated as read-only at runtime; installing a different version replaces only program files and never overwrites this data:
+
+```bash
+npm install -g @codeparty/receiver@<version>
+```
+
+The package does not install a system service and does not promise boot-time startup; for unattended operation keep using the existing systemd / Windows service scripts or your own process manager. The legacy `scripts/service.sh` and `scripts/windows-service.mjs` remain packaged for old instances and migrations.
+
+Optional capabilities are installed explicitly; the package neither declares nor installs them:
+
+- Browser preview: `npm install -g playwright-core@1.65.1` (same npm prefix as the Receiver).
+- Claude Agent SDK (Linux only): `npm install -g @anthropic-ai/claude-agent-sdk@0.3.319` (about 340 MB of native components), or configure a local `claude` executable.
+
+When either is missing or has the wrong version, the CLI and console report the real state and the pinned install command; `up`/`run` and the other adapters keep working.
 
 ## First Build & Launching the Web Console (Recommended)
 

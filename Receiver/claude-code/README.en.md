@@ -12,6 +12,8 @@ Drives Claude Code inside an isolated `CLAUDE_CONFIG_DIR` via the official [`@an
 - **Runtime**: **Linux / WSL2 only** (with `systemd` enabled), [Node.js 24 LTS or later](https://nodejs.org/en/download), and `npm`.
 - **Automatic SDK Restoration**: When `bash scripts/service.sh claude-code install` detects that `node_modules` is missing, it automatically runs `npm ci --omit=dev` inside `Receiver/claude-code/` to restore `@anthropic-ai/claude-agent-sdk` (the SDK bundles a platform-matched Claude Code binary subject to Anthropic's terms; the binary is not distributed in this repository). You can also download it via **Program Updates** in the web console or point `CLAUDE_BIN` to an existing Linux / WSL2 `claude` binary.
 
+  When Receiver is installed globally through npm, the program directory is treated as read-only: prefer the SDK installed globally into the same npm prefix (`npm install -g @anthropic-ai/claude-agent-sdk@0.3.319`) or `CLAUDE_BIN`. The legacy install flow only attempts a local restore when `claude-code/` is writable; it never writes into the package directory implicitly.
+
 ## Installation & Sign-In
 
 ### 1. Install via Web Console (Linux / WSL2)

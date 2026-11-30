@@ -2,6 +2,7 @@
 // resources come from a validated in-memory artifact at a synthetic origin; no URL supplied by
 // a model is ever navigated and no real user's browser, profile or debugging endpoint is used.
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { packWebArtifact, validWebArtifactPath } from './web-artifacts.mjs';
@@ -15,6 +16,14 @@ const MAX_DRAFTS_PER_ROUTE = 4;
 const ACTION_TIMEOUT_MS = 5000, NAVIGATION_TIMEOUT_MS = 10000, REPORT_TIMEOUT_MS = 5000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const requireBrowser = createRequire(new URL('./browser-preview/package.json', import.meta.url));
+const BROWSER_ENGINE_PACKAGE = 'playwright-core';
+const BROWSER_ENGINE_VERSION = (() => {
+  try {
+    const manifest = JSON.parse(readFileSync(new URL('./browser-preview/package.json', import.meta.url), 'utf8'));
+    return manifest.dependencies?.[BROWSER_ENGINE_PACKAGE] ?? null;
+  } catch { return null; }
+})();
+const BROWSER_INSTALL_HINT = `npm install -g ${BROWSER_ENGINE_PACKAGE}@${BROWSER_ENGINE_VERSION ?? '<version>'}`;
 const installed = new Map();
 const drafts = new Map();
 const pending = new Map();
@@ -157,12 +166,59 @@ function browserEnvironment() {
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.has(key.toLowerCase())));
 }
 
+/** Walk up from a resolved entry point to the package.json that owns it. */
+function modulePackage(entry, name) {
+  let dir = path.dirname(entry);
+  for (;;) {
+    const file = path.join(dir, 'package.json');
+    if (existsSync(file)) {
+      try {
+        const manifest = JSON.parse(readFileSync(file, 'utf8'));
+        if (manifest.name === name) return { root: dir, manifest };
+      } catch { /* keep walking */ }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/**
+ * Read-only availability probe for the optional preview engine. It never installs anything and
+ * never throws; callers use it to report an accurate state instead of assuming the package was
+ * installed next to the Receiver. Resolution still follows Node's normal ancestor lookup, so a
+ * source checkout with common/browser-preview/node_modules keeps working.
+ */
+export function browserPreviewStatus(resolver = requireBrowser, { expectedVersion = BROWSER_ENGINE_VERSION } = {}) {
+  let entry;
+  try { entry = resolver.resolve(BROWSER_ENGINE_PACKAGE); }
+  catch {
+    return {
+      available: false, modulePath: null, installedVersion: null, expectedVersion, code: 'PLAYWRIGHT_MISSING',
+      reason: `Browser preview engine is not installed in a node_modules directory reachable from the Receiver. Install it into the same npm prefix: ${BROWSER_INSTALL_HINT}`,
+    };
+  }
+  const found = typeof entry === 'string' ? modulePackage(entry, BROWSER_ENGINE_PACKAGE) : null;
+  const installedVersion = found?.manifest.version ?? null;
+  if (expectedVersion && installedVersion && installedVersion !== expectedVersion) {
+    return {
+      available: false, modulePath: entry, installedVersion, expectedVersion, code: 'VERSION_MISMATCH',
+      reason: `Installed ${BROWSER_ENGINE_PACKAGE} ${installedVersion}, expected ${expectedVersion}. Install the pinned version: ${BROWSER_INSTALL_HINT}`,
+    };
+  }
+  return { available: true, modulePath: entry, installedVersion, expectedVersion, code: null, reason: null };
+}
+
 /** The pinned engine is optional; no automatic installation, external executable path or attach. */
 export async function launchBrowserPreviewEngine({ signal } = {}) {
   cancelled(signal);
   let chromium;
   try { ({ chromium } = requireBrowser('playwright-core')); }
-  catch { throw unavailable('未安装浏览器预览依赖。请在接收端安装目录运行 npm ci --prefix common/browser-preview --ignore-scripts。'); }
+  catch {
+    throw unavailable(msg(
+      `未安装浏览器预览依赖。请在与接收端相同的 npm prefix 安装 ${BROWSER_ENGINE_PACKAGE}@${BROWSER_ENGINE_VERSION ?? '固定版本'}。`,
+      `Browser preview dependency is not installed. Install ${BROWSER_ENGINE_PACKAGE}@${BROWSER_ENGINE_VERSION ?? 'the pinned version'} into the same npm prefix as the Receiver.`));
+  }
   for (const channel of ['chromium', 'msedge', 'chrome']) {
     cancelled(signal);
     try {
