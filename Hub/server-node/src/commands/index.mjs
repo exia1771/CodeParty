@@ -8,6 +8,7 @@ export {
   describeActionOutput,
   parseActionOutputIndex,
   requireSupportedCommandOperation,
+  requireSupportedPublicCommandRequest,
   shouldWakeReceiverWorkspaceChannel,
   validateIdempotencyKey,
 } from './operations.mjs';
@@ -32,6 +33,8 @@ export {
 export { CommandContext } from './command-context.mjs';
 
 export {
+  DEFAULT_EVENT_CHANNEL_CAPACITY,
+  DEFAULT_INBOX_PENDING_CAPACITY,
   RECEIVER_WORKSPACE_CHANNEL,
   createEventNotifier,
   createReceiverInboxNotifier,

@@ -164,6 +164,27 @@ export function requireSupportedCommandOperation(operation) {
 }
 
 /**
+ * Enforce retired delegation interaction kinds (`DelegationRetirement.RequireSupportedInteraction`).
+ * Public callers (`interactions.create`) reject `kind === 'task_acceptance'` with `422 UNSUPPORTED_CAPABILITY`.
+ * @param {string} operation
+ * @param {unknown} payload
+ */
+export function requireSupportedPublicCommandRequest(operation, payload) {
+  requireSupportedCommandOperation(operation);
+  if (
+    operation === COMMAND_OPERATIONS.InteractionsCreate &&
+    payload &&
+    typeof payload === 'object' &&
+    payload.kind === 'task_acceptance'
+  ) {
+    throw new BusinessError(
+      BUSINESS_ERROR_CODES.UnsupportedCapability,
+      'Delegation workflows are no longer supported.',
+    );
+  }
+}
+
+/**
  * Validate `idempotency_key` matching `CommandValidation.IdempotencyKey`:
  * 1..128 visible ASCII characters (`0x21..0x7E`, no whitespace or control characters).
  * @param {unknown} key

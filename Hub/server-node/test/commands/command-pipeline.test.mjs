@@ -15,6 +15,7 @@ import {
   createAdminPrincipal,
   createEventNotifier,
   createPrincipalAccessor,
+  createReceiverCredentialPrincipal,
   createReceiverInboxNotifier,
 } from '../../src/commands/index.mjs';
 import { BUSINESS_ERROR_CODES, BusinessError } from '../../src/contracts/errors.mjs';
@@ -832,4 +833,322 @@ test('CommandExecutor guarantees serialized optimistic concurrency, AbortSignal 
   } finally {
     fs.rmSync(busyDir, { recursive: true, force: true });
   }
+});
+
+test('CommandExecutor isolates post-commit subscriber faults and protects storageTransform/replay integrity', async () => {
+  await withTempRuntime(async ({ runtime }) => {
+    let world;
+    await runtime.withWrite((db) => {
+      world = seedWorld(db);
+    });
+
+    const capturedErrors = [];
+    const notifier = createEventNotifier({ onError: (err) => capturedErrors.push(err) });
+    const inboxNotifier = createReceiverInboxNotifier({ onError: (err) => capturedErrors.push(err) });
+    const executor = new CommandExecutor({
+      storage: runtime,
+      notifier,
+      inboxNotifier,
+      clock: () => new Date('2026-12-01T00:30:00.000Z'),
+    });
+    const leadPrincipal = await new ConnectorAuthenticator(runtime).authenticate(world.plainTokenLead);
+
+    const healthyProjectEvents = [];
+    const healthyInboxWakes = [];
+    const badProjSub = notifier.subscribe(world.projectId, () => {
+      throw new Error('broken project SSE sink');
+    });
+    const goodProjSub = notifier.subscribe(world.projectId, (seq) => {
+      healthyProjectEvents.push(seq);
+    });
+    const badInboxSub = inboxNotifier.subscribe(world.connectorDevId, () => {
+      throw new Error('broken inbox wake hook');
+    });
+    const goodInboxSub = inboxNotifier.subscribe(world.connectorDevId, (pid) => {
+      healthyInboxWakes.push(pid);
+    });
+
+    try {
+      // 1. Committed command succeeds and notifies healthy subscribers even when faulted subscribers throw.
+      const msgId = crypto.randomUUID();
+      const committed = await executor.execute({
+        principal: leadPrincipal,
+        operation: COMMAND_OPERATIONS.MessagesSend,
+        projectId: world.projectId,
+        idempotencyKey: 'post-commit-isolation-1',
+        payload: { body: 'durable despite bad listener' },
+        action: (ctx) => {
+          ctx.emit('message.created', msgId, 1, { message_id: msgId }, world.agentDevId);
+          return { message_id: msgId, thread_id: world.projectId, created_at: ctx.nowIso };
+        },
+      });
+      assert.equal(committed.data.message_id, msgId);
+      assert.deepEqual(healthyProjectEvents, [committed.event_cursor]);
+      assert.deepEqual(healthyInboxWakes, [world.projectId]);
+      assert.equal(capturedErrors.length, 2);
+
+      // Even an external faulty notifier injected directly into CommandExecutor cannot fail committed execute / executeSystem.
+      const faultyNotifierExecutor = new CommandExecutor({
+        storage: runtime,
+        notifier: { notify() { throw new Error('external notifier crashed'); } },
+        inboxNotifier: { notify() { throw new Error('external inbox notifier crashed'); } },
+      });
+      const admin = createAdminPrincipal();
+      const sysCursor = await faultyNotifierExecutor.executeSystem({
+        principal: admin,
+        action: (ctx) => {
+          ctx.emitFor(world.projectId, 'receiver.session_closed', world.agentDevId, null, {});
+        },
+      });
+      assert.ok(sysCursor > committed.event_cursor);
+
+      // 2. storageTransform returning invalid/null/unserializable output rejects BEFORE persisting & rolls back!
+      const badTransforms = [
+        () => null,
+        () => undefined,
+        () => ['not-an-object'],
+        () => {
+          const circular = {};
+          circular.self = circular;
+          return circular;
+        },
+      ];
+      for (let i = 0; i < badTransforms.length; i += 1) {
+        const key = `bad-transform-${i}`;
+        const teamName = `ShouldRollbackTransform-${i}`;
+        await assert.rejects(
+          () => executor.execute({
+            principal: leadPrincipal,
+            operation: COMMAND_OPERATIONS.MessagesSend,
+            projectId: world.projectId,
+            idempotencyKey: key,
+            payload: { step: i },
+            storageTransform: badTransforms[i],
+            action: (ctx) => {
+              ctx.db.prepare('INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?);')
+                .run(crypto.randomUUID(), teamName, ctx.nowIso);
+              ctx.emit('message.created', crypto.randomUUID(), 1, {});
+              return { message_id: crypto.randomUUID(), thread_id: world.projectId, created_at: ctx.nowIso };
+            },
+          }),
+          (err) => err instanceof BusinessError && err.code === BUSINESS_ERROR_CODES.InternalError,
+        );
+        await runtime.withRead((db) => {
+          assert.equal(db.prepare('SELECT COUNT(*) AS c FROM teams WHERE name = ?;').get(teamName).c, 0);
+          assert.equal(db.prepare('SELECT COUNT(*) AS c FROM commands WHERE idempotency_key = ?;').get(key).c, 0);
+        });
+      }
+
+      // 3. Stored replay with malformed or imprecise `event_cursor` rejects rather than coercing to 0,
+      //    while replaySchema fills missing defaults cleanly and rejects malformed present typed fields.
+      const schemaKey = `schema-check-${crypto.randomUUID()}`;
+      const createdId = crypto.randomUUID();
+      await executor.executeAdmin({
+        principal: admin,
+        operation: 'admin.agents.create',
+        idempotencyKey: schemaKey,
+        payload: { name: 'SchemaAgent' },
+        action: () => ({ agent_id: createdId, name: 'SchemaAgent', responsibilities: 'initial' }),
+      });
+
+      // Missing newly-added `responsibilities` succeeds with default; extra removed field tolerated.
+      await runtime.withWrite((db) => {
+        const raw = JSON.parse(db.prepare('SELECT response_json FROM commands WHERE idempotency_key = ?;').get(schemaKey).response_json);
+        delete raw.data.responsibilities;
+        raw.data.old_removed_field = 'legacy';
+        db.prepare('UPDATE commands SET response_json = ? WHERE idempotency_key = ?;').run(JSON.stringify(raw), schemaKey);
+      });
+      const evolvedOk = await executor.executeAdmin({
+        principal: admin,
+        operation: 'admin.agents.create',
+        idempotencyKey: schemaKey,
+        payload: { name: 'SchemaAgent' },
+        replaySchema: {
+          defaults: { responsibilities: 'default-resp' },
+          fields: { agent_id: 'guid', name: 'string', responsibilities: 'string' },
+          skipUnknownFields: true,
+        },
+        action: () => { throw new Error('Should replay'); },
+      });
+      assert.deepEqual(evolvedOk.data, { agent_id: createdId, name: 'SchemaAgent', responsibilities: 'default-resp' });
+
+      // Corrupt present `agent_id` in data -> fails loudly!
+      await runtime.withWrite((db) => {
+        const raw = JSON.parse(db.prepare('SELECT response_json FROM commands WHERE idempotency_key = ?;').get(schemaKey).response_json);
+        raw.data.agent_id = 'corrupt-non-guid';
+        db.prepare('UPDATE commands SET response_json = ? WHERE idempotency_key = ?;').run(JSON.stringify(raw), schemaKey);
+      });
+      await assert.rejects(
+        () => executor.executeAdmin({
+          principal: admin,
+          operation: 'admin.agents.create',
+          idempotencyKey: schemaKey,
+          payload: { name: 'SchemaAgent' },
+          replaySchema: {
+            defaults: { responsibilities: 'default-resp' },
+            fields: { agent_id: 'guid', name: 'string', responsibilities: 'string' },
+          },
+          action: () => ({}),
+        }),
+        (err) => err instanceof BusinessError && err.code === BUSINESS_ERROR_CODES.InternalError,
+      );
+
+      // Imprecise `event_cursor` (> MAX_SAFE_INTEGER) in raw stored JSON -> fails loudly instead of returning 0!
+      await runtime.withWrite((db) => {
+        db.prepare('UPDATE commands SET response_json = ? WHERE idempotency_key = ?;').run(
+          `{"request_id":"req-1","command_id":"${crypto.randomUUID()}","data":{"agent_id":"${createdId}","name":"SchemaAgent"},"event_cursor":9007199254740993}`,
+          schemaKey,
+        );
+      });
+      await assert.rejects(
+        () => executor.executeAdmin({
+          principal: admin,
+          operation: 'admin.agents.create',
+          idempotencyKey: schemaKey,
+          payload: { name: 'SchemaAgent' },
+          action: () => ({}),
+        }),
+        (err) => err instanceof BusinessError && err.code === BUSINESS_ERROR_CODES.InternalError,
+      );
+    } finally {
+      badProjSub.dispose();
+      goodProjSub.dispose();
+      badInboxSub.dispose();
+      goodInboxSub.dispose();
+    }
+  });
+});
+
+test('CommandExecutor enforces non-admin revalidation contract and clarifies internal vs public retirement boundary', async () => {
+  await withTempRuntime(async ({ runtime }) => {
+    let world;
+    await runtime.withWrite((db) => {
+      world = seedWorld(db);
+    });
+
+    // 1. Default omitted `authenticator` automatically creates DB-backed ConnectorAuthenticator and revalidates.
+    const defaultAuthExecutor = new CommandExecutor({ storage: runtime });
+    const leadPrincipal = await new ConnectorAuthenticator(runtime).authenticate(world.plainTokenLead);
+    const devPrincipal = await new ConnectorAuthenticator(runtime).authenticate(world.plainTokenDev);
+
+    // Explicitly passing `authenticator: null` must STILL fail closed on any non-admin call (admin remains allowed).
+    const noAuthExecutor = new CommandExecutor({ storage: runtime, authenticator: null });
+    await assert.rejects(
+      () => noAuthExecutor.execute({
+        principal: leadPrincipal,
+        operation: COMMAND_OPERATIONS.MessagesSend,
+        projectId: world.projectId,
+        idempotencyKey: 'no-auth-fail-1',
+        payload: { body: 'blocked' },
+        action: () => ({ message_id: crypto.randomUUID(), thread_id: world.projectId, created_at: '2026-12-01T00:00:00.000Z' }),
+      }),
+      (err) => err instanceof BusinessError && err.code === BUSINESS_ERROR_CODES.Unauthenticated,
+    );
+    const adminOk = await noAuthExecutor.executeAdmin({
+      principal: createAdminPrincipal(),
+      operation: 'admin.teams.list_probe',
+      idempotencyKey: 'no-auth-admin-ok',
+      payload: {},
+      action: () => ({ ok: true }),
+    });
+    assert.equal(adminOk.data.ok, true);
+
+    // ReceiverCredential non-admin principal is rejected cleanly (`401 UNAUTHENTICATED`).
+    await assert.rejects(
+      () => defaultAuthExecutor.execute({
+        principal: createReceiverCredentialPrincipal('rcv-cred-1'),
+        operation: COMMAND_OPERATIONS.InboxAck,
+        projectId: world.projectId,
+        idempotencyKey: 'rcv-cred-reject-1',
+        payload: {},
+        action: () => ({}),
+      }),
+      (err) => err instanceof BusinessError && err.code === BUSINESS_ERROR_CODES.Unauthenticated,
+    );
+
+    // 2. Internal/historical executor allows legacy operations (permission-checked, output-indexed, replayable),
+    //    while public entrypoints (`executePublic` / `enforcePublicRetirement: true`) reject them with `422 UNSUPPORTED_CAPABILITY`.
+    const taskId = crypto.randomUUID();
+    const runId = crypto.randomUUID();
+    const legacyKey = 'legacy-internal-claim-1';
+
+    // Dev connector lacks `runs.execute` -> internal `tasks.claim` rejects with `403 FORBIDDEN`.
+    await assert.rejects(
+      () => defaultAuthExecutor.execute({
+        principal: devPrincipal,
+        operation: COMMAND_OPERATIONS.TasksClaim,
+        projectId: world.projectId,
+        idempotencyKey: legacyKey,
+        payload: { task_id: taskId, expected_version: 1 },
+        action: () => ({}),
+      }),
+      (err) => err instanceof BusinessError && err.code === BUSINESS_ERROR_CODES.Forbidden,
+    );
+
+    // Lead connector holds `runs.execute` -> internal historical path executes & persists `entity_kind = 'task'`.
+    const internalClaim = await defaultAuthExecutor.execute({
+      principal: leadPrincipal,
+      operation: COMMAND_OPERATIONS.TasksClaim,
+      projectId: world.projectId,
+      idempotencyKey: legacyKey,
+      payload: { task_id: taskId, expected_version: 1 },
+      action: (ctx) => {
+        ctx.emit('task.claimed', taskId, 2, { run_id: runId });
+        return { task_id: taskId, run_id: runId, task_state: 'running', version: 2 };
+      },
+    });
+    assert.equal(internalClaim.data.task_id, taskId);
+    await runtime.withRead((db) => {
+      const row = db.prepare('SELECT entity_kind, entity_id FROM commands WHERE id = ?;').get(internalClaim.command_id);
+      assert.equal(row.entity_kind, 'task');
+      assert.equal(row.entity_id, taskId);
+    });
+
+    // Public boundary rejects retired prefixes AND `interactions.create` with `task_acceptance` BEFORE entering executor/DB.
+    const publicExecutor = new CommandExecutor({ storage: runtime, enforcePublicRetirement: true });
+    for (const retiredReq of [
+      { operation: COMMAND_OPERATIONS.TasksClaim, payload: { task_id: taskId, expected_version: 1 } },
+      { operation: COMMAND_OPERATIONS.ProposalsCreate, payload: {} },
+      { operation: COMMAND_OPERATIONS.ExecutionsRequest, payload: {} },
+      { operation: COMMAND_OPERATIONS.HandoffsPropose, payload: {} },
+      { operation: COMMAND_OPERATIONS.ArtifactsSubmit, payload: {} },
+      { operation: COMMAND_OPERATIONS.ReviewsSubmit, payload: {} },
+      { operation: COMMAND_OPERATIONS.InteractionsCreate, payload: { kind: 'task_acceptance' } },
+    ]) {
+      await assert.rejects(
+        () => defaultAuthExecutor.executePublic({
+          principal: leadPrincipal,
+          projectId: world.projectId,
+          idempotencyKey: 'retired-public-reject-1',
+          operation: retiredReq.operation,
+          payload: retiredReq.payload,
+          action: () => { throw new Error('Public retired request must not reach handler'); },
+        }),
+        (err) => err instanceof BusinessError && err.code === BUSINESS_ERROR_CODES.UnsupportedCapability,
+      );
+      await assert.rejects(
+        () => publicExecutor.execute({
+          principal: leadPrincipal,
+          projectId: world.projectId,
+          idempotencyKey: 'retired-public-reject-2',
+          operation: retiredReq.operation,
+          payload: retiredReq.payload,
+          action: () => { throw new Error('Enforced executor must reject retired request'); },
+        }),
+        (err) => err instanceof BusinessError && err.code === BUSINESS_ERROR_CODES.UnsupportedCapability,
+      );
+    }
+
+    // Valid open public command succeeds cleanly through `executePublic`.
+    const intId = crypto.randomUUID();
+    const openPublicOk = await defaultAuthExecutor.executePublic({
+      principal: leadPrincipal,
+      projectId: world.projectId,
+      idempotencyKey: 'open-public-interaction-1',
+      operation: COMMAND_OPERATIONS.InteractionsCreate,
+      payload: { kind: 'confirm', title: 'Proceed?' },
+      action: () => ({ interaction_id: intId, state: 'pending' }),
+    });
+    assert.equal(openPublicOk.data.interaction_id, intId);
+  });
 });

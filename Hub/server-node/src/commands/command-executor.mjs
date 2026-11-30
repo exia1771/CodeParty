@@ -15,9 +15,11 @@ import {
   DIRECT_CONVERSATION_OPERATIONS,
   OPERATION_PERMISSIONS,
   describeActionOutput,
+  requireSupportedPublicCommandRequest,
   shouldWakeReceiverWorkspaceChannel,
   validateIdempotencyKey,
 } from './operations.mjs';
+import { ConnectorAuthenticator, PRINCIPAL_KIND } from './principal.mjs';
 
 const REPLAY_SAVEPOINT = 'hh_cmd_pre_replay';
 const TASK_CONTROL_OPERATIONS = new Set([
@@ -52,6 +54,14 @@ function throwIfAborted(signal, defaultMessage = 'Command execution was aborted.
   const abortError = new Error(defaultMessage);
   abortError.name = 'AbortError';
   throw abortError;
+}
+
+function safeNotify(fn) {
+  try {
+    fn();
+  } catch {
+    // Post-commit subscriber notifications are wake-up signals only and must never fail committed writes.
+  }
 }
 
 function defaultTaskConversationFence(context, operation) {
@@ -94,8 +104,14 @@ function defaultTaskConversationFence(context, operation) {
  * Transactional SQLite command execution and idempotent persistence pipeline mirroring
  * `HarnessHub.Application.Commands.CommandExecutor`.
  *
- * Designed to compose directly with `WorkerStorageRuntime` (`withRead`/`withWrite` + OS lock + abort guards)
- * as well as standalone `SqliteSessionManager` sessions in tests.
+ * Contract boundary vs public HTTP entrypoints:
+ * - Outer HTTP/MCP entrypoints (`requireSupportedPublicCommandRequest` / `executePublic` or
+ *   `enforcePublicRetirement: true`) reject retired `tasks.*` / `proposals.*` / `executions.*` /
+ *   `handoffs.*` / `artifacts.*` / `reviews.*` workflows and `task_acceptance` interactions with
+ *   `422 UNSUPPORTED_CAPABILITY` before entering this executor.
+ * - `CommandExecutor.execute()` itself mirrors C# internal `CommandExecutor`: it keeps
+ *   `OperationPermissions`, `ActionOutputs`, and `commands` replay semantics working for internal
+ *   or historical call paths unless `enforcePublicRetirement` is enabled.
  */
 export class CommandExecutor {
   #storage;
@@ -105,6 +121,7 @@ export class CommandExecutor {
   #inboxNotifier;
   #clock;
   #fences;
+  #enforcePublicRetirement;
 
   /**
    * @param {{
@@ -114,6 +131,7 @@ export class CommandExecutor {
    *   notifier?: ReturnType<typeof createEventNotifier>,
    *   inboxNotifier?: ReturnType<typeof createReceiverInboxNotifier>,
    *   clock?: () => Date | number,
+   *   enforcePublicRetirement?: boolean,
    *   fences?: {
    *     checkDirectory?: (ctx: { storage: any, projectId: string, now: Date | number, signal?: AbortSignal }) => Promise<void> | void,
    *     beforeReplayLookup?: (context: CommandContext, meta: { operation: string, payload: unknown, idempotencyKey: string }) => Promise<void> | void,
@@ -127,10 +145,13 @@ export class CommandExecutor {
     }
     this.#storage = options.storage;
     this.#accessor = options.principalAccessor ?? null;
-    this.#authenticator = options.authenticator ?? null;
+    this.#clock = options.clock ?? (() => new Date());
+    this.#authenticator = options.authenticator === undefined
+      ? new ConnectorAuthenticator(this.#storage, { clock: this.#clock })
+      : options.authenticator;
     this.#notifier = options.notifier ?? createEventNotifier();
     this.#inboxNotifier = options.inboxNotifier ?? createReceiverInboxNotifier();
-    this.#clock = options.clock ?? (() => new Date());
+    this.#enforcePublicRetirement = Boolean(options.enforcePublicRetirement);
     this.#fences = options.fences ?? {};
   }
 
@@ -150,6 +171,20 @@ export class CommandExecutor {
       throw Fail.validation('projectId is required for project-scoped commands.', 'project_id');
     }
     return this.#executeCore({ ...input, projectId: input.projectId });
+  }
+
+  /**
+   * Public external entrypoint enforcing `requireSupportedPublicCommandRequest`
+   * (`DelegationRetirement`) prior to authentication revalidation and transactional execution.
+   */
+  async executePublic(input) {
+    if (!input) {
+      throw Fail.validation('Command input is required.', 'payload');
+    }
+    if (input.projectId === null || input.projectId === undefined) {
+      return this.#executeCore({ ...input, projectId: null, enforcePublicRetirement: true });
+    }
+    return this.#executeCore({ ...input, enforcePublicRetirement: true });
   }
 
   /**
@@ -231,14 +266,14 @@ export class CommandExecutor {
     for (const event of events) {
       if (!notifiedProjects.has(event.projectId)) {
         notifiedProjects.add(event.projectId);
-        this.#notifier.notify(event.projectId, cursor);
+        safeNotify(() => this.#notifier.notify(event.projectId, cursor));
       }
     }
     if (events.some((event) => event.type === 'receiver.session_closed')) {
-      this.#notifier.notify(RECEIVER_WORKSPACE_CHANNEL, cursor);
+      safeNotify(() => this.#notifier.notify(RECEIVER_WORKSPACE_CHANNEL, cursor));
     }
     for (const wake of inboxWakes) {
-      this.#inboxNotifier.notify(wake.connectorId, wake.projectId);
+      safeNotify(() => this.#inboxNotifier.notify(wake.connectorId, wake.projectId));
     }
 
     return cursor;
@@ -256,15 +291,20 @@ export class CommandExecutor {
       action,
       requestId = null,
       storageTransform = null,
+      replaySchema = null,
       replayNormalizeData = null,
       signal = null,
       authorize = null,
       principal: explicitPrincipal = undefined,
+      enforcePublicRetirement = this.#enforcePublicRetirement,
     } = input ?? {};
 
     throwIfAborted(signal);
     if (typeof operation !== 'string' || operation.trim().length === 0) {
       throw Fail.validation('operation is required.', 'operation');
+    }
+    if (enforcePublicRetirement) {
+      requireSupportedPublicCommandRequest(operation, payload);
     }
     if (typeof action !== 'function') {
       throw new TypeError('CommandExecutor requires an action handler.');
@@ -283,8 +323,21 @@ export class CommandExecutor {
     if (!principal) {
       throw new BusinessError(BUSINESS_ERROR_CODES.Unauthenticated, 'An authenticated principal is required.');
     }
-    if (this.#authenticator) {
+
+    if (!principal.isAdmin) {
+      if (!this.#authenticator || typeof this.#authenticator.revalidate !== 'function') {
+        throw new BusinessError(
+          BUSINESS_ERROR_CODES.Unauthenticated,
+          'Non-admin principals require a ConnectorAuthenticator for current identity revalidation.',
+        );
+      }
       principal = await this.#authenticator.revalidate(principal, { signal });
+      if (!principal || principal.kind !== PRINCIPAL_KIND.Connector || !principal.connectorId) {
+        throw new BusinessError(
+          BUSINESS_ERROR_CODES.Unauthenticated,
+          'Only a revalidated Connector or UserAdmin principal may execute commands.',
+        );
+      }
     }
     throwIfAborted(signal);
 
@@ -345,6 +398,10 @@ export class CommandExecutor {
     }
     throwIfAborted(signal);
 
+    const effectiveReplayOptions = replaySchema && replayNormalizeData
+      ? { ...replaySchema, normalizeData: replayNormalizeData }
+      : (replaySchema ?? replayNormalizeData);
+
     // 3. Single serialized BEGIN IMMEDIATE write transaction spanning fences, authorize,
     //    idempotency lookup/insert, mutations, events, and inbox records.
     const txOutcome = await this.#storage.withWrite(
@@ -387,15 +444,18 @@ export class CommandExecutor {
           }
           db.exec(`ROLLBACK TO SAVEPOINT ${REPLAY_SAVEPOINT};`);
           db.exec(`RELEASE SAVEPOINT ${REPLAY_SAVEPOINT};`);
-          const replay = parseStoredCommandReplay(existing.responseJson, replayNormalizeData);
+          const replay = parseStoredCommandReplay(existing.responseJson, effectiveReplayOptions);
           return { replayed: true, result: replay, events: [], cursor: replay.event_cursor, inboxWakes: [] };
         }
 
         db.exec(`RELEASE SAVEPOINT ${REPLAY_SAVEPOINT};`);
 
         const data = await action(context);
-        if (data === undefined || data === null) {
-          throw new Error(`Command handler for "${operation}" must return a non-null result object.`);
+        if (data === undefined || data === null || typeof data !== 'object' || Array.isArray(data)) {
+          throw new BusinessError(
+            BUSINESS_ERROR_CODES.InternalError,
+            `Command handler for "${operation}" must return a non-null result object.`,
+          );
         }
         assertWritable();
 
@@ -431,12 +491,33 @@ export class CommandExecutor {
           event_cursor: cursor,
         };
         const storedData = typeof storageTransform === 'function' ? storageTransform(data) : data;
+        if (storedData === null || storedData === undefined || typeof storedData !== 'object' || Array.isArray(storedData)) {
+          throw new BusinessError(
+            BUSINESS_ERROR_CODES.InternalError,
+            'storageTransform must produce a valid non-null replayable result object.',
+          );
+        }
+
         const storedEnvelope = {
           request_id: effectiveRequestId,
           command_id: commandId,
           data: storedData,
           event_cursor: cursor,
         };
+        let serializedResponse;
+        try {
+          serializedResponse = JSON.stringify(storedEnvelope);
+        } catch (err) {
+          throw new BusinessError(
+            BUSINESS_ERROR_CODES.InternalError,
+            'Failed to serialize command result for idempotent storage.',
+            { cause: err },
+          );
+        }
+        // Validate the serialized stored record would pass replay BEFORE committing so
+        // storageTransform can never persist an un-replayable success record.
+        parseStoredCommandReplay(serializedResponse, effectiveReplayOptions);
+
         const output = principal.isAdmin ? null : describeActionOutput(operation, data);
 
         insertCommandRecord(db, {
@@ -445,7 +526,7 @@ export class CommandExecutor {
           operation,
           idempotencyKey,
           requestHash,
-          responseJson: JSON.stringify(storedEnvelope),
+          responseJson: serializedResponse,
           eventCursor: cursor,
           createdAt: context.nowIso,
           projectId: normalizedProjectId,
@@ -467,19 +548,20 @@ export class CommandExecutor {
     );
 
     // 4. Wake subscribers ONLY after SQLite COMMIT has succeeded (never on replay, conflict, or rollback).
+    // Subscriber delivery failures stay strictly isolated from the committed command result.
     if (!txOutcome.replayed) {
       const notifiedProjects = new Set();
       for (const event of txOutcome.events) {
         if (!notifiedProjects.has(event.projectId)) {
           notifiedProjects.add(event.projectId);
-          this.#notifier.notify(event.projectId, txOutcome.cursor);
+          safeNotify(() => this.#notifier.notify(event.projectId, txOutcome.cursor));
         }
       }
       if (shouldWakeReceiverWorkspaceChannel(operation, txOutcome.events)) {
-        this.#notifier.notify(RECEIVER_WORKSPACE_CHANNEL, txOutcome.cursor);
+        safeNotify(() => this.#notifier.notify(RECEIVER_WORKSPACE_CHANNEL, txOutcome.cursor));
       }
       for (const wake of txOutcome.inboxWakes) {
-        this.#inboxNotifier.notify(wake.connectorId, wake.projectId);
+        safeNotify(() => this.#inboxNotifier.notify(wake.connectorId, wake.projectId));
       }
     }
 

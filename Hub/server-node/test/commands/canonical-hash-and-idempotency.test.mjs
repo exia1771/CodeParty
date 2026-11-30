@@ -11,12 +11,15 @@ import {
   PRINCIPAL_KIND,
   computeCommandRequestHash,
   createAdminPrincipal,
+  createEventNotifier,
   createReceiverCredentialPrincipal,
+  createReceiverInboxNotifier,
   describeActionOutput,
   normalizeDtoPayload,
   parseActionOutputIndex,
   parseStoredCommandReplay,
   requireSupportedCommandOperation,
+  requireSupportedPublicCommandRequest,
   validateIdempotencyKey,
 } from '../../src/commands/index.mjs';
 import { BUSINESS_ERROR_CODES, BusinessError } from '../../src/contracts/errors.mjs';
@@ -331,4 +334,129 @@ test('ConnectorAuthenticator authenticates, throttles 60s last_seen_at writes, s
       (err) => err instanceof BusinessError && err.code === BUSINESS_ERROR_CODES.TokenRevoked,
     );
   });
+});
+
+test('parseStoredCommandReplay distinguishes missing fields from malformed/imprecise values and never coerces invalid event_cursor to 0', () => {
+  const validAgentId = crypto.randomUUID().toUpperCase();
+  const validCommandId = crypto.randomUUID();
+
+  // Omitted event_cursor keeps CLR default 0; missing new field takes default; unknown removed field skips cleanly.
+  const missingCursorAndField = JSON.stringify({
+    request_id: 'req-legacy',
+    command_id: validCommandId.toUpperCase(),
+    data: {
+      agent_id: validAgentId,
+      field_from_a_newer_build: true,
+    },
+  });
+  const evolved = parseStoredCommandReplay(missingCursorAndField, {
+    defaults: { responsibilities: '' },
+    fields: { agent_id: 'guid', responsibilities: 'string' },
+    skipUnknownFields: true,
+  });
+  assert.equal(evolved.event_cursor, 0);
+  assert.equal(evolved.command_id, validCommandId);
+  assert.deepEqual(evolved.data, { agent_id: validAgentId.toLowerCase(), responsibilities: '' });
+
+  // Present malformed or imprecise event_cursor / command_id / request_id / data numbers must fail explicitly.
+  const invalidPayloads = [
+    `{"request_id":"req-1","command_id":"${validCommandId}","event_cursor":null,"data":{"ok":true}}`,
+    `{"request_id":"req-1","command_id":"${validCommandId}","event_cursor":-1,"data":{"ok":true}}`,
+    `{"request_id":"req-1","command_id":"${validCommandId}","event_cursor":1.5,"data":{"ok":true}}`,
+    `{"request_id":"req-1","command_id":"${validCommandId}","event_cursor":"7","data":{"ok":true}}`,
+    `{"request_id":"req-1","command_id":"${validCommandId}","event_cursor":9007199254740993,"data":{"ok":true}}`,
+    `{"request_id":"req-1","command_id":"${validCommandId}","event_cursor":1e309,"data":{"ok":true}}`,
+    `{"request_id":"req-1","command_id":"not-a-uuid","event_cursor":1,"data":{"ok":true}}`,
+    `{"request_id":"","command_id":"${validCommandId}","event_cursor":1,"data":{"ok":true}}`,
+    `{"request_id":"req-1","command_id":"${validCommandId}","event_cursor":1,"data":["array-not-dto"]}`,
+    `{"request_id":"req-1","command_id":"${validCommandId}","event_cursor":1,"data":{"count":9007199254740993}}`,
+    `{"request_id":"req-1","command_id":"${validCommandId}","event_cursor":1,"data":{"overflow":1e309}}`,
+  ];
+  for (const raw of invalidPayloads) {
+    assert.throws(
+      () => parseStoredCommandReplay(raw),
+      (err) => err instanceof BusinessError && err.code === BUSINESS_ERROR_CODES.InternalError,
+    );
+  }
+
+  // Typed schema fields reject malformed present values rather than coercing/ignoring them.
+  const malformedFieldRows = [
+    `{"request_id":"r","command_id":"${validCommandId}","event_cursor":1,"data":{"agent_id":"not-a-uuid"}}`,
+    `{"request_id":"r","command_id":"${validCommandId}","event_cursor":1,"data":{"agent_id":"${validAgentId}","version":"not-int"}}`,
+    `{"request_id":"r","command_id":"${validCommandId}","event_cursor":1,"data":{"agent_id":"${validAgentId}","created_at":"bad-time"}}`,
+  ];
+  for (const raw of malformedFieldRows) {
+    assert.throws(
+      () => parseStoredCommandReplay(raw, {
+        defaults: { responsibilities: '' },
+        fields: { agent_id: 'guid', version: 'safe_int', created_at: 'timestamp', responsibilities: 'string' },
+      }),
+      (err) => err instanceof BusinessError && err.code === BUSINESS_ERROR_CODES.InternalError,
+    );
+  }
+});
+
+test('createEventNotifier & createReceiverInboxNotifier isolate subscriber errors, enforce bounded capacity, and deduplicate inbox wakes', () => {
+  const capturedErrors = [];
+  const notifier = createEventNotifier({ capacity: 3, onError: (err) => capturedErrors.push(err) });
+  const inboxNotifier = createReceiverInboxNotifier({ capacity: 3, onError: (err) => capturedErrors.push(err) });
+  const projectId = crypto.randomUUID();
+  const connectorId = crypto.randomUUID();
+
+  const healthyEvents = [];
+  const unsubBad = notifier.subscribe(projectId, () => {
+    throw new Error('subscriber-1 exploded');
+  });
+  const subGood = notifier.subscribe(projectId, (seq) => {
+    healthyEvents.push(seq);
+  });
+
+  // Pushing 5 sequences must never throw despite subscriber #1 failing, and keeps bounded DropOldest [3, 4, 5].
+  for (const seq of [1, 2, 3, 4, 5]) {
+    notifier.notify(projectId, seq);
+  }
+  assert.deepEqual(healthyEvents, [1, 2, 3, 4, 5]);
+  assert.deepEqual(subGood.drain(), [3, 4, 5]);
+  assert.equal(capturedErrors.length, 5);
+  unsubBad.dispose();
+  subGood.dispose();
+
+  // ReceiverInboxNotifier deduplicates identical project wakes until drained and isolates callback failures.
+  const badWakes = [];
+  const goodWakes = [];
+  const inboxBad = inboxNotifier.subscribe(connectorId, (pid) => {
+    badWakes.push(pid);
+    throw new Error('inbox wake failed');
+  });
+  const inboxGood = inboxNotifier.subscribe(connectorId, (pid) => {
+    goodWakes.push(pid);
+  });
+
+  const p1 = crypto.randomUUID();
+  const p2 = crypto.randomUUID();
+  const p3 = crypto.randomUUID();
+  const p4Overflow = crypto.randomUUID();
+  inboxNotifier.notify(connectorId, p1);
+  inboxNotifier.notify(connectorId, p1); // duplicate before drain -> deduplicated & no second wake
+  inboxNotifier.notify(connectorId, p2);
+  inboxNotifier.notify(connectorId, p3);
+  inboxNotifier.notify(connectorId, p4Overflow); // exceeds capacity=3 -> ignored cleanly until drained
+
+  assert.deepEqual(badWakes, [p1, p2, p3]);
+  assert.deepEqual(goodWakes, [p1, p2, p3]);
+  assert.deepEqual(inboxGood.drain(), [p1, p2, p3]);
+  assert.deepEqual(inboxBad.drain(), [p1, p2, p3]);
+
+  // After drain, new project fits again.
+  inboxNotifier.notify(connectorId, p4Overflow);
+  assert.deepEqual(inboxGood.drain(), [p4Overflow]);
+  inboxBad.dispose();
+  inboxGood.dispose();
+
+  // Public retirement contract includes task_acceptance interaction kind check.
+  assert.throws(
+    () => requireSupportedPublicCommandRequest(COMMAND_OPERATIONS.InteractionsCreate, { kind: 'task_acceptance' }),
+    (err) => err instanceof BusinessError && err.code === BUSINESS_ERROR_CODES.UnsupportedCapability,
+  );
+  requireSupportedPublicCommandRequest(COMMAND_OPERATIONS.InteractionsCreate, { kind: 'confirm' });
 });
