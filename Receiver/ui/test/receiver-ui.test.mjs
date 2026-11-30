@@ -51,6 +51,32 @@ test('the key card wraps by its own width and keeps the save action on a new row
   assert.match(css, /\.secret-row\s*\{[^}]*flex-wrap:\s*wrap/s);
 });
 
+test('access tab stacks credentials on the left and custom env on the right, collapsing cleanly on narrow viewports', async () => {
+  const access = await read('tabs/Access.tsx');
+  const css = await read('styles.css');
+  const accessBody = access.slice(access.indexOf('export function Access('));
+  assert.match(
+    accessBody,
+    /<NativeFollow[\s\S]*?<div class="access-grid">\s*<div class="access-stack">[\s\S]*?<Login[\s\S]*?<Section title=\{t\('密钥', 'Keys'\)\}[\s\S]*?<Proxy[\s\S]*?<Token[\s\S]*?<\/div>\s*<CustomEnv[\s\S]*?<\/div>/,
+  );
+  assert.match(css, /\.access-grid\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*minmax\(0,\s*[^)]+\)\s+minmax\(0,\s*[^)]+\)/);
+  assert.match(css, /\.access-stack\s*\{[^}]*flex-direction:\s*column;[^}]*min-width:\s*0/s);
+  assert.match(css, /@media \(max-width: 1180px\)\s*\{[^}]*\.access-grid\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/s);
+  assert.match(css, /\.custom-env-row-main\s*\{[^}]*display:\s*grid;[^}]*minmax\(0,\s*1fr\)[^}]*min-width:\s*0/s);
+  assert.match(css, /\.custom-env-name,\s*\.custom-env-value\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;[^}]*max-width:\s*100%/s);
+  assert.match(css, /@container \(max-width: 680px\)\s*\{[\s\S]*?\.custom-env-row-main > \.btn-icon\s*\{\s*grid-column:\s*3;\s*grid-row:\s*1;[\s\S]*?\.custom-env-value\s*\{\s*grid-column:\s*1 \/ -1;\s*grid-row:\s*2;/);
+  assert.match(css, /@container \(max-width: 360px\)\s*\{[\s\S]*?\.custom-env-row-main > \.btn-icon\s*\{\s*grid-column:\s*2;\s*grid-row:\s*1;[\s\S]*?\.custom-env-row-main > \.segmented\s*\{\s*grid-column:\s*1 \/ -1;\s*grid-row:\s*2;/);
+});
+
+test('aurora background spans the full shell height instead of clipping at a fixed viewport edge', async () => {
+  const app = await read('App.tsx');
+  const css = await read('styles.css');
+  assert.match(app, /<div class="shell">\s*<div class="aurora"/);
+  assert.match(css, /\.shell\s*\{[^}]*position:\s*relative;[^}]*min-height:\s*100vh/s);
+  assert.match(css, /\.aurora\s*\{\s*position:\s*absolute;\s*inset:\s*0;\s*overflow:\s*hidden;[^}]*z-index:\s*0/s);
+  assert.doesNotMatch(css, /\.aurora\s*\{[^}]*position:\s*fixed/s);
+});
+
 
 test('program updates is a global sidebar entry, not a per-instance tab', async () => {
   const store = await read('store.ts');

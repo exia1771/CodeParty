@@ -472,16 +472,18 @@ export function Access({ integration, target }: { integration: Integration; targ
       {!target.proxyReady && <Notice tone="warn" title={t('服务定义是旧版', 'Legacy service definition')}>{t('它还不读取代理设置；保存一次代理会顺带重写服务定义。', 'This service definition ignores proxy settings; saving any proxy updates the definition.')}</Notice>}
       {integration.native?.includes('follow') && <NativeFollow integration={integration} target={target} />}
       <div class="access-grid">
-        {integration.login.length > 0 && !followsDirectory && <Login integration={integration} target={target} />}
-        {names.length > 0 && (
-          <Section title={t('密钥', 'Keys')} icon="key" description={t('只经标准输入交给 service.sh，存本机（0600），不显示、不回传 Hub。保存后重启服务。', 'Passed to service.sh on stdin only, stored locally (0600), and never displayed or sent to Hub. Restarts on save.')}>
-            <div class="secret-list">{names.map(name => <SecretRow target={target} name={name} saved={target.secrets[name]} />)}</div>
-          </Section>
-        )}
-        <Proxy target={target} />
-        <Token target={target} />
+        <div class="access-stack">
+          {integration.login.length > 0 && !followsDirectory && <Login integration={integration} target={target} />}
+          {names.length > 0 && (
+            <Section title={t('密钥', 'Keys')} icon="key" description={t('只经标准输入交给 service.sh，存本机（0600），不显示、不回传 Hub。保存后重启服务。', 'Passed to service.sh on stdin only, stored locally (0600), and never displayed or sent to Hub. Restarts on save.')}>
+              <div class="secret-list">{names.map(name => <SecretRow target={target} name={name} saved={target.secrets[name]} />)}</div>
+            </Section>
+          )}
+          <Proxy target={target} />
+          <Token target={target} />
+        </div>
+        <CustomEnv integration={integration} target={target} />
       </div>
-      <CustomEnv integration={integration} target={target} />
     </div>
   );
 }
