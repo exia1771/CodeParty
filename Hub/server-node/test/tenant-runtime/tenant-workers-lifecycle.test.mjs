@@ -1,0 +1,322 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  TenantRegistry,
+  TenantRuntimeError,
+  TenantWorkers,
+  acquireInstanceLock,
+} from '../../src/tenant/index.mjs';
+import { pinnedWorkerGet } from '../../src/tenant/worker-transport.mjs';
+
+const workerEntryPath = fileURLToPath(new URL('./synthetic-worker.mjs', import.meta.url));
+const windowsCredSkip = process.platform === 'win32'
+  ? 'Requires verified Windows NTFS ACL backend before running credential-backed worker lifecycle tests'
+  : false;
+
+async function withTempGateway(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-workers-test-'));
+  const rootToken = crypto.randomBytes(32).toString('hex');
+  const registry = new TenantRegistry({ dataDirectory: dir, rootToken });
+  try {
+    return await fn({ dir, rootToken, registry });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function enrollSyntheticTenant(registry, rootToken, name) {
+  return registry.enroll(
+    {
+      client_id: crypto.randomUUID(),
+      client_name: name,
+      enrollment_key: `key-${crypto.randomBytes(24).toString('hex')}`,
+    },
+    rootToken,
+  );
+}
+
+test(
+  'TenantWorkers manages isolated child processes, stripped env, OS locks, crash recovery, and exclusive storage maintenance',
+  { skip: windowsCredSkip },
+  async () => {
+    await withTempGateway(async ({ rootToken, registry }) => {
+      const tenantA = await enrollSyntheticTenant(registry, rootToken, 'Tenant A');
+      const tenantB = await enrollSyntheticTenant(registry, rootToken, 'Tenant B');
+      const tenantDirA = registry.directoryFor(tenantA);
+
+      const prevKeyEnv = process.env.HARNESSHUB_DECISION_SECRET_KEY_FILE;
+      const prevKvEnv = process.env.HARNESSHUB_KEY_VAULT_SECRET_KEY_FILE;
+      const prevUrlEnv = process.env.HARNESSHUB_SERVER_URL;
+      process.env.HARNESSHUB_DECISION_SECRET_KEY_FILE = '/tmp/should-be-stripped-decision.key';
+      process.env.HARNESSHUB_KEY_VAULT_SECRET_KEY_FILE = '/tmp/should-be-stripped-kv.key';
+      process.env.HARNESSHUB_SERVER_URL = 'http://127.0.0.1:9999';
+
+      const workers = new TenantWorkers({
+        registry,
+        workerEntryPath,
+        readyTimeoutMs: 6000,
+        gracefulStopMs: 2500,
+        finalKillMs: 1000,
+      });
+
+      try {
+        const [wA1, wA2] = await Promise.all([
+          workers.getWorker(tenantA),
+          workers.getWorker(tenantA),
+        ]);
+        assert.ok(wA1.pid > 0);
+        assert.equal(wA1.pid, wA2.pid);
+
+        const readyPayload = JSON.parse((await pinnedWorkerGet(wA1, '/health/ready')).bodyText);
+        assert.equal(readyPayload.tenant_id, tenantA.tenant_id);
+        assert.deepEqual(readyPayload.forbidden_inherited, []);
+        assert.equal(readyPayload.worker_env_scrubbed, true);
+        assert.equal(readyPayload.lock_held, true);
+        assert.ok(readyPayload.holder_pid > 0);
+
+        const writeOk = JSON.parse((await pinnedWorkerGet(wA1, '/probe-write')).bodyText);
+        assert.equal(writeOk.wrote, true);
+
+        const wB = await workers.getWorker(tenantB);
+        assert.notEqual(wB.pid, wA1.pid);
+
+        // 1. Unexpected lock loss inside running worker immediately refuses writes and terminates worker
+        process.kill(readyPayload.holder_pid, 'SIGKILL');
+        await wA1.exitPromise;
+        assert.equal(wA1.hasExited(), true);
+        assert.notEqual(wA1.process.exitCode, 0);
+
+        // Next getWorker recycles dead worker cleanly
+        const wARecoveredFromLockLoss = await workers.getWorker(tenantA);
+        assert.notEqual(wARecoveredFromLockLoss.pid, wA1.pid);
+
+        // 2. While workerA runs, external acquisition of tenantDirA lock is blocked by OS kernel lock
+        await assert.rejects(
+          () => acquireInstanceLock(tenantDirA, { role: 'maintenance' }),
+          (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCKED',
+        );
+
+        // 3. Exclusive maintenance stops workerA cleanly, holds OS lock, and detects unexpected maintenance lock loss
+        let lockContentionDuringMaintenance = false;
+        let restartCompleted = false;
+        let restartPromise = null;
+
+        const maintenanceResult = await workers.withExclusiveTenantMaintenance(tenantA, async ({ lock, assertWritable }) => {
+          assert.equal(wARecoveredFromLockLoss.hasExited(), true);
+          assert.equal(lock.isHeld(), true);
+          assertWritable();
+
+          await assert.rejects(
+            () => acquireInstanceLock(tenantDirA, { role: 'gateway' }),
+            (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCKED',
+          );
+          lockContentionDuringMaintenance = true;
+
+          restartPromise = workers.getWorker(tenantA).then((restarted) => {
+            restartCompleted = true;
+            return restarted;
+          });
+
+          await new Promise((r) => setTimeout(r, 80));
+          assert.equal(restartCompleted, false, 'New worker must not start while exclusive maintenance holds lifecycle');
+          return { ok: true };
+        });
+
+        assert.equal(lockContentionDuringMaintenance, true);
+        assert.equal(maintenanceResult.ok, true);
+        const wAAfterMaint = await restartPromise;
+        assert.equal(restartCompleted, true);
+
+        // 4. Unexpected lock-holder death during withExclusiveTenantMaintenance must reject assertWritable & maintenance
+        await assert.rejects(
+          () => workers.withExclusiveTenantMaintenance(tenantA, async ({ lock, assertWritable }) => {
+            assertWritable();
+            process.kill(lock.holderPid, 'SIGKILL');
+            await new Promise((r) => lock.signal.addEventListener('abort', r, { once: true }));
+            assert.throws(
+              () => assertWritable(),
+              (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCK_LOST',
+            );
+            return 'swallowed-return-must-not-win';
+          }),
+          (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCK_LOST',
+        );
+
+        // Crash recovery & stopAll cleanup
+        const wABeforeKill = await workers.getWorker(tenantA);
+        wABeforeKill.process.kill('SIGKILL');
+        await wABeforeKill.exitPromise;
+
+        const wARecovered = await workers.getWorker(tenantA);
+        assert.notEqual(wARecovered.pid, wABeforeKill.pid);
+
+        await workers.stopTenant(tenantA.tenant_id);
+        assert.equal(workers.peekWorker(tenantA.tenant_id), null);
+        assert.equal(workers.peekWorker(tenantB.tenant_id)?.pid, wB.pid);
+
+        const externalBlocker = await acquireInstanceLock(tenantDirA, { role: 'gateway' });
+        try {
+          await assert.rejects(
+            () => workers.withExclusiveTenantMaintenance(tenantA, () => 'never-runs'),
+            (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCKED',
+          );
+        } finally {
+          await externalBlocker.release();
+        }
+
+        await workers.stopAll();
+        assert.equal(workers.isStopping, true);
+        assert.equal(wB.hasExited(), true);
+
+        await assert.rejects(
+          () => workers.getWorker(tenantA),
+          (err) => err instanceof TenantRuntimeError && err.statusCode === 503,
+        );
+        const postStopLock = await acquireInstanceLock(tenantDirA, { role: 'maintenance' });
+        await postStopLock.release();
+      } finally {
+        if (prevKeyEnv === undefined) delete process.env.HARNESSHUB_DECISION_SECRET_KEY_FILE;
+        else process.env.HARNESSHUB_DECISION_SECRET_KEY_FILE = prevKeyEnv;
+        if (prevKvEnv === undefined) delete process.env.HARNESSHUB_KEY_VAULT_SECRET_KEY_FILE;
+        else process.env.HARNESSHUB_KEY_VAULT_SECRET_KEY_FILE = prevKvEnv;
+        if (prevUrlEnv === undefined) delete process.env.HARNESSHUB_SERVER_URL;
+        else process.env.HARNESSHUB_SERVER_URL = prevUrlEnv;
+        await workers.stopAll();
+      }
+    });
+  },
+);
+
+test(
+  'TenantWorkers stops all workers and refuses new operations if bound gatewayLock is lost unexpectedly',
+  { skip: windowsCredSkip },
+  async () => {
+    await withTempGateway(async ({ dir, rootToken, registry }) => {
+      const tenant = await enrollSyntheticTenant(registry, rootToken, 'GatewayBound');
+      const gatewayLock = await acquireInstanceLock(path.join(dir, 'gateway-lock-dir'), { role: 'gateway' });
+      const workers = new TenantWorkers({
+        registry,
+        workerEntryPath,
+        gatewayLock,
+        readyTimeoutMs: 6000,
+        gracefulStopMs: 2000,
+        finalKillMs: 1000,
+      });
+
+      try {
+        const w = await workers.getWorker(tenant);
+        assert.equal(w.hasExited(), false);
+
+        // Simulate unexpected gateway instance lock loss (holder exits abnormally)
+        process.kill(gatewayLock.holderPid, 'SIGKILL');
+        await new Promise((resolve) => {
+          if (gatewayLock.signal.aborted) resolve();
+          else gatewayLock.signal.addEventListener('abort', resolve, { once: true });
+        });
+
+        await w.exitPromise;
+        assert.equal(w.hasExited(), true);
+        assert.equal(workers.lockLostError?.code, 'INSTANCE_LOCK_LOST');
+
+        await assert.rejects(
+          () => workers.getWorker(tenant),
+          (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCK_LOST',
+        );
+        await assert.rejects(
+          () => workers.withExclusiveTenantMaintenance(tenant, () => {}),
+          (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCK_LOST',
+        );
+      } finally {
+        await workers.stopAll();
+        try {
+          await gatewayLock.release();
+        } catch (err) {
+          assert.equal(err?.code, 'INSTANCE_LOCK_LOST');
+        }
+      }
+    });
+  },
+);
+
+test(
+  'TenantWorkers handles startup failures, timeouts, mismatched identities, SIGTERM->SIGKILL escalation, diagnostics, and startup semaphore',
+  { skip: windowsCredSkip },
+  async () => {
+    await withTempGateway(async ({ rootToken, registry }) => {
+      const diagnostics = [];
+      const workers = new TenantWorkers({
+        registry,
+        workerEntryPath,
+        maxConcurrentStarts: 2,
+        readyTimeoutMs: 450,
+        readyPollMs: 40,
+        gracefulStopMs: 120,
+        finalKillMs: 120,
+        onDiagnostic: (tid, diag) => diagnostics.push({ tid, diag }),
+      });
+
+      try {
+        const tFail = await enrollSyntheticTenant(registry, rootToken, 'FailEarly');
+        await assert.rejects(
+          () => workers.getWorker(tFail, { extraWorkerArgs: ['--mode', 'fail-early'] }),
+          (err) => err instanceof TenantRuntimeError && err.statusCode === 503,
+        );
+        assert.equal(workers.peekWorker(tFail.tenant_id), null);
+
+        const tHang = await enrollSyntheticTenant(registry, rootToken, 'SlowHang');
+        await assert.rejects(
+          () => workers.getWorker(tHang, { extraWorkerArgs: ['--mode', 'slow-hang'] }),
+          (err) => err instanceof TenantRuntimeError && err.statusCode === 503,
+        );
+        const afterHangLock = await acquireInstanceLock(registry.directoryFor(tHang), { role: 'maintenance' });
+        await afterHangLock.release();
+
+        const tMismatch = await enrollSyntheticTenant(registry, rootToken, 'WrongTenant');
+        await assert.rejects(
+          () => workers.getWorker(tMismatch, { extraWorkerArgs: ['--mode', 'wrong-tenant'] }),
+          (err) => err instanceof TenantRuntimeError && err.message.includes('mismatched tenant identity'),
+        );
+        const afterMismatchLock = await acquireInstanceLock(registry.directoryFor(tMismatch), { role: 'maintenance' });
+        await afterMismatchLock.release();
+
+        const tStubborn = await enrollSyntheticTenant(registry, rootToken, 'Stubborn');
+        const stubbornWorker = await workers.getWorker(tStubborn, { extraWorkerArgs: ['--mode', 'ignore-sigterm'] });
+        assert.ok(stubbornWorker.pid > 0);
+        await workers.stopTenant(tStubborn.tenant_id);
+        assert.equal(stubbornWorker.hasExited(), true);
+        const afterKillLock = await acquireInstanceLock(registry.directoryFor(tStubborn), { role: 'maintenance' });
+        await afterKillLock.release();
+
+        const tDiag = await enrollSyntheticTenant(registry, rootToken, 'Diag');
+        await workers.getWorker(tDiag, { extraWorkerArgs: ['--mode', 'emit-diag'] });
+        await workers.stopTenant(tDiag.tenant_id);
+        assert.equal(diagnostics.length, 1);
+        assert.equal(diagnostics[0].tid, tDiag.tenant_id);
+        assert.equal(diagnostics[0].diag.request_id, 'req-synth-1');
+
+        const batchTenants = [];
+        for (let i = 0; i < 4; i += 1) {
+          batchTenants.push(await enrollSyntheticTenant(registry, rootToken, `Batch ${i}`));
+        }
+        let peakActive = 0;
+        const sample = setInterval(() => {
+          if (workers.activeStartupCount > peakActive) peakActive = workers.activeStartupCount;
+        }, 5);
+        const started = await Promise.all(
+          batchTenants.map((t) => workers.getWorker(t, { extraWorkerArgs: ['--ready-delay-ms', '40'] })),
+        );
+        clearInterval(sample);
+        assert.equal(started.length, 4);
+        assert.ok(peakActive <= 2, `Startup semaphore exceeded cap 2 (observed ${peakActive})`);
+        assert.equal(workers.activeStartupCount, 0);
+      } finally {
+        await workers.stopAll();
+      }
+    });
+  },
+);
