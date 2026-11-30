@@ -4,6 +4,7 @@ import { ask, run } from './store.ts';
 import type { Target } from './types.ts';
 
 export const isRunning = (target: Target) => target.active === 'active' || target.active === 'activating';
+export const isExternalManaged = (target: Target) => Boolean(target.externalManaged);
 
 export const startLabel = (target: Target) => t(`启动 ${target.target}`, `Start ${target.target}`);
 export const stopLabel = (target: Target) => t(`停止 ${target.target}`, `Stop ${target.target}`);

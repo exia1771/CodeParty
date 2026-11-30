@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
-import { isRunning, start, switchToDiscovery, uninstall } from '../actions.tsx';
+import { isExternalManaged, isRunning, start, switchToDiscovery, uninstall } from '../actions.tsx';
 import { Icon } from '../components/icons.tsx';
 import { Button, copyText, Field, Notice, Section } from '../components/ui.tsx';
 import { t } from '../i18n.ts';
@@ -74,11 +74,14 @@ function checks(integration: Integration, target: Target): Check[] {
     });
   }
   const running = isRunning(target);
+  const externalManaged = isExternalManaged(target);
   list.push({
     state: running ? 'ok' : target.status.tone === 'error' ? 'bad' : 'todo',
-    title: running ? t('服务正在运行', 'Service running') : t('服务没有运行', 'Service stopped'),
-    detail: target.status.detail ?? undefined,
-    action: running ? null : <Button size="sm" variant="primary" icon="play" onClick={() => start(target)}>{t('启动', 'Start')}</Button>,
+    title: externalManaged
+      ? t('由外部进程管理器运行（只读）', 'Running externally (read-only)')
+      : running ? t('服务正在运行', 'Service running') : t('服务没有运行', 'Service stopped'),
+    detail: (externalManaged ? target.managementHint : null) ?? target.status.detail ?? undefined,
+    action: running || externalManaged ? null : <Button size="sm" variant="primary" icon="play" onClick={() => start(target)}>{t('启动', 'Start')}</Button>,
   });
   return list;
 }
@@ -193,6 +196,14 @@ export function Overview({ integration, target }: { integration: Integration; ta
           {target.legacyService.hint ?? t(
             `发现旧版 ${target.legacyService.manager ?? '服务'} (${target.legacyService.unitName ?? target.service})；请先停止或卸载旧服务，再由总控托管。`,
             `Legacy ${target.legacyService.manager ?? 'service'} (${target.legacyService.unitName ?? target.service}) exists; disable/stop it before migrating to console management.`,
+          )}
+        </Notice>
+      )}
+      {target.externalManaged && !target.legacyService?.exists && (
+        <Notice tone="info" title={t('外部托管（只读状态）', 'Externally Managed (Read-Only)')}>
+          {target.managementHint ?? t(
+            '当前实例由外部进程或终端托管；请在其自身进程管理器中停止或重启。',
+            'This instance is managed externally; stop or restart it from its own terminal or process manager.',
           )}
         </Notice>
       )}

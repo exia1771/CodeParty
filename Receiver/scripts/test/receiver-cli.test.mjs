@@ -9,18 +9,26 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import {
   DEFAULT_HUB_URL,
+  acquireInstanceLock,
   buildInstanceEnvironment,
   inspectOptionalCapabilities,
+  isProcessAlive,
   parseTargetName,
   readConsoleConfig,
   resolveSharedPaths,
   targetInstance,
 } from '../runtime-config.mjs';
-import { inspectLegacyService, readActiveControl } from '../runtime-control.mjs';
+import {
+  createRuntimeController,
+  inspectLegacyService,
+  readActiveControl,
+  sendControlRequest,
+  terminateChildTree,
+} from '../runtime-control.mjs';
 import { defaultConsolePort } from '../windows-console.mjs';
 
 const CLI_PATH = fileURLToPath(new URL('../receiver-cli.mjs', import.meta.url));
@@ -158,6 +166,10 @@ test('CLI --help, platform matrix, and experimental gate behave accurately', asy
   assert.equal(helpEn.code, 0);
   assert.match(helpEn.stdout, /codeparty-receiver up/);
   assert.match(helpEn.stdout, /codeparty-receiver run <target>/);
+  assert.doesNotMatch(helpEn.stdout, /--detach/);
+
+  const detachedRejected = await runCli(['--root', root, '--lang', 'en', 'dsh-acp@main', 'start', '--detach']);
+  assert.equal(detachedRejected.code, 2);
 
   const helpZh = await runCli(['--help', '--lang', 'zh-CN']);
   assert.equal(helpZh.code, 0);
@@ -308,6 +320,8 @@ test('`up` hosts loopback UI, supervises enabled instances, handles external CLI
   assert.equal((await runCli(['--root', root, 'dsh-acp@main', 'stop'])).code, 0);
   const afterStop = JSON.parse((await runCli(['--root', root, 'dsh-acp@main', 'status', '--json'])).stdout);
   assert.equal(afterStop.active, 'inactive');
+  const logsAfterStop = await runCli(['--root', root, 'dsh-acp@main', 'logs']);
+  assert.match(logsAfterStop.stdout, /shutdown-requested/);
 
   assert.equal((await runCli(['--root', root, 'dsh-acp@main', 'start'])).code, 0);
   const afterStart = JSON.parse((await runCli(['--root', root, 'dsh-acp@main', 'status', '--json'])).stdout);
@@ -352,6 +366,24 @@ test('`run <target>` executes foreground instance, propagates non-retryable fata
   // Second `run` refuses lock cleanly with exit code 4 (INSTANCE_LOCKED)
   const second = await runCli(['--root', root, 'run', 'codex-app-server@fg', '--lang', 'en']);
   assert.equal(second.code, 4, second.output);
+
+  // External `run` instance reports read-only status and refuses remote/PID stop both offline and under active `ui`
+  const fgStatusJson = JSON.parse((await runCli(['--root', root, 'codex-app-server@fg', 'status', '--json', '--lang', 'en'])).stdout);
+  assert.equal(fgStatusJson.active, 'active');
+  assert.equal(fgStatusJson.externalManaged, true);
+  assert.equal(fgStatusJson.controllable, false);
+  assert.equal(fgStatusJson.managedBy, 'run');
+  assert.match(fgStatusJson.managementHint, /read-only/i);
+
+  const fgStatusText = await runCli(['--root', root, 'codex-app-server@fg', 'status', '--lang', 'en']);
+  assert.equal(fgStatusText.code, 0);
+  assert.match(fgStatusText.stdout, /\[external:run\/read-only\]/);
+  assert.match(fgStatusText.stderr, /read-only/i);
+
+  const stopExternal = await runCli(['--root', root, 'codex-app-server@fg', 'stop', '--lang', 'en']);
+  assert.notEqual(stopExternal.code, 0);
+  assert.match(stopExternal.stderr, /read-only|external/i);
+  assert.equal(isProcessAlive(fgChild.pid), true);
 
   // Stop `run` cleanly
   await stopForegroundChild(fgChild);
@@ -604,4 +636,241 @@ test('bare environment without HUB_URL or UI_PORT defaults to Hub 5617 and conso
   const inst = targetInstance(resolveSharedPaths(bareEnv, { root: bareRoot }), 'dsh-acp@bare');
   const cfg = JSON.parse(await readFile(inst.configFile, 'utf8'));
   assert.equal(cfg.hub.base_url, 'http://127.0.0.1:5617');
+});
+
+test('acquireInstanceLock preserves empty/corrupt locks and allows only one winner in real two-process races', async t => {
+  const root = await makeTempRoot(t, 'cp-lock-race-');
+  const shared = resolveSharedPaths(process.env, { root });
+  const inst = targetInstance(shared, 'dsh-acp@race');
+  await mkdir(inst.dataDir, { recursive: true });
+
+  // Fresh empty or corrupt lock files must NOT be immediately deleted as stale
+  for (const broken of ['', '{corrupt-lock']) {
+    await writeFile(inst.lockFile, broken, 'utf8');
+    await assert.rejects(
+      () => acquireInstanceLock(inst, { waitIncompleteMs: 80, incompleteGraceMs: 5000 }),
+      { code: 'INSTANCE_LOCKED' },
+    );
+    assert.equal(existsSync(inst.lockFile), true);
+    assert.equal(await readFile(inst.lockFile, 'utf8'), broken);
+    await rm(inst.lockFile, { force: true });
+  }
+
+  // Two real Node processes simultaneously racing (even starting from a stale dead-PID lock)
+  const runtimeCfgUrl = pathToFileURL(path.join(RECEIVER_ROOT, 'scripts', 'runtime-config.mjs')).href;
+  const contenderScript = path.join(root, 'contender.mjs');
+  await writeFile(contenderScript, [
+    `import { setTimeout as delay } from 'node:timers/promises';`,
+    `import { acquireInstanceLock, resolveSharedPaths, targetInstance } from ${JSON.stringify(runtimeCfgUrl)};`,
+    `const inst = targetInstance(resolveSharedPaths(process.env, { root: process.argv[2] }), 'dsh-acp@race');`,
+    `try {`,
+    `  const lock = await acquireInstanceLock(inst, { mode: 'run' });`,
+    `  console.log(JSON.stringify({ ok: true, pid: process.pid, lockId: lock.payload.lockId }));`,
+    `  await delay(350);`,
+    `  await lock.release();`,
+    `} catch (err) {`,
+    `  console.log(JSON.stringify({ ok: false, pid: process.pid, code: err.code || err.message }));`,
+    `  process.exitCode = 4;`,
+    `}`,
+  ].join('\n'));
+
+  const runContender = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [contenderScript, root], {
+      cwd: RECEIVER_ROOT,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', code => resolve({ code, result: stdout.trim() ? JSON.parse(stdout.trim()) : null, stderr }));
+  });
+
+  for (let round = 0; round < 3; round++) {
+    // Seed a dead-PID lock on round 0 and empty aged lock on round 2 to verify stale cleanup race safety
+    if (round === 0) {
+      await writeFile(inst.lockFile, JSON.stringify({ pid: 999999, mode: 'run', target: inst.target }) + '\n');
+    }
+    const [a, b] = await Promise.all([runContender(), runContender()]);
+    const winners = [a, b].filter(r => r.code === 0 && r.result?.ok === true);
+    const losers = [a, b].filter(r => r.code === 4 && r.result?.ok === false && r.result?.code === 'INSTANCE_LOCKED');
+    assert.equal(winners.length, 1, `round ${round} expected 1 winner: a=${JSON.stringify(a)} b=${JSON.stringify(b)}`);
+    assert.equal(losers.length, 1, `round ${round} expected 1 INSTANCE_LOCKED loser: a=${JSON.stringify(a)} b=${JSON.stringify(b)}`);
+    assert.equal(existsSync(inst.lockFile), false);
+  }
+});
+
+test('terminateChildTree uses graceful IPC/SIGTERM shutdown for worker descendants and enforces timeout fallback', async t => {
+  const root = await makeTempRoot(t, 'cp-tree-stop-');
+  const workerWrapper = path.join(RECEIVER_ROOT, 'scripts', 'windows-service-worker.mjs');
+  const grandchildScript = path.join(root, 'grandchild.mjs');
+  const childScript = path.join(root, 'mock-harness.mjs');
+  const workerScript = path.join(root, 'mock-worker.mjs');
+
+  await writeFile(grandchildScript, `setInterval(() => {}, 1000);\nprocess.stdout.write(JSON.stringify({ grandchildPid: process.pid }) + '\\n');\n`);
+  await writeFile(childScript, [
+    `import { spawn } from 'node:child_process';`,
+    `import { createInterface } from 'node:readline';`,
+    `const gc = spawn(process.execPath, [${JSON.stringify(grandchildScript)}], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });`,
+    `createInterface({ input: gc.stdout }).once('line', line => {`,
+    `  const { grandchildPid } = JSON.parse(line);`,
+    `  console.log(JSON.stringify({ childPid: process.pid, grandchildPid }));`,
+    `});`,
+    `const stop = () => { try { gc.kill(); } catch {} process.exit(0); };`,
+    `process.on('message', msg => { if (msg === 'shutdown') stop(); });`,
+    `process.on('SIGTERM', stop);`,
+    `process.on('SIGINT', stop);`,
+    `setInterval(() => {}, 1000);`,
+  ].join('\n'));
+  await writeFile(workerScript, [
+    `import { spawn } from 'node:child_process';`,
+    `import { writeFileSync } from 'node:fs';`,
+    `import { createInterface } from 'node:readline';`,
+    `const ignoreSig = process.env.STUBBORN_WORKER === '1';`,
+    `const marker = process.env.GRACEFUL_MARKER;`,
+    `const pidsFile = process.env.PIDS_FILE;`,
+    `const h = spawn(process.execPath, [${JSON.stringify(childScript)}], { stdio: ['ignore', 'pipe', 'ignore', 'ipc'], windowsHide: true });`,
+    `createInterface({ input: h.stdout }).once('line', line => {`,
+    `  const parsed = JSON.parse(line);`,
+    `  writeFileSync(pidsFile, JSON.stringify({ workerPid: process.pid, ...parsed }));`,
+    `});`,
+    `process.on('SIGTERM', () => {`,
+    `  if (ignoreSig) return;`,
+    `  if (marker) writeFileSync(marker, 'graceful-ok');`,
+    `  h.once('close', () => process.exit(0));`,
+    `  if (h.connected) h.send('shutdown');`,
+    `  else { try { h.kill(); } catch {} }`,
+    `});`,
+    `setInterval(() => {}, 1000);`,
+  ].join('\n'));
+
+  const spawnWrapped = (pidsFile, { stubborn = false, markerFile = null } = {}) => {
+    const child = spawn(process.execPath, [workerWrapper, workerScript, path.join(root, 'unused.json')], {
+      cwd: RECEIVER_ROOT,
+      env: {
+        ...process.env,
+        PIDS_FILE: pidsFile,
+        ...(markerFile ? { GRACEFUL_MARKER: markerFile } : {}),
+        ...(stubborn ? { STUBBORN_WORKER: '1' } : {}),
+      },
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    });
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        await terminateChildTree(child, { timeoutMs: 200 }).catch(() => {});
+      }
+    });
+    return child;
+  };
+
+  // 1) Cooperative worker: IPC shutdown / SIGTERM runs cleanup and exits cleanly with zero orphan descendants
+  const coopPidsFile = path.join(root, 'coop-pids.json');
+  const markerFile = path.join(root, 'graceful.marker');
+  const coopChild = spawnWrapped(coopPidsFile, { markerFile });
+  const coopPids = await waitUntil(async () => {
+    try { return JSON.parse(await readFile(coopPidsFile, 'utf8')); } catch { return null; }
+  });
+  assert.ok(isProcessAlive(coopPids.workerPid));
+  assert.ok(isProcessAlive(coopPids.childPid));
+  assert.ok(isProcessAlive(coopPids.grandchildPid));
+
+  const graceRes = await terminateChildTree(coopChild, { timeoutMs: 4000 });
+  assert.equal(graceRes.exited, true);
+  assert.equal(graceRes.forced, false);
+  assert.equal(await readFile(markerFile, 'utf8'), 'graceful-ok');
+  await waitUntil(() => !isProcessAlive(coopPids.workerPid) && !isProcessAlive(coopPids.childPid) && !isProcessAlive(coopPids.grandchildPid), 5000);
+
+  // 2) Stubborn worker ignoring SIGTERM/IPC: finite timeout triggers process-tree kill fallback
+  const stuckPidsFile = path.join(root, 'stuck-pids.json');
+  const stuckChild = spawnWrapped(stuckPidsFile, { stubborn: true });
+  const stuckPids = await waitUntil(async () => {
+    try { return JSON.parse(await readFile(stuckPidsFile, 'utf8')); } catch { return null; }
+  });
+  assert.ok(isProcessAlive(stuckPids.workerPid));
+  assert.ok(isProcessAlive(stuckPids.childPid));
+  assert.ok(isProcessAlive(stuckPids.grandchildPid));
+
+  const fallbackRes = await terminateChildTree(stuckChild, { timeoutMs: 350 });
+  assert.equal(fallbackRes.exited, true);
+  assert.equal(fallbackRes.forced, true);
+  await waitUntil(() => !isProcessAlive(stuckPids.workerPid) && !isProcessAlive(stuckPids.childPid) && !isProcessAlive(stuckPids.grandchildPid), 5000);
+});
+
+test('sendControlRequest verifies supervisor ownership and stop confirmation, and refuses external-managed stop via ui', async t => {
+  const root = await makeTempRoot(t, 'cp-ctrl-verify-');
+  const shared = resolveSharedPaths(process.env, { root });
+  const fakeBin = path.join(root, 'fake-dsh.mjs');
+  await writeFile(fakeBin, syntheticHarnessSource('dsh-acp'));
+  assert.equal((await runCli(['--root', root, 'dsh-acp@ext', 'install', '--accept-experimental', '--disable', '--hub-url', 'http://127.0.0.1:5617', '--bin', fakeBin], {
+    input: 'hhc.77777777-7777-4777-8777-777777777777.extctrl\n',
+  })).code, 0);
+
+  // Idempotent stop of already-inactive target reports not-running rather than stopped
+  const inactiveStop = await runCli(['--root', root, 'dsh-acp@ext', 'stop', '--lang', 'en', '--json']);
+  assert.equal(inactiveStop.code, 0, inactiveStop.stderr);
+  const inactiveParsed = JSON.parse(inactiveStop.stdout);
+  assert.equal(inactiveParsed.stopped, false);
+  assert.equal(inactiveParsed.alreadyStopped, true);
+
+  // External lock + active `ui` console: CLI/supervisor must refuse stop without killing persisted PID
+  const inst = targetInstance(shared, 'dsh-acp@ext');
+  const externalLock = await acquireInstanceLock(inst, { mode: 'run' });
+  t.after(() => externalLock.release());
+
+  const uiChild = spawn(process.execPath, [CLI_PATH, '--root', root, 'ui', '--port', '0', '--no-open', '--lang', 'en'], {
+    cwd: RECEIVER_ROOT,
+    env: { ...process.env, CI: '1' },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => stopForegroundChild(uiChild));
+
+  await waitUntil(async () => {
+    try { return JSON.parse(await readFile(shared.controlFile, 'utf8'))?.port ? true : false; } catch { return false; }
+  });
+  const extStatus = JSON.parse((await runCli(['--root', root, 'dsh-acp@ext', 'status', '--json', '--lang', 'en'])).stdout);
+  assert.equal(extStatus.active, 'active');
+  assert.equal(extStatus.externalManaged, true);
+  assert.equal(extStatus.controllable, false);
+
+  const rejectedViaUi = await runCli(['--root', root, 'dsh-acp@ext', 'stop', '--lang', 'en']);
+  assert.notEqual(rejectedViaUi.code, 0);
+  assert.match(rejectedViaUi.stderr, /read-only|external/i);
+
+  // Spoofed control responder with mismatched supervisorPid must fail ownership check
+  const fakeCtrlDir = await makeTempRoot(t, 'cp-fake-ctrl-');
+  const fakeShared = resolveSharedPaths(process.env, { root: fakeCtrlDir });
+  await mkdir(path.dirname(fakeShared.controlFile), { recursive: true });
+  const fakeServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, supervisorPid: process.pid + 999999, active: 'inactive', stopped: true }));
+  });
+  await new Promise(resolve => fakeServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => { fakeServer.closeAllConnections(); fakeServer.close(); });
+  await writeFile(fakeShared.controlFile, JSON.stringify({
+    pid: process.pid,
+    port: fakeServer.address().port,
+    controlToken: 'test-token',
+  }));
+  await assert.rejects(
+    () => sendControlRequest(fakeShared, { action: 'stop', target: 'dsh-acp@ext' }),
+    { code: 'CONTROL_MISMATCH' },
+  );
+
+  // Matching supervisorPid but unconfirmed stop (active still active) must reject with STOP_FAILED
+  fakeServer.removeAllListeners('request');
+  fakeServer.on('request', (req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, supervisorPid: process.pid, active: 'active', stopped: true }));
+  });
+  await assert.rejects(
+    () => sendControlRequest(fakeShared, { action: 'stop', target: 'dsh-acp@ext' }),
+    { code: 'STOP_FAILED' },
+  );
 });

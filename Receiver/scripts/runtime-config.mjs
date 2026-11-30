@@ -3,10 +3,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from 'node:fs';
-import { chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { antigravityEnvironment } from '../antigravity/src/native/environment.mjs';
@@ -1453,50 +1454,157 @@ export function isProcessAlive(pid) {
   }
 }
 
-export async function acquireInstanceLock(instance, { mode = 'run', extra = {} } = {}) {
+const INCOMPLETE_LOCK_GRACE_MS = 5000;
+const INCOMPLETE_LOCK_WAIT_MS = 400;
+
+async function readLockSnapshot(lockFile) {
+  let raw = '';
+  let info = null;
+  try {
+    [raw, info] = await Promise.all([readFile(lockFile, 'utf8'), stat(lockFile)]);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { missing: true, raw: '', parsed: null, mtimeMs: 0 };
+    throw error;
+  }
+  let parsed = null;
+  try {
+    const candidate = JSON.parse(raw);
+    if (candidate && typeof candidate === 'object') parsed = candidate;
+  } catch { /* incomplete or corrupt JSON */ }
+  return { missing: false, raw, parsed, mtimeMs: info.mtimeMs };
+}
+
+async function waitForReadableLock(lockFile, { waitMs = INCOMPLETE_LOCK_WAIT_MS, incompleteGraceMs = INCOMPLETE_LOCK_GRACE_MS } = {}) {
+  let snap = await readLockSnapshot(lockFile);
+  const deadline = Date.now() + Math.max(0, waitMs);
+  while (!snap.missing && !snap.parsed?.pid && Date.now() < deadline) {
+    if (Math.max(0, Date.now() - snap.mtimeMs) >= incompleteGraceMs) break;
+    await delay(25);
+    snap = await readLockSnapshot(lockFile);
+  }
+  return snap;
+}
+
+async function tryAtomicLinkLock(lockFile, content) {
+  const tempFile = `${lockFile}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+  await writeFile(tempFile, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  try {
+    await link(tempFile, lockFile);
+    return { ok: true };
+  } catch (error) {
+    if (error?.code === 'EEXIST') return { ok: false, exists: true };
+    if (['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV', 'EACCES'].includes(error?.code)) {
+      return { ok: false, unsupported: true };
+    }
+    throw error;
+  } finally {
+    await rm(tempFile, { force: true }).catch(() => {});
+  }
+}
+
+export async function acquireInstanceLock(instance, {
+  mode = 'run',
+  extra = {},
+  waitIncompleteMs = INCOMPLETE_LOCK_WAIT_MS,
+  incompleteGraceMs = INCOMPLETE_LOCK_GRACE_MS,
+} = {}) {
   await ensurePrivateDir(instance.dataDir, 0o700);
   const payload = {
     pid: process.pid,
+    lockId: randomBytes(12).toString('hex'),
     mode,
     target: instance.target,
     startedAt: new Date().toISOString(),
     ...extra,
   };
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const handle = await open(instance.lockFile, 'wx', 0o600);
+  const content = `${JSON.stringify(payload, null, 2)}\n`;
+  const cleanupFile = `${instance.lockFile}.cleanup`;
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    let created = false;
+    const linked = await tryAtomicLinkLock(instance.lockFile, content);
+    if (linked.ok) {
+      created = true;
+    } else if (linked.unsupported) {
       try {
-        await handle.writeFile(`${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-      } finally {
-        await handle.close();
+        const handle = await open(instance.lockFile, 'wx', 0o600);
+        try {
+          await handle.writeFile(content, 'utf8');
+        } finally {
+          await handle.close();
+        }
+        created = true;
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
       }
+    }
+
+    if (created) {
       return {
         payload,
         release: async () => {
           const current = await readJsonSafe(instance.lockFile, null);
-          if (current?.pid === process.pid) {
+          if (current?.pid === process.pid && current?.lockId === payload.lockId) {
             await rm(instance.lockFile, { force: true }).catch(() => {});
           }
         },
       };
+    }
+
+    const snap = await waitForReadableLock(instance.lockFile, { waitMs: waitIncompleteMs, incompleteGraceMs });
+    if (snap.missing) continue;
+    if (snap.parsed?.pid && isProcessAlive(snap.parsed.pid)) {
+      throw runtimeFault('INSTANCE_LOCKED', `Instance ${instance.target} is already running (pid ${snap.parsed.pid}, mode ${snap.parsed.mode || 'unknown'}).`, 409, {
+        lock: snap.parsed,
+      });
+    }
+    if (!snap.parsed?.pid && Math.max(0, Date.now() - snap.mtimeMs) < incompleteGraceMs) {
+      throw runtimeFault('INSTANCE_LOCKED', `Instance ${instance.target} lock file is incomplete or being written.`, 409);
+    }
+
+    // Reclaim only a confirmed stale lock (dead PID or aged incomplete lock) under an exclusive cleanup guard
+    // so concurrent waiters never delete a winner's newly acquired lock.
+    let guardHandle = null;
+    try {
+      guardHandle = await open(cleanupFile, 'wx', 0o600);
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      const current = await readJsonSafe(instance.lockFile, null);
-      if (current?.pid && isProcessAlive(current.pid)) {
-        throw runtimeFault('INSTANCE_LOCKED', `Instance ${instance.target} is already running (pid ${current.pid}, mode ${current.mode || 'unknown'}).`, 409, {
-          lock: current,
-        });
+      if (error?.code === 'EEXIST') {
+        const guardSnap = await readLockSnapshot(cleanupFile);
+        if (!guardSnap.missing && (guardSnap.parsed?.pid ? !isProcessAlive(guardSnap.parsed.pid) : Math.max(0, Date.now() - guardSnap.mtimeMs) >= incompleteGraceMs)) {
+          await rm(cleanupFile, { force: true }).catch(() => {});
+        } else {
+          await delay(30);
+        }
+        continue;
       }
-      // Recover stale lock belonging to a dead PID.
-      await rm(instance.lockFile, { force: true }).catch(() => {});
+      throw error;
+    }
+
+    try {
+      await guardHandle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }), 'utf8');
+      const recheck = await waitForReadableLock(instance.lockFile, { waitMs: 50, incompleteGraceMs });
+      if (!recheck.missing) {
+        if (recheck.parsed?.pid && isProcessAlive(recheck.parsed.pid)) {
+          throw runtimeFault('INSTANCE_LOCKED', `Instance ${instance.target} is already running (pid ${recheck.parsed.pid}, mode ${recheck.parsed.mode || 'unknown'}).`, 409, {
+            lock: recheck.parsed,
+          });
+        }
+        if (!recheck.parsed?.pid && Math.max(0, Date.now() - recheck.mtimeMs) < incompleteGraceMs) {
+          throw runtimeFault('INSTANCE_LOCKED', `Instance ${instance.target} lock file is incomplete or being written.`, 409);
+        }
+        await rm(instance.lockFile, { force: true }).catch(() => {});
+      }
+    } finally {
+      await guardHandle.close().catch(() => {});
+      await rm(cleanupFile, { force: true }).catch(() => {});
     }
   }
   throw runtimeFault('INSTANCE_LOCKED', `Unable to lock instance ${instance.target}.`, 409);
 }
 
-export async function inspectInstanceLock(instance) {
-  const lock = await readJsonSafe(instance.lockFile, null);
-  if (!lock || !lock.pid) return null;
-  if (!isProcessAlive(lock.pid)) return null;
-  return lock;
+export async function inspectInstanceLock(instance, { waitMs = 150, incompleteGraceMs = INCOMPLETE_LOCK_GRACE_MS } = {}) {
+  const snap = await waitForReadableLock(instance.lockFile, { waitMs, incompleteGraceMs });
+  if (snap.missing || !snap.parsed?.pid) return null;
+  if (!isProcessAlive(snap.parsed.pid)) return null;
+  return snap.parsed;
 }

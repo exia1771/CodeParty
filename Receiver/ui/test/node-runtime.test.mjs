@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { collectState, createActions, createServer } from '../server.mjs';
-import { resolveSharedPaths } from '../../scripts/runtime-config.mjs';
+import { acquireInstanceLock, resolveSharedPaths, targetInstance } from '../../scripts/runtime-config.mjs';
 import { createRuntimeController } from '../../scripts/runtime-control.mjs';
 
 async function isolatedEnv(t) {
@@ -103,6 +103,29 @@ test('ui/server collectState and createActions operate natively in Node runtime 
   const updated = await collectState(env);
   const updatedTarget = updated.integrations.find(i => i.name === 'dsh-acp').targets.find(item => item.target === 'dsh-acp@ui');
   assert.equal(updatedTarget.autostart, false);
+
+  // Externally managed lock marks UI target read-only and blocks UI stop action
+  const uiInst = targetInstance(shared, 'dsh-acp@ui');
+  const extLock = await acquireInstanceLock(uiInst, { mode: 'run' });
+  try {
+    const extState = await collectState(env);
+    const extTarget = extState.integrations.find(i => i.name === 'dsh-acp').targets.find(item => item.target === 'dsh-acp@ui');
+    assert.equal(extTarget.active, 'active');
+    assert.equal(extTarget.externalManaged, true);
+    assert.match(extTarget.managementHint ?? '', /只读|read-only/i);
+
+    const stopRes = await fetch(`http://127.0.0.1:${port}/api/action`, {
+      method: 'POST',
+      headers: { Host: `127.0.0.1:${port}`, 'X-UI-Token': uiToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'dsh-acp@ui', action: 'stop' }),
+    });
+    assert.equal(stopRes.status, 200);
+    const stopBody = await stopRes.json();
+    assert.equal(stopBody.ok, false);
+    assert.match(stopBody.output ?? '', /只读|read-only/i);
+  } finally {
+    await extLock.release();
+  }
 });
 
 test('frontend build suppresses systemd warning and sudo dialog in Node manager mode', async () => {
@@ -121,4 +144,5 @@ test('frontend build suppresses systemd warning and sudo dialog in Node manager 
   assert.match(bundle, /codeparty-receiver up/);
   assert.match(bundle, /随总控自启/);
   assert.match(bundle, /可选依赖状态|Optional capabilities/);
+  assert.match(bundle, /外部托管（只读）|External \(Read-Only\)/);
 });

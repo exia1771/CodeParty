@@ -176,6 +176,8 @@ export interface Target {
   nativeFollow?: { follow: NativeFollow | null; invalid: boolean; version: string } | null;
   status: { tone: Tone; text: string; detail?: string | null };
   managedBy?: string | null;
+  externalManaged?: boolean;
+  managementHint?: string | null;
   legacyService?: {
     exists: boolean;
     manager: string | null;

@@ -1,4 +1,4 @@
-import { isRunning, restart, restartLabel, start, startLabel, stop, stopLabel } from '../actions.tsx';
+import { isExternalManaged, isRunning, restart, restartLabel, start, startLabel, stop, stopLabel } from '../actions.tsx';
 import { resolvedLang, t } from '../i18n.ts';
 import { busy, run, selectTab, state, tab, TABS } from '../store.ts';
 import type { Integration, Target } from '../types.ts';
@@ -18,6 +18,7 @@ export function availableTabs(integration: Integration, target: Target) {
 export function Header({ integration, target }: { integration: Integration; target: Target }) {
   const lang = resolvedLang.value;
   const running = isRunning(target);
+  const externalManaged = isExternalManaged(target);
   const tabs = availableTabs(integration, target);
   const experimental = target.experimental || integration.experimental;
   return (
@@ -37,6 +38,7 @@ export function Header({ integration, target }: { integration: Integration; targ
             <span>{integration.description}</span>
             <span class="mono">{target.service}</span>
             <span>{t('上次事件', 'Last event')} {relativeTime(target.lastEventAt, lang)}</span>
+            {externalManaged && <span class="tag tag-warn" title={target.managementHint ?? undefined}>{t('外部托管（只读）', 'External (Read-Only)')}</span>}
             {experimental && <span class="tag tag-warn" title={experimental}>{t('实验性', 'Experimental')}</span>}
           </p>
         </div>
@@ -55,9 +57,9 @@ export function Header({ integration, target }: { integration: Integration; targ
             </Button>
           )}
           {running
-            ? <Button icon="stop" onClick={() => stop(target)} busy={busy.value === stopLabel(target)}>{t('停止', 'Stop')}</Button>
-            : <Button icon="play" variant="primary" onClick={() => start(target)} busy={busy.value === startLabel(target)}>{t('启动', 'Start')}</Button>}
-          <Button icon="restart" onClick={() => restart(target)} busy={busy.value === restartLabel(target)}>{t('重启', 'Restart')}</Button>
+            ? <Button icon="stop" disabled={externalManaged} title={externalManaged ? (target.managementHint ?? undefined) : undefined} onClick={() => stop(target)} busy={busy.value === stopLabel(target)}>{t('停止', 'Stop')}</Button>
+            : <Button icon="play" variant="primary" disabled={externalManaged} title={externalManaged ? (target.managementHint ?? undefined) : undefined} onClick={() => start(target)} busy={busy.value === startLabel(target)}>{t('启动', 'Start')}</Button>}
+          <Button icon="restart" disabled={externalManaged} title={externalManaged ? (target.managementHint ?? undefined) : undefined} onClick={() => restart(target)} busy={busy.value === restartLabel(target)}>{t('重启', 'Restart')}</Button>
         </div>
       </div>
       <nav class="tabs" role="tablist" aria-label={t('实例页面', 'Instance tabs')}>

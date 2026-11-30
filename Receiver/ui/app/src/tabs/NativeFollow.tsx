@@ -1,7 +1,7 @@
 // Choose the local Harness setup the receiver uses at launch.
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../api.ts';
-import { restart } from '../actions.tsx';
+import { isExternalManaged, restart } from '../actions.tsx';
 import { Icon } from '../components/icons.tsx';
 import { Button, Notice, Section } from '../components/ui.tsx';
 import { t } from '../i18n.ts';
@@ -117,7 +117,7 @@ export function NativeFollow({ integration, target }: { integration: Integration
           {choice || !saved ? t('保存跟随设置', 'Save Follow Setting') : t('停止跟随', 'Stop Following')}
         </Button>
         {(pendingRestart || dirty) && <span class="muted">{t('保存后重启接收端生效。', 'Restart the receiver after saving to apply.')}</span>}
-        {pendingRestart && !dirty && <Button icon="restart" onClick={async () => { await restart(target); setPendingRestart(false); }}>{t('立即重启', 'Restart Now')}</Button>}
+        {pendingRestart && !dirty && !isExternalManaged(target) && <Button icon="restart" onClick={async () => { await restart(target); setPendingRestart(false); }}>{t('立即重启', 'Restart Now')}</Button>}
       </div>
     </Section>
   );

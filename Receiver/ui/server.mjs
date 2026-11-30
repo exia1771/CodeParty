@@ -115,6 +115,9 @@ function createNodeRuntimeBridge({ shared = null, supervisor = null, env = proce
             autostart: st.autostart,
             pid: st.pid,
             managedBy: st.managedBy,
+            externalManaged: Boolean(st.externalManaged),
+            controllable: st.controllable !== false,
+            managementHint: st.managementHint ?? null,
             legacyService: st.legacyService,
           }),
         };
@@ -159,8 +162,14 @@ function createNodeRuntimeBridge({ shared = null, supervisor = null, env = proce
         return { ok: true, code: 0, output: msg(`已启动 ${target}。`, `Started ${target}.`, reqLang) };
       }
       if (second === 'stop') {
-        await ctrl.stop(target, { lang: reqLang });
-        return { ok: true, code: 0, output: msg(`已停止 ${target}。`, `Stopped ${target}.`, reqLang) };
+        const res = await ctrl.stop(target, { lang: reqLang });
+        return {
+          ok: true,
+          code: 0,
+          output: res?.alreadyStopped || res?.stopped === false
+            ? msg(`${target} 未在运行（已处于停止状态）。`, `${target} is already stopped.`, reqLang)
+            : msg(`已停止 ${target}。`, `Stopped ${target}.`, reqLang),
+        };
       }
       if (second === 'restart') {
         await ctrl.restart(target, { lang: reqLang });
@@ -759,6 +768,8 @@ async function managerStatus(target, manager, env, serviceRunner = runService) {
       unit: '',
       journalText: log.ok ? log.output : '',
       managedBy: value.managedBy ?? null,
+      externalManaged: Boolean(value.externalManaged),
+      managementHint: value.managementHint ?? null,
       legacyService: value.legacyService ?? null,
     };
   }
@@ -781,7 +792,7 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
     readFile(path.join(target.configDir, 'config.json'), 'utf8').catch(() => ''),
     readFile(path.join(target.configDir, 'proxy.env'), 'utf8').catch(() => ''),
   ]);
-  const { active, sub, exitStatus, autostart, mainPid, unit, journalText, managedBy, legacyService } = managed;
+  const { active, sub, exitStatus, autostart, mainPid, unit, journalText, managedBy, externalManaged, managementHint, legacyService } = managed;
   let config = null;
   try {
     config = JSON.parse(configText);
@@ -847,6 +858,8 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
     status,
     updates,
     managedBy: managedBy ?? null,
+    externalManaged: Boolean(externalManaged),
+    managementHint: managementHint ?? null,
     legacyService: legacyService ?? null,
     lastEventAt: journal.last?.at ?? null,
   };
@@ -1814,10 +1827,15 @@ export function createServer({
             return send(response, 400, { ok: false, error: 'invalid supervisor command' });
           }
           try {
-            if (actionName === 'start') return send(response, 200, await supervisor.start(body.target));
-            if (actionName === 'stop') return send(response, 200, await supervisor.stop(body.target));
-            if (actionName === 'restart') return send(response, 200, await supervisor.restart(body.target));
-            return send(response, 200, supervisor.getStatus(body.target) ?? { target: body.target, active: 'inactive' });
+            if (actionName === 'start') return send(response, 200, { ok: true, supervisorPid: process.pid, controlMode: supervisor.mode, ...(await supervisor.start(body.target)) });
+            if (actionName === 'stop') return send(response, 200, { ok: true, supervisorPid: process.pid, controlMode: supervisor.mode, ...(await supervisor.stop(body.target)) });
+            if (actionName === 'restart') return send(response, 200, { ok: true, supervisorPid: process.pid, controlMode: supervisor.mode, ...(await supervisor.restart(body.target)) });
+            return send(response, 200, {
+              ok: true,
+              supervisorPid: process.pid,
+              controlMode: supervisor.mode,
+              ...(supervisor.getStatus(body.target) ?? { target: body.target, active: 'inactive', pid: null, managedBy: supervisor.mode, startedAt: null }),
+            });
           } catch (err) {
             return send(response, err.status ?? 500, { ok: false, code: err.code || 'CONTROL_ERROR', error: err.message });
           }

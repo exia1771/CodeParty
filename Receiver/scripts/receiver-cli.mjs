@@ -17,10 +17,8 @@ import {
   RECEIVER_ROOT,
   discoverTargets,
   initializeInstanceConfig,
-  inspectInstanceLock,
   inspectOptionalCapabilities,
   integrationByName,
-  isProcessAlive,
   listIntegrations,
   parseTargetName,
   readConsoleConfig,
@@ -51,7 +49,7 @@ const VALUE_FLAGS = new Set([
 
 const BOOLEAN_FLAGS = new Set([
   'help', 'h', 'json', 'no-open', 'accept-experimental', 'no-start', 'disable', 'purge',
-  'detach', 'no-restart', 'follow', 'f', 'clear', 'token-stdin',
+  'no-restart', 'follow', 'f', 'clear', 'token-stdin',
 ]);
 
 export function parseCliArgs(argv) {
@@ -140,7 +138,7 @@ function helpText(lang = null) {
 常用实例子命令（<目标> 格式：<类型>[@<实例名>]）：
   install | add [--hub-url <URL>] [--bin <路径>] [--accept-experimental] [--no-start] [--disable]
   uninstall [--purge]
-  start [--detach] | stop | restart | enable | disable | upgrade
+  start | stop | restart | enable | disable | upgrade
   status [--json] | logs [--lines <N>] [--follow|-f]
   token [set|clear] | discover | secret [set <KEY>|clear <KEY>|status]
   proxy [show|set|clear] | env [show|set <版本>]
@@ -173,7 +171,7 @@ Usage:
 Target subcommands (<target> = <integration>[@<instance>]):
   install | add [--hub-url <url>] [--bin <path>] [--accept-experimental] [--no-start] [--disable]
   uninstall [--purge]
-  start [--detach] | stop | restart | enable | disable | upgrade
+  start | stop | restart | enable | disable | upgrade
   status [--json] | logs [--lines <n>] [--follow|-f]
   token [set|clear] | discover | secret [set <KEY>|clear <KEY>|status]
   proxy [show|set|clear] | env [show|set <version>]
@@ -201,7 +199,9 @@ function formatStatusLine(st, lang) {
   const pidText = st.pid ? ` pid=${st.pid}` : '';
   const legacyText = st.legacyService
     ? msg(` [旧版服务:${st.legacyService.manager}/${st.legacyService.active}]`, ` [legacy:${st.legacyService.manager}/${st.legacyService.active}]`, lang)
-    : '';
+    : st.externalManaged
+      ? msg(` [外部托管:${st.managedBy ?? 'external'}/只读]`, ` [external:${st.managedBy ?? 'external'}/read-only]`, lang)
+      : '';
   return `${st.target}\t${stateLabel}${pidText}\t${autoLabel}\tauth=${st.authMode}\thub=${st.hubUrl ?? '-'}${legacyText}`;
 }
 
@@ -426,50 +426,6 @@ async function handleLogs(ctrl, target, parsed) {
   return 0;
 }
 
-async function startDetachedInstance(shared, rawTarget, lang) {
-  const instance = targetInstance(shared, rawTarget);
-  const existing = await inspectInstanceLock(instance);
-  if (existing) {
-    throw runtimeFault('INSTANCE_LOCKED', msg(
-      `实例 ${instance.target} 已在运行中（PID ${existing.pid}）。`,
-      `Instance ${instance.target} is already running (PID ${existing.pid}).`,
-      lang,
-    ), 409);
-  }
-  const args = [CLI_PATH];
-  if (shared.storageRoot) args.push('--root', shared.storageRoot);
-  if (lang) args.push('--lang', lang);
-  args.push('run', instance.target);
-  const child = spawn(process.execPath, args, {
-    cwd: RECEIVER_ROOT,
-    env: { ...process.env, HARNESSHUB_RUN_MODE: 'detached' },
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-  });
-  child.unref();
-
-  const deadline = Date.now() + 1500;
-  while (Date.now() < deadline) {
-    const lock = await inspectInstanceLock(instance);
-    if (lock) {
-      if (lock.pid === child.pid) {
-        await writePrivateFileAtomic(instance.lockFile, `${JSON.stringify({ ...lock, mode: 'detached' }, null, 2)}\n`, 0o600).catch(() => {});
-      }
-      return { target: instance.target, pid: child.pid, mode: 'detached' };
-    }
-    if (!isProcessAlive(child.pid)) {
-      throw runtimeFault('START_FAILED', msg(
-        `后台启动 ${instance.target} 立即退出，请检查日志：codeparty-receiver ${instance.target} logs`,
-        `Detached launch of ${instance.target} exited immediately; check logs via codeparty-receiver ${instance.target} logs.`,
-        lang,
-      ), 1);
-    }
-    await delay(100);
-  }
-  return { target: instance.target, pid: child.pid, mode: 'detached' };
-}
-
 async function handleTargetCommand(ctrl, rawTarget, action, args, parsed, lang) {
   const target = parseTargetName(rawTarget, { platform: ctrl.shared.platform, allowUnsupported: action === 'uninstall' || action === 'status' || action === 'logs' || action === 'stop' }).target;
   const asJson = parsed.flags.has('json');
@@ -511,12 +467,7 @@ async function handleTargetCommand(ctrl, rawTarget, action, args, parsed, lang) 
     }
 
     case 'start': {
-      let res;
-      if (parsed.flags.has('detach')) {
-        res = await startDetachedInstance(ctrl.shared, target, lang);
-      } else {
-        res = await ctrl.start(target, { lang });
-      }
+      const res = await ctrl.start(target, { lang });
       if (asJson) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
       else process.stdout.write(msg(`已启动 ${target}（pid=${res.pid ?? '-'}）。\n`, `Started ${target} (pid=${res.pid ?? '-'}).\n`, lang));
       return 0;
@@ -525,7 +476,9 @@ async function handleTargetCommand(ctrl, rawTarget, action, args, parsed, lang) 
     case 'stop': {
       const res = await ctrl.stop(target, { lang });
       if (asJson) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
-      else process.stdout.write(msg(`已停止 ${target}。\n`, `Stopped ${target}.\n`, lang));
+      else process.stdout.write(res?.alreadyStopped || res?.stopped === false
+        ? msg(`${target} 未在运行（已处于停止状态）。\n`, `${target} is already stopped.\n`, lang)
+        : msg(`已停止 ${target}。\n`, `Stopped ${target}.\n`, lang));
       return 0;
     }
 
@@ -568,7 +521,8 @@ async function handleTargetCommand(ctrl, rawTarget, action, args, parsed, lang) 
         process.stdout.write(`${JSON.stringify(st, null, 2)}\n`);
       } else {
         process.stdout.write(`${formatStatusLine(st, lang)}\n`);
-        if (st.legacyService) process.stderr.write(`${st.legacyService.hint}\n`);
+        const hint = st.managementHint || st.legacyService?.hint;
+        if (hint) process.stderr.write(`${hint}\n`);
       }
       return st.active === 'active' ? 0 : st.active === 'failed' ? 1 : 0;
     }

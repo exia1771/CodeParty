@@ -183,29 +183,70 @@ export async function inspectLegacyConsole({ env = process.env, platform = proce
   return { exists: false, manager: null, unitName: null, active: 'inactive' };
 }
 
-async function terminateChildTree(child, { timeoutMs = 6000 } = {}) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  const pid = child.pid;
-  const closed = new Promise(resolve => child.once('close', resolve));
-  try {
-    if (process.platform === 'win32') {
-      child.kill();
-    } else {
-      try { process.kill(-pid, 'SIGTERM'); } catch { child.kill('SIGTERM'); }
-    }
-  } catch { /* ignore already dead */ }
+const WORKER_WRAPPER = path.join(RECEIVER_ROOT, 'scripts', 'windows-service-worker.mjs');
 
-  await Promise.race([closed, delay(timeoutMs)]);
-  if (child.exitCode === null && child.signalCode === null) {
-    try {
-      if (process.platform === 'win32') {
-        await runCmdSilent('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { timeout: 3000 });
-      } else {
-        try { process.kill(-pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
-      }
-    } catch { /* ignore */ }
-    await Promise.race([closed, delay(1500)]);
+export async function terminateChildTree(child, { timeoutMs = 6000, processGroup = process.platform !== 'win32' } = {}) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    return { exited: true, forced: false };
   }
+  const pid = child.pid;
+  const closed = new Promise(resolve => child.once('close', () => resolve(true)));
+  let graceSent = false;
+
+  if (process.platform === 'win32') {
+    // Windows child.kill() hard-terminates without emitting SIGTERM and breaks parent-PID /T tree cleanup.
+    // Match windows-service-worker.mjs by sending IPC shutdown first while keeping bounded taskkill fallback.
+    if (child.connected) {
+      graceSent = true;
+      try { child.send({ shutdown: true }, () => {}); } catch { graceSent = false; }
+    }
+  } else {
+    try {
+      child.kill('SIGTERM');
+      graceSent = true;
+    } catch {
+      if (child.connected) {
+        graceSent = true;
+        try { child.send({ shutdown: true }, () => {}); } catch { graceSent = false; }
+      }
+    }
+  }
+
+  if (graceSent && timeoutMs > 0) {
+    await Promise.race([closed, delay(timeoutMs)]);
+  }
+
+  let forced = false;
+  if (child.exitCode === null && child.signalCode === null) {
+    forced = true;
+    if (process.platform === 'win32') {
+      const taskkillExe = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+      const res = await runCmdSilent(taskkillExe, ['/PID', String(pid), '/T', '/F'], { timeout: 5000 });
+      if (!res.ok) {
+        try { child.kill(); } catch { /* ignore */ }
+      }
+    } else {
+      if (processGroup && pid && pid !== process.pid) {
+        try { process.kill(-pid, 'SIGKILL'); } catch {
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        }
+      } else {
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+    }
+    await Promise.race([closed, delay(2000)]);
+  } else if (process.platform !== 'win32' && processGroup && pid && pid !== process.pid) {
+    // Reap any stray grandchild remaining in the detached process group after leader exit.
+    try {
+      process.kill(-pid, 0);
+      try { process.kill(-pid, 'SIGTERM'); } catch {}
+      await delay(150);
+      try { process.kill(-pid, 'SIGKILL'); } catch {}
+    } catch { /* process group already gone */ }
+  }
+
+  const exited = child.exitCode !== null || child.signalCode !== null || !isProcessAlive(pid);
+  return { exited, forced };
 }
 
 function formatWorkerLine(rawLine, fallbackLevel, redact) {
@@ -304,10 +345,13 @@ class ManagedWorker {
     await appendInstanceLog(this.instance, 'info', 'supervisor-starting', { mode: this.supervisor.mode }, redact);
 
     const spawnedAt = Date.now();
-    const child = spawn(process.execPath, [entry, '--config', this.instance.configFile], {
+    const spawnArgs = existsSync(WORKER_WRAPPER)
+      ? [WORKER_WRAPPER, entry, this.instance.configFile]
+      : [entry, '--config', this.instance.configFile];
+    const child = spawn(process.execPath, spawnArgs, {
       cwd: RECEIVER_ROOT,
       env: workerEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       windowsHide: true,
       detached: process.platform !== 'win32',
     });
@@ -390,6 +434,15 @@ class ManagedWorker {
     });
   }
 
+  isActive() {
+    return Boolean(
+      (this.child && this.child.exitCode === null && this.child.signalCode === null)
+      || this.restartTimer
+      || this.state === 'active'
+      || this.state === 'activating',
+    );
+  }
+
   async stop({ timeoutMs = 6000 } = {}) {
     if (this.stoppingPromise) return this.stoppingPromise;
     this.stoppingPromise = (async () => {
@@ -398,10 +451,20 @@ class ManagedWorker {
         clearTimeout(this.restartTimer);
         this.restartTimer = null;
       }
-      if (this.child) {
-        await terminateChildTree(this.child, { timeoutMs });
+      const targetChild = this.child;
+      const targetPid = targetChild?.pid ?? this.pid;
+      let treeResult = { exited: true, forced: false };
+      if (targetChild) {
+        treeResult = await terminateChildTree(targetChild, { timeoutMs });
       }
       await this.donePromise.catch(() => {});
+      if (!treeResult.exited || (targetPid && isProcessAlive(targetPid))) {
+        throw runtimeFault('STOP_FAILED', msg(
+          `实例 ${this.instance.target} 工作进程（PID ${targetPid}）在超时后仍未退出。`,
+          `Worker process for ${this.instance.target} (PID ${targetPid}) failed to exit within timeout.`,
+          this.supervisor.lang,
+        ), 500);
+      }
       this.state = 'inactive';
       this.pid = null;
       await this.#releaseLock();
@@ -420,9 +483,20 @@ class ManagedWorker {
   }
 }
 
+function externalManagedHint(target, lock, lang = null) {
+  const modeLabel = lock?.mode || 'external';
+  const pidLabel = lock?.pid ? `PID ${lock.pid}` : msg('未知进程', 'unknown PID', lang);
+  return msg(
+    `实例 ${target} 正由外部进程托管（模式：${modeLabel}，${pidLabel}）；当前仅提供只读状态，请在原终端或对应进程管理器中停止或重启。`,
+    `Instance ${target} is externally managed (mode ${modeLabel}, ${pidLabel}); status is read-only here — stop or restart it from its own terminal or process manager.`,
+    lang,
+  );
+}
+
 export function createSupervisor({ shared, mode = 'up', env = process.env, lang = null, onLog = null, onStateChange = null } = {}) {
   const workers = new Map();
   let shuttingDown = false;
+  const supervisorPid = process.pid;
 
   const ensureWorker = rawTarget => {
     const instance = typeof rawTarget === 'string' ? targetInstance(shared, rawTarget) : rawTarget;
@@ -432,6 +506,17 @@ export function createSupervisor({ shared, mode = 'up', env = process.env, lang 
       workers.set(instance.target, worker);
     }
     return worker;
+  };
+
+  const assertNotExternallyManaged = async instance => {
+    const externalLock = await inspectInstanceLock(instance);
+    if (externalLock && externalLock.supervisorPid !== supervisorPid) {
+      throw runtimeFault('EXTERNAL_MANAGED', externalManagedHint(instance.target, externalLock, lang), 409);
+    }
+    const legacy = await inspectLegacyService(shared, instance, { env });
+    if (legacy.active === 'active') {
+      throw runtimeFault('LEGACY_SERVICE_ACTIVE', legacy.hint, 409);
+    }
   };
 
   const api = {
@@ -451,21 +536,41 @@ export function createSupervisor({ shared, mode = 'up', env = process.env, lang 
     },
     async start(rawTarget) {
       if (shuttingDown) throw runtimeFault('SHUTTING_DOWN', 'Supervisor is shutting down.', 503);
-      const worker = ensureWorker(rawTarget);
-      return worker.start();
+      const instance = typeof rawTarget === 'string' ? targetInstance(shared, rawTarget) : rawTarget;
+      const worker = ensureWorker(instance);
+      if (!worker.isActive()) await assertNotExternallyManaged(instance);
+      const snap = await worker.start();
+      return { ok: true, supervisorPid, ...snap };
     },
-    async stop(rawTarget) {
-      const { target } = parseTargetName(typeof rawTarget === 'string' ? rawTarget : rawTarget.target, { platform: shared.platform, allowUnsupported: true });
-      const worker = workers.get(target);
-      if (!worker) return { target, active: 'inactive', stopped: false };
-      await worker.stop();
-      return { target, active: 'inactive', stopped: true };
+    async stop(rawTarget, { timeoutMs = 6000 } = {}) {
+      const instance = targetInstance(shared, typeof rawTarget === 'string' ? rawTarget : rawTarget.target, { allowUnsupported: true });
+      const worker = workers.get(instance.target);
+      if (!worker || !worker.isActive()) {
+        await assertNotExternallyManaged(instance);
+        return { ok: true, target: instance.target, active: 'inactive', stopped: false, alreadyStopped: true, supervisorPid };
+      }
+      await worker.stop({ timeoutMs });
+      const remainingLock = await inspectInstanceLock(instance);
+      if (remainingLock) {
+        if (remainingLock.supervisorPid !== supervisorPid) {
+          throw runtimeFault('EXTERNAL_MANAGED', externalManagedHint(instance.target, remainingLock, lang), 409);
+        }
+        throw runtimeFault('STOP_FAILED', msg(
+          `实例 ${instance.target} 停止后锁文件仍被占用（PID ${remainingLock.pid}）。`,
+          `Instance ${instance.target} remains locked after stop attempt (PID ${remainingLock.pid}).`,
+          lang,
+        ), 500);
+      }
+      return { ok: true, target: instance.target, active: 'inactive', stopped: true, alreadyStopped: false, supervisorPid };
     },
-    async restart(rawTarget) {
+    async restart(rawTarget, { timeoutMs = 6000 } = {}) {
       if (shuttingDown) throw runtimeFault('SHUTTING_DOWN', 'Supervisor is shutting down.', 503);
-      const worker = ensureWorker(rawTarget);
-      await worker.stop();
-      return worker.start();
+      const instance = typeof rawTarget === 'string' ? targetInstance(shared, rawTarget) : rawTarget;
+      const worker = ensureWorker(instance);
+      if (!worker.isActive()) await assertNotExternallyManaged(instance);
+      else await worker.stop({ timeoutMs });
+      const snap = await worker.start();
+      return { ok: true, supervisorPid, ...snap };
     },
     async startAllEnabled() {
       const targets = await discoverTargets(shared);
@@ -506,7 +611,6 @@ export function createSupervisor({ shared, mode = 'up', env = process.env, lang 
 
 export async function runSingleInstanceForeground(shared, rawTarget, { env = process.env, lang = null } = {}) {
   const instance = targetInstance(shared, rawTarget);
-  const supervisor = createSupervisor({ shared, mode: 'run', env, lang });
   const legacy = await inspectLegacyService(shared, instance, { env });
   if (legacy.active === 'active') {
     throw runtimeFault('LEGACY_SERVICE_ACTIVE', legacy.hint, 409);
@@ -521,6 +625,7 @@ export async function runSingleInstanceForeground(shared, rawTarget, { env = pro
   }
 
   let finished = false;
+  let stopping = false;
   let finalCode = 0;
   let resolveDone;
   const donePromise = new Promise(resolve => { resolveDone = resolve; });
@@ -543,6 +648,8 @@ export async function runSingleInstanceForeground(shared, rawTarget, { env = pro
   });
 
   const onSignal = () => {
+    if (stopping) return;
+    stopping = true;
     void workerSupervisor.shutdown().then(() => {
       if (!finished) {
         finished = true;
@@ -558,7 +665,7 @@ export async function runSingleInstanceForeground(shared, rawTarget, { env = pro
   } finally {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
-    await supervisor.shutdown().catch(() => {});
+    await workerSupervisor.shutdown().catch(() => {});
   }
 }
 
@@ -595,9 +702,17 @@ export async function sendControlRequest(shared, payload, { timeoutMs = 15000 } 
           const parsed = JSON.parse(text);
           if (res.statusCode >= 400) {
             reject(runtimeFault(parsed.code || 'CONTROL_ERROR', parsed.error || parsed.output || `HTTP ${res.statusCode}`, res.statusCode));
-          } else {
-            resolve(parsed);
+            return;
           }
+          if (parsed && typeof parsed === 'object' && parsed.supervisorPid !== undefined && parsed.supervisorPid !== control.pid) {
+            reject(runtimeFault('CONTROL_MISMATCH', `Active console supervisor PID mismatch (${parsed.supervisorPid} !== ${control.pid}).`, 409));
+            return;
+          }
+          if (payload?.action === 'stop' && parsed?.active !== 'inactive') {
+            reject(runtimeFault('STOP_FAILED', `Supervisor did not confirm stopped state for ${payload.target}.`, 500));
+            return;
+          }
+          resolve(parsed);
         } catch {
           reject(runtimeFault('CONTROL_ERROR', text || `HTTP ${res.statusCode}`, res.statusCode));
         }
@@ -699,11 +814,21 @@ export async function inspectTargetStatus(shared, instance, { supervisor = null,
   const exitRecord = await readExitRecord(instance);
   const logsText = await readInstanceLogs(instance, { lines: 80 });
 
-  const supSnap = supervisor?.getStatus(instance.target);
+  let supSnap = supervisor?.getStatus(instance.target) ?? null;
+  const activeControl = supervisor ? null : await readActiveControl(shared);
+  if (!supSnap && activeControl) {
+    const queried = await sendControlRequest(shared, { action: 'status', target: instance.target }, { timeoutMs: 1500 }).catch(() => null);
+    if (queried && queried.supervisorPid === activeControl.pid) supSnap = queried;
+  }
+  const ownerPid = supervisor ? process.pid : (activeControl?.pid ?? null);
+  const lockOwnedBySupervisor = Boolean(lock && ownerPid && lock.supervisorPid === ownerPid);
+
   let active = 'inactive';
   let pid = null;
   let managedBy = unit?.managedBy ?? null;
   let since = null;
+  let externalManaged = false;
+  let managementHint = null;
   if (supSnap && (supSnap.active === 'active' || supSnap.active === 'activating' || supSnap.active === 'failed')) {
     active = supSnap.active;
     pid = supSnap.pid;
@@ -714,9 +839,15 @@ export async function inspectTargetStatus(shared, instance, { supervisor = null,
     pid = lock.pid;
     managedBy = lock.mode || 'external-run';
     since = lock.startedAt;
+    if (!lockOwnedBySupervisor) {
+      externalManaged = true;
+      managementHint = externalManagedHint(instance.target, lock, lang);
+    }
   } else if (legacy.active === 'active') {
     active = 'active';
     managedBy = legacy.manager;
+    externalManaged = true;
+    managementHint = legacy.hint;
   } else if (exitRecord && exitRecord.exitStatus !== 0 && exitRecord.reason !== 'stopped-by-supervisor') {
     active = 'failed';
   }
@@ -749,6 +880,9 @@ export async function inspectTargetStatus(shared, instance, { supervisor = null,
     enabled: autostart,
     pid,
     managedBy,
+    externalManaged,
+    controllable: !externalManaged,
+    managementHint,
     since,
     hubUrl: config?.hub?.base_url ?? null,
     executable: section.executable ?? null,
@@ -910,15 +1044,11 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       if (supervisor) {
         await supervisor.stop(instance.target);
       } else {
-        await sendControlRequest(shared, { action: 'stop', target: instance.target }).catch(() => null);
+        await sendControlRequest(shared, { action: 'stop', target: instance.target });
       }
       const lock = await inspectInstanceLock(instance);
-      if (lock && lock.mode === 'run') {
-        throw runtimeFault('INSTANCE_LOCKED', msg(
-          `实例 ${instance.target} 正由外部进程（PID ${lock.pid}）前台托管，请先停止该进程再卸载。`,
-          `Instance ${instance.target} is foreground-managed by PID ${lock.pid}; stop it before uninstalling.`,
-          lang,
-        ), 409);
+      if (lock) {
+        throw runtimeFault('INSTANCE_LOCKED', externalManagedHint(instance.target, lock, lang), 409);
       }
       await rm(instance.unitFile, { force: true });
       if (purge) {
@@ -936,6 +1066,10 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       if (supervisor) return supervisor.start(instance);
       const remote = await sendControlRequest(shared, { action: 'start', target: instance.target });
       if (remote) return remote;
+      const lock = await inspectInstanceLock(instance);
+      if (lock) throw runtimeFault('EXTERNAL_MANAGED', externalManagedHint(instance.target, lock, lang), 409);
+      const legacy = await inspectLegacyService(shared, instance, { env });
+      if (legacy.active === 'active') throw runtimeFault('LEGACY_SERVICE_ACTIVE', legacy.hint, 409);
       throw runtimeFault('NO_ACTIVE_SUPERVISOR', msg(
         `当前未运行前台总控。请运行 "codeparty-receiver up" 管理全部实例，或运行 "codeparty-receiver run ${instance.target}" 前台启动。`,
         `No active console supervisor is running. Use "codeparty-receiver up" or run "codeparty-receiver run ${instance.target}" in foreground.`,
@@ -945,33 +1079,18 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
 
     async stop(rawTarget, { lang = null } = {}) {
       const instance = targetInstance(shared, rawTarget, { allowUnsupported: true });
-      const legacy = await inspectLegacyService(shared, instance, { env });
       if (supervisor) return supervisor.stop(instance.target);
       const remote = await sendControlRequest(shared, { action: 'stop', target: instance.target });
       if (remote) return remote;
       const lock = await inspectInstanceLock(instance);
       if (lock) {
-        if (lock.mode === 'detached') {
-          try {
-            process.kill(lock.pid, 'SIGTERM');
-            const deadline = Date.now() + 6000;
-            while (Date.now() < deadline && isProcessAlive(lock.pid)) await delay(100);
-            if (isProcessAlive(lock.pid) && process.platform === 'win32') {
-              await runCmdSilent('taskkill.exe', ['/PID', String(lock.pid), '/T', '/F'], { timeout: 3000 });
-            }
-          } catch { /* ignore */ }
-          return { target: instance.target, active: 'inactive', stopped: true };
-        }
-        throw runtimeFault('EXTERNAL_MANAGED', msg(
-          `实例 ${instance.target} 正由外部前台进程（PID ${lock.pid}）托管，请在该进程管理器或终端中停止。`,
-          `Instance ${instance.target} is managed externally by PID ${lock.pid}; stop it in its own terminal/process manager.`,
-          lang,
-        ), 409);
+        throw runtimeFault('EXTERNAL_MANAGED', externalManagedHint(instance.target, lock, lang), 409);
       }
+      const legacy = await inspectLegacyService(shared, instance, { env });
       if (legacy.active === 'active') {
         throw runtimeFault('LEGACY_SERVICE_ACTIVE', legacy.hint, 409);
       }
-      return { target: instance.target, active: 'inactive', stopped: false };
+      return { ok: true, target: instance.target, active: 'inactive', stopped: false, alreadyStopped: true };
     },
 
     async restart(rawTarget, { lang = null } = {}) {
@@ -979,6 +1098,10 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       if (supervisor) return supervisor.restart(instance);
       const remote = await sendControlRequest(shared, { action: 'restart', target: instance.target });
       if (remote) return remote;
+      const lock = await inspectInstanceLock(instance);
+      if (lock) throw runtimeFault('EXTERNAL_MANAGED', externalManagedHint(instance.target, lock, lang), 409);
+      const legacy = await inspectLegacyService(shared, instance, { env });
+      if (legacy.active === 'active') throw runtimeFault('LEGACY_SERVICE_ACTIVE', legacy.hint, 409);
       throw runtimeFault('NO_ACTIVE_SUPERVISOR', msg(
         `当前未运行前台总控。请运行 "codeparty-receiver up" 或重启外部托管进程。`,
         `No active console supervisor is running. Restart via "codeparty-receiver up" or your external process manager.`,
