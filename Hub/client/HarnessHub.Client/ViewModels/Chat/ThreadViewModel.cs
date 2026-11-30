@@ -212,9 +212,13 @@ public sealed class ThreadViewModel : ObservableObject
 
     public string AccessibleName => Loc.F("Chat.0504", Root.AuthorName, Root.Body);
 
+    /// <summary>True while older replies are being prepended into <see cref="Replies"/>.</summary>
+    internal bool IsPrepending { get; private set; }
+
     /// <summary>Replaces the page, retaining local sends that the read could have missed.</summary>
     public void Reset(HistoryEdgeViewModel edge, IEnumerable<MessageItemViewModel> replies, IReadOnlySet<Guid>? beforeRead = null)
     {
+        edge.IsThreadEdge = true;
         var stored = replies.ToList();
         var storedIds = stored.Select(message => message.MessageId).OfType<Guid>().ToHashSet();
         var local = Replies.OfType<MessageItemViewModel>().Where(message => message.IsMine &&
@@ -246,27 +250,35 @@ public sealed class ThreadViewModel : ObservableObject
     /// <summary>Inserts older replies (oldest first) right after the edge.</summary>
     public void Prepend(IReadOnlyList<MessageItemViewModel> older)
     {
-        var insertAt = Replies.Count > 0 && Replies[0] is HistoryEdgeViewModel ? 1 : 0;
-        ChatItemViewModel? previous = null;
-        foreach (var reply in older)
+        IsPrepending = true;
+        try
         {
-            reply.IsGroupStart = GroupViewModel.StartsGroup(previous, reply);
-            Replies.Insert(insertAt++, reply);
-            previous = reply;
-        }
+            var insertAt = Replies.Count > 0 && Replies[0] is HistoryEdgeViewModel ? 1 : 0;
+            ChatItemViewModel? previous = null;
+            foreach (var reply in older)
+            {
+                reply.IsGroupStart = GroupViewModel.StartsGroup(previous, reply);
+                Replies.Insert(insertAt++, reply);
+                previous = reply;
+            }
 
-        if (insertAt < Replies.Count && Replies[insertAt] is MessageItemViewModel first)
+            if (insertAt < Replies.Count && Replies[insertAt] is MessageItemViewModel first)
+            {
+                first.IsGroupStart = GroupViewModel.StartsGroup(previous, first);
+            }
+
+            // Older pages may hold the replies that newer ones answered.
+            foreach (var reply in Replies.OfType<MessageItemViewModel>())
+            {
+                Quote(reply);
+            }
+
+            OnPropertyChanged(nameof(IsEmpty));
+        }
+        finally
         {
-            first.IsGroupStart = GroupViewModel.StartsGroup(previous, first);
+            IsPrepending = false;
         }
-
-        // Older pages may hold the replies that newer ones answered.
-        foreach (var reply in Replies.OfType<MessageItemViewModel>())
-        {
-            Quote(reply);
-        }
-
-        OnPropertyChanged(nameof(IsEmpty));
     }
 
     public bool IsShown(Guid messageId) =>

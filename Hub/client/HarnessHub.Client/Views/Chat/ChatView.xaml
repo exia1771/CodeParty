@@ -32,9 +32,6 @@
                             <TextBlock Text="{Binding InlineThread.Error}" FontSize="12.5" Margin="2,2,0,4" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
                                        behaviors:LiveRegion.IsLive="True"
                                        Visibility="{Binding InlineThread.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                            <ItemsControl x:Name="Replies" ItemsSource="{Binding InlineThread.Replies}" Focusable="False" IsTabStop="False"
-                                          Visibility="{Binding IsThreadExpanded, Converter={StaticResource VisibleWhen}}"
-                                          AutomationProperties.Name="{Binding ThreadToggleText}" />
                         </StackPanel>
                     </StackPanel>
                 </Grid>
@@ -337,6 +334,8 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
+                <Border x:Name="ReplyRail" Width="2" HorizontalAlignment="Left" Margin="20,0,0,0" CornerRadius="1"
+                        IsHitTestVisible="False" Background="{DynamicResource Brush.Accent}" Opacity="0.55" Visibility="Collapsed" />
                 <StackPanel x:Name="Body" HorizontalAlignment="Stretch">
                     <!-- 2026-11-16 定稿：气泡上限是居中阅读列（ChatView.ChatColumnWidth，聊天内容区的 50%），短气泡按内容收缩并在列内居中，
                          文字仍左对齐；“我”的气泡同样居中。话题里的回复跟随缩进靠左。 -->
@@ -487,9 +486,6 @@
                             <TextBlock Text="{Binding InlineThread.Error}" FontSize="12.5" Margin="2,2,0,4" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
                                        behaviors:LiveRegion.IsLive="True"
                                        Visibility="{Binding InlineThread.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                            <ItemsControl x:Name="Replies" ItemsSource="{Binding InlineThread.Replies}" Focusable="False" IsTabStop="False"
-                                          Visibility="{Binding IsThreadExpanded, Converter={StaticResource VisibleWhen}}"
-                                          AutomationProperties.Name="{Binding ThreadToggleText}" />
                         </StackPanel>
                     </StackPanel>
                 </Grid>
@@ -504,7 +500,9 @@
                 </DataTrigger>
                 <!-- 话题里的回复：小一号，可以用 Tab 聚焦（菜单键打开同一个右键菜单） -->
                 <DataTrigger Binding="{Binding IsReply}" Value="True">
-                    <Setter TargetName="Row" Property="Margin" Value="0,6,0,0" />
+                    <Setter TargetName="Row" Property="Margin" Value="0" />
+                    <Setter TargetName="ReplyRail" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="Body" Property="Margin" Value="34,6,0,0" />
                     <Setter TargetName="Bubble" Property="Focusable" Value="True" />
                     <Setter TargetName="Bubble" Property="HorizontalAlignment" Value="Left" />
                     <Setter TargetName="Status" Property="HorizontalAlignment" Value="Left" />
@@ -562,9 +560,19 @@
 
         <!-- 历史顶端：加载更早的消息 / 已经到头 -->
         <DataTemplate DataType="{x:Type chat:HistoryEdgeViewModel}">
-            <Button Style="{StaticResource GhostButton}" HorizontalAlignment="Center" Margin="0,10,0,0"
-                    Content="{Binding Text}" Command="{Binding LoadCommand}" AutomationProperties.Name="{Binding Text}"
-                    Visibility="{Binding IsVisible, Converter={StaticResource VisibleWhen}}" />
+            <Grid Visibility="{Binding IsVisible, Converter={StaticResource VisibleWhen}}">
+                <Border x:Name="ReplyRail" Width="2" HorizontalAlignment="Left" Margin="20,0,0,0" CornerRadius="1"
+                        IsHitTestVisible="False" Background="{DynamicResource Brush.Accent}" Opacity="0.55" Visibility="Collapsed" />
+                <Button x:Name="EdgeButton" Style="{StaticResource GhostButton}" HorizontalAlignment="Center" Margin="0,10,0,0"
+                        Content="{Binding Text}" Command="{Binding LoadCommand}" AutomationProperties.Name="{Binding Text}" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsThreadEdge}" Value="True">
+                    <Setter TargetName="ReplyRail" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="EdgeButton" Property="HorizontalAlignment" Value="Left" />
+                    <Setter TargetName="EdgeButton" Property="Margin" Value="34,6,0,2" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
 
         <!-- 日期分隔：和时间同一种写法，不画水平线 -->
@@ -1541,7 +1549,7 @@
                 <Grid x:Name="StickyRoot" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,8,0,0" Panel.ZIndex="3"
                       MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
                       Visibility="Collapsed" behaviors:Motion.RevealOffsetY="-6">
-                    <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" Effect="{DynamicResource Effect.Card}" IsHitTestVisible="False" />
+                    <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" Effect="{DynamicResource Effect.Card}" IsHitTestVisible="False" CacheMode="BitmapCache" />
                     <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
                         <DockPanel Margin="4">
                             <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Click="OnStickyFold"

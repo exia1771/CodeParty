@@ -256,7 +256,7 @@ public partial class ChatNavigator : UserControl
         {
             if (list.Items[index] switch
             {
-                MessageItemViewModel message => message.MessageId == rootId,
+                MessageItemViewModel message => !message.IsReply && message.MessageId == rootId,
                 InteractionCardViewModel card => card.MessageId == rootId,
                 DecisionCardViewModel card => card.MessageId == rootId,
                 ApprovalRunViewModel run => run.Cards.Any(card => card.MessageId == rootId),
@@ -268,21 +268,10 @@ public partial class ChatNavigator : UserControl
 
     private bool ReplyIsVisible(ListBox list, GroupViewModel group, FriendReplyCue cue)
     {
-        if (scroll is null || group.FindInlineThread(cue.RootId) is not { } thread || thread.Root.IsThreadFolded
-            || list.ItemContainerGenerator.ContainerFromItem(thread.TimelineRoot) is not FrameworkElement outer) return false;
+        if (scroll is null || group.FindInlineThread(cue.RootId) is not { } thread || thread.Root.IsThreadFolded) return false;
         var reply = thread.Replies.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == cue.ReplyMessageId);
         if (reply is null) return false;
-        FrameworkElement? Find(DependencyObject node)
-        {
-            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
-            {
-                var child = VisualTreeHelper.GetChild(node, i);
-                if (child is ContentPresenter element && ReferenceEquals(element.DataContext, reply)) return element;
-                if (Find(child) is { } found) return found;
-            }
-            return null;
-        }
-        if (Find(outer) is not { IsVisible: true } target) return false;
+        if (list.ItemContainerGenerator.ContainerFromItem(reply) is not FrameworkElement { IsVisible: true } target) return false;
         var top = target.TranslatePoint(default, scroll).Y;
         return top >= 56 && top + Math.Min(32, target.ActualHeight) <= scroll.ViewportHeight;
     }

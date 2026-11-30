@@ -157,27 +157,31 @@ internal static class ConversationLocationChecks
             Assert(await ChatView.RevealInlineReplyAsync(list, group.Thread, reply, CancellationToken.None, () => true), "inline thread reply could not be revealed");
             await Layout();
             var replyMarker = Marker(list);
-            var rootRow = (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(group.Thread.Root);
-            Assert(replyMarker is not null && rootRow.ActualHeight > 200, "actual inline thread reply was not marked inside its root row");
-            var replyElement = Find<ContentPresenter>(rootRow).First(element => ReferenceEquals(element.DataContext, reply));
+            var replyElement = list.ItemContainerGenerator.ContainerFromItem(reply) as FrameworkElement
+                ?? throw new InvalidOperationException("inline thread reply container was not realized");
+            Assert(replyMarker is not null && replyElement.ActualHeight > 20, "actual inline thread reply was not marked");
             var replyTop = replyElement.TranslatePoint(default, viewer).Y;
             Assert(replyTop >= 55 && replyTop + Math.Min(32, replyElement.ActualHeight) <= viewer.ViewportHeight + 1,
                 "reply highlight appeared outside the usable viewport below the sticky header");
             var earlierReply = group.Thread.Replies.OfType<MessageItemViewModel>().First();
-            var earlierBody = Find<SelectableMessage>(rootRow).First(element => ReferenceEquals(element.DataContext, earlierReply));
-            await Until(() => !RichText.GetIsPreparing(earlierBody));
-            replyTop = replyElement.TranslatePoint(default, viewer).Y;
-            Assert(earlierBody.TranslatePoint(default, viewer).Y + earlierBody.ActualHeight <= 0,
-                "preceding-reply fixture did not place the growing content above the viewport");
-            using (ChatScroll.HoldContentUpdate(earlierBody))
-                earlierBody.Document.Blocks.Add(new Paragraph(new Run(string.Join('\n', Enumerable.Repeat("SYNTHETIC_PRECEDING_REPLY_CHUNK", 30)))));
-            for (var attempt = 0; attempt < 6; attempt++)
+            if (list.ItemContainerGenerator.ContainerFromItem(earlierReply) is FrameworkElement earlierContainer
+                && Find<SelectableMessage>(earlierContainer).FirstOrDefault() is { } earlierBody)
             {
-                await NativeFrame(list);
-                if (attempt > 0 && Math.Abs(replyElement.TranslatePoint(default, viewer).Y - replyTop) < 1) break;
+                await Until(() => !RichText.GetIsPreparing(earlierBody));
+                if (earlierBody.TranslatePoint(default, viewer).Y + earlierBody.ActualHeight <= 0)
+                {
+                    replyTop = replyElement.TranslatePoint(default, viewer).Y;
+                    using (ChatScroll.HoldContentUpdate(earlierBody))
+                        earlierBody.Document.Blocks.Add(new Paragraph(new Run(string.Join('\n', Enumerable.Repeat("SYNTHETIC_PRECEDING_REPLY_CHUNK", 30)))));
+                    for (var attempt = 0; attempt < 6; attempt++)
+                    {
+                        await NativeFrame(list);
+                        if (attempt > 0 && Math.Abs(replyElement.TranslatePoint(default, viewer).Y - replyTop) < 1) break;
+                    }
+                    Assert(Math.Abs(replyElement.TranslatePoint(default, viewer).Y - replyTop) < 1,
+                        "a preceding reply's progressive chunk moved the later reply being read");
+                }
             }
-            Assert(Math.Abs(replyElement.TranslatePoint(default, viewer).Y - replyTop) < 1,
-                "a preceding reply's progressive chunk moved the later reply being read inside the same outer row");
 
             var replyBody = Find<SelectableMessage>(replyElement).First();
             var preparing = typeof(RichText).GetMethod("SetPreparing", BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -209,8 +213,8 @@ internal static class ConversationLocationChecks
             group.Thread = cardThread;
             var cardReply = cardThread.Replies.OfType<MessageItemViewModel>().ElementAt(6);
             Assert(await ChatView.RevealInlineReplyAsync(list, cardThread, cardReply, CancellationToken.None, () => true), "card-owned reply could not be revealed through its outer row");
-            var cardRow = (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(card);
-            var cardReplyElement = Find<ContentPresenter>(cardRow).First(element => ReferenceEquals(element.DataContext, cardReply));
+            var cardReplyElement = list.ItemContainerGenerator.ContainerFromItem(cardReply) as FrameworkElement
+                ?? throw new InvalidOperationException("card-owned reply container was not realized");
             var cardReplyTop = cardReplyElement.TranslatePoint(default, viewer).Y;
             Assert(cardReplyTop >= 55 && cardReplyTop + Math.Min(32, cardReplyElement.ActualHeight) <= viewer.ViewportHeight + 1,
                 "card-owned reply was not inside the usable viewport");

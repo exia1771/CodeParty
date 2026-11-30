@@ -94,6 +94,12 @@ public static class ChatScroll
     /// <summary>Predicate distinguishing message/card entries from chrome spacers or dividers for unseen visibility checks.</summary>
     public static Func<object, bool>? IsMessageItem { get; set; }
 
+    /// <summary>Allows a projected timeline collection to suppress history-prepend anchoring for inline thread expansions.</summary>
+    internal interface IScrollAnchorPolicy
+    {
+        bool SuppressInsertHold { get; }
+    }
+
     internal static bool FollowsEnd(ItemsControl list) =>
         list.GetValue(StateProperty) is not ScrollState state || state.IsAtEnd;
 
@@ -195,18 +201,34 @@ public static class ChatScroll
             cancellationToken.ThrowIfCancellationRequested();
             if (!isCurrent() || state?.IsRevealCurrent(operation) == false)
                 throw new OperationCanceledException(cancellationToken);
+            var glided = false;
             if (smooth && FindDescendant<ScrollViewer>(list) is { } initialViewer
                 && list.ItemContainerGenerator.ContainerFromItem(item) is not FrameworkElement)
+            {
                 await Glide(initialViewer, initialViewer.ExtentHeight * list.Items.IndexOf(item) / Math.Max(1, list.Items.Count));
+                glided = true;
+            }
             if (list.ItemContainerGenerator.ContainerFromItem(item) is not FrameworkElement) list.ScrollIntoView(item);
             var until = DateTime.UtcNow.AddSeconds(3);
             var settled = 0;
+            var expectRealize = true;
             while (DateTime.UtcNow < until)
             {
                 await list.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!isCurrent() || !list.IsLoaded || !list.Items.Contains(item) || state?.IsRevealCurrent(operation) == false)
                     throw new OperationCanceledException(cancellationToken);
+                if (list.ItemContainerGenerator.ContainerFromItem(item) is not FrameworkElement)
+                {
+                    if (expectRealize)
+                    {
+                        list.ScrollIntoView(item);
+                        settled = 0;
+                    }
+                    await Task.Delay(16, cancellationToken);
+                    continue;
+                }
+                expectRealize = false;
                 if (list.ItemContainerGenerator.ContainerFromItem(item) is FrameworkElement { IsVisible: true, ActualHeight: > 0 } container
                     && (findTarget?.Invoke(container) ?? (findTarget is null ? container : null)) is { IsVisible: true, ActualHeight: > 0 } target
                     && !HasPreparingContent(target, highlightItem ?? item)
@@ -217,7 +239,13 @@ public static class ChatScroll
                     var desired = Math.Clamp(viewer.VerticalOffset + top - inset, 0, viewer.ScrollableHeight);
                     if (Math.Abs(desired - viewer.VerticalOffset) > 1)
                     {
-                        await Glide(viewer, desired);
+                        if (glided) viewer.ScrollToVerticalOffset(desired);
+                        else
+                        {
+                            await Glide(viewer, desired);
+                            glided = true;
+                        }
+                        expectRealize = true;
                         settled = 0;
                     }
                     else if ((top >= inset - 1 || desired <= 0 && top >= -1) && top + Math.Min(32, target.ActualHeight) <= viewer.ViewportHeight + 1)
@@ -1053,6 +1081,7 @@ public static class ChatScroll
                 || eventArgs.NewStartingIndex >= list.Items.Count - eventArgs.NewItems.Count;
             if (!appended)
             {
+                if (list.ItemsSource is IScrollAnchorPolicy { SuppressInsertHold: true }) return;
                 // History inserted above: pixel scrolling does no anchoring by itself, so keep the
                 // content the reader was looking at in place.
                 Hold(eventArgs.NewStartingIndex);

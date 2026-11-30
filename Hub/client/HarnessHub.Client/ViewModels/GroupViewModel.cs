@@ -1332,6 +1332,7 @@ public sealed partial class GroupViewModel : ObservableObject
                 value.ReplyConfirmed += OnReplyConfirmed;
                 value.ConfigureDeliveryRecovery(() => ContainsInlineThread(value), RestoreDetachedSend, RestoreAfterCanceledUpload);
                 value.Attach();
+                ObserveInlineThread(value);
             }
 
             SetProperty(ref thread, value);
@@ -1340,6 +1341,7 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private void DetachThread(ThreadViewModel item)
     {
+        UnobserveInlineThread(item);
         item.ReplyConfirmed -= OnReplyConfirmed;
         item.Detach();
         item.RecoverFailedSends();
