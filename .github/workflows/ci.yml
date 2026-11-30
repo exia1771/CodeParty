@@ -243,15 +243,6 @@ jobs:
           (cd dsh-acp && node --test test/*.test.mjs)
           node --test scripts/test/*.test.mjs
 
-      - name: Upload Receiver UI dist on main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v6
-        with:
-          name: codeparty-receiver-ui-dist
-          path: Receiver/ui/dist
-          if-no-files-found: error
-          retention-days: 14
-
   receiver-windows:
     name: Receiver (Windows Node 24)
     runs-on: windows-latest
