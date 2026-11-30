@@ -44,6 +44,8 @@ const FORBIDDEN_WORKER_OVERRIDE_KEYS = Object.freeze([
   'registry',
   'platform',
   'securityBackend',
+  'windowsBackendAvailable',
+  'windowsOptions',
 ]);
 
 function readArgValue(argv, flag) {

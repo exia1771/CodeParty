@@ -12,6 +12,7 @@ import {
   TenantWorkers,
   acquireInstanceLock,
   createDesktopTenantToken,
+  resolveSecurityBackend,
   writeProtectedFile,
 } from '../../src/tenant/index.mjs';
 import { pinnedWorkerGet } from '../../src/tenant/worker-transport.mjs';
@@ -31,9 +32,14 @@ import {
 } from '../../src/storage/runtime/index.mjs';
 
 const testWorkerEntryPath = fileURLToPath(new URL('./test-storage-worker.mjs', import.meta.url));
-const windowsCredSkip = process.platform === 'win32'
-  ? 'Requires verified Windows NTFS ACL backend (WINDOWS_ACL_UNSUPPORTED) before running credential-backed tenant storage lifecycle tests'
-  : false;
+const securitySupported = Boolean(resolveSecurityBackend()?.supported);
+const windowsCredSkip = securitySupported
+  ? false
+  : 'Requires verified host security backend (WINDOWS_ACL_UNSUPPORTED) before running credential-backed tenant storage lifecycle tests';
+const isWin = process.platform === 'win32';
+const WORKER_READY_TIMEOUT_MS = isWin ? 15_000 : 8_000;
+const WORKER_GRACEFUL_STOP_MS = isWin ? 5_000 : 3_000;
+const WORKER_FINAL_KILL_MS = isWin ? 2_000 : 1_000;
 
 async function withTempGateway(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-tenant-storage-test-'));
@@ -87,9 +93,9 @@ test(
       const workers = new TenantWorkers({
         registry,
         workerEntryPath: testWorkerEntryPath,
-        readyTimeoutMs: 8000,
-        gracefulStopMs: 3000,
-        finalKillMs: 1000,
+        readyTimeoutMs: WORKER_READY_TIMEOUT_MS,
+        gracefulStopMs: WORKER_GRACEFUL_STOP_MS,
+        finalKillMs: WORKER_FINAL_KILL_MS,
       });
 
       try {
@@ -145,9 +151,9 @@ test(
       const workers = new TenantWorkers({
         registry,
         workerEntryPath: testWorkerEntryPath,
-        readyTimeoutMs: 8000,
-        gracefulStopMs: 3000,
-        finalKillMs: 1000,
+        readyTimeoutMs: WORKER_READY_TIMEOUT_MS,
+        gracefulStopMs: WORKER_GRACEFUL_STOP_MS,
+        finalKillMs: WORKER_FINAL_KILL_MS,
       });
 
       try {
@@ -313,9 +319,9 @@ test(
       const workers = new TenantWorkers({
         registry,
         workerEntryPath: testWorkerEntryPath,
-        readyTimeoutMs: 8000,
-        gracefulStopMs: 2000,
-        finalKillMs: 1000,
+        readyTimeoutMs: WORKER_READY_TIMEOUT_MS,
+        gracefulStopMs: WORKER_GRACEFUL_STOP_MS,
+        finalKillMs: WORKER_FINAL_KILL_MS,
       });
 
       try {
@@ -406,9 +412,9 @@ test(
       const workers = new TenantWorkers({
         registry,
         workerEntryPath: testWorkerEntryPath,
-        readyTimeoutMs: 4000,
-        gracefulStopMs: 1000,
-        finalKillMs: 500,
+        readyTimeoutMs: WORKER_READY_TIMEOUT_MS,
+        gracefulStopMs: WORKER_GRACEFUL_STOP_MS,
+        finalKillMs: WORKER_FINAL_KILL_MS,
       });
 
       try {
@@ -453,9 +459,9 @@ test(
         registry,
         workerEntryPath: testWorkerEntryPath,
         gatewayLock: gatewayLock1,
-        readyTimeoutMs: 8000,
-        gracefulStopMs: 3000,
-        finalKillMs: 1000,
+        readyTimeoutMs: WORKER_READY_TIMEOUT_MS,
+        gracefulStopMs: WORKER_GRACEFUL_STOP_MS,
+        finalKillMs: WORKER_FINAL_KILL_MS,
       });
 
       try {
@@ -506,9 +512,9 @@ test(
         registry,
         workerEntryPath: testWorkerEntryPath,
         gatewayLock: gatewayLock2,
-        readyTimeoutMs: 8000,
-        gracefulStopMs: 3000,
-        finalKillMs: 1000,
+        readyTimeoutMs: WORKER_READY_TIMEOUT_MS,
+        gracefulStopMs: WORKER_GRACEFUL_STOP_MS,
+        finalKillMs: WORKER_FINAL_KILL_MS,
       });
 
       try {
@@ -553,9 +559,9 @@ test(
       const workers = new TenantWorkers({
         registry,
         workerEntryPath: testWorkerEntryPath,
-        readyTimeoutMs: 3000,
-        gracefulStopMs: 1000,
-        finalKillMs: 500,
+        readyTimeoutMs: WORKER_READY_TIMEOUT_MS,
+        gracefulStopMs: WORKER_GRACEFUL_STOP_MS,
+        finalKillMs: WORKER_FINAL_KILL_MS,
       });
 
       try {
@@ -589,9 +595,9 @@ test(
       const workers = new TenantWorkers({
         registry,
         workerEntryPath: testWorkerEntryPath,
-        readyTimeoutMs: 8000,
-        gracefulStopMs: 1500,
-        finalKillMs: 500,
+        readyTimeoutMs: WORKER_READY_TIMEOUT_MS,
+        gracefulStopMs: WORKER_GRACEFUL_STOP_MS,
+        finalKillMs: WORKER_FINAL_KILL_MS,
       });
 
       try {

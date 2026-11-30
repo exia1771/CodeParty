@@ -102,6 +102,8 @@ export class WorkerStorageRuntime {
    *   openDatabase?: (databasePath: string, options: object) => DatabaseSync,
    *   platform?: NodeJS.Platform,
    *   securityBackend?: ReturnType<typeof resolveSecurityBackend>,
+   *   windowsBackendAvailable?: boolean,
+   *   windowsOptions?: Record<string, unknown>,
    *   registry?: import('../../tenant/tenant-registry.mjs').TenantRegistry | null,
    *   targetMigrationId?: string | null,
    *   productVersion?: string,
@@ -138,6 +140,8 @@ export class WorkerStorageRuntime {
     this.#securityOptions = Object.freeze({
       platform: options.platform,
       securityBackend: options.securityBackend,
+      windowsBackendAvailable: options.windowsBackendAvailable,
+      windowsOptions: options.windowsOptions,
     });
     this.#registry = options.registry ?? null;
 

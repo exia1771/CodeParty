@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -10,12 +10,13 @@ import test from 'node:test';
 import { TENANT_PROTOCOL } from '../../src/contracts/constants.mjs';
 import {
   INSTANCE_LOCK_FILE,
-  POSIX_SECURITY_BACKEND,
   TenantRuntimeError,
+  UNSUPPORTED_WINDOWS_SECURITY_BACKEND,
   acquireInstanceLock,
   createDesktopTenantToken,
   createEphemeralWorkerCertificate,
   findAvailableLoopbackPort,
+  resolveSecurityBackend,
   writeProtectedFile,
 } from '../../src/tenant/index.mjs';
 import {
@@ -34,33 +35,34 @@ import {
   startStorageWorkerHost,
 } from '../../src/storage/runtime/index.mjs';
 
-const windowsHostCredSkip = process.platform === 'win32'
-  ? 'Requires verified Windows NTFS ACL backend before testing ACL-protected host token files'
-  : false;
+const hostSecurityBackend = resolveSecurityBackend();
+const hostSecuritySupported = Boolean(hostSecurityBackend?.supported);
+const windowsHostCredSkip = hostSecuritySupported
+  ? false
+  : 'Requires verified host private-state security backend (WINDOWS_ACL_UNSUPPORTED)';
 
 const runtimeIndexUrl = new URL('../../src/storage/runtime/index.mjs', import.meta.url).href;
 const tenantIndexUrl = new URL('../../src/tenant/index.mjs', import.meta.url).href;
 
 /**
- * Explicit test-only directory/file security backend used solely to exercise storage runtime
- * behavior on hosts where Windows NTFS DACL backend is not yet wired, without weakening
- * real Windows fail-closed checks when `securityBackend` is omitted.
+ * When the active host provides a real private-state security backend (POSIX or Windows NTFS DACL),
+ * pass NO override so tests exercise genuine OS security checks without stubbing. Only on legacy
+ * pre-ACL checkouts where `resolveSecurityBackend().supported === false` do non-credential storage/lock
+ * unit tests supply an explicit unverified directory helper so SQLite unit behavior remains testable.
  */
-const TEST_CROSS_PLATFORM_SECURITY_BACKEND = process.platform === 'win32'
-  ? Object.freeze({
-      platform: 'win32',
-      supported: true,
-      ensurePrivateDirectory(dirPath) {
-        const resolved = path.resolve(dirPath);
-        fs.mkdirSync(resolved, { recursive: true });
-        return resolved;
-      },
-      validatePrivateFilePermissions() {},
-      createExclusiveProtectedFile(filePath, contents) {
-        fs.writeFileSync(filePath, contents, { flag: 'wx', encoding: 'utf8' });
-      },
-    })
-  : POSIX_SECURITY_BACKEND;
+const UNIT_STORAGE_SECURITY_OPTIONS = hostSecuritySupported
+  ? {}
+  : Object.freeze({
+      securityBackend: Object.freeze({
+        platform: 'win32',
+        supported: false,
+        ensurePrivateDirectory(dirPath) {
+          const resolved = path.resolve(dirPath);
+          fs.mkdirSync(resolved, { recursive: true });
+          return resolved;
+        },
+      }),
+    });
 
 async function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-storage-runtime-'));
@@ -176,21 +178,51 @@ function seedLegacyCSharpLikeDb(dbPath, targetMigrationId = '20261107080611_AddR
 
 test('WorkerStorageRuntime fails closed with WINDOWS_ACL_UNSUPPORTED when win32 lacks verified ACL backend', async () => {
   await withTempDir(async (tmp) => {
-    const winTenantDir = path.join(tmp, 'win-tenant');
-    const runtime = new WorkerStorageRuntime({
-      dataDir: winTenantDir,
+    // Subcase 1: Explicitly injected unsupported Windows security backend fails closed on both pre-ACL & NTFS-ACL hosts.
+    const winTenantDirA = path.join(tmp, 'win-tenant-unsupported-backend');
+    const runtimeA = new WorkerStorageRuntime({
+      dataDir: winTenantDirA,
       tenantId: crypto.randomUUID(),
       platform: 'win32',
+      securityBackend: UNSUPPORTED_WINDOWS_SECURITY_BACKEND,
     });
 
-    await assert.rejects(
-      () => runtime.start(),
-      (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
-    );
-    assert.equal(runtime.state, 'failed');
-    assert.equal(fs.existsSync(winTenantDir), false, 'Must fail closed before creating directories or DB files on win32');
-    await runtime.close();
-    assert.equal(runtime.state, 'closed');
+    try {
+      await assert.rejects(
+        () => runtimeA.start(),
+        (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
+      );
+      assert.equal(runtimeA.state, 'failed');
+      assert.equal(fs.existsSync(winTenantDirA), false, 'Must fail closed before creating directories or DB files');
+    } finally {
+      await runtimeA.close({ forceAbort: true }).catch(() => {});
+    }
+    assert.equal(runtimeA.state, 'closed');
+
+    // Subcase 2: Disabling Windows NTFS DACL backend (`windowsBackendAvailable: false`) fails closed without leaving locks or files.
+    const disabledBackend = resolveSecurityBackend({ platform: 'win32', windowsBackendAvailable: false });
+    assert.equal(disabledBackend.supported, false);
+    assert.equal(disabledBackend, UNSUPPORTED_WINDOWS_SECURITY_BACKEND);
+
+    const winTenantDirB = path.join(tmp, 'win-tenant-disabled-option');
+    const runtimeB = new WorkerStorageRuntime({
+      dataDir: winTenantDirB,
+      tenantId: crypto.randomUUID(),
+      platform: 'win32',
+      windowsBackendAvailable: false,
+    });
+
+    try {
+      await assert.rejects(
+        () => runtimeB.start(),
+        (err) => err instanceof TenantRuntimeError && err.code === 'WINDOWS_ACL_UNSUPPORTED',
+      );
+      assert.equal(runtimeB.state, 'failed');
+      assert.equal(fs.existsSync(winTenantDirB), false, 'Must fail closed before creating directories or locks');
+    } finally {
+      await runtimeB.close({ forceAbort: true }).catch(() => {});
+    }
+    assert.equal(runtimeB.state, 'closed');
   });
 });
 
@@ -283,7 +315,7 @@ test('WorkerStorageRuntime handles startup coalescing, C#-compatible upgrade, ex
       instanceLock: lock,
       acquireLock: false,
       backupBeforeUpgrade: true,
-      securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+      ...UNIT_STORAGE_SECURITY_OPTIONS,
     });
 
     try {
@@ -408,35 +440,39 @@ test('WorkerStorageRuntime refuses commits and forces rollback when instanceLock
       tenantId: tenantIdA,
       instanceLock: lockA,
       acquireLock: false,
-      securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+      ...UNIT_STORAGE_SECURITY_OPTIONS,
     });
 
-    await runtimeA.start();
-
-    await assert.rejects(
-      () => runtimeA.withWrite(async (db) => {
-        db.prepare('INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?);')
-          .run(crypto.randomUUID(), 'Must Rollback On Lock Loss', '2026-12-01T00:00:00.000Z');
-        simulateLoss();
-        await new Promise((r) => setTimeout(r, 10));
-        // Deliberately return normally to verify pre-COMMIT lock verification catches it.
-        return 'swallowed';
-      }),
-      (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCK_LOST',
-    );
-
-    const inspectA = new DatabaseSync(runtimeA.databasePath, { readOnly: true });
     try {
-      assert.equal(inspectA.prepare('SELECT COUNT(*) AS c FROM teams;').get().c, 0);
-    } finally {
-      inspectA.close();
-    }
+      await runtimeA.start();
 
-    await assert.rejects(
-      () => runtimeA.withWrite(() => {}),
-      (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCK_LOST',
-    );
-    await runtimeA.close({ forceAbort: true });
+      await assert.rejects(
+        () => runtimeA.withWrite(async (db) => {
+          db.prepare('INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?);')
+            .run(crypto.randomUUID(), 'Must Rollback On Lock Loss', '2026-12-01T00:00:00.000Z');
+          simulateLoss();
+          await new Promise((r) => setTimeout(r, 10));
+          // Deliberately return normally to verify pre-COMMIT lock verification catches it.
+          return 'swallowed';
+        }),
+        (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCK_LOST',
+      );
+
+      const inspectA = new DatabaseSync(runtimeA.databasePath, { readOnly: true });
+      try {
+        assert.equal(inspectA.prepare('SELECT COUNT(*) AS c FROM teams;').get().c, 0);
+      } finally {
+        inspectA.close();
+      }
+
+      await assert.rejects(
+        () => runtimeA.withWrite(() => {}),
+        (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCK_LOST',
+      );
+    } finally {
+      await runtimeA.close({ forceAbort: true }).catch(() => {});
+      await lockA.release().catch(() => {});
+    }
 
     // Part B: Explicit open write session past close() drainTimeoutMs is aborted & rolled back
     const tenantDirB = path.join(tmp, 'tenant-timeout-drain');
@@ -446,26 +482,31 @@ test('WorkerStorageRuntime refuses commits and forces rollback when instanceLock
       instanceLock: lockB,
       acquireLock: false,
       drainTimeoutMs: 40,
-      securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+      ...UNIT_STORAGE_SECURITY_OPTIONS,
     });
-    await runtimeB.start();
 
-    const stalledSession = await runtimeB.beginWrite();
-    stalledSession.db.prepare('INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?);')
-      .run(crypto.randomUUID(), 'Stalled Uncommitted Row', '2026-12-01T00:00:00.000Z');
-
-    await runtimeB.close({ drainTimeoutMs: 40 });
-    await assert.rejects(
-      () => stalledSession.commit(),
-      (err) => err instanceof TenantRuntimeError && err.code === 'SERVICE_UNREACHABLE',
-    );
-
-    const inspectB = new DatabaseSync(runtimeB.databasePath, { readOnly: true });
     try {
-      assert.equal(inspectB.prepare('SELECT COUNT(*) AS c FROM teams;').get().c, 0);
+      await runtimeB.start();
+
+      const stalledSession = await runtimeB.beginWrite();
+      stalledSession.db.prepare('INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?);')
+        .run(crypto.randomUUID(), 'Stalled Uncommitted Row', '2026-12-01T00:00:00.000Z');
+
+      await runtimeB.close({ drainTimeoutMs: 40 });
+      await assert.rejects(
+        () => stalledSession.commit(),
+        (err) => err instanceof TenantRuntimeError && err.code === 'SERVICE_UNREACHABLE',
+      );
+
+      const inspectB = new DatabaseSync(runtimeB.databasePath, { readOnly: true });
+      try {
+        assert.equal(inspectB.prepare('SELECT COUNT(*) AS c FROM teams;').get().c, 0);
+      } finally {
+        inspectB.close();
+      }
     } finally {
-      inspectB.close();
-      await lockB.release();
+      await runtimeB.close({ forceAbort: true }).catch(() => {});
+      await lockB.release().catch(() => {});
     }
   });
 });
@@ -495,30 +536,33 @@ test('WorkerStorageRuntime pre-upgrade backup rolls back cleanly on migration FK
       acquireLock: false,
       backupBeforeUpgrade: true,
       verifyForeignKeys: true,
-      securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+      ...UNIT_STORAGE_SECURITY_OPTIONS,
     });
 
-    await assert.rejects(
-      () => runtime.start(),
-      (err) =>
-        err instanceof MigrationError &&
-        err.code === MIGRATION_ERROR_CODES.ForeignKeyViolation &&
-        err.restoredFromBackup === true &&
-        Boolean(err.backupPath) &&
-        fs.existsSync(err.backupPath),
-    );
-    assert.equal(runtime.state, 'failed');
-
-    // Legacy DB was restored atomically to exact pre-upgrade 36-migration state.
-    const checkDb = new DatabaseSync(dbPath, { readOnly: true });
     try {
-      const { applied } = getAppliedMigrations(checkDb);
-      assert.equal(applied.length, 36);
-      assert.equal(checkDb.prepare('SELECT role FROM agents WHERE id = ?;').get(seeded.agentId).role, 'developer');
+      await assert.rejects(
+        () => runtime.start(),
+        (err) =>
+          err instanceof MigrationError &&
+          err.code === MIGRATION_ERROR_CODES.ForeignKeyViolation &&
+          err.restoredFromBackup === true &&
+          Boolean(err.backupPath) &&
+          fs.existsSync(err.backupPath),
+      );
+      assert.equal(runtime.state, 'failed');
+
+      // Legacy DB was restored atomically to exact pre-upgrade 36-migration state.
+      const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const { applied } = getAppliedMigrations(checkDb);
+        assert.equal(applied.length, 36);
+        assert.equal(checkDb.prepare('SELECT role FROM agents WHERE id = ?;').get(seeded.agentId).role, 'developer');
+      } finally {
+        checkDb.close();
+      }
     } finally {
-      checkDb.close();
-      await runtime.close({ forceAbort: true });
-      await lock.release();
+      await runtime.close({ forceAbort: true }).catch(() => {});
+      await lock.release().catch(() => {});
     }
 
     // Part B: If lock is lost mid-upgrade after pre-upgrade backup was captured, runtime must
@@ -535,7 +579,7 @@ test('WorkerStorageRuntime pre-upgrade backup rolls back cleanly on migration FK
       instanceLock: lockB,
       acquireLock: false,
       backupBeforeUpgrade: true,
-      securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+      ...UNIT_STORAGE_SECURITY_OPTIONS,
       openDatabase(targetPath, opts) {
         const realDb = new DatabaseSync(targetPath, opts);
         if (!opts.readOnly && !triggeredWriteLoss) {
@@ -558,24 +602,28 @@ test('WorkerStorageRuntime pre-upgrade backup rolls back cleanly on migration FK
       },
     });
 
-    await assert.rejects(
-      () => runtimeB.start(),
-      (err) =>
-        err instanceof TenantRuntimeError &&
-        err.code === 'INSTANCE_LOCK_LOST' &&
-        err.restoredFromBackup === false &&
-        err.rollbackError?.code === 'INSTANCE_LOCK_LOST' &&
-        Boolean(err.backupPath) &&
-        fs.existsSync(err.backupPath),
-    );
-    assert.equal(runtimeB.state, 'failed');
-
-    const checkDbB = new DatabaseSync(dbPathB, { readOnly: true });
     try {
-      assert.equal(getAppliedMigrations(checkDbB).applied.length, 36);
+      await assert.rejects(
+        () => runtimeB.start(),
+        (err) =>
+          err instanceof TenantRuntimeError &&
+          err.code === 'INSTANCE_LOCK_LOST' &&
+          err.restoredFromBackup === false &&
+          err.rollbackError?.code === 'INSTANCE_LOCK_LOST' &&
+          Boolean(err.backupPath) &&
+          fs.existsSync(err.backupPath),
+      );
+      assert.equal(runtimeB.state, 'failed');
+
+      const checkDbB = new DatabaseSync(dbPathB, { readOnly: true });
+      try {
+        assert.equal(getAppliedMigrations(checkDbB).applied.length, 36);
+      } finally {
+        checkDbB.close();
+      }
     } finally {
-      checkDbB.close();
-      await runtimeB.close({ forceAbort: true });
+      await runtimeB.close({ forceAbort: true }).catch(() => {});
+      await lockB.release().catch(() => {});
     }
   });
 });
@@ -591,7 +639,7 @@ test('OS-locked child process and WorkerStorageRuntime coordinate isolation acro
       tenantId,
       instanceLock: lock,
       acquireLock: false,
-      securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+      ...UNIT_STORAGE_SECURITY_OPTIONS,
     });
     await runtime.start();
 
@@ -673,7 +721,7 @@ test('WorkerStorageRuntime startup failure rollback aborts safely when lock is l
         tenantId,
         instanceLock: lock,
         acquireLock: false,
-        securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+        ...UNIT_STORAGE_SECURITY_OPTIONS,
         backupBeforeUpgrade: true,
         rollbackOnFailure: true,
         backupPath,
@@ -732,7 +780,7 @@ test('WorkerStorageRuntime startup failure rollback aborts safely when lock is l
         dataDir: dirA,
         tenantId,
         acquireLock: true,
-        securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+        ...UNIT_STORAGE_SECURITY_OPTIONS,
         lockOptions: {
           _spawnHolder: async () => {
             await new Promise((r) => setTimeout(r, 35));
@@ -763,29 +811,38 @@ test('WorkerStorageRuntime startup failure rollback aborts safely when lock is l
         },
       });
 
-      const startA = runtimeA.start();
-      assert.equal(runtimeA.state, 'starting');
-      const closeA = runtimeA.close({ drainTimeoutMs: 15 });
+      try {
+        const startA = runtimeA.start();
+        assert.equal(runtimeA.state, 'starting');
+        const closeA = runtimeA.close({ drainTimeoutMs: 15 });
 
-      await assert.rejects(() => startA, (err) => err instanceof Error);
-      await closeA;
+        await assert.rejects(() => startA, (err) => err instanceof Error);
+        await closeA;
 
-      assert.equal(runtimeA.state, 'closed');
-      assert.equal(runtimeA.isInitialized, false);
-      assert.equal(await runtimeA.isReady(), false);
-      assert.ok(spawnedHolder);
-      await assert.rejects(
-        () => runtimeA.start(),
-        (err) => err instanceof TenantRuntimeError && err.code === 'SERVICE_UNREACHABLE',
-      );
-      await assert.rejects(
-        () => runtimeA.withRead(() => {}),
-        (err) => err instanceof TenantRuntimeError && err.code === 'SERVICE_UNREACHABLE',
-      );
+        assert.equal(runtimeA.state, 'closed');
+        assert.equal(runtimeA.isInitialized, false);
+        assert.equal(await runtimeA.isReady(), false);
+        assert.ok(spawnedHolder);
+        await assert.rejects(
+          () => runtimeA.start(),
+          (err) => err instanceof TenantRuntimeError && err.code === 'SERVICE_UNREACHABLE',
+        );
+        await assert.rejects(
+          () => runtimeA.withRead(() => {}),
+          (err) => err instanceof TenantRuntimeError && err.code === 'SERVICE_UNREACHABLE',
+        );
+      } finally {
+        await runtimeA.close({ forceAbort: true }).catch(() => {});
+        spawnedHolder?.kill?.('SIGKILL');
+      }
 
       // Owned lock must have been released after aborted startup settled.
       const freshA = await acquireInstanceLock(dirA, { role: 'maintenance' });
-      await freshA.release();
+      try {
+        // Lock cleanly re-acquirable.
+      } finally {
+        await freshA.release();
+      }
 
       // Case B: close() invoked before fast startup promise settles must still reject start() and stay closed.
       const dirB = path.join(tmp, 'close-before-start-resolves');
@@ -796,17 +853,21 @@ test('WorkerStorageRuntime startup failure rollback aborts safely when lock is l
         tenantId,
         instanceLock: lockB,
         acquireLock: false,
-        securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+        ...UNIT_STORAGE_SECURITY_OPTIONS,
       });
 
-      const startB = runtimeB.start();
-      const closeB = runtimeB.close({ drainTimeoutMs: 500 });
-      await assert.rejects(() => startB, (err) => err instanceof Error);
-      await closeB;
-      assert.equal(runtimeB.state, 'closed');
-      assert.equal(runtimeB.isInitialized, false);
-      assert.equal(await runtimeB.isReady(), false);
-      await lockB.release();
+      try {
+        const startB = runtimeB.start();
+        const closeB = runtimeB.close({ drainTimeoutMs: 500 });
+        await assert.rejects(() => startB, (err) => err instanceof Error);
+        await closeB;
+        assert.equal(runtimeB.state, 'closed');
+        assert.equal(runtimeB.isInitialized, false);
+        assert.equal(await runtimeB.isReady(), false);
+      } finally {
+        await runtimeB.close({ forceAbort: true }).catch(() => {});
+        await lockB.release().catch(() => {});
+      }
     });
   });
 
@@ -839,7 +900,7 @@ test('WorkerStorageRuntime startup failure rollback aborts safely when lock is l
         dataDir,
         tenantId,
         acquireLock: true,
-        securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND,
+        ...UNIT_STORAGE_SECURITY_OPTIONS,
         lockOptions: {
           releaseTimeoutMs: 40,
           _spawnHolder: async () => ({ process: holder, mechanism: 'stubborn-test-holder' }),
@@ -938,10 +999,14 @@ test('WorkerStorageRuntime startup failure rollback aborts safely when lock is l
         assert.equal(fs.existsSync(path.join(dataDir, INSTANCE_LOCK_FILE)), false);
         assert.equal(fs.existsSync(resolveTenantDatabasePath(dataDir)), false);
 
-        // Case 2: matching token with insecure permissions (0o644) -> fail closed.
+        // Case 2: matching token with insecure permissions (POSIX 0o644 or Windows BuiltinUsersSid Read) -> fail closed.
         const validToken = createDesktopTenantToken(tenantId);
         writeProtectedFile(tokenFile, validToken);
-        fs.chmodSync(tokenFile, 0o644);
+        if (process.platform === 'win32') {
+          execFileSync('icacls.exe', [tokenFile, '/grant', '*S-1-5-32-545:(R)'], { stdio: 'ignore' });
+        } else {
+          fs.chmodSync(tokenFile, 0o644);
+        }
         await assert.rejects(
           async () => startStorageWorkerHost({
             argv: await buildArgv(),
@@ -954,7 +1019,7 @@ test('WorkerStorageRuntime startup failure rollback aborts safely when lock is l
         assert.equal(fs.existsSync(path.join(dataDir, INSTANCE_LOCK_FILE)), false);
         assert.equal(fs.existsSync(resolveTenantDatabasePath(dataDir)), false);
 
-        // Restore 0o600, then verify forbidden extraStorageOptions override keys fail closed with 422 VALIDATION_ERROR.
+        // Restore protected permissions, then verify forbidden extraStorageOptions override keys fail closed with 422 VALIDATION_ERROR.
         writeProtectedFile(tokenFile, validToken);
         const forbiddenOverrides = [
           { dataDir: tmp },
@@ -964,7 +1029,9 @@ test('WorkerStorageRuntime startup failure rollback aborts safely when lock is l
           { lockOptions: { role: 'gateway' } },
           { registry: {} },
           { platform: 'linux' },
-          { securityBackend: TEST_CROSS_PLATFORM_SECURITY_BACKEND },
+          { securityBackend: UNSUPPORTED_WINDOWS_SECURITY_BACKEND },
+          { windowsBackendAvailable: false },
+          { windowsOptions: {} },
         ];
         for (const extraStorageOptions of forbiddenOverrides) {
           await assert.rejects(
@@ -1022,13 +1089,22 @@ test('WorkerStorageRuntime startup failure rollback aborts safely when lock is l
           watchStdin: false,
         });
 
-        failNextWriteOpen = true;
-        await assert.rejects(
-          () => hostA.shutdown(0, 'normal'),
-          /simulated checkpoint close failure/,
-        );
+        try {
+          failNextWriteOpen = true;
+          await assert.rejects(
+            () => hostA.shutdown(0, 'normal'),
+            /simulated checkpoint close failure/,
+          );
+        } finally {
+          failNextWriteOpen = false;
+          await hostA.shutdown(0, 'normal').catch(() => {});
+        }
         const verifyLockA = await acquireInstanceLock(dirA, { role: 'maintenance' });
-        await verifyLockA.release();
+        try {
+          // Verified lock is free immediately after hostA shutdown.
+        } finally {
+          await verifyLockA.release();
+        }
 
         // Part B: SIGTERM firing while storage.start() is still in flight converges cleanly and releases lock.
         const tenantB = crypto.randomUUID();
