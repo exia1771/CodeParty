@@ -1,0 +1,27 @@
+{
+  "source_repository": "CodeParty",
+  "capture_method": "Offline `capture-csharp-contract.mjs` copies `capture/CaptureDesktopContract.cs.txt` into the C# test project as a temporary xUnit test, runs only that test to reflect DesktopProtocol.Services/IsDesktopMethod/MethodKey and protocol constants, then removes the copied file.",
+  "source_paths": [
+    "Hub/shared/HarnessHub.Contracts/Desktop/DesktopProtocol.cs",
+    "Hub/shared/HarnessHub.Contracts/Desktop/DesktopMessageReceipts.cs",
+    "Hub/shared/HarnessHub.Contracts/Attachments/AttachmentUploads.cs",
+    "Hub/shared/HarnessHub.Contracts/IMetaQuery.cs",
+    "Hub/server/HarnessHub.Transports/Desktop/DesktopEndpointExtensions.cs",
+    "Hub/shared/HarnessHub.Remote/RemoteServiceFactory.cs",
+    "Hub/server/tests/HarnessHub.Server.Tests/DesktopTransportTests.cs"
+  ],
+  "captured_at": "2026-11-30",
+  "source_commit": "99b367efe81064bfdb70133fc41de8940cf8b75f",
+  "fixtures": {
+    "csharp-desktop-contract.json": {
+      "sha256": "c7f74d69aee74624deba6dbaf08120dc999c91ec9f4e13ae53d7f32550aa0a37",
+      "bytes": 376805
+    }
+  },
+  "counts": {
+    "services": 6,
+    "methods": 155,
+    "excluded_methods": 48,
+    "constants": 36
+  }
+}
