@@ -416,7 +416,18 @@ test('WSL install starts receiver-owned and follow remains an explicit choice', 
   assert.notEqual(followed.codex.home, nativeHome);
   assert.equal((await sh(['login-status'])).output, msg('none\t跟随本机配置', 'none\tFollow native setup'));
 
-  assert.equal((await sh(['install', '--accept-experimental'])).ok, true);
+  await writeFile(legacy, '# Written by HarnessHub-Receivers bin/service.sh for codex-app-server@other; reinstall instead of editing.\n');
+  const conflict = await sh(['install', '--accept-experimental']);
+  assert.equal(conflict.ok, false);
+  assert.match(conflict.output, isZh() ? /旧用户目录中存在其他同名服务/ : /Another unit with the same name/);
+  assert.equal(existsSync(legacy), true);
+
+  const oldUnit = '# Written by HarnessHub-Receivers bin/service.sh for codex-app-server@t; reinstall instead of editing.\n';
+  await writeFile(legacy, oldUnit);
+  const reinstalled = await sh(['install', '--accept-experimental']);
+  assert.equal(reinstalled.ok, true, reinstalled.output);
+  assert.equal(existsSync(legacy), false);
+  assert.equal(await readFile(legacy + '.migrated', 'utf8'), oldUnit);
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).native_follow, { home: nativeHome, profile: null });
   const current = JSON.parse((await sh(['follow', 'show'])).output);
   assert.equal((await sh(['follow', 'set', current.saved.version], 'null\n')).ok, true);

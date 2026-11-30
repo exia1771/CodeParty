@@ -444,7 +444,10 @@ EOF
 retire_legacy_unit() {
   local legacy="$HOME/.config/systemd/user/$SERVICE_NAME.service"
   [ -f "$legacy" ] || return 0
-  grep -Fxq "# Written by Code Party Receiver bin/service.sh for $TARGET; reinstall instead of editing." "$legacy" \
+  grep -Fxq \
+    -e "# Written by Code Party Receiver bin/service.sh for $TARGET; reinstall instead of editing." \
+    -e "# Written by HarnessHub-Receivers bin/service.sh for $TARGET; reinstall instead of editing." \
+    "$legacy" \
     || die "$(t_msg "旧用户目录中存在其他同名服务，请先检查 $legacy。" "Another unit with the same name exists in legacy user units; inspect $legacy first.")"
   systemctl --user disable --now "$SERVICE_NAME.service" || die "$(t_msg "未能停止旧实例，请在原安装账号的会话重试。" "Could not stop legacy user service; retry from the original account session.")"
   mv -- "$legacy" "$legacy.migrated" || die "$(t_msg "备份旧服务定义失败。" "Failed to archive legacy service unit.")"
