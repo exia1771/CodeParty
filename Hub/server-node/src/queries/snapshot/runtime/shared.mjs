@@ -3,6 +3,7 @@
  * `active_receiver_turns`). Mirrors `QueryService.Runtime.cs`/`TelemetryFreshness` field shapes
  * without opening a transaction: callers pass the snapshot's already-open `DatabaseSync`.
  */
+import { RawJsonNumber, parseContractJsonRaw } from '../../../contracts/json.mjs';
 import {
   hasColumn,
   hasTable,
@@ -128,22 +129,161 @@ export function computeFreshness(runState, receivedAt, nowMs, telemetry = DEFAUL
   return 'unavailable';
 }
 
+/** Convert JSON/raw/bigint counters to BigInt, preserving Int64 beyond IEEE-754 exactness. */
+export function toBigInt(value) {
+  if (typeof value === 'bigint') return value;
+  if (value instanceof RawJsonNumber) {
+    return /^-?\d+$/.test(value.lexeme) ? BigInt(value.lexeme) : null;
+  }
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) ? BigInt(value) : null;
+  }
+  if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) {
+    try {
+      return BigInt(value.trim());
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Emit a JSON integer as a Number when exact, otherwise an exact raw token. */
+export function exactJsonInteger(value) {
+  if (value === null || value === undefined) return null;
+  const asNumber = Number(value);
+  return Number.isSafeInteger(asNumber) && BigInt(asNumber) === value
+    ? asNumber
+    : new RawJsonNumber(value.toString());
+}
+
+function nullableString(value) {
+  return typeof value === 'string' ? value : null;
+}
+
+function normalizeCounter(raw) {
+  return {
+    value: exactJsonInteger(toBigInt(raw?.value)),
+    quality: wireQuality(raw?.quality),
+    source: nullableString(raw?.source),
+  };
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Project a stored report into the exact C# `RuntimeReport` DTO shape. `HarnessJson.Options`
+ * uses `DefaultIgnoreCondition.Never`, so nullable properties are explicitly present as null;
+ * only `extensions` is omitted when null. Malformed reports are unknown (null), matching
+ * `QueryService.Runtime.cs:ParseReport`.
+ */
+function normalizeRuntimeReport(raw) {
+  if (!isPlainObject(raw)) return null;
+  if (
+    typeof raw.contract_version !== 'string'
+    || typeof raw.report_id !== 'string'
+    || typeof raw.run_id !== 'string'
+    || typeof raw.span_id !== 'string'
+    || typeof raw.observed_at !== 'string'
+    || typeof raw.usage_group_id !== 'string'
+    || typeof raw.children_visibility !== 'string'
+    || toBigInt(raw.seq) === null
+    || !isPlainObject(raw.model)
+    || typeof raw.model.basis !== 'string'
+    || !isPlainObject(raw.reasoning)
+    || typeof raw.reasoning.basis !== 'string'
+    || !isPlainObject(raw.activity)
+    || typeof raw.activity.state !== 'string'
+    || !isPlainObject(raw.context)
+    || typeof raw.context.basis !== 'string'
+    || !isPlainObject(raw.context.used_tokens)
+    || !isPlainObject(raw.context.window_tokens)
+    || !isPlainObject(raw.usage)
+    || typeof raw.usage.coverage !== 'string'
+    || !isPlainObject(raw.usage.input_tokens)
+    || !isPlainObject(raw.usage.output_tokens)
+    || !isPlainObject(raw.usage.cached_input_tokens)
+    || !isPlainObject(raw.usage.reasoning_output_tokens)
+    || !isPlainObject(raw.cost)
+    || typeof raw.cost.quality !== 'string'
+    || typeof raw.cost.coverage !== 'string'
+  ) {
+    return null;
+  }
+
+  const report = {
+    contract_version: raw.contract_version,
+    report_id: raw.report_id,
+    run_id: raw.run_id,
+    span_id: raw.span_id,
+    seq: exactJsonInteger(toBigInt(raw.seq)),
+    observed_at: raw.observed_at,
+    usage_group_id: raw.usage_group_id,
+    model: {
+      provider: nullableString(raw.model.provider),
+      id: nullableString(raw.model.id),
+      display_name: nullableString(raw.model.display_name),
+      basis: raw.model.basis,
+      source: nullableString(raw.model.source),
+    },
+    reasoning: {
+      effort_raw: nullableString(raw.reasoning.effort_raw),
+      basis: raw.reasoning.basis,
+      source: nullableString(raw.reasoning.source),
+    },
+    activity: {
+      state: raw.activity.state,
+      summary: nullableString(raw.activity.summary),
+    },
+    context: {
+      used_tokens: normalizeCounter(raw.context.used_tokens),
+      window_tokens: normalizeCounter(raw.context.window_tokens),
+      basis: raw.context.basis,
+      compaction_count: exactJsonInteger(toBigInt(raw.context.compaction_count)),
+      public_summary: nullableString(raw.context.public_summary),
+    },
+    usage: {
+      coverage: wireCoverage(raw.usage.coverage),
+      input_tokens: normalizeCounter(raw.usage.input_tokens),
+      output_tokens: normalizeCounter(raw.usage.output_tokens),
+      cached_input_tokens: normalizeCounter(raw.usage.cached_input_tokens),
+      reasoning_output_tokens: normalizeCounter(raw.usage.reasoning_output_tokens),
+    },
+    cost: {
+      amount: nullableString(raw.cost.amount),
+      currency: nullableString(raw.cost.currency),
+      quality: wireQuality(raw.cost.quality),
+      coverage: wireCoverage(raw.cost.coverage),
+      basis: nullableString(raw.cost.basis),
+      source: nullableString(raw.cost.source),
+    },
+    children_visibility: wireChildrenVisibility(raw.children_visibility),
+  };
+  if (isPlainObject(raw.extensions)) report.extensions = raw.extensions;
+  return report;
+}
+
 /** Parse a stored runtime report; malformed/partial reports are unknown, never a throw. */
 export function parseRuntimeReport(raw) {
-  const parsed = typeof raw === 'string' ? safeParseJson(raw) : raw;
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  if (typeof parsed.usage !== 'object' || parsed.usage === null) return null;
-  if (typeof parsed.cost !== 'object' || parsed.cost === null) return null;
-  if (typeof parsed.children_visibility !== 'string') return null;
-  if (typeof parsed.context !== 'object' || parsed.context === null) return null;
-  return parsed;
+  if (typeof raw === 'string') {
+    try {
+      return normalizeRuntimeReport(parseContractJsonRaw(raw, {
+        preserveRawNumbers: true,
+        rejectDuplicateKeys: false,
+      }));
+    } catch {
+      return null;
+    }
+  }
+  return normalizeRuntimeReport(raw);
 }
 
 export function isReportOverLimit(report) {
-  const used = report?.context?.used_tokens?.value;
-  const windowTokens = report?.context?.window_tokens?.value;
-  return typeof used === 'number' && typeof windowTokens === 'number'
-    && Number.isFinite(used) && Number.isFinite(windowTokens) && windowTokens > 0 && used > windowTokens;
+  const used = toBigInt(report?.context?.used_tokens?.value);
+  const windowTokens = toBigInt(report?.context?.window_tokens?.value);
+  return used !== null && windowTokens !== null && windowTokens > 0n && used > windowTokens;
 }
 
 export function loadRunRows(db, schema, projectId) {

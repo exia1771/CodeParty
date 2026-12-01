@@ -4,6 +4,7 @@
  */
 import { parseScaledAmount12, formatScaledAmount12 } from '../../projects/schema.mjs';
 import {
+  exactJsonInteger,
   hasTable,
   isKnownQuality,
   loadLatestReports,
@@ -15,13 +16,14 @@ import {
   wireChildrenVisibility,
   wireCoverage,
   wireQuality,
+  toBigInt,
 } from './shared.mjs';
 
 const COST_AMOUNT_RE = /^(0|[1-9][0-9]{0,11})(\.[0-9]{1,9})?$/;
 
 function counter(value, quality) {
   return {
-    value: typeof value === 'number' && Number.isFinite(value) ? value : null,
+    value: toBigInt(value),
     quality: wireQuality(quality),
   };
 }
@@ -98,7 +100,7 @@ function aggregateMetric(node) {
   }
 
   const known = isKnownQuality(node.quality) && node.value !== null;
-  let sum = known ? node.value : 0;
+  let sum = known ? node.value : 0n;
   let anyKnown = known;
   let anyEstimated = node.quality === 'estimated';
   let complete = known && node.childrenVisibility === 'complete';
@@ -120,7 +122,7 @@ function aggregateMetric(node) {
 
 function combineMetrics(metrics) {
   if (metrics.length === 0) return unknownMetric();
-  let sum = 0;
+  let sum = 0n;
   let anyKnown = false;
   let anyEstimated = false;
   let complete = true;
@@ -205,11 +207,19 @@ function aggregateCost(roots) {
     }));
 }
 
+function metricView(metric) {
+  return {
+    value: exactJsonInteger(metric.value),
+    quality: metric.quality,
+    completeness: metric.completeness,
+  };
+}
+
 export function emptyProjectUsage(projectId) {
   return {
-    input_tokens: unknownMetric(),
-    output_tokens: unknownMetric(),
-    total_tokens: unknownMetric(),
+    input_tokens: metricView(unknownMetric()),
+    output_tokens: metricView(unknownMetric()),
+    total_tokens: metricView(unknownMetric()),
     cost_by_currency: [],
     context: null,
     scope: 'project',
@@ -220,9 +230,9 @@ export function emptyProjectUsage(projectId) {
 
 function toSummary(aggregate, projectId, asOf) {
   return {
-    input_tokens: aggregate.input,
-    output_tokens: aggregate.output,
-    total_tokens: aggregate.total,
+    input_tokens: metricView(aggregate.input),
+    output_tokens: metricView(aggregate.output),
+    total_tokens: metricView(aggregate.total),
     cost_by_currency: aggregate.costs,
     context: null,
     scope: 'project',

@@ -9,6 +9,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 
 import { createAdminPrincipal } from '../../src/commands/principal.mjs';
+import { RawJsonNumber } from '../../src/contracts/json.mjs';
 import {
   buildActiveRuns,
   buildProjectUsage,
@@ -298,6 +299,27 @@ test('buildSnapshotRuntime aggregates non-empty active runs, usage, and active r
     assert.equal(first.root.children.length, 1);
     assert.equal(first.root.children[0].kind, 'sub_agent');
     assert.equal(first.root.children[0].quality, 'estimated');
+    assert.deepEqual(Object.keys(first.root.latest), [
+      'contract_version', 'report_id', 'run_id', 'span_id', 'seq', 'observed_at', 'usage_group_id',
+      'model', 'reasoning', 'activity', 'context', 'usage', 'cost', 'children_visibility',
+    ]);
+    assert.deepEqual(first.root.latest.model, {
+      provider: null, id: null, display_name: null, basis: 'effective', source: null,
+    });
+    assert.deepEqual(first.root.latest.reasoning, { effort_raw: null, basis: 'effective', source: null });
+    assert.deepEqual(first.root.latest.activity, { state: 'working', summary: null });
+    assert.deepEqual(first.root.latest.context, {
+      used_tokens: { value: 3000, quality: 'reported', source: null },
+      window_tokens: { value: 2000, quality: 'reported', source: null },
+      basis: 'exact_window',
+      compaction_count: null,
+      public_summary: null,
+    });
+    assert.deepEqual(first.root.latest.usage.input_tokens, { value: 100, quality: 'reported', source: null });
+    assert.deepEqual(first.root.latest.cost, {
+      amount: '0.0015', currency: 'USD', quality: 'reported', coverage: 'self', basis: null, source: null,
+    });
+    assert.equal(Object.hasOwn(first.root.latest, 'extensions'), false);
     assert.equal(second.root, null);
     assert.equal(second.run_id !== first.run_id, true);
 
@@ -331,6 +353,59 @@ test('buildSnapshotRuntime aggregates non-empty active runs, usage, and active r
     assert.equal(target.turn_stop.execution_id, seeded.executionId);
     assert.equal(target.turn_stop.action_id, seeded.actionId);
     assert.equal(target.can_stop, true);
+  });
+});
+
+test('int64 runtime counters stay exact in latest and project usage totals', async () => {
+  await withStorageRuntime(async ({ runtime }) => {
+    const seeded = await runtime.withWrite((db) => {
+      const teamId = seedTeam(db, { name: 'Int64 Team' });
+      const agentId = seedAgent(db, { team_id: teamId, name: 'Int64 Agent' });
+      const connectorId = seedConnector(db, { agent_id: agentId });
+      const projectId = seedProject(db, { team_id: teamId, name: 'Int64 Group' });
+      const branchId = seedConversationBranch(db, { project_id: projectId, ordinal: 1 });
+      db.prepare('UPDATE projects SET active_branch_id = ? WHERE id = ?').run(branchId, projectId);
+      seedProjectMember(db, { project_id: projectId, agent_id: agentId, participation_connector_id: connectorId });
+      const taskId = seedTask(db, { project_id: projectId, title: 'Int64 task', state: 'Running' });
+      const runId = seedRun(db, {
+        task_id: taskId,
+        agent_id: agentId,
+        reporter_connector_id: connectorId,
+        execution_state: 'Running',
+        started_at: '2026-02-01T09:50:00.000Z',
+      });
+      const spanId = crypto.randomUUID();
+      seedExecutionSpanAndReport(db, {
+        run_id: runId,
+        span_id: spanId,
+        kind: 'Root',
+        report: runtimeReport({
+          runId,
+          spanId,
+          input: new RawJsonNumber('9007199254740993'),
+          output: 130,
+          costAmount: '0.001',
+        }),
+        received_at: '2026-02-01T09:59:30.000Z',
+      });
+      return { projectId };
+    });
+
+    const snapshot = await runtime.withRead((db) => {
+      const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(seeded.projectId);
+      return buildSnapshotRuntime(db, { project, nowMs: NOW_MS, principal: ADMIN });
+    });
+
+    const latestValue = snapshot.active_runs[0].root.latest.usage.input_tokens.value;
+    assert.equal(latestValue instanceof RawJsonNumber, true);
+    assert.equal(latestValue.lexeme, '9007199254740993');
+    assert.equal(JSON.stringify(latestValue), '9007199254740993');
+
+    assert.equal(snapshot.usage.input_tokens.value instanceof RawJsonNumber, true);
+    assert.equal(snapshot.usage.input_tokens.value.lexeme, '9007199254740993');
+    assert.equal(snapshot.usage.output_tokens.value, 130);
+    assert.equal(snapshot.usage.total_tokens.value instanceof RawJsonNumber, true);
+    assert.equal(snapshot.usage.total_tokens.value.lexeme, '9007199254741123');
   });
 });
 
