@@ -232,6 +232,36 @@ async function seedTenantDatabase(runtime) {
       }),
       '2026-01-01T00:04:00.000Z',
     );
+    const installId = crypto.randomUUID();
+    const receiverInstanceId = crypto.randomUUID();
+    db.prepare(
+      'INSERT INTO access_tokens (id, connector_id, token_digest, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(crypto.randomUUID(), connectorId, 'c'.repeat(64), null, null);
+    db.prepare(
+      'INSERT INTO receiver_leases (connector_id, installation_id, receiver_instance_id, instance_started_at, max_seq, lease_expires_at, updated_at) '
+      + 'VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      connectorId,
+      installId,
+      receiverInstanceId,
+      '2026-01-01T00:00:00.000Z',
+      1,
+      '2099-01-01T00:00:00.000Z',
+      '2026-01-01T00:05:00.000Z',
+    );
+    db.prepare(
+      'INSERT INTO receiver_endpoints (connector_id, installation_id, receiver_instance_id, display_name, default_workspace, path_kind, device_fingerprint, browse_roots_json) '
+      + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      connectorId,
+      installId,
+      receiverInstanceId,
+      'Alice Workstation',
+      'D:\\Work\\Blue',
+      'windows',
+      'fp-blue-1',
+      JSON.stringify(['D:\\Work']),
+    );
     db.prepare(
       'INSERT INTO receiver_quota_states (connector_id, agent_id, observed_at, snapshot_json, received_at) VALUES (?, ?, ?, ?, ?)',
     ).run(
@@ -773,6 +803,46 @@ test('standalone worker reads seeded tenant data, enforces identity/sessions, re
     const missingTeam = await postRpc('admin', 'GetTeamAgentsAsync(System.Guid)', [crypto.randomUUID()]);
     assert.equal(missingTeam.status, 404);
     assert.equal(json(missingTeam.text).error.code, 'NOT_FOUND');
+
+    // 8. admin/GetTeamConnectorsAsync(System.Guid) reads tokens, online lease, endpoint profile, and workflow gating.
+    const teamConnectorsLegacy = await postRpc('admin', 'GetTeamConnectorsAsync(System.Guid)', [seeded.teamId]);
+    assert.equal(teamConnectorsLegacy.status, 200);
+    const legacyConnectors = json(teamConnectorsLegacy.text).connectors;
+    assert.equal(legacyConnectors.length, 1);
+    assert.equal(legacyConnectors[0].connector_id, seeded.connectorId);
+    assert.equal(legacyConnectors[0].agent_id, seeded.agentId);
+    assert.equal(legacyConnectors[0].agent_name, 'Alice');
+    assert.equal(legacyConnectors[0].display_name, 'Alice Workstation');
+    assert.equal(legacyConnectors[0].active_token_count, 1);
+    assert.equal(legacyConnectors[0].is_receiver_online, true);
+    assert.equal(Object.hasOwn(legacyConnectors[0], 'can_invite'), false);
+    assert.equal(Object.hasOwn(legacyConnectors[0], 'receiver_pending'), false);
+
+    const teamConnectorsWorkflow = await pinnedRequest({
+      address,
+      agent,
+      internalKey: workerKey,
+      requestPath: '/desktop/v1/rpc/admin',
+      method: 'POST',
+      headers: {
+        ...sessionHeaders,
+        [DESKTOP_CONSTANTS.ReceiverGroupWorkflowsHeader]: DESKTOP_CONSTANTS.Version,
+        'Content-Type': 'application/json',
+      },
+      body: rpcBody('GetTeamConnectorsAsync(System.Guid)', [seeded.teamId]),
+    });
+    assert.equal(teamConnectorsWorkflow.status, 200);
+    const workflowConnectors = json(teamConnectorsWorkflow.text).connectors;
+    assert.equal(workflowConnectors[0].receiver_pending, false);
+    assert.equal(workflowConnectors[0].can_invite, true);
+    assert.equal(workflowConnectors[0].receiver_default_workspace, 'D:\\Work\\Blue');
+    assert.equal(workflowConnectors[0].receiver_path_kind, 'windows');
+    assert.deepEqual(workflowConnectors[0].receiver_browse_roots, ['D:\\Work']);
+    assert.equal(workflowConnectors[0].receiver_device_fingerprint, 'fp-blue-1');
+
+    const missingConnectorsTeam = await postRpc('admin', 'GetTeamConnectorsAsync(System.Guid)', [crypto.randomUUID()]);
+    assert.equal(missingConnectorsTeam.status, 404);
+    assert.equal(json(missingConnectorsTeam.text).error.code, 'NOT_FOUND');
 
     // Allowlisted-but-unmigrated method stays explicitly unsupported (no silent handler).
     const unsupported = await postRpc(
