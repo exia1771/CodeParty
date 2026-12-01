@@ -27,6 +27,9 @@ node --test test/standalone-worker/worker.test.mjs
 | 会话 | `session/renew`、RPC 与 `session` 释放走同一进程内 session registry |
 | 未支持方法 | 未注册的 `GetBranchMembersAsync(System.Guid,System.Guid)` 返回 `422 UNSUPPORTED_CAPABILITY`，不静默回退 |
 | 停机与复用 | stdin EOF 退出码 0；同一 data dir/token 重启后实例 ID、身份与数据仍可用（证明实例锁已释放） |
+| 入口错误输出 | 启动失败只输出 `standalone worker failed: code=<受控错误码>`；未知异常归为 `UNKNOWN`，不输出原始 message、路径或栈 |
+| 管道与失败报告 | 持续排空 stdout/stderr，stderr 仅保留 512 字符扫描窗口；启动失败只报告 exit/signal/code，不拼接子进程 stderr |
+| 合成库释放 | 建库/种子/readiness 放在 `try/finally` 中关闭 `WorkerStorageRuntime`，断言或种子失败时也释放实例锁 |
 
 ## 合成环境
 

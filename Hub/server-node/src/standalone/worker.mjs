@@ -132,6 +132,15 @@ export async function startStandaloneWorker({ maxBodyBytes, now, onRequest, ...h
   });
 }
 
+// Startup failures are reported as a fixed description plus a stable error category. Raw error
+// messages, paths, tokens and stacks never reach stderr; unknown failures collapse to `UNKNOWN`.
+const CONTROLLED_ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+function controlledErrorCode(error) {
+  const code = error?.code;
+  return typeof code === 'string' && CONTROLLED_ERROR_CODE.test(code) ? code : 'UNKNOWN';
+}
+
 const entryPath = process.argv[1];
 const isMain = typeof entryPath === 'string'
   && pathToFileURL(path.resolve(entryPath)).href === import.meta.url;
@@ -140,7 +149,7 @@ if (isMain) {
   try {
     await startStandaloneWorker();
   } catch (error) {
-    process.stderr.write(`standalone worker failed: ${error?.code ?? error?.message ?? error}\n`);
+    process.stderr.write(`standalone worker failed: code=${controlledErrorCode(error)}\n`);
     process.exit(1);
   }
 }

@@ -85,11 +85,69 @@ function rpcBody(method, args) {
   return JSON.stringify({ method, arguments: args });
 }
 
-async function waitForReady(worker, child, stderr) {
+const STDERR_SCAN_CHARS = 512;
+const FAILURE_LINE = /standalone worker failed: code=([A-Z][A-Z0-9_]{0,63})/;
+
+/**
+ * Keep draining the child's stderr for its whole lifetime, but retain only a bounded scan window
+ * needed to recover the entry's stable `code=` category. Raw stderr is never buffered unboundedly
+ * and never becomes part of a failure message.
+ */
+function watchChildStderr(child) {
+  let scan = '';
+  let errorCode = null;
+  let resolveSettled;
+  const settled = new Promise((resolve) => {
+    resolveSettled = resolve;
+  });
+
+  child.stderr.on('data', (chunk) => {
+    if (errorCode !== null) return;
+    scan = (scan + chunk.toString('utf8')).slice(-STDERR_SCAN_CHARS);
+    const match = FAILURE_LINE.exec(scan);
+    if (match !== null) {
+      errorCode = match[1];
+      resolveSettled();
+    }
+  });
+  child.stderr.once('close', resolveSettled);
+  child.stderr.once('end', resolveSettled);
+
+  return {
+    get errorCode() {
+      return errorCode;
+    },
+    // Exit can be observed before the final stderr chunk is consumed; give the pipe a short,
+    // bounded chance to settle so the report keeps the stable code when one was printed.
+    whenSettled(timeoutMs = 500) {
+      return Promise.race([settled, delay(timeoutMs)]);
+    },
+  };
+}
+
+/** Continuously drain a stream, retaining at most `limit` characters only for assertions. */
+function collectBoundedText(stream, limit = 4096) {
+  let text = '';
+  stream.on('data', (chunk) => {
+    if (text.length >= limit) return;
+    text += chunk.toString('utf8').slice(0, limit - text.length);
+  });
+  return () => text;
+}
+
+function describeStartupFailure(child, stderrWatch) {
+  const exit = child.exitCode === null ? 'none' : String(child.exitCode);
+  const signal = child.signalCode ?? 'none';
+  const code = stderrWatch.errorCode ?? 'UNKNOWN';
+  return `worker startup failed (exit=${exit}, signal=${signal}, code=${code})`;
+}
+
+async function waitForReady(worker, child, stderrWatch) {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`worker exited before ready (${child.exitCode}): ${stderr()}`);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      await stderrWatch.whenSettled();
+      throw new Error(describeStartupFailure(child, stderrWatch));
     }
     try {
       const result = await pinnedWorkerGet(worker, '/health/ready', 1000);
@@ -99,11 +157,11 @@ async function waitForReady(worker, child, stderr) {
     }
     await delay(100);
   }
-  throw new Error(`worker did not become ready: ${stderr()}`);
+  throw new Error(describeStartupFailure(child, stderrWatch));
 }
 
 function waitForExit(child, timeoutMs) {
-  if (child.exitCode !== null) return Promise.resolve(child.exitCode);
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(child.exitCode);
   return new Promise((resolve) => {
     let settled = false;
     const finish = (code) => {
@@ -181,6 +239,98 @@ async function seedTenantDatabase(runtime) {
   });
 }
 
+test('worker entry prints only a fixed failure line with a controlled code and bounded startup report', { timeout: 30_000 }, async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-standalone-worker-fail-'));
+  const dataDir = path.join(tempDir, 'tenant');
+  const tenantId = crypto.randomUUID();
+  const clientId = crypto.randomUUID();
+  const workerKey = crypto.randomBytes(32).toString('hex');
+  const cert = createEphemeralWorkerCertificate();
+  const agent = createPinnedWorkerAgent(cert.sha256Digest, cert.certPem);
+  let child = null;
+
+  try {
+    ensurePrivateDirectory(dataDir);
+
+    // The credential file is intentionally absent, so the verified-token precondition fails after
+    // the worker key/certificate are loaded but before any listener or storage lock is created.
+    const port = await findAvailableLoopbackPort('127.0.0.1');
+    const address = `https://127.0.0.1:${port}`;
+    child = spawn(
+      process.execPath,
+      [
+        workerScript,
+        '--tenant-worker',
+        '--tenant-id', tenantId,
+        '--client-id', clientId,
+        '--urls', address,
+        '--data-dir', dataDir,
+        '--desktop-token-file', path.join(tempDir, 'missing.token'),
+      ],
+      {
+        env: {
+          ...process.env,
+          NODE_OPTIONS: '',
+          [TENANT_PROTOCOL.workerKeyEnv]: workerKey,
+          [TENANT_PROTOCOL.workerCertificateEnv]: cert.encodedEnvValue,
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    );
+    child.stdout.on('data', () => {});
+    const stderrWatch = watchChildStderr(child);
+    const readStderr = collectBoundedText(child.stderr);
+
+    await assert.rejects(
+      () => waitForReady({ address, internalKey: workerKey, agent }, child, stderrWatch),
+      (error) => {
+        assert.equal(
+          error.message,
+          'worker startup failed (exit=1, signal=none, code=DESKTOP_UNAUTHORIZED)',
+        );
+        assert.equal(error.message.includes(tempDir), false);
+        assert.ok(error.message.length < 160, 'startup failure report must stay bounded');
+        return true;
+      },
+    );
+
+    const exit = await waitForExit(child, 5000);
+    child = null;
+    assert.equal(exit, 1);
+    assert.equal(readStderr(), 'standalone worker failed: code=DESKTOP_UNAUTHORIZED\n');
+    assert.equal(readStderr().includes(tempDir), false);
+    assert.equal(readStderr().includes('credential'), false);
+  } finally {
+    agent.destroy();
+    if (child !== null) await stopChild(child);
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('worker entry collapses unknown startup errors to UNKNOWN without leaking the raw message', { timeout: 30_000 }, async () => {
+  let child = null;
+  try {
+    child = spawn(
+      process.execPath,
+      [workerScript, '--tenant-worker'],
+      {
+        env: { ...process.env, NODE_OPTIONS: '' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    );
+    child.stdout.on('data', () => {});
+    const readStderr = collectBoundedText(child.stderr);
+
+    const exit = await waitForExit(child, 10_000);
+    assert.equal(exit, 1);
+    assert.equal(readStderr(), 'standalone worker failed: code=UNKNOWN\n');
+    assert.equal(readStderr().includes('required tenant worker arguments'), false);
+  } finally {
+    if (child !== null && child.exitCode === null && child.signalCode === null) await stopChild(child);
+    child = null;
+  }
+});
+
 test('standalone worker reads seeded tenant data, enforces identity/sessions, rejects unsupported methods, and restarts cleanly', { timeout: 120_000 }, async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-standalone-worker-'));
   const dataDir = path.join(tempDir, 'tenant');
@@ -192,7 +342,7 @@ test('standalone worker reads seeded tenant data, enforces identity/sessions, re
   const agent = createPinnedWorkerAgent(cert.sha256Digest, cert.certPem);
 
   let child = null;
-  let stderrText = '';
+  let stderrWatch = null;
 
   const spawnWorker = async () => {
     const port = await findAvailableLoopbackPort('127.0.0.1');
@@ -219,25 +369,34 @@ test('standalone worker reads seeded tenant data, enforces identity/sessions, re
       },
     );
     spawned.stdout.on('data', () => {});
-    spawned.stderr.on('data', (chunk) => {
-      stderrText += chunk.toString('utf8');
-    });
-    return { child: spawned, address, worker: { address, internalKey: workerKey, agent } };
+    return {
+      child: spawned,
+      address,
+      worker: { address, internalKey: workerKey, agent },
+      stderrWatch: watchChildStderr(spawned),
+    };
   };
 
   try {
     ensurePrivateDirectory(dataDir);
 
-    // Seed a non-empty real tenant database, then release the lock for the worker process.
-    const runtime = new WorkerStorageRuntime({
-      dataDir,
-      tenantId,
-      ...createTestStorageOptions(),
-    });
-    await runtime.start();
-    const seeded = await seedTenantDatabase(runtime);
-    const firstInstanceId = (await runtime.getReadiness({ probe: true })).hub_instance_id;
-    await runtime.close();
+    // Seed a non-empty real tenant database, then always release its lock before spawning.
+    let seeded;
+    let firstInstanceId;
+    {
+      const runtime = new WorkerStorageRuntime({
+        dataDir,
+        tenantId,
+        ...createTestStorageOptions(),
+      });
+      try {
+        await runtime.start();
+        seeded = await seedTenantDatabase(runtime);
+        firstInstanceId = (await runtime.getReadiness({ probe: true })).hub_instance_id;
+      } finally {
+        await runtime.close();
+      }
+    }
 
     writeProtectedFile(tokenFile, createDesktopTenantToken(tenantId));
     if (process.platform !== 'win32') {
@@ -247,8 +406,8 @@ test('standalone worker reads seeded tenant data, enforces identity/sessions, re
     let worker;
     let address;
     let ready;
-    ({ child, address, worker } = await spawnWorker());
-    ready = await waitForReady(worker, child, () => stderrText);
+    ({ child, address, worker, stderrWatch } = await spawnWorker());
+    ready = await waitForReady(worker, child, stderrWatch);
     assert.equal(ready.tenant_id, tenantId);
     assert.equal(ready.client_id, clientId);
     assert.equal(ready.mode, 'tenant_worker');
@@ -415,8 +574,8 @@ test('standalone worker reads seeded tenant data, enforces identity/sessions, re
     assert.equal(firstExit, 0, 'worker should exit normally after stdin EOF');
 
     // Restart on the same data dir + token: identity and seeded rows are reused, same instance.
-    ({ child, address, worker } = await spawnWorker());
-    const secondReady = await waitForReady(worker, child, () => stderrText);
+    ({ child, address, worker, stderrWatch } = await spawnWorker());
+    const secondReady = await waitForReady(worker, child, stderrWatch);
     assert.equal(secondReady.tenant_id, tenantId);
     assert.equal(secondReady.client_id, clientId);
     assert.equal(secondReady.hub_instance_id, firstInstanceId);
