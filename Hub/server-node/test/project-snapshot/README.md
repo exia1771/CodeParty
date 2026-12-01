@@ -1,0 +1,5 @@
+# Snapshot Tests (`test/project-snapshot`)
+
+- `helpers.mjs`: Isolated SQLite seeding and historical migration runners (`001_InitialCreate`, `011_AddTeamRoles`).
+- `snapshot.test.mjs`: Tests single `withRead` transaction execution, shared `db` runtime builder injection + fallback defaults, fixed clock `generated_at`, non-empty `project` / `members` / `recent_messages` / `tasks` / `event_cursor` (`Int64` raw JSON tokens), active branch top-50 + cleared/deleted branch filtering, Desktop capability negotiation headers (including `Message-Receipts` non-wrapping), cross-tenant / archived parent-group `404` and `401` checks, and historical DBs.
+- `snapshot-parity.test.mjs`: Compiles and runs an isolated temporary C# runner in `os.tmpdir()` against shared SQLite databases, asserting JSON and status parity between live C# `IQueryService.GetSnapshotAsync(Guid)` / `/desktop/v1/rpc/queries` and Node `src/queries/snapshot/` across full/legacy/partial WPF capability headers and non-admin connector principals.
