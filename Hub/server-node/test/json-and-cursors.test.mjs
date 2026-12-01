@@ -22,6 +22,7 @@ import {
   requireStrictObject,
   sortJsonKeys,
   strictParseJson,
+  stringifyJsonPreservingRawNumbers,
   tryDecodeCursor,
 } from '../src/contracts/json.mjs';
 import { BusinessError } from '../src/contracts/errors.mjs';
@@ -135,6 +136,29 @@ test('canonicalSerializeJson preserves decimal / raw number tokens matching C# J
     '{"amount":1.0,"qty":2.50}',
   );
   assert.equal(canonicalSerialize({ amount: 1.0, qty: 2.5 }), '{"amount":1,"qty":2.5}');
+});
+
+test('stringifyJsonPreservingRawNumbers keeps native mapping semantics and exact Int64 tokens', () => {
+  // JSON.parse creates an own `__proto__` data property; the writer must preserve both keys.
+  const ordinary = JSON.parse('{"__proto__":7,"plain":1,"nested":{"__proto__":{"x":1},"ok":true}}');
+  assert.equal(
+    stringifyJsonPreservingRawNumbers(ordinary),
+    '{"__proto__":7,"plain":1,"nested":{"__proto__":{"x":1},"ok":true}}',
+  );
+  assert.equal(stringifyJsonPreservingRawNumbers({ skip: undefined, keep: null }), '{"keep":null}');
+  assert.equal(
+    stringifyJsonPreservingRawNumbers({
+      big: new RawJsonNumber('9007199254740993'),
+      text: 'x',
+      list: [new RawJsonNumber('1.0')],
+    }),
+    '{"big":9007199254740993,"text":"x","list":[1.0]}',
+  );
+  // RawJsonNumber.toJSON uses JSON.rawJSON, so plain native stringify is exact as well.
+  assert.equal(
+    JSON.stringify({ big: new RawJsonNumber('9007199254740993') }),
+    '{"big":9007199254740993}',
+  );
 });
 
 test('encodeCursor and tryDecodeCursor match C# CursorCodec vectors and .NET DateTimeOffset range', () => {

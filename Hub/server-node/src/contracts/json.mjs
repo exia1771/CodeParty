@@ -38,12 +38,26 @@ export class RawJsonNumber {
   }
 
   toJSON() {
-    return Number(this.lexeme);
+    // Node 24.19+ emits a raw JSON numeric token instead of an IEEE-754 number. Fallback keeps
+    // the historical numeric value on older runtimes that do not expose JSON.rawJSON.
+    return typeof JSON.rawJSON === 'function' ? JSON.rawJSON(this.lexeme) : Number(this.lexeme);
   }
 
   toString() {
     return this.lexeme;
   }
+}
+
+/**
+ * Standard (non-canonical) JSON serialization used by the desktop HTTP writer. Ordinary values
+ * keep native `JSON.stringify` mapping semantics (including own `__proto__` data keys);
+ * `RawJsonNumber` precision comes from its `toJSON` -> `JSON.rawJSON` token, so no recursive
+ * copying or post-serialization replacement is needed.
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function stringifyJsonPreservingRawNumbers(value) {
+  return JSON.stringify(value);
 }
 
 function isLeapYear(year) {

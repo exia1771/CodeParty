@@ -9,6 +9,7 @@
  */
 import { BUSINESS_LIMITS } from '../../contracts/constants.mjs';
 import { BusinessError, BUSINESS_ERROR_CODES, Fail } from '../../contracts/errors.mjs';
+import { stringifyJsonPreservingRawNumbers } from '../../contracts/json.mjs';
 import { DESKTOP_CONSTANTS, negotiateDesktopHeaders } from '../contracts/index.mjs';
 import { projectMetaCapabilities } from '../rpc/projections.mjs';
 import { createRequestId, errorEnvelope, internalError } from '../rpc/errors.mjs';
@@ -46,7 +47,7 @@ function writeJson(response, status, body, requestId) {
   if (response.writableEnded || response.destroyed) return;
   let payload;
   try {
-    payload = Buffer.from(JSON.stringify(body ?? null), 'utf8');
+    payload = Buffer.from(stringifyJsonPreservingRawNumbers(body ?? null), 'utf8');
   } catch {
     payload = Buffer.from(
       JSON.stringify({
