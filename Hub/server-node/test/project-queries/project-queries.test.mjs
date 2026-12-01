@@ -182,10 +182,11 @@ test('GetProjectsAsync aligns with C# archive, DM isolation, task-conversation s
         session_request_id: 'aaaa1111-1111-4111-8111-111111111111',
       });
       const instId = crypto.randomUUID();
+      const taskInstallId = crypto.randomUUID();
       db.prepare(
         'INSERT INTO receiver_leases (connector_id, installation_id, receiver_instance_id, instance_started_at, max_seq, lease_expires_at, updated_at) '
         + 'VALUES (?, ?, ?, ?, ?, ?, ?)',
-      ).run(connA1, crypto.randomUUID(), instId, '2026-02-01T09:50:00.000Z', 1, '2026-02-01T10:05:00.000Z', '2026-02-01T09:59:00.000Z');
+      ).run(connA1, taskInstallId, instId, '2026-02-01T09:50:00.000Z', 1, '2026-02-01T10:05:00.000Z', '2026-02-01T09:59:00.000Z');
       db.prepare(
         'INSERT INTO receiver_reports (id, project_id, agent_id, membership_id, connector_id, installation_id, receiver_instance_id, instance_started_at, seq, session, activity, state_json, reported_at, expires_at) '
         + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -195,15 +196,33 @@ test('GetProjectsAsync aligns with C# archive, DM isolation, task-conversation s
         agentA,
         taskMemberMid,
         connA1,
-        crypto.randomUUID(),
+        taskInstallId,
         instId,
         '2026-02-01T09:50:00.000Z',
         1,
         'ready',
         'responding',
         JSON.stringify({
-          workspace: { generation: 1, request_id: 'aaaa1111-1111-4111-8111-111111111111', state: 'ready' },
+          membership_id: taskMemberMid,
+          installation_id: taskInstallId,
+          receiver_instance_id: instId,
+          instance_started_at: '2026-02-01T09:50:00.000Z',
+          seq: 1,
+          ttl_seconds: 300,
+          receiver: {
+            implementation: 'harnesshub-test',
+            implementation_version: '1.0.0',
+            profile_version: '1',
+            transport: 'stdio',
+          },
+          capabilities: {
+            chat: { state: 'supported' },
+          },
+          session: 'ready',
           activity: 'responding',
+          activity_since: '2026-02-01T09:59:30.000Z',
+          queue: { queued: 0, in_flight: 1, waiting_user: 0, failed: 0, unknown: 0 },
+          workspace: { generation: 1, request_id: 'aaaa1111-1111-4111-8111-111111111111', state: 'ready' },
           active_turn: {
             execution_id: crypto.randomUUID(),
             action_id: `e${crypto.randomUUID().replaceAll('-', '')}`,
@@ -387,10 +406,9 @@ test('GetMembersAsync and GetBranchMembersAsync match Ordinal sorting, presence,
         permission_revision: 2,
         workspace_receipt_json: receiptJson,
         extension_selection_json: JSON.stringify({
-          revision: 4,
           catalog_version: 'a'.repeat(64),
           extension_ids: ['mcp.git'],
-          updated_at: '2026-02-01T09:00:00.000Z',
+          definition_versions: { 'mcp.git': 'b'.repeat(64) },
         }),
       });
       seedProjectMember(db, { project_id: projId, agent_id: agentZed, participation_connector_id: connZedUnseen });
@@ -495,9 +513,10 @@ test('GetMembersAsync and GetBranchMembersAsync match Ordinal sorting, presence,
 
       // Live lease & report & turn_stop (interrupted, resumable) & historical runtime snapshot
       const instAlice = crypto.randomUUID();
+      const aliceInstallId = crypto.randomUUID();
       db.prepare(
         'INSERT INTO receiver_leases (connector_id, installation_id, receiver_instance_id, instance_started_at, max_seq, lease_expires_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      ).run(connAlice, crypto.randomUUID(), instAlice, '2026-02-01T09:40:00.000Z', 1, '2026-02-01T10:05:00.000Z', '2026-02-01T09:59:00.000Z');
+      ).run(connAlice, aliceInstallId, instAlice, '2026-02-01T09:40:00.000Z', 1, '2026-02-01T10:05:00.000Z', '2026-02-01T09:59:00.000Z');
 
       const msgId = seedMessage(db, { project_id: projId, branch_id: branchMain, body: 'Hi Alice' });
       const sourceEvtId = crypto.randomUUID();
@@ -524,13 +543,29 @@ test('GetMembersAsync and GetBranchMembersAsync match Ordinal sorting, presence,
         agentAlice,
         midAlice,
         connAlice,
-        crypto.randomUUID(),
+        aliceInstallId,
         instAlice,
         '2026-02-01T09:40:00.000Z',
         2,
         'ready',
         'idle',
         JSON.stringify({
+          membership_id: midAlice,
+          installation_id: aliceInstallId,
+          receiver_instance_id: instAlice,
+          instance_started_at: '2026-02-01T09:40:00.000Z',
+          seq: 2,
+          ttl_seconds: 120,
+          receiver: {
+            implementation: 'harnesshub-test',
+            implementation_version: '1.0.0',
+            profile_version: '1',
+            transport: 'stdio',
+          },
+          capabilities: {
+            chat: { state: 'supported' },
+            turn_controls: { state: 'supported' },
+          },
           session: 'ready',
           activity: 'idle',
           activity_since: '2026-02-01T09:58:00.000Z',
@@ -639,7 +674,9 @@ test('GetMembersAsync and GetBranchMembersAsync match Ordinal sorting, presence,
     assert.equal(alice.workspace.state, 'ready');
     assert.equal(alice.workspace.session_mode, 'resume');
     assert.equal(alice.workspace.permission_change.state, 'applied');
-    assert.equal(alice.workspace.extensions.revision, 4);
+    assert.equal(alice.workspace.extensions.catalog_version, 'a'.repeat(64));
+    assert.deepEqual(alice.workspace.extensions.definition_versions, { 'mcp.git': 'b'.repeat(64) });
+    assert.equal(Object.hasOwn(alice.workspace.extensions, 'revision'), false);
     assert.equal(alice.historical_runtime.generation, 3);
     assert.equal(alice.receiver.status, 'live');
     assert.equal(alice.receiver.turn_stop.can_resume, true);

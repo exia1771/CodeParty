@@ -30,6 +30,7 @@ import {
   computeRuntimeSessionKey,
   hasCurrentRouteBinding,
   isRouteSessionOpen,
+  isValidReceiverReportState,
   resolveActiveTurn,
   resolveRouteBaseBranchId,
   toHistoricalRuntimeView,
@@ -668,7 +669,22 @@ function canResumeInterruptedTurn(db, schema, stopRow, projectRow, memberRow, re
   if (!reportRow || readTimestamp(reportRow.stopped_at) !== null || readGuid(reportRow.connector_id) !== stopConnectorId || readGuid(reportRow.receiver_instance_id) !== stopInstanceId) {
     return false;
   }
-  if (!state || reportRow.session !== 'ready' || reportRow.activity !== 'idle') return false;
+  if (!isValidReceiverReportState(state) || reportRow.session !== 'ready' || reportRow.activity !== 'idle') return false;
+  const scopeBranchId = readGuid(memberRow.scope_branch_id);
+  const reportWorkspace = state.workspace && typeof state.workspace === 'object' && !Array.isArray(state.workspace)
+    ? state.workspace
+    : null;
+  const reportedBranch = readGuid(reportWorkspace?.branch_id);
+  if (scopeBranchId !== null && reportedBranch !== null && reportedBranch !== scopeBranchId) {
+    return false;
+  }
+  const generation = readInt(memberRow.session_generation, 0);
+  if (generation > 0 && (
+    readInt(reportWorkspace?.generation, -1) !== generation
+    || readGuid(reportWorkspace?.request_id) !== readGuid(memberRow.session_request_id)
+  )) {
+    return false;
+  }
   if (resolveActiveTurn(memberRow, reportRow, leaseRow, state, nowMs) !== null) return false;
   const q = state.queue;
   if (!q || readInt(q.queued, -1) !== 0 || readInt(q.in_flight, -1) !== 0 || readInt(q.waiting_user, -1) !== 0) {
@@ -676,7 +692,6 @@ function canResumeInterruptedTurn(db, schema, stopRow, projectRow, memberRow, re
   }
 
   const workspaceReceipt = safeParseJson(memberRow.workspace_receipt_json);
-  const generation = readInt(memberRow.session_generation, 0);
   if (workspaceReceipt?.state === 'failed') return false;
   if (generation > 0 && (
     workspaceReceipt?.state !== 'ready'
@@ -712,7 +727,7 @@ function canResumeInterruptedTurn(db, schema, stopRow, projectRow, memberRow, re
       )
       .all(...inboxParams);
 
-    if (deliveries.some((d) => d.type === 'proposal.decided' || d.type === 'execution_approval.decided')) {
+    if (readGuid(stopRow.branch_id) === null && deliveries.some((d) => d.type === 'proposal.decided' || d.type === 'execution_approval.decided')) {
       return false;
     }
 

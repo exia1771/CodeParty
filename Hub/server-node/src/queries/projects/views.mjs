@@ -3,6 +3,7 @@
  * `HarnessHub.Contracts` (`HarnessJson` DefaultIgnoreCondition.Never +
  * property-level WhenWritingNull / WhenWritingDefault) and `Projections.cs`.
  */
+import { Fail } from '../../contracts/errors.mjs';
 import {
   compareOrdinal,
   compareTimestampsAsc,
@@ -173,27 +174,88 @@ export function resolveRouteBaseBranchId(memberRow, projectRow) {
     ?? readGuid(projectRow.active_branch_id);
 }
 
+const EXTENSION_SELECTION_ALLOWED_KEYS = new Set([
+  'definition_versions',
+  'catalog_version',
+  'extension_ids',
+]);
+
 /**
  * Normalize stored `ReceiverExtensionSelection` JSON for `WorkspaceView.extensions`.
+ * Mirrors C# `ReceiverModelSettingsRules.Read<ReceiverExtensionSelection>` (`HarnessJson.Options`
+ * with `UnmappedMemberHandling.Disallow`) and Desktop RPC `422 VALIDATION_ERROR` mapping.
  *
  * @param {unknown} rawJson
  * @returns {Record<string, unknown> | null}
  */
 function normalizeExtensionSelection(rawJson) {
-  const parsed = isPlainObject(rawJson) ? rawJson : safeParseJson(rawJson);
-  if (!isPlainObject(parsed)) return null;
-  const view = {
-    revision: readInt(parsed.revision, 0),
-    catalog_version: typeof parsed.catalog_version === 'string' ? parsed.catalog_version : '',
-    extension_ids: Array.isArray(parsed.extension_ids) ? parsed.extension_ids.filter((id) => typeof id === 'string') : [],
-  };
-  const updatedAt = readTimestamp(parsed.updated_at);
-  if (updatedAt !== null) {
-    view.updated_at = updatedAt;
-  } else if (parsed.updated_at !== undefined) {
-    view.updated_at = parsed.updated_at;
+  if (rawJson === null || rawJson === undefined) return null;
+
+  let parsed = rawJson;
+  if (typeof rawJson === 'string') {
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      throw Fail.validation('The request body is not valid contract JSON.');
+    }
   }
+  if (parsed === null) return null;
+  if (!isPlainObject(parsed)) {
+    throw Fail.validation('The request body is not valid contract JSON.');
+  }
+
+  for (const key of Object.keys(parsed)) {
+    if (!EXTENSION_SELECTION_ALLOWED_KEYS.has(key)) {
+      throw Fail.validation('The request body is not valid contract JSON.');
+    }
+  }
+
+  if (typeof parsed.catalog_version !== 'string' || !Array.isArray(parsed.extension_ids)) {
+    throw Fail.validation('The request body is not valid contract JSON.');
+  }
+  const extensionIds = [];
+  for (const id of parsed.extension_ids) {
+    if (typeof id !== 'string') {
+      throw Fail.validation('The request body is not valid contract JSON.');
+    }
+    extensionIds.push(id);
+  }
+
+  const view = {};
+  if (Object.hasOwn(parsed, 'definition_versions') && parsed.definition_versions !== null) {
+    if (!isPlainObject(parsed.definition_versions)) {
+      throw Fail.validation('The request body is not valid contract JSON.');
+    }
+    const definitionVersions = {};
+    for (const [key, value] of Object.entries(parsed.definition_versions)) {
+      if (typeof value !== 'string') {
+        throw Fail.validation('The request body is not valid contract JSON.');
+      }
+      definitionVersions[key] = value;
+    }
+    view.definition_versions = definitionVersions;
+  }
+
+  view.catalog_version = parsed.catalog_version;
+  view.extension_ids = extensionIds;
   return view;
+}
+
+/**
+ * Normalize `ReceiverExtensionReport` inside `ReceiverWorkspaceReport.extensions`.
+ *
+ * @param {Record<string, unknown>} extensions
+ * @returns {Record<string, unknown>}
+ */
+function normalizeExtensionReport(extensions) {
+  return {
+    catalog_version: typeof extensions.catalog_version === 'string' ? extensions.catalog_version : '',
+    extension_ids: Array.isArray(extensions.extension_ids)
+      ? extensions.extension_ids.filter((id) => typeof id === 'string')
+      : [],
+    state: typeof extensions.state === 'string' ? extensions.state : '',
+    error_code: typeof extensions.error_code === 'string' ? extensions.error_code : null,
+  };
 }
 
 /**
@@ -221,7 +283,7 @@ export function normalizeWorkspaceReport(raw) {
     view.permission_mode = receipt.permission_mode;
   }
   if (isPlainObject(receipt.extensions)) {
-    view.extensions = receipt.extensions;
+    view.extensions = normalizeExtensionReport(receipt.extensions);
   }
 
   view.generation = readInt(receipt.generation, 0);
@@ -243,13 +305,12 @@ export function normalizeWorkspaceReport(raw) {
 }
 
 function normalizePermissionChange(change) {
-  const view = {
+  return {
     revision: readInt(change.revision, 0),
     state: typeof change.state === 'string' ? change.state : 'pending',
+    permission_mode: typeof change.permission_mode === 'string' ? change.permission_mode : null,
+    error_code: typeof change.error_code === 'string' ? change.error_code : null,
   };
-  if (typeof change.permission_mode === 'string') view.permission_mode = change.permission_mode;
-  if (typeof change.error_code === 'string') view.error_code = change.error_code;
-  return view;
 }
 
 /**
@@ -294,11 +355,12 @@ export function toWorkspaceView(memberRow, projectRow) {
     if (receiptChange && receiptChange.revision === permissionRevision) {
       view.permission_change = receiptChange;
     } else {
-      const pending = { revision: permissionRevision, state: 'pending' };
-      if (typeof receipt?.permission_mode === 'string') {
-        pending.permission_mode = receipt.permission_mode;
-      }
-      view.permission_change = pending;
+      view.permission_change = {
+        revision: permissionRevision,
+        state: 'pending',
+        permission_mode: typeof receipt?.permission_mode === 'string' ? receipt.permission_mode : null,
+        error_code: null,
+      };
     }
   }
 
@@ -485,6 +547,34 @@ export function parseReceiverRuntime(raw) {
   const parsed = isPlainObject(raw) ? raw : safeParseJson(raw);
   if (!isPlainObject(parsed)) return null;
   const observedAt = readTimestamp(parsed.observed_at);
+  const turn = isPlainObject(parsed.turn)
+    ? {
+        started_at: readTimestamp(parsed.turn.started_at) ?? parsed.turn.started_at ?? null,
+        ended_at: readTimestamp(parsed.turn.ended_at) ?? parsed.turn.ended_at ?? null,
+        duration_ms: parsed.turn.duration_ms ?? 0,
+        outcome: typeof parsed.turn.outcome === 'string' ? parsed.turn.outcome : null,
+      }
+    : null;
+  const tools = isPlainObject(parsed.tools)
+    ? {
+        calls: parsed.tools.calls ?? null,
+        failed: parsed.tools.failed ?? null,
+        total_ms: parsed.tools.total_ms ?? null,
+        active: isPlainObject(parsed.tools.active)
+          ? {
+              kind: parsed.tools.active.kind,
+              since: readTimestamp(parsed.tools.active.since) ?? parsed.tools.active.since ?? null,
+            }
+          : null,
+        last: isPlainObject(parsed.tools.last)
+          ? {
+              kind: parsed.tools.last.kind,
+              status: parsed.tools.last.status,
+              duration_ms: parsed.tools.last.duration_ms ?? null,
+            }
+          : null,
+      }
+    : null;
   const runtime = {
     model: parsed.model ?? null,
     reasoning: parsed.reasoning ?? null,
@@ -492,8 +582,8 @@ export function parseReceiverRuntime(raw) {
     usage: parsed.usage ?? null,
     session_usage: parsed.session_usage ?? null,
     cost_estimates: parsed.cost_estimates ?? null,
-    tools: parsed.tools ?? null,
-    turn: parsed.turn ?? null,
+    tools,
+    turn,
     output_throughput: parsed.output_throughput ?? null,
     observed_at: observedAt ?? parsed.observed_at ?? null,
   };
@@ -585,7 +675,14 @@ export function resolveActiveTurn(memberRow, reportRow, leaseRow, parsedState, n
     return null;
   }
 
-  if (!parsedState || !isPlainObject(parsedState.active_turn)) return null;
+  if (!isValidReceiverReportState(parsedState) || !isPlainObject(parsedState.active_turn)) return null;
+  if (
+    readGuid(parsedState.active_turn.execution_id) === null
+    || typeof parsedState.active_turn.action_id !== 'string'
+    || parseTimestampMs(parsedState.active_turn.started_at) === null
+  ) {
+    return null;
+  }
   if (parsedState.activity !== 'responding' && parsedState.activity !== 'waiting_user') return null;
 
   const generation = readInt(memberRow.session_generation, 0);
@@ -604,10 +701,100 @@ export function resolveActiveTurn(memberRow, reportRow, leaseRow, parsedState, n
   };
 }
 
-function buildMinimalReceiverStatusView(status, reportRow) {
+/**
+ * Check whether parsed `receiver_reports.state_json` satisfies C# `ReceiverReportCommand` required properties.
+ * Mirrors `JsonSerializer.Deserialize<ReceiverReportCommand>(report.StateJson, StoredStateOptions)` in `QueryService.Receivers.cs` and `ReceiverTurnControls.Read`.
+ *
+ * @param {unknown} state
+ * @returns {boolean}
+ */
+export function isValidReceiverReportState(state) {
+  if (!isPlainObject(state)) return false;
+  if (
+    readGuid(state.membership_id) === null
+    || readGuid(state.installation_id) === null
+    || readGuid(state.receiver_instance_id) === null
+    || parseTimestampMs(state.instance_started_at) === null
+    || typeof state.seq !== 'number'
+    || !Number.isInteger(state.seq)
+    || typeof state.ttl_seconds !== 'number'
+    || !Number.isInteger(state.ttl_seconds)
+  ) {
+    return false;
+  }
+
+  const receiver = state.receiver;
+  if (
+    !isPlainObject(receiver)
+    || !Object.hasOwn(receiver, 'implementation')
+    || !Object.hasOwn(receiver, 'implementation_version')
+    || !Object.hasOwn(receiver, 'profile_version')
+    || !Object.hasOwn(receiver, 'transport')
+  ) {
+    return false;
+  }
+
+  if (!isPlainObject(state.capabilities)) return false;
+  for (const cap of Object.values(state.capabilities)) {
+    if (!isPlainObject(cap) || !Object.hasOwn(cap, 'state')) {
+      return false;
+    }
+  }
+
+  if (
+    typeof state.session !== 'string'
+    || typeof state.activity !== 'string'
+    || parseTimestampMs(state.activity_since) === null
+  ) {
+    return false;
+  }
+
+  const q = state.queue;
+  if (
+    !isPlainObject(q)
+    || typeof q.queued !== 'number' || !Number.isInteger(q.queued)
+    || typeof q.in_flight !== 'number' || !Number.isInteger(q.in_flight)
+    || typeof q.waiting_user !== 'number' || !Number.isInteger(q.waiting_user)
+    || typeof q.failed !== 'number' || !Number.isInteger(q.failed)
+    || typeof q.unknown !== 'number' || !Number.isInteger(q.unknown)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+function normalizeReceiverIdentity(raw) {
+  if (!isPlainObject(raw)) return null;
+  return {
+    implementation: typeof raw.implementation === 'string' ? raw.implementation : '',
+    implementation_version: typeof raw.implementation_version === 'string' ? raw.implementation_version : '',
+    profile_id: typeof raw.profile_id === 'string' ? raw.profile_id : null,
+    profile_version: typeof raw.profile_version === 'string' ? raw.profile_version : '',
+    agent_name: typeof raw.agent_name === 'string' ? raw.agent_name : null,
+    agent_version: typeof raw.agent_version === 'string' ? raw.agent_version : null,
+    transport: typeof raw.transport === 'string' ? raw.transport : '',
+    protocol_version: typeof raw.protocol_version === 'string' ? raw.protocol_version : null,
+  };
+}
+
+function normalizeReceiverCapabilities(raw) {
+  if (!isPlainObject(raw)) return null;
+  const result = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!isPlainObject(value)) continue;
+    result[key] = {
+      state: typeof value.state === 'string' ? value.state : '',
+      reason: typeof value.reason === 'string' ? value.reason : null,
+    };
+  }
+  return result;
+}
+
+function buildMinimalReceiverStatusView(status, reportRow, { turnStop = null } = {}) {
   return {
     active_turn: null,
-    turn_stop: null,
+    turn_stop: turnStop,
     workspace: null,
     status,
     installation_id: null,
@@ -672,8 +859,8 @@ export function toReceiverStatusView({
   }
 
   const state = safeParseJson(reportRow.state_json);
-  if (!isPlainObject(state)) {
-    return buildMinimalReceiverStatusView(status, reportRow);
+  if (!isValidReceiverReportState(state)) {
+    return buildMinimalReceiverStatusView(status, reportRow, { turnStop: turnStopView });
   }
 
   const workspace = state.workspace ? normalizeWorkspaceReport(state.workspace) : null;
@@ -705,21 +892,32 @@ export function toReceiverStatusView({
   view.reported_at = readTimestamp(reportRow.reported_at);
   view.expires_at = readTimestamp(expiresAtRaw);
   view.stopped_at = stoppedAt;
-  view.receiver = isPlainObject(state.receiver) ? state.receiver : null;
-  view.capabilities = isPlainObject(state.capabilities) ? state.capabilities : null;
+  view.receiver = normalizeReceiverIdentity(state.receiver);
+  view.capabilities = normalizeReceiverCapabilities(state.capabilities);
   view.session = reportRow.session;
   view.activity = reportRow.activity;
   view.activity_since = readTimestamp(state.activity_since);
   view.waiting_interaction_ids = Array.isArray(state.waiting_interaction_ids)
     ? state.waiting_interaction_ids.map((id) => readGuid(id)).filter((id) => id !== null)
+    : state.waiting_interaction_ids === null
+      ? null
+      : [];
+  view.queue = isPlainObject(state.queue)
+    ? {
+        queued: readInt(state.queue.queued, 0),
+        in_flight: readInt(state.queue.in_flight, 0),
+        waiting_user: readInt(state.queue.waiting_user, 0),
+        failed: readInt(state.queue.failed, 0),
+        unknown: readInt(state.queue.unknown, 0),
+      }
     : null;
-  view.queue = isPlainObject(state.queue) ? state.queue : null;
   view.last_received_event_seq = state.last_received_event_seq ?? null;
   view.last_handled_event_seq = state.last_handled_event_seq ?? null;
   view.last_outcome = isPlainObject(state.last_outcome)
     ? {
-        ...state.last_outcome,
         event_id: readGuid(state.last_outcome.event_id),
+        action_id: typeof state.last_outcome.action_id === 'string' ? state.last_outcome.action_id : null,
+        outcome: typeof state.last_outcome.outcome === 'string' ? state.last_outcome.outcome : '',
         at: readTimestamp(state.last_outcome.at),
       }
     : null;
@@ -875,7 +1073,15 @@ export function toMemberStatusView(agentId, activeRuns, nowMs, options = {}) {
       rootQuality = parsedReport === null ? 'unknown' : wireMetricQuality(parsedReport.usage?.input_tokens?.quality);
       rootChildrenVisibility = parsedReport === null ? 'unknown' : wireChildrenVisibility(parsedReport.children_visibility);
       rootOverLimit = isReportOverLimit(parsedReport);
-      rootLatest = parsedReport;
+      rootLatest = parsedReport === null
+        ? null
+        : {
+            ...parsedReport,
+            ...(parsedReport.report_id !== undefined ? { report_id: readGuid(parsedReport.report_id) ?? parsedReport.report_id } : {}),
+            ...(parsedReport.run_id !== undefined ? { run_id: readGuid(parsedReport.run_id) ?? parsedReport.run_id } : {}),
+            ...(parsedReport.span_id !== undefined ? { span_id: readGuid(parsedReport.span_id) ?? parsedReport.span_id } : {}),
+            ...(parsedReport.observed_at !== undefined ? { observed_at: readTimestamp(parsedReport.observed_at) ?? parsedReport.observed_at } : {}),
+          };
     }
 
     return {
