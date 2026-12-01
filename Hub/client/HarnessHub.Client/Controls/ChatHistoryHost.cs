@@ -50,12 +50,14 @@ public sealed class ChatHistoryHost : Decorator
     private readonly LinkedList<GroupViewModel> recency = [];
     private INotifyCollectionChanged? observedGroups;
     private DispatcherOperation? ownerRefresh;
+    private DispatcherOperation? showHistory;
     private DispatcherOperation? reveal;
     private DispatcherOperation? revealNudge;
     private EventHandler? preparedFrame;
     private GroupViewModel? requestedGroup;
     private GroupViewModel? observedGroup;
     private int transitionVersion;
+    private int scrolledTransition = -1;
     private int revealNudges;
 
     public ChatHistoryHost()
@@ -72,6 +74,8 @@ public sealed class ChatHistoryHost : Decorator
                 ownerRefresh = Dispatcher.BeginInvoke(DispatcherPriority.DataBind, () =>
                 {
                     ownerRefresh = null;
+                    showHistory?.Abort();
+                    showHistory = null;
                     ShowHistory();
                 });
             }
@@ -79,6 +83,7 @@ public sealed class ChatHistoryHost : Decorator
         Loaded += (_, _) =>
         {
             ObserveGroups();
+            PrepareFor(SelectedGroup);
             ShowHistory();
         };
         LayoutUpdated += (_, _) => QueueReveal();
@@ -88,6 +93,8 @@ public sealed class ChatHistoryHost : Decorator
             ownerRefresh?.Abort();
             ownerRefresh = null;
             StopObservingGroups();
+            showHistory?.Abort();
+            showHistory = null;
             ClearCache();
             PrepareFor(null);
         };
@@ -141,7 +148,9 @@ public sealed class ChatHistoryHost : Decorator
             if (group is not null)
                 PropertyChangedEventManager.AddHandler(group, OnHistoryLoadingChanged, nameof(GroupViewModel.IsHistoryLoading));
         }
-        SetValue(IsPreparingPropertyKey, group is not null);
+        // An unloaded host must not keep the cover latched if its owner clears DataContext during
+        // window close; Loaded re-raises the cover before the first queued show.
+        SetValue(IsPreparingPropertyKey, group is not null && IsLoaded);
         InvalidateVisual();
         if (group is not null && IsLoaded)
         {
@@ -160,10 +169,16 @@ public sealed class ChatHistoryHost : Decorator
 
     private void OnHistoryLoadingChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (observedGroup?.IsHistoryLoading == true) PrepareFor(observedGroup);
+        if (observedGroup is { IsHistoryLoading: true } group
+            && ReferenceEquals(group, SelectedGroup) && ReferenceEquals(group, requestedGroup))
+            PrepareFor(group);
         InvalidateArrange();
         QueueReveal();
     }
+
+    private bool ActiveListIs(GroupViewModel group) =>
+        ActiveList is { } list && cache.TryGetValue(group, out var entry) && ReferenceEquals(entry.List, list)
+        && ReferenceEquals(list.ItemsSource, group.TimelineItems);
 
     private bool IsBindingAndLayoutReady() => IsLoaded && requestedGroup is { IsHistoryLoading: false } group &&
         ReferenceEquals(group, SelectedGroup) && cache.TryGetValue(group, out var entry) &&
@@ -291,12 +306,32 @@ public sealed class ChatHistoryHost : Decorator
     {
         var host = (ChatHistoryHost)owner;
         host.PrepareFor((GroupViewModel?)args.NewValue);
-        host.ShowHistory();
+        host.ScheduleShowHistory();
+    }
+
+    /// <summary>
+    /// The cover is already up from <see cref="PrepareFor"/>. Creating or re-attaching the native
+    /// history tree does not have to block the selection notification itself: run it at DataBind,
+    /// before the layout/render pass that reveals the covered target. A later selection aborts the
+    /// queued work, so rapid rail clicks still end on the latest conversation.
+    /// </summary>
+    private void ScheduleShowHistory()
+    {
+        showHistory?.Abort();
+        showHistory = Dispatcher.BeginInvoke(DispatcherPriority.DataBind, () =>
+        {
+            showHistory = null;
+            // Read the current selection when the queued turn runs; a later rail click has already
+            // aborted this operation, so only the latest conversation is attached.
+            ShowHistory();
+        });
     }
 
     private static void OnTemplateChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
     {
         var host = (ChatHistoryHost)owner;
+        host.showHistory?.Abort();
+        host.showHistory = null;
         host.ClearCache();
         host.PrepareFor(host.SelectedGroup);
         host.ShowHistory();
@@ -385,7 +420,11 @@ public sealed class ChatHistoryHost : Decorator
             list.DataContext = context;
             NotifyCollectionChangedEventHandler reset = (_, change) =>
             {
-                if (change.Action == NotifyCollectionChangedAction.Reset && ReferenceEquals(ActiveList, list))
+                // A delayed Reset from the outgoing list can arrive while the new selection is
+                // covered and its attach is queued at DataBind. It must not overwrite requestedGroup.
+                if (change.Action == NotifyCollectionChangedAction.Reset
+                    && ReferenceEquals(SelectedGroup, group) && ReferenceEquals(requestedGroup, group)
+                    && ActiveListIs(group))
                     PrepareFor(group);
             };
             ((INotifyCollectionChanged)list.Items).CollectionChanged += reset;
@@ -398,8 +437,17 @@ public sealed class ChatHistoryHost : Decorator
             recency.AddLast(entry.Recency);
         }
 
+        var activeChanged = !ReferenceEquals(ActiveList, entry.List);
         SetActive(entry.List);
-        ChatScroll.ScrollToEnd(entry.List);
+        // Loaded/ownerRefresh can reach ShowHistory after OnHistoryChanged already queued it.
+        // Scroll once per transition (and when the active list changes or is not at the end),
+        // instead of repeating ScrollToEnd/one more layout pass for the same attach.
+        if (activeChanged || scrolledTransition != transitionVersion
+            || !(entry.List.IsLoaded && ChatScroll.FollowsEnd(entry.List)))
+        {
+            ChatScroll.ScrollToEnd(entry.List);
+            scrolledTransition = transitionVersion;
+        }
     }
 
     private void SetActive(ListBox? list)

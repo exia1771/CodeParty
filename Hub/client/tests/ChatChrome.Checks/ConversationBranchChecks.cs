@@ -1875,7 +1875,7 @@ internal static partial class ConversationBranchChecks
 
     // ---- Fake Hub -------------------------------------------------------------------------------------------
 
-    private sealed partial class BranchHub : IDisposable
+    internal sealed partial class BranchHub : IDisposable
     {
         public readonly Guid ProjectId = Guid.NewGuid();
         public readonly Guid B1 = Guid.NewGuid(), B2 = Guid.NewGuid(), B3 = Guid.NewGuid(), B4 = Guid.NewGuid(), B5 = Guid.NewGuid();

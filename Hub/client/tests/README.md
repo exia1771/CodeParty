@@ -30,6 +30,8 @@
 
 `ChatChrome.Checks -- --switch-benchmark`使用真实ChatView与长合成正文/代码连续切换，记录首个可见帧、最大帧间隔、可见错误位置帧数及原生Document引用复用，并检查从历史返回和高于视口的末条；默认检查另含原生列表缓存的LRU/删除/宿主清理。
 
+`ChatChrome.Checks -- --real-switch-benchmark`用真实`MainWindowViewModel.OpenConversation`、`ProjectConnection`和`ChatView`驱动合成群聊/私聊、冷/热返回及快速连点，记录选择同步耗时、Dispatcher恢复、首可见帧和最大帧间隔；分支场景走真实`ConversationBranchesViewModel.RequestSwitchCommand`，并断言快速切换后内容属于最后选中的会话/分支。只使用合成数据。
+
 默认检查中的`ChatSwitchCoverChecks`验证选择前遮罩、目标历史等待、快速切换与旧完成、不同RenderingTime帧后揭罩、三套主题不透明背景和空会话/卸载。`--screenshots <绝对目录>`可导出`switch-loading.png`合成加载界面。ConversationResume另验证初始snapshot/page加载等待、失败结束与取消owner隔离。
 
 `SelectableMessages.Checks/LinkGeometryChecks`比较异步文件链接发现前后及文档脱树重挂接的实际字符坐标、字体和高度；`ChatChrome.Checks/ChatLinkSwitchChecks`比较窄/宽真实ChatView连续三次缓存返回时普通路径及代码路径的位置，防止链接确认后字距/换行偏移。

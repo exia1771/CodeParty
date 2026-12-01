@@ -19,6 +19,7 @@ internal static class ChatHistoryHostChecks
     public static void Run()
     {
         CheckSendingReceiverGrouping();
+        CheckDeferredSelectionResetRace();
         var groups = new ObservableCollection<GroupViewModel>(Enumerable.Range(0, 4).Select(CreateGroup));
         var command = new RelayCommand(() => { });
         var host = new ChatHistoryHost
@@ -92,6 +93,98 @@ internal static class ChatHistoryHostChecks
         {
             window.Close();
         }
+    }
+
+    /// <summary>
+    /// Selecting B covers synchronously but attaches at DataBind. A delayed Reset from the still
+    /// active A list must not call PrepareFor(A) in that window and pin the cover forever. Also
+    /// exercise ABA, an old list's unread projection, a stale Reset after B attached, and unload.
+    /// </summary>
+    private static void CheckDeferredSelectionResetRace()
+    {
+        var groups = new ObservableCollection<GroupViewModel>([CreateGroup(10), CreateGroup(11)]);
+        var command = new RelayCommand(() => { });
+        var host = new ChatHistoryHost
+        {
+            AvailableGroups = groups,
+            SelectedGroup = groups[0],
+            PopOutCommand = command,
+            HistoryTemplate = (DataTemplate)XamlReader.Parse("""
+                <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                    <ListBox Style="{DynamicResource ChatList}" ItemsSource="{Binding SelectedGroup.TimelineItems}" />
+                </DataTemplate>
+                """),
+        };
+        host.Resources[new DataTemplateKey(typeof(MessageItemViewModel))] = (DataTemplate)XamlReader.Parse("""
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                          xmlns:controls="clr-namespace:HarnessHub.Client.Controls;assembly=HarnessHub.Client">
+                <controls:SelectableMessage Text="{Binding Body}" />
+            </DataTemplate>
+            """);
+        var window = new Window { Content = host, Width = 520, Height = 340, ShowActivated = false, ShowInTaskbar = false };
+        try
+        {
+            window.Show();
+            WaitUntil(host, () => !host.IsPreparing && host.ActiveList is not null, "initial A history");
+            var first = host.ActiveList!;
+            first.SetValue(ChatScroll.UnseenCountProperty, 3);
+            Drain(host);
+            Assert(host.ActiveUnseenCount == 3, "initial unread projection missing");
+
+            // A is still ActiveList while B's attach waits at DataBind. A delayed Reset must not
+            // replace the requested B generation.
+            host.SelectedGroup = groups[1];
+            groups[0].ResetTimeline();
+            groups[0].Append(new MessageItemViewModel(null, "A reset while B was pending", DateTimeOffset.UtcNow));
+            Assert(host.IsPreparing, "selection did not cover before the queued attach");
+
+            WaitUntil(host, () => !host.IsPreparing, "B first visible after A reset");
+            Assert(ReferenceEquals(host.ActiveList?.ItemsSource, groups[1].TimelineItems)
+                && Find<SelectableMessage>(host.ActiveList!)?.Text == ((MessageItemViewModel)groups[1].Items[^1]).Body,
+                "stale A Reset pinned the cover or exposed the wrong history");
+            Assert(host.ActiveUnseenCount == 0, "outgoing list's unread count stayed projected after B attached");
+
+            // A Reset completing after B is attached is still not the shown conversation.
+            groups[0].ResetTimeline();
+            groups[0].Append(new MessageItemViewModel(null, "A reset after B attached", DateTimeOffset.UtcNow));
+            Drain(host);
+            Assert(!host.IsPreparing && ReferenceEquals(host.ActiveList?.ItemsSource, groups[1].TimelineItems),
+                "late A Reset replaced the attached B history");
+
+            // ABA: both directions queue a Reset before the dispatcher runs the attach.
+            host.SelectedGroup = groups[0];
+            groups[1].ResetTimeline();
+            const string abaBody = "B after ABA reset";
+            groups[1].Append(new MessageItemViewModel(null, abaBody, DateTimeOffset.UtcNow));
+            host.SelectedGroup = groups[1];
+            groups[0].ResetTimeline();
+            WaitUntil(host, () => !host.IsPreparing, "ABA final B history");
+            Assert(ReferenceEquals(host.ActiveList?.ItemsSource, groups[1].TimelineItems)
+                && Find<SelectableMessage>(host.ActiveList!)?.Text == abaBody,
+                "ABA selection exposed a stale branch of the history");
+
+            // Unloading while an attach is queued must release the cover and cached trees.
+            host.SelectedGroup = groups[0];
+            groups[1].ResetTimeline();
+            window.Content = null;
+            Drain(host);
+            Assert(!host.IsPreparing && host.ActiveList is null && host.CachedListCount == 0,
+                "unload during a queued attach retained the cover or native history");
+            Console.WriteLine("PASS: deferred selection reset race, stale unread, ABA and unload converge on the requested history");
+        }
+        finally { window.Close(); }
+    }
+
+    private static void WaitUntil(ChatHistoryHost host, Func<bool> condition, string what)
+    {
+        var until = Environment.TickCount64 + 5000;
+        while (!condition())
+        {
+            if (Environment.TickCount64 > until) throw new InvalidOperationException("Timed out waiting for " + what);
+            Drain(host);
+            Thread.Sleep(10);
+        }
+        Drain(host);
     }
 
     private static void CheckSendingReceiverGrouping()

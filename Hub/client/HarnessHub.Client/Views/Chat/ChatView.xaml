@@ -327,6 +327,24 @@
              好友的气泡带 ta 自己的身份色（左上淡彩 + 左侧色脊），一眼认人；“我”是实心渐变气泡、反白字（ScopedPalette 局部换色）。
              长消息完整显示，不折叠（2026-11-08）。同一人连续说的只接气泡。回复以缩进气泡跟在被回复的消息下面，可收起。
              不再有悬停工具条：回复、复制全部都在右键菜单里。 -->
+        <!-- 代码块只在实际存在时实例化，避免每条消息都创建一个隐藏的原生 RichTextBox。
+             此模板必须先于消息模板定义，供其 StaticResource 查找。 -->
+        <DataTemplate x:Key="CodeBlockTemplate">
+            <Border Margin="0,8,0,2" CornerRadius="10" Background="{DynamicResource Brush.Surface.Sunken}"
+                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="12,8">
+                <StackPanel>
+                    <TextBlock Text="{Binding CodeLanguage}" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="0,0,0,4" />
+                    <controls:SelectableMessage Text="{Binding CodeBlock}" AutomationProperties.Name="{loc:T Chat.0593}" FontFamily="{StaticResource Font.Code}"
+                               FontSize="12.5" LineHeight="19" Foreground="{DynamicResource Brush.Text}" FocusVisualStyle="{x:Null}" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+
+        <!-- 附件区同样延迟实例化：大多数消息没有附件，不应为每条消息解析一整套附件/网页卡 XAML。 -->
+        <DataTemplate x:Key="AttachmentGalleryTemplate">
+            <chatViews:AttachmentGallery Attachments="{Binding}" />
+        </DataTemplate>
+
         <DataTemplate DataType="{x:Type chat:MessageItemViewModel}">
             <Grid x:Name="Row" Margin="0,12,0,0" Background="Transparent"
                   Loaded="OnChatItemLoaded" DataContextChanged="OnChatItemDataContextChanged">
@@ -440,16 +458,14 @@
                                                    behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                    Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
                                         <!-- 好友发来的图片 / 文件（2026-11-10 一期 R5）：图片 5 个一批的小方块网格，文件为限高列表；悬停不再弹信息 -->
-                                        <chatViews:AttachmentGallery Attachments="{Binding Attachments}" Visibility="{Binding HasAttachments, Converter={StaticResource VisibleWhen}}" />
-                                        <Border Margin="0,8,0,2" CornerRadius="10" Background="{DynamicResource Brush.Surface.Sunken}"
-                                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
-                                                Padding="12,8" Visibility="{Binding HasCode, Converter={StaticResource VisibleWhen}}">
-                                            <StackPanel>
-                                                <TextBlock Text="{Binding CodeLanguage}" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                                <controls:SelectableMessage x:Name="Code" Text="{Binding CodeBlock}" AutomationProperties.Name="{loc:T Chat.0593}" FontFamily="{StaticResource Font.Code}"
-                                                           FontSize="12.5" LineHeight="19" Foreground="{DynamicResource Brush.Text}" FocusVisualStyle="{x:Null}" />
-                                            </StackPanel>
-                                        </Border>
+                                        <ContentControl Content="{Binding Attachments}" ContentTemplate="{StaticResource AttachmentGalleryTemplate}"
+                                                        HorizontalContentAlignment="Stretch"
+                                                        Visibility="{Binding HasAttachments, Converter={StaticResource VisibleWhen}}" />
+                                        <!-- 代码块模板延迟实例化：没有代码的消息不创建一个隐藏的 RichTextBox。
+                                             折叠的 ContentControl 不参与 measure，模板内容不会生成。 -->
+                                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CodeBlockTemplate}"
+                                                        HorizontalContentAlignment="Stretch"
+                                                        Visibility="{Binding HasCode, Converter={StaticResource VisibleWhen}}" />
                                     </StackPanel>
                             </StackPanel>
                         </Grid>

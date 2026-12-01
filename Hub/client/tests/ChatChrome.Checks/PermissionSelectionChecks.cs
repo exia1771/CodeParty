@@ -102,7 +102,7 @@ internal static partial class ConversationBranchChecks
         Assert(menu.Items.OfType<MenuItem>().Count(item => item.IsChecked) == 1, "permission menu highlighted multiple common settings");
     }
 
-    private sealed partial class BranchHub
+    internal sealed partial class BranchHub
     {
         public TaskCompletionSource<bool>? HoldNativePermission;
 

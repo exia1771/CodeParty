@@ -91,7 +91,7 @@ internal static partial class ConversationBranchChecks
         Console.WriteLine("PASS: all-member window removes the selected group member with confirmation, errors and refresh");
     }
 
-    private sealed partial class BranchHub
+    internal sealed partial class BranchHub
     {
         public readonly List<(Guid Project, Guid Agent)> MemberRemovalCalls = [];
         public readonly List<(Guid Project, Guid Agent, bool Granted)> MemberAccessCalls = [];
