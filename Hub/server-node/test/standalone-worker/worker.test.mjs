@@ -844,6 +844,67 @@ test('standalone worker reads seeded tenant data, enforces identity/sessions, re
     assert.equal(missingConnectorsTeam.status, 404);
     assert.equal(json(missingConnectorsTeam.text).error.code, 'NOT_FOUND');
 
+    // 9. queries/GetSnapshotAsync(System.Guid) reads snapshot state, capability trims, and 404 for unknown project.
+    const snapshotLegacy = await postRpc('queries', 'GetSnapshotAsync(System.Guid)', [seeded.projectId]);
+    assert.equal(snapshotLegacy.status, 200);
+    const snapshotLegacyBody = json(snapshotLegacy.text);
+    assert.equal(snapshotLegacyBody.project.project_id, seeded.projectId);
+    assert.equal(snapshotLegacyBody.project.name, 'Blue Group');
+    assert.equal(Object.hasOwn(snapshotLegacyBody.project, 'receivers_locked'), false);
+    assert.equal(
+      snapshotLegacyBody.members.some((item) => item.agent_id === seeded.agentId && item.name === 'Alice'),
+      true,
+    );
+    assert.equal(
+      snapshotLegacyBody.tasks.some((item) => item.task_id === seeded.taskId && item.title === 'Blue Task'),
+      true,
+    );
+    assert.equal(
+      snapshotLegacyBody.recent_messages.some((item) => item.message_id === seeded.firstMessageId),
+      true,
+    );
+    assert.equal(
+      snapshotLegacy.text.includes('"byte_size":9007199254740993'),
+      true,
+      'snapshot recent attachment byte_size must preserve exact integer token',
+    );
+    assert.equal(
+      Object.hasOwn(snapshotLegacyBody.members[0].quota.sources[0].snapshot.meters[0], 'label_key'),
+      false,
+    );
+    assert.equal(Array.isArray(snapshotLegacyBody.active_runs), true);
+    assert.equal(Array.isArray(snapshotLegacyBody.active_receiver_turns), true);
+    assert.equal(snapshotLegacyBody.usage.scope, 'project');
+    assert.equal(snapshotLegacyBody.usage.scope_id, seeded.projectId);
+    assert.equal(typeof snapshotLegacyBody.event_cursor, 'number');
+
+    const snapshotModern = await pinnedRequest({
+      address,
+      agent,
+      internalKey: workerKey,
+      requestPath: '/desktop/v1/rpc/queries',
+      method: 'POST',
+      headers: {
+        ...sessionHeaders,
+        [DESKTOP_CONSTANTS.ReceiverGroupWorkflowsHeader]: DESKTOP_CONSTANTS.Version,
+        [DESKTOP_CONSTANTS.ConversationFeaturesHeader]: '1',
+        [DESKTOP_CONSTANTS.ReceiverDisplayMetadataHeader]: DESKTOP_CONSTANTS.Version,
+        'Content-Type': 'application/json',
+      },
+      body: rpcBody('GetSnapshotAsync(System.Guid)', [seeded.projectId]),
+    });
+    assert.equal(snapshotModern.status, 200);
+    const snapshotModernBody = json(snapshotModern.text);
+    assert.equal(
+      snapshotModernBody.members[0].quota.sources[0].snapshot.meters[0].label_key,
+      'weekly',
+    );
+    assert.equal(Object.hasOwn(snapshotModernBody.project, 'receivers_locked'), false);
+
+    const missingSnapshot = await postRpc('queries', 'GetSnapshotAsync(System.Guid)', [crypto.randomUUID()]);
+    assert.equal(missingSnapshot.status, 404);
+    assert.equal(json(missingSnapshot.text).error.code, 'NOT_FOUND');
+
     // Allowlisted-but-unmigrated method stays explicitly unsupported (no silent handler).
     const unsupported = await postRpc(
       'queries',
