@@ -3,6 +3,7 @@
  * `HarnessHub.Contracts` (`HarnessJson` DefaultIgnoreCondition.Never +
  * property-level WhenWritingNull / WhenWritingDefault) and `Projections.cs`.
  */
+import { Fail } from '../../contracts/errors.mjs';
 import {
   compareOrdinal,
   compareTimestampsAsc,
@@ -173,27 +174,70 @@ export function resolveRouteBaseBranchId(memberRow, projectRow) {
     ?? readGuid(projectRow.active_branch_id);
 }
 
+const EXTENSION_SELECTION_ALLOWED_KEYS = new Set([
+  'definition_versions',
+  'catalog_version',
+  'extension_ids',
+]);
+
 /**
  * Normalize stored `ReceiverExtensionSelection` JSON for `WorkspaceView.extensions`.
+ * Mirrors C# `ReceiverModelSettingsRules.Read<ReceiverExtensionSelection>` (`HarnessJson.Options`
+ * with `UnmappedMemberHandling.Disallow`) and Desktop RPC `422 VALIDATION_ERROR` mapping.
  *
  * @param {unknown} rawJson
  * @returns {Record<string, unknown> | null}
  */
 function normalizeExtensionSelection(rawJson) {
-  const parsed = isPlainObject(rawJson) ? rawJson : safeParseJson(rawJson);
-  if (!isPlainObject(parsed)) return null;
+  if (rawJson === null || rawJson === undefined) return null;
+
+  let parsed = rawJson;
+  if (typeof rawJson === 'string') {
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      throw Fail.validation('The request body is not valid contract JSON.');
+    }
+  }
+  if (parsed === null) return null;
+  if (!isPlainObject(parsed)) {
+    throw Fail.validation('The request body is not valid contract JSON.');
+  }
+
+  for (const key of Object.keys(parsed)) {
+    if (!EXTENSION_SELECTION_ALLOWED_KEYS.has(key)) {
+      throw Fail.validation('The request body is not valid contract JSON.');
+    }
+  }
+
+  if (typeof parsed.catalog_version !== 'string' || !Array.isArray(parsed.extension_ids)) {
+    throw Fail.validation('The request body is not valid contract JSON.');
+  }
+  const extensionIds = [];
+  for (const id of parsed.extension_ids) {
+    if (typeof id !== 'string') {
+      throw Fail.validation('The request body is not valid contract JSON.');
+    }
+    extensionIds.push(id);
+  }
+
   const view = {};
-  if (isPlainObject(parsed.definition_versions)) {
+  if (Object.hasOwn(parsed, 'definition_versions') && parsed.definition_versions !== null) {
+    if (!isPlainObject(parsed.definition_versions)) {
+      throw Fail.validation('The request body is not valid contract JSON.');
+    }
     const definitionVersions = {};
     for (const [key, value] of Object.entries(parsed.definition_versions)) {
-      if (typeof value === 'string') {
-        definitionVersions[key] = value;
+      if (typeof value !== 'string') {
+        throw Fail.validation('The request body is not valid contract JSON.');
       }
+      definitionVersions[key] = value;
     }
     view.definition_versions = definitionVersions;
   }
-  view.catalog_version = typeof parsed.catalog_version === 'string' ? parsed.catalog_version : '';
-  view.extension_ids = Array.isArray(parsed.extension_ids) ? parsed.extension_ids.filter((id) => typeof id === 'string') : [];
+
+  view.catalog_version = parsed.catalog_version;
+  view.extension_ids = extensionIds;
   return view;
 }
 

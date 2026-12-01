@@ -28,6 +28,7 @@ import {
   createCsharpInitializedSeededScenario,
   createEdgeCasesScenario,
   createHistoricalUpgradedScenario,
+  createLegacyRowControlScenario,
   createMembersAndStatusScenario,
 } from './parity-scenarios.mjs';
 
@@ -37,10 +38,11 @@ test('C# and Node produce identical outputs across all 5 queries, principals, ca
     const coreScenario = await createCoreProjectsScenario(tempRoot);
     const membersScenario = await createMembersAndStatusScenario(tempRoot);
     const edgeScenario = await createEdgeCasesScenario(tempRoot);
+    const legacyRowsScenario = await createLegacyRowControlScenario(tempRoot);
     const csharpInitScenario = createCsharpInitializedSeededScenario(tempRoot, (initSpec) => runCsharpBatch([initSpec]));
     const histUpgradedScenario = await createHistoricalUpgradedScenario(tempRoot);
 
-    const scenarios = [coreScenario, membersScenario, edgeScenario, csharpInitScenario, histUpgradedScenario];
+    const scenarios = [coreScenario, membersScenario, edgeScenario, legacyRowsScenario, csharpInitScenario, histUpgradedScenario];
     const csBatch = runCsharpBatch(scenarios);
     const csByScenario = new Map(csBatch.scenarios.map((s) => [s.id, s]));
 
@@ -53,6 +55,50 @@ test('C# and Node produce identical outputs across all 5 queries, principals, ca
       for (const callSpec of scenario.calls) {
         await t.test(`${scenario.id} :: ${callSpec.id}`, () => {
           assertParityCallMatch(callSpec, csByCall.get(callSpec.id), nodeByCall.get(callSpec.id));
+        });
+      }
+
+      if (scenario.id === 'scenario-legacy-rows') {
+        await t.test('scenario-legacy-rows :: extra revision/updated_at return 422 VALIDATION_ERROR on Desktop RPC while direct service throws C# JsonException vs Node BusinessError, and missing installation_id minimizes Receiver cleanly', async () => {
+          for (const failId of ['legacy.ext_revision.desktop_modern', 'legacy.ext_revision.branch_desktop', 'legacy.ext_updated_at.desktop_modern']) {
+            assert.equal(nodeByCall.get(failId).status, 422);
+            assert.equal(nodeByCall.get(failId).error_code, 'VALIDATION_ERROR');
+            assert.equal(csByCall.get(failId).status, 422);
+            assert.equal(csByCall.get(failId).error_code, 'VALIDATION_ERROR');
+          }
+
+          const missingAlice = nodeByCall.get('legacy.missing_installation_id.desktop_modern').body.members[0];
+          assert.equal(Object.hasOwn(missingAlice.workspace.extensions, 'revision'), false);
+          assert.deepEqual(missingAlice.workspace.extensions.definition_versions, { 'mcp.git': '1'.repeat(64) });
+          assert.equal(missingAlice.receiver.installation_id, null);
+          assert.equal(missingAlice.receiver.session, 'ready');
+          assert.equal(missingAlice.receiver.queue, null);
+          assert.equal(missingAlice.receiver.turn_stop.can_resume, false);
+
+          const serviceOnlyScenario = {
+            id: 'scenario-legacy-rows-service-err',
+            db_path: legacyRowsScenario.db_path,
+            now_iso: legacyRowsScenario.now_iso,
+            admin_principal_id: legacyRowsScenario.admin_principal_id,
+            initialize_csharp_db: false,
+            calls: [{
+              id: 'legacy.ext_revision.direct_service',
+              mode: 'service_call',
+              service: 'queries',
+              method: 'GetMembersAsync(System.Guid)',
+              arguments: [legacyRowsScenario.meta.projRev],
+              principal: { kind: 'admin' },
+            }],
+          };
+          assert.throws(
+            () => runCsharpBatch([serviceOnlyScenario]),
+            (err) => err instanceof CsharpParityHarnessError
+              && err.category === 'runner_execution'
+              && err.details?.exceptionType === 'System.Text.Json.JsonException',
+          );
+          const nodeDirect = await runNodeScenario(serviceOnlyScenario);
+          assert.equal(nodeDirect.calls[0].status, 422);
+          assert.equal(nodeDirect.calls[0].error_code, 'VALIDATION_ERROR');
         });
       }
 

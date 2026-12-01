@@ -33,15 +33,18 @@ Isolated temporary directories (`os.tmpdir()`) are created per scenario and clea
    - `workspace.requested_path`: `receivers_locked = 1` with `session_workspace_override` vs `initial_receiver_workspace`, and unlocked URL `repository` yielding `null`.
    - Non-UTC `+08:00` timestamps in JSON payloads (`state_json.last_outcome.at`, `receiver_quota_states.snapshot_json`, `receiver_runtime_snapshots.runtime_json`, `receiver_reports.runtime_json` `turn.started_at`/`turn.ended_at`/`tools.active.since`, and `telemetry_reports.report_json` `observed_at` + `extensions` map + `Root` & `SubAgent` spans).
    - Empty archived project list.
-4. `scenario-csharp-init` & `scenario-hist-upgraded`:
+4. `scenario-legacy-rows`:
+   - `extension_selection_json` with legacy extra `revision: 4` or `updated_at`: verifies both C# and Node return HTTP `422 VALIDATION_ERROR` on Desktop RPC (`GetMembersAsync`, `GetBranchMembersAsync`), allow foreign connectors (`canSeeWorkspace = false`) with HTTP `200`, and fail closed on direct service calls (C# throws `JsonException`, Node throws `BusinessError` `422 VALIDATION_ERROR`).
+   - `state_json` missing only `installation_id` alongside complete `definition_versions`: verifies both C# and Node return minimal `ReceiverStatusView` (`installation_id: null`, `queue: null`, `session: 'ready'`) while preserving `turn_stop` (`can_resume = false`).
+5. `scenario-csharp-init` & `scenario-hist-upgraded`:
    - C# `StorageInitializer`-created DB queried by Node, and checkpoint `011_AddTeamRoles` DB upgraded via Node `WorkerStorageRuntime` and queried identically by C#.
-5. Un-upgraded `001_InitialCreate` and `011_AddTeamRoles` check (Node-only):
+6. Un-upgraded `001_InitialCreate` and `011_AddTeamRoles` check (Node-only):
    - Verifies Node graceful column/table fallback on un-upgraded historical schemas before EF Core migration.
 
 ## Fixes Applied to `src/queries/projects/` (plus Legacy Fixture Evidence in `test/project-queries/`)
 
 - `src/queries/projects/views.mjs`:
-  - `normalizeExtensionSelection`: emit `{ definition_versions?, catalog_version, extension_ids }` without legacy synthetic `revision` / `updated_at` fields (real C# `ReceiverModelSettingsRules.Read<ReceiverExtensionSelection>` throws `JsonException` on `revision`).
+  - `normalizeExtensionSelection`: enforce strict `ReceiverExtensionSelection` contract validation (`{ definition_versions?, catalog_version, extension_ids }` only; unmapped keys such as legacy `revision`/`updated_at`, invalid JSON, or wrong field types throw `Fail.validation` -> Desktop RPC `422 VALIDATION_ERROR`, matching C# `ReceiverModelSettingsRules.Read` + `ApiResults.RunAsync`).
   - `normalizeExtensionReport`, `normalizePermissionChange`, pending `permission_change`: emit nullable `error_code` / `permission_mode` as `null` matching `HarnessJson` (`DefaultIgnoreCondition.Never`).
   - `isValidReceiverReportState`: enforce all 12 `required` properties of C# `ReceiverReportCommand` (matching `JsonSerializer.Deserialize<ReceiverReportCommand>(report.StateJson, StoredStateOptions)`) across `toReceiverStatusView`, `resolveActiveTurn`, and `canResumeInterruptedTurn`; preserve `turn_stop` on minimal fallback for authorized callers matching C# `AttachReceivers`.
   - `toReceiverStatusView`: normalize `ReceiverIdentity`, `ReceiverCapability`, `waiting_interaction_ids` default `[]`, `last_outcome.action_id` (`null`), and `queue` counts.
@@ -59,3 +62,4 @@ Isolated temporary directories (`os.tmpdir()`) are created per scenario and clea
 - **`helpers.mjs` default `active_branch_id = ''`**: When callers of `seedProject` rely on `''` instead of `EMPTY_GUID` or a branch GUID (such as `dm` / `archived` rows if `EMPTY_GUID` is not passed), C# EF Core `GuidToStringConverter` rejects `''` whereas Node treats `''` as `null`.
 - **Un-upgraded pre-migration SQLite**: Node degrades gracefully on un-upgraded `001` / `011` schemas; C# EF Core requires running `MigrateAsync()` first.
 - **SQL timestamp column encoding**: C# EF Core `UtcTimestampConverter.Parse` requires canonical UTC `'...Z'` text on SQLite timestamp columns, whereas JSON payload fields (`runtime_json`, `snapshot_json`, `state_json`, `report_json`) accept `+08:00` offsets via `HarnessJson` and both C# and Node normalize them to UTC `'...Z'`.
+- **Direct `service_call` error type on corrupt/extra `extension_selection_json`**: C# `IQueryService` lets `System.Text.Json.JsonException` escape unhandled before `ApiResults.RunAsync` maps it to Desktop RPC `422 VALIDATION_ERROR`; Node throws `BusinessError` (`422 VALIDATION_ERROR`) directly in `normalizeExtensionSelection`, yielding identical `422 VALIDATION_ERROR` on Desktop RPC while also failing closed in direct service calls.

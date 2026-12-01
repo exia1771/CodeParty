@@ -1953,3 +1953,162 @@ export async function createEdgeCasesScenario(rootTempDir) {
     ],
   };
 }
+
+export async function createLegacyRowControlScenario(rootTempDir) {
+  const dataDir = path.join(rootTempDir, 'scenario-legacy-rows');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const nowIso = '2026-02-01T10:02:00.000Z';
+
+  const runtime = new WorkerStorageRuntime({
+    dataDir,
+    tenantId: crypto.randomUUID(),
+    ...createIsolatedStorageOptions(),
+  });
+  await runtime.start();
+
+  const ids = await runtime.withWrite((db) => {
+    const teamId = seedTeam(db, { name: 'Legacy Row Control Team' });
+    const agentAlice = seedAgent(db, { team_id: teamId, name: 'alice' });
+    const agentForeign = seedAgent(db, { team_id: teamId, name: 'bob' });
+    const connAlice = seedConnector(db, { agent_id: agentAlice, last_seen_at: nowIso });
+    const connForeign = seedConnector(db, { agent_id: agentForeign, last_seen_at: nowIso });
+
+    const projRev = seedProject(db, { team_id: teamId, name: 'Legacy Ext Revision' });
+    const branchRev = seedConversationBranch(db, { project_id: projRev, ordinal: 1 });
+    db.prepare('UPDATE projects SET active_branch_id = ?, branch_revision = 1 WHERE id = ?').run(branchRev, projRev);
+
+    const projUpdated = seedProject(db, { team_id: teamId, name: 'Legacy Ext UpdatedAt' });
+    const branchUpdated = seedConversationBranch(db, { project_id: projUpdated, ordinal: 1 });
+    db.prepare('UPDATE projects SET active_branch_id = ?, branch_revision = 1 WHERE id = ?').run(branchUpdated, projUpdated);
+
+    const projMissingInstall = seedProject(db, { team_id: teamId, name: 'Missing Installation Id' });
+    const branchMissingInstall = seedConversationBranch(db, { project_id: projMissingInstall, ordinal: 1 });
+    db.prepare('UPDATE projects SET active_branch_id = ?, branch_revision = 1 WHERE id = ?').run(branchMissingInstall, projMissingInstall);
+
+    db.prepare('UPDATE connectors SET project_allowlist_json = ? WHERE id IN (?, ?)').run(
+      JSON.stringify([projRev, projUpdated, projMissingInstall]),
+      connAlice,
+      connForeign,
+    );
+
+    // 1. Legacy extra `revision: 4` on extension_selection_json (other fields valid)
+    seedProjectMember(db, {
+      project_id: projRev,
+      agent_id: agentAlice,
+      participation_connector_id: connAlice,
+      extension_selection_json: JSON.stringify({
+        revision: 4,
+        catalog_version: 'c'.repeat(64),
+        extension_ids: ['mcp.git'],
+        definition_versions: { 'mcp.git': 'd'.repeat(64) },
+      }),
+    });
+    seedProjectMember(db, { project_id: projRev, agent_id: agentForeign, participation_connector_id: null });
+
+    // 2. Legacy extra `updated_at` on extension_selection_json (no `revision`)
+    seedProjectMember(db, {
+      project_id: projUpdated,
+      agent_id: agentAlice,
+      participation_connector_id: connAlice,
+      extension_selection_json: JSON.stringify({
+        catalog_version: 'e'.repeat(64),
+        extension_ids: ['mcp.git'],
+        updated_at: '2026-02-01T09:00:00.000Z',
+      }),
+    });
+
+    // 3. Valid `extension_selection_json` with `definition_versions`, plus `state_json` missing only `installation_id`
+    const reqMissing = crypto.randomUUID();
+    const installMissing = crypto.randomUUID();
+    const instMissing = crypto.randomUUID();
+    const midMissing = seedProjectMember(db, {
+      project_id: projMissingInstall,
+      agent_id: agentAlice,
+      participation_connector_id: connAlice,
+      session_generation: 1,
+      session_request_id: reqMissing,
+      session_mode: 'resume',
+      extension_selection_json: JSON.stringify({
+        catalog_version: 'f'.repeat(64),
+        extension_ids: ['mcp.git'],
+        definition_versions: { 'mcp.git': '1'.repeat(64) },
+      }),
+    });
+    db.prepare(
+      'INSERT INTO receiver_leases (connector_id, installation_id, receiver_instance_id, instance_started_at, max_seq, lease_expires_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(connAlice, installMissing, instMissing, '2026-02-01T09:40:00.000Z', 1, '2026-02-01T10:05:00.000Z', '2026-02-01T10:01:00.000Z');
+    const missingInstallState = buildValidReceiverReportState({
+      membershipId: midMissing,
+      installationId: installMissing,
+      receiverInstanceId: instMissing,
+      session: 'ready',
+      activity: 'idle',
+    });
+    delete missingInstallState.installation_id;
+    db.prepare(
+      'INSERT INTO receiver_reports (id, project_id, agent_id, membership_id, connector_id, installation_id, receiver_instance_id, instance_started_at, seq, session, activity, state_json, reported_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      crypto.randomUUID(),
+      projMissingInstall,
+      agentAlice,
+      midMissing,
+      connAlice,
+      installMissing,
+      instMissing,
+      '2026-02-01T09:40:00.000Z',
+      1,
+      'ready',
+      'idle',
+      JSON.stringify(missingInstallState),
+      '2026-02-01T09:58:00.000Z',
+      '2026-02-01T10:05:00.000Z',
+    );
+    db.prepare(
+      'INSERT INTO receiver_turn_stops (request_id, project_id, membership_id, connector_id, receiver_instance_id, generation, execution_id, action_id, state, requested_at, completed_at, branch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      crypto.randomUUID(),
+      projMissingInstall,
+      midMissing,
+      connAlice,
+      instMissing,
+      1,
+      crypto.randomUUID(),
+      `e${crypto.randomUUID().replaceAll('-', '')}`,
+      'interrupted',
+      '2026-02-01T09:57:00.000Z',
+      '2026-02-01T09:57:05.000Z',
+      null,
+    );
+
+    return { teamId, agentForeign, connForeign, projRev, branchRev, projUpdated, projMissingInstall };
+  });
+
+  await runtime.close();
+
+  const foreignConnPrincipal = {
+    kind: 'connector',
+    principal_id: ids.connForeign,
+    team_id: ids.teamId,
+    agent_id: ids.agentForeign,
+    connector_id: ids.connForeign,
+    allowed_project_ids: [ids.projRev],
+    permissions: ['messages.send'],
+  };
+
+  return {
+    id: 'scenario-legacy-rows',
+    db_path: path.join(dataDir, 'harnesshub.db'),
+    now_iso: nowIso,
+    admin_principal_id: 'desktop-admin',
+    initialize_csharp_db: false,
+    meta: { projRev: ids.projRev },
+    calls: [
+      { id: 'legacy.ext_revision.desktop_modern', mode: 'desktop_rpc', service: 'queries', method: 'GetMembersAsync(System.Guid)', arguments: [ids.projRev], headers: ALL_CAPABILITY_HEADERS },
+      { id: 'legacy.ext_revision.branch_desktop', mode: 'desktop_rpc', service: 'queries', method: 'GetBranchMembersAsync(System.Guid,System.Guid)', arguments: [ids.projRev, ids.branchRev], headers: ALL_CAPABILITY_HEADERS },
+      { id: 'legacy.ext_revision.foreign_conn_ok', mode: 'service_call', service: 'queries', method: 'GetMembersAsync(System.Guid)', arguments: [ids.projRev], principal: foreignConnPrincipal },
+      { id: 'legacy.ext_updated_at.desktop_modern', mode: 'desktop_rpc', service: 'queries', method: 'GetMembersAsync(System.Guid)', arguments: [ids.projUpdated], headers: ALL_CAPABILITY_HEADERS },
+      { id: 'legacy.missing_installation_id.service', mode: 'service_call', service: 'queries', method: 'GetMembersAsync(System.Guid)', arguments: [ids.projMissingInstall], principal: { kind: 'admin' } },
+      { id: 'legacy.missing_installation_id.desktop_modern', mode: 'desktop_rpc', service: 'queries', method: 'GetMembersAsync(System.Guid)', arguments: [ids.projMissingInstall], headers: ALL_CAPABILITY_HEADERS },
+    ],
+  };
+}
