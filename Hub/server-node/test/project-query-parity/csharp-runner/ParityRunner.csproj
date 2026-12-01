@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../../server/HarnessHub.Application/HarnessHub.Application.csproj" />
+    <ProjectReference Include="../../../../server/HarnessHub.Infrastructure/HarnessHub.Infrastructure.csproj" />
+    <ProjectReference Include="../../../../server/HarnessHub.Transports/HarnessHub.Transports.csproj" />
+    <ProjectReference Include="../../../../shared/HarnessHub.Contracts/HarnessHub.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>
