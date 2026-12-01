@@ -24,7 +24,7 @@ const { active_runs, usage, active_receiver_turns } = await buildSnapshotRuntime
   project, // 已加载的 projects 行（id/name/team_id/conversation_kind/group_project_id/root_task_id）
   nowMs,
   principal,
-  telemetry: { staleSeconds: 30, unavailableSeconds: 90 }, // 可选
+  telemetry: { staleSeconds: 30, unavailableSeconds: 90 }, // 可选；也接受 telemetryStaleSeconds/telemetryUnavailableSeconds
   env, // 可选：platform/hostName/pathExists/localDirectoryMissing
 });
 ```

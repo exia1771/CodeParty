@@ -118,10 +118,19 @@ export function computeFreshness(runState, receivedAt, nowMs, telemetry = DEFAUL
   if (isFinalRunState(runState)) return 'final';
   const receivedMs = typeof receivedAt === 'number' ? receivedAt : Date.parse(receivedAt ?? '');
   if (!Number.isFinite(receivedMs)) return 'unknown';
-  const staleSeconds = Math.max(1, readInt(telemetry?.staleSeconds, DEFAULT_TELEMETRY.staleSeconds));
+  const staleSeconds = Math.max(
+    1,
+    readInt(
+      telemetry?.staleSeconds ?? telemetry?.telemetryStaleSeconds,
+      DEFAULT_TELEMETRY.staleSeconds,
+    ),
+  );
   const unavailableSeconds = Math.max(
     1,
-    readInt(telemetry?.unavailableSeconds, DEFAULT_TELEMETRY.unavailableSeconds),
+    readInt(
+      telemetry?.unavailableSeconds ?? telemetry?.telemetryUnavailableSeconds,
+      DEFAULT_TELEMETRY.unavailableSeconds,
+    ),
   );
   const ageMs = nowMs - receivedMs;
   if (ageMs <= staleSeconds * 1000) return 'current';

@@ -423,6 +423,52 @@ test('buildActiveRuns/buildProjectUsage accept the same open db and expose C#-sh
   });
 });
 
+test('buildActiveRuns accepts both telemetry threshold namings', async () => {
+  await withStorageRuntime(async ({ runtime }) => {
+    const seeded = await runtime.withWrite((db) => {
+      const teamId = seedTeam(db, { name: 'Freshness Team' });
+      const agentId = seedAgent(db, { team_id: teamId, name: 'Freshness Agent' });
+      const connectorId = seedConnector(db, { agent_id: agentId });
+      const projectId = seedProject(db, { team_id: teamId, name: 'Freshness Group' });
+      const branchId = seedConversationBranch(db, { project_id: projectId, ordinal: 1 });
+      db.prepare('UPDATE projects SET active_branch_id = ? WHERE id = ?').run(branchId, projectId);
+      const taskId = seedTask(db, { project_id: projectId, title: 'Freshness task', state: 'Running' });
+      const runId = seedRun(db, {
+        task_id: taskId,
+        agent_id: agentId,
+        reporter_connector_id: connectorId,
+        execution_state: 'Running',
+        started_at: '2026-02-01T09:50:00.000Z',
+      });
+      const spanId = crypto.randomUUID();
+      // Age is 40s at NOW_MS: default stale threshold (30s) => stale.
+      seedExecutionSpanAndReport(db, {
+        run_id: runId,
+        span_id: spanId,
+        kind: 'Root',
+        report: runtimeReport({ runId, spanId, input: 1, output: 1, costAmount: '0.001' }),
+        received_at: '2026-02-01T09:59:20.000Z',
+      });
+      return { projectId };
+    });
+
+    await runtime.withRead((db) => {
+      const camel = buildActiveRuns(db, seeded.projectId, NOW_MS, {
+        telemetryStaleSeconds: 45,
+        telemetryUnavailableSeconds: 120,
+      });
+      assert.equal(camel[0].root.freshness, 'current');
+      const short = buildActiveRuns(db, seeded.projectId, NOW_MS, {
+        staleSeconds: 45,
+        unavailableSeconds: 120,
+      });
+      assert.equal(short[0].root.freshness, 'current');
+      const defaults = buildActiveRuns(db, seeded.projectId, NOW_MS);
+      assert.equal(defaults[0].root.freshness, 'stale');
+    });
+  });
+});
+
 test('buildSnapshotRuntime degrades old/partial schemas to empty runs, unknown usage, and no receivers', async () => {
   const db = new DatabaseSync(':memory:');
   try {
