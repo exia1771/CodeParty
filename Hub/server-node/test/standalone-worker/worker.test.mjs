@@ -41,6 +41,7 @@ import {
   seedRun,
   seedTask,
   seedTeam,
+  seedTeamRole,
 } from '../project-queries/helpers.mjs';
 
 const workerScript = fileURLToPath(new URL('../../src/standalone/worker.mjs', import.meta.url));
@@ -193,8 +194,67 @@ async function stopChild(child) {
 async function seedTenantDatabase(runtime) {
   return runtime.withWrite((db) => {
     const teamId = seedTeam(db, { name: 'Blue Team', user_call_name: 'Captain' });
-    const agentId = seedAgent(db, { team_id: teamId, name: 'Alice' });
-    const connectorId = seedConnector(db, { agent_id: agentId, harness_name: 'codex' });
+    seedTeamRole(db, {
+      team_id: teamId,
+      role_key: 'developer',
+      display_name: '开发者',
+      permissions: '["messages.send"]',
+    });
+    const agentId = seedAgent(db, {
+      team_id: teamId,
+      name: 'Alice',
+      role: 'developer',
+      show_thoughts: 0,
+    });
+    const secondAgentId = seedAgent(db, {
+      team_id: teamId,
+      name: 'Bob',
+      role: 'developer',
+      show_thoughts: 1,
+    });
+    const connectorId = seedConnector(db, {
+      agent_id: agentId,
+      harness_name: 'codex',
+      last_seen_at: '2026-01-01T00:05:00.000Z',
+    });
+    db.prepare(
+      'INSERT INTO receiver_cost_scopes (connector_id, scope_id, agent_id, revision, estimate_json, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(
+      connectorId,
+      'a'.repeat(64),
+      agentId,
+      1,
+      JSON.stringify({
+        amounts: [{ currency: 'USD', amount: '1.25' }],
+        quality: 'estimated',
+        completeness: 'partial',
+        source: 'receiver.configured_prices',
+      }),
+      '2026-01-01T00:04:00.000Z',
+    );
+    db.prepare(
+      'INSERT INTO receiver_quota_states (connector_id, agent_id, observed_at, snapshot_json, received_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(
+      connectorId,
+      agentId,
+      '2026-01-01T00:05:00.000Z',
+      JSON.stringify({
+        observed_at: '2026-01-01T00:05:00.000Z',
+        meters: [
+          {
+            id: 'weekly',
+            label: 'Weekly',
+            kind: 'window',
+            unit: 'percent',
+            remaining: '80',
+            quality: 'reported',
+            label_key: 'weekly',
+            label_subject: 'codex',
+          },
+        ],
+      }),
+      '2026-01-01T00:05:00.000Z',
+    );
 
     const projectId = seedProject(db, {
       team_id: teamId,
@@ -307,6 +367,8 @@ async function seedTenantDatabase(runtime) {
     return {
       teamId,
       agentId,
+      secondAgentId,
+      connectorId,
       projectId,
       branchId,
       archivedProjectId,
@@ -668,6 +730,49 @@ test('standalone worker reads seeded tenant data, enforces identity/sessions, re
       true,
       'large attachment byte_size must stay an exact JSON integer token',
     );
+
+    // 7. admin/GetTeamAgentsAsync(System.Guid) reads the non-empty team friend list and enforces display metadata gating.
+    const teamAgentsLegacy = await postRpc('admin', 'GetTeamAgentsAsync(System.Guid)', [seeded.teamId]);
+    assert.equal(teamAgentsLegacy.status, 200);
+    const teamAgentsLegacyBody = json(teamAgentsLegacy.text);
+    assert.deepEqual(
+      teamAgentsLegacyBody.agents.map((item) => item.name),
+      ['Alice', 'Bob'],
+    );
+    const aliceTeamAgent = teamAgentsLegacyBody.agents[0];
+    assert.equal(aliceTeamAgent.agent_id, seeded.agentId);
+    assert.equal(aliceTeamAgent.team_id, seeded.teamId);
+    assert.equal(aliceTeamAgent.role, 'developer');
+    assert.equal(aliceTeamAgent.role_display_name, '开发者');
+    assert.equal(aliceTeamAgent.show_thoughts, false);
+    assert.equal(aliceTeamAgent.active_connector_count, 1);
+    assert.equal(aliceTeamAgent.connector_last_seen_at, '2026-01-01T00:05:00.000Z');
+    assert.deepEqual(aliceTeamAgent.lifetime_cost.estimate.amounts, [{ currency: 'USD', amount: '1.25' }]);
+    assert.equal(aliceTeamAgent.quota.sources.length, 1);
+    assert.equal(aliceTeamAgent.quota.sources[0].connector_id, seeded.connectorId);
+    assert.equal(Object.hasOwn(aliceTeamAgent.quota.sources[0].snapshot.meters[0], 'label_key'), false);
+
+    const teamAgentsModern = await pinnedRequest({
+      address,
+      agent,
+      internalKey: workerKey,
+      requestPath: '/desktop/v1/rpc/admin',
+      method: 'POST',
+      headers: {
+        ...sessionHeaders,
+        [DESKTOP_CONSTANTS.ReceiverDisplayMetadataHeader]: DESKTOP_CONSTANTS.Version,
+        'Content-Type': 'application/json',
+      },
+      body: rpcBody('GetTeamAgentsAsync(System.Guid)', [seeded.teamId]),
+    });
+    assert.equal(teamAgentsModern.status, 200);
+    const modernMeter = json(teamAgentsModern.text).agents[0].quota.sources[0].snapshot.meters[0];
+    assert.equal(modernMeter.label_key, 'weekly');
+    assert.equal(modernMeter.label_subject, 'codex');
+
+    const missingTeam = await postRpc('admin', 'GetTeamAgentsAsync(System.Guid)', [crypto.randomUUID()]);
+    assert.equal(missingTeam.status, 404);
+    assert.equal(json(missingTeam.text).error.code, 'NOT_FOUND');
 
     // Allowlisted-but-unmigrated method stays explicitly unsupported (no silent handler).
     const unsupported = await postRpc(
