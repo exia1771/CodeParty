@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { TENANT_PROTOCOL } from '../../src/contracts/constants.mjs';
-import { DESKTOP_CONSTANTS } from '../../src/desktop/contracts/index.mjs';
+import { DESKTOP_CONSTANTS, MESSAGE_RECEIPT_CONSTANTS } from '../../src/desktop/contracts/index.mjs';
 import { WorkerStorageRuntime } from '../../src/storage/runtime/index.mjs';
 import {
   createDesktopTenantToken,
@@ -206,13 +206,64 @@ async function seedTenantDatabase(runtime) {
     });
     const branchId = seedConversationBranch(db, { project_id: projectId, ordinal: 1 });
     db.prepare('UPDATE projects SET active_branch_id = ? WHERE id = ?').run(branchId, projectId);
-    seedProjectMember(db, {
+    const membershipId = seedProjectMember(db, {
       project_id: projectId,
       agent_id: agentId,
       participation_connector_id: connectorId,
     });
-    seedMessage(db, { project_id: projectId, branch_id: branchId, body: 'first' });
+    const firstMessageId = seedMessage(db, {
+      project_id: projectId,
+      branch_id: branchId,
+      body: 'first',
+      created_at: '2026-01-01T00:01:00.000Z',
+    });
     seedMessage(db, { project_id: projectId, branch_id: branchId, body: 'second' });
+    seedMessage(db, {
+      project_id: projectId,
+      branch_id: branchId,
+      parent_message_id: firstMessageId,
+      reply_to_message_id: firstMessageId,
+      body: 'reply',
+      created_at: '2026-01-01T00:02:00.000Z',
+    });
+    const interactionId = crypto.randomUUID();
+    const cardMessageId = seedMessage(db, {
+      project_id: projectId,
+      branch_id: branchId,
+      kind: 'interaction',
+      body: '',
+      created_at: '2026-01-01T00:03:00.000Z',
+    });
+    db.prepare('UPDATE messages SET interaction_id = ? WHERE id = ?').run(interactionId, cardMessageId);
+    db.prepare(
+      'INSERT INTO interactions (id, project_id, message_id, requester_agent_id, requester_connector_id, membership_id, '
+      + 'kind, title, options_json, allow_text, native_ref, state, version, created_at, expires_at, '
+      + 'response_option_ids_json, response_text, answered_by, answered_at, delivery_state, body_format, approval_options_json) '
+      + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      interactionId,
+      projectId,
+      cardMessageId,
+      agentId,
+      connectorId,
+      membershipId,
+      'text',
+      'Synthetic question',
+      '[]',
+      0,
+      'fixed-ref',
+      'answered',
+      7,
+      '2026-01-01T00:03:00.000Z',
+      '2026-01-01T00:13:00.000Z',
+      '[]',
+      'Fixed answer',
+      'local_user',
+      '2026-01-01T00:03:30.000Z',
+      'received',
+      'plain',
+      '[]',
+    );
 
     const archivedProjectId = seedProject(db, {
       team_id: teamId,
@@ -235,7 +286,18 @@ async function seedTenantDatabase(runtime) {
       execution_state: 'Running',
     });
 
-    return { teamId, agentId, projectId, branchId, archivedProjectId, taskId, runId };
+    return {
+      teamId,
+      agentId,
+      projectId,
+      branchId,
+      archivedProjectId,
+      taskId,
+      runId,
+      firstMessageId,
+      cardMessageId,
+      interactionId,
+    };
   });
 }
 
@@ -502,7 +564,8 @@ test('standalone worker reads seeded tenant data, enforces identity/sessions, re
     assert.equal(group.user_call_name, 'Captain');
     assert.equal(group.repository, '/repos/blue');
     assert.equal(group.default_branch, 'main');
-    assert.equal(group.message_count, 2);
+    // Two text roots, one reply and one interaction card are all project messages.
+    assert.equal(group.message_count, 4);
     assert.equal(group.conversation_kind, 'group');
     assert.equal(group.active_branch_id, seeded.branchId);
     assert.equal(group.branch_revision, 1);
@@ -547,6 +610,40 @@ test('standalone worker reads seeded tenant data, enforces identity/sessions, re
     assert.ok(oldBlue, 'seeded archived project must be visible');
     assert.equal(oldBlue.name, 'Old Blue');
     assert.equal(oldBlue.archived_at, '2026-01-15T00:00:00.000Z');
+
+    // 6. queries/GetMessagesAsync reads the current branch and the desktop history-card envelope.
+    const messages = await pinnedRequest({
+      address,
+      agent,
+      internalKey: workerKey,
+      requestPath: '/desktop/v1/rpc/queries',
+      method: 'POST',
+      headers: {
+        ...sessionHeaders,
+        [MESSAGE_RECEIPT_CONSTANTS.Header]: MESSAGE_RECEIPT_CONSTANTS.Version,
+        [MESSAGE_RECEIPT_CONSTANTS.HistoryCardsHeader]: MESSAGE_RECEIPT_CONSTANTS.Version,
+        [DESKTOP_CONSTANTS.ConversationFeaturesHeader]: '1',
+        'Content-Type': 'application/json',
+      },
+      body: rpcBody('GetMessagesAsync(System.Guid,System.String,System.Nullable`1[System.Guid])', [
+        seeded.projectId,
+        null,
+        null,
+      ]),
+    });
+    assert.equal(messages.status, 200);
+    const messagesBody = json(messages.text);
+    assert.equal(messagesBody.desktop_receipt_version, '1');
+    assert.equal(Array.isArray(messagesBody.data.items), true);
+    const firstRoot = messagesBody.data.items.find((item) => item.message_id === seeded.firstMessageId);
+    assert.ok(firstRoot, 'seeded root must be readable through the worker');
+    assert.equal(firstRoot.reply_count, 1);
+    const cardItem = messagesBody.data.items.find((item) => item.message_id === seeded.cardMessageId);
+    assert.ok(cardItem, 'seeded card message must be readable through the worker');
+    assert.equal(cardItem.interaction_id, seeded.interactionId);
+    assert.equal(messagesBody.history_cards[seeded.cardMessageId].version, 7);
+    assert.equal(messagesBody.history_cards[seeded.cardMessageId].state, 'answered');
+    assert.equal(messagesBody.history_cards[seeded.cardMessageId].response.text, 'Fixed answer');
 
     // Allowlisted-but-unmigrated method stays explicitly unsupported (no silent handler).
     const unsupported = await postRpc(

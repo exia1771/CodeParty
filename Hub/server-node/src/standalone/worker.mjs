@@ -1,7 +1,7 @@
 /**
  * Production standalone tenant worker entry: one real tenant SQLite storage worker hosting the
- * already-authenticated desktop identity, the fixed RPC dispatcher, and the five migrated
- * project/member/team read-only handlers.
+ * already-authenticated desktop identity, the fixed RPC dispatcher, the five migrated
+ * project/member/team read-only handlers, and the current-branch message history read.
  *
  * The gateway spawns this script as `node worker.mjs --tenant-worker --tenant-id ... --client-id
  * ... --urls https://127.0.0.1:<port> --data-dir ... --desktop-token-file ...`. All credential,
@@ -16,6 +16,7 @@ import { DESKTOP_CONSTANTS } from '../desktop/contracts/index.mjs';
 import { createDesktopSessionRegistry } from '../desktop/http/index.mjs';
 import { createDesktopRpcDispatcher } from '../desktop/rpc/index.mjs';
 import { createDesktopWorkerOnRequest } from '../desktop/worker/index.mjs';
+import { createMessageQueryService, createMessagesDesktopHandler } from '../queries/messages/index.mjs';
 import {
   createProjectQueryDesktopHandlers,
   createProjectQueryService,
@@ -52,8 +53,12 @@ export function createStandaloneWorkerDispatcher(storage) {
   if (storage === null || typeof storage !== 'object' || typeof storage.withRead !== 'function') {
     throw new TypeError('The standalone worker dispatcher requires a tenant storage runtime.');
   }
-  const service = createProjectQueryService({ storage });
-  const handlers = createProjectQueryDesktopHandlers({ service });
+  const projectService = createProjectQueryService({ storage });
+  const messageService = createMessageQueryService({ storage });
+  const handlers = [
+    ...createProjectQueryDesktopHandlers({ service: projectService }),
+    createMessagesDesktopHandler(messageService),
+  ];
   return createDesktopRpcDispatcher({ handlers });
 }
 
