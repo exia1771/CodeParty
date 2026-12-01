@@ -1,7 +1,18 @@
 /**
  * S2.5 real SQLite read-only project, member, and team queries and desktop RPC handlers.
  */
-export { createProjectQueryService } from './service.mjs';
+export {
+  PROJECT_COLS,
+  TEAM_COLS,
+  buildMembersForProject,
+  countActiveTaskConversations,
+  createProjectQueryService,
+  loadProjectRow,
+  loadVisibleTaskProjects,
+  requireGuidInput,
+  requireValidPrincipal,
+  resolveClockNowMs,
+} from './service.mjs';
 export {
   createBranchMembersDesktopHandler,
   createProjectQueryDesktopHandlers,
