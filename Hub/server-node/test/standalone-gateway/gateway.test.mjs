@@ -31,6 +31,19 @@ const testWorkerPath = fileURLToPath(new URL('./test-desktop-worker.mjs', import
 const isWin = process.platform === 'win32';
 const LEGACY_SENTINEL = Buffer.from('SYNTHETIC_LEGACY_DATABASE_DO_NOT_OPEN_STANDALONE_GATEWAY\n');
 const MAX_TEST_STDERR_CAPTURE_CHARS = 2048;
+const LOCK_ACQUIRE_TIMEOUT_MS = isWin ? 15_000 : 5_000;
+
+async function assertLockContention(targetDir, role) {
+  await assert.rejects(
+    () => acquireInstanceLock(targetDir, { role, acquireTimeoutMs: LOCK_ACQUIRE_TIMEOUT_MS }),
+    (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCKED',
+  );
+}
+
+async function assertLockReacquirable(targetDir, role) {
+  const relock = await acquireInstanceLock(targetDir, { role, acquireTimeoutMs: LOCK_ACQUIRE_TIMEOUT_MS });
+  await relock.release();
+}
 
 function sanitizeBoundedFailureText(raw, maxChars = 400) {
   if (typeof raw !== 'string' || raw.length === 0) return '(empty)';
@@ -583,14 +596,8 @@ test(
           assert.ok(isPidAlive(workerPidB1));
           assert.notEqual(workerPidA1, workerPidB1);
         }
-        await assert.rejects(
-          () => acquireInstanceLock(tenantADir, { role: 'tenant-worker', acquireTimeoutMs: 250 }),
-          (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCKED',
-        );
-        await assert.rejects(
-          () => acquireInstanceLock(tenantBDir, { role: 'tenant-worker', acquireTimeoutMs: 250 }),
-          (err) => err instanceof TenantRuntimeError && err.code === 'INSTANCE_LOCKED',
-        );
+        await assertLockContention(tenantADir, 'tenant-worker');
+        await assertLockContention(tenantBDir, 'tenant-worker');
 
         const sessionA = crypto.randomUUID();
         const renewA = await httpRequest(gw1.bootInfo.url, '/desktop/v1/session/renew', {
@@ -631,12 +638,9 @@ test(
         assert.deepEqual(fs.readFileSync(legacySentinelPath), LEGACY_SENTINEL);
 
         // Root lock and tenant worker locks MUST be released so acquiring them succeeds immediately
-        const relock = await acquireInstanceLock(dataDir, { role: 'gateway' });
-        await relock.release();
-        const relockTenantA = await acquireInstanceLock(tenantADir, { role: 'tenant-worker' });
-        await relockTenantA.release();
-        const relockTenantB = await acquireInstanceLock(tenantBDir, { role: 'tenant-worker' });
-        await relockTenantB.release();
+        await assertLockReacquirable(dataDir, 'gateway');
+        await assertLockReacquirable(tenantADir, 'tenant-worker');
+        await assertLockReacquirable(tenantBDir, 'tenant-worker');
 
         // 5. Seed distinct synthetic SQLite data in Tenant A & Tenant B while stopped
         const seedTenant = async (tenantDir, tenantId, teamName, projectName) => {
@@ -739,12 +743,9 @@ test(
           assert.equal(isPidAlive(workerPidB2), false);
         }
 
-        const relock2 = await acquireInstanceLock(dataDir, { role: 'gateway' });
-        await relock2.release();
-        const relock2A = await acquireInstanceLock(tenantADir, { role: 'tenant-worker' });
-        await relock2A.release();
-        const relock2B = await acquireInstanceLock(tenantBDir, { role: 'tenant-worker' });
-        await relock2B.release();
+        await assertLockReacquirable(dataDir, 'gateway');
+        await assertLockReacquirable(tenantADir, 'tenant-worker');
+        await assertLockReacquirable(tenantBDir, 'tenant-worker');
         assert.deepEqual(fs.readFileSync(legacySentinelPath), LEGACY_SENTINEL);
       } finally {
         await gw1?.forceCleanup();
@@ -807,8 +808,7 @@ test(
 
         const stopRes = await gw.stopAndWait();
         assert.equal(stopRes.code, 0);
-        const relock = await acquireInstanceLock(dataDir, { role: 'gateway' });
-        await relock.release();
+        await assertLockReacquirable(dataDir, 'gateway');
       } finally {
         await gw.forceCleanup();
       }
@@ -879,8 +879,7 @@ test('standalone gateway handles simulated Windows stopSignal and unexpected roo
       assert.equal(gw.isStopped(), true);
       assert.equal(worker.hasExited(), true);
       assert.equal(gw.gatewayLock.isHeld(), false);
-      const relock = await acquireInstanceLock(winDir, { role: 'gateway' });
-      await relock.release();
+      await assertLockReacquirable(winDir, 'gateway');
     } finally {
       await gw.stop().catch(() => {});
     }
@@ -928,8 +927,7 @@ test('standalone gateway handles simulated Windows stopSignal and unexpected roo
       const exitCode = await cliPromise;
       assert.equal(exitCode, 1, `unexpected lock loss should exit 1 (stderr=${sanitizeBoundedFailureText(err.chunks)})`);
       assert.equal(capturedGateway.isStopped(), true);
-      const relock = await acquireInstanceLock(lockLossDir, { role: 'gateway' });
-      await relock.release();
+      await assertLockReacquirable(lockLossDir, 'gateway');
     }
   });
 });
