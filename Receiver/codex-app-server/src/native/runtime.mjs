@@ -391,7 +391,7 @@ export function upstreamTurnFailure(info) {
 export class NativeRuntime extends EventEmitter {
   constructor({ executable, home, workspace, model = null, reasoningEffort = null, defaultSpeed = null, token, hubUrl,
     sandbox = 'read-only', approvalPolicy = 'on-request', log, args = [], windows = null, extensions = [], multiAgent = false,
-    stateDir = null, cacheDir = null, attachmentReadRoots = [], harnessAttachmentRoots = [], followNative = false }) {
+    stateDir = null, cacheDir = null, attachmentReadRoots = [], harnessAttachmentRoots = [], followNative = false, customEnvNames = [] }) {
     super();
     if (!executable || !isAbsolute(home ?? '') || !isAbsolute(workspace ?? '')) {
       throw nativeError('CODEX_UNSUPPORTED', 'Codex executable and absolute dedicated home/workspace are required');
@@ -407,7 +407,7 @@ export class NativeRuntime extends EventEmitter {
     }
     this.options = { executable, home, workspace, model, reasoningEffort, defaultSpeed, token,
       hubUrl: hubUrl.replace(/\/$/, ''), sandbox, approvalPolicy, args, windows, multiAgent: multiAgent === true,
-      stateDir, cacheDir, attachmentReadRoots, harnessAttachmentRoots, followNative };
+      stateDir, cacheDir, attachmentReadRoots, harnessAttachmentRoots, followNative, customEnvNames };
     // Codex app-server's turn/start accepts image inputs as data URLs; the model's own vision
     // capability is verified separately and is not inferred from this protocol support.
     this.acceptsImages = true;

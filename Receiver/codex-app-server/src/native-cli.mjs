@@ -31,8 +31,10 @@ await runWithLang(parsedLang.lang, async () => {
         process.stdout.write(JSON.stringify(await detectNativeHomeSources(raw, 'codex')) + '\n');
       } else {
         // Listing models does not contact Hub. Keep its real token out of this native process.
-        const tokenEnv = raw?.hub?.token_env ?? 'HARNESSHUB_TOKEN';
-        const environment = { ...process.env, [tokenEnv]: 'harnesshub-model-catalog' };
+        const authEnv = raw?.hub?.token_env === null
+          ? raw.hub.credential_env ?? 'HARNESSHUB_RECEIVER_CREDENTIAL'
+          : raw?.hub?.token_env ?? 'HARNESSHUB_TOKEN';
+        const environment = { ...process.env, [authEnv]: 'harnesshub-model-catalog' };
         const config = await loadConfig(file, environment);
         process.stdout.write(JSON.stringify(await listCodexModels(config.codex, { hubUrl: config.hub.baseUrl })) + '\n');
       }

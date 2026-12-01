@@ -1191,7 +1191,7 @@ function minimalBaseEnv(hostEnv = process.env) {
 }
 
 export async function buildInstanceEnvironment(shared, instance, config, hostEnv = process.env, {
-  allowMissingAuth = false,
+  hubAuth = 'required',
   lang = null,
 } = {}) {
   const env = minimalBaseEnv(hostEnv);
@@ -1210,8 +1210,8 @@ export async function buildInstanceEnvironment(shared, instance, config, hostEnv
   const tokenVar = config?.hub?.token_env || instance.integration.tokenVar;
   const credentialVar = config?.hub?.credential_env || instance.integration.credentialVar;
 
-  const tokenScoped = await readScopedEnvValue(instance.tokenFile, tokenVar, hubBaseUrl, { requireScopeOnMismatch: true });
-  const credScoped = await readScopedEnvValue(shared.credentialFile, credentialVar, hubBaseUrl, { requireScopeOnMismatch: false });
+  const tokenScoped = hubAuth === 'omit' ? {} : await readScopedEnvValue(instance.tokenFile, tokenVar, hubBaseUrl, { requireScopeOnMismatch: true });
+  const credScoped = hubAuth === 'omit' ? {} : await readScopedEnvValue(shared.credentialFile, credentialVar, hubBaseUrl, { requireScopeOnMismatch: false });
   const credMatches = credScoped.value && (!credScoped.managedHubUrl || !hubBaseUrl || credScoped.managedHubUrl === normalizeHubUrl(hubBaseUrl));
 
   if (tokenScoped.value) {
@@ -1220,7 +1220,7 @@ export async function buildInstanceEnvironment(shared, instance, config, hostEnv
   } else if (credMatches) {
     env[credentialVar] = credScoped.value;
     if (credScoped.managedHubUrl) env[MANAGED_HUB_URL_ENV] = credScoped.managedHubUrl;
-  } else if (!allowMissingAuth) {
+  } else if (hubAuth !== 'optional' && hubAuth !== 'omit') {
     throw runtimeFault('AUTH_MISSING', msg(
       `实例 ${instance.target} 缺少适用于 ${hubBaseUrl ?? '当前 Hub'} 的认证 Token 或接收端凭据。`,
       `Instance ${instance.target} lacks a matching access token or receiver credential for ${hubBaseUrl ?? 'this Hub'}.`,
@@ -1255,7 +1255,7 @@ export async function buildInstanceEnvironment(shared, instance, config, hostEnv
 
 export async function buildNativeCommandEnvironment(shared, instance, config, hostEnv = process.env, { lang = null } = {}) {
   const { env, customNames } = await buildInstanceEnvironment(shared, instance, config, hostEnv, {
-    allowMissingAuth: true,
+    hubAuth: 'optional',
     lang,
   });
   const section = config?.[instance.integration.section] ?? {};

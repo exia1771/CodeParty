@@ -26,10 +26,11 @@ await runWithLang(parsedLang.lang, async () => {
       process.exitCode = 2;
     } else {
       const raw = JSON.parse(await readFile(file, 'utf8'));
-      const tokenEnv = raw?.hub?.token_env ?? 'HARNESSHUB_TOKEN';
-      const environment = { ...process.env };
-      // The native adapter only needs to pass config validation; it never talks to the Hub.
-      if (tokenEnv) environment[tokenEnv] = 'harnesshub-model-catalog';
+      // Listing models does not contact Hub. The placeholder only satisfies config validation.
+      const authEnv = raw?.hub?.token_env === null
+        ? raw.hub.credential_env ?? 'HARNESSHUB_RECEIVER_CREDENTIAL'
+        : raw?.hub?.token_env ?? 'HARNESSHUB_TOKEN';
+      const environment = { ...process.env, [authEnv]: 'harnesshub-model-catalog' };
       const config = await loadConfig(file, environment);
       process.stdout.write(JSON.stringify(await listAntigravityModels(config.antigravity, { hubUrl: config.hub.baseUrl })) + '\n');
     }

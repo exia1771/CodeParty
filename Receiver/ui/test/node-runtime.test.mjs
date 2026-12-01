@@ -128,6 +128,71 @@ test('ui/server collectState and createActions operate natively in Node runtime 
   }
 });
 
+test('management API imports Codex and Antigravity models from their dedicated homes', async t => {
+  const { dir, env } = await isolatedEnv(t);
+  const shared = resolveSharedPaths(env);
+  const ctrl = createRuntimeController({ shared, env });
+  const { server, token: uiToken } = createServer({ port: 0, env });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+
+  const codexFixture = new URL('../../codex-app-server/test/fixtures/fake-codex.mjs', import.meta.url).href;
+  const agyFixture = new URL('../../antigravity/test/fake-peer.mjs', import.meta.url).href;
+  const fixtures = {
+    'codex-app-server': `
+      if (!process.env.CODEX_HOME?.endsWith('codex-home') || process.env.HARNESSHUB_TOKEN) process.exit(1);
+      process.argv.splice(2, 0, 'settings-speed-catalog', ${JSON.stringify(path.join(dir, 'codex-audit.jsonl'))});
+      await import(${JSON.stringify(codexFixture)});
+    `,
+    antigravity: `
+      import { createInterface } from 'node:readline';
+      import { FakeAcpPeer } from ${JSON.stringify(agyFixture)};
+      if (!process.env.HOME?.endsWith('antigravity-home') || process.env.HARNESSHUB_RECEIVER_CREDENTIAL) process.exit(1);
+      const peer = new FakeAcpPeer();
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, method, params } = JSON.parse(line);
+        if (id == null) continue;
+        if (method === 'session/prompt') process.exit(1);
+        if (method === 'authenticate' && params._meta?.apiKey !== 'synthetic-api-key') process.exit(1);
+        if (method === 'session/new' && !peer.requests.some(item => item.method === 'authenticate')) process.exit(1);
+        const result = await peer.request(method, params);
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+      }
+    `,
+  };
+
+  for (const [target, source] of Object.entries(fixtures)) {
+    await t.test(target, async () => {
+      const bin = path.join(dir, `${target}.mjs`);
+      await writeFile(bin, source);
+      const isAntigravity = target === 'antigravity';
+      await ctrl.install(target, {
+        bin, acceptExperimental: true, startNow: false,
+        ...(isAntigravity ? { secrets: { GEMINI_API_KEY: 'synthetic-api-key' } } : { token: 'synthetic-hub-token-for-catalog' }),
+      });
+      if (isAntigravity) {
+        await ctrl.setCredential('hhr_' + 'x'.repeat(43), { noRestart: true });
+        const { configFile } = targetInstance(shared, target);
+        const config = JSON.parse(await readFile(configFile, 'utf8'));
+        config.hub.token_env = null;
+        await writeFile(configFile, JSON.stringify(config));
+      }
+      const url = `http://127.0.0.1:${server.address().port}/api/native-models?target=${target}`;
+      const response = await fetch(url, { headers: { 'X-UI-Token': uiToken, 'Accept-Language': 'en' } });
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.ok, true, result.output);
+      if (target === 'codex-app-server') {
+        assert.equal(result.service_tier, 'ultrafast');
+        assert.deepEqual(result.models.find(model => model.model_id === 'synthetic-model')?.reasoning_efforts, ['medium', 'high']);
+      } else {
+        assert.deepEqual(result.models.find(model => model.model_id === 'gemini-3.1-pro')?.reasoning_efforts, ['low', 'high']);
+      }
+    });
+  }
+});
+
 test('frontend build suppresses systemd warning and sudo dialog in Node manager mode', async () => {
   const appSrc = fileURLToPath(new URL('../app/src/App.tsx', import.meta.url));
   const appText = await readFile(appSrc, 'utf8');

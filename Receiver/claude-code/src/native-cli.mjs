@@ -31,8 +31,10 @@ await runWithLang(parsedLang.lang, async () => {
         process.stdout.write(JSON.stringify(await detectNativeHomeSources(raw, 'claude')) + '\n');
       } else {
         // The Hub credential is irrelevant to listing models; satisfy the loader without reading it.
-        const tokenEnv = raw?.hub?.token_env ?? 'HARNESSHUB_TOKEN';
-        const config = await loadConfig(file, { ...process.env, [tokenEnv]: 'harnesshub-model-catalog' });
+        const authEnv = raw?.hub?.token_env === null
+          ? raw.hub.credential_env ?? 'HARNESSHUB_RECEIVER_CREDENTIAL'
+          : raw?.hub?.token_env ?? 'HARNESSHUB_TOKEN';
+        const config = await loadConfig(file, { ...process.env, [authEnv]: 'harnesshub-model-catalog' });
         process.stdout.write(JSON.stringify(await listClaudeModels(config.claude, { hubUrl: config.hub.baseUrl })) + '\n');
       }
     }

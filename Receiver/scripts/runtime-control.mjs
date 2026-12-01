@@ -1415,7 +1415,8 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       }
       const config = await readJsonSafe(instance.configFile, null);
       if (!config) throw runtimeFault('NOT_INSTALLED', `Instance ${instance.target} is not configured.`, 404);
-      const { env: nativeEnv } = await buildNativeCommandEnvironment(shared, instance, config, env, { lang });
+      // The adapter validates the configured home before applying it to the Harness subprocess.
+      const { env: nativeEnv } = await buildInstanceEnvironment(shared, instance, config, env, { hubAuth: 'omit', lang });
       const res = await runIntegrationNativeCli(shared, instance, 'models', nativeEnv, { lang });
       return normalizeNativeModels(res);
     },
