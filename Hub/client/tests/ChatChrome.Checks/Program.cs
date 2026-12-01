@@ -558,14 +558,16 @@ internal static class Program
                 }, true, DateTimeOffset.UtcNow));
                 group.Thinking.Update([member]);
                 Drain();
-                Assert(((TextBlock)view.FindName("DirectStatusText")).Text == expected, "header did not follow receiver " + expected);
+                Assert(member.ChatStatusText == expected, "friend receiver status disagreed: " + expected);
                 Assert(member.ChatStatusState == state, "header dot disagrees with state " + expected);
                 Assert(!((FrameworkElement)view.FindName("ActivityBar")).IsVisible, "private chat repeats thinking above input");
             }
-            var dot = (Ellipse)view.FindName("DirectStatusDot");
-            Assert(Equals(dot.Fill, view.FindResource("Brush.Connection.Ready")), "header did not use ready palette brush");
-            var text = (TextBlock)view.FindName("DirectStatusText");
-            Assert(dot.TranslatePoint(new Point(), view).X > text.TranslatePoint(new Point(), view).X, "status dot must follow text");
+            Assert(view.FindName("DirectStatusLine") is null
+                && view.FindName("DirectStatusDot") is null
+                && view.FindName("DirectStatusText") is null,
+                "redundant direct status controls remained in ChatView header");
+            Assert(view.FindName("BranchHeaderLine") is null && view.FindName("BranchUnreadBadge") is null,
+                "retired branch header line or unread badge remained");
             var mine = Descendants<SelectableMessage>(view).Single(item => item.Name == "BodyText" && item.DataContext is MessageItemViewModel { IsMine: true });
             // The filled "我" bubble scopes its own palette: text resolves to the bubble's inverted Brush.Text, not the page's.
             var expectedForeground = (Brush)mine.FindResource("Brush.Text");
@@ -605,7 +607,9 @@ internal static class Program
         view = new ChatView { DataContext = new ChatFixture(publicGroup) };
         window = Show(view, 760, 600);
         Assert(((FrameworkElement)view.FindName("ActivityBar")).IsVisible, "group activity bar was removed");
-        Assert(!((StackPanel)view.FindName("DirectStatusLine")).IsVisible, "group shows direct status line");
+        Assert(view.FindName("DirectStatusLine") is null && view.FindName("BranchHeaderLine") is null
+            && view.FindName("BranchUnreadBadge") is null,
+            "header kept removed direct status, retired branch line, or unread badge");
         publicGroup.Thinking.Reset();
         window.Close();
     }

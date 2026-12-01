@@ -120,7 +120,7 @@ public partial class ChatView : UserControl
         catch (Exception) { } // the list read reports its own failure in the branch window; the menu shows what is known
         if (!arrow.IsVisible || !ReferenceEquals((DataContext as IChatHost)?.SelectedGroup?.Branches, branches)) return;
         var menu = BuildBranchMenu(branches);
-        menu.PlacementTarget = BranchHeaderLine;
+        menu.PlacementTarget = ConversationHeading;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         menu.VerticalOffset = 4;
         menu.Closed += (_, _) => { if (arrow.IsVisible) arrow.Focus(); };

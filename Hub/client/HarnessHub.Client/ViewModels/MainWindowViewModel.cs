@@ -508,6 +508,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     public void OpenConversation(GroupViewModel group)
     {
         if (group is null) return;
+        InvalidateRailBranchNavigation();
         if (!ReferenceEquals(SelectedGroup, group))
         {
             SelectedGroup = group;
@@ -1516,6 +1517,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
     private void ResetForAnotherServer()
     {
+        CancelRailBranchTip();
         CloseScopedDialogs();
         ++friendsLoadSequence;
         foreach (var group in serviceGroups.ToList())
@@ -2418,6 +2420,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         Search.Dispose();
         Update.Dispose();
         FriendModelSettings.Close();
+        CancelRailBranchTip();
         watchRequests.Clear();
         dayClock?.Stop();
         friendsClock?.Stop();

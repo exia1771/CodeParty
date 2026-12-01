@@ -104,7 +104,7 @@ internal static class ReceiverTurnControlsChecks
         {
             // The pill carries the only stop / continue toggle: it shows in a private chat too while there is a turn to stop.
             await Layout(); Assert(((FrameworkElement)chat.FindName("ActivityBar")).IsVisible, "a stoppable turn has no pill (and so no stop toggle)");
-            if (direct) Assert(((TextBlock)chat.FindName("DirectStatusText")).Text == "思考中", "private subtitle changed");
+            if (direct) Assert(f.Group.Members.Single().ChatStatusText == "思考中" && chat.FindName("DirectStatusText") is null, "private status changed or redundant header status remained");
             Assert(f.Controls.Targets.Count == 1 && f.Controls.StatusRows.All(row => !row.Name.Contains("隐藏", StringComparison.Ordinal)), "single scope leaked other task");
             Save(window, output, direct ? "thinking-private-header.png" : "thinking-task-compact.png");
             await AssertNoStatusMenuAsync(chat);
@@ -159,7 +159,7 @@ internal static class ReceiverTurnControlsChecks
                 "cleanup pause did not keep a disabled continue toggle on the pill");
             Assert(f.Controls.IsCompactVisible && f.Controls.CompactStateText == "已暂停" && !f.Group.Thinking.IsVisible && !f.Group.Members.Single().IsBusy,
                 "authoritative idle cleanup produced fake thinking or hid the paused entry");
-            if (direct) Assert(((TextBlock)chat.FindName("DirectStatusText")).Text == "已暂停", "private cleanup header hid paused state");
+            if (direct) Assert(f.Group.Members.Single().ChatStatusText == "已暂停", "private cleanup status hid paused state");
             Save(window, output, "thinking-pause-" + suffix + "-cleanup.png");
 
             var polled = f.PolledProjects.Count;
@@ -185,7 +185,7 @@ internal static class ReceiverTurnControlsChecks
             Assert(!staleResume.CanExecute(null) && !f.Group.Thinking.IsVisible && !f.Group.Members.Single().IsBusy,
                 "server acceptance enabled duplicate continue or fabricated thinking");
             staleResume.Execute(null); Assert(f.ResumeCommands.Count == 2 && f.AcceptedResumeCount == 1, "accepted continue was submitted again");
-            if (direct) Assert(((TextBlock)chat.FindName("DirectStatusText")).Text == "等待回应", "private accepted-resume subtitle claimed thinking or online");
+            if (direct) Assert(f.Controls.CompactStateText == "等待回应" && !f.Group.Members.Single().IsBusy && chat.FindName("DirectStatusText") is null, "private accepted-resume status claimed thinking or kept DirectStatusText");
             Save(window, output, "thinking-resume-" + suffix + "-waiting.png");
 
             var acceptedMessage = f.ResumeMessageId;

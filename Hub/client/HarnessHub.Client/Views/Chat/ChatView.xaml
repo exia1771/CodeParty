@@ -1351,100 +1351,14 @@
                     <StackPanel.ContextMenu>
                         <ContextMenu x:Name="DirectHeaderMenu" Opened="OnDirectHeaderMenuOpened" />
                     </StackPanel.ContextMenu>
-                    <TextBlock x:Name="ConversationTitle" Text="{Binding SelectedGroup.HeaderTitle}" FontFamily="{StaticResource Font.Display}" FontSize="19" FontWeight="SemiBold"
-                               Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
-                    <!-- 会话分支状态（v5）：主标题显示正在查看的分支名（未加载或旧服务回退到会话名）；标题下方直接显示状态点与会话状态文字
-                         （覆盖「未开启」「后台空闲 · 剩余 N 分钟」等）、独立窗口标签与他支未读徽标。旧 Hub 没有分支时隐藏。 -->
-                    <WrapPanel x:Name="BranchHeaderLine" Orientation="Horizontal" Margin="0,3,0,0" WindowChrome.IsHitTestVisibleInChrome="True"
-                               Visibility="{Binding SelectedGroup.Branches.IsSupported, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                            <Ellipse x:Name="BranchSessionDot" Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center"
-                                     AutomationProperties.Name="{Binding SelectedGroup.Branches.SessionStateText}">
-                                <Ellipse.Style>
-                                    <Style TargetType="Ellipse">
-                                        <Setter Property="Fill" Value="{DynamicResource Brush.TextSubtle}" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding SelectedGroup.Branches.SessionTone}" Value="run">
-                                                <Setter Property="Fill" Value="{DynamicResource Brush.Connection.Ready}" />
-                                            </DataTrigger>
-                                            <DataTrigger Binding="{Binding SelectedGroup.Branches.SessionTone}" Value="background">
-                                                <Setter Property="Fill" Value="{DynamicResource Brush.Info}" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Ellipse.Style>
-                            </Ellipse>
-                            <TextBlock x:Name="BranchSessionText" Text="{Binding SelectedGroup.Branches.SessionStateText}" FontSize="12"
-                                       VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" MaxWidth="360"
-                                       AutomationProperties.Name="{Binding SelectedGroup.Branches.SessionStateText}" />
-                        </StackPanel>
-                        <Border x:Name="BranchWindowTag" CornerRadius="8" Padding="7,1,7,1" Margin="0,0,6,0" VerticalAlignment="Center"
-                                Background="{DynamicResource Brush.InfoSoft}" BorderBrush="{DynamicResource Brush.Info}" BorderThickness="0.75"
-                                AutomationProperties.Name="{loc:T Chat.0644}"
-                                Visibility="{Binding SelectedGroup.Branches.IsPinned, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                            <TextBlock Text="{loc:T Chat.0644}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Info}" />
-                        </Border>
-                        <!-- 其他会话的新消息（规则 7：沿用消息提醒，不自动弹窗）；数字 + 读屏名称，不只靠颜色 -->
-                        <Border x:Name="BranchUnreadBadge" CornerRadius="8" MinWidth="16" Height="16" Padding="5,0" Margin="0,0,6,0" VerticalAlignment="Center"
-                                Background="{DynamicResource Brush.AccentStrong}"
-                                ToolTip="{Binding SelectedGroup.Branches.OtherUnreadText}"
-                                AutomationProperties.Name="{Binding SelectedGroup.Branches.OtherUnreadText}"
-                                Visibility="{Binding SelectedGroup.Branches.HasOtherUnread, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                            <TextBlock Text="{Binding SelectedGroup.Branches.OtherUnreadCount}" FontSize="10.5" FontWeight="SemiBold" HorizontalAlignment="Center"
-                                       VerticalAlignment="Center" Foreground="{DynamicResource Brush.OnAccent}" />
-                        </Border>
-                    </WrapPanel>
+                    <TextBlock x:Name="ConversationTitle" Text="{Binding SelectedGroup.HeaderTitle}"
+                               HorizontalAlignment="Left"
+                               FontFamily="{StaticResource Font.Display}" FontSize="19" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
                     <TextBlock x:Name="BranchNotifyError" Text="{Binding SelectedGroup.Branches.NotifyError}" FontSize="11.5" Margin="1,3,0,0"
                                Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True"
                                Visibility="{Binding SelectedGroup.Branches.HasNotifyError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                    <!-- 私聊的好友状态行。2026-11-07 用户：私聊里分支下这行和分支旁的会话状态（BranchSessionText，如“排队中”）重复了。
-                         会话已开启时分支旁已经写明状态，这行收起；未开启时分支旁不写状态，仍由这行说明好友在线 / 离线等。 -->
-                    <StackPanel WindowChrome.IsHitTestVisibleInChrome="True" x:Name="DirectStatusLine" Orientation="Horizontal" Margin="1,0,0,0">
-                        <StackPanel.Style>
-                            <Style TargetType="StackPanel">
-                                <Setter Property="Visibility" Value="{Binding SelectedGroup.IsDirect, Converter={StaticResource VisibleWhen}}" />
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding SelectedGroup.Branches.IsSessionOpen, FallbackValue=False}" Value="True">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </StackPanel.Style>
-                            <TextBlock x:Name="DirectStatusText" FontSize="13" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
-                                <TextBlock.Style>
-                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
-                                        <Setter Property="Text" Value="{loc:Fallback Path=SelectedGroup.DirectFriend.ChatStatusText, NullKey=Usage.0037, FallbackKey=Shell.0040}"/>
-                                        <Style.Triggers>
-                                            <MultiDataTrigger><MultiDataTrigger.Conditions>
-                                                <Condition Binding="{Binding SelectedGroup.TurnControls.IsCompactVisible}" Value="True"/>
-                                                <Condition Binding="{Binding SelectedGroup.TurnControls.IsCompactWaitingResponse}" Value="True"/>
-                                            </MultiDataTrigger.Conditions><Setter Property="Text" Value="{loc:T Member.0062}"/></MultiDataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
-                        <Ellipse x:Name="DirectStatusDot" Width="7" Height="7" Margin="7,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
-                            <Ellipse.Style>
-                                <Style TargetType="Ellipse">
-                                    <Setter Property="Fill" Value="{DynamicResource Brush.TextSubtle}" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding SelectedGroup.DirectFriend.ChatStatusState}" Value="{x:Static members:ConnectionState.Ready}">
-                                            <Setter Property="Fill" Value="{DynamicResource Brush.Connection.Ready}" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding SelectedGroup.DirectFriend.ChatStatusState}" Value="{x:Static members:ConnectionState.Busy}">
-                                            <Setter Property="Fill" Value="{DynamicResource Brush.Connection.Busy}" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding SelectedGroup.DirectFriend.ChatStatusState}" Value="{x:Static members:ConnectionState.WaitingUser}">
-                                            <Setter Property="Fill" Value="{DynamicResource Brush.Connection.Waiting}" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding SelectedGroup.DirectFriend.ChatStatusState}" Value="{x:Static members:ConnectionState.Blocked}">
-                                            <Setter Property="Fill" Value="{DynamicResource Brush.Connection.Blocked}" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Ellipse.Style>
-                        </Ellipse>
-                    </StackPanel>
                 </StackPanel>
             </DockPanel>
             <Rectangle Grid.Row="1" Height="1" Fill="{DynamicResource Brush.Border}" />

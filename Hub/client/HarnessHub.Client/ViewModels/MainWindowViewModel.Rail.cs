@@ -83,6 +83,7 @@ public sealed partial class MainWindowViewModel
     /// <summary>Avatar click: open the group's last branch, or the friend's existing/new direct conversation.</summary>
     public void OpenRailEntry(RailEntryViewModel entry)
     {
+        InvalidateRailBranchNavigation();
         if (entry.Group is { } group)
         {
             OpenConversation(group);
@@ -127,6 +128,7 @@ public sealed partial class MainWindowViewModel
                 RequestRailRebuild();
                 break;
             case nameof(SelectedGroup):
+                InvalidateRailBranchNavigation();
                 OnPropertyChanged(nameof(SelectedRailEntry));
                 break;
         }
