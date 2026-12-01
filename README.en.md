@@ -26,25 +26,13 @@ Instead of juggling a dozen terminal tabs and copy-pasting stack traces between 
 
 - [Supported receivers](#supported-receivers)
 - [Deployment topology](#deployment-topology)
-- [Windows release downloads](#windows-release-downloads)
+- [Release downloads](#release-downloads)
 - [Quick start](#quick-start)
-  - [Requirements and startup options](#requirements-and-startup-options)
-  - [Launch Hub together on Windows](#launch-hub-together-on-windows)
-  - [Launch the Hub server separately](#launch-the-hub-server-separately)
-    - [Windows background server](#windows-background-server)
-    - [Windows foreground server](#windows-foreground-server)
-    - [Linux or WSL2 server](#linux-or-wsl2-server)
-  - [Launch the Hub desktop client separately](#launch-the-hub-desktop-client-separately)
-    - [First launch or rebuild](#first-launch-or-rebuild)
-    - [First connection to a server](#first-connection-to-a-server)
-    - [Everyday launch without rebuilding](#everyday-launch-without-rebuilding)
+  - [Start the Hub server](#start-the-hub-server)
+  - [Start the Hub desktop client](#start-the-hub-desktop-client)
   - [Launch the Receiver console](#launch-the-receiver-console)
   - [Add a receiver as a friend](#add-a-receiver-as-a-friend)
-  - [Stopping services and everyday use](#stopping-services-and-everyday-use)
 - [Updating and restarting](#updating-and-restarting)
-  - [Update the Hub desktop client](#update-the-hub-desktop-client)
-  - [Update the Hub server](#update-the-hub-server)
-  - [Update Receiver](#update-receiver)
 - [A look inside the party](#a-look-inside-the-party)
 - [Components and development docs](#components-and-development-docs)
 - [License](#license)
@@ -66,153 +54,74 @@ These integrations rely on experimental upstream interfaces (requiring confirmat
 
 ![Code Party Deployment Topology](docs/images/deployment-topology.png)
 
-## Windows release downloads
+## Release downloads
 
-See [GitHub Releases](https://github.com/exia1771/CodeParty/releases) for published Windows x64 versions. Stable releases provide two self-contained downloads:
+Download the independent self-contained archives from [GitHub Releases](https://github.com/exia1771/CodeParty/releases):
 
 | File | Use |
 | --- | --- |
-| `HarnessHub-Setup-<version>.exe` | Installs the desktop client and standalone Hub server; configure or register the service as needed |
-| `HarnessHub-Portable-<version>-win-x64.zip` | Portable desktop client; extract to a writable directory, run `HarnessHub.Host.exe`, and connect to an existing Hub |
+| `HarnessHub-Portable-<version>-win-x64.zip` | Windows 10/11 x64 portable desktop client; extract into a writable directory and run `HarnessHub.Host.exe` |
+| `HarnessHub-Server-<version>-win-x64.zip` | Windows x64 standalone server; extract and run `HarnessHub.Service.exe` in a terminal |
+| `HarnessHub-Server-<version>-linux-x64.tar.gz` | Linux x64 / WSL2 standalone server; extract into a native Linux directory and run `./HarnessHub.Service` |
 
-Both include the .NET runtime; the Windows desktop client still requires the WebView2 Runtime. Receivers are installed and configured separately as described below. The Linux / WSL2 Hub server is built and deployed from source; the former Linux x64 distribution bundle is no longer provided.
+All three bundles include the .NET runtime. The desktop still requires WebView2 Runtime. Windows installers are no longer released; Receiver is installed separately via npm (`npm install -g @codeparty/receiver`). Windows 10 is a target platform subject to the .NET 10 and WebView2 OS requirements.
 
-To develop from source or verify unpublished changes, continue to the [quick start](#quick-start).
+For normal installation, follow the [quick start](#quick-start). For development, see the component documentation below.
 
 ## Quick start
 
-### Requirements and startup options
+Use the release archives and npm package above. No repository checkout, source build, or .NET SDK installation is needed. The client requires Windows 10/11 x64 and WebView2 Runtime; the server runs on Windows x64 or Linux x64 / WSL2; Receiver needs Node.js 24+ and npm. Components may run on the same computer or separate machines.
 
-Code Party has three independently runnable components: the **Hub desktop client** (Windows only), the **Hub server gateway**, and **Receivers** (both available on Windows and Linux / WSL2). Each Receiver connects a local harness to Hub, and the desktop client connects to Hub for chat and live work status.
+### Start the Hub server
 
-| Component | Requirements |
-| --- | --- |
-| Hub desktop client | Windows 11 x64, [.NET SDK 10.0.103 or later stable](https://dotnet.microsoft.com/download/dotnet/10.0), Microsoft Edge WebView2 Runtime |
-| Hub server | Windows 11 x64 or Linux x64 / WSL2, .NET SDK 10.0.103+ (includes the ASP.NET Core 10 runtime) |
-| Receiver | [Node.js 24 LTS or later](https://nodejs.org/en/download), npm (no systemd required for foreground operation) |
+Skip this step if an accessible Hub server is already running. Download the appropriate server archive and extract all files into a dedicated directory.
 
-Hub source and Receiver packaging commands run from the **Code Party repository root**; an installed Receiver runs from any directory. Use PowerShell on Windows and Bash on Linux / WSL2; open a separate terminal for each foreground process.
-
-| Your setup | Startup sequence |
-| --- | --- |
-| First-time, all-in-one Windows setup | [Launch Hub together](#launch-hub-together-on-windows) → [Launch Receiver](#launch-the-receiver-console) → [Add a friend](#add-a-receiver-as-a-friend) |
-| Separate Hub server and client | [Launch the server](#launch-the-hub-server-separately) → [Launch and connect the client](#launch-the-hub-desktop-client-separately) → [Launch Receiver](#launch-the-receiver-console) → [Add a friend](#add-a-receiver-as-a-friend) |
-| Server already running; just open the desktop client | [Launch only the client](#launch-the-hub-desktop-client-separately) |
-| Hub already running; add another receiver | [Launch Receiver](#launch-the-receiver-console) → [Add a friend](#add-a-receiver-as-a-friend) |
-
-### Launch Hub together on Windows
-
-In a regular PowerShell terminal, run:
+**Windows PowerShell** (in the extracted directory):
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Dev.ps1
+.\HarnessHub.Service.exe
 ```
 
-This builds `Release`, starts the local gateway in the background (default `http://127.0.0.1:5617`), and opens the desktop client with automatic local tenant enrollment. Continue directly to [launching the Receiver console](#launch-the-receiver-console); there is no need to launch the server or client again.
-
-### Launch the Hub server separately
-
-Skip this section if a Hub server you can connect to is already running. Choose one of the following startup methods rather than running multiple servers on the same port.
-
-#### Windows background server
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Server.ps1
-```
-
-Builds and starts the server in the background without opening the desktop client. No administrator elevation is required.
-
-#### Windows foreground server
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-DevServer.ps1
-```
-
-Builds and runs only the server with live logs in the current terminal. Stop it with `Ctrl+C`; no administrator elevation is required.
-
-Both Windows server startup methods default to `http://127.0.0.1:5617` and the `%LOCALAPPDATA%\HarnessHub` data directory.
-
-#### Linux or WSL2 server
+**Linux / WSL2** (extract into a native Linux directory):
 
 ```bash
-bash Hub/scripts/update-server.sh
+mkdir -p ~/harnesshub-server
+tar -xzf HarnessHub-Server-0.1.0-linux-x64.tar.gz -C ~/harnesshub-server
+cd ~/harnesshub-server
+./HarnessHub.Service
 ```
 
-Builds and runs the gateway in the foreground without `sudo`. The default URL is `http://127.0.0.1:5617` and data directory is `~/.local/state/harnesshub`; stop it with `Ctrl+C`. The desktop client still needs to run on Windows.
+Substitute your downloaded version. The default URL is `http://127.0.0.1:5617`, and the default data directory is `%LOCALAPPDATA%\HarnessHub` on Windows or `~/.local/state/harnesshub` on Linux. Keep the terminal open and press Ctrl+C to stop. For custom addresses, data directories, optional system services and HTTPS, see [Windows deployment](Hub/packaging/README.en.md) or [Linux deployment](Hub/packaging/linux/README.en.md).
 
-#### System service deployment
+### Start the Hub desktop client
 
-For startup at boot or long-running installations, follow the [Windows service deployment](Hub/packaging/README.en.md) or [Linux service deployment](Hub/packaging/linux/README.en.md) guide. Configure HTTPS as described there before connecting across machines. If WSL2 localhost forwarding is available, Windows can connect to the loopback address.
+1. Download the Windows Portable Client ZIP, extract all files into a writable directory, and double-click `HarnessHub.Host.exe` (requires WebView2 Runtime).
+2. Open **All Settings → Server** and enter the server URL; for a local server use `http://127.0.0.1:5617`.
+3. Copy the initial enrollment credential from the server data directory's `desktop-access-token` file. Click **Test Connection**, then **Save & Connect**. Keep the credential private; remote connections require HTTPS.
 
-### Launch the Hub desktop client separately
-
-#### First launch or rebuild
-
-Run in a regular Windows PowerShell terminal (the server can run locally or remotely):
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Client.ps1
-```
-
-This builds and launches only the desktop client. It does not start, stop, or update the server, and it does not overwrite saved connection settings. Omit `-NoBuild` on the first run.
-
-#### First connection to a server
-
-1. In the desktop client, open **All Settings → Server**.
-2. Enter the Hub server URL (default `http://127.0.0.1:5617` for a local server).
-3. Get the contents of `desktop-access-token` from the server's data directory, enter it as the initial access credential, click **Test Connection**, then **Save & Connect**. Keep this enrollment credential private.
-
-See [Hub launching and connecting](Hub/README.en.md#launching--connecting) for details.
-
-#### Everyday launch without rebuilding
-
-If the client is already built and no source changes require a rebuild, run:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Client.ps1 -NoBuild
-```
-
-The client uses its saved server URL and tenant credentials. If the server is already running, there is no need to run `Start-Dev.ps1` again.
+Open the client directly thereafter. It remembers its connection, and closing it does not stop the server.
 
 ### Launch the Receiver console
 
-New Receiver installations use the standalone `@codeparty/receiver` npm package. It can run alongside Hub or on another machine or WSL2 environment. The package includes the prebuilt console; no separate frontend build or system service is required after installation.
+On a computer with Node.js 24+ installed:
 
-Once a version is published to the npm registry, install with `npm install -g @codeparty/receiver` (`npm.cmd` on Windows PowerShell), then run `codeparty-receiver up`. For an unpublished version, build a tarball from the repository root as shown below, or install an existing `.tgz` using its actual path.
-
-#### Windows
-
-Run in a regular PowerShell terminal:
+**Windows PowerShell**
 
 ```powershell
-node Receiver/packaging/pack.mjs --build-ui
-npm.cmd install -g ./Receiver/packaging/out/codeparty-receiver-0.1.0.tgz
+npm.cmd install -g @codeparty/receiver
 codeparty-receiver.cmd up
 ```
 
-#### Linux or WSL2
+**Linux / WSL2**
 
 ```bash
-node Receiver/packaging/pack.mjs --build-ui
-npm install -g ./Receiver/packaging/out/codeparty-receiver-0.1.0.tgz
+npm install -g @codeparty/receiver
 codeparty-receiver up
 ```
 
-Open `http://127.0.0.1:5619/` (when running both Windows and WSL, use `up --port 5620` for the other). The foreground supervisor starts the console and enabled instances; keep its terminal open. Retire the old system services first to avoid conflicting instances or ports. The same OS, user, and data directory reuse existing configuration. See [Receiver npm installation and migration](Receiver/README.en.md#npm-package--foreground-supervisor).
+Open the default console at `http://127.0.0.1:5619`. If running both Windows and WSL2 Receivers, use `up --port 5620` for one of them. Keep the terminal open; press Ctrl+C to stop.
 
-#### Connect to a remote or custom-port Hub
-
-If Hub is not at the default address on the Receiver machine, set `HUB_URL` before running `codeparty-receiver up` (or use `up --hub-url <url>`):
-
-```powershell
-$env:HUB_URL = 'https://hub.example.com'
-```
-
-```bash
-export HUB_URL=https://hub.example.com
-```
-
-Replace the example with the real server URL. The console keeps its configured `HUB_URL` and port. The **Add Receiver** dialog defaults to **Access Token** mode; switching to `hhr_` **Friend Discovery** mode is available only when the target URL matches the console's startup `HUB_URL`. Editing the URL inside the dialog locks it to single-friend Access Token pairing.
+For a remote or custom-port Hub, use `up --hub-url <url>` or set `HUB_URL` before starting. Stop old system services first to avoid managing the same instance twice. See the [Receiver documentation](Receiver/README.en.md) for more.
 
 ### Add a receiver as a friend
 
@@ -226,79 +135,16 @@ For a headless environment, see [Receiver CLI installation and sign-in](Receiver
 
 ### Stopping services and everyday use
 
-- Closing the desktop client or browser page does not stop background services. To resume chatting, reopen the client with `Start-Client.ps1 -NoBuild`.
-- Stop the foreground Hub server or Receiver supervisor with `Ctrl+C` in its own terminal. Receiver stops its child processes before exiting.
-- Stop the Windows background Hub dev server separately:
-
-  ```powershell
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Stop-Server.ps1
-  ```
-
-- Start and stop Receiver instances from the console, or use `codeparty-receiver all status` and `codeparty-receiver <target> restart`. Use the corresponding `.cmd` shim in Windows PowerShell.
+- Closing the desktop client or console browser page does not stop the server or Receiver. Reopen the client executable or console when needed.
+- Press Ctrl+C in each foreground process's terminal to stop it. Follow deployment guides for system services.
 
 ## Updating and restarting
 
-When updating Hub from source or rebuilding the Receiver npm package, pull the latest changes from the repository root (skip if already up to date; no checkout is needed for an existing tarball):
+- **Hub Client**: Check for updates under **All Settings → App Updates**, or download and extract the new portable ZIP. In-app updates replace only the client program files.
+- **Hub Server**: Stop the old process, back up its data directory, download the new server archive for the platform, extract into a new program directory, and launch with the existing data directory. Follow deployment guides for registered services.
+- **Receiver**: Stop the foreground supervisor, run `npm install -g @codeparty/receiver@latest` (use `npm.cmd` in Windows PowerShell), then run `codeparty-receiver up`. Updates preserve local configuration and state.
 
-```bash
-git pull --ff-only
-```
-
-### Update the Hub desktop client
-
-For an installed or portable release, check and apply updates from GitHub Releases under **All Settings → App Updates**. You can also switch to the connected Hub's hosted update source when needed. See [Windows update packages](Hub/packaging/README.en.md#in-app-updates).
-
-Exit the running client from the tray, then rebuild and launch it using [Start-Client.ps1](#first-launch-or-rebuild) (without `-NoBuild`). This does not restart the server.
-
-### Update the Hub server
-
-Choose the command that matches your deployment; there is no need to run them all.
-
-#### Windows background dev server
-
-Run as the same standard Windows user that started the service; no administrator elevation is required:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Update-Server.ps1
-```
-
-#### Windows foreground dev server
-
-Press `Ctrl+C` in the original terminal, then run:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-DevServer.ps1
-```
-
-#### Windows system service
-
-Update the `HarnessHub` system service from an Administrator PowerShell:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Update-Server.ps1 -SystemService
-```
-
-#### Linux or WSL2 foreground server
-
-Run in a terminal; the script stops the old process for the same data directory, rebuilds, and relaunches without `sudo`:
-
-```bash
-bash Hub/scripts/update-server.sh
-```
-
-#### Linux or WSL2 system service
-
-Update `harnesshub-server.service` and follow the prompts for `sudo` authorization:
-
-```bash
-bash Hub/scripts/update-server.sh --system-service
-```
-
-### Update Receiver
-
-Press `Ctrl+C` in the supervisor terminal, run `npm install -g @codeparty/receiver@<version>` or install the corresponding `.tgz` using the same npm prefix, then run `codeparty-receiver up` again (use `npm.cmd` and `codeparty-receiver.cmd` on Windows). Installing an older package likewise rolls back the program without overwriting user data.
-
-To build an updated tarball from source, rerun `node Receiver/packaging/pack.mjs --build-ui` and install the resulting package. See [Receiver update and legacy compatibility](Receiver/README.en.md#updating--restarting-receivers).
+For source builds and unpublished versions, see the [Hub development guide](Hub/README.en.md) and [Receiver packaging guide](Receiver/packaging/README.md).
 
 ## A Look Inside the Party
 

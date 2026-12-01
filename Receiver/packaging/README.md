@@ -29,7 +29,7 @@ node --test packaging/test/             # 打包、安装、只读与降级验�
 - `common/**`（含 `common/hub/**`、`common/browser-preview` 的 `package.json`/lock）
 - `ui/server.mjs`、`ui/sudo-*.mjs`、预构建 `ui/dist/**`
 - 四个适配器的 `src/**`、`service.conf`、`config.example.json`、`package.json`、`program-management.mjs`、`managed-install.mjs`；`claude-code/package-lock.json`
-- 根 `package.json`、`README*.md`，以及仓库根 `LICENSE`
+- 根 `package.json`、npm 专用的 `packaging/npm-README.md`（打包为根 `README.md`）以及仓库的 `LICENSE`。仓库开发指南不进入 npm 包根目录。
 
 `**/test/**`、`**/e2e/**`、`ui/app/**`、`node_modules`、VCS/编辑器隐藏文件、`config.json`、`.env`/凭据、`*.pem`/`*.key` 与日志不会进入正向清单。新增运行文件需要同时满足目录/扩展名规则并已被 Git 跟踪。
 

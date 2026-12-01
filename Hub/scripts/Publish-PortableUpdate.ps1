@@ -6,6 +6,7 @@ param(
     [string] $Channel = 'stable',
     [string] $ReleaseNotesFile,
     [switch] $SkipPublish,
+    [switch] $PackageOnly,
     [string] $PublishDirectory,
     [string] $UpdateSourceDirectory
 )
@@ -14,9 +15,10 @@ $ErrorActionPreference = 'Stop'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $product = 'Code Party'
 
-if ($Version -cnotmatch '\A(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}\z' -or
-    @($Version.Split('.') | Where-Object { [int]$_ -gt 65534 }).Count -gt 0) {
-    throw 'Version must be a numeric MAJOR.MINOR.PATCH with components from 0 through 65534.'
+if ($Version -cnotmatch '\A(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?\z' -or
+    @(($Version -split '-', 2)[0].Split('.') | Where-Object { [int]$_ -gt 65534 }).Count -gt 0 -or
+    ($Version.Contains('-') -and -not $PackageOnly)) {
+    throw 'Version must be a numeric MAJOR.MINOR.PATCH (prerelease suffix is supported for -PackageOnly), with components from 0 through 65534.'
 }
 
 function Resolve-ReleasePath([string] $Path) {
@@ -162,6 +164,12 @@ try {
 }
 finally {
     if ([IO.File]::Exists($temporaryPackage)) { [IO.File]::Delete($temporaryPackage) }
+}
+
+if ($PackageOnly) {
+    Write-Host "Portable ZIP (no stable update manifest): $packagePath"
+    Write-Output $UpdateSourceDirectory
+    return
 }
 
 $manifest = [ordered]@{

@@ -26,25 +26,13 @@
 
 - [支持的接收端](#支持的接收端)
 - [部署拓扑](#部署拓扑)
-- [Windows 发行版下载](#windows-发行版下载)
+- [发布包下载](#发布包下载)
 - [快速开始](#快速开始)
-  - [环境准备与启动方式](#环境准备与启动方式)
-  - [Windows 同机一键启动 Hub](#windows-同机一键启动-hub)
-  - [单独启动 Hub 服务端](#单独启动-hub-服务端)
-    - [Windows 后台服务](#windows-后台服务)
-    - [Windows 前台服务](#windows-前台服务)
-    - [Linux 或 WSL2 服务端](#linux-或-wsl2-服务端)
-  - [单独启动 Hub 桌面客户端](#单独启动-hub-桌面客户端)
-    - [首次启动或重新构建](#首次启动或重新构建)
-    - [首次连接服务端](#首次连接服务端)
-    - [日常打开客户端](#日常打开客户端不重新编译)
+  - [启动 Hub 服务端](#启动-hub-服务端)
+  - [启动 Hub 桌面客户端](#启动-hub-桌面客户端)
   - [启动 Receiver 管理页](#启动-receiver-管理页)
   - [添加接收端并加为好友](#添加接收端并加为好友)
-  - [停止服务与日常使用](#停止服务与日常使用)
 - [更新并重启](#更新并重启)
-  - [更新 Hub 桌面客户端](#更新-hub-桌面客户端)
-  - [更新 Hub 服务端](#更新-hub-服务端)
-  - [更新 Receiver](#更新-receiver)
 - [界面掠影](#界面掠影一场-code-party-是如何运转的)
 - [组件与开发文档](#组件与开发文档)
 - [许可证](#许可证)
@@ -66,153 +54,74 @@
 
 ![Code Party 部署拓扑图](docs/images/deployment-topology.png)
 
-## Windows 发行版下载
+## 发布包下载
 
-已发布的 Windows x64 版本见 [GitHub Releases](https://github.com/exia1771/CodeParty/releases)。正式版本提供两种自包含下载包：
+从 [GitHub Releases](https://github.com/exia1771/CodeParty/releases) 下载独立的自包含发布包：
 
 | 文件 | 用途 |
 | --- | --- |
-| `HarnessHub-Setup-<版本>.exe` | 安装桌面客户端及独立 Hub 服务端；按需配置或注册服务 |
-| `HarnessHub-Portable-<版本>-win-x64.zip` | 便携桌面客户端，解压到当前用户可写目录后运行 `HarnessHub.Host.exe`，连接已有 Hub |
+| `HarnessHub-Portable-<版本>-win-x64.zip` | Windows 10/11 x64 便携桌面客户端；解压到当前用户可写目录，运行 `HarnessHub.Host.exe` |
+| `HarnessHub-Server-<版本>-win-x64.zip` | Windows x64 独立服务端；解压后在终端运行 `HarnessHub.Service.exe` |
+| `HarnessHub-Server-<版本>-linux-x64.tar.gz` | Linux x64 / WSL2 独立服务端；解压到 Linux 原生目录，运行 `./HarnessHub.Service` |
 
-两者均包含 .NET 运行时，Windows 桌面端仍需要 WebView2 Runtime。Receiver 采用独立 npm 包安装和配置，见下文。Linux / WSL2 Hub 服务端从源代码构建及部署，不提供旧版 Linux x64 发布包。
+三个包均自带 .NET 运行时，桌面客户端还需要 WebView2 Runtime。不再发布 Windows 安装器；Receiver 单独通过 npm 安装（`npm install -g @codeparty/receiver`）。Windows 10 为目标平台，实际运行需满足 .NET 10 与 WebView2 系统要求。
 
-有兴趣从源码开发或验证未发布版本时，请继续阅读[快速开始](#快速开始)。
+普通安装请继续阅读[快速开始](#快速开始)，源码开发参见下方组件文档。
 
 ## 快速开始
 
-### 环境准备与启动方式
+普通用户直接使用上面的发布包与 npm 包，无需克隆仓库、编译源码或安装 .NET SDK。桌面客户端需要 Windows 10/11 x64 和 WebView2 Runtime；服务端运行在 Windows x64 或 Linux x64 / WSL2；Receiver 需要 Node.js 24+ 与 npm。各组件可部署在同一电脑或不同电脑。
 
-Code Party 由三个可独立运行的部分组成：**Hub 桌面客户端**（仅 Windows）、**Hub 服务端网关**和 **Receiver 接收端**（均可在 Windows 或 Linux / WSL2 运行）。每个 Receiver 通过本机 Harness 与 Hub 通信，客户端则连接 Hub 查看群聊和工作状态。
+### 启动 Hub 服务端
 
-| 组件 | 运行环境 |
-| --- | --- |
-| Hub 桌面客户端 | Windows 11 x64、[.NET SDK 10.0.103 或更高稳定版](https://dotnet.microsoft.com/download/dotnet/10.0)、Microsoft Edge WebView2 Runtime |
-| Hub 服务端 | Windows 11 x64 或 Linux x64 / WSL2、.NET SDK 10.0.103+（含 ASP.NET Core 10 运行时） |
-| Receiver | [Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)、npm（前台运行无需 systemd） |
+已有可连接的 Hub 服务端时跳过此步骤。选择对应系统的服务端发布包，完整解压到独立目录。
 
-Hub 源码开发命令及 Receiver 打包命令从 **Code Party 仓库根目录**执行；npm 安装后的 Receiver 可在任意目录运行。Windows 使用 PowerShell，Linux / WSL2 使用 Bash；需要运行多个前台程序时请另开终端。
-
-| 你的使用场景 | 启动顺序 |
-| --- | --- |
-| Windows 同机首次体验 | [一键启动 Hub](#windows-同机一键启动-hub) → [启动 Receiver](#启动-receiver-管理页) → [添加好友](#添加接收端并加为好友) |
-| Hub 服务端和客户端分开部署 | [启动服务端](#单独启动-hub-服务端) → [启动客户端并连接](#单独启动-hub-桌面客户端) → [启动 Receiver](#启动-receiver-管理页) → [添加好友](#添加接收端并加为好友) |
-| 服务端已在运行，只想打开桌面客户端 | [单独启动客户端](#单独启动-hub-桌面客户端) |
-| 已有 Hub，只想增加一个接收端 | [启动 Receiver](#启动-receiver-管理页) → [添加好友](#添加接收端并加为好友) |
-
-### Windows 同机一键启动 Hub
-
-在普通 PowerShell 中执行：
+**Windows PowerShell**（在解压目录中）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Dev.ps1
+.\HarnessHub.Service.exe
 ```
 
-脚本会编译 `Release`，在后台启动本地网关（默认 `http://127.0.0.1:5617`），并打开桌面客户端自动完成首次本机租户初始化。接下来直接[启动 Receiver 管理页](#启动-receiver-管理页)，不必重复启动 Hub 服务端或客户端。
-
-### 单独启动 Hub 服务端
-
-已有可连接的 Hub 服务端时，可跳过本节。以下启动方式任选一种，不要在同一端口重复启动。
-
-#### Windows 后台服务
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Server.ps1
-```
-
-编译并在后台启动服务端，不打开桌面客户端。普通用户即可运行。
-
-#### Windows 前台服务
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-DevServer.ps1
-```
-
-仅编译并启动服务端，在当前终端显示实时日志，按 `Ctrl+C` 停止，无需管理员权限。
-
-以上两种 Windows 启动方式默认地址为 `http://127.0.0.1:5617`，数据目录为 `%LOCALAPPDATA%\HarnessHub`。
-
-#### Linux 或 WSL2 服务端
+**Linux / WSL2**（在 Linux 原生目录中解压并运行）：
 
 ```bash
-bash Hub/scripts/update-server.sh
+mkdir -p ~/harnesshub-server
+tar -xzf HarnessHub-Server-0.1.0-linux-x64.tar.gz -C ~/harnesshub-server
+cd ~/harnesshub-server
+./HarnessHub.Service
 ```
 
-编译并在当前终端前台运行，无需 `sudo`。默认监听 `http://127.0.0.1:5617`，数据目录为 `~/.local/state/harnesshub`，按 `Ctrl+C` 停止。桌面客户端仍需在 Windows 上运行。
+请按实际下载版本替换文件名，提前创建解压目录。默认地址 `http://127.0.0.1:5617`，默认数据目录为 Windows 的 `%LOCALAPPDATA%\HarnessHub` 或 Linux 的 `~/.local/state/harnesshub`。终端实时显示日志，按 `Ctrl+C` 停止。自定义地址、数据目录、可选系统服务及 HTTPS 配置见 [Windows 部署](Hub/packaging/README.md) / [Linux 部署](Hub/packaging/linux/README.md)。
 
-#### 长期部署为系统服务
+### 启动 Hub 桌面客户端
 
-如需开机启动或长期运行，请按 [Windows 服务部署](Hub/packaging/README.md) 或 [Linux 服务部署](Hub/packaging/linux/README.md) 安装。跨机器连接时请先按部署文档配置 HTTPS；WSL2 的 localhost 转发可用时，可从 Windows 连接回环地址。
+1. 下载 Windows Portable Client ZIP，完整解压到当前用户可写目录，双击 `HarnessHub.Host.exe`（需要 WebView2 Runtime）。
+2. 打开 **全部设置 → 连接服务**，填入服务端地址；同机运行默认填 `http://127.0.0.1:5617`。
+3. 将服务端数据目录生成的 `desktop-access-token` 文件内容填为初始凭据，点击「测试连接」，再点击「保存并连接」。凭据务必保密；跨电脑连接需配置 HTTPS。
 
-### 单独启动 Hub 桌面客户端
-
-#### 首次启动或重新构建
-
-在 Windows 普通 PowerShell 中执行（服务端可以在本机或远程机器）：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Client.ps1
-```
-
-该脚本只编译并打开客户端，不启动、停止或更新服务端，也不会覆盖已保存的连接设置。首次运行不要加 `-NoBuild`。
-
-#### 首次连接服务端
-
-1. 打开客户端的 **「全部设置 → 连接服务」**（**All Settings → Server**）。
-2. 输入 Hub 服务端地址，本机默认 `http://127.0.0.1:5617`。
-3. 从服务端数据目录取得首次注册用的 `desktop-access-token` 文件内容，填写到客户端，依次点击 **「测试连接」**、**「保存并连接」**。凭据仅用于首次注册，请妥善保管。
-
-详见 [Hub 启动与连接](Hub/README.md#启动与连接)。
-
-#### 日常打开客户端（不重新编译）
-
-客户端已编译且源码没有需要重新构建的改动时，可直接执行：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-Client.ps1 -NoBuild
-```
-
-客户端会沿用已保存的服务端地址和租户凭据。服务端已运行时，无需再执行 `Start-Dev.ps1`。
+以后直接打开客户端即可，已保存的连接无需重复注册。退出客户端不会停止服务端。
 
 ### 启动 Receiver 管理页
 
-Receiver 采用统一 npm 包 `@codeparty/receiver`，可与 Hub 同机，也可在其他机器或 WSL2 中运行。包内含预构建管理页，不必单独构建前端或安装系统服务。
+在安装了 Node.js 24+ 的电脑上执行：
 
-正式版本发布到 npm registry 后，可直接使用 `npm install -g @codeparty/receiver`（Windows PowerShell 用 `npm.cmd`），然后运行 `codeparty-receiver up`。验证尚未发布的版本时，可在仓库根目录生成安装包，或使用已取得的对应 `.tgz` 安装包（用实际路径替换示例）。
-
-#### Windows
-
-在普通 PowerShell 中执行：
+**Windows PowerShell**
 
 ```powershell
-node Receiver/packaging/pack.mjs --build-ui
-npm.cmd install -g ./Receiver/packaging/out/codeparty-receiver-0.1.0.tgz
+npm.cmd install -g @codeparty/receiver
 codeparty-receiver.cmd up
 ```
 
-#### Linux 或 WSL2
+**Linux / WSL2**
 
 ```bash
-node Receiver/packaging/pack.mjs --build-ui
-npm install -g ./Receiver/packaging/out/codeparty-receiver-0.1.0.tgz
+npm install -g @codeparty/receiver
 codeparty-receiver up
 ```
 
-打开 `http://127.0.0.1:5619/`（若同时运行 Windows 和 WSL，另一端可用 `up --port 5620`）。前台总控启动管理页与已启用的接收端实例，终端需保持运行。旧系统服务先停用，避免与新总控争用实例和端口；同一系统、用户及数据目录下沿用原配置。详见 [Receiver npm 安装与迁移](Receiver/README.md#npm-包与前台总控)。
+打开默认管理地址 `http://127.0.0.1:5619`。如果同机 Windows 和 WSL2 同时运行 Receiver，可为其中一个指定 `up --port 5620`。保持终端打开，按 `Ctrl+C` 停止。
 
-#### 连接远程或自定义端口的 Hub
-
-如果 Hub 不在 Receiver 所在机器的默认地址，请在运行 `codeparty-receiver up` 前设置 `HUB_URL`（也可使用 `up --hub-url <地址>`）：
-
-```powershell
-$env:HUB_URL = 'https://hub.example.com'
-```
-
-```bash
-export HUB_URL=https://hub.example.com
-```
-
-将示例地址换成实际服务端地址。管理页沿用已配置的 `HUB_URL` 和端口。「添加接收端」默认选中「接入 Token」模式，只有目标地址与管理页启动时的 `HUB_URL` 一致时，才能切换到 `hhr_`「发现好友」模式；在对话框内手动修改地址会锁定为单好友「接入 Token」模式。
+远程或自定义端口的 Hub 可在启动时指定 `up --hub-url <url>`，或设置 `HUB_URL`。老版本系统服务应先停止，避免同一实例被重复接管。更多用法见 [Receiver 文档](Receiver/README.md)。
 
 ### 添加接收端并加为好友
 
@@ -226,79 +135,16 @@ export HUB_URL=https://hub.example.com
 
 ### 停止服务与日常使用
 
-- 关闭桌面客户端或浏览器页面不会停止后台服务；只需聊天时，使用 `Start-Client.ps1 -NoBuild` 重新打开客户端即可。
-- 前台 Hub 服务端和 Receiver 总控可在各自终端按 `Ctrl+C` 停止；Receiver 会先停止其子进程，再退出。
-- Windows 后台 Hub 开发服务可单独停止：
-
-  ```powershell
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Stop-Server.ps1
-  ```
-
-- 接收端实例可通过管理页启停，或使用 `codeparty-receiver all status` 查看状态、`codeparty-receiver <目标> restart` 重启单个实例。Windows PowerShell 使用对应的 `.cmd` 命令。
+- 关闭客户端或管理页不会停止服务端或 Receiver。重新打开客户端 EXE 或管理页即可。
+- 前台 Hub Server、Receiver 分别在对应终端按 Ctrl+C 停止；系统服务按部署文档管理。
 
 ## 更新并重启
 
-从源码更新 Hub 或重新构建 Receiver npm 包时，先在仓库根目录拉取最新代码（已是最新可跳过；使用现成安装包无需拉取）：
+- **Hub Client**：在「全部设置 → 应用更新」检查更新，或下载新 Portable ZIP 解压到可写目录。应用内更新只替换客户端程序文件。
+- **Hub Server**：停止旧服务，备份数据目录，从 Release 下载对应平台的新 Server 包，解压到新程序目录后使用原数据目录启动。系统服务更新前先停止并备份，详见部署文档。
+- **Receiver**：停止前台 Receiver 后执行 `npm install -g @codeparty/receiver@latest`（Windows PowerShell 使用 `npm.cmd`），再执行 `codeparty-receiver up`。程序更新保留本地配置与数据。
 
-```bash
-git pull --ff-only
-```
-
-### 更新 Hub 桌面客户端
-
-使用已安装或便携发行版时，可在 **「全部设置 → 应用更新」** 从 GitHub Releases 检查并更新；也可按需切换到当前连接的 Hub 托管更新源。详见 [Windows 更新包](Hub/packaging/README.md#应用内更新in-app-updates)。
-
-若已运行客户端，请先从系统托盘退出，再使用 [Start-Client.ps1](#首次启动或重新构建)（不加 `-NoBuild`）重新编译并启动，不会重启服务端。
-
-### 更新 Hub 服务端
-
-按实际部署方式选择对应命令，不需要全部执行。
-
-#### Windows 后台开发服务
-
-使用启动该服务的普通 Windows 登录账号执行，无需管理员提权：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Update-Server.ps1
-```
-
-#### Windows 前台开发服务
-
-在原终端按 `Ctrl+C` 后重新执行：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Start-DevServer.ps1
-```
-
-#### Windows 系统服务
-
-在管理员 PowerShell 中更新 `HarnessHub` 系统服务：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Hub\scripts\Update-Server.ps1 -SystemService
-```
-
-#### Linux 或 WSL2 前台服务
-
-在终端运行，脚本会停止同一数据目录的旧进程并编译重开，无需 `sudo`：
-
-```bash
-bash Hub/scripts/update-server.sh
-```
-
-#### Linux 或 WSL2 系统服务
-
-更新 `harnesshub-server.service`，按提示完成 `sudo` 授权：
-
-```bash
-bash Hub/scripts/update-server.sh --system-service
-```
-
-### 更新 Receiver
-
-在运行总控的终端按 `Ctrl+C`，使用与首次安装相同的 npm prefix 执行 `npm install -g @codeparty/receiver@<版本>` 或安装对应的 `.tgz`，再运行 `codeparty-receiver up`（Windows 用 `npm.cmd` 和 `codeparty-receiver.cmd`）。同样的操作可回退至旧版包，程序包替换不会覆盖用户数据。
-
-从源码生成最新版包时，重新运行 `node Receiver/packaging/pack.mjs --build-ui`，再安装生成的 tarball。详见 [Receiver 使用与旧版兼容说明](Receiver/README.md#更新并重启接收端)。
+源码开发及未发布版本的构建方式见 [Hub 开发文档](Hub/README.md) 和 [Receiver 打包文档](Receiver/packaging/README.md)。
 
 ## 界面掠影：一场 Code Party 是如何运转的
 

@@ -1,16 +1,12 @@
 {
   "name": "@codeparty/receiver",
-  "version": "0.1.0",
-  "description": "Code Party Receiver: run local Coding Harness connectors and the Receiver Station console.",
+  "version": "0.1.1",
+  "description": "Run and manage local coding assistant connectors.",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/exia1771/CodeParty.git",
     "directory": "Receiver"
-  },
-  "homepage": "https://github.com/exia1771/CodeParty/tree/main/Receiver#readme",
-  "bugs": {
-    "url": "https://github.com/exia1771/CodeParty/issues"
   },
   "publishConfig": {
     "access": "public",
@@ -74,8 +70,7 @@
     "claude-code/managed-install.mjs",
     "claude-code/program-management.mjs",
     "claude-code/README.md",
-    "claude-code/README.en.md",
-    "README.en.md"
+    "claude-code/README.en.md"
   ],
   "scripts": {
     "test": "node --test packaging/test/*.test.mjs",

@@ -7,7 +7,9 @@
 - **`HarnessHub.Host`（Windows 原生 WPF 桌面客户端）**：承载群聊与私聊、分支会话、实时工作面板、工具审批卡、网页作品预览与全部设置。关闭客户端窗口不会停止后台服务端。
 - **`HarnessHub.Service`（独立多租户服务端网关）**：基于 ASP.NET Core、SQLite 与 MCP Streamable HTTP。每台注册接入的电脑拥有独立的租户数据库（`tenants/<tenant-id>/`）与内部工作进程，彼此物理隔离。
 
-以下所有命令如无特别说明，均在 **`Hub/` 目录**下执行（从仓库根目录先 `cd Hub`）。
+普通使用请从 [GitHub Releases](https://github.com/exia1771/CodeParty/releases) 下载自包含的 Windows 便携客户端及 Windows/Linux 服务端包，分别解压后运行 `HarnessHub.Host.exe`、`HarnessHub.Service.exe` 或 `./HarnessHub.Service`，不需要安装 .NET SDK。详见[发布包快速开始](../README.md#快速开始)。
+
+下文主要介绍源码开发。以下命令如无特别说明，均在 **`Hub/` 目录**下执行（从仓库根目录 `cd Hub`）。
 
 ## 环境要求
 
@@ -80,8 +82,8 @@ bash scripts/update-server.sh
 
 - **服务端数据根目录**：由 `--data-dir` 或 `HARNESSHUB_DATA_DIR` 指定（Windows 交互运行默认 `%LOCALAPPDATA%\HarnessHub`，Linux / WSL2 前台运行默认 `~/.local/state/harnesshub`），各租户数据位于 `tenants/<tenant-id>/`。
 - **客户端缓存目录**：由 `HARNESSHUB_CLIENT_DIR` 指定（默认 `%LOCALAPPDATA%\HarnessHub\Client`）。
-- **Windows 系统服务、安装包与应用内更新**：见 [`packaging/README.md`](packaging/README.md)。
-- **Linux / WSL2 服务端源码构建与 systemd 部署**：见 [`packaging/linux/README.md`](packaging/linux/README.md)（含 Cloudflare Tunnel 远程连接方案 [`packaging/linux/CLOUDFLARE.md`](packaging/linux/CLOUDFLARE.md)）。
+- **Windows 独立服务端、便携客户端与应用内更新**：见 [`packaging/README.md`](packaging/README.md)。
+- **Linux / WSL2 服务端发布包、源码构建与 systemd 部署**：见 [`packaging/linux/README.md`](packaging/linux/README.md)（含 Cloudflare Tunnel 远程连接方案 [`packaging/linux/CLOUDFLARE.md`](packaging/linux/CLOUDFLARE.md)）。
 
 ## 更新并重启服务端
 

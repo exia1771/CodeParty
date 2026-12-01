@@ -8,7 +8,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-export const ROOT_FILES = Object.freeze(['package.json', 'README.md', 'README.en.md']);
+export const ROOT_FILES = Object.freeze(['package.json', 'README.md']);
 export const RUNTIME_DIRECTORIES = Object.freeze([
   'scripts',
   'common',

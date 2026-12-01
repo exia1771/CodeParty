@@ -41,7 +41,7 @@ Windows PowerShell 使用 `npm.cmd` 与 `codeparty-receiver.cmd`。
 
   ```powershell
   node packaging/pack.mjs --build-ui
-  npm.cmd install -g ./packaging/out/codeparty-receiver-0.1.0.tgz
+  npm.cmd install -g ./packaging/out/codeparty-receiver-0.1.1.tgz
   codeparty-receiver.cmd up
   ```
 
@@ -49,7 +49,7 @@ Windows PowerShell 使用 `npm.cmd` 与 `codeparty-receiver.cmd`。
 
   ```bash
   node packaging/pack.mjs --build-ui
-  npm install -g ./packaging/out/codeparty-receiver-0.1.0.tgz
+  npm install -g ./packaging/out/codeparty-receiver-0.1.1.tgz
   codeparty-receiver up
   ```
 
@@ -139,7 +139,7 @@ Windows PowerShell 使用 `codeparty-receiver.cmd up` 和相同参数。Windows 
 
 ```bash
 node packaging/pack.mjs --build-ui
-npm install -g ./packaging/out/codeparty-receiver-0.1.0.tgz
+npm install -g ./packaging/out/codeparty-receiver-0.1.1.tgz
 codeparty-receiver up
 ```
 

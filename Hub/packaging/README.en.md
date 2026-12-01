@@ -1,41 +1,34 @@
-# Windows Delivery, Service & In-App Updates
+# Windows Standalone Archives and In-App Updates
 
-[简体中文](README.md) ｜ **English** ｜ Back to Hub Docs: [../README.en.md](../README.en.md) ｜ Linux / WSL2 Server Deployment: [linux/README.en.md](linux/README.en.md)
+[简体中文](README.md) · **English** · Back to Hub Docs: [../README.en.md](../README.en.md) · Linux / WSL2: [linux/README.en.md](linux/README.en.md)
 
-The Windows distribution contains two independent applications (run all scripts below from the `Hub/` directory):
+Two independent self-contained Windows x64 ZIPs can be extracted and run without administrator elevation:
 
-- `HarnessHub.Host.exe`: the native WPF desktop client. Closing it never stops the server.
-- `service/HarnessHub.Service.exe`: the multi-tenant server gateway (no WPF dependency). Each enrolled computer receives an independent durable database and a separate internal worker process for HTTP/MCP, administration, and background maintenance.
+- `HarnessHub-Portable-<version>-win-x64.zip`: desktop only. Run `HarnessHub.Host.exe` and connect to a server.
+- `HarnessHub-Server-<version>-win-x64.zip`: server only. Run `HarnessHub.Service.exe` in a terminal with live logs; press Ctrl+C to stop. Windows service registration remains optional.
+- Windows installers are not distributed for now, and no code-signing step is configured. Windows may show an unknown-publisher warning. Historical installer and update compatibility is retained.
 
-Publish with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-Package.ps1`. Add `-SelfContained` for an offline runtime bundle. `Build-Installer.ps1` requires Inno Setup 6 (`ISCC.exe`) and includes both components. The installer does not silently register or start a Windows service: service installation is an explicit administrator operation below. A desktop client can also connect to an existing remote server.
-
-## In-App Updates
-
-By default, the desktop client checks and downloads self-contained installer or portable ZIP releases from official GitHub Releases (`exia1771/CodeParty`), or can be switched under **All Settings → App Updates** to check the **Connected Hub** server (`/updates/...`). A safe browser jump to the official GitHub Releases page is always available as a fallback. GitHub requests never carry Hub credentials and enforce a strict official host/path redirect allowlist alongside size, SHA-256, and package validation.
-
-When hosting updates on a Hub server, the installed desktop checks `GET /updates/latest.json` and the portable desktop checks `GET /updates/portable/latest.json`. Both download their versioned package from `/updates/packages/...`. The service and gateway serve these files from an `updates/` directory beside their deployed executable. Update checks never start a tenant worker or require a credential.
-
-Generate the complete flat set of self-contained GitHub Release assets (installer, portable ZIP, `latest.json`, `portable-latest.json`, and `SHA256SUMS.txt`) with:
+Build the Windows assets from `Hub/` (requires the .NET SDK and Python 3):
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-ReleaseAssets.ps1 -Version 1.0.3
 ```
 
-Build a complete Hub-hosted update source with one command:
+Stable builds produce both ZIPs, `portable-latest.json`, and `SHA256SUMS.txt`. Prereleases produce both ZIPs without a stable update manifest. The Linux release job builds the Linux server archive separately; the Release workflow combines all three archives and checksums. Receiver is distributed via its separate npm workflow.
+
+## In-App Updates
+
+The portable client checks official GitHub Releases for `portable-latest.json` by default. Switch to the connected Hub under **All Settings → App Updates** if desired. GitHub requests never send Hub credentials; downloads are verified by size and SHA-256.
+
+To host a portable update on Hub:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-Update.ps1 `
-  -Version 1.0.1 `
-  -ReleaseNotesFile docs/releases/1.0.1.md `
-  -MinimumSupportedVersion 1.0.0
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-PortableUpdate.ps1 -Version 1.0.3
 ```
 
-The script publishes the desktop and service with the same `-Version`, compiles the installer, writes the versioned package first, and atomically replaces `latest.json` in `artifacts/updates/<channel>` (outside the publish directory). Copy that whole directory beside the deployed `HarnessHub.Service.exe` (the installer layout is `<app>\service\updates`) when deploying. Re-running with the same version is idempotent only when the package bytes match; a different SHA-256 is rejected so an in-progress resumable download cannot attach to different bytes. `-MinimumSupportedVersion` is optional; omit it for a normal, non-forced update.
+Deploy `packages/` and `portable/latest.json` from `artifacts/updates/stable` to the `updates/` folder beside the server executable. Legacy installed clients still have the `/updates/latest.json` contract, but new releases no longer generate an installer or that manifest. Existing installed clients can manually download the portable client. Portable updates replace only client files and retain server and user data.
 
-Use `scripts/Publish-PortableUpdate.ps1 -Version 1.0.2 -ReleaseNotesFile docs/releases/1.0.2.md` to publish the self-contained x64 desktop ZIP. Deploy `packages/HarnessHub-Portable-1.0.2-win-x64.zip` and then `portable/latest.json` under the same Hub update directory. Extract the ZIP into a folder writable by the current Windows user for the initial setup. Subsequent in-app ZIP updates replace the desktop files in that folder and restart the desktop under the current user. The service directory and application data are retained.
-
-The manifest schema and compatibility rules are in [../docs/contracts/app-updates.md](../docs/contracts/app-updates.md).
-
+See [the update contract](../docs/contracts/app-updates.md) for the manifest schema.
 ## Local Development
 
 - `scripts/Start-Dev.ps1` builds the solution, starts or authenticates an existing independent local server, and opens the client. The two processes have independent lifetimes.
@@ -49,8 +42,8 @@ Normal startup never creates demonstration friends or issues Connector tokens. T
 Run the following in an elevated Windows PowerShell after publishing to a stable directory accessible to `LocalService`:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\service\Install-ServerService.ps1 `
-  -ExecutablePath 'C:\Program Files\HarnessHub\service\HarnessHub.Service.exe' `
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-ServerService.ps1 `
+  -ExecutablePath 'C:\Program Files\HarnessHubServer\HarnessHub.Service.exe' `
   -DataDirectory 'C:\ProgramData\HarnessHub' -Start
 Get-Service HarnessHub
 ```
@@ -68,7 +61,7 @@ Receiver discovery credentials retain their existing `hhr_` wrapper, and accepte
 ## Server Configuration & Backup
 
 ```powershell
-.\service\HarnessHub.Service.exe --urls http://127.0.0.1:5617 --data-dir 'D:\Private\HarnessHub'
+.\HarnessHub.Service.exe --urls http://127.0.0.1:5617 --data-dir 'D:\Private\HarnessHub'
 ```
 
 `HARNESSHUB_SERVER_URL`, `HARNESSHUB_DATA_DIR`, `HARNESSHUB_DESKTOP_TOKEN_FILE`, and `HARNESSHUB_LANG` supply defaults for `--urls`, `--data-dir`, `--desktop-token-file`, and `--lang auto|zh-CN|en` (CLI output language). `HARNESSHUB_ALLOWED_HOSTS` / `--allowed-hosts` accepts a semicolon-separated Host allowlist. The default listener is loopback only. A non-loopback listener requires HTTPS and a configured server certificate through standard Kestrel configuration in `appsettings.json` or `Kestrel__Certificates__Default__*` environment settings. No firewall rule is opened automatically.
@@ -76,7 +69,7 @@ Receiver discovery credentials retain their existing `hhr_` wrapper, and accepte
 Read-only SQLite backup is an explicit maintenance command. Select an actual tenant directory, or an old legacy directory when deliberately backing up legacy data:
 
 ```powershell
-.\service\HarnessHub.Service.exe --data-dir 'D:\Private\HarnessHub\tenants\<tenant-id>' --backup-database 'D:\Backups\tenant.db'
+.\HarnessHub.Service.exe --data-dir 'D:\Private\HarnessHub\tenants\<tenant-id>' --backup-database 'D:\Backups\tenant.db'
 ```
 
 The backup command uses the SQLite Backup API and starts neither a listener nor a desktop window. Root-level demo bootstrap is not supported by the multi-tenant gateway.

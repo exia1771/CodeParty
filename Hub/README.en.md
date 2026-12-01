@@ -7,7 +7,9 @@
 - **`HarnessHub.Host` (Native Windows WPF Desktop Client)**: Hosts group and direct chats, branch sessions, live work panels, tool approval cards, web artifact previews, and settings. Closing the desktop window never stops the server.
 - **`HarnessHub.Service` (Standalone Multi-Tenant Server Gateway)**: Built on ASP.NET Core, SQLite, and MCP Streamable HTTP. Each enrolled computer gets an isolated tenant database (`tenants/<tenant-id>/`) and a dedicated internal worker process.
 
-Unless noted otherwise, run all commands below from the **`Hub/` directory** (`cd Hub` from the repository root first).
+For normal use, download the self-contained Windows portable client and Windows/Linux server archives from [GitHub Releases](https://github.com/exia1771/CodeParty/releases). Extract them separately and run `HarnessHub.Host.exe`, `HarnessHub.Service.exe`, or `./HarnessHub.Service` as appropriate; no .NET SDK is needed. See the [release quick start](../README.en.md#quick-start).
+
+The rest of this guide covers development from source. Unless noted otherwise, run its commands from the **`Hub/` directory** (`cd Hub` from the repository root first).
 
 ## Requirements
 
@@ -80,8 +82,8 @@ When `HarnessHub.Service` is running on Linux / WSL2, another machine, or as a W
 
 - **Server Data Root**: Controlled by `--data-dir` or `HARNESSHUB_DATA_DIR` (defaults to `%LOCALAPPDATA%\HarnessHub` for interactive Windows runs and `~/.local/state/harnesshub` on Linux / WSL2). Per-tenant data lives under `tenants/<tenant-id>/`.
 - **Client Cache Directory**: Controlled by `HARNESSHUB_CLIENT_DIR` (defaults to `%LOCALAPPDATA%\HarnessHub\Client`).
-- **Windows Service, Installer & In-App Updates**: See [`packaging/README.en.md`](packaging/README.en.md).
-- **Linux / WSL2 Server Source Build & systemd Deployment**: See [`packaging/linux/README.en.md`](packaging/linux/README.en.md) (and [`packaging/linux/CLOUDFLARE.md`](packaging/linux/CLOUDFLARE.md) for Cloudflare Tunnel setup).
+- **Windows Standalone Server, Portable Client & In-App Updates**: See [`packaging/README.en.md`](packaging/README.en.md).
+- **Linux / WSL2 Server Release Archive, Source Build & systemd Deployment**: See [`packaging/linux/README.en.md`](packaging/linux/README.en.md) (and [`packaging/linux/CLOUDFLARE.md`](packaging/linux/CLOUDFLARE.md) for Cloudflare Tunnel setup).
 
 ## Updating & Restarting the Server
 
@@ -146,7 +148,7 @@ shared/
 connectors/
   acp/                        ACP protocol conformance kit (HarnessHub.Acp / Kit)
 docs/                         Architecture, MCP tool design guide, and protocol contract specs
-packaging/                    Windows service, installer, and Linux/WSL server deployment guides
+packaging/                    Standalone Windows/Linux server and portable client deployment guides
 scripts/                      Launch, foreground dev server, update/restart, publish, architecture, and smoke scripts
 HarnessHub.slnx               Solution file
 ```

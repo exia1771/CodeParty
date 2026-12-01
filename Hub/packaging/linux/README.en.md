@@ -4,8 +4,24 @@
 
 Only `HarnessHub.Service` runs on Linux and WSL2. It acts as a multi-tenant gateway to isolated per-computer tenants: each enrolled desktop client receives durable friend configurations, chats, groups, and sessions in a private directory and an independent worker process. The native WPF desktop client remains a Windows application and connects through **All Settings → Server** (**「全部设置 → 连接服务」**). No cross-tenant synchronization is implemented.
 
-> [!NOTE]
-> The Linux / WSL2 server is **built, run, and updated directly from source** (prebuilt Linux release archives and `.deb` / `.rpm` packages are not distributed through GitHub Releases).
+## Run the Linux release archive
+
+Download `HarnessHub-Server-<version>-linux-x64.tar.gz` from [GitHub Releases](https://github.com/exia1771/CodeParty/releases) and extract it into a native Linux directory. The archive includes its .NET runtime; no SDK installation is needed (Linux system libraries are still required).
+
+```bash
+mkdir -p ~/harnesshub-server
+tar -xzf HarnessHub-Server-1.0.3-linux-x64.tar.gz -C ~/harnesshub-server
+cd ~/harnesshub-server
+./HarnessHub.Service --urls http://127.0.0.1:5617 --data-dir "$HOME/.local/state/harnesshub"
+```
+
+Run in the foreground and stop with Ctrl+C. The archive includes an optional systemd unit; see below. Developers can still build and update from source.
+
+To build a versioned release archive from `Hub/` on Linux / WSL2 (requires Python 3 and .NET SDK):
+
+```bash
+python3 scripts/Publish-ServerPackage.py --version 1.0.3 --runtime linux-x64 --output-directory artifacts/release/1.0.3
+```
 
 ## Build and Run Directly from Source on Linux / WSL2
 

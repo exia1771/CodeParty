@@ -41,7 +41,7 @@ Build and install from `Receiver/` (skip packaging if you already have a `.tgz`;
 
   ```powershell
   node packaging/pack.mjs --build-ui
-  npm.cmd install -g ./packaging/out/codeparty-receiver-0.1.0.tgz
+  npm.cmd install -g ./packaging/out/codeparty-receiver-0.1.1.tgz
   codeparty-receiver.cmd up
   ```
 
@@ -49,7 +49,7 @@ Build and install from `Receiver/` (skip packaging if you already have a `.tgz`;
 
   ```bash
   node packaging/pack.mjs --build-ui
-  npm install -g ./packaging/out/codeparty-receiver-0.1.0.tgz
+  npm install -g ./packaging/out/codeparty-receiver-0.1.1.tgz
   codeparty-receiver up
   ```
 
@@ -139,7 +139,7 @@ To build a new tarball from source, run from `Receiver/`:
 
 ```bash
 node packaging/pack.mjs --build-ui
-npm install -g ./packaging/out/codeparty-receiver-0.1.0.tgz
+npm install -g ./packaging/out/codeparty-receiver-0.1.1.tgz
 codeparty-receiver up
 ```
 

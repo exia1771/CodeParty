@@ -20,87 +20,55 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  package-and-verify:
-    name: Build, Test & Package Windows x64 Release
+  resolve-version:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+      release_notes_path: ${{ steps.version.outputs.release_notes_path }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate version and locate release notes
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          raw = os.environ["INPUT_VERSION"] if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" else os.environ["GITHUB_REF_NAME"]
+          if os.environ["GITHUB_EVENT_NAME"] == "push" and not raw.startswith("v"):
+              raise SystemExit("Release tag must start with lowercase v")
+          if raw.startswith("v"):
+              raw = raw[1:]
+          raw = raw.strip()
+          if not re.fullmatch(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?", raw):
+              raise SystemExit("Expected MAJOR.MINOR.PATCH[-prerelease]")
+          if any(int(p) > 65534 for p in raw.split("-", 1)[0].split(".")):
+              raise SystemExit("Version component exceeds 65534")
+          notes = Path(f"Hub/docs/releases/{raw}.md")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"version={raw}\nis_prerelease={str('-' in raw).lower()}\nrelease_notes_path={notes if notes.is_file() else ''}\n")
+          PY
+
+  package-windows:
+    name: Verify Windows x64 Server and Portable Client
+    needs: resolve-version
     runs-on: windows-latest
     timeout-minutes: 35
     defaults:
       run:
         shell: powershell
         working-directory: Hub
-    outputs:
-      version: ${{ steps.resolve-version.outputs.version }}
-      is_prerelease: ${{ steps.resolve-version.outputs.is_prerelease }}
-      release_notes_path: ${{ steps.resolve-version.outputs.release_notes_path }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
-
-      - name: Resolve and validate release version
-        id: resolve-version
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
-            $raw = [string]$env:INPUT_VERSION
-            if ($raw.StartsWith('v', [StringComparison]::OrdinalIgnoreCase)) {
-              $raw = $raw.Substring(1)
-            }
-          } else {
-            $refName = [string]$env:GITHUB_REF_NAME
-            if (-not $refName.StartsWith('v', [StringComparison]::Ordinal)) {
-              throw "Release tag must start with lowercase 'v': $refName"
-            }
-            $raw = $refName.Substring(1)
-          }
-
-          $raw = $raw.Trim()
-          if ($raw -cnotmatch '\A(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?\z') {
-            throw "Invalid semantic version '$raw'. Expected MAJOR.MINOR.PATCH[-prerelease]."
-          }
-
-          $core = ($raw -split '-', 2)[0]
-          foreach ($part in $core.Split('.')) {
-            if ([int]$part -gt 65534) {
-              throw "Version numeric component '$part' exceeds Windows/portable limit 65534."
-            }
-          }
-
-          $isPrerelease = if ($raw.Contains('-')) { 'true' } else { 'false' }
-          $notesCandidate = Join-Path $PWD "docs\releases\$raw.md"
-          $notesRel = if (Test-Path -LiteralPath $notesCandidate -PathType Leaf) { "Hub/docs/releases/$raw.md" } else { '' }
-
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$raw"
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "is_prerelease=$isPrerelease"
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "release_notes_path=$notesRel"
 
       - name: Setup latest stable .NET 10 SDK
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-
-      - name: Verify Windows PowerShell, .NET SDK, and Inno Setup 6
-        run: |
-          Write-Host "PowerShell version: $($PSVersionTable.PSVersion)"
-          dotnet --info
-          dotnet --list-sdks
-          $candidates = @(
-            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
-            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
-            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
-          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
-          $iscc = $candidates | Select-Object -First 1
-          if (-not $iscc) {
-            $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
-            if ($cmd) { $iscc = $cmd.Source }
-          }
-          if (-not $iscc) {
-            Write-Host 'Inno Setup 6 not found on runner; installing via winget...'
-            winget install --id JRSoftware.InnoSetup -e --silent --accept-package-agreements --accept-source-agreements
-            if ($LASTEXITCODE -ne 0) { throw "Failed to install Inno Setup 6 (exit code $LASTEXITCODE)." }
-          } else {
-            Write-Host "Found ISCC: $iscc"
-          }
 
       - name: Restore, build, and verify before packaging
         run: |
@@ -126,14 +94,13 @@ jobs:
           dotnet run --project client/tests/ChatChrome.Checks/ChatChrome.Checks.csproj -c Release --no-build -- --localization-only
           if ($LASTEXITCODE -ne 0) { throw "ChatChrome.Checks (--localization-only) failed with exit code $LASTEXITCODE." }
 
-      - name: Build self-contained Windows x64 installer and portable ZIP
+      - name: Build self-contained Windows Server and Portable Client ZIPs
         env:
-          RELEASE_VERSION: ${{ steps.resolve-version.outputs.version }}
-          RELEASE_NOTES_PATH: ${{ steps.resolve-version.outputs.release_notes_path }}
-          IS_PRERELEASE: ${{ steps.resolve-version.outputs.is_prerelease }}
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+          RELEASE_NOTES_PATH: ${{ needs.resolve-version.outputs.release_notes_path }}
         run: |
           $version = [string]$env:RELEASE_VERSION
-          $releaseDir = Join-Path $env:RUNNER_TEMP 'release-assets'
+          $releaseDir = Join-Path $env:RUNNER_TEMP 'release-windows'
           $stageDir = Join-Path $env:RUNNER_TEMP 'release-stage'
           $params = @{
             Version = $version
@@ -143,25 +110,100 @@ jobs:
           if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_NOTES_PATH)) {
             $params.ReleaseNotesFile = Join-Path $PWD ("docs\releases\$version.md")
           }
-          if ($env:IS_PRERELEASE -eq 'true') {
-            $params.SkipPortable = $true
-          }
           $global:LASTEXITCODE = 0
           & (Join-Path $PWD 'scripts\Publish-ReleaseAssets.ps1') @params
-          if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Publish-ReleaseAssets.ps1 failed with exit code $LASTEXITCODE." }
+          if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Windows release packaging failed: $LASTEXITCODE" }
+          $serverExtract = Join-Path $env:RUNNER_TEMP 'release-windows-server'
+          Expand-Archive -LiteralPath (Join-Path $releaseDir "HarnessHub-Server-$version-win-x64.zip") -DestinationPath $serverExtract
+          & (Join-Path $PWD 'scripts\Test-Smoke.ps1') -ServerExecutable (Join-Path $serverExtract 'HarnessHub.Service.exe') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'packaged-server-smoke')
+          if ($LASTEXITCODE -ne 0) { throw "Packaged Windows server smoke failed: $LASTEXITCODE" }
           Get-ChildItem -LiteralPath $releaseDir -File | Format-Table Name, Length -AutoSize
 
-      - name: Upload verified release assets artifact
+      - name: Upload verified Windows assets
         uses: actions/upload-artifact@v6
         with:
-          name: codeparty-release-${{ steps.resolve-version.outputs.version }}
-          path: ${{ runner.temp }}/release-assets/*
+          name: codeparty-windows-${{ needs.resolve-version.outputs.version }}
+          path: ${{ runner.temp }}/release-windows/*
+          if-no-files-found: error
+          retention-days: 14
+
+  package-linux:
+    name: Verify Linux x64 Server
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: Hub
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore and test Linux server
+        run: |
+          dotnet restore server/tests/HarnessHub.Server.Tests/HarnessHub.Server.Tests.csproj --locked-mode
+          dotnet test server/tests/HarnessHub.Server.Tests/HarnessHub.Server.Tests.csproj -c Release --no-restore --filter "FullyQualifiedName~UpdateHostingTests"
+      - name: Build and smoke-test self-contained Linux Server archive
+        env:
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          release_dir="$RUNNER_TEMP/release-linux"
+          extract_dir="$RUNNER_TEMP/release-linux-server"
+          python3 scripts/Publish-ServerPackage.py --version "$RELEASE_VERSION" --runtime linux-x64 --output-directory "$release_dir"
+          mkdir "$extract_dir"
+          tar -xzf "$release_dir/HarnessHub-Server-$RELEASE_VERSION-linux-x64.tar.gz" -C "$extract_dir"
+          python3 scripts/Test-LinuxServer.py "$extract_dir"
+          cd "$release_dir"
+          sha256sum -- "HarnessHub-Server-$RELEASE_VERSION-linux-x64.tar.gz" > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: codeparty-linux-${{ needs.resolve-version.outputs.version }}
+          path: ${{ runner.temp }}/release-linux/*
+          if-no-files-found: error
+          retention-days: 14
+
+  assemble-release:
+    name: Assemble and verify release assets
+    needs: [resolve-version, package-windows, package-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: codeparty-windows-${{ needs.resolve-version.outputs.version }}
+          path: windows-assets
+      - uses: actions/download-artifact@v7
+        with:
+          name: codeparty-linux-${{ needs.resolve-version.outputs.version }}
+          path: linux-assets
+      - name: Verify exact release set and checksums
+        env:
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+          IS_PRERELEASE: ${{ needs.resolve-version.outputs.is_prerelease }}
+        run: |
+          (cd windows-assets && sha256sum -c SHA256SUMS.txt)
+          (cd linux-assets && sha256sum -c SHA256SUMS.txt)
+          mkdir release-assets
+          cp "windows-assets/HarnessHub-Server-$RELEASE_VERSION-win-x64.zip" "windows-assets/HarnessHub-Portable-$RELEASE_VERSION-win-x64.zip" "linux-assets/HarnessHub-Server-$RELEASE_VERSION-linux-x64.tar.gz" release-assets/
+          if [[ "$IS_PRERELEASE" == "false" ]]; then
+            cp windows-assets/portable-latest.json release-assets/
+          fi
+          expected_windows=3
+          if [[ "$IS_PRERELEASE" == "false" ]]; then expected_windows=4; fi
+          test "$(find windows-assets -maxdepth 1 -type f | wc -l)" -eq "$expected_windows"
+          test "$(find linux-assets -maxdepth 1 -type f | wc -l)" -eq 2
+          (cd release-assets && sha256sum -- * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v6
+        with:
+          name: codeparty-release-${{ needs.resolve-version.outputs.version }}
+          path: release-assets/*
           if-no-files-found: error
           retention-days: 14
 
   publish-release:
     name: Publish GitHub Release
-    needs: package-and-verify
+    needs: [resolve-version, assemble-release]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -170,30 +212,21 @@ jobs:
     steps:
       - name: Checkout repository (for release notes)
         uses: actions/checkout@v5
-
       - name: Download verified release assets
         uses: actions/download-artifact@v7
         with:
-          name: codeparty-release-${{ needs.package-and-verify.outputs.version }}
+          name: codeparty-release-${{ needs.resolve-version.outputs.version }}
           path: release-assets
-
-      - name: Verify release asset checksums and hygiene
+      - name: Verify release asset checksums
         run: |
           cd release-assets
           sha256sum -c SHA256SUMS.txt
-          for forbidden in *.db *.sqlite *.key *.pem *.pfx *.env desktop-access-token tenants.json; do
-            if compgen -G "$forbidden" > /dev/null; then
-              echo "Forbidden file found in release assets: $forbidden" >&2
-              exit 1
-            fi
-          done
-          ls -la
 
       - name: Create GitHub Release and upload assets
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES_PATH: ${{ needs.package-and-verify.outputs.release_notes_path }}
-          IS_PRERELEASE: ${{ needs.package-and-verify.outputs.is_prerelease }}
+          RELEASE_NOTES_PATH: ${{ needs.resolve-version.outputs.release_notes_path }}
+          IS_PRERELEASE: ${{ needs.resolve-version.outputs.is_prerelease }}
         run: |
           args=(release create "$GITHUB_REF_NAME" --verify-tag --title "Code Party $GITHUB_REF_NAME")
           if [[ "$IS_PRERELEASE" == "true" ]]; then

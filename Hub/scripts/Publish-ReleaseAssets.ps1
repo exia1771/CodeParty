@@ -4,11 +4,9 @@ param(
     [string] $Version,
     [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z')]
     [string] $Channel = 'stable',
-    [string] $MinimumSupportedVersion,
     [string] $ReleaseNotesFile,
     [string] $OutputDirectory,
     [string] $StageDirectory,
-    [switch] $SkipPortable,
     [switch] $KeepStaging
 )
 
@@ -29,11 +27,6 @@ foreach ($part in $coreVersion.Split('.')) {
 }
 
 $isPrerelease = $Version.Contains('-')
-if ($isPrerelease -and -not $SkipPortable) {
-    Write-Host "Pre-release '$Version': skipping portable ZIP (portable channel supports stable MAJOR.MINOR.PATCH only)." -ForegroundColor Yellow
-    $SkipPortable = $true
-}
-
 function Resolve-HubPath([string] $Path) {
     if (-not [IO.Path]::IsPathRooted($Path)) {
         $Path = Join-Path $repositoryRoot $Path
@@ -99,138 +92,108 @@ function Assert-CleanDirectoryTree([string] $RootPath, [string] $Label) {
     }
 }
 
-$createdStage = $false
-if (Test-Path -LiteralPath $OutputDirectory) {
-    $marker = Join-Path $OutputDirectory 'SHA256SUMS.txt'
-    if (@(Get-ChildItem -LiteralPath $OutputDirectory -Force).Count -gt 0 -and -not (Test-Path -LiteralPath $marker -PathType Leaf)) {
-        throw "OutputDirectory '$OutputDirectory' is not empty and does not look like a release asset folder."
-    }
-    Remove-Item -LiteralPath $OutputDirectory -Recurse -Force
+if ($OutputDirectory -eq $StageDirectory -or
+    $OutputDirectory.StartsWith($StageDirectory.TrimEnd('\', '/') + '\', [StringComparison]::OrdinalIgnoreCase) -or
+    $StageDirectory.StartsWith($OutputDirectory.TrimEnd('\', '/') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Use separate release output and staging directories.'
 }
-
-New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-New-Item -ItemType Directory -Path $StageDirectory -Force | Out-Null
-$createdStage = $true
+foreach ($directory in @($OutputDirectory, $StageDirectory)) {
+    if ((Test-Path -LiteralPath $directory) -and @(Get-ChildItem -LiteralPath $directory -Force).Count -gt 0) {
+        throw "Use an empty dedicated directory: $directory"
+    }
+}
+New-Item -ItemType Directory -Path $OutputDirectory, $StageDirectory -Force | Out-Null
 
 try {
-    $installerPublishDir = Join-Path $StageDirectory 'publish-installer'
-    $installerBuildDir = Join-Path $StageDirectory 'installer'
-    $updatesDir = Join-Path $StageDirectory 'updates'
+    & python (Join-Path $PSScriptRoot 'Publish-ServerPackage.py') --version $Version --runtime win-x64 --output-directory $OutputDirectory
+    if ($LASTEXITCODE -ne 0) { throw 'Windows server packaging failed.' }
+    $serverPackage = Join-Path $OutputDirectory "HarnessHub-Server-$Version-win-x64.zip"
+    if (-not (Test-Path -LiteralPath $serverPackage -PathType Leaf)) {
+        throw 'Expected Windows server ZIP was not produced.'
+    }
 
-    $updateArgs = @{
+    $updatesDir = Join-Path $StageDirectory 'updates'
+    $portablePublishDir = Join-Path $StageDirectory 'publish-portable'
+    $portableArgs = @{
         Version = $Version
         Channel = $Channel
-        SelfContained = $true
-        PublishDirectory = $installerPublishDir
-        InstallerOutputDirectory = $installerBuildDir
+        PublishDirectory = $portablePublishDir
         UpdateSourceDirectory = $updatesDir
     }
-    if ($MinimumSupportedVersion) { $updateArgs.MinimumSupportedVersion = $MinimumSupportedVersion }
-    if ($ReleaseNotesFile) { $updateArgs.ReleaseNotesFile = $ReleaseNotesFile }
+    if ($ReleaseNotesFile) { $portableArgs.ReleaseNotesFile = $ReleaseNotesFile }
+    if ($isPrerelease) { $portableArgs.PackageOnly = $true }
 
     $global:LASTEXITCODE = 0
-    & (Join-Path $PSScriptRoot 'Publish-Update.ps1') @updateArgs | Out-Null
+    & (Join-Path $PSScriptRoot 'Publish-PortableUpdate.ps1') @portableArgs | Out-Null
     if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
-        throw "Publish-Update.ps1 failed with exit code $LASTEXITCODE."
+        throw "Publish-PortableUpdate.ps1 failed with exit code $LASTEXITCODE."
     }
 
-    Assert-CleanDirectoryTree $installerPublishDir 'Installer publish output'
+    Assert-CleanDirectoryTree $portablePublishDir 'Portable publish output'
 
-    $installerFileName = "HarnessHub-Setup-$Version.exe"
-    $installerPackage = Join-Path (Join-Path $updatesDir 'packages') $installerFileName
-    $installerManifestPath = Join-Path $updatesDir 'latest.json'
-    if (-not (Test-Path -LiteralPath $installerPackage -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $installerManifestPath -PathType Leaf)) {
-        throw 'Expected installer package or latest.json manifest was not produced.'
+    $portableFileName = "HarnessHub-Portable-$Version-win-x64.zip"
+    $portablePackage = Join-Path (Join-Path $updatesDir 'packages') $portableFileName
+    $portableManifestPath = Join-Path (Join-Path $updatesDir 'portable') 'latest.json'
+    if (-not (Test-Path -LiteralPath $portablePackage -PathType Leaf)) {
+        throw 'Expected portable ZIP was not produced.'
     }
-
-    $installerManifest = Get-Content -LiteralPath $installerManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($installerManifest.product -cne $product -or
-        $installerManifest.version -cne $Version -or
-        $installerManifest.package.file_name -cne $installerFileName -or
-        $installerManifest.package.install.kind -cne 'inno-setup' -or
-        -not $installerManifest.package.install.requires_elevation) {
-        throw 'Generated installer manifest failed release contract verification.'
-    }
-
-    Copy-Item -LiteralPath $installerPackage -Destination (Join-Path $OutputDirectory $installerFileName)
-    Copy-Item -LiteralPath $installerManifestPath -Destination (Join-Path $OutputDirectory 'latest.json')
-
-    if (-not $SkipPortable) {
-        $portablePublishDir = Join-Path $StageDirectory 'publish-portable'
-        $portableArgs = @{
-            Version = $Version
-            Channel = $Channel
-            PublishDirectory = $portablePublishDir
-            UpdateSourceDirectory = $updatesDir
+    if (-not $isPrerelease) {
+        if (-not (Test-Path -LiteralPath $portableManifestPath -PathType Leaf)) {
+            throw 'Expected portable/latest.json manifest was not produced.'
         }
-        if ($ReleaseNotesFile) { $portableArgs.ReleaseNotesFile = $ReleaseNotesFile }
-
-        $global:LASTEXITCODE = 0
-        & (Join-Path $PSScriptRoot 'Publish-PortableUpdate.ps1') @portableArgs | Out-Null
-        if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
-            throw "Publish-PortableUpdate.ps1 failed with exit code $LASTEXITCODE."
-        }
-
-        Assert-CleanDirectoryTree $portablePublishDir 'Portable publish output'
-
-        $portableFileName = "HarnessHub-Portable-$Version-win-x64.zip"
-        $portablePackage = Join-Path (Join-Path $updatesDir 'packages') $portableFileName
-        $portableManifestPath = Join-Path (Join-Path $updatesDir 'portable') 'latest.json'
-        if (-not (Test-Path -LiteralPath $portablePackage -PathType Leaf) -or
-            -not (Test-Path -LiteralPath $portableManifestPath -PathType Leaf)) {
-            throw 'Expected portable ZIP or portable/latest.json manifest was not produced.'
-        }
-
         $portableManifest = Get-Content -LiteralPath $portableManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($portableManifest.product -cne $product -or
             $portableManifest.version -cne $Version -or
             $portableManifest.package.file_name -cne $portableFileName -or
             $portableManifest.package.install.kind -cne 'portable-zip' -or
-            $portableManifest.package.install.requires_elevation) {
+            $portableManifest.package.install.requires_elevation -or
+            $portableManifest.package.size_bytes -ne (Get-Item -LiteralPath $portablePackage).Length -or
+            $portableManifest.package.sha256 -ine (Get-FileHash -LiteralPath $portablePackage -Algorithm SHA256).Hash) {
             throw 'Generated portable manifest failed release contract verification.'
         }
+    }
 
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $archive = [IO.Compression.ZipFile]::OpenRead($portablePackage)
-        try {
-            $hasHost = $false
-            $hasBuildInfo = $false
-            foreach ($entry in $archive.Entries) {
-                $entryName = $entry.FullName
-                $leaf = Split-Path -Leaf $entryName
-                if ($entryName -match '^updates/' -or $entryName -match '^service/' -or
-                    $leaf -ilike 'HarnessHub.Service*' -or
-                    ($forbiddenFileNames -icontains $leaf) -or
-                    ($forbiddenExtensions -icontains ([IO.Path]::GetExtension($leaf)))) {
-                    throw "Portable archive contains disallowed entry: $entryName"
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($portablePackage)
+    try {
+        $hasHost = $false
+        $hasBuildInfo = $false
+        foreach ($entry in $archive.Entries) {
+            $entryName = $entry.FullName
+            $leaf = Split-Path -Leaf $entryName
+            if ($entryName -match '^updates/' -or $entryName -match '^service/' -or
+                $leaf -ilike 'HarnessHub.Service*' -or
+                ($forbiddenFileNames -icontains $leaf) -or
+                ($forbiddenExtensions -icontains ([IO.Path]::GetExtension($leaf)))) {
+                throw "Portable archive contains disallowed entry: $entryName"
+            }
+            if ($entryName -ceq 'HarnessHub.Host.exe') { $hasHost = $true }
+            if ($entryName -ceq 'build-info.json') {
+                $hasBuildInfo = $true
+                $reader = New-Object IO.StreamReader($entry.Open(), [Text.Encoding]::UTF8)
+                try {
+                    $zipBuildInfo = $reader.ReadToEnd() | ConvertFrom-Json
                 }
-                if ($entryName -ceq 'HarnessHub.Host.exe') { $hasHost = $true }
-                if ($entryName -ceq 'build-info.json') {
-                    $hasBuildInfo = $true
-                    $reader = New-Object IO.StreamReader($entry.Open(), [Text.Encoding]::UTF8)
-                    try {
-                        $zipBuildInfo = $reader.ReadToEnd() | ConvertFrom-Json
-                    }
-                    finally {
-                        $reader.Dispose()
-                    }
-                    if ($zipBuildInfo.product -cne $product -or
-                        $zipBuildInfo.version -cne $Version -or
-                        $zipBuildInfo.update_mode -cne 'portable') {
-                        throw 'Portable archive build-info.json failed verification.'
-                    }
+                finally {
+                    $reader.Dispose()
+                }
+                if ($zipBuildInfo.product -cne $product -or
+                    $zipBuildInfo.version -cne $Version -or
+                    $zipBuildInfo.update_mode -cne 'portable') {
+                    throw 'Portable archive build-info.json failed verification.'
                 }
             }
-            if (-not $hasHost -or -not $hasBuildInfo) {
-                throw 'Portable archive is missing HarnessHub.Host.exe or build-info.json.'
-            }
         }
-        finally {
-            $archive.Dispose()
+        if (-not $hasHost -or -not $hasBuildInfo) {
+            throw 'Portable archive is missing HarnessHub.Host.exe or build-info.json.'
         }
+    }
+    finally {
+        $archive.Dispose()
+    }
 
-        Copy-Item -LiteralPath $portablePackage -Destination (Join-Path $OutputDirectory $portableFileName)
+    Copy-Item -LiteralPath $portablePackage -Destination (Join-Path $OutputDirectory $portableFileName)
+    if (-not $isPrerelease) {
         Copy-Item -LiteralPath $portableManifestPath -Destination (Join-Path $OutputDirectory 'portable-latest.json')
     }
 
@@ -251,7 +214,7 @@ try {
     Write-Output $OutputDirectory
 }
 finally {
-    if ($createdStage -and -not $KeepStaging -and (Test-Path -LiteralPath $StageDirectory)) {
+    if (-not $KeepStaging -and (Test-Path -LiteralPath $StageDirectory)) {
         Remove-Item -LiteralPath $StageDirectory -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

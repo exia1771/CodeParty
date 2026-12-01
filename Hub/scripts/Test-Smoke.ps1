@@ -2,13 +2,21 @@
 param(
     [ValidateSet('Debug', 'Release')] [string] $Configuration = 'Release',
     [switch] $WithClient,
-    [string] $OutputDirectory
+    [string] $OutputDirectory,
+    [string] $ServerExecutable,
+    [string] $ClientExecutable
 )
 
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
-$serverExecutable = Join-Path $repositoryRoot "app\HarnessHub.Service\bin\$Configuration\net10.0\HarnessHub.Service.exe"
-$clientExecutable = Join-Path $repositoryRoot "app\HarnessHub.Host\bin\$Configuration\net10.0-windows\HarnessHub.Host.exe"
+if (-not $ServerExecutable) {
+    $ServerExecutable = Join-Path $repositoryRoot "app\HarnessHub.Service\bin\$Configuration\net10.0\HarnessHub.Service.exe"
+}
+$serverExecutable = [IO.Path]::GetFullPath($ServerExecutable)
+if (-not $ClientExecutable) {
+    $ClientExecutable = Join-Path $repositoryRoot "app\HarnessHub.Host\bin\$Configuration\net10.0-windows\HarnessHub.Host.exe"
+}
+$clientExecutable = [IO.Path]::GetFullPath($ClientExecutable)
 if (-not (Test-Path -LiteralPath $serverExecutable -PathType Leaf)) { throw 'Build the independent server before running the smoke check.' }
 if ($WithClient -and -not (Test-Path -LiteralPath $clientExecutable -PathType Leaf)) { throw 'Build the desktop client before checking its window.' }
 # The explicit isolated client directory gets its own mutex/activation names, so this

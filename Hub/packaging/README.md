@@ -1,40 +1,34 @@
-# Windows 发布、服务与更新包
+# Windows 独立发布包与应用内更新
 
-**简体中文** ｜ [English](README.en.md) ｜ 返回 Hub 文档：[../README.md](../README.md) ｜ Linux / WSL2 服务端部署：[linux/README.md](linux/README.md)
+**简体中文** · [English](README.en.md) · 返回 Hub 文档：[../README.md](../README.md) · Linux / WSL2：[linux/README.md](linux/README.md)
 
-Windows 发布包包含两个生命周期相互独立的应用程序（以下脚本均在 `Hub/` 目录下执行）：
+Windows x64 发布包是两份相互独立的 ZIP，均自带 .NET 运行时，不需要管理员权限即可解压并运行：
 
-- `HarnessHub.Host.exe`：Windows 原生 WPF 桌面客户端。关闭客户端窗口不会停止服务端。
-- `service/HarnessHub.Service.exe`：多租户服务端网关（无 WPF 依赖）。每台注册接入的电脑都分配有独立的持久化数据库与内部工作进程，负责 HTTP/MCP、管理接口与后台维护。
+- `HarnessHub-Portable-<版本>-win-x64.zip`：仅桌面客户端，运行 `HarnessHub.Host.exe`，通过设置连接服务端。
+- `HarnessHub-Server-<版本>-win-x64.zip`：仅独立服务端，运行 `HarnessHub.Service.exe`。在终端实时输出日志，按 Ctrl+C 停止；也可选择注册为 Windows 系统服务。
+- Windows 安装器暂不发布，暂不接入代码签名，Windows 可能提示未知发行者。旧版安装器及更新契约保留历史兼容。
 
-使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-Package.ps1` 构建发布目录；追加 `-SelfContained` 可生成自带运行时的离线包。`Build-Installer.ps1` 需要安装 Inno Setup 6（`ISCC.exe`），生成的安装程序同时包含桌面端与服务端，但**不会**静默注册或启动 Windows 系统服务（服务安装为下方的显式管理员操作）。桌面端也可直接连接已有的远程服务端。
-
-## 应用内更新（In-App Updates）
-
-客户端默认从官方 GitHub Releases（`exia1771/CodeParty`）检查并下载对应版本的自包含安装包或便携版 ZIP（也可在 **「全部设置 → 应用更新」** 切换回 **「当前连接的 Hub」**），并始终提供安全的官方 Release 页面浏览器跳转入口。GitHub 请求绝不携带 Hub 凭据，且只允许经官方域名白名单与完整 SHA-256 / 大小校验后的资产下载。
-
-当使用 Hub 服务端托管更新源时，安装版桌面端检查 `GET /updates/latest.json`，便携版桌面端检查 `GET /updates/portable/latest.json`，两者均从 `/updates/packages/...` 下载对应版本的安装包。服务端网关从其部署可执行文件旁的 `updates/` 目录提供这些静态文件；检查更新不会唤醒租户工作进程，也无需携带凭据。
-
-一键生成面向 GitHub Releases 的完整自包含发布资产（安装器 + 便携 ZIP + `latest.json` + `portable-latest.json` + `SHA256SUMS.txt`）：
+从 `Hub/` 构建 Windows 发布资产（需要 .NET SDK 与 Python 3）：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-ReleaseAssets.ps1 -Version 1.0.3
 ```
 
-一条命令构建 Hub 托管更新源：
+稳定版本生成两份 ZIP、`portable-latest.json` 与 `SHA256SUMS.txt`。预发布版本也生成两份 ZIP，但不生成稳定更新清单。Linux Server 由独立 Linux Job 构建，发布工作流汇总三个包及校验和。Receiver 通过独立 npm 工作流发布。
+
+## 应用内更新（In-App Updates）
+
+便携客户端默认从官方 GitHub Releases 检查 `portable-latest.json` 并下载对应版本，也可在 **全部设置 → 应用更新** 切换为当前连接的 Hub。GitHub 请求不携带 Hub 凭据，下载校验大小与 SHA-256。
+
+通过 Hub 托管便携更新：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-Update.ps1 `
-  -Version 1.0.1 `
-  -ReleaseNotesFile docs/releases/1.0.1.md `
-  -MinimumSupportedVersion 1.0.0
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-PortableUpdate.ps1 -Version 1.0.3
 ```
 
-脚本会以相同的 `-Version` 发布桌面端与服务端、编译安装程序，先写入带版本号的安装包，再在 `artifacts/updates/<channel>` 中原子替换 `latest.json`。部署时将该目录整体复制到已部署的 `HarnessHub.Service.exe` 同级目录（安装器布局下为 `<app>\service\updates`）。以相同版本号重复执行仅在包字节完全一致时幂等通过；若 SHA-256 不同会被拒绝，防止断点续传拼接到不一致的字节。`-MinimumSupportedVersion` 为可选项，普通非强制更新可省略。
+将 `artifacts/updates/stable` 中的 `packages/` 和 `portable/latest.json` 部署到服务端可执行文件同级的 `updates/` 目录。旧安装版的 `/updates/latest.json` 契约仍受支持，但新 Release 不再生成安装器或该清单。已有安装版可手动下载便携版。便携更新只替换客户端文件，服务端及用户数据不受影响。
 
-便携版自包含 x64 桌面 ZIP 更新包使用 `scripts/Publish-PortableUpdate.ps1 -Version 1.0.2 -ReleaseNotesFile docs/releases/1.0.2.md` 构建。将生成的 `packages/HarnessHub-Portable-1.0.2-win-x64.zip` 与 `portable/latest.json` 部署到同一个 Hub `updates/` 目录下。首次使用时将 ZIP 解压到当前 Windows 用户可写的目录；后续应用内更新会自动替换该目录下的桌面程序文件并以当前用户身份重启客户端，保留 `service` 目录与应用数据。
-
-更新清单 Schema 与兼容性规则见 [../docs/contracts/app-updates.md](../docs/contracts/app-updates.md)。
+清单 Schema 见 [应用更新契约](../docs/contracts/app-updates.md)。
 
 ## 本地开发运行
 
@@ -49,8 +43,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Publish-Update.p
 将服务端发布到 `LocalService` 可访问的稳定目录后，在**管理员 PowerShell** 中执行：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\service\Install-ServerService.ps1 `
-  -ExecutablePath 'C:\Program Files\HarnessHub\service\HarnessHub.Service.exe' `
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-ServerService.ps1 `
+  -ExecutablePath 'C:\Program Files\HarnessHubServer\HarnessHub.Service.exe' `
   -DataDirectory 'C:\ProgramData\HarnessHub' -Start
 Get-Service HarnessHub
 ```
@@ -66,7 +60,7 @@ Get-Service HarnessHub
 ## 服务端配置与数据库备份
 
 ```powershell
-.\service\HarnessHub.Service.exe --urls http://127.0.0.1:5617 --data-dir 'D:\Private\HarnessHub'
+.\HarnessHub.Service.exe --urls http://127.0.0.1:5617 --data-dir 'D:\Private\HarnessHub'
 ```
 
 环境变量 `HARNESSHUB_SERVER_URL`、`HARNESSHUB_DATA_DIR`、`HARNESSHUB_DESKTOP_TOKEN_FILE`、`HARNESSHUB_ALLOWED_HOSTS` 与 `HARNESSHUB_LANG` 分别对应 `--urls`、`--data-dir`、`--desktop-token-file`、`--allowed-hosts`（分号分隔的 Host 白名单）与 `--lang auto|zh-CN|en`（控制台输出语言）。默认仅监听本机回环地址；监听非回环地址必须通过 `appsettings.json` 或 `Kestrel__Certificates__Default__*` 配置 HTTPS 与服务端证书，程序不会自动开启防火墙规则。
@@ -74,7 +68,7 @@ Get-Service HarnessHub
 只读 SQLite 在线备份为显式维护命令（选择实际租户目录）：
 
 ```powershell
-.\service\HarnessHub.Service.exe --data-dir 'D:\Private\HarnessHub\tenants\<tenant-id>' --backup-database 'D:\Backups\tenant.db'
+.\HarnessHub.Service.exe --data-dir 'D:\Private\HarnessHub\tenants\<tenant-id>' --backup-database 'D:\Backups\tenant.db'
 ```
 
 ## 更新与验证

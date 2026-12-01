@@ -4,8 +4,24 @@
 
 在 Linux 与 WSL2 上仅运行服务端网关 `HarnessHub.Service`。它负责管理按电脑物理隔离的多租户环境：每台注册客户端在私有目录中拥有独立的好友配置、群聊、会话与内部工作进程。WPF 桌面客户端仍运行在 Windows 上，通过「全部设置 → 连接服务」接入此服务端；不同租户之间不进行跨设备聊天同步。
 
-> [!NOTE]
-> Linux / WSL2 服务端通过**源代码直接构建运行与更新**（暂不提供 GitHub Releases 预构建 Linux 发布包或 `.deb` / `.rpm` 软件包）。
+## 使用 Linux 发布包
+
+从 [GitHub Releases](https://github.com/exia1771/CodeParty/releases) 下载 `HarnessHub-Server-<版本>-linux-x64.tar.gz`，解压到 Linux 原生目录。包自带 .NET 运行时，无需安装 SDK（仍需满足 Linux 系统库要求）。
+
+```bash
+mkdir -p ~/harnesshub-server
+tar -xzf HarnessHub-Server-1.0.3-linux-x64.tar.gz -C ~/harnesshub-server
+cd ~/harnesshub-server
+./HarnessHub.Service --urls http://127.0.0.1:5617 --data-dir "$HOME/.local/state/harnesshub"
+```
+
+前台运行，按 Ctrl+C 停止。包内附带可选 systemd unit；如需注册，请参照下文。开发者仍可从源码构建和更新。
+
+从 Linux / WSL2 的 `Hub/` 目录构建带版本号的发布包（需要 Python 3 和 .NET SDK）：
+
+```bash
+python3 scripts/Publish-ServerPackage.py --version 1.0.3 --runtime linux-x64 --output-directory artifacts/release/1.0.3
+```
 
 ## 直接在 Linux / WSL2 源码目录构建并运行
 

@@ -16,6 +16,7 @@ import { runNpm } from './run.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 const REPO = path.resolve(ROOT, '..');
+const NPM_README = path.join(HERE, 'npm-README.md');
 
 function usage() {
   return [
@@ -100,7 +101,8 @@ function stagePackage(files, stage) {
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(stage, { recursive: true });
   for (const relative of files) {
-    const from = path.join(ROOT, ...relative.split('/'));
+    // npm displays this concise product introduction instead of the repository's development guide.
+    const from = relative === 'README.md' ? NPM_README : path.join(ROOT, ...relative.split('/'));
     const to = path.join(stage, ...relative.split('/'));
     mkdirSync(path.dirname(to), { recursive: true });
     copyFileSync(from, to);
@@ -120,7 +122,7 @@ function sourceState() {
   const git = args => spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' });
   const commit = git(['rev-parse', 'HEAD']);
   const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);
-  const dirty = git(['status', '--porcelain', '--', ...RUNTIME_DIRECTORIES, ...ROOT_FILES, 'package-lock.json']);
+  const dirty = git(['status', '--porcelain', '--', ...RUNTIME_DIRECTORIES, ...ROOT_FILES, 'package-lock.json', 'packaging']);
   return {
     commit: commit.status === 0 ? commit.stdout.trim() : null,
     branch: branch.status === 0 ? branch.stdout.trim() : null,

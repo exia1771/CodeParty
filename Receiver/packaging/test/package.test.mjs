@@ -106,7 +106,7 @@ const installedBin = globalBin(samePrefix);
 
 test('tarball keeps the runtime layout and drops non-runtime content', () => {
   for (const required of [
-    'package.json', 'README.md', 'README.en.md', 'LICENSE',
+    'package.json', 'README.md', 'LICENSE',
     'common/connector.mjs', 'common/browser-preview.mjs', 'common/program-install.mjs',
     'antigravity/managed-install.mjs', 'antigravity/service.conf',
     'codex-app-server/service.conf', 'codex-app-server/src/connector-cli.mjs',
@@ -136,6 +136,14 @@ test('installed package has the public npm scope and trusted-publishing reposito
   assert.equal(pkg.repository.url, 'git+https://github.com/exia1771/CodeParty.git');
   assert.equal(pkg.repository.directory, 'Receiver');
   assert.deepEqual(pkg.publishConfig, { access: 'public', registry: 'https://registry.npmjs.org/' });
+});
+
+test('npm displays only the dedicated Receiver introduction', () => {
+  const introduction = readFileSync(path.join(RECEIVER, 'packaging', 'npm-README.md'), 'utf8');
+  assert.ok(introduction.trim().length > 0);
+  assert.equal(readFileSync(path.join(installed, 'README.md'), 'utf8'), introduction);
+  assert.ok(!entries.has('README.en.md'), 'the repository guide was included in the npm package');
+  assert.doesNotMatch(introduction, /github\.com/i);
 });
 
 test('the positive allowlist rejects local secrets and extra files by construction', () => {
