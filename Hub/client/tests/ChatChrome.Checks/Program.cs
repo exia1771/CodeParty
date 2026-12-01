@@ -34,6 +34,7 @@ internal static class Program
             Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Theme.xaml")
         });
         if (args.Contains("--switch-benchmark")) return SwitchBenchmark.Run();
+        if (args.Contains("--real-switch-benchmark")) return RealSwitchBenchmark.Run();
         if (args.Contains("--composer-perf")) return ComposerBenchmark.Run();
         if (args.Contains("--long-chat-perf")) return LongChatBenchmark.Run();
         if (args.Contains("--long-chat-profile")) return LongChatBenchmark.Run(profile: true);

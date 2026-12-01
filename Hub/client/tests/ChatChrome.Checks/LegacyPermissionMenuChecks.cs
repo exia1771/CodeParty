@@ -141,7 +141,7 @@ internal static partial class ConversationBranchChecks
         Console.WriteLine("PASS: legacy Hub missing common-policy meta still switches supported peers; unsupported names, partial errors, closed preference, CAS, unknown-key replay and no reopen");
     }
 
-    private sealed partial class BranchHub
+    internal sealed partial class BranchHub
     {
         public readonly List<(RequestReceiverPermissionModeCommand Command, string Key)> NativePermissionCalls = [];
         public readonly Dictionary<Guid, Exception> NativePermissionFailures = [];

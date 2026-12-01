@@ -50,6 +50,7 @@ public sealed class ChatHistoryHost : Decorator
     private readonly LinkedList<GroupViewModel> recency = [];
     private INotifyCollectionChanged? observedGroups;
     private DispatcherOperation? ownerRefresh;
+    private DispatcherOperation? showHistory;
     private DispatcherOperation? reveal;
     private DispatcherOperation? revealNudge;
     private EventHandler? preparedFrame;
@@ -88,6 +89,8 @@ public sealed class ChatHistoryHost : Decorator
             ownerRefresh?.Abort();
             ownerRefresh = null;
             StopObservingGroups();
+            showHistory?.Abort();
+            showHistory = null;
             ClearCache();
             PrepareFor(null);
         };
@@ -291,7 +294,25 @@ public sealed class ChatHistoryHost : Decorator
     {
         var host = (ChatHistoryHost)owner;
         host.PrepareFor((GroupViewModel?)args.NewValue);
-        host.ShowHistory();
+        host.ScheduleShowHistory();
+    }
+
+    /// <summary>
+    /// The cover is already up from <see cref="PrepareFor"/>. Creating or re-attaching the native
+    /// history tree does not have to block the selection notification itself: run it at DataBind,
+    /// before the layout/render pass that reveals the covered target. A later selection aborts the
+    /// queued work, so rapid rail clicks still end on the latest conversation.
+    /// </summary>
+    private void ScheduleShowHistory()
+    {
+        showHistory?.Abort();
+        showHistory = Dispatcher.BeginInvoke(DispatcherPriority.DataBind, () =>
+        {
+            showHistory = null;
+            // Read the current selection when the queued turn runs; a later rail click has already
+            // aborted this operation, so only the latest conversation is attached.
+            ShowHistory();
+        });
     }
 
     private static void OnTemplateChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)

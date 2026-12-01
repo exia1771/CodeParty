@@ -4,7 +4,7 @@ using HarnessHub.Contracts.Receivers;
 
 internal static partial class ConversationBranchChecks
 {
-    private sealed partial class BranchHub
+    internal sealed partial class BranchHub
     {
         public readonly Dictionary<Guid, BranchPermissionSettingsView> PermissionPolicies = [];
         public readonly List<(SetBranchPermissionDefaultCommand Command, string Key)> DefaultPolicyWrites = [];

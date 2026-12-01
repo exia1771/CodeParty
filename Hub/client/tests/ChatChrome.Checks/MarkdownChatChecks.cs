@@ -36,6 +36,7 @@ internal static class MarkdownChatChecks
             await CheckMainAsync(output, width);
             await CheckThreadAsync(output, width);
         }
+        await CheckDeferredExtrasAsync();
         Console.WriteLine("PASS: real ChatView/inline-thread templates, literal outgoing text, friend Markdown palette, source-copy bindings, attachment cards and flat inline message rows at 760/420 widths");
     }
 
@@ -83,6 +84,86 @@ internal static class MarkdownChatChecks
                 Save(window, output, Name("markdown-chat-dark", width));
             }
             finally { Application.Current.Resources.MergedDictionaries.Remove(dark); }
+        }
+        finally { window.Close(); }
+    }
+
+    /// <summary>
+    /// The message template now creates the legacy extracted-code block and the attachment gallery
+    /// only when the row actually has one. Exercise empty→present and virtualization recycling:
+    /// a plain row must not keep a visible code RichTextBox, and a code/attachment row must still
+    /// expose its real content, geometry and buttons after scrolling away and back.
+    /// </summary>
+    private static async Task CheckDeferredExtrasAsync()
+    {
+        var friend = Friend();
+        var group = Group(friend);
+        var attachment = new MessageAttachmentViewModel("file", "固定延迟附件.txt", "text/plain", 32, null, null, null, null);
+        MessageItemViewModel Message(int index, bool code, bool file)
+        {
+            var item = new MessageItemViewModel(friend, $"延迟模板消息 #{index}", DateTimeOffset.Now.AddMinutes(index))
+            {
+                MessageId = Guid.NewGuid(),
+                Attachments = file ? [attachment] : []
+            };
+            if (code)
+            {
+                item = new MessageItemViewModel(friend, $"延迟模板消息 #{index}", item.CreatedAt)
+                {
+                    MessageId = item.MessageId,
+                    CodeBlock = "var fixedValue = 42;\nreturn fixedValue;",
+                    CodeLanguage = "csharp"
+                };
+            }
+            return item;
+        }
+        var codeMessage = Message(210, code: true, file: false);
+        var plainMessage = Message(211, code: false, file: false);
+        var attachmentMessage = Message(212, code: false, file: true);
+        var tailPlain = Message(213, code: false, file: false);
+        for (var index = 0; index < 30; index++)
+            group.Append(index switch
+            {
+                12 => codeMessage, 13 => plainMessage, 14 => attachmentMessage, 29 => tailPlain,
+                _ => Message(index, code: false, file: false)
+            });
+
+        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(view, 900, 720);
+        try
+        {
+            var history = (ChatHistoryHost)view.FindName("MessageHistory");
+            await Until(() => !history.IsPreparing && history.ActiveList is not null);
+            var list = history.ActiveList!;
+
+            await ChatScroll.ScrollToItemAsync(list, codeMessage, CancellationToken.None, () => true);
+            await Until(() => Descendants<SelectableMessage>(view).Any(item =>
+                ReferenceEquals(item.DataContext, codeMessage) && item.Text == codeMessage.CodeBlock && item.IsVisible));
+            var code = Descendants<SelectableMessage>(view).Single(item =>
+                ReferenceEquals(item.DataContext, codeMessage) && item.Text == codeMessage.CodeBlock);
+            var text = new TextRange(code.Document.ContentStart, code.Document.ContentEnd).Text;
+            Assert(code.IsVisible && code.ActualHeight > 20 && code.ActualWidth > 0
+                && text.Contains("fixedValue", StringComparison.Ordinal),
+                "deferred code block lost its real content or geometry when present");
+            var codeRow = list.ItemContainerGenerator.ContainerFromItem(codeMessage) as DependencyObject;
+            Assert(codeRow is not null && Descendants<Border>(codeRow).Any(border => border.IsVisible && border.Padding.Left == 12),
+                "deferred code block did not create its visible bordered panel");
+
+            await ChatScroll.ScrollToItemAsync(list, tailPlain, CancellationToken.None, () => true);
+            await Until(() => Descendants<SelectableMessage>(view).All(item => !item.IsVisible || item.Text != codeMessage.CodeBlock));
+            await ChatScroll.ScrollToItemAsync(list, codeMessage, CancellationToken.None, () => true);
+            await Until(() => Descendants<SelectableMessage>(view).Any(item =>
+                ReferenceEquals(item.DataContext, codeMessage) && item.Text == codeMessage.CodeBlock && item.IsVisible));
+            var recycled = Descendants<SelectableMessage>(view).Single(item =>
+                ReferenceEquals(item.DataContext, codeMessage) && item.Text == codeMessage.CodeBlock);
+            Assert(recycled.ActualHeight > 20 && new TextRange(recycled.Document.ContentStart, recycled.Document.ContentEnd).Text
+                .Contains("fixedValue", StringComparison.Ordinal),
+                "recycled row lost or changed the deferred code block");
+            Assert(Descendants<SelectableMessage>(view).Where(item => ReferenceEquals(item.DataContext, plainMessage))
+                .All(item => !item.IsVisible || item.Text != codeMessage.CodeBlock),
+                "a plain row exposed the previous row's code block after recycling");
+
+            await CheckAttachmentAsync(view, list, group, attachmentMessage);
         }
         finally { window.Close(); }
     }
