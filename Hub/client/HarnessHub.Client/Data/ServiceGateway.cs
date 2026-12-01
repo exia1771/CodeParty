@@ -111,6 +111,9 @@ public sealed class ServiceGateway
     public bool SupportsMessageExtensionMentions => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { MessageExtensionMentions: true };
 
+    /// <summary>Conversation branches capability; returns false only when capabilities explicitly mark it unsupported.</summary>
+    public bool SupportsConversationBranches => (connection?.Meta?.Entries ?? fixedEntries) is not { ConversationBranches: false };
+
     public bool HasPermissionMetadata => connection is null || connection.Meta is not null;
     /// <summary>
     /// Effective attachment count from the connected service's <c>Meta.Limits.AttachmentsPerMessage</c>.

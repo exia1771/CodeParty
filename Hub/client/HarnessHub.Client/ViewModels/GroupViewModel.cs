@@ -130,6 +130,7 @@ public sealed partial class GroupViewModel : ObservableObject
             self.OnPropertyChanged(nameof(LastTimeText));
             self.OnPropertyChanged(nameof(LastPreview));
             self.OnPropertyChanged(nameof(RailTipSummary));
+            self.RaiseRailBranchTip();
             self.OnPropertyChanged(nameof(FolderDisplayPath));
             self.RaiseFolderLock();
         });
@@ -1563,6 +1564,7 @@ public sealed partial class GroupViewModel : ObservableObject
         OnPropertyChanged(nameof(CanSend));
         OnPropertyChanged(nameof(HeaderTitle));
         ObserveLiveRailBranches(value);
+        ResetRailBranchTipFromLive(value);
         RaiseRailBranches();
         OnPropertyChanged(nameof(ShowsEmptyBranch));
         OnPropertyChanged(nameof(EmptyBranchText));
@@ -1592,6 +1594,7 @@ public sealed partial class GroupViewModel : ObservableObject
         }
         if (args.PropertyName == nameof(ConversationBranchesViewModel.IsListLoaded))
         {
+            railBranchTipPreferStandalone = false;
             RaiseFolderLock();
             RaiseRailBranches();
         }
@@ -1607,6 +1610,8 @@ public sealed partial class GroupViewModel : ObservableObject
         if (args.PropertyName is nameof(ConversationBranchesViewModel.ActiveTitle) or nameof(ConversationBranchesViewModel.IsSupported)
             or nameof(ConversationBranchesViewModel.BranchRevision))
         {
+            if (args.PropertyName == nameof(ConversationBranchesViewModel.IsSupported)) ResetRailBranchTipFromLive(branches);
+            RaiseRailBranchTip();
             OnPropertyChanged(nameof(ShowsEmptyBranch));
             OnPropertyChanged(nameof(EmptyBranchText));
         }

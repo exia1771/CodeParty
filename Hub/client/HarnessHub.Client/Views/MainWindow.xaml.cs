@@ -1077,7 +1077,11 @@ public partial class MainWindow : Window
         }
 
         // Close the top-most layer only.
-        if (viewModel.IsDeleteConfirmOpen)
+        if (Rail.IsHoverCardOpen)
+        {
+            Rail.CloseHoverCard(restoreFocus: true);
+        }
+        else if (viewModel.IsDeleteConfirmOpen)
         {
             Execute(viewModel.CloseDeleteConfirmCommand);
         }

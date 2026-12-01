@@ -1,25 +1,37 @@
+using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Localization;
+using HarnessHub.Contracts.Branches;
 
 namespace HarnessHub.Client.ViewModels;
 
 /// <summary>
-/// The left rail's avatar hover card (2026-11-07): a direct conversation shows its friend's runtime like the
-/// chat avatar tooltip; a group lists the friends in it. An open group supplies its live members; any other
-/// group reads them once on hover (<see cref="MainWindowViewModel.PrepareRailTip"/>) and refreshes after
-/// <see cref="RailTipFreshFor"/>. Until a read lands the card says so instead of claiming "no friends".
+/// Hover metadata for <see cref="GroupViewModel"/>: retains lazy member lists for <c>GroupDetailWindow</c>
+/// (<see cref="DetailMembers"/> / <see cref="RailTipSummary"/>) and supplies the rail avatar hover card's
+/// recent-branches quick switcher (<see cref="RailTipBranches"/>, at most 5 sorted by last activity).
 /// </summary>
 public sealed partial class GroupViewModel
 {
-    /// <summary>Rows the card lists; the rest are counted in <see cref="RailTipMoreText"/>.</summary>
+    /// <summary>Rows the legacy member summary lists; the rest are counted in <see cref="RailTipMoreText"/>.</summary>
     public const int RailTipLimit = 8;
 
+    /// <summary>Maximum number of recent branches shown in a rail avatar hover card.</summary>
+    public const int RailTipBranchLimit = 5;
+
     internal static readonly TimeSpan RailTipFreshFor = TimeSpan.FromSeconds(20);
+    internal static readonly TimeSpan RailTipBranchFreshFor = TimeSpan.FromSeconds(20);
 
     private IReadOnlyList<MemberViewModel>? railTipRead;
     private DateTimeOffset? railTipReadAt;
     private bool railTipLoading;
     private bool railTipFailed;
+
+    private DateTimeOffset? railBranchTipReadAt;
+    private bool railBranchTipLoading;
+    private bool railBranchTipFailed;
+    private bool railBranchTipUnsupported;
+    private bool railBranchTipPreferStandalone;
+    private int railBranchTipReadVersion;
 
     /// <summary>The direct conversation's friend: the open snapshot's instance, else the team's.</summary>
     public MemberViewModel? RailTipPeer => DirectFriend ?? DirectPeer;
@@ -84,5 +96,137 @@ public sealed partial class GroupViewModel
         OnPropertyChanged(nameof(DetailMembers));
         OnPropertyChanged(nameof(RailTipMoreText));
         OnPropertyChanged(nameof(RailTipSummary));
+    }
+
+    public bool IsRailTipBranchesUnsupported => railBranchTipUnsupported || branches is { IsSupported: false };
+
+    private bool UseStandaloneRailBranchTip => railBranchTipPreferStandalone || branches is not { IsSupported: true, IsListLoaded: true };
+
+    private IEnumerable<ConversationBranchItemViewModel> RailTipBranchSource =>
+        IsRailTipBranchesUnsupported
+            ? []
+            : UseStandaloneRailBranchTip ? railRead : branches!.Branches;
+
+    /// <summary>Up to five most recently active branches of this conversation, stably sorted descending by activity.</summary>
+    public IReadOnlyList<ConversationBranchItemViewModel> RailTipBranches =>
+        RailTipBranchSource
+            .OrderByDescending(item => item.LastActiveAt)
+            .ThenByDescending(item => item.Ordinal)
+            .Take(RailTipBranchLimit)
+            .ToArray();
+
+    public bool HasRailTipBranches => RailTipBranches.Count > 0;
+
+    public bool IsRailTipBranchesLoading => railBranchTipLoading;
+
+    public bool HasRailTipBranchesError => railBranchTipFailed && !railBranchTipLoading;
+
+    public string? RailTipBranchesEmptyText
+    {
+        get
+        {
+            if (HasRailTipBranches) return null;
+            if (IsRailTipBranchesUnsupported) return Loc.T("Shell.0237");
+            if (HasRailTipBranchesError) return Loc.T("Shell.0236");
+            if (railBranchTipLoading || (railBranchTipReadAt is null && branches is not { IsListLoaded: true }))
+            {
+                return Loc.T("Branch.0196");
+            }
+            return Loc.T("Shell.0197");
+        }
+    }
+
+    public string? RailTipBranchesNoticeText =>
+        HasRailTipBranches && HasRailTipBranchesError
+            ? Loc.T("Shell.0240")
+            : null;
+
+    internal bool NeedsRailBranchTipRead(DateTimeOffset now, bool isLiveConversation)
+    {
+        if (IsRailTipBranchesUnsupported) return false;
+        if (isLiveConversation && branches is { IsSupported: true, IsListLoaded: true }) return false;
+        return !railBranchTipLoading && (railBranchTipReadAt is not { } at || now - at >= RailTipBranchFreshFor);
+    }
+
+    internal int BeginRailBranchTipRead()
+    {
+        railBranchTipReadVersion++;
+        railBranchTipLoading = true;
+        railBranchTipFailed = false;
+        railBranchTipUnsupported = false;
+        RaiseRailBranchTip();
+        return railBranchTipReadVersion;
+    }
+
+    internal void CompleteRailBranchTipRead(ConversationBranchesView view, int version, DateTimeOffset now)
+    {
+        if (version != railBranchTipReadVersion) return;
+        railBranchTipLoading = false;
+        railBranchTipFailed = false;
+        railBranchTipUnsupported = false;
+        ApplyRailBranches(view, now);
+    }
+
+    internal void FailRailBranchTipRead(int version)
+    {
+        if (version != railBranchTipReadVersion) return;
+        railBranchTipLoading = false;
+        railBranchTipFailed = true;
+        railBranchTipUnsupported = false;
+        RaiseRailBranchTip();
+    }
+
+    internal void CancelRailBranchTipRead(int? version = null)
+    {
+        if (version is { } expected && expected != railBranchTipReadVersion) return;
+        if (!railBranchTipLoading && version is null) return;
+        railBranchTipReadVersion++;
+        railBranchTipLoading = false;
+        RaiseRailBranchTip();
+    }
+
+    internal void MarkRailBranchTipUnsupported(int? version = null)
+    {
+        if (version is { } expected && expected != railBranchTipReadVersion) return;
+        railBranchTipReadVersion++;
+        railBranchTipLoading = false;
+        railBranchTipFailed = false;
+        railBranchTipUnsupported = true;
+        railBranchTipPreferStandalone = false;
+        RaiseRailBranchTip();
+    }
+
+    internal void RecordRailBranchTipStandaloneRead(DateTimeOffset now)
+    {
+        railBranchTipReadAt = now;
+        railBranchTipFailed = false;
+        railBranchTipUnsupported = false;
+        railBranchTipPreferStandalone = true;
+    }
+
+    private void ResetRailBranchTipFromLive(ConversationBranchesViewModel? value)
+    {
+        railBranchTipPreferStandalone = false;
+        if (value is { IsSupported: false })
+        {
+            railBranchTipUnsupported = true;
+            railBranchTipLoading = false;
+            railBranchTipFailed = false;
+        }
+        else if (value is not null || railBranchTipUnsupported)
+        {
+            railBranchTipUnsupported = false;
+        }
+    }
+
+    internal void RaiseRailBranchTip()
+    {
+        OnPropertyChanged(nameof(IsRailTipBranchesUnsupported));
+        OnPropertyChanged(nameof(RailTipBranches));
+        OnPropertyChanged(nameof(HasRailTipBranches));
+        OnPropertyChanged(nameof(IsRailTipBranchesLoading));
+        OnPropertyChanged(nameof(HasRailTipBranchesError));
+        OnPropertyChanged(nameof(RailTipBranchesEmptyText));
+        OnPropertyChanged(nameof(RailTipBranchesNoticeText));
     }
 }
