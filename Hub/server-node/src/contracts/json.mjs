@@ -46,6 +46,42 @@ export class RawJsonNumber {
   }
 }
 
+/**
+ * Standard (non-canonical) JSON serialization that preserves `RawJsonNumber` lexemes as raw
+ * numeric tokens. Used by the desktop HTTP writer where C# emits `long`/`decimal` values that
+ * exceed IEEE-754's exact integer range; ordinary values are delegated to `JSON.stringify`.
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function stringifyJsonPreservingRawNumbers(value) {
+  const raw = [];
+  const prefix = `__harnesshub_raw_${crypto.randomUUID().replaceAll('-', '')}_`;
+  const walk = (node) => {
+    if (node instanceof RawJsonNumber) {
+      const token = `${prefix}${raw.length}__`;
+      raw.push(node.lexeme);
+      return token;
+    }
+    if (Array.isArray(node)) return node.map(walk);
+    if (node !== null && typeof node === 'object') {
+      const prototype = Object.getPrototypeOf(node);
+      if (prototype === Object.prototype || prototype === null) {
+        const out = {};
+        for (const key of Object.keys(node)) {
+          if (node[key] !== undefined) out[key] = walk(node[key]);
+        }
+        return out;
+      }
+    }
+    return node;
+  };
+  let text = JSON.stringify(walk(value));
+  for (let index = 0; index < raw.length; index += 1) {
+    text = text.replace(`"${prefix}${index}__"`, raw[index]);
+  }
+  return text;
+}
+
 function isLeapYear(year) {
   return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
 }

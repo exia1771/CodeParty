@@ -236,6 +236,24 @@ async function seedTenantDatabase(runtime) {
     });
     db.prepare('UPDATE messages SET interaction_id = ? WHERE id = ?').run(interactionId, cardMessageId);
     db.prepare(
+      'INSERT INTO message_attachments (id, message_id, project_id, ordinal, kind, name, media_type, byte_size, sha256, storage_ref, width, height, created_at) '
+      + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      crypto.randomUUID(),
+      firstMessageId,
+      projectId,
+      0,
+      'file',
+      'synthetic.bin',
+      'application/octet-stream',
+      9007199254740993n,
+      'b'.repeat(64),
+      `attachments/${'b'.repeat(64)}.bin`,
+      null,
+      null,
+      '2026-01-01T00:01:00.000Z',
+    );
+    db.prepare(
       'INSERT INTO interactions (id, project_id, message_id, requester_agent_id, requester_connector_id, membership_id, '
       + 'kind, title, options_json, allow_text, native_ref, state, version, created_at, expires_at, '
       + 'response_option_ids_json, response_text, answered_by, answered_at, delivery_state, body_format, approval_options_json) '
@@ -644,6 +662,12 @@ test('standalone worker reads seeded tenant data, enforces identity/sessions, re
     assert.equal(messagesBody.history_cards[seeded.cardMessageId].version, 7);
     assert.equal(messagesBody.history_cards[seeded.cardMessageId].state, 'answered');
     assert.equal(messagesBody.history_cards[seeded.cardMessageId].response.text, 'Fixed answer');
+    // C# emits the SQLite long as an exact JSON integer; the raw text must not be rounded.
+    assert.equal(
+      messages.text.includes('"byte_size":9007199254740993'),
+      true,
+      'large attachment byte_size must stay an exact JSON integer token',
+    );
 
     // Allowlisted-but-unmigrated method stays explicitly unsupported (no silent handler).
     const unsupported = await postRpc(

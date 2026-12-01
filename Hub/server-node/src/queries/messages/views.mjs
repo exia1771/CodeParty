@@ -2,15 +2,33 @@
  * `MessageView` / `MessageAttachmentView` projections aligned with
  * `Hub/shared/HarnessHub.Contracts/Queries/QueryDtos.cs` and `Projections.ToView(Message)`.
  */
+import { RawJsonNumber } from '../../contracts/json.mjs';
 import {
   EMPTY_GUID,
   readGuid,
   readGuidArray,
-  readInt,
   readNullableInt,
   readTimestamp,
   safeParseJson,
 } from './schema.mjs';
+
+/**
+ * Keep `long` byte sizes exact. Values beyond IEEE-754's safe integer range become raw JSON
+ * numeric tokens so the desktop writer can emit C#'s exact decimal literal instead of rounding.
+ * @param {unknown} value
+ * @returns {number | RawJsonNumber}
+ */
+function exactInteger(value) {
+  if (typeof value === 'bigint') {
+    const numeric = Number(value);
+    return Number.isSafeInteger(numeric) && BigInt(numeric) === value
+      ? numeric
+      : new RawJsonNumber(value.toString());
+  }
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
+  if (typeof value === 'string' && /^-?\d+$/.test(value)) return new RawJsonNumber(value);
+  return 0;
+}
 
 /**
  * @param {Record<string, unknown>} row
@@ -22,7 +40,7 @@ export function toAttachmentView(row) {
     kind: typeof row.kind === 'string' ? row.kind : 'file',
     name: typeof row.name === 'string' ? row.name : '',
     media_type: typeof row.media_type === 'string' ? row.media_type : '',
-    byte_size: readInt(row.byte_size, 0),
+    byte_size: exactInteger(row.byte_size),
     width: readNullableInt(row.width),
     height: readNullableInt(row.height),
     storage_ref: typeof row.storage_ref === 'string' ? row.storage_ref : '',

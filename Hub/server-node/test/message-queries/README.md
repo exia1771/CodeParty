@@ -28,6 +28,10 @@ node --test test/message-queries/message-queries.test.mjs
 | MessageView | 作者名、`thread_id`、`reply_count`/`last_reply_at`、附件精确 `byte_size=1234567890123`、`storage_ref` |
 | 卡片投影 | 管理员根读取返回卡片：`version=7`、`state=answered`、应答文本、`expires_at`、`native_ref=null`；线程读取为空对象 |
 | 桌面回执 | 未协商 receipts 返回裸 `PageResult`；协商后返回 `desktop_receipt_version`、`data`、`client_message_ids`、`history_cards` |
+| 能力裁剪 | `author_connector_name` 仅 `receiver_group_workflows` 输出（有/无元数据消息都覆盖）；`extension_mentions` 仅 `unified_extensions` 输出 |
+| 旧卡片投影 | 仅 receipts+history_cards（无 conversation_features）仍返回卡片，但无 `steps`/`response.step_answers`；modern 头恢复二者 |
+| 连续翻页 | 121 条同毫秒根消息分 50/50/21 页，游标精确、跨页无重复遗漏 |
+| 超大整数 | `byte_size=9007199254740993` 在真实 worker 响应原文中保持十进制整数字面量，状态 200 |
 
 ## 合成环境
 

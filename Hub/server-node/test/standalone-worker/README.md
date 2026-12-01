@@ -24,7 +24,7 @@ node --test test/standalone-worker/worker.test.mjs
 | 能力声明保持 | `http`/`delegation_retired` 为 true，`mcp`/`a2a`/`event_stream`/`tool_help`/`updates` 等未实现能力为 false，limits 使用共享常量 |
 | 桌面身份中间件 | `/desktop/v1/*` 缺少或伪造 `X-HarnessHub-Client-Id` 返回 401，不进入 adapter |
 | 五个只读 handler | `GetProjectsAsync`、`GetMembersAsync`、`GetMemberStatusAsync`、`GetTeamsAsync`、`GetArchivedProjectsAsync` 均返回真实行 |
-| 消息读取 | `queries/GetMessagesAsync` 返回根/回复、`reply_count` 与 `desktop_receipt_version`/`history_cards`，卡片 `version=7` 精确 |
+| 消息读取 | `queries/GetMessagesAsync` 返回根/回复、`reply_count` 与 `desktop_receipt_version`/`history_cards`，卡片 `version=7` 精确，`byte_size=9007199254740993` 原文精确 |
 | 会话 | `session/renew`、RPC 与 `session` 释放走同一进程内 session registry |
 | 未支持方法 | 未注册的 `GetBranchMembersAsync(System.Guid,System.Guid)` 返回 `422 UNSUPPORTED_CAPABILITY`，不静默回退 |
 | 停机与复用 | stdin EOF 退出码 0；同一 data dir/token 重启后实例 ID、身份与数据仍可用（证明实例锁已释放） |

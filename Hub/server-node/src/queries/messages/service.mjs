@@ -298,12 +298,15 @@ function loadAttachments(db, schema, rows) {
   if (!hasTable(schema, 'message_attachments')) return byMessage;
   const messageIds = rows.map((row) => readGuid(row.id)).filter((id) => id !== null);
   if (messageIds.length === 0) return byMessage;
-  const attachmentRows = db
-    .prepare(
-      `SELECT ${selectColumns(schema, 'message_attachments', ATTACHMENT_COLS)} FROM message_attachments `
-      + `WHERE message_id IN (${sqlPlaceholders(messageIds.length)}) ORDER BY ordinal ASC`,
-    )
-    .all(...messageIds);
+  const statement = db.prepare(
+    `SELECT ${selectColumns(schema, 'message_attachments', ATTACHMENT_COLS)} FROM message_attachments `
+    + `WHERE message_id IN (${sqlPlaceholders(messageIds.length)}) ORDER BY ordinal ASC`,
+  );
+  // C# `long` byte sizes can exceed Number.MAX_SAFE_INTEGER; node:sqlite otherwise throws
+  // ERR_OUT_OF_RANGE while materializing the row. Read this statement's integers as BigInt and
+  // convert small ones back in the view projection.
+  statement.setReadBigInts?.(true);
+  const attachmentRows = statement.all(...messageIds);
   for (const row of attachmentRows) {
     const messageId = readGuid(row.message_id);
     if (messageId === null) continue;
@@ -506,6 +509,9 @@ export function createMessageQueryService({ storage, clock = null, pageSize = DE
           rows = older.concat(ties).sort(compareMessageDesc);
         }
 
+        // C# merges same-millisecond ties first and only then applies Take(pageSize + 1);
+        // truncating before the merge would return up to pageSize + ties rows on the next page.
+        rows = rows.slice(0, pageSize + 1);
         const hasMore = rows.length > pageSize;
         if (hasMore) rows.pop();
         rows.reverse();

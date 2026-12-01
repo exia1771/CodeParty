@@ -13,6 +13,7 @@ import { BUSINESS_ERROR_CODES } from '../../src/contracts/errors.mjs';
 import { encodeCursor } from '../../src/contracts/json.mjs';
 import { createDesktopRpcDispatcher } from '../../src/desktop/rpc/index.mjs';
 import {
+  compareGuidD,
   createMessageQueryService,
   createMessagesDesktopHandler,
 } from '../../src/queries/messages/index.mjs';
@@ -468,5 +469,206 @@ test('before paging resolves same-millisecond ties with the .NET Guid tie filter
     const page2 = await service.getMessages(seeded.projectId, { before: page1.nextCursor, principal });
     assert.deepEqual(page2.items.map((item) => item.message_id), [seeded.lowest]);
     assert.equal(page2.nextCursor, null);
+  });
+});
+
+function seedCapabilityFixture(db) {
+  const teamId = seedTeam(db, { name: 'Capability Team', user_call_name: 'Captain' });
+  const agentId = seedAgent(db, { team_id: teamId, name: 'Alice' });
+  const connectorId = seedConnector(db, { agent_id: agentId });
+  const projectId = seedProject(db, { team_id: teamId, name: 'Capability Group' });
+  const branchId = seedConversationBranch(db, { project_id: projectId, ordinal: 1 });
+  db.prepare('UPDATE projects SET active_branch_id = ? WHERE id = ?').run(branchId, projectId);
+  const membershipId = seedProjectMember(db, {
+    project_id: projectId,
+    agent_id: agentId,
+    participation_connector_id: connectorId,
+  });
+
+  const withMeta = seedMessage(db, {
+    project_id: projectId,
+    branch_id: branchId,
+    author_principal_id: connectorId,
+    author_agent_id: agentId,
+    body: 'synthetic connector-authored message',
+    created_at: '2026-01-01T00:00:01.000Z',
+  });
+  db.prepare('UPDATE messages SET author_connector_name = ?, extension_mentions_json = ? WHERE id = ?').run(
+    'codex',
+    JSON.stringify([{ mention_id: 'synthetic-skill' }]),
+    withMeta,
+  );
+
+  const withoutMeta = seedMessage(db, {
+    project_id: projectId,
+    branch_id: branchId,
+    body: 'synthetic user-authored message',
+    created_at: '2026-01-01T00:00:02.000Z',
+  });
+
+  const interactionId = crypto.randomUUID();
+  const cardMessage = seedMessage(db, {
+    project_id: projectId,
+    branch_id: branchId,
+    kind: 'interaction',
+    body: '',
+    created_at: '2026-01-01T00:00:03.000Z',
+  });
+  db.prepare('UPDATE messages SET interaction_id = ? WHERE id = ?').run(interactionId, cardMessage);
+  const steps = [{
+    step_id: 'choice',
+    kind: 'single_choice',
+    title: 'Choice',
+    required: true,
+    options: [{ option_id: 'a', label: 'A' }],
+  }];
+  db.prepare(
+    'INSERT INTO interactions ('
+    + 'id, project_id, message_id, requester_agent_id, requester_connector_id, membership_id, kind, title, '
+    + 'options_json, allow_text, native_ref, state, version, created_at, expires_at, response_option_ids_json, '
+    + 'steps_json, response_step_answers_json, answered_by, answered_at, body_format, approval_options_json'
+    + ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(
+    interactionId,
+    projectId,
+    cardMessage,
+    agentId,
+    connectorId,
+    membershipId,
+    'multi_step',
+    'Synthetic form',
+    '[]',
+    0,
+    'fixed-ref',
+    'answered',
+    9,
+    '2026-01-01T00:00:03.000Z',
+    '2026-01-01T00:10:03.000Z',
+    '[]',
+    JSON.stringify(steps),
+    JSON.stringify([{ step_id: 'choice', option_ids: ['a'] }]),
+    'local_user',
+    '2026-01-01T00:00:03.500Z',
+    'plain',
+    '[]',
+  );
+
+  return { teamId, agentId, connectorId, projectId, branchId, withMeta, withoutMeta, cardMessage, interactionId };
+}
+
+test('desktop projection trims connector metadata and legacy history cards per negotiated capability', async () => {
+  await withStorageRuntime(async ({ runtime }) => {
+    const seeded = await runtime.withWrite((db) => seedCapabilityFixture(db));
+    const service = createMessageQueryService({ storage: runtime, clock: CLOCK });
+    const dispatcher = createDesktopRpcDispatcher({ handlers: [createMessagesDesktopHandler(service)] });
+    const identity = {
+      tenantId: '55555555-5555-4555-8555-555555555555',
+      clientId: '11111111-1111-4111-8111-111111111111',
+    };
+    const body = JSON.stringify({ method: METHOD, arguments: [seeded.projectId, null, null] });
+    const call = (capabilities) => dispatcher.dispatchRaw('queries', body, { identity, capabilities });
+
+    const bare = await call({});
+    assert.equal(bare.status, 200);
+    assert.equal(bare.body.items.length, 3);
+    for (const item of bare.body.items) {
+      assert.equal(Object.hasOwn(item, 'author_connector_name'), false);
+      assert.equal(Object.hasOwn(item, 'extension_mentions'), false);
+    }
+
+    const workflows = await call({ receiver_group_workflows: true });
+    const withMeta = workflows.body.items.find((item) => item.message_id === seeded.withMeta);
+    const withoutMeta = workflows.body.items.find((item) => item.message_id === seeded.withoutMeta);
+    assert.equal(withMeta.author_connector_name, 'codex');
+    assert.equal(Object.hasOwn(withoutMeta, 'author_connector_name'), false);
+    assert.equal(Object.hasOwn(withMeta, 'extension_mentions'), false);
+
+    const unified = await call({ unified_extensions: true });
+    const unifiedWithMeta = unified.body.items.find((item) => item.message_id === seeded.withMeta);
+    assert.deepEqual(unifiedWithMeta.extension_mentions, [{ mention_id: 'synthetic-skill' }]);
+    assert.equal(Object.hasOwn(unifiedWithMeta, 'author_connector_name'), false);
+
+    const receiptsOnly = await call({ message_receipts: true });
+    assert.equal(receiptsOnly.body.desktop_receipt_version, '1');
+    assert.equal(Object.hasOwn(receiptsOnly.body, 'history_cards'), false);
+
+    const legacyCards = await call({ message_receipts: true, history_cards: true });
+    const legacyCard = legacyCards.body.history_cards[seeded.cardMessage];
+    assert.ok(legacyCard, 'history_cards must be present without conversation_features');
+    assert.equal(Object.hasOwn(legacyCard, 'steps'), false);
+    assert.equal(Object.hasOwn(legacyCard.response, 'step_answers'), false);
+    assert.equal(legacyCard.version, 9);
+
+    const modernCards = await call({
+      message_receipts: true,
+      history_cards: true,
+      conversation_features: true,
+    });
+    const modernCard = modernCards.body.history_cards[seeded.cardMessage];
+    assert.equal(modernCard.steps.length, 1);
+    assert.deepEqual(modernCard.response.step_answers, [{ step_id: 'choice', option_ids: ['a'] }]);
+    assert.equal(modernCard.version, 9);
+  });
+});
+
+test('same-millisecond 121-root conversation pages 50/50/21 with stable cursors and no loss', async () => {
+  await withStorageRuntime(async ({ runtime }) => {
+    const seeded = await runtime.withWrite((db) => {
+      const teamId = seedTeam(db, { name: 'Paging Team' });
+      const projectId = seedProject(db, { team_id: teamId, name: 'Paging Group' });
+      const branchId = seedConversationBranch(db, { project_id: projectId, ordinal: 1 });
+      db.prepare('UPDATE projects SET active_branch_id = ? WHERE id = ?').run(branchId, projectId);
+      const createdAt = '2026-01-01T00:00:00.000Z';
+      const ids = [];
+      for (let index = 1; index <= 121; index += 1) {
+        // Lexical TEXT order equals Guid order for these fixed leading components.
+        const id = `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`;
+        ids.push(id);
+        seedMessage(db, { id, project_id: projectId, branch_id: branchId, body: id, created_at: createdAt });
+      }
+      return { projectId, branchId, createdAt, ids };
+    });
+
+    const service = createMessageQueryService({ storage: runtime, clock: CLOCK });
+    const principal = adminPrincipal();
+    const expectedDesc = [...seeded.ids].sort((left, right) => compareGuidD(right, left));
+    const pages = [];
+    let before = null;
+    for (let index = 0; index < 3; index += 1) {
+      const page = await service.getMessages(seeded.projectId, { before, principal });
+      pages.push(page);
+      before = page.nextCursor;
+    }
+
+    assert.deepEqual(pages.map((page) => page.items.length), [50, 50, 21]);
+    assert.notEqual(pages[0].nextCursor, null);
+    assert.notEqual(pages[1].nextCursor, null);
+    assert.equal(pages[2].nextCursor, null);
+    assert.equal(
+      pages[0].nextCursor,
+      encodeCursor(seeded.createdAt, expectedDesc[49], seeded.branchId),
+    );
+    assert.equal(
+      pages[1].nextCursor,
+      encodeCursor(seeded.createdAt, expectedDesc[99], seeded.branchId),
+    );
+
+    const collected = pages.flatMap((page) => page.items.map((item) => item.message_id));
+    assert.equal(collected.length, 121);
+    assert.equal(new Set(collected).size, 121, 'continuous paging must not duplicate or drop roots');
+    assert.deepEqual(collected, [
+      ...expectedDesc.slice(0, 50).reverse(),
+      ...expectedDesc.slice(50, 100).reverse(),
+      ...expectedDesc.slice(100, 121).reverse(),
+    ]);
+    for (const page of pages) {
+      for (let index = 1; index < page.items.length; index += 1) {
+        assert.equal(
+          compareGuidD(page.items[index - 1].message_id, page.items[index].message_id) < 0,
+          true,
+          'each page is ascending',
+        );
+      }
+    }
   });
 });
