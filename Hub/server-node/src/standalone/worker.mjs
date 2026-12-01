@@ -1,7 +1,8 @@
 /**
  * Production standalone tenant worker entry: one real tenant SQLite storage worker hosting the
  * already-authenticated desktop identity, the fixed RPC dispatcher, the five migrated
- * project/member/team read-only handlers, and the current-branch message history read.
+ * project/member/team read-only handlers, the current-branch message history read, and the team
+ * agents query.
  *
  * The gateway spawns this script as `node worker.mjs --tenant-worker --tenant-id ... --client-id
  * ... --urls https://127.0.0.1:<port> --data-dir ... --desktop-token-file ...`. All credential,
@@ -21,6 +22,10 @@ import {
   createProjectQueryDesktopHandlers,
   createProjectQueryService,
 } from '../queries/projects/index.mjs';
+import {
+  createTeamAgentsDesktopHandler,
+  createTeamAgentsQueryService,
+} from '../queries/team-agents/index.mjs';
 import { startStorageWorkerHost } from '../storage/runtime/index.mjs';
 import { normalizeGuidD } from '../tenant/index.mjs';
 
@@ -55,9 +60,11 @@ export function createStandaloneWorkerDispatcher(storage) {
   }
   const projectService = createProjectQueryService({ storage });
   const messageService = createMessageQueryService({ storage });
+  const teamAgentsService = createTeamAgentsQueryService({ storage });
   const handlers = [
     ...createProjectQueryDesktopHandlers({ service: projectService }),
     createMessagesDesktopHandler(messageService),
+    createTeamAgentsDesktopHandler(teamAgentsService),
   ];
   return createDesktopRpcDispatcher({ handlers });
 }
