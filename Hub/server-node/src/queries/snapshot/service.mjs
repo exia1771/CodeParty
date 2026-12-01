@@ -361,7 +361,11 @@ function loadEventCursor(db, schema, projectId) {
  *     active_runs?: unknown[],
  *     usage?: object,
  *     active_receiver_turns?: unknown[],
- *   }) | null,
+ *   } | Promise<{
+ *     active_runs?: unknown[],
+ *     usage?: object,
+ *     active_receiver_turns?: unknown[],
+ *   }>) | null,
  * }} config
  */
 export function createSnapshotQueryService({
@@ -414,7 +418,7 @@ export function createSnapshotQueryService({
       const current = requireValidPrincipal(principal, principalAccessor);
       const activeRuntimeBuilder = await resolveRuntimeBuilder();
 
-      return storage.withRead((db) => {
+      return storage.withRead(async (db) => {
         const schema = inspectSnapshotSchema(db);
         const nowMs = resolveClockNowMs(clock);
         const normalizedProjectId = requireGuidInput(projectId, 'Project');
@@ -437,13 +441,13 @@ export function createSnapshotQueryService({
           root_task_id: readGuid(projectRow.root_task_id),
           active_branch_id: readGuid(projectRow.active_branch_id),
         };
-        const runtime = activeRuntimeBuilder(db, {
+        const runtime = (await activeRuntimeBuilder(db, {
           project: normalizedProject,
           nowMs,
           principal: current,
           telemetry: telemetryOptions,
           env,
-        }) ?? {};
+        })) ?? {};
 
         return toProjectSnapshotView({
           activeReceiverTurns: Array.isArray(runtime.active_receiver_turns) ? runtime.active_receiver_turns : [],

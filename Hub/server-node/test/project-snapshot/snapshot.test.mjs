@@ -172,8 +172,11 @@ test('single withRead transaction, fixed clock, shared db runtime injection, and
       storage: spyStorage,
       clock: { utcNowMs: () => Date.parse(fixedNowIso) },
       telemetry,
-      runtimeBuilder(db, ctx) {
-        // Verify runtimeBuilder executes within the open SQLite read transaction on the same db.
+      async runtimeBuilder(db, ctx) {
+        // Verify async runtimeBuilder (like buildSnapshotRuntime) keeps using the open SQLite read transaction on the same db.
+        assert.equal(db.isTransaction, true);
+        await Promise.resolve();
+        assert.equal(db.isTransaction, true);
         const count = db.prepare('SELECT COUNT(*) AS c FROM events WHERE project_id = ?').get(ctx.project.id).c;
         assert.equal(count, 1);
         assert.throws(() => db.prepare('DELETE FROM teams').run());
