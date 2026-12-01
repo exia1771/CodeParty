@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -350,6 +351,73 @@ test('single withRead transaction, fixed clock, explicit runtime failure checks,
     assert.deepEqual(injected.usage, injectedUsage);
     assert.equal(injected.active_receiver_turns.length, 1);
     assert.deepEqual(injected.active_receiver_turns, injectedReceiverTurns);
+  });
+});
+
+test('async read transaction keeps snapshot isolation across external WAL commit during await, and next snapshot observes new data', async () => {
+  await withStorageRuntime(async ({ dir, runtime }) => {
+    const ids = await runtime.withWrite((db) => {
+      const teamId = seedTeam(db, { name: 'WAL Isolation Team' });
+      const projectId = seedProject(db, { team_id: teamId, name: 'before' });
+      const branchId = seedConversationBranch(db, { project_id: projectId, ordinal: 1 });
+      db.prepare('UPDATE projects SET active_branch_id = ? WHERE id = ?').run(branchId, projectId);
+      const msg1 = seedMessage(db, {
+        project_id: projectId,
+        branch_id: branchId,
+        body: 'message-1',
+        created_at: '2026-03-01T10:00:00.000Z',
+      });
+      seedEvent(db, { seq: 1, project_id: projectId, entity_id: msg1, created_at: '2026-03-01T10:00:00.000Z' });
+      return { projectId, branchId };
+    });
+
+    let stage = 0;
+    const realRuntime = HAS_REAL_RUNTIME ? await import(pathToFileURL(RUNTIME_MODULE_PATH).href) : null;
+    const service = createSnapshotQueryService({
+      storage: runtime,
+      principalAccessor: { current: ADMIN },
+      clock: { utcNowMs: () => Date.parse('2026-03-01T10:05:00.000Z') },
+      async runtimeBuilder(db, ctx) {
+        assert.equal(db.isTransaction, true);
+        if (stage === 0) {
+          const writer = new DatabaseSync(path.join(dir, 'harnesshub.db'));
+          try {
+            writer.exec('PRAGMA foreign_keys = ON; BEGIN IMMEDIATE');
+            writer.prepare("UPDATE projects SET name = 'after' WHERE id = ?").run(ids.projectId);
+            const msg2 = seedMessage(writer, {
+              project_id: ids.projectId,
+              branch_id: ids.branchId,
+              body: 'message-2',
+              created_at: '2026-03-01T10:02:00.000Z',
+            });
+            seedEvent(writer, { seq: 2, project_id: ids.projectId, entity_id: msg2, created_at: '2026-03-01T10:02:00.000Z' });
+            writer.exec('COMMIT');
+          } finally {
+            writer.close();
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          assert.equal(db.isTransaction, true);
+          assert.equal(db.prepare('SELECT name FROM projects WHERE id = ?').get(ids.projectId).name, 'before');
+          stage = 1;
+        }
+        return realRuntime
+          ? await realRuntime.buildSnapshotRuntime(db, ctx)
+          : createParityStubRuntimeBuilder()(db, ctx);
+      },
+    });
+
+    const first = await service.getSnapshot(ids.projectId);
+    assert.equal(stage, 1);
+    assert.equal(first.project.name, 'before');
+    assert.equal(first.recent_messages.length, 1);
+    assert.equal(first.recent_messages[0].body, 'message-1');
+    assert.equal(first.event_cursor, 1);
+
+    const second = await service.getSnapshot(ids.projectId);
+    assert.equal(second.project.name, 'after');
+    assert.equal(second.recent_messages.length, 2);
+    assert.equal(second.recent_messages[1].body, 'message-2');
+    assert.equal(second.event_cursor, 2);
   });
 });
 
