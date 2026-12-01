@@ -38,7 +38,9 @@ export class RawJsonNumber {
   }
 
   toJSON() {
-    return Number(this.lexeme);
+    // Node 24.19+ emits a raw JSON numeric token instead of an IEEE-754 number. Fallback keeps
+    // the historical numeric value on older runtimes that do not expose JSON.rawJSON.
+    return typeof JSON.rawJSON === 'function' ? JSON.rawJSON(this.lexeme) : Number(this.lexeme);
   }
 
   toString() {
@@ -47,39 +49,15 @@ export class RawJsonNumber {
 }
 
 /**
- * Standard (non-canonical) JSON serialization that preserves `RawJsonNumber` lexemes as raw
- * numeric tokens. Used by the desktop HTTP writer where C# emits `long`/`decimal` values that
- * exceed IEEE-754's exact integer range; ordinary values are delegated to `JSON.stringify`.
+ * Standard (non-canonical) JSON serialization used by the desktop HTTP writer. Ordinary values
+ * keep native `JSON.stringify` mapping semantics (including own `__proto__` data keys);
+ * `RawJsonNumber` precision comes from its `toJSON` -> `JSON.rawJSON` token, so no recursive
+ * copying or post-serialization replacement is needed.
  * @param {unknown} value
  * @returns {string}
  */
 export function stringifyJsonPreservingRawNumbers(value) {
-  const raw = [];
-  const prefix = `__harnesshub_raw_${crypto.randomUUID().replaceAll('-', '')}_`;
-  const walk = (node) => {
-    if (node instanceof RawJsonNumber) {
-      const token = `${prefix}${raw.length}__`;
-      raw.push(node.lexeme);
-      return token;
-    }
-    if (Array.isArray(node)) return node.map(walk);
-    if (node !== null && typeof node === 'object') {
-      const prototype = Object.getPrototypeOf(node);
-      if (prototype === Object.prototype || prototype === null) {
-        const out = {};
-        for (const key of Object.keys(node)) {
-          if (node[key] !== undefined) out[key] = walk(node[key]);
-        }
-        return out;
-      }
-    }
-    return node;
-  };
-  let text = JSON.stringify(walk(value));
-  for (let index = 0; index < raw.length; index += 1) {
-    text = text.replace(`"${prefix}${index}__"`, raw[index]);
-  }
-  return text;
+  return JSON.stringify(value);
 }
 
 function isLeapYear(year) {
