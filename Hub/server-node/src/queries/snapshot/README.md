@@ -12,5 +12,5 @@ Implements `IQueryService.GetSnapshotAsync(Guid)` on top of `WorkerStorageRuntim
 
 ## Runtime Wiring Baseline
 
-- Default production runtime resolution loads `./runtime/index.mjs` (`buildSnapshotRuntime(db, { project, nowMs, principal, telemetry, env })`) pinned to verified baseline commit **`8fee7f1`** (`codex/snapshot-runtime`).
+- Default production runtime resolution loads `./runtime/index.mjs` (`buildSnapshotRuntime(db, { project, nowMs, principal, telemetry, env })`) pinned to verified baseline commit **`843f60a`** (`codex/snapshot-runtime`, which supports both `staleSeconds`/`unavailableSeconds` and `telemetryStaleSeconds`/`telemetryUnavailableSeconds`).
 - Calls run inside the same opened `withRead(async (db) => ...)` transaction; missing or broken runtime modules fail explicitly without silent empty fallbacks.
