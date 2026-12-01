@@ -4,7 +4,6 @@
  */
 import { BUSINESS_ERROR_CODES, BusinessError, Fail } from '../../contracts/errors.mjs';
 import {
-  compareOrdinal,
   compareTimestampsAsc,
   EMPTY_GUID,
   hasColumn,
@@ -302,8 +301,9 @@ export function createTeamAgentsQueryService({
         }
 
         const branchCloneIds = loadBranchCloneIds(db, schema, normalizedTeamId);
+        const orderClause = hasColumn(schema, 'agents', 'name') ? ' ORDER BY name COLLATE BINARY ASC' : '';
         const rawAgents = db
-          .prepare(`SELECT ${selectColumns(schema, 'agents', AGENT_COLS)} FROM agents WHERE team_id = ?`)
+          .prepare(`SELECT ${selectColumns(schema, 'agents', AGENT_COLS)} FROM agents WHERE team_id = ?${orderClause}`)
           .all(normalizedTeamId);
 
         const visibleAgents = [];
@@ -317,9 +317,11 @@ export function createTeamAgentsQueryService({
           return { agents: [] };
         }
 
-        visibleAgents.sort((left, right) => compareOrdinal(
-          typeof left.agentRow.name === 'string' ? left.agentRow.name : '',
-          typeof right.agentRow.name === 'string' ? right.agentRow.name : '',
+        // EF Core translates `.OrderBy(agent => agent.Name)` to SQLite `BINARY` (UTF-8 byte order),
+        // which differs from UTF-16 code units when comparing BMP (e.g. U+FF21) vs supplementary (e.g. U+1F600).
+        visibleAgents.sort((left, right) => Buffer.compare(
+          Buffer.from(typeof left.agentRow.name === 'string' ? left.agentRow.name : '', 'utf8'),
+          Buffer.from(typeof right.agentRow.name === 'string' ? right.agentRow.name : '', 'utf8'),
         ));
 
         const agentIds = visibleAgents.map((item) => item.aid);

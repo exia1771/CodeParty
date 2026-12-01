@@ -306,7 +306,7 @@ test('getTeamAgents excludes branch clones, sorts ordinally, and shapes roles, p
       seedTeamRole(db, { team_id: teamId, role_key: 'architect', display_name: '架构师' });
       seedTeamRole(db, { team_id: otherTeamId, role_key: 'other_only', display_name: 'Foreign Role' });
 
-      // Ordinal sort order expected: 'Alpha', 'Zed', 'alpha', '测试好友'
+      // SQLite BINARY (UTF-8 byte) order expected: 'Alpha', 'Zed', 'alpha', '测试好友', 'Ａ-test', '😀-test'
       const alphaId = seedAgent(db, {
         team_id: teamId,
         name: 'Alpha',
@@ -342,6 +342,25 @@ test('getTeamAgents excludes branch clones, sorts ordinally, and shapes roles, p
         role: 'architect',
         responsibilities: 'CJK sort check',
         permissions: ['interactions.create'],
+        show_thoughts: 1,
+        version: 1,
+      });
+      // Seed supplementary emoji before fullwidth A so passing requires UTF-8 BINARY order rather than UTF-16/insertion order
+      const emojiId = seedAgent(db, {
+        team_id: teamId,
+        name: '😀-test',
+        role: 'deleted_role',
+        responsibilities: 'Supplementary plane sort check',
+        permissions: [],
+        show_thoughts: 1,
+        version: 1,
+      });
+      const fullwidthAId = seedAgent(db, {
+        team_id: teamId,
+        name: 'Ａ-test',
+        role: 'deleted_role',
+        responsibilities: 'Fullwidth BMP sort check',
+        permissions: [],
         show_thoughts: 1,
         version: 1,
       });
@@ -527,6 +546,8 @@ test('getTeamAgents excludes branch clones, sorts ordinally, and shapes roles, p
         zedId,
         lowerAlphaId,
         cjkId,
+        emojiId,
+        fullwidthAId,
         cloneAgentId,
         foreignAgentId,
         alphaConnNew,
@@ -540,11 +561,13 @@ test('getTeamAgents excludes branch clones, sorts ordinally, and shapes roles, p
 
     assert.deepStrictEqual(
       result.agents.map((a) => a.name),
-      ['Alpha', 'Zed', 'alpha', '测试好友'],
+      ['Alpha', 'Zed', 'alpha', '测试好友', 'Ａ-test', '😀-test'],
     );
     assert.equal(result.agents.some((a) => a.agent_id === ids.cloneAgentId || a.agent_id === ids.foreignAgentId), false);
 
-    const [alpha, zed, lowerAlpha, cjk] = result.agents;
+    const [alpha, zed, lowerAlpha, cjk, fullwidthA, emoji] = result.agents;
+    assert.equal(fullwidthA.agent_id, ids.fullwidthAId);
+    assert.equal(emoji.agent_id, ids.emojiId);
 
     assert.deepStrictEqual(alpha, {
       agent_id: ids.alphaId,

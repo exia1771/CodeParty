@@ -257,6 +257,8 @@ function seedParityDatabase(dbPath) {
     const alphaId = crypto.randomUUID();
     const archivedId = crypto.randomUUID();
     const lowerAlphaId = crypto.randomUUID();
+    const emojiId = crypto.randomUUID();
+    const fullwidthAId = crypto.randomUUID();
     const cloneId = crypto.randomUUID();
     const foreignAgentId = crypto.randomUUID();
 
@@ -267,6 +269,9 @@ function seedParityDatabase(dbPath) {
     insertAgent.run(alphaId, teamId, 'Alpha', 'developer', 'Primary engineer', 'avatar://alpha', '["tasks.claim","messages.send"]', 0, 0, 2);
     insertAgent.run(archivedId, teamId, 'Zed', 'retired_key', 'Archived engineer', null, '[]', 1, 1, 4);
     insertAgent.run(lowerAlphaId, teamId, 'alpha', 'foreign_role', 'Ordinal sort peer', null, '["messages.send"]', 0, 1, 1);
+    // Seed 😀-test (U+1F600) before Ａ-test (U+FF21) to prove SQLite UTF-8 BINARY order parity with C# OrderBy
+    insertAgent.run(emojiId, teamId, '😀-test', 'retired_key', 'Emoji sort peer', null, '[]', 0, 1, 1);
+    insertAgent.run(fullwidthAId, teamId, 'Ａ-test', 'retired_key', 'Fullwidth A sort peer', null, '[]', 0, 1, 1);
     insertAgent.run(cloneId, teamId, 'Alpha-clone', 'developer', 'Branch clone must be excluded', null, '[]', 0, 1, 1);
     insertAgent.run(foreignAgentId, otherTeamId, 'Outsider', 'foreign_role', 'Other team only', null, '[]', 0, 1, 1);
 
@@ -438,6 +443,8 @@ function seedParityDatabase(dbPath) {
   }
 }
 
+const MAX_READY_SCAN_CHARS = 8192;
+
 function normalizeComparableEnvelope(envelope) {
   if (!envelope || typeof envelope !== 'object' || !envelope.error) return envelope;
   return {
@@ -445,6 +452,144 @@ function normalizeComparableEnvelope(envelope) {
     request_id: '<REQUEST_ID>',
   };
 }
+
+function createParityHostFailure({ phase, category, exitCode = null, signal = null }) {
+  const error = new Error(
+    `Parity host failed (phase=${phase}, category=${category}, exit=${exitCode ?? 'none'}, signal=${signal ?? 'none'}).`,
+  );
+  error.phase = phase;
+  error.category = category;
+  error.exitCode = exitCode ?? null;
+  error.signal = signal ?? null;
+  return error;
+}
+
+function runDotnetStage(phase, args, timeoutMs) {
+  try {
+    return execFileSync(DOTNET_BIN, args, {
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    const category = err?.code === 'ETIMEDOUT'
+      ? 'STAGE_TIMEOUT'
+      : err?.code === 'ENOENT'
+        ? 'SPAWN_ERROR'
+        : 'EXITED_EARLY';
+    throw createParityHostFailure({
+      phase,
+      category,
+      exitCode: typeof err?.status === 'number' ? err.status : null,
+      signal: err?.signal ?? null,
+    });
+  }
+}
+
+function waitForParityServerReady(proc, { timeoutMs = 30_000, phase = 'serve-ready' } = {}) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let scanBuffer = '';
+
+    const cleanup = () => {
+      proc.stdout?.off('data', onStdout);
+      proc.off('error', onError);
+      proc.off('exit', onExit);
+    };
+
+    const fail = (failure) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      reject(failure);
+    };
+
+    const onStdout = (chunk) => {
+      if (settled) return;
+      scanBuffer += chunk.toString('utf8');
+      if (scanBuffer.length > MAX_READY_SCAN_CHARS) {
+        scanBuffer = scanBuffer.slice(-MAX_READY_SCAN_CHARS);
+      }
+      const match = /^LISTENING (http:\/\/[^\r\n]+)/m.exec(scanBuffer);
+      if (match) {
+        settled = true;
+        clearTimeout(timer);
+        cleanup();
+        proc.stdout?.resume();
+        resolve(match[1].trim());
+      }
+    };
+
+    const onError = () => {
+      fail(createParityHostFailure({ phase, category: 'SPAWN_ERROR' }));
+    };
+
+    const onExit = (code, signal) => {
+      fail(createParityHostFailure({
+        phase,
+        category: 'EXITED_EARLY',
+        exitCode: typeof code === 'number' ? code : null,
+        signal: signal ?? null,
+      }));
+    };
+
+    const timer = setTimeout(() => {
+      fail(createParityHostFailure({
+        phase,
+        category: 'STARTUP_TIMEOUT',
+        exitCode: typeof proc.exitCode === 'number' ? proc.exitCode : null,
+        signal: proc.signalCode ?? null,
+      }));
+    }, timeoutMs);
+
+    proc.stderr?.resume();
+    proc.stdout?.on('data', onStdout);
+    proc.on('error', onError);
+    proc.on('exit', onExit);
+  });
+}
+
+test('parity host readiness diagnostics omit raw stderr and retain phase, exit code, and category', async () => {
+  const secretMarker = 'SYNTHETIC_SECRET_STDERR_MARKER';
+
+  const earlyProc = spawn(
+    process.execPath,
+    ['-e', `process.stderr.write(${JSON.stringify(secretMarker)}); process.exit(17);`],
+    { stdio: ['pipe', 'pipe', 'pipe'] },
+  );
+  await assert.rejects(
+    () => waitForParityServerReady(earlyProc, { timeoutMs: 5_000, phase: 'serve-ready' }),
+    (err) => err.phase === 'serve-ready'
+      && err.category === 'EXITED_EARLY'
+      && err.exitCode === 17
+      && err.message.includes('phase=serve-ready')
+      && err.message.includes('category=EXITED_EARLY')
+      && err.message.includes('exit=17')
+      && !err.message.includes(secretMarker),
+  );
+
+  const timeoutProc = spawn(
+    process.execPath,
+    ['-e', `process.stderr.write(${JSON.stringify(secretMarker)}); setInterval(() => {}, 1000);`],
+    { stdio: ['pipe', 'pipe', 'pipe'] },
+  );
+  try {
+    await assert.rejects(
+      () => waitForParityServerReady(timeoutProc, { timeoutMs: 120, phase: 'serve-ready' }),
+      (err) => err.phase === 'serve-ready'
+        && err.category === 'STARTUP_TIMEOUT'
+        && err.message.includes('phase=serve-ready')
+        && err.message.includes('category=STARTUP_TIMEOUT')
+        && !err.message.includes(secretMarker),
+    );
+  } finally {
+    if (timeoutProc.exitCode === null) {
+      timeoutProc.kill('SIGKILL');
+      await new Promise((resolve) => timeoutProc.once('exit', resolve));
+    }
+  }
+});
 
 test('live C# IAdminService & /desktop/v1/rpc/admin match Node team-agents slice', async (t) => {
   if (!detectDotnet10Support()) {
@@ -467,11 +612,22 @@ test('live C# IAdminService & /desktop/v1/rpc/admin match Node team-agents slice
   let storageRuntime = null;
 
   try {
-    // Compile once with isolated artifacts directory in os.tmpdir().
-    execFileSync(
-      DOTNET_BIN,
-      ['build', runnerProjectDir, '--artifacts-path', artifactsDir, '-c', 'Release', '--nologo'],
-      { encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] },
+    // Compile once on a single MSBuild node with isolated artifacts directory in os.tmpdir()
+    // so concurrent `node --test` files are not starved for CPU.
+    runDotnetStage(
+      'build',
+      [
+        'build',
+        runnerProjectDir,
+        '--artifacts-path',
+        artifactsDir,
+        '-c',
+        'Release',
+        '--nologo',
+        '-m:1',
+        '--disable-build-servers',
+      ],
+      120_000,
     );
 
     const csprojArgs = [
@@ -486,21 +642,21 @@ test('live C# IAdminService & /desktop/v1/rpc/admin match Node team-agents slice
       '--',
     ];
 
-    execFileSync(DOTNET_BIN, [...csprojArgs, 'init', dataDir, FIXED_NOW_ISO], {
-      encoding: 'utf8',
-      timeout: 30_000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    runDotnetStage('init', [...csprojArgs, 'init', dataDir, FIXED_NOW_ISO], 30_000);
 
     const seeded = seedParityDatabase(path.join(dataDir, 'harnesshub.db'));
 
-    const directOutput = JSON.parse(
-      execFileSync(DOTNET_BIN, [...csprojArgs, 'direct-check', dataDir, FIXED_NOW_ISO, seeded.teamId], {
-        encoding: 'utf8',
-        timeout: 30_000,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }),
+    let directOutput;
+    const directStdout = runDotnetStage(
+      'direct-check',
+      [...csprojArgs, 'direct-check', dataDir, FIXED_NOW_ISO, seeded.teamId],
+      30_000,
     );
+    try {
+      directOutput = JSON.parse(directStdout);
+    } catch {
+      throw createParityHostFailure({ phase: 'direct-check', category: 'INVALID_OUTPUT' });
+    }
 
     serverProc = spawn(
       DOTNET_BIN,
@@ -508,26 +664,7 @@ test('live C# IAdminService & /desktop/v1/rpc/admin match Node team-agents slice
       { stdio: ['pipe', 'pipe', 'pipe'] },
     );
 
-    const csBaseUrl = await new Promise((resolve, reject) => {
-      let stdout = '';
-      let stderr = '';
-      const timer = setTimeout(() => reject(new Error(`C# parity server start timeout. stderr=${stderr}`)), 30_000);
-      serverProc.stdout.on('data', (chunk) => {
-        stdout += chunk.toString('utf8');
-        const match = /^LISTENING (http:\/\/[^\r\n]+)/m.exec(stdout);
-        if (match) {
-          clearTimeout(timer);
-          resolve(match[1].trim());
-        }
-      });
-      serverProc.stderr.on('data', (chunk) => {
-        stderr += chunk.toString('utf8');
-      });
-      serverProc.on('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`C# parity server exited early (${code}). stderr=${stderr}`));
-      });
-    });
+    const csBaseUrl = await waitForParityServerReady(serverProc, { timeoutMs: 30_000, phase: 'serve-ready' });
 
     // Open same C#-initialized & seeded SQLite database through Node WorkerStorageRuntime
     const nowMs = Date.parse(FIXED_NOW_ISO);
@@ -602,6 +739,10 @@ test('live C# IAdminService & /desktop/v1/rpc/admin match Node team-agents slice
     ]);
     assert.equal(nodeLegacy.status, csLegacy.status);
     assert.equal(csLegacy.status, 200);
+    assert.deepStrictEqual(
+      nodeLegacy.body.agents.map((a) => a.name),
+      ['Alpha', 'Zed', 'alpha', 'Ａ-test', '😀-test'],
+    );
     assert.deepStrictEqual(nodeLegacy.body, csLegacy.body);
 
     const [csModern, nodeModern] = await Promise.all([
