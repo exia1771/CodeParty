@@ -45,14 +45,14 @@ import {
   toWorkspaceView,
 } from './views.mjs';
 
-const TEAM_COLS = [
+export const TEAM_COLS = [
   ['id', 'NULL'],
   ['name', "''"],
   ['created_at', 'NULL'],
   ['user_call_name', 'NULL'],
 ];
 
-const PROJECT_COLS = [
+export const PROJECT_COLS = [
   ['id', 'NULL'],
   ['team_id', 'NULL'],
   ['name', "''"],
@@ -173,7 +173,7 @@ const TURN_STOP_COLS = [
   ['branch_id', 'NULL'],
 ];
 
-function resolveClockNowMs(clock) {
+export function resolveClockNowMs(clock) {
   if (!clock) return Date.now();
   if (typeof clock.utcNowMs === 'function') return clock.utcNowMs();
   if (typeof clock.nowMs === 'function') return clock.nowMs();
@@ -184,7 +184,7 @@ function resolveClockNowMs(clock) {
   return Date.now();
 }
 
-function requireValidPrincipal(explicitPrincipal, principalAccessor) {
+export function requireValidPrincipal(explicitPrincipal, principalAccessor) {
   const principal = explicitPrincipal !== undefined ? explicitPrincipal : (principalAccessor?.current ?? null);
   if (!principal || typeof principal !== 'object' || typeof principal.isAdmin !== 'boolean' || typeof principal.canAccess !== 'function') {
     throw new BusinessError(BUSINESS_ERROR_CODES.Unauthenticated, 'An authenticated principal is required.');
@@ -198,7 +198,7 @@ function requireDesktopAdmin(principal) {
   }
 }
 
-function requireGuidInput(value, entityName) {
+export function requireGuidInput(value, entityName) {
   const normalized = tryParseGuid(value);
   if (!normalized || normalized === EMPTY_GUID) {
     throw Fail.notFound(entityName);
@@ -284,7 +284,7 @@ function isMemberInDb(db, schema, projectId, agentId) {
 /**
  * Authorize and load a live (non-archived) project row matching `QueryService.LoadProject`.
  */
-function loadProjectRow(db, schema, principal, projectId) {
+export function loadProjectRow(db, schema, principal, projectId) {
   const normalizedId = requireGuidInput(projectId, 'Project');
   if (!principal.canAccess(normalizedId) || !hasTable(schema, 'projects')) {
     throw Fail.notFound('Project');
@@ -318,11 +318,12 @@ function loadProjectRow(db, schema, principal, projectId) {
 }
 
 /**
- * Count distinct active task delegations (`ActiveTaskConversationCount`) for one project
- * matching `QueryService.TaskConversations.CountActiveTaskConversations`.
+ * Resolve visible projects for task scoping and active delegation counts
+ * matching `QueryService.TaskConversations.VisibleTaskProjects`.
  */
-function countActiveTaskConversations(db, schema, principal, projectId, nowMs) {
-  if (!hasTable(schema, 'tasks')) return 0;
+export function loadVisibleTaskProjects(db, schema, principal, projectId) {
+  const visibleMap = new Map();
+  if (!hasTable(schema, 'projects')) return visibleMap;
 
   const hasGroupCol = hasColumn(schema, 'projects', 'group_project_id');
   const hasArchCol = hasColumn(schema, 'projects', 'archived_at');
@@ -333,19 +334,31 @@ function countActiveTaskConversations(db, schema, principal, projectId, nowMs) {
     .prepare(`SELECT ${selectColumns(schema, 'projects', PROJECT_COLS)} FROM projects WHERE ${whereScope}${archClause}`)
     .all(...scopeParams);
 
-  const visibleProjects = candidateProjects.filter((proj) => {
-    if (principal.isAdmin) return true;
+  for (const proj of candidateProjects) {
     const pid = readGuid(proj.id);
-    if (!pid || !principal.agentId || !principal.canAccess(pid)) return false;
-    if (!isActiveMemberInDb(db, schema, pid, principal.agentId)) return false;
-    if (proj.conversation_kind === 'task') {
-      const gid = readGuid(proj.group_project_id);
-      if (!gid || !isActiveMemberInDb(db, schema, gid, principal.agentId)) return false;
+    if (!pid) continue;
+    if (!principal.isAdmin) {
+      if (!principal.agentId || !principal.canAccess(pid)) continue;
+      if (!isActiveMemberInDb(db, schema, pid, principal.agentId)) continue;
+      if (proj.conversation_kind === 'task') {
+        const gid = readGuid(proj.group_project_id);
+        if (!gid || !isActiveMemberInDb(db, schema, gid, principal.agentId)) continue;
+      }
     }
-    return true;
-  });
+    visibleMap.set(pid, proj);
+  }
+  return visibleMap;
+}
 
-  const activeTaskProjects = visibleProjects.filter((proj) => readTimestamp(proj.task_archived_at) === null);
+/**
+ * Count distinct active task delegations (`ActiveTaskConversationCount`) for one project
+ * matching `QueryService.TaskConversations.CountActiveTaskConversations`.
+ */
+export function countActiveTaskConversations(db, schema, principal, projectId, nowMs, preloadedVisibleProjects = null) {
+  if (!hasTable(schema, 'tasks')) return 0;
+
+  const visibleProjectsMap = preloadedVisibleProjects ?? loadVisibleTaskProjects(db, schema, principal, projectId);
+  const activeTaskProjects = [...visibleProjectsMap.values()].filter((proj) => readTimestamp(proj.task_archived_at) === null);
   const activeProjectIds = activeTaskProjects.map((proj) => readGuid(proj.id)).filter((id) => id !== null);
   if (activeProjectIds.length === 0) return 0;
 
@@ -808,7 +821,7 @@ function canResumeInterruptedTurn(db, schema, stopRow, projectRow, memberRow, re
   return true;
 }
 
-function buildMembersForProject(db, schema, principal, projectRow, nowMs, env) {
+export function buildMembersForProject(db, schema, principal, projectRow, nowMs, env) {
   const projectId = readGuid(projectRow.id);
   const teamId = readGuid(projectRow.team_id);
 

@@ -7,8 +7,12 @@
  */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   createAdminPrincipal,
@@ -22,6 +26,7 @@ import { RawJsonNumber, parseContractJsonRaw } from '../../src/contracts/json.mj
 import { createDesktopHttpAdapter, createDesktopSessionRegistry } from '../../src/desktop/http/index.mjs';
 import { createDesktopRpcDispatcher } from '../../src/desktop/rpc/index.mjs';
 import {
+  createEmptyUsageSummary,
   createSnapshotDesktopHandler,
   createSnapshotDesktopHandlers,
   createSnapshotQueryService,
@@ -88,7 +93,26 @@ async function httpRequestRaw(server, method, urlPath, { headers = {}, body = un
   });
 }
 
-test('single withRead transaction, fixed clock, shared db runtime injection, and fallback defaults', async () => {
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const RUNTIME_MODULE_PATH = path.resolve(HERE, '../../src/queries/snapshot/runtime/index.mjs');
+const HAS_REAL_RUNTIME = fs.existsSync(RUNTIME_MODULE_PATH);
+
+function createParityStubRuntimeBuilder() {
+  return (_db, { project }) => ({
+    active_runs: [],
+    usage: createEmptyUsageSummary(project.id),
+    active_receiver_turns: [],
+  });
+}
+
+function createTestSnapshotService(options) {
+  return createSnapshotQueryService({
+    ...(HAS_REAL_RUNTIME ? {} : { runtimeBuilder: createParityStubRuntimeBuilder() }),
+    ...options,
+  });
+}
+
+test('single withRead transaction, fixed clock, explicit runtime failure checks, and async non-empty runtime/receiver injection', async () => {
   const teamId = crypto.randomUUID();
   const projectId = crypto.randomUUID();
   const branchId = crypto.randomUUID();
@@ -132,32 +156,84 @@ test('single withRead transaction, fixed clock, shared db runtime injection, and
     const fixedClock = { utcNow: () => fixedNowIso };
     const telemetry = { telemetryStaleSeconds: 15, telemetryUnavailableSeconds: 45 };
 
-    // 1. Default fallback runtime when runtime/index.mjs is absent
-    const fallbackService = createSnapshotQueryService({
+    // 1. Missing, broken, or invalid runtime builders must fail explicitly (no empty fallback)
+    if (!HAS_REAL_RUNTIME) {
+      const defaultMissingService = createSnapshotQueryService({
+        storage: spyStorage,
+        clock: fixedClock,
+        telemetry,
+        principalAccessor: { current: ADMIN },
+      });
+      await assert.rejects(
+        () => defaultMissingService.getSnapshot(projectId),
+        (err) => err instanceof Error && /runtime|missing|cannot find/i.test(err.message),
+      );
+    }
+
+    const nonexistentModuleService = createSnapshotQueryService({
       storage: spyStorage,
       clock: fixedClock,
       telemetry,
       principalAccessor: { current: ADMIN },
+      runtimeModuleUrl: pathToFileURL(path.join(HERE, '__nonexistent_snapshot_runtime__.mjs')).href,
     });
-    const fallbackSnapshot = await fallbackService.getSnapshot(projectId);
-    assert.equal(readCount, 1);
-    assert.equal(writeCount, 0);
-    assert.equal(fallbackSnapshot.generated_at, fixedNowIso);
-    assert.equal(fallbackSnapshot.event_cursor, 1);
-    assert.deepEqual(fallbackSnapshot.active_runs, []);
-    assert.deepEqual(fallbackSnapshot.active_receiver_turns, []);
-    assert.deepEqual(fallbackSnapshot.usage, {
-      input_tokens: { value: null, quality: 'unknown', completeness: 'unknown' },
-      output_tokens: { value: null, quality: 'unknown', completeness: 'unknown' },
-      total_tokens: { value: null, quality: 'unknown', completeness: 'unknown' },
-      cost_by_currency: [],
-      context: null,
-      scope: 'project',
-      scope_id: projectId,
-      as_of: null,
-    });
+    await assert.rejects(
+      () => nonexistentModuleService.getSnapshot(projectId),
+      (err) => err instanceof Error && /runtime|missing|cannot find|enoent/i.test(err.message),
+    );
 
-    // 2. Custom runtimeBuilder shares exact DB handle & arguments in the single read txn
+    const brokenRuntimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'snapshot-broken-runtime-'));
+    try {
+      const throwModulePath = path.join(brokenRuntimeDir, 'throw-on-import.mjs');
+      fs.writeFileSync(throwModulePath, "throw new Error('broken runtime init');\n", 'utf8');
+      const throwModuleService = createSnapshotQueryService({
+        storage: spyStorage,
+        clock: fixedClock,
+        telemetry,
+        principalAccessor: { current: ADMIN },
+        runtimeModuleUrl: pathToFileURL(throwModulePath).href,
+      });
+      await assert.rejects(
+        () => throwModuleService.getSnapshot(projectId),
+        /broken runtime init/,
+      );
+
+      const missingExportPath = path.join(brokenRuntimeDir, 'missing-export.mjs');
+      fs.writeFileSync(missingExportPath, 'export const otherExport = () => ({});\n', 'utf8');
+      const missingExportService = createSnapshotQueryService({
+        storage: spyStorage,
+        clock: fixedClock,
+        telemetry,
+        principalAccessor: { current: ADMIN },
+        runtimeModuleUrl: pathToFileURL(missingExportPath).href,
+      });
+      await assert.rejects(
+        () => missingExportService.getSnapshot(projectId),
+        (err) => err instanceof Error && /buildSnapshotRuntime/i.test(err.message),
+      );
+    } finally {
+      fs.rmSync(brokenRuntimeDir, { recursive: true, force: true });
+    }
+
+    for (const invalidResult of [
+      null,
+      { usage: createEmptyUsageSummary(projectId), active_receiver_turns: [] },
+      { active_runs: [], active_receiver_turns: [] },
+      { active_runs: [], usage: createEmptyUsageSummary(projectId), active_receiver_turns: null },
+    ]) {
+      const invalidBuilderService = createSnapshotQueryService({
+        storage: spyStorage,
+        clock: fixedClock,
+        principalAccessor: { current: ADMIN },
+        runtimeBuilder: async () => invalidResult,
+      });
+      await assert.rejects(
+        () => invalidBuilderService.getSnapshot(projectId),
+        (err) => err instanceof TypeError,
+      );
+    }
+
+    // 2. Async runtimeBuilder shares exact DB handle & arguments in the single read txn with non-empty outputs
     const injectedUsage = {
       input_tokens: { value: 120, quality: 'reported', completeness: 'complete' },
       output_tokens: { value: 45, quality: 'reported', completeness: 'complete' },
@@ -168,6 +244,64 @@ test('single withRead transaction, fixed clock, shared db runtime injection, and
       scope_id: projectId,
       as_of: '2026-03-01T10:10:00.000Z',
     };
+    const injectedRuns = [{
+      run_id: crypto.randomUUID(),
+      kind: 'turn',
+      title: 'Fix snapshot parity',
+      agent_id: agentId,
+      agent_name: 'Codex',
+      harness_id: 'codex',
+      status: 'running',
+      execution_state: 'running',
+      started_at: '2026-03-01T10:12:00.000Z',
+      ended_at: null,
+      latest: {
+        seq: 12,
+        phase: 'running',
+        ts: '2026-03-01T10:15:20.000Z',
+        activity: { kind: 'tool', label: 'Running check', summary: null },
+        context: { used_tokens: 12000, context_window_tokens: 200000, compaction_count: null },
+        usage: {
+          input_tokens: { value: 120, quality: 'reported', completeness: 'complete' },
+          output_tokens: { value: 45, quality: 'reported', completeness: 'complete' },
+          total_tokens: { value: 165, quality: 'reported', completeness: 'complete' },
+          cost_by_currency: [{ currency: 'USD', amount: '0.012500000000', quality: 'reported', completeness: 'complete' }],
+        },
+      },
+      children: [{
+        node_id: crypto.randomUUID(),
+        kind: 'sub_agent',
+        title: 'Inspect queries',
+        status: 'running',
+        execution_state: 'running',
+        started_at: '2026-03-01T10:13:00.000Z',
+        ended_at: null,
+        children: [],
+      }],
+    }];
+    const injectedReceiverTurns = [{
+      project_id: projectId,
+      agent_id: agentId,
+      agent_name: 'Codex',
+      role: 'dev',
+      connector_id: connId,
+      connector_name: 'Desktop-CLI',
+      state: 'running',
+      active_execution_id: 'exec-1',
+      can_stop: true,
+      active_turn: {
+        execution_id: 'exec-1',
+        started_at: '2026-03-01T10:12:00.000Z',
+        harness: 'codex',
+      },
+      turn_stop: {
+        execution_id: 'exec-1',
+        requested_at: null,
+        state: 'idle',
+      },
+    }];
+
+    const readsBeforeInjected = readCount;
     const injectedService = createSnapshotQueryService({
       storage: spyStorage,
       clock: { utcNowMs: () => Date.parse(fixedNowIso) },
@@ -191,15 +325,17 @@ test('single withRead transaction, fixed clock, shared db runtime injection, and
           envKeys: Object.keys(ctx.env).sort(),
         };
         return {
-          active_runs: [{ run_id: crypto.randomUUID(), execution_state: 'running' }],
+          active_runs: injectedRuns,
           usage: injectedUsage,
-          active_receiver_turns: [{ project_id: projectId, agent_id: agentId, active_execution_id: 'exec-1' }],
+          active_receiver_turns: injectedReceiverTurns,
         };
       },
     });
     const injected = await injectedService.getSnapshot(projectId, { principal: ADMIN });
-    assert.equal(readCount, 2);
+    assert.equal(readCount - readsBeforeInjected, 1);
     assert.equal(writeCount, 0);
+    assert.equal(injected.generated_at, fixedNowIso);
+    assert.equal(injected.event_cursor, 1);
     assert.equal(capturedRuntimeArgs.projectId, projectId);
     assert.equal(capturedRuntimeArgs.projectName, 'Snapshot Repo');
     assert.equal(capturedRuntimeArgs.teamId, teamId);
@@ -209,8 +345,11 @@ test('single withRead transaction, fixed clock, shared db runtime injection, and
     assert.deepEqual(capturedRuntimeArgs.telemetry, telemetry);
     assert.deepEqual(capturedRuntimeArgs.envKeys, ['hostName', 'localDirectoryMissing', 'pathExists', 'platform']);
     assert.equal(injected.active_runs.length, 1);
+    assert.equal(injected.active_runs[0].children.length, 1);
+    assert.deepEqual(injected.active_runs, injectedRuns);
     assert.deepEqual(injected.usage, injectedUsage);
     assert.equal(injected.active_receiver_turns.length, 1);
+    assert.deepEqual(injected.active_receiver_turns, injectedReceiverTurns);
   });
 });
 
@@ -490,7 +629,7 @@ test('non-empty DTO fields: recent_messages top-50/branches/clear, tasks/child c
       return { teamId, groupId, b2, alphaId, connAlpha, newestMsgId, msgIds, taskConvVisible, taskConvReady, taskConvSecret };
     });
 
-    const service = createSnapshotQueryService({
+    const service = createTestSnapshotService({
       storage: runtime,
       clock: { utcNowMs: () => nowMs },
     });
@@ -637,7 +776,7 @@ test('Desktop RPC + HTTP adapter: WPF capabilities, MessageReceipts non-wrap, In
       return { projectId };
     });
 
-    const service = createSnapshotQueryService({
+    const service = createTestSnapshotService({
       storage: runtime,
       clock: { utcNowMs: () => Date.parse('2026-03-01T10:00:00.000Z') },
     });
@@ -809,7 +948,7 @@ test('authorization, cross-tenant isolation, archived parent group 404, and hist
       return { agentId, archivedAgentId, liveGroup, archivedGroup, orphanTask, liveTaskOnLiveGroup };
     });
 
-    const service = createSnapshotQueryService({ storage: runtime });
+    const service = createTestSnapshotService({ storage: runtime });
 
     await assert.rejects(() => service.getSnapshot(ids.liveGroup), (e) => e.code === BUSINESS_ERROR_CODES.Unauthenticated);
     await assert.rejects(() => service.getSnapshot(EMPTY_GUID, { principal: ADMIN }), (e) => e.code === BUSINESS_ERROR_CODES.NotFound);
@@ -858,7 +997,7 @@ test('authorization, cross-tenant isolation, archived parent group 404, and hist
       ).run(taskId001, projectId001, taskId001, 'Old Task', '', '[]', 'Pending', '[]', 'admin', '2026-01-01T00:01:00.000Z');
     },
     async ({ unupgradedStorage, openUpgradedRuntime }) => {
-      const legacySvc = createSnapshotQueryService({
+      const legacySvc = createTestSnapshotService({
         storage: unupgradedStorage,
         clock: { utcNowMs: () => Date.parse('2026-01-01T01:00:00.000Z') },
       });
@@ -873,7 +1012,7 @@ test('authorization, cross-tenant isolation, archived parent group 404, and hist
 
       const upgradedRuntime = await openUpgradedRuntime();
       try {
-        const upSvc = createSnapshotQueryService({ storage: upgradedRuntime });
+        const upSvc = createTestSnapshotService({ storage: upgradedRuntime });
         const upSnap = await upSvc.getSnapshot(projectId001, { principal: ADMIN });
         assert.equal(upSnap.project.project_id, projectId001);
         assert.equal(upSnap.tasks.length, 1);
@@ -900,7 +1039,7 @@ test('authorization, cross-tenant isolation, archived parent group 404, and hist
       db.prepare('INSERT INTO project_members (project_id, agent_id, joined_at, added_by_principal_id, membership_id) VALUES (?, ?, ?, ?, ?)').run(projectId011, agentId011, '2026-01-01T00:00:00.000Z', 'admin', crypto.randomUUID());
     },
     async ({ unupgradedStorage }) => {
-      const svc011 = createSnapshotQueryService({ storage: unupgradedStorage });
+      const svc011 = createTestSnapshotService({ storage: unupgradedStorage });
       const snap = await svc011.getSnapshot(projectId011, { principal: ADMIN });
       assert.equal(snap.members.length, 1);
       assert.equal(snap.members[0].role_display_name, '开发者');

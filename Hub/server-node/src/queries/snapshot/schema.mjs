@@ -3,7 +3,6 @@
  * `queries/GetSnapshotAsync` read slice, shared across projects, members,
  * tasks, recent branch messages, and event cursors inside one read transaction.
  */
-import { BUSINESS_ERROR_CODES, BusinessError, Fail } from '../../contracts/errors.mjs';
 import { RawJsonNumber } from '../../contracts/json.mjs';
 import {
   compareGuidD,
@@ -102,58 +101,6 @@ export function inspectSnapshotSchema(db) {
     schema.set(table, new Set(cols));
   }
   return schema;
-}
-
-/**
- * Resolve UTC epoch milliseconds from a fixed or live Hub clock.
- *
- * @param {{ utcNowMs?: () => number, nowMs?: () => number, utcNow?: () => string | Date } | null | undefined} clock
- * @returns {number}
- */
-export function resolveClockNowMs(clock) {
-  if (!clock) return Date.now();
-  if (typeof clock.utcNowMs === 'function') return clock.utcNowMs();
-  if (typeof clock.nowMs === 'function') return clock.nowMs();
-  if (typeof clock.utcNow === 'function') {
-    const parsed = parseTimestampMs(clock.utcNow());
-    if (parsed !== null) return parsed;
-  }
-  return Date.now();
-}
-
-/**
- * Validate the current caller principal matching Hub query authorization.
- *
- * @param {unknown} explicitPrincipal
- * @param {{ current?: unknown } | null | undefined} [principalAccessor]
- * @returns {object}
- */
-export function requireValidPrincipal(explicitPrincipal, principalAccessor = null) {
-  const principal = explicitPrincipal !== undefined ? explicitPrincipal : (principalAccessor?.current ?? null);
-  if (
-    !principal
-    || typeof principal !== 'object'
-    || typeof principal.isAdmin !== 'boolean'
-    || typeof principal.canAccess !== 'function'
-  ) {
-    throw new BusinessError(BUSINESS_ERROR_CODES.Unauthenticated, 'An authenticated principal is required.');
-  }
-  return principal;
-}
-
-/**
- * Validate a non-empty GUID query parameter matching `LoadProject` 404 semantics.
- *
- * @param {unknown} value
- * @param {string} entityName
- * @returns {string}
- */
-export function requireGuidInput(value, entityName) {
-  const normalized = tryParseGuid(value);
-  if (normalized === null || normalized === EMPTY_GUID) {
-    throw Fail.notFound(entityName);
-  }
-  return normalized;
 }
 
 /**

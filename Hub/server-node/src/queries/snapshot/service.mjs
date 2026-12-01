@@ -10,11 +10,13 @@ import os from 'node:os';
 import { formatUtcTimestamp } from '../../contracts/json.mjs';
 import {
   TEAM_COLS,
+  buildMembersForProject,
   countActiveTaskConversations,
-  loadMembersForSnapshot,
   loadProjectRow,
   loadVisibleTaskProjects,
-} from './members.mjs';
+  requireValidPrincipal,
+  resolveClockNowMs,
+} from '../projects/index.mjs';
 import {
   EMPTY_GUID,
   exactInteger,
@@ -24,14 +26,10 @@ import {
   readGuid,
   readInt,
   readTimestamp,
-  requireGuidInput,
-  requireValidPrincipal,
-  resolveClockNowMs,
   selectColumns,
   sqlPlaceholders,
 } from './schema.mjs';
 import {
-  createEmptyUsageSummary,
   toMessageView,
   toProjectSnapshotView,
   toProjectView,
@@ -93,15 +91,6 @@ const TASK_COLS = [
   ['created_at', 'NULL'],
 ];
 
-function buildFallbackRuntime(_db, { project }) {
-  const projectId = readGuid(project?.id);
-  return {
-    active_runs: [],
-    usage: createEmptyUsageSummary(projectId),
-    active_receiver_turns: [],
-  };
-}
-
 function visibleMessagesPredicate(schema) {
   if (!hasTable(schema, 'conversation_branches') || !hasColumn(schema, 'messages', 'branch_id')) {
     return '1 = 1';
@@ -161,7 +150,14 @@ function loadProjectView(db, schema, principal, projectRow, visibleTaskProjects,
   return toProjectView(projectRow, {
     userCallName,
     messageCount,
-    activeTaskConversationCount: countActiveTaskConversations(db, schema, visibleTaskProjects, nowMs),
+    activeTaskConversationCount: countActiveTaskConversations(
+      db,
+      schema,
+      principal,
+      projectId,
+      nowMs,
+      visibleTaskProjects,
+    ),
     isAdmin: principal.isAdmin,
     activeBranchOrdinal,
   });
@@ -379,6 +375,7 @@ export function createSnapshotQueryService({
   pathExists = (p) => fs.existsSync(p),
   localDirectoryMissing = null,
   runtimeBuilder = null,
+  runtimeModuleUrl = RUNTIME_ENTRY_URL,
 } = {}) {
   if (!storage || typeof storage.withRead !== 'function') {
     throw new TypeError('SnapshotQueryService requires storage with withRead(fn, options).');
@@ -389,21 +386,24 @@ export function createSnapshotQueryService({
 
   const telemetryOptions = telemetry ?? options ?? {};
   const env = Object.freeze({ platform, hostName, pathExists, localDirectoryMissing });
-  let cachedRuntimeModulePromise = null;
+  let cachedRuntimeBuilder = null;
 
   async function resolveRuntimeBuilder() {
     if (typeof runtimeBuilder === 'function') return runtimeBuilder;
-    if (cachedRuntimeModulePromise === null && fs.existsSync(RUNTIME_ENTRY_URL)) {
-      cachedRuntimeModulePromise = import(RUNTIME_ENTRY_URL.href);
+    if (cachedRuntimeBuilder !== null) return cachedRuntimeBuilder;
+
+    const targetUrl = runtimeModuleUrl instanceof URL
+      ? runtimeModuleUrl
+      : new URL(String(runtimeModuleUrl), import.meta.url);
+    if (!fs.existsSync(targetUrl)) {
+      throw new Error(`Snapshot runtime module is missing at ${targetUrl.pathname}.`);
     }
-    if (cachedRuntimeModulePromise !== null) {
-      const mod = await cachedRuntimeModulePromise;
-      if (typeof mod?.buildSnapshotRuntime !== 'function') {
-        throw new TypeError('src/queries/snapshot/runtime/index.mjs must export buildSnapshotRuntime.');
-      }
-      return mod.buildSnapshotRuntime;
+    const mod = await import(targetUrl.href);
+    if (typeof mod?.buildSnapshotRuntime !== 'function') {
+      throw new TypeError(`Snapshot runtime module ${targetUrl.pathname} must export buildSnapshotRuntime.`);
     }
-    return buildFallbackRuntime;
+    cachedRuntimeBuilder = mod.buildSnapshotRuntime;
+    return cachedRuntimeBuilder;
   }
 
   return Object.freeze({
@@ -421,13 +421,12 @@ export function createSnapshotQueryService({
       return storage.withRead(async (db) => {
         const schema = inspectSnapshotSchema(db);
         const nowMs = resolveClockNowMs(clock);
-        const normalizedProjectId = requireGuidInput(projectId, 'Project');
-        const projectRow = loadProjectRow(db, schema, current, normalizedProjectId);
+        const projectRow = loadProjectRow(db, schema, current, projectId);
         const projectKey = readGuid(projectRow.id);
 
         const visibleTaskProjects = loadVisibleTaskProjects(db, schema, current, projectKey);
         const project = loadProjectView(db, schema, current, projectRow, visibleTaskProjects, nowMs);
-        const members = loadMembersForSnapshot(db, schema, current, projectRow, nowMs, env);
+        const { members } = buildMembersForProject(db, schema, current, projectRow, nowMs, env);
         const tasks = loadTaskSummaries(db, schema, projectKey, visibleTaskProjects);
         const recentMessages = loadRecentMessages(db, schema, projectRow);
         const eventCursor = loadEventCursor(db, schema, projectKey);
@@ -441,22 +440,32 @@ export function createSnapshotQueryService({
           root_task_id: readGuid(projectRow.root_task_id),
           active_branch_id: readGuid(projectRow.active_branch_id),
         };
-        const runtime = (await activeRuntimeBuilder(db, {
+        const runtime = await activeRuntimeBuilder(db, {
           project: normalizedProject,
           nowMs,
           principal: current,
           telemetry: telemetryOptions,
           env,
-        })) ?? {};
+        });
+        if (
+          runtime === null
+          || typeof runtime !== 'object'
+          || !Array.isArray(runtime.active_runs)
+          || runtime.usage === null
+          || typeof runtime.usage !== 'object'
+          || !Array.isArray(runtime.active_receiver_turns)
+        ) {
+          throw new TypeError('Snapshot runtime must return { active_runs, usage, active_receiver_turns }.');
+        }
 
         return toProjectSnapshotView({
-          activeReceiverTurns: Array.isArray(runtime.active_receiver_turns) ? runtime.active_receiver_turns : [],
+          activeReceiverTurns: runtime.active_receiver_turns,
           project,
           members,
           recentMessages,
           tasks,
-          activeRuns: Array.isArray(runtime.active_runs) ? runtime.active_runs : [],
-          usage: runtime.usage ?? createEmptyUsageSummary(projectKey),
+          activeRuns: runtime.active_runs,
+          usage: runtime.usage,
           eventCursor,
           generatedAt: formatUtcTimestamp(nowMs),
         });

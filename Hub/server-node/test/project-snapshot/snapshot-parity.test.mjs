@@ -20,6 +20,7 @@ import { RawJsonNumber, stringifyJsonPreservingRawNumbers } from '../../src/cont
 import { createDesktopHttpAdapter, createDesktopSessionRegistry } from '../../src/desktop/http/index.mjs';
 import { createDesktopRpcDispatcher } from '../../src/desktop/rpc/index.mjs';
 import {
+  createEmptyUsageSummary,
   createSnapshotDesktopHandlers,
   createSnapshotQueryService,
 } from '../../src/queries/snapshot/index.mjs';
@@ -621,6 +622,15 @@ test('live C# GetSnapshotAsync & /desktop/v1/rpc/queries match Node src/queries/
     const nodeService = createSnapshotQueryService({
       storage,
       clock: { utcNowMs: () => nowMs },
+      ...(hasMergedRuntime
+        ? {}
+        : {
+          runtimeBuilder: (_db, { project }) => ({
+            active_runs: [],
+            usage: createEmptyUsageSummary(project.id),
+            active_receiver_turns: [],
+          }),
+        }),
     });
     const dispatcher = createDesktopRpcDispatcher({ handlers: createSnapshotDesktopHandlers({ service: nodeService }) });
     const adapter = createDesktopHttpAdapter({
