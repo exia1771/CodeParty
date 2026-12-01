@@ -565,8 +565,8 @@ internal static class Program
                 && view.FindName("DirectStatusDot") is null
                 && view.FindName("DirectStatusText") is null,
                 "redundant direct status controls remained in ChatView header");
-            Assert(view.FindName("BranchHeaderLine") is null && !((FrameworkElement)view.FindName("BranchUnreadBadge")).IsVisible,
-                "retired branch header line remained or unread badge showed without unread count");
+            Assert(view.FindName("BranchHeaderLine") is null && view.FindName("BranchUnreadBadge") is null,
+                "retired branch header line or unread badge remained");
             var mine = Descendants<SelectableMessage>(view).Single(item => item.Name == "BodyText" && item.DataContext is MessageItemViewModel { IsMine: true });
             // The filled "我" bubble scopes its own palette: text resolves to the bubble's inverted Brush.Text, not the page's.
             var expectedForeground = (Brush)mine.FindResource("Brush.Text");
@@ -607,8 +607,8 @@ internal static class Program
         window = Show(view, 760, 600);
         Assert(((FrameworkElement)view.FindName("ActivityBar")).IsVisible, "group activity bar was removed");
         Assert(view.FindName("DirectStatusLine") is null && view.FindName("BranchHeaderLine") is null
-            && !((FrameworkElement)view.FindName("BranchUnreadBadge")).IsVisible,
-            "header kept removed direct status, retired branch line, or empty unread badge");
+            && view.FindName("BranchUnreadBadge") is null,
+            "header kept removed direct status, retired branch line, or unread badge");
         publicGroup.Thinking.Reset();
         window.Close();
     }

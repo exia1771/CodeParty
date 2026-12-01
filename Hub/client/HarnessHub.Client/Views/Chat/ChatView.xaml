@@ -1335,40 +1335,11 @@
                     <StackPanel.ContextMenu>
                         <ContextMenu x:Name="DirectHeaderMenu" Opened="OnDirectHeaderMenuOpened" />
                     </StackPanel.ContextMenu>
-                    <!-- 标题与他支未读徽标同一行居中对齐：标题过长时左侧省略、右侧徽标不被挤掉；零未读时徽标折叠不留空白。 -->
-                    <Grid x:Name="BranchTitleRow" HorizontalAlignment="Left" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ConversationTitle" Grid.Column="0" Text="{Binding SelectedGroup.HeaderTitle}"
-                                   FontFamily="{StaticResource Font.Display}" FontSize="19" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
-                                   VerticalAlignment="Center" />
-                        <!-- 其他会话的新消息（规则 7：沿用消息提醒，不自动弹窗）；数字 + 读屏名称，不只靠颜色 -->
-                        <Border x:Name="BranchUnreadBadge" Grid.Column="1" CornerRadius="8" MinWidth="16" Height="16" Padding="5,0" Margin="8,0,0,0"
-                                VerticalAlignment="Center" Background="{DynamicResource Brush.AccentStrong}"
-                                WindowChrome.IsHitTestVisibleInChrome="True"
-                                ToolTip="{Binding SelectedGroup.Branches.OtherUnreadText}"
-                                AutomationProperties.Name="{Binding SelectedGroup.Branches.OtherUnreadText}">
-                            <Border.Style>
-                                <Style TargetType="Border">
-                                    <Setter Property="Visibility" Value="Collapsed" />
-                                    <Style.Triggers>
-                                        <MultiDataTrigger>
-                                            <MultiDataTrigger.Conditions>
-                                                <Condition Binding="{Binding SelectedGroup.Branches.IsSupported, FallbackValue=False}" Value="True" />
-                                                <Condition Binding="{Binding SelectedGroup.Branches.HasOtherUnread, FallbackValue=False}" Value="True" />
-                                            </MultiDataTrigger.Conditions>
-                                            <Setter Property="Visibility" Value="Visible" />
-                                        </MultiDataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Border.Style>
-                            <TextBlock Text="{Binding SelectedGroup.Branches.OtherUnreadCount}" FontSize="10.5" FontWeight="SemiBold" HorizontalAlignment="Center"
-                                       VerticalAlignment="Center" Foreground="{DynamicResource Brush.OnAccent}" />
-                        </Border>
-                    </Grid>
+                    <TextBlock x:Name="ConversationTitle" Text="{Binding SelectedGroup.HeaderTitle}"
+                               HorizontalAlignment="Left"
+                               FontFamily="{StaticResource Font.Display}" FontSize="19" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
                     <TextBlock x:Name="BranchNotifyError" Text="{Binding SelectedGroup.Branches.NotifyError}" FontSize="11.5" Margin="1,3,0,0"
                                Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True"
                                Visibility="{Binding SelectedGroup.Branches.HasNotifyError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
