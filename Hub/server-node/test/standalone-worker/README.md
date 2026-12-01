@@ -25,6 +25,7 @@ node --test test/standalone-worker/worker.test.mjs
 | 桌面身份中间件 | `/desktop/v1/*` 缺少或伪造 `X-HarnessHub-Client-Id` 返回 401，不进入 adapter |
 | 五个只读 handler | `GetProjectsAsync`、`GetMembersAsync`、`GetMemberStatusAsync`、`GetTeamsAsync`、`GetArchivedProjectsAsync` 均返回真实行 |
 | 团队好友列表 | `admin/GetTeamAgentsAsync` 返回非空团队好友（`Alice`、`Bob`）、角色显示名、presence、`10^12` 成本、quota 及 `X-HarnessHub-Receiver-Display-Metadata` 裁剪，缺失团队返回 `404 NOT_FOUND` |
+| 团队连接器列表 | `admin/GetTeamConnectorsAsync` 返回连接器、有效令牌计数、在线租约、endpoint profile 及 `X-HarnessHub-Receiver-Group-Workflows` 裁剪，缺失团队返回 `404 NOT_FOUND` |
 | 消息读取 | `queries/GetMessagesAsync` 返回根/回复、`reply_count` 与 `desktop_receipt_version`/`history_cards`，卡片 `version=7` 精确，`byte_size=9007199254740993` 原文精确 |
 | 会话 | `session/renew`、RPC 与 `session` 释放走同一进程内 session registry |
 | 未支持方法 | 未注册的 `GetBranchMembersAsync(System.Guid,System.Guid)` 返回 `422 UNSUPPORTED_CAPABILITY`，不静默回退 |
