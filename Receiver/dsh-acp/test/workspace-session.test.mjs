@@ -496,7 +496,7 @@ test('DSH binds a project repository to the actual native cwd and persists metad
   assert.equal(frames.find(frame => frame.method === 'session/new').cwd, f.second);
   assert.equal(frames.some(frame => frame.method === 'session/prompt'), false);
   assert.equal(f.hub.reports.at(-1).workspace.actual_path, f.second);
-  const metadata = path.join(f.second, '.harness', 'deepseek', f.store.installationId, ids[15], projectId, membershipId, 'session.json');
+  const metadata = path.join(f.second, '.harness', 'deepseek', f.store.installationId, ids[15], projectId, membershipId, connectorId, 'session.json');
   assert.equal(JSON.parse(await readFile(metadata, 'utf8')).native_session_id, 'native-1');
   assert.equal(f.store.binding(projectId).workspaceReceipt.state, 'ready');
 });

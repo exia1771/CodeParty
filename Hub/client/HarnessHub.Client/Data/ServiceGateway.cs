@@ -67,6 +67,9 @@ public sealed class ServiceGateway
     internal bool SupportsConversationReceiverRouting => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { ConversationReceiverRouting: true };
 
+    internal bool SupportsConversationReceiverWorkspaces => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { ConversationReceiverWorkspaces: true };
+
     /// <summary>Subagent operation history (<c>GetBackgroundTaskHistoryAsync</c>) support advertised in Hub meta.</summary>
     public bool SupportsBackgroundTaskHistory => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBackgroundTaskHistory: true };
@@ -110,6 +113,9 @@ public sealed class ServiceGateway
     /// <summary>Structured @mcp / @skill message mentions normalized by the Hub.</summary>
     public bool SupportsMessageExtensionMentions => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { MessageExtensionMentions: true };
+
+    /// <summary>Conversation branches capability; returns false only when capabilities explicitly mark it unsupported.</summary>
+    public bool SupportsConversationBranches => (connection?.Meta?.Entries ?? fixedEntries) is not { ConversationBranches: false };
 
     public bool HasPermissionMetadata => connection is null || connection.Meta is not null;
     /// <summary>
@@ -162,6 +168,18 @@ public sealed class ServiceGateway
     {
         var set = Capture();
         return Observe(set, Task.Run(() => call(set.Admin)));
+    }
+
+    internal Task<T> AdminAsync<T>(long expectedGeneration, CancellationToken cancellationToken, Func<IAdminService, Task<T>> call)
+    {
+        var set = Capture();
+        if (set.Generation != expectedGeneration || cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<T>(cancellationToken.IsCancellationRequested ? cancellationToken : new CancellationToken(canceled: true));
+        return Observe(set, Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return call(set.Admin);
+        }, cancellationToken));
     }
 
     public Task<ReceiverResourceResult> ResourceAsync(Guid projectId, ReceiverResourceQuery query, CancellationToken cancellationToken)

@@ -99,42 +99,92 @@ public sealed partial class AdminService
                 {
                     throw Fail.Validation("requested_path requires change_workspace.", "requested_path");
                 }
-                // Branch folders are changed through branch settings, not a per-member restart.
+                // Branch folders are changed through branch settings or receiver selection, not a per-branch session request.
                 if (selected is BranchSession && command.ChangeWorkspace)
                     throw Fail.Validation("Change the member workspace through its base session.", "change_workspace");
+                var receipt = WorkspaceBindings.Receipt(selected);
+                var recoveringFailedWorkspace = receipt is { State: "failed" } &&
+                    receipt.Generation == selected.SessionGeneration &&
+                    receipt.RequestId == selected.SessionRequestId &&
+                    !project.ReceiversLocked;
                 if (project.IsTaskConversation && command.ChangeWorkspace &&
                     !string.Equals(command.RequestedPath, project.Repository, StringComparison.Ordinal))
                     throw Fail.InvalidTransition("The delegation directory is fixed and cannot be changed.");
                 if (project.IsTaskConversation && project.TaskDirectoryUnavailable)
                     throw Fail.InvalidTransition("Use the delegation's explicit restore action to recover its directory.");
+                var currentPath = WorkspaceBindings.DesiredMemberPath(context.Session, member, project, boundBranch, selected);
                 var path = command.ChangeWorkspace
                     ? CommandValidation.OptionalText(command.RequestedPath, "requested_path", 500)
-                    : WorkspaceBindings.DesiredPath(member, project);
+                    : currentPath;
                 path = string.IsNullOrWhiteSpace(path) ? null : path;
                 WorkspaceBindings.ValidateRequestedPath(path, "requested_path");
+                if (command.ChangeWorkspace && path is not null)
+                {
+                    if (!WorkspaceBindings.IsAbsolutePath(path))
+                        throw Fail.Validation("The workspace path must be absolute.", "requested_path");
+                    var endpoint = ReceiverEndpointProfiles.Find(context.Session, member.ParticipationConnectorId.Value);
+                    if (endpoint is not null && !WorkspaceBindings.MatchesPathKind(path, endpoint.PathKind))
+                        throw Fail.Validation("The workspace path does not match the receiver path kind.", "requested_path");
+                }
                 var changesFolder = command.ChangeWorkspace &&
-                    !string.Equals(path, WorkspaceBindings.DesiredPath(member, project), StringComparison.Ordinal);
-                if (changesFolder) WorkspaceBindings.RequireFolderUnlocked(context, projectId);
+                    !string.Equals(path, currentPath, StringComparison.Ordinal);
+                if (changesFolder && !recoveringFailedWorkspace) WorkspaceBindings.RequireFolderUnlocked(context, projectId);
                 if (selected is BranchSession selectedBranch) RequireBranchCanRequest(context, member, selectedBranch);
                 else WorkspaceBindings.RequireCanRequest(context, member, allowOffline: changesFolder);
-                if (selected is ProjectMember && command.ChangeWorkspace &&
-                    !string.Equals(path, WorkspaceBindings.DesiredPath(member, project), StringComparison.Ordinal) &&
+                if (selected is ProjectMember && command.ChangeWorkspace && !recoveringFailedWorkspace &&
+                    !string.Equals(path, currentPath, StringComparison.Ordinal) &&
                     BranchSessions.OpenRows(context.Session, member).Count > 0)
                     throw new BusinessException(BusinessErrorCodes.ResourceBusy,
                         "Close the other branch sessions before changing their shared workspace.");
+                ConversationBranch? branchRow = null;
+                var updatedBranchWorkspace = false;
+                if (command.ChangeWorkspace && path is not null && !project.ReceiversLocked && !project.IsTaskConversation)
+                {
+                    MemberConnectorWorkspaces.Upsert(
+                        context.Session, member, member.ParticipationConnectorId.Value, boundBranch, path, context.Now);
+                    if (project.IsDirect)
+                    {
+                        branchRow = context.Session.Query<ConversationBranch>()
+                            .SingleOrDefault(item => item.ProjectId == projectId && item.BranchId == boundBranch && item.DeletedAt == null);
+                        if (branchRow is not null && !string.Equals(branchRow.WorkspacePath, path, StringComparison.Ordinal))
+                        {
+                            branchRow.SetWorkspacePath(path);
+                            EmitBranchUpdated(context, branchRow);
+                            updatedBranchWorkspace = true;
+                        }
+                    }
+                }
+                else if (selected is ProjectMember && !project.IsDirect && !project.IsTaskConversation)
+                {
+                    branchRow = context.Session.Query<ConversationBranch>()
+                        .SingleOrDefault(item => item.ProjectId == projectId && item.BranchId == boundBranch && item.DeletedAt == null);
+                }
                 // conversation-branches.md §5.4: a retry after a failed switch reopens this branch's native session.
-                var mode = command.ResumeBranchSession == true ? BranchSessionModes.Resume : BranchSessionModes.Fresh;
+                var mode = command.ResumeBranchSession == true && !changesFolder ? BranchSessionModes.Resume : BranchSessionModes.Fresh;
+                var keepGroupBase = !project.IsDirect && !project.IsTaskConversation &&
+                    (branchRow?.WorkspacePath is not null || boundBranch != project.ActiveBranchId);
+                var requestedBase = (command.ChangeWorkspace && !keepGroupBase) || selected is BranchSession
+                    ? path
+                    : WorkspaceBindings.DesiredPath(selected, project);
+                var overrideWorkspace = command.ChangeWorkspace
+                    ? path
+                    : WorkspaceBindings.BranchOverridePath(context.Session, member, project, boundBranch);
                 if (selected is BranchSession row)
-                    RequestExtraBranchSession(context, member, row, path, mode, command.PermissionMode,
-                        WorkspaceBindings.BranchWorkspace(context.Session, row.BranchId));
-                else WorkspaceBindings.Request(context, member, path, mode, command.PermissionMode);
+                    RequestExtraBranchSession(context, member, row, requestedBase, mode, command.PermissionMode, overrideWorkspace);
+                else WorkspaceBindings.Request(context, member, requestedBase, mode, command.PermissionMode, overrideWorkspace, explicitBranchWorkspace: true);
+                if (!project.ReceiversLocked && !project.IsTaskConversation &&
+                    (changesFolder || recoveringFailedWorkspace || updatedBranchWorkspace))
+                {
+                    member.BumpReceiverRoutingRevision();
+                    ConversationReceivers.EmitChanged(context, member);
+                }
                 if (command.PermissionMode is not null)
                 {
                     var policyBranch = context.Session.Query<ConversationBranch>().Single(item => item.BranchId == boundBranch);
                     BranchPermissionPolicies.SetOverride(context, policyBranch, member.MembershipId, command.PermissionMode);
                     BranchPermissionPolicies.Changed(context, policyBranch);
                 }
-                return Task.FromResult(WorkspaceBindings.ToView(member, selected, project));
+                return Task.FromResult(WorkspaceBindings.ToView(context.Session, member, selected, project));
             }, cancellationToken: cancellationToken);
 
     private static void RequestExtraBranchSession(CommandContext context, ProjectMember member, BranchSession row,

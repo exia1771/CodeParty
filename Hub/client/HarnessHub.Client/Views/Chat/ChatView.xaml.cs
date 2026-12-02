@@ -8,11 +8,16 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
+using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.Views.Members;
 using HarnessHub.Client.Views.Overview;
+using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Client.Localization;
 
@@ -84,6 +89,30 @@ public partial class ChatView : UserControl
             ConversationExtensionsWindow.Open(extensions, Window.GetWindow(this));
     }
 
+    private void OnFallbackRecoverClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement { DataContext: WorkspaceFailureRow row })
+            RecoverWorkspaceFromFailure(row);
+    }
+
+    private void OnFallbackRecoveryMenuOpened(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: WorkspaceFailureRow row } } menu) return;
+        Members.MemberMenu.Build(menu, ObservedGroup, row.Member, ResolveOpenMemberCommand(), restarted =>
+        {
+            if (restarted && BarSessionFeedback is not null)
+                BarSessionFeedback.Visibility = Visibility.Visible;
+        }, openModelPicker: () => OpenModelPickerPopup(row.Member));
+    }
+
+    private void RecoverWorkspaceFromFailure(WorkspaceFailureRow row)
+    {
+        if (ObservedGroup is not { } group || !group.WorkspaceFailures.Contains(row)) return;
+        PillCardPopup.IsOpen = false;
+        CloseActivityFlyout(restoreFocus: false);
+        row.OpenPrimaryRecovery(Window.GetWindow(this), Members.MemberMenu.CaptureHostScope(this, group));
+    }
+
     private void OnOpenBrowserPreviews(object sender, RoutedEventArgs args)
     {
         if ((DataContext as IChatHost)?.IsBrowserUseEnabled == true
@@ -120,7 +149,7 @@ public partial class ChatView : UserControl
         catch (Exception) { } // the list read reports its own failure in the branch window; the menu shows what is known
         if (!arrow.IsVisible || !ReferenceEquals((DataContext as IChatHost)?.SelectedGroup?.Branches, branches)) return;
         var menu = BuildBranchMenu(branches);
-        menu.PlacementTarget = BranchHeaderLine;
+        menu.PlacementTarget = ConversationHeading;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         menu.VerticalOffset = 4;
         menu.Closed += (_, _) => { if (arrow.IsVisible) arrow.Focus(); };
@@ -345,6 +374,7 @@ public partial class ChatView : UserControl
             }
         };
         SetBinding(ObservedGroupProperty, new Binding(nameof(IChatHost.SelectedGroup)));
+        SetBinding(HostShowsFriendActivityProperty, new Binding("Settings.ShowFriendActivity") { FallbackValue = true });
         MessageHistory.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => UpdateStickyRoot()));
         CommandBindings.Add(new CommandBinding(ApplicationCommands.Find,
             (_, args) => { OpenSearchPalette(); args.Handled = true; },
@@ -994,10 +1024,16 @@ public partial class ChatView : UserControl
         observedSettings = null;
     }
 
+    private static readonly DependencyProperty HostShowsFriendActivityProperty = DependencyProperty.Register(
+        nameof(HostShowsFriendActivity), typeof(bool), typeof(ChatView),
+        new PropertyMetadata(true, (target, _) => ((ChatView)target).UpdateActivityShown()));
+
+    private bool HostShowsFriendActivity => (bool)GetValue(HostShowsFriendActivityProperty);
+
     private SettingsViewModel? Settings =>
         (DataContext as MainWindowViewModel)?.Settings ?? (DataContext as ChatWindowViewModel)?.Settings;
 
-    private bool ShowsFriendActivity => Settings?.ShowFriendActivity != false;
+    private bool ShowsFriendActivity => Settings?.ShowFriendActivity ?? HostShowsFriendActivity;
 
     private void ObserveSettings()
     {
@@ -1184,7 +1220,15 @@ public partial class ChatView : UserControl
     /// </summary>
     private void OnActivityStepClick(object sender, RoutedEventArgs eventArgs) => ToggleActivityFlyout(sender, ActivityFlyoutMode.Plan);
 
-    private void OnActivityNowClick(object sender, RoutedEventArgs eventArgs) => ToggleActivityFlyout(sender, ActivityFlyoutMode.Activity);
+    private void OnActivityNowClick(object sender, RoutedEventArgs eventArgs)
+    {
+        if (sender is FrameworkElement { DataContext: ActivityRowViewModel { HasWorkspaceWarning: true, WorkspaceFailure: { } failure } })
+        {
+            RecoverWorkspaceFromFailure(failure);
+            return;
+        }
+        ToggleActivityFlyout(sender, ActivityFlyoutMode.Activity);
+    }
 
     private string? pillCardKey, closedPillCardKey;
     private DateTime pillCardClosedAt;
@@ -1422,6 +1466,7 @@ public partial class ChatView : UserControl
     private void UpdateActivityShown()
     {
         ObservedGroup?.Activity.SetShown(this, IsLoaded && IsVisible && ShowsFriendActivity);
+        ActivityLayout?.SetPillsShown(ShowsFriendActivity);
         UpdateActivityCapacity();
     }
 

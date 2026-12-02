@@ -170,22 +170,27 @@ internal static partial class ConversationBranchChecks
         {
             Drain();
             var title = (TextBlock)chat.FindName("ConversationTitle");
-            var headerLine = (FrameworkElement)chat.FindName("BranchHeaderLine");
-            var stateText = (TextBlock)chat.FindName("BranchSessionText");
-            Assert(title.Text == "回退群聊名" && !headerLine.IsVisible,
-                "missing branches did not fall back to conversation name and hide branch status line");
+            var heading = (Panel)chat.FindName("ConversationHeading");
+            Assert(chat.FindName("BranchHeaderLine") is null
+                && chat.FindName("BranchSessionText") is null && chat.FindName("BranchSessionDot") is null
+                && chat.FindName("BranchWindowTag") is null && chat.FindName("DirectStatusLine") is null,
+                "removed header status controls still exist in ChatView");
+            Assert(title.Text == "回退群聊名" && chat.FindName("BranchUnreadBadge") is null
+                && chat.FindName("BranchTitleRow") is null
+                && Math.Abs(heading.ActualHeight - title.ActualHeight) <= 1.5,
+                "missing branches did not fall back to conversation name and remove the branch unread badge");
 
             var branches = new ConversationBranchesViewModel(gateway, hub.ProjectId, group);
             group.SetBranches(branches);
             Drain();
-            Assert(!branches.IsSupported && title.Text == "回退群聊名" && !headerLine.IsVisible,
-                "legacy unsupported server did not fall back to conversation name and hide branch status line");
+            Assert(!branches.IsSupported && title.Text == "回退群聊名" && chat.FindName("BranchUnreadBadge") is null,
+                "legacy unsupported server did not fall back to conversation name");
 
             branches.ApplyProject(hub.B1, 1);
             Drain();
             Assert(branches.IsSupported && branches.ViewedBranch is null && title.Text == "回退群聊名"
-                && headerLine.IsVisible && stateText.IsVisible && stateText.Text is "正在读取会话状态" or "未开启",
-                $"unloaded branch title/state wrong: title='{title.Text}', state='{stateText.Text}'");
+                && chat.FindName("BranchUnreadBadge") is null,
+                $"unloaded branch title wrong: title='{title.Text}'");
 
             holdList.SetResult(true);
             WaitFor(() => branches.IsListLoaded && branches.ViewedBranch is not null, "held branch list");
@@ -197,6 +202,62 @@ internal static partial class ConversationBranchChecks
             group.SetBranches(null);
             window.Close();
             hub.Dispose();
+        }
+    }
+
+    private static void CheckBranchTitleTruncationAndClearance(string? screenshots)
+    {
+        using var hub = new BranchHub();
+        hub.Foreground.Add(hub.B1);
+        var group = new GroupViewModel("长标题合成分支群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [], new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+        { ProjectId = hub.ProjectId };
+        using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Pump(connection.StartAsync());
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window { Content = chat, Width = 460, Height = 560, ShowActivated = false, ShowInTaskbar = false, Title = "Synthetic header truncation check" };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        window.Show();
+        try
+        {
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            var branches = group.Branches!;
+            WaitFor(() => branches.IsListLoaded && branches.ViewedBranch is not null, "truncation check branches loaded");
+
+            var longTitle = "这是一个非常长需要在窄标题栏自动省略且保证右侧未读角标完整显示的分支名称";
+            var b1Row = Row(branches, hub.B1);
+            branches.BeginRenameCommand.Execute(b1Row);
+            b1Row.EditTitle = longTitle;
+            branches.SaveRenameCommand.Execute(b1Row);
+            WaitFor(() => b1Row.Title == longTitle && !b1Row.IsEditing, "long branch title saved");
+
+            hub.EmitFriendMessage("小岚", hub.B2);
+            WaitFor(() => Row(branches, hub.B2).UnreadCount == 1, "truncation check unread count");
+            Drain();
+
+            var headerBar = (FrameworkElement)chat.FindName("HeaderBar");
+            var headerTools = (FrameworkElement)chat.FindName("HeaderTools");
+            var heading = (Panel)chat.FindName("ConversationHeading");
+            var title = (TextBlock)chat.FindName("ConversationTitle");
+            Assert(title.Text == longTitle && chat.FindName("BranchUnreadBadge") is null && chat.FindName("BranchTitleRow") is null,
+                "long title header retained the removed unread badge or grid");
+            var titlePos = title.TranslatePoint(new Point(0, 0), headerBar);
+            var toolsPos = headerTools.TranslatePoint(new Point(0, 0), headerBar);
+            Assert(title.ActualWidth < 360 && titlePos.X + title.ActualWidth <= toolsPos.X + 0.5,
+                $"long title did not elide cleanly before the header tools: titleWidth={title.ActualWidth:0.#}, titleRight={titlePos.X + title.ActualWidth:0.#}, toolsX={toolsPos.X:0.#}");
+            Save(window, screenshots, "branch-title-long.png");
+
+            branches.RequestSwitchCommand.Execute(Row(branches, hub.B2));
+            WaitFor(() => branches.ViewedBranchId == hub.B2 && branches.OtherUnreadCount == 0, "cleared unread on narrow switch");
+            Drain();
+            Assert(chat.FindName("BranchUnreadBadge") is null && chat.FindName("BranchTitleRow") is null
+                && Math.Abs(heading.ActualHeight - title.ActualHeight) <= 1.5
+                && Math.Abs(heading.TranslatePoint(new Point(0, heading.ActualHeight / 2.0), headerBar).Y - headerBar.ActualHeight / 2.0) <= 2.5,
+                "switching branches did not keep a centered single-row title without the removed badge");
+        }
+        finally
+        {
+            group.SetBranches(null);
+            window.Close();
         }
     }
 
@@ -228,13 +289,19 @@ internal static partial class ConversationBranchChecks
             // Header (v5): main title shows the viewed branch title once loaded (falling back to the conversation name before
             // load or on legacy servers); the duplicate branch pill is gone and SessionStateText sits right below the title.
             Assert(chat.FindName("BranchButton") is null && chat.FindName("BranchPill") is null
-                && chat.FindName("BranchButtonTitle") is null && chat.FindName("BranchStateTag") is null,
-                "duplicate branch pill controls are still in ChatView");
-            var headerLine = (Panel)chat.FindName("BranchHeaderLine");
+                && chat.FindName("BranchButtonTitle") is null && chat.FindName("BranchStateTag") is null
+                && chat.FindName("BranchHeaderLine") is null,
+                "duplicate or retired branch header controls are still in ChatView");
+            var headerBar = (FrameworkElement)chat.FindName("HeaderBar");
             var title = (TextBlock)chat.FindName("ConversationTitle");
             var heading = (Panel)chat.FindName("ConversationHeading");
-            Assert(headerLine.IsVisible && heading.Children.IndexOf(headerLine) == heading.Children.IndexOf(title) + 1,
-                "branch status line is not immediately below the conversation title");
+            Assert(chat.FindName("BranchUnreadBadge") is null && chat.FindName("BranchTitleRow") is null
+                && heading.Children.IndexOf(title) == 0
+                && Math.Abs(heading.ActualHeight - title.ActualHeight) <= 1.5,
+                "header retained the removed branch unread badge/grid or vertical blank space");
+            var titleCenterNoBadge = heading.TranslatePoint(new Point(0, heading.ActualHeight / 2.0), headerBar).Y;
+            Assert(Math.Abs(titleCenterNoBadge - headerBar.ActualHeight / 2.0) <= 2.5,
+                "zero-unread conversation heading is not vertically centered in the header bar");
             var extensionsButton = (Button)chat.FindName("ExtensionsButton");
             Assert(extensionsButton.IsVisible && extensionsButton.ContextMenu is null, "group extensions entry is not directly available");
             extensionsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -248,12 +315,9 @@ internal static partial class ConversationBranchChecks
                 "the retired browse card / 启动会话 pill is still in the chat view");
             WaitFor(() => branches.IsListLoaded && branches.ViewedSession is not null, "session list");
             Drain();
-            var stateText = (TextBlock)chat.FindName("BranchSessionText");
-            var linePosition = stateText.TranslatePoint(new Point(), chat);
-            var titlePosition = title.TranslatePoint(new Point(), chat);
-            Assert(title.Text == branches.ViewedBranch!.Title && titlePosition.X <= linePosition.X + 12 && linePosition.Y >= titlePosition.Y + title.ActualHeight,
-                $"branch title ({title.Text}) or status position is wrong");
-            var windowTag = (FrameworkElement)chat.FindName("BranchWindowTag");
+            Assert(chat.FindName("BranchSessionText") is null && chat.FindName("BranchSessionDot") is null
+                && chat.FindName("BranchWindowTag") is null && chat.FindName("DirectStatusLine") is null,
+                "redundant header status labels still exist in ChatView");
             var popOut = (Button)chat.FindName("BranchPopOutButton");
             // 2026-11-07 user: “会话开启这个提示，作为输入框 PlaceHolder”.
             var hint = (TextBlock)chat.FindName("ComposerPlaceholder");
@@ -261,13 +325,13 @@ internal static partial class ConversationBranchChecks
             var composerArea = (FrameworkElement)chat.FindName("ComposerArea");
             // Sessions without an activity report are only "已开启" — never shown as idle or running (2026-11-06).
             Assert(branches.SessionStateText == "已开启 · 5 位好友" && branches.SessionTone == "run" && branches.HeaderTag is null
-                && stateText.IsVisible && stateText.Text == "已开启 · 5 位好友" && !windowTag.IsVisible,
-                "running primary branch is not stated in the header");
+                && title.Text == branches.ViewedBranch!.Title && chat.FindName("BranchUnreadBadge") is null,
+                "running primary branch title changed or the removed branch unread badge still exists");
             Assert(popOut.IsVisible && popOut.IsEnabled && AutomationProperties.GetName(popOut) == "在新窗口打开当前会话分支", "新窗口 button missing in the main window");
             // 2026-11-05 user: the 新窗口 entry belongs to the header's right-hand button group, not the branch line under the title.
             var extensions = (FrameworkElement)chat.FindName("ExtensionsButton");
             Assert(popOut.Parent is Panel tools && ReferenceEquals(tools, extensions.Parent) && tools.Children.IndexOf(popOut) == tools.Children.IndexOf(extensions) + 1
-                && popOut.TranslatePoint(new Point(), chat).X > ((FrameworkElement)chat.FindName("BranchHeaderLine")).TranslatePoint(new Point(), chat).X + 200,
+                && popOut.TranslatePoint(new Point(), chat).X > heading.TranslatePoint(new Point(), chat).X + 200,
                 "新窗口 is not in the right-hand header button group after 会话扩展");
             var permissions = (Button)chat.FindName("SessionPermissionsButton");
             Assert(permissions.IsVisible && ReferenceEquals(permissions.Parent, chat.FindName("ComposerLeftSlot")),
@@ -315,7 +379,7 @@ internal static partial class ConversationBranchChecks
                 && Row(branches, hub.B5).SessionText == "后台已开启 · 即将断开", "background rows lack their remaining time");
 
             // 2026-11-10 一期 R10: the ⌄ quick-list button is gone (branches live in the left rail's tree and its right-click menu).
-            Assert(chat.FindName("BranchMenuButton") is null && !Descendants<HubIcon>(headerLine).Any(icon => icon.Kind == "ChevronDown"),
+            Assert(chat.FindName("BranchMenuButton") is null && !Descendants<HubIcon>(heading).Any(icon => icon.Kind == "ChevronDown"),
                 "the header still offers the retired ⌄ quick list");
             var quick = chat.BuildBranchMenu(branches);
             var quickItems = quick.Items.OfType<MenuItem>().Where(item => item.Tag is ConversationBranchItemViewModel).ToList();
@@ -353,13 +417,13 @@ internal static partial class ConversationBranchChecks
                 && composerArea.IsVisible && group.Draft == "固定查看草稿" && Row(branches, hub.B2).IsViewed, "viewing switched a harness or blocked sending");
             Drain();
             Assert(title.Text == "旧需求讨论" && branches.HeaderTag == "后台" && branches.SessionTone == "background"
-                && stateText.IsVisible && stateText.Text.StartsWith("后台已开启 · 剩余 ", StringComparison.Ordinal),
-                "header did not adopt the viewed branch title and background countdown");
+                && branches.SessionStateText.StartsWith("后台已开启 · 剩余 ", StringComparison.Ordinal),
+                "header did not adopt the viewed branch title or viewmodel lost background countdown");
             hub.ReportBranch(hub.B2, ReceiverActivities.Idle, null);
             Pump(branches.RefreshSessionsAsync());
             Drain();
-            Assert(stateText.IsVisible && stateText.Text.StartsWith("后台空闲 · 剩余 ", StringComparison.Ordinal),
-                $"reported background idle countdown missing from SessionStateText: {stateText.Text}");
+            Assert(branches.SessionStateText.StartsWith("后台空闲 · 剩余 ", StringComparison.Ordinal),
+                $"reported background idle countdown missing from SessionStateText: {branches.SessionStateText}");
             var lan = branches.Members.Single(member => member.Name == "小岚");
             Assert(lan.StateText == "已恢复这个分支的原会话 · 后台剩余 12 分钟" && lan.DetailText!.Contains("空闲 30 分钟后断开", StringComparison.Ordinal),
                 "background friend row lacks its countdown");
@@ -378,7 +442,7 @@ internal static partial class ConversationBranchChecks
             var notifyRight = notifyToggle.TranslatePoint(new Point(notifyToggle.ActualWidth, 0), chat).X;
             var sendLeft = send.TranslatePoint(new Point(), chat).X;
             Assert(branches.ShowsNotifySetting && notifyToggle.IsVisible && notifyToggle.IsChecked == false && notifyToggle.IsEnabled
-                && !headerLine.Children.Contains(notifyToggle) && notifyRight <= sendLeft + 0.5 && sendLeft - notifyRight < 16
+                && !heading.Children.Contains(notifyToggle) && notifyRight <= sendLeft + 0.5 && sendLeft - notifyRight < 16
                 && Math.Abs(notifyToggle.TranslatePoint(new Point(0, notifyToggle.ActualHeight / 2), chat).Y - send.TranslatePoint(new Point(0, send.ActualHeight / 2), chat).Y) < 1
                 && notifyIcon.Kind == "BroadcastOff" && AutomationProperties.GetName(notifyToggle) == "群消息参与"
                 && branchWindow.FindName("NotifySection") is null,
@@ -418,8 +482,8 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => branches.ViewedBranchId == hub.B3 && Bodies(group).SequenceEqual(hub.Messages[hub.B3].Select(message => message.Body)), "view B3");
             Pump(branches.RefreshSessionsAsync());
             Drain();
-            Assert(branches.HeaderTag == "未开启" && branches.SessionTone == "off" && stateText.IsVisible && stateText.Text == "未开启"
-                && AutomationProperties.GetName(stateText) == "未开启", "not-started branch status text is missing in the header");
+            Assert(branches.HeaderTag == "未开启" && branches.SessionTone == "off" && chat.FindName("BranchUnreadBadge") is null,
+                "not-started branch metadata changed or the removed unread badge still exists");
             Assert(branches.SendHint!.StartsWith("这个会话还没开启，发出第一条消息就会启动。", StringComparison.Ordinal)
                 && branches.SendHint.Contains("老周 的接收端不支持同时开启多个会话", StringComparison.Ordinal) && hint.Text == branches.SendHint
                 && group.CanSend, "send hint is not the composer placeholder, or blocks sending");
@@ -565,19 +629,20 @@ internal static partial class ConversationBranchChecks
             Assert(branches.ProgressText!.StartsWith("已就绪：5 位好友", StringComparison.Ordinal), "all-ready summary wrong: " + branches.ProgressText);
 
             // Rule 7: a friend's line in a branch no window shows marks that branch; a shown one does not; viewing clears it.
-            var badge = (FrameworkElement)chat.FindName("BranchUnreadBadge");
             hub.Foreground.Add(hub.B5);
             Pump(branches.RefreshSessionsAsync());
             var foregroundReadBefore = group.ReadThroughForBranch(hub.B5);
             hub.EmitFriendMessage("小岚", hub.B5);
             hub.EmitFriendMessage("小岚", hub.B2);
             WaitFor(() => Row(branches, hub.B2).UnreadCount == 1, "unread mark");
+            Drain();
             Assert(Row(branches, hub.B5).UnreadCount == 0 && group.ReadThroughForBranch(hub.B5) > foregroundReadBefore
-                && branches.OtherUnreadCount == 1 && badge.IsVisible
+                && branches.OtherUnreadCount == 1 && chat.FindName("BranchUnreadBadge") is null
                 && branches.ButtonName.EndsWith("其他会话有 1 条新消息", StringComparison.Ordinal) && Row(branches, hub.B2).AccessibleName.Contains("1 条新消息", StringComparison.Ordinal),
-                "unread marks wrong (foreground branch counted, or badge / names missing)");
+                "branch unread state wrong or the removed header badge still exists (foreground branch counted, or list unread/accessible name missing)");
             Save(window, screenshots, "branch-unread.png");
             Save(branchWindow, screenshots, "branch-window-unread.png");
+            CheckBranchTitleTruncationAndClearance(screenshots);
 
             // Rename: validation, CAS version, reset to the automatic title (on the primary branch B4).
             var renamed = Row(branches, hub.B4);
@@ -607,7 +672,11 @@ internal static partial class ConversationBranchChecks
             branches.RequestSwitchCommand.Execute(Row(branches, hub.B2));
             WaitFor(() => branches.ViewedBranchId == hub.B2 && Bodies(group).SequenceEqual(hub.Messages[hub.B2].Select(message => message.Body)), "view B2 again");
             Drain();
-            Assert(Row(branches, hub.B2).UnreadCount == 0 && branches.OtherUnreadCount == 0 && !badge.IsVisible, "viewing a branch did not clear its mark");
+            Assert(Row(branches, hub.B2).UnreadCount == 0 && branches.OtherUnreadCount == 0
+                && chat.FindName("BranchUnreadBadge") is null && chat.FindName("BranchTitleRow") is null
+                && Math.Abs(heading.ActualHeight - title.ActualHeight) <= 1.5,
+                "viewing a branch did not clear its mark or the removed header badge/grid still occupies space");
+            Save(window, screenshots, "branch-unread-cleared.png");
             group.Draft = string.Empty;
             var composer = (TextBox)chat.FindName("Composer");
             composer.Focus();
@@ -787,8 +856,10 @@ internal static partial class ConversationBranchChecks
             Save(branchWindow, screenshots, "branch-window-narrow.png");
             window.Width = 560;
             Drain();
-            Assert(headerLine.IsVisible && title.TranslatePoint(new Point(), window).X + title.ActualWidth <= window.ActualWidth
-                && stateText.TranslatePoint(new Point(), window).X + stateText.ActualWidth <= window.ActualWidth, "narrow header clipped the branch title or status");
+            Assert(chat.FindName("BranchUnreadBadge") is null
+                && title.TranslatePoint(new Point(), window).X + title.ActualWidth <= window.ActualWidth
+                && popOut.TranslatePoint(new Point(), window).X + popOut.ActualWidth <= window.ActualWidth,
+                "narrow header clipped the branch title or pop-out button, or retained the removed unread badge");
             Save(window, screenshots, "branch-chat-narrow.png");
             branchWindow.Close();
             Assert(reported is null, "service error surfaced during branch checks: " + reported?.Message);
@@ -836,8 +907,11 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => branches.IsListLoaded && branches.ViewedSession is not null, "pinned session list");
             Drain();
             Assert(((TextBlock)chat.FindName("ConversationTitle")).Text == branches.ViewedBranch!.Title
-                && ((FrameworkElement)chat.FindName("BranchWindowTag")).IsVisible && !((FrameworkElement)chat.FindName("BranchPopOutButton")).IsVisible
-                && ((TextBlock)chat.FindName("BranchSessionText")).IsVisible, "branch window lacks its branch title, tag or status text, or still offers 新窗口");
+                && !((FrameworkElement)chat.FindName("BranchPopOutButton")).IsVisible
+                && chat.FindName("BranchWindowTag") is null && chat.FindName("BranchSessionText") is null
+                && chat.FindName("BranchHeaderLine") is null
+                && chat.FindName("BranchUnreadBadge") is null,
+                "branch window lacks its branch title, kept removed tags, or still offers 新窗口");
             Save(window, screenshots, "branch-pinned-window.png");
 
             // The primary branch moves elsewhere: the window stays on its branch.
@@ -1521,13 +1595,14 @@ internal static partial class ConversationBranchChecks
         try
         {
             Drain();
-            // 2026-11-07 user: in a direct chat the friend status line repeated the session state beside the branch pill ("排队中" twice).
-            var statusLine = (FrameworkElement)chat.FindName("DirectStatusLine");
-            Assert(statusLine.IsVisible != ((FrameworkElement)chat.FindName("BranchSessionText")).IsVisible, "direct header shows the friend state twice or not at all");
-            statusLine.DataContext = new { SelectedGroup = new { IsDirect = true, Branches = new { IsSessionOpen = true }, DirectFriend = (MemberViewModel?)null, TurnControls = (object?)null } };
-            Drain();
-            Assert(!statusLine.IsVisible, "direct status line still repeats an open session's state");
-            statusLine.ClearValue(FrameworkElement.DataContextProperty);
+            // Header status cleanup: DirectStatusLine / BranchSessionText / BranchHeaderLine and the
+            // branch unread badge are removed; DirectHeaderMenu remains wired on the heading.
+            Assert(chat.FindName("DirectStatusLine") is null && chat.FindName("DirectStatusText") is null
+                && chat.FindName("DirectStatusDot") is null && chat.FindName("BranchSessionText") is null
+                && chat.FindName("BranchHeaderLine") is null
+                && chat.FindName("BranchUnreadBadge") is null
+                && chat.FindName("DirectHeaderMenu") is ContextMenu,
+                "direct header kept removed status controls or lost DirectHeaderMenu");
             Drain();
             Assert(chat.FindName("ModelPicker") is null, "legacy ModelPicker control is still in ChatView");
             var modelButton = (Button)chat.FindName("ModelButton");

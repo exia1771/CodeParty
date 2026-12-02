@@ -146,6 +146,9 @@ public sealed record MetaEntriesView
     [JsonPropertyName("conversation_receiver_routing")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ConversationReceiverRouting { get; init; }
+    [JsonPropertyName("conversation_receiver_workspaces")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ConversationReceiverWorkspaces { get; init; }
     [JsonPropertyName("receiver_worktrees")]
     public bool ReceiverWorktrees { get; init; }
     [JsonPropertyName("receiver_work_file_worktrees")]

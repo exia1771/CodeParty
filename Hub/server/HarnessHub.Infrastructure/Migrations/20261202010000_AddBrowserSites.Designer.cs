@@ -2158,6 +2158,44 @@ namespace HarnessHub.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("HarnessHub.Domain.MemberConnectorWorkspace", b =>
+                {
+                    b.Property<string>("ProjectId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("project_id");
+
+                    b.Property<string>("MembershipId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("membership_id");
+
+                    b.Property<string>("ConnectorId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("connector_id");
+
+                    b.Property<string>("BranchKey")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("branch_key");
+
+                    b.Property<string>("UpdatedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("WorkspacePath")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("workspace_path");
+
+                    b.HasKey("ProjectId", "MembershipId", "ConnectorId", "BranchKey");
+
+                    b.HasIndex("ConnectorId");
+
+                    b.HasIndex("ProjectId", "MembershipId");
+
+                    b.ToTable("member_connector_workspaces", (string)null);
+                });
+
             modelBuilder.Entity("HarnessHub.Domain.Message", b =>
                 {
                     b.Property<string>("Id")
@@ -4975,6 +5013,15 @@ namespace HarnessHub.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("GrantId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.MemberConnectorWorkspace", b =>
+                {
+                    b.HasOne("HarnessHub.Domain.Project", null)
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("HarnessHub.Domain.Message", b =>

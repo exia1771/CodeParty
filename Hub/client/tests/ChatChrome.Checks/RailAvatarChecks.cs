@@ -14,6 +14,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Members;
@@ -22,8 +23,10 @@ using HarnessHub.Contracts;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
 
 /// <summary>
 /// 2026-11-16 dual rail: the persistent 72 DIP avatar strip carries one identity per group / friend (44 DIP avatars),
@@ -52,8 +55,10 @@ internal static class RailAvatarChecks
 
         CheckLayout(shell, group, working, output);
         CheckViewportBatches(output);
-        CheckTips(group, direct, working, output);
-        CheckFriendTipStable(group, direct, working, output);
+        CheckHoverCardSortingAndEmptyStates(output);
+        CheckHoverCardNonCurrentDormantDirectAndClickSwitch(output);
+        CheckHoverCardDelayedNavigationRaces();
+        CheckHoverCardFailuresOldServerAndWindowDismissal(output);
         CheckLazyMembers(output);
         CheckContextMenus(output);
         CheckRightClickKeepsSelection();
@@ -200,94 +205,705 @@ internal static class RailAvatarChecks
         finally { window.Close(); Drain(); }
     }
 
-    private static void CheckTips(GroupViewModel group, GroupViewModel direct, MemberViewModel friend, string? output)
+    private static void CheckHoverCardSortingAndEmptyStates(string? output)
     {
-        var rail = new GroupRail();
-        var anchor = new Border { Width = 44, Height = 44 };
-        var window = new Window { Content = anchor, Width = 120, Height = 120, ShowInTaskbar = false, ShowActivated = false };
-        window.Show();
+        var hub = new MultiProjectRailHub();
+        var groupProject = hub.AddGroup("固定多分支群",
+        [
+            new(Guid.NewGuid(), 1, "旧分支一", true, 90),
+            new(Guid.NewGuid(), 2, "同秒更早二", false, 20),
+            new(Guid.NewGuid(), 3, "最新活跃三", false, 2),
+            new(Guid.NewGuid(), 4, "次新活跃四", false, 8),
+            new(Guid.NewGuid(), 5, "同秒更新五", false, 20),
+            new(Guid.NewGuid(), 6, "第三活跃六", false, 14),
+            new(Guid.NewGuid(), 7, "最老分支七", false, 240)
+        ]);
+        var emptyGroupProject = hub.AddGroup("零分支群", []);
+        var friend = Member("固定私聊好友", Presence.Working, "正在执行高耗时任务");
+
+        var shell = hub.CreateShell(friend);
+        var multiGroup = new GroupViewModel("固定多分支群", "群聊", Palette, [friend], new Channel()) { ProjectId = groupProject, TeamId = Guid.NewGuid() };
+        var emptyGroup = new GroupViewModel("零分支群", "群聊", Palette, [], new Channel()) { ProjectId = emptyGroupProject, TeamId = Guid.NewGuid() };
+        shell.Groups.Add(multiGroup);
+        shell.Groups.Add(emptyGroup);
+        shell.SelectedGroup = multiGroup;
+        // Wait for live SelectedGroup branch list to load.
+        WaitFor(() => multiGroup.Branches is { IsListLoaded: true });
+
+        var rail = new GroupRail { DataContext = shell };
+        var window = Show(rail, 360, 520, "HarnessHub synthetic rail branch hover sorting");
         try
         {
-            WithTip(rail, "ConversationRailTip", group, anchor, tip =>
-            {
-                var texts = Visible(tip);
-                Assert(texts.Contains("固定冒险群") && texts.Contains("2 位好友 · 1 位在忙"), "group hover card lost its name or friend count: " + string.Join(" | ", texts));
-                var names = texts.Where(text => text is "固定好友甲" or "固定好友乙").ToArray();
-                Assert(names.SequenceEqual(["固定好友甲", "固定好友乙"]), "group hover card did not list busy friends first: " + string.Join(" | ", texts));
-                Assert(texts.Contains("正在改登录页"), "group hover card dropped what a friend is doing");
-                Save(tip, output, "rail-tip-group.png");
-            });
-            WithTip(rail, "ConversationRailTip", direct, anchor, tip =>
-            {
-                var texts = Visible(tip);
-                Assert(texts.Contains(friend.Name) && !texts.Contains("固定冒险群"), "direct hover card did not describe the friend: " + string.Join(" | ", texts));
-                var runtime = (DataTemplate)Application.Current.FindResource("MemberRuntimeTipTemplate");
-                Assert(Descendants<ContentPresenter>(tip).Any(presenter => presenter.IsVisible && presenter.ContentTemplate == runtime && presenter.Content == friend),
-                    "direct hover card does not reuse the chat's friend runtime section");
-                Save(tip, output, "rail-tip-direct.png");
-            });
-            WithTip(rail, "FriendRailTip", friend, anchor, tip =>
-                Assert(Visible(tip).Contains("正在改登录页"), "friend hover card lost the runtime status"));
+            Drain();
+            Assert(rail.Resources["ConversationRailTip"] is null && rail.Resources["FriendRailTip"] is null,
+                "obsolete member-runtime ToolTip resources are still declared in GroupRail");
+
+            var multiEntry = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, multiGroup));
+            HoverOpen(rail, multiEntry);
+            var buttons = HoverBranchButtons(rail);
+            var shownTitles = buttons.Select(button => Descendants<TextBlock>(button).Single(t => t.Name == "BranchTitle").Text).ToArray();
+            Assert(shownTitles.Length == 5, $"hover card showed {shownTitles.Length} branches instead of 5");
+            Assert(shownTitles.SequenceEqual(["最新活跃三", "次新活跃四", "第三活跃六", "同秒更新五", "同秒更早二"]),
+                "hover card sort order or tie-break wrong: " + string.Join(" | ", shownTitles));
+            var popupTexts = Visible((DependencyObject)rail.HoverPopup.Child);
+            Assert(popupTexts.Contains("固定多分支群")
+                && !popupTexts.Contains("固定私聊好友")
+                && !popupTexts.Contains("正在执行高耗时任务")
+                && !popupTexts.Any(t => t.Contains("在忙", StringComparison.Ordinal)),
+                "hover card leaked member runtime status: " + string.Join(" | ", popupTexts));
+            Save((FrameworkElement)rail.HoverPopup.Child, output, "rail-hover-branches-top5.png");
+            rail.CloseHoverCard();
+
+            // 0-branch conversation renders concise empty state and zero branch buttons.
+            var emptyEntry = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, emptyGroup));
+            HoverOpen(rail, emptyEntry);
+            WaitFor(() => Visible((DependencyObject)rail.HoverPopup.Child).Contains("还没有会话分支"));
+            var emptyPopupTexts = Visible((DependencyObject)rail.HoverPopup.Child);
+            Assert(HoverBranchButtons(rail).Length == 0
+                && emptyPopupTexts.Contains("还没有会话分支"),
+                $"zero-branch conversation did not show concise empty state: isOpen={rail.IsHoverCardOpen}, reads={hub.BranchReadCount(emptyGroupProject)}, emptyText='{emptyGroup.RailTipBranchesEmptyText}', loading={emptyGroup.IsRailTipBranchesLoading}, err={emptyGroup.HasRailTipBranchesError}, texts=[{string.Join(" | ", emptyPopupTexts)}]");
+            rail.CloseHoverCard();
+
+            // Direct friend without an existing direct conversation renders concise empty state without creating a chat.
+            var unstarted = Member("未建私聊好友", Presence.Working, "正在写测试");
+            var noDirectEntry = new RailEntryViewModel("f:nodirect", group: null, friend: unstarted, direct: null);
+            ((ObservableCollection<RailEntryViewModel>)shell.RailEntries).Add(noDirectEntry);
+            Drain();
+            HoverOpen(rail, noDirectEntry);
+            var noDirectTexts = Visible((DependencyObject)rail.HoverPopup.Child);
+            Assert(HoverBranchButtons(rail).Length == 0
+                && noDirectTexts.Contains("未建私聊好友")
+                && noDirectTexts.Contains("还没有会话分支")
+                && !noDirectTexts.Contains("正在写测试")
+                && hub.OpenDirectChatCalls == 0,
+                "friend without direct conversation created a chat or leaked runtime status: " + string.Join(" | ", noDirectTexts));
+            rail.CloseHoverCard();
         }
-        finally { window.Close(); Drain(); }
+        finally { window.Close(); shell.Shutdown(); Drain(); }
     }
 
-    /// <summary>
-    /// Selecting a group that contains the same friend must not change the private-chat hover card: header stays
-    /// on the latest Friend instance while the runtime section stays on the direct conversation's stable peer.
-    /// </summary>
-    private static void CheckFriendTipStable(GroupViewModel group, GroupViewModel direct, MemberViewModel friend, string? output)
+    private static void CheckHoverCardNonCurrentDormantDirectAndClickSwitch(string? output)
     {
-        var privatePeer = new MemberViewModel(friend.Name, "developer", Colors.CadetBlue, Colors.SteelBlue,
-            Presence.Working, "Synthetic private activity", []) { AgentId = friend.AgentId, Version = friend.Version };
-        direct.Members = [privatePeer];
-        var shell = Shell(friend);
-        shell.Groups.Add(group);
+        var hub = new MultiProjectRailHub();
+        var groupAId = hub.AddGroup("当前群A", [new(Guid.NewGuid(), 1, "A 主分支", true, 5)]);
+        var targetB2 = Guid.NewGuid();
+        var groupBId = hub.AddGroup("非当前群B",
+        [
+            new(Guid.NewGuid(), 1, "B 较早分支", true, 40),
+            new(targetB2, 2, "B 最新分支", false, 3)
+        ]);
+        var branchC1 = Guid.NewGuid();
+        var groupCId = hub.AddGroup("休眠群C", [new(branchC1, 1, "C 原分支", true, 30)]);
+        var targetD2 = Guid.NewGuid();
+        var friend = Member("直聊好友丁", Presence.Working, "正在跑构");
+        var directId = hub.AddDirect(friend.Name, friend.AgentId!.Value,
+        [
+            new(Guid.NewGuid(), 1, "私聊旧分支", true, 60),
+            new(targetD2, 2, "私聊新分支", false, 1)
+        ]);
+
+        var shell = hub.CreateShell(friend);
+        var groupA = new GroupViewModel("当前群A", "群聊", Palette, [friend], new Channel()) { ProjectId = groupAId, TeamId = Guid.NewGuid() };
+        var groupB = new GroupViewModel("非当前群B", "群聊", Palette, [], new Channel()) { ProjectId = groupBId, TeamId = Guid.NewGuid() };
+        var groupC = new GroupViewModel("休眠群C", "群聊", Palette, [], new Channel()) { ProjectId = groupCId, TeamId = Guid.NewGuid() };
+        var direct = new GroupViewModel(friend.Name, "私聊", Palette, [friend], new Channel())
+        {
+            ProjectId = directId, TeamId = Guid.NewGuid(), IsDirect = true, DirectAgentId = friend.AgentId
+        };
+        direct.DirectPeer = friend;
+        shell.Groups.Add(groupA);
+        shell.Groups.Add(groupB);
+        shell.Groups.Add(groupC);
         shell.Groups.Add(direct);
-        shell.SelectedGroup = direct;
+
+        // Open Group C first then switch to Group A so Group C moves into dormant connection cache.
+        shell.OpenConversation(groupC);
+        WaitFor(() => !groupC.IsHistoryLoading && groupC.Branches is { IsListLoaded: true });
+        var dormantBranchesC = groupC.Branches!;
+        shell.OpenConversation(groupA);
+        WaitFor(() => !groupA.IsHistoryLoading && groupA.Branches is { IsListLoaded: true });
+        Assert(ReferenceEquals(groupC.Branches, dormantBranchesC) && shell.HasDormantConnection(groupC),
+            $"Group C did not enter dormant cache cleanly (sameBranches={ReferenceEquals(groupC.Branches, dormantBranchesC)}, dormant={shell.HasDormantConnection(groupC)}, historyLoading={groupC.IsHistoryLoading})");
+
+        // Server receives a brand-new branch in dormant Group C while Group A is selected.
+        var branchCNew = Guid.NewGuid();
+        hub.AddBranch(groupCId, new(branchCNew, 2, "C 休眠新增分支", false, 0));
+
         var rail = new GroupRail { DataContext = shell };
-        var entry = shell.RailEntries.Single(item => item.Friend?.AgentId == friend.AgentId);
-        var runtimeTemplate = (DataTemplate)Application.Current.FindResource("MemberRuntimeTipTemplate");
+        var window = Show(rail, 480, 560, "HarnessHub synthetic rail hover switch");
+        try
+        {
+            Drain();
 
-        WithTip(rail, "FriendRailTip", entry, new Border { Width = 44, Height = 44 }, tip =>
-        {
-            var presenter = Descendants<ContentPresenter>(tip).First(item => item.ContentTemplate == runtimeTemplate);
-            Assert(ReferenceEquals(presenter.Content, privatePeer), "friend tip did not prefer the private conversation's scoped runtime");
-            Assert(Descendants<TextBlock>(tip).Any(text => text.Text == friend.Name), "friend tip header lost the latest friend name");
-        });
+            // 1. Non-current never-opened Group B: hover reads branches asynchronously without stealing SelectedGroup.
+            var entryB = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, groupB));
+            HoverOpen(rail, entryB);
+            WaitFor(() => HoverBranchButtons(rail).Length == 2);
+            Assert(ReferenceEquals(shell.SelectedGroup, groupA), "hovering non-current avatar changed SelectedGroup prematurely");
 
-        // A group containing the same AgentId but a distinct live MemberViewModel; selecting it replaces the rail's
-        // Friend through the 30 s refresh path. The runtime must stay on the direct conversation's stable peer.
-        var live = new MemberViewModel(friend.Name + "·最新", "开发者", Colors.CadetBlue, Colors.SteelBlue, Presence.Working, "正在群里执行", [])
+            // 2. Pointer leaves avatar and moves into the floating card past HoverCloseGrace (180 ms): must remain open.
+            var hitB = AvatarHitAreaOf(rail, entryB);
+            RaiseMouse(hitB, UIElement.MouseLeaveEvent);
+            var popupRoot = (FrameworkElement)rail.HoverPopup.Child;
+            RaiseMouse(popupRoot, UIElement.MouseEnterEvent);
+            WaitMs(260);
+            Assert(rail.IsHoverCardOpen && ReferenceEquals(rail.HoverPopup.DataContext, entryB),
+                "floating hover card dismissed when pointer entered the card and stayed past grace period");
+
+            // Click "B 最新分支" -> closes card immediately, switches SelectedGroup to B and ViewedBranchId to targetB2.
+            var clickB2 = HoverBranchButtons(rail).Single(btn => ((ConversationBranchItemViewModel)btn.DataContext).BranchId == targetB2);
+            Invoke(clickB2);
+            Assert(!rail.IsHoverCardOpen, "clicking a branch in the hover card did not close the popup");
+            WaitFor(() => ReferenceEquals(shell.SelectedGroup, groupB) && groupB.Branches is { IsListLoaded: true } bVm && bVm.ViewedBranchId == targetB2);
+
+            // 3. Dormant Group C: hover fetches fresh server branch list and clicking switches to newly created branch.
+            var entryC = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, groupC));
+            HoverOpen(rail, entryC);
+            WaitFor(() => HoverBranchButtons(rail).Any(btn => ((ConversationBranchItemViewModel)btn.DataContext).BranchId == branchCNew));
+            var clickCNew = HoverBranchButtons(rail).First();
+            Assert(((ConversationBranchItemViewModel)clickCNew.DataContext).BranchId == branchCNew, "dormant refresh did not place newest branch first");
+            Invoke(clickCNew);
+            WaitFor(() => ReferenceEquals(shell.SelectedGroup, groupC) && groupC.Branches?.ViewedBranchId == branchCNew);
+
+            // 4. Direct friend avatar: shows direct branches (no member runtime) and clicking switches direct branch.
+            var entryD = shell.RailEntries.Single(entry => entry.Friend?.AgentId == friend.AgentId);
+            HoverOpen(rail, entryD);
+            WaitFor(() => HoverBranchButtons(rail).Length == 2);
+            var directTexts = Visible((DependencyObject)rail.HoverPopup.Child);
+            Assert(!directTexts.Contains("正在跑构"), "direct hover card showed member runtime status");
+            Save((FrameworkElement)rail.HoverPopup.Child, output, "rail-hover-branches-direct.png");
+            var clickD2 = HoverBranchButtons(rail).Single(btn => ((ConversationBranchItemViewModel)btn.DataContext).BranchId == targetD2);
+            Invoke(clickD2);
+            WaitFor(() => ReferenceEquals(shell.SelectedGroup, direct) && direct.Branches?.ViewedBranchId == targetD2);
+
+            // 5. Pointer leaves popup without re-entering anchor -> closes cleanly after grace period.
+            HoverOpen(rail, entryB);
+            var hitBAgain = AvatarHitAreaOf(rail, entryB);
+            RaiseMouse(hitBAgain, UIElement.MouseLeaveEvent);
+            WaitFor(() => !rail.IsHoverCardOpen);
+        }
+        finally { window.Close(); shell.Shutdown(); Drain(); }
+    }
+
+    private static void CheckHoverCardDelayedNavigationRaces()
+    {
+        for (var round = 0; round < 5; round++)
         {
-            AgentId = friend.AgentId, Version = friend.Version, RoleKey = "developer"
-        };
-        var containingGroup = new GroupViewModel("固定同好友群", "群聊", Palette, [live], new Channel())
+            // 1. Initial EnsureListAsync() delay: A -> B and A -> B -> A.
+            RunDelayedBranchClickRace(switchBackToA: false, round);
+            RunDelayedBranchClickRace(switchBackToA: true, round);
+
+            // 2. Dormant RefreshAsync() delay (branches instance stays attached): A -> B and A -> B -> A.
+            RunDelayedDormantRefreshRace(switchBackToA: false, round);
+            RunDelayedDormantRefreshRace(switchBackToA: true, round);
+        }
+
+        // 3. Same-group cancellation: switching branches inside A or re-opening A cancels pending stale hover click.
+        CheckSameConversationSwitchCancelsPendingHoverBranch();
+    }
+
+    private static string DescribeRaceBranch(Guid? id, Guid b1, Guid b2, Guid? b3 = null) =>
+        id is null ? "null"
+        : id == b1 ? "b1"
+        : id == b2 ? "b2"
+        : b3 is { } other && id == other ? "b3"
+        : "other";
+
+    private static void RunDelayedBranchClickRace(bool switchBackToA, int round = 0)
+    {
+        var hub = new MultiProjectRailHub();
+        var b1 = Guid.NewGuid();
+        var b2 = Guid.NewGuid();
+        var groupAId = hub.AddGroup("延迟竞态群A",
+        [
+            new(b1, 1, "A 默认主分支", true, 1),
+            new(b2, 2, "A 未读新分支", false, 10)
+        ]);
+        var groupBId = hub.AddGroup("普通切换群B", [new(Guid.NewGuid(), 1, "B 主分支", true, 5)]);
+
+        var shell = hub.CreateShell();
+        var groupA = new GroupViewModel("延迟竞态群A", "群聊", Palette, [], new Channel()) { ProjectId = groupAId, TeamId = Guid.NewGuid() };
+        var groupB = new GroupViewModel("普通切换群B", "群聊", Palette, [], new Channel()) { ProjectId = groupBId, TeamId = Guid.NewGuid() };
+        groupA.MarkRead(5);
+        groupA.NoteBranchMessage(b2, 11);
+        shell.Groups.Add(groupA);
+        shell.Groups.Add(groupB);
+        shell.OpenConversation(groupB);
+        WaitFor(() => !groupB.IsHistoryLoading && groupB.Branches is { IsListLoaded: true });
+
+        var rail = new GroupRail { DataContext = shell };
+        var window = Show(rail, 360, 520, "HarnessHub synthetic delayed rail navigation race");
+        try
         {
-            ProjectId = Guid.NewGuid(), TeamId = Guid.NewGuid()
-        };
-        shell.Groups.Add(containingGroup);
-        shell.SelectedGroup = containingGroup;
-        var rebuild = typeof(MainWindowViewModel).GetMethod("RebuildRailEntries", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        rebuild.Invoke(shell, null);
-        Drain();
-        var refreshed = shell.RailEntries.Single(item => item.Friend?.AgentId == friend.AgentId);
-        Assert(!ReferenceEquals(refreshed.Friend, friend), "test did not exercise the live member replacement");
-        WithTip(rail, "FriendRailTip", refreshed, new Border { Width = 44, Height = 44 }, tip =>
+            Drain();
+            var entryA = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, groupA));
+            var entryB = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, groupB));
+            var railList = (ListBox)rail.FindName("RailList");
+
+            // Populate A's hover card first before holding A's EnsureListAsync() read.
+            HoverOpen(rail, entryA);
+            WaitFor(() => HoverBranchButtons(rail).Length == 2);
+            var staleBtnB2 = HoverBranchButtons(rail).Single(btn => ((ConversationBranchItemViewModel)btn.DataContext).BranchId == b2);
+
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            hub.HeldBranches[groupAId] = gate;
+
+            var navBeforeClick = shell.RailBranchNavigationSerial;
+            Invoke(staleBtnB2);
+            WaitFor(() => !hub.HeldBranches.ContainsKey(groupAId) && groupA.Branches is not null);
+            var navAfterClick = shell.RailBranchNavigationSerial;
+            Assert(ReferenceEquals(shell.SelectedGroup, groupA), "hover branch click did not initially select A before delay");
+
+            // Switch via ordinary rail avatar selection: A -> B (and optionally B -> A).
+            railList.SelectedItem = entryB;
+            Drain();
+            var navAfterB = shell.RailBranchNavigationSerial;
+            Assert(ReferenceEquals(shell.SelectedGroup, groupB), "normal rail selection failed to switch from A to B");
+
+            long? navAfterA = null;
+            if (switchBackToA)
+            {
+                railList.SelectedItem = entryA;
+                Drain();
+                navAfterA = shell.RailBranchNavigationSerial;
+                Assert(ReferenceEquals(shell.SelectedGroup, groupA), "normal rail selection failed to return from B to A");
+            }
+
+            // Releasing the delayed EnsureListAsync() load must NOT run stale ViewFromRail(b2) or clear b2 unread.
+            gate.TrySetResult(true);
+            if (switchBackToA) WaitFor(() => groupA.Branches is { IsListLoaded: true });
+            WaitMs(120);
+
+            var expectedGroup = switchBackToA ? groupA : groupB;
+            Assert(ReferenceEquals(shell.SelectedGroup, expectedGroup),
+                $"stale branch load unexpectedly changed SelectedGroup (round={round}, switchBackToA={switchBackToA}, selected={shell.SelectedGroup?.Name})");
+            var preOpenViewed = groupA.Branches?.ViewedBranchId;
+            if (groupA.Branches is null)
+            {
+                shell.OpenConversation(groupA);
+                WaitFor(() => !groupA.IsHistoryLoading && groupA.Branches is { IsListLoaded: true });
+            }
+
+            Assert(groupA.Branches is not null,
+                $"groupA.Branches was null after reopen (round={round}, switchBackToA={switchBackToA}, selected={shell.SelectedGroup?.Name}, reads={hub.BranchReadCount(groupAId)}, held={hub.HeldBranches.ContainsKey(groupAId)})");
+            var actualViewed = groupA.Branches!.ViewedBranchId;
+            var rowB2 = groupA.Branches.Branches.FirstOrDefault(row => row.BranchId == b2);
+            var diag = $"round={round}, switchBackToA={switchBackToA}, b1={b1}, b2={b2}, "
+                + $"preOpenViewed={preOpenViewed} ({DescribeRaceBranch(preOpenViewed, b1, b2)}), "
+                + $"viewed={actualViewed} ({DescribeRaceBranch(actualViewed, b1, b2)}), "
+                + $"preferred={groupA.PreferredBranchId} ({DescribeRaceBranch(groupA.PreferredBranchId, b1, b2)}), "
+                + $"groupUnread={groupA.UnreadCount}, rowB2Unread={rowB2?.UnreadCount}, "
+                + $"nav={navBeforeClick}->click:{navAfterClick}->B:{navAfterB}->A:{navAfterA}->now:{shell.RailBranchNavigationSerial}, "
+                + $"openSerial={shell.OpenRailBranchSerial}, reads={hub.BranchReadCount(groupAId)}";
+            Assert(groupA.PreferredBranchId != b2 && actualViewed == b1,
+                $"stale branch click mutated view/preferred after A->B{(switchBackToA ? "->A" : "")} ({diag})");
+            Assert(rowB2 is { UnreadCount: 1 } && groupA.UnreadCount == 1,
+                $"stale branch click cleared unread on b2 after A->B{(switchBackToA ? "->A" : "")} ({diag})");
+        }
+        finally { window.Close(); shell.Shutdown(); Drain(); }
+    }
+
+    private static void RunDelayedDormantRefreshRace(bool switchBackToA, int round = 0)
+    {
+        var hub = new MultiProjectRailHub();
+        var b1 = Guid.NewGuid();
+        var b2 = Guid.NewGuid();
+        var groupAId = hub.AddGroup("休眠竞态群A", [new(b1, 1, "A 默认主分支", true, 20)]);
+        var groupBId = hub.AddGroup("普通切换群B", [new(Guid.NewGuid(), 1, "B 主分支", true, 5)]);
+
+        var shell = hub.CreateShell();
+        var groupA = new GroupViewModel("休眠竞态群A", "群聊", Palette, [], new Channel()) { ProjectId = groupAId, TeamId = Guid.NewGuid() };
+        var groupB = new GroupViewModel("普通切换群B", "群聊", Palette, [], new Channel()) { ProjectId = groupBId, TeamId = Guid.NewGuid() };
+        shell.Groups.Add(groupA);
+        shell.Groups.Add(groupB);
+
+        // Wait until A's initial timeline & branch list both finish before switching to B, so A is retained in dormant cache with A.Branches attached.
+        shell.OpenConversation(groupA);
+        WaitFor(() => !groupA.IsHistoryLoading && groupA.Branches is { IsListLoaded: true });
+        var dormantBranches = groupA.Branches!;
+        shell.OpenConversation(groupB);
+        WaitFor(() => !groupB.IsHistoryLoading && groupB.Branches is { IsListLoaded: true });
+        Assert(ReferenceEquals(groupA.Branches, dormantBranches) && shell.HasDormantConnection(groupA),
+            $"groupA did not stay dormant cleanly before hover race (round={round}, b1={b1}, sameBranches={ReferenceEquals(groupA.Branches, dormantBranches)}, dormant={shell.HasDormantConnection(groupA)}, historyLoading={groupA.IsHistoryLoading})");
+
+        hub.AddBranch(groupAId, new(b2, 2, "A 休眠未读新分支", false, 1));
+        groupA.NoteBranchMessage(b2, 11);
+
+        var rail = new GroupRail { DataContext = shell };
+        var window = Show(rail, 360, 520, "HarnessHub synthetic delayed dormant rail navigation race");
+        try
         {
-            var presenter = Descendants<ContentPresenter>(tip).First(item => item.ContentTemplate == runtimeTemplate);
-            Assert(ReferenceEquals(presenter.Content, privatePeer),
-                "runtime changed after selecting a group containing the friend");
-            Assert(Descendants<TextBlock>(tip).Any(text => text.Text == live.Name), "header did not use the latest friend instance");
-            Save(tip, output, "rail-tip-friend-stable.png");
-        });
-        direct.Members = [];
-        direct.DirectPeer = null;
-        WithTip(rail, "FriendRailTip", refreshed, new Border { Width = 44, Height = 44 }, tip =>
+            Drain();
+            var entryA = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, groupA));
+            var entryB = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, groupB));
+            var railList = (ListBox)rail.FindName("RailList");
+
+            HoverOpen(rail, entryA);
+            WaitFor(() => HoverBranchButtons(rail).Any(btn => ((ConversationBranchItemViewModel)btn.DataContext).BranchId == b2));
+            var staleBtnB2 = HoverBranchButtons(rail).Single(btn => ((ConversationBranchItemViewModel)btn.DataContext).BranchId == b2);
+
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            hub.HeldBranches[groupAId] = gate;
+
+            var navBeforeClick = shell.RailBranchNavigationSerial;
+            Invoke(staleBtnB2);
+            WaitFor(() => !hub.HeldBranches.ContainsKey(groupAId));
+            var navAfterClick = shell.RailBranchNavigationSerial;
+            Assert(ReferenceEquals(shell.SelectedGroup, groupA) && ReferenceEquals(groupA.Branches, dormantBranches),
+                $"hover branch click did not resume dormant A cleanly before delay (round={round}, selected={shell.SelectedGroup?.Name}, sameBranches={ReferenceEquals(groupA.Branches, dormantBranches)})");
+
+            railList.SelectedItem = entryB;
+            Drain();
+            var navAfterB = shell.RailBranchNavigationSerial;
+            Assert(ReferenceEquals(shell.SelectedGroup, groupB) && shell.HasDormantConnection(groupA),
+                $"normal rail selection failed during dormant A->B (round={round}, dormant={shell.HasDormantConnection(groupA)})");
+
+            long? navAfterA = null;
+            if (switchBackToA)
+            {
+                railList.SelectedItem = entryA;
+                Drain();
+                navAfterA = shell.RailBranchNavigationSerial;
+                Assert(ReferenceEquals(shell.SelectedGroup, groupA) && ReferenceEquals(groupA.Branches, dormantBranches),
+                    $"normal rail selection failed during dormant B->A (round={round}, sameBranches={ReferenceEquals(groupA.Branches, dormantBranches)})");
+            }
+
+            gate.TrySetResult(true);
+            WaitFor(() => groupA.Branches!.Branches.Any(row => row.BranchId == b2));
+            WaitMs(120);
+
+            var expectedGroup = switchBackToA ? groupA : groupB;
+            var actualViewed = groupA.Branches?.ViewedBranchId;
+            var rowB2 = groupA.Branches?.Branches.FirstOrDefault(row => row.BranchId == b2);
+            var diag = $"round={round}, switchBackToA={switchBackToA}, b1={b1}, b2={b2}, "
+                + $"viewed={actualViewed} ({DescribeRaceBranch(actualViewed, b1, b2)}), "
+                + $"preferred={groupA.PreferredBranchId} ({DescribeRaceBranch(groupA.PreferredBranchId, b1, b2)}), "
+                + $"selected={shell.SelectedGroup?.Name}, groupUnread={groupA.UnreadCount}, rowB2Unread={rowB2?.UnreadCount}, "
+                + $"nav={navBeforeClick}->click:{navAfterClick}->B:{navAfterB}->A:{navAfterA}->now:{shell.RailBranchNavigationSerial}, "
+                + $"openSerial={shell.OpenRailBranchSerial}, historyLoading={groupA.IsHistoryLoading}, "
+                + $"dormant={shell.HasDormantConnection(groupA)}, sameBranches={ReferenceEquals(groupA.Branches, dormantBranches)}, "
+                + $"reads={hub.BranchReadCount(groupAId)}";
+
+            Assert(ReferenceEquals(shell.SelectedGroup, expectedGroup),
+                $"stale dormant refresh changed SelectedGroup ({diag})");
+            Assert(groupA.PreferredBranchId != b2 && actualViewed == b1,
+                $"stale dormant click switched ViewedBranchId={actualViewed} after A->B{(switchBackToA ? "->A" : "")} ({diag})");
+            Assert(rowB2 is { UnreadCount: 1 } && groupA.UnreadCount == 1,
+                $"stale dormant click cleared unread on b2 after A->B{(switchBackToA ? "->A" : "")} ({diag})");
+        }
+        finally { window.Close(); shell.Shutdown(); Drain(); }
+    }
+
+    private static void CheckSameConversationSwitchCancelsPendingHoverBranch()
+    {
+        // Case 1: switching to another branch (b3) inside the same conversation cancels delayed stale hover click for b2.
         {
-            var presenter = Descendants<ContentPresenter>(tip).First(item => item.ContentTemplate == runtimeTemplate);
-            Assert(ReferenceEquals(presenter.Content, refreshed.Friend), "an empty direct peer prevented the friend runtime fallback");
-        });
+            var hub = new MultiProjectRailHub();
+            var b1 = Guid.NewGuid();
+            var b2 = Guid.NewGuid();
+            var b3 = Guid.NewGuid();
+            var groupAId = hub.AddGroup("同会话分支竞态群",
+            [
+                new(b1, 1, "默认分支", true, 10),
+                new(b3, 2, "同会话手选分支", false, 20)
+            ]);
+            var groupBId = hub.AddGroup("对照群B", [new(Guid.NewGuid(), 1, "B 主分支", true, 5)]);
+
+            var shell = hub.CreateShell();
+            var groupA = new GroupViewModel("同会话分支竞态群", "群聊", Palette, [], new Channel()) { ProjectId = groupAId, TeamId = Guid.NewGuid() };
+            var groupB = new GroupViewModel("对照群B", "群聊", Palette, [], new Channel()) { ProjectId = groupBId, TeamId = Guid.NewGuid() };
+            shell.Groups.Add(groupA);
+            shell.Groups.Add(groupB);
+
+            shell.OpenConversation(groupA);
+            WaitFor(() => !groupA.IsHistoryLoading && groupA.Branches is { IsListLoaded: true });
+            var dormantBranches = groupA.Branches!;
+            shell.OpenConversation(groupB);
+            WaitFor(() => !groupB.IsHistoryLoading && groupB.Branches is { IsListLoaded: true });
+            Assert(ReferenceEquals(groupA.Branches, dormantBranches) && shell.HasDormantConnection(groupA),
+                "groupA did not enter dormant cache cleanly before same-conversation branch switch check");
+
+            hub.AddBranch(groupAId, new(b2, 3, "延迟未读新分支", false, 1));
+            groupA.NoteBranchMessage(b2, 11);
+
+            var rail = new GroupRail { DataContext = shell };
+            var window = Show(rail, 360, 520, "HarnessHub synthetic same-conversation delayed hover cancellation");
+            try
+            {
+                Drain();
+                var entryA = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, groupA));
+                HoverOpen(rail, entryA);
+                WaitFor(() => HoverBranchButtons(rail).Any(btn => ((ConversationBranchItemViewModel)btn.DataContext).BranchId == b2));
+                var staleBtnB2 = HoverBranchButtons(rail).Single(btn => ((ConversationBranchItemViewModel)btn.DataContext).BranchId == b2);
+
+                var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                hub.HeldBranches[groupAId] = gate;
+
+                Invoke(staleBtnB2);
+                WaitFor(() => !hub.HeldBranches.ContainsKey(groupAId));
+
+                var rowB3 = groupA.Branches!.Branches.Single(row => row.BranchId == b3);
+                Assert(groupA.Branches.ViewedBranchId == b1 && groupA.Branches.RequestSwitchCommand.CanExecute(rowB3),
+                    $"initial dormant branch was not b1 or could not switch to b3 (b1={b1}, b3={b3}, viewed={groupA.Branches.ViewedBranchId})");
+                groupA.Branches.RequestSwitchCommand.Execute(rowB3);
+                Drain();
+                Assert(groupA.Branches.ViewedBranchId == b3 && groupA.PreferredBranchId == b3,
+                    $"local switch to b3 did not take effect before gate release (viewed={groupA.Branches.ViewedBranchId}, preferred={groupA.PreferredBranchId})");
+
+                gate.TrySetResult(true);
+                WaitFor(() => groupA.Branches!.Branches.Any(row => row.BranchId == b2));
+                WaitMs(120);
+
+                var rowB2 = groupA.Branches.Branches.Single(row => row.BranchId == b2);
+                var diag = $"b1={b1}, b2={b2}, b3={b3}, viewed={groupA.Branches.ViewedBranchId} ({DescribeRaceBranch(groupA.Branches.ViewedBranchId, b1, b2, b3)}), "
+                    + $"preferred={groupA.PreferredBranchId} ({DescribeRaceBranch(groupA.PreferredBranchId, b1, b2, b3)}), "
+                    + $"rowB2Unread={rowB2.UnreadCount}, groupUnread={groupA.UnreadCount}";
+                Assert(groupA.Branches.ViewedBranchId == b3 && groupA.PreferredBranchId == b3,
+                    $"delayed stale hover click overwrote user's b3 branch choice ({diag})");
+                Assert(rowB2.UnreadCount == 1 && groupA.UnreadCount == 1,
+                    $"delayed stale hover click cleared unread on b2 after b3 switch ({diag})");
+            }
+            finally { window.Close(); shell.Shutdown(); Drain(); }
+        }
+
+        // Case 2: direct OpenConversation(groupA) while A is already SelectedGroup also invalidates stale hover click.
+        {
+            var hub = new MultiProjectRailHub();
+            var b1 = Guid.NewGuid();
+            var b2 = Guid.NewGuid();
+            var groupAId = hub.AddGroup("重开导航群A", [new(b1, 1, "A 主分支", true, 20)]);
+            var groupBId = hub.AddGroup("对照群B2", [new(Guid.NewGuid(), 1, "B 主分支", true, 5)]);
+
+            var shell = hub.CreateShell();
+            var groupA = new GroupViewModel("重开导航群A", "群聊", Palette, [], new Channel()) { ProjectId = groupAId, TeamId = Guid.NewGuid() };
+            var groupB = new GroupViewModel("对照群B2", "群聊", Palette, [], new Channel()) { ProjectId = groupBId, TeamId = Guid.NewGuid() };
+            shell.Groups.Add(groupA);
+            shell.Groups.Add(groupB);
+
+            shell.OpenConversation(groupA);
+            WaitFor(() => !groupA.IsHistoryLoading && groupA.Branches is { IsListLoaded: true });
+            shell.OpenConversation(groupB);
+            WaitFor(() => !groupB.IsHistoryLoading && groupB.Branches is { IsListLoaded: true });
+
+            hub.AddBranch(groupAId, new(b2, 2, "延迟未读新分支2", false, 1));
+            groupA.NoteBranchMessage(b2, 11);
+
+            var rail = new GroupRail { DataContext = shell };
+            var window = Show(rail, 360, 520, "HarnessHub synthetic reopen hover cancellation");
+            try
+            {
+                Drain();
+                var entryA = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, groupA));
+                HoverOpen(rail, entryA);
+                WaitFor(() => HoverBranchButtons(rail).Any(btn => ((ConversationBranchItemViewModel)btn.DataContext).BranchId == b2));
+                var staleBtnB2 = HoverBranchButtons(rail).Single(btn => ((ConversationBranchItemViewModel)btn.DataContext).BranchId == b2);
+
+                var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                hub.HeldBranches[groupAId] = gate;
+
+                Invoke(staleBtnB2);
+                WaitFor(() => !hub.HeldBranches.ContainsKey(groupAId));
+                var navAfterClick = shell.RailBranchNavigationSerial;
+                shell.OpenConversation(groupA);
+                Drain();
+                Assert(shell.RailBranchNavigationSerial > navAfterClick,
+                    $"OpenConversation on already-selected group did not advance RailBranchNavigationSerial ({navAfterClick} -> {shell.RailBranchNavigationSerial})");
+
+                gate.TrySetResult(true);
+                WaitFor(() => groupA.Branches!.Branches.Any(row => row.BranchId == b2));
+                WaitMs(120);
+
+                var rowB2 = groupA.Branches!.Branches.Single(row => row.BranchId == b2);
+                Assert(groupA.Branches.ViewedBranchId == b1 && groupA.PreferredBranchId != b2 && rowB2.UnreadCount == 1 && groupA.UnreadCount == 1,
+                    $"re-opening groupA failed to cancel stale hover branch click (b1={b1}, b2={b2}, viewed={groupA.Branches.ViewedBranchId}, preferred={groupA.PreferredBranchId}, rowB2Unread={rowB2.UnreadCount})");
+            }
+            finally { window.Close(); shell.Shutdown(); Drain(); }
+        }
+    }
+
+    private static void CheckHoverCardFailuresOldServerAndWindowDismissal(string? output)
+    {
+        // A. Fast leave (< 250ms), fast avatar switch isolating slow RPC, load failure + recovery, theme & Esc close.
+        var hub = new MultiProjectRailHub();
+        var slowGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var currentId = hub.AddGroup("主选群", [new(Guid.NewGuid(), 1, "主群分支", true, 2)]);
+        var failId = hub.AddGroup("失败群", [new(Guid.NewGuid(), 1, "恢复后分支", true, 1)]);
+        var slowId = hub.AddGroup("慢响应群", [new(Guid.NewGuid(), 1, "慢分支", true, 1)]);
+        var fastId = hub.AddGroup("快切换群", [new(Guid.NewGuid(), 1, "快分支", true, 1)]);
+
+        hub.FailNextBranchesRead.Add(failId);
+        hub.HeldBranches[slowId] = slowGate;
+
+        var shell = hub.CreateShell();
+        var current = new GroupViewModel("主选群", "群聊", Palette, [], new Channel()) { ProjectId = currentId, TeamId = Guid.NewGuid() };
+        var failGroup = new GroupViewModel("失败群", "群聊", Palette, [], new Channel()) { ProjectId = failId, TeamId = Guid.NewGuid() };
+        var slowGroup = new GroupViewModel("慢响应群", "群聊", Palette, [], new Channel()) { ProjectId = slowId, TeamId = Guid.NewGuid() };
+        var fastGroup = new GroupViewModel("快切换群", "群聊", Palette, [], new Channel()) { ProjectId = fastId, TeamId = Guid.NewGuid() };
+        shell.Groups.Add(current);
+        shell.Groups.Add(failGroup);
+        shell.Groups.Add(slowGroup);
+        shell.Groups.Add(fastGroup);
+        shell.SelectedGroup = current;
+        WaitFor(() => current.Branches is { IsListLoaded: true });
+
+        var rail = new GroupRail { DataContext = shell };
+        var window = Show(rail, 480, 560, "HarnessHub synthetic rail hover resilience");
+        try
+        {
+            Drain();
+            var failEntry = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, failGroup));
+            var slowEntry = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, slowGroup));
+            var fastEntry = shell.RailEntries.Single(entry => ReferenceEquals(entry.Group, fastGroup));
+
+            // 1. Fast leave before open delay prevents popup & RPC.
+            var failCallsBefore = hub.BranchReadCount(failId);
+            var hitFail = AvatarHitAreaOf(rail, failEntry);
+            RaiseMouse(hitFail, UIElement.MouseEnterEvent);
+            WaitMs(30);
+            RaiseMouse(hitFail, UIElement.MouseLeaveEvent);
+            WaitMs(300);
+            Assert(!rail.IsHoverCardOpen && hub.BranchReadCount(failId) == failCallsBefore,
+                "fast hover/leave opened popup or issued branch read");
+
+            // 2. Load failure shows explicit error caption, then hovering again recovers.
+            HoverOpen(rail, failEntry);
+            WaitFor(() => failGroup.HasRailTipBranchesError);
+            var failTexts = Visible((DependencyObject)rail.HoverPopup.Child);
+            Assert(HoverBranchButtons(rail).Length == 0 && failTexts.Contains("暂时读不到会话分支"),
+                "failed branch read did not show error message: " + string.Join(" | ", failTexts));
+            rail.CloseHoverCard();
+
+            HoverOpen(rail, failEntry);
+            WaitFor(() => HoverBranchButtons(rail).Length == 1);
+            Assert(!failGroup.HasRailTipBranchesError && Visible((DependencyObject)rail.HoverPopup.Child).Contains("恢复后分支"),
+                "subsequent hover did not recover after branch read failure");
+            rail.CloseHoverCard();
+
+            // 3. Rapid avatar switch while slow avatar is pending cancels slow load and stays clean after slow resolves.
+            var hitSlow = AvatarHitAreaOf(rail, slowEntry);
+            RaiseMouse(hitSlow, UIElement.MouseEnterEvent);
+            WaitFor(() => rail.IsHoverCardOpen && ReferenceEquals(rail.HoverPopup.DataContext, slowEntry));
+            Assert(slowGroup.IsRailTipBranchesLoading && Visible((DependencyObject)rail.HoverPopup.Child).Contains("正在读取分支…"),
+                "slow pending hover did not display loading feedback");
+            var hitFast = AvatarHitAreaOf(rail, fastEntry);
+            RaiseMouse(hitSlow, UIElement.MouseLeaveEvent);
+            RaiseMouse(hitFast, UIElement.MouseEnterEvent);
+            WaitFor(() => ReferenceEquals(rail.HoverPopup.DataContext, fastEntry) && HoverBranchButtons(rail).Length == 1);
+            slowGate.TrySetResult(true);
+            Drain();
+            Assert(ReferenceEquals(rail.HoverPopup.DataContext, fastEntry) && !slowGroup.IsRailTipBranchesLoading
+                && HoverBranchButtons(rail).Single().DataContext is ConversationBranchItemViewModel { Title: "快分支" },
+                "late completion from cancelled slow avatar corrupted current hover card");
+
+            // 4. Themes & narrow window preserve popup + Escape closes it.
+            foreach (var palette in new[] { "Dark", "HighContrast" })
+            {
+                var dictionary = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml") };
+                Application.Current.Resources.MergedDictionaries.Add(dictionary);
+                Drain();
+                Assert(rail.IsHoverCardOpen && HoverBranchButtons(rail).Length == 1 && ((FrameworkElement)rail.HoverPopup.Child).ActualWidth <= 320,
+                    $"hover card failed theme or narrow width under {palette}");
+                Application.Current.Resources.MergedDictionaries.Remove(dictionary);
+                Drain();
+            }
+
+            var popupRoot = (FrameworkElement)rail.HoverPopup.Child;
+            var popupSource = PresentationSource.FromVisual(popupRoot)
+                ?? throw new InvalidOperationException("Hover popup lacked a WPF PresentationSource.");
+            popupRoot.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, popupSource, 0, Key.Escape) { RoutedEvent = UIElement.PreviewKeyDownEvent });
+            Drain();
+            Assert(!rail.IsHoverCardOpen, "Escape did not dismiss the rail hover card");
+            rail.CloseHoverCard();
+        }
+        finally { window.Close(); shell.Shutdown(); Drain(); }
+
+        // B. Old Hub compatibility: Meta ConversationBranches=false skips RPC cleanly; runtime UnsupportedCapability also falls back gracefully.
+        var legacyHub = new MultiProjectRailHub();
+        var legacyGroupId = legacyHub.AddGroup("老服群", []);
+        var legacyShell = legacyHub.CreateShell(entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ConversationBranches = false });
+        var legacyGroup = new GroupViewModel("老服群", "群聊", Palette, [], new Channel()) { ProjectId = legacyGroupId, TeamId = Guid.NewGuid() };
+        legacyShell.Groups.Add(legacyGroup);
+        var legacyRail = new GroupRail { DataContext = legacyShell };
+        var legacyWindow = Show(legacyRail, 360, 480, "HarnessHub synthetic legacy capability rail hover");
+        try
+        {
+            Drain();
+            var legacyEntry = legacyShell.RailEntries.Single();
+            HoverOpen(legacyRail, legacyEntry);
+            WaitFor(() => Visible((DependencyObject)legacyRail.HoverPopup.Child).Contains("当前服务器暂不支持分支列表"));
+            Assert(legacyHub.BranchReadCount(legacyGroupId) == 0 && HoverBranchButtons(legacyRail).Length == 0,
+                "capability ConversationBranches=false still queried branches RPC");
+            legacyRail.CloseHoverCard();
+        }
+        finally { legacyWindow.Close(); legacyShell.Shutdown(); Drain(); }
+
+        var runtimeLegacyHub = new MultiProjectRailHub { ThrowUnsupportedOnBranches = true };
+        var rtGroupId = runtimeLegacyHub.AddGroup("运行时老服群", []);
+        var rtShell = runtimeLegacyHub.CreateShell();
+        var rtGroup = new GroupViewModel("运行时老服群", "群聊", Palette, [], new Channel()) { ProjectId = rtGroupId, TeamId = Guid.NewGuid() };
+        rtShell.Groups.Add(rtGroup);
+        var rtRail = new GroupRail { DataContext = rtShell };
+        var rtWindow = Show(rtRail, 360, 480, "HarnessHub synthetic legacy runtime unsupported rail hover");
+        try
+        {
+            Drain();
+            var rtEntry = rtShell.RailEntries.Single();
+            HoverOpen(rtRail, rtEntry);
+            WaitFor(() => Visible((DependencyObject)rtRail.HoverPopup.Child).Contains("当前服务器暂不支持分支列表"));
+            Assert(HoverBranchButtons(rtRail).Length == 0, "runtime UnsupportedCapability did not render unsupported notice");
+            rtRail.CloseHoverCard();
+        }
+        finally { rtWindow.Close(); rtShell.Shutdown(); Drain(); }
+
+        // C. Existing standalone cache -> capability/RPC becomes unsupported: must shield cached branches, show unsupported state, and block branch clicks.
+        var downgradeHub = new MultiProjectRailHub();
+        var cachedBranchId = Guid.NewGuid();
+        var downgradedId = downgradeHub.AddGroup("缓存转不支持群",
+        [
+            new(Guid.NewGuid(), 1, "已缓存分支一", true, 15),
+            new(cachedBranchId, 2, "已缓存分支二", false, 3)
+        ]);
+        var keepId = downgradeHub.AddGroup("保持群", [new(Guid.NewGuid(), 1, "保持分支", true, 5)]);
+        var downgradeShell = downgradeHub.CreateShell();
+        var downgradeGroup = new GroupViewModel("缓存转不支持群", "群聊", Palette, [], new Channel()) { ProjectId = downgradedId, TeamId = Guid.NewGuid() };
+        var keepGroup = new GroupViewModel("保持群", "群聊", Palette, [], new Channel()) { ProjectId = keepId, TeamId = Guid.NewGuid() };
+        downgradeShell.Groups.Add(keepGroup);
+        downgradeShell.Groups.Add(downgradeGroup);
+        downgradeShell.OpenConversation(keepGroup);
+        WaitFor(() => keepGroup.Branches is { IsListLoaded: true });
+
+        var downgradeRail = new GroupRail { DataContext = downgradeShell };
+        var downgradeWindow = Show(downgradeRail, 360, 480, "HarnessHub synthetic cached-to-unsupported rail hover");
+        try
+        {
+            Drain();
+            var downgradeEntry = downgradeShell.RailEntries.Single(entry => ReferenceEquals(entry.Group, downgradeGroup));
+            HoverOpen(downgradeRail, downgradeEntry);
+            WaitFor(() => HoverBranchButtons(downgradeRail).Length == 2);
+            var staleCachedItem = (ConversationBranchItemViewModel)HoverBranchButtons(downgradeRail).First().DataContext;
+            downgradeRail.CloseHoverCard();
+
+            // Expire standalone freshness so next hover re-queries and observes UnsupportedCapability.
+            downgradeGroup.RecordRailBranchTipStandaloneRead(DateTimeOffset.UtcNow.AddMinutes(-1));
+            downgradeHub.ThrowUnsupportedOnBranches = true;
+
+            HoverOpen(downgradeRail, downgradeEntry);
+            WaitFor(() => downgradeGroup.IsRailTipBranchesUnsupported);
+            var downgradedTexts = Visible((DependencyObject)downgradeRail.HoverPopup.Child);
+            Assert(downgradeGroup.RailTipBranches.Count == 0
+                && !downgradeGroup.HasRailTipBranches
+                && HoverBranchButtons(downgradeRail).Length == 0
+                && downgradedTexts.Contains("当前服务器暂不支持分支列表")
+                && !downgradedTexts.Contains("已缓存分支二"),
+                "unsupported transition still exposed cached branches: " + string.Join(" | ", downgradedTexts));
+            downgradeRail.CloseHoverCard();
+
+            downgradeShell.OpenRailBranch(downgradeGroup, staleCachedItem);
+            Drain();
+            Assert(ReferenceEquals(downgradeShell.SelectedGroup, keepGroup),
+                "stale cached branch click still navigated on unsupported conversation");
+        }
+        finally { downgradeWindow.Close(); downgradeShell.Shutdown(); Drain(); }
     }
 
     private static void CheckLazyMembers(string? output)
@@ -313,25 +929,21 @@ internal static class RailAvatarChecks
         ((ObservableCollection<GroupViewModel>)shell.Groups).Add(closed);
         Prepare(shell, closed);
         WaitFor(() => closed.RailTipMembers.Count > 0);
-        Assert(calls == 1 && closed.RailTipSummary == "2 位好友", "hover did not read the closed group's friends");
+        Assert(calls == 1 && closed.RailTipSummary == "2 位好友", "lazy member read did not populate GroupDetailWindow metadata");
         Prepare(shell, closed);
         Drain();
-        Assert(calls == 1, "a fresh hover card re-read the members");
-        var rail = new GroupRail();
-        var anchor = new Border { Width = 44, Height = 44 };
-        var window = new Window { Content = anchor, Width = 120, Height = 120, ShowInTaskbar = false, ShowActivated = false };
-        window.Show();
+        Assert(calls == 1, "a fresh lazy member read re-read too soon");
+        var detailWindow = new GroupDetailWindow(closed, shell, owner: null) { ShowInTaskbar = false, ShowActivated = false };
+        detailWindow.Show();
         try
         {
-            WithTip(rail, "ConversationRailTip", closed, anchor, tip =>
-            {
-                Assert(Visible(tip).Contains("固定读到的甲"), "closed group card did not show the read friends");
-                Assert(!Visible(tip).Contains("固定临时克隆") && closed.DetailMembers.Count == 2,
-                    "closed group hover/detail leaked a temporary branch clone");
-                Save(tip, output, "rail-tip-closed-group.png");
-            });
+            Drain();
+            var detailTexts = Visible(detailWindow);
+            Assert(detailTexts.Contains("固定读到的甲") && !detailTexts.Contains("固定临时克隆") && closed.DetailMembers.Count == 2,
+                "GroupDetailWindow leaked temporary clone or lost lazy members");
+            Save(detailWindow, output, "group-detail-lazy-members.png");
         }
-        finally { window.Close(); Drain(); }
+        finally { detailWindow.Close(); shell.Shutdown(); Drain(); }
     }
 
     private static void CheckContextMenus(string? output)
@@ -569,42 +1181,193 @@ internal static class RailAvatarChecks
         Dispatcher.PushFrame(frame);
     }
 
-    private static void WithTip(GroupRail rail, string key, object data, FrameworkElement anchor, Action<ToolTip> check)
+    private static FrameworkElement AvatarHitAreaOf(GroupRail rail, RailEntryViewModel entry)
     {
-        var entry = data as RailEntryViewModel
-            ?? (data is GroupViewModel group
-                ? new RailEntryViewModel("tip", group: group)
-                : new RailEntryViewModel("tip", friend: (MemberViewModel)data));
-        anchor.DataContext = entry;
+        var item = Descendants<ListBoxItem>(rail).Single(row => ReferenceEquals(row.DataContext, entry));
+        return Descendants<Grid>(item).Single(grid => grid.Name == "AvatarHitArea");
+    }
 
-        // A ToolTip needs a presenter host to build its content. Callers that already show the anchor inside a
-        // window keep that window; a detached anchor is hosted in a temporary synthetic window for the read.
-        Window? host = null;
-        if (!anchor.IsLoaded && anchor.Parent is null)
+    private static void RaiseMouse(UIElement element, RoutedEvent routedEvent) =>
+        element.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = routedEvent });
+
+    private static Button[] HoverBranchButtons(GroupRail rail) =>
+        rail.HoverPopup.Child is DependencyObject root
+            ? Descendants<Button>(root).Where(button => button.Name == "HoverBranchButton" && button.IsVisible).ToArray()
+            : [];
+
+    private static void HoverOpen(GroupRail rail, RailEntryViewModel entry)
+    {
+        RaiseMouse(AvatarHitAreaOf(rail, entry), UIElement.MouseEnterEvent);
+        WaitFor(() => rail.IsHoverCardOpen && ReferenceEquals(rail.HoverPopup.DataContext, entry));
+        Drain();
+    }
+
+    private static void Invoke(Button button)
+    {
+        ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+        Drain();
+    }
+
+    private static void WaitMs(int milliseconds)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(milliseconds);
+        while (DateTime.UtcNow < deadline)
         {
-            host = new Window
+            Drain();
+            Thread.Sleep(15);
+        }
+    }
+
+    private sealed class MultiProjectRailHub
+    {
+        private readonly Dictionary<Guid, ProjectState> projects = [];
+        private readonly Dictionary<Guid, int> branchReads = [];
+        private readonly DateTimeOffset baseTime = DateTimeOffset.UtcNow;
+
+        public HashSet<Guid> FailNextBranchesRead { get; } = [];
+        public Dictionary<Guid, TaskCompletionSource<bool>> HeldBranches { get; } = [];
+        public bool ThrowUnsupportedOnBranches { get; set; }
+        public int OpenDirectChatCalls { get; private set; }
+
+        public int BranchReadCount(Guid projectId) => branchReads.GetValueOrDefault(projectId);
+
+        public Guid AddGroup(string name, IReadOnlyList<BranchSeed> seeds)
+        {
+            var id = Guid.NewGuid();
+            var teamId = Guid.NewGuid();
+            var list = seeds.Select(seed => ToView(id, seed)).ToList();
+            projects[id] = new ProjectState(id, teamId, name, ConversationKinds.Group, null, list);
+            return id;
+        }
+
+        public Guid AddDirect(string name, Guid agentId, IReadOnlyList<BranchSeed> seeds)
+        {
+            var id = Guid.NewGuid();
+            var teamId = Guid.NewGuid();
+            var list = seeds.Select(seed => ToView(id, seed)).ToList();
+            projects[id] = new ProjectState(id, teamId, name, ConversationKinds.Direct, agentId, list);
+            return id;
+        }
+
+        public void AddBranch(Guid projectId, BranchSeed seed) =>
+            projects[projectId].Branches.Add(ToView(projectId, seed));
+
+        public MainWindowViewModel CreateShell(params MemberViewModel[] friends) =>
+            CreateShell(entries: null, friends);
+
+        public MainWindowViewModel CreateShell(MetaEntriesView? entries, params MemberViewModel[] friends)
+        {
+            var queries = ContextMenuServiceProxy.Make<IQueryService>((method, args) => method.Name switch
             {
-                Content = anchor, Width = 140, Height = 140, ShowInTaskbar = false, ShowActivated = false,
-                Title = "HarnessHub synthetic rail tip host"
-            };
-            host.Show();
-            Drain();
+                nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
+                nameof(IQueryService.GetSnapshotAsync) => Task.FromResult(Snapshot((Guid)args![0]!)),
+                nameof(IQueryService.GetMessagesAsync) => Task.FromResult(new PageResult<MessageView> { Items = [] }),
+                nameof(IQueryService.GetBranchMessagesAsync) => Task.FromResult(new PageResult<MessageView> { Items = [] }),
+                nameof(IQueryService.GetConversationBranchesAsync) => ReadBranchesAsync((Guid)args![0]!, (CancellationToken)args[1]!),
+                nameof(IQueryService.GetMembersAsync) => Task.FromResult(new MembersResult { Members = [] }),
+                _ => throw new NotSupportedException(method.Name)
+            });
+            var commands = ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
+            var admin = ContextMenuServiceProxy.Make<IAdminService>((method, args) => method.Name switch
+            {
+                nameof(IAdminService.GetTeamConnectorsAsync) => Task.FromResult(new ConnectorsResult { Connectors = [] }),
+                nameof(IAdminService.GetTeamAgentsAsync) => Task.FromResult(new AgentsResult { Agents = [] }),
+                nameof(IAdminService.GetTeamRolesAsync) => Task.FromResult(new TeamRolesResult { Roles = [] }),
+                nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult { Teams = [] }),
+                nameof(IAdminService.OpenDirectConversationAsync) => OpenDirectUnexpected(),
+                nameof(IAdminService.GetBranchSessionsAsync) => Task.FromResult(new BranchSessionListView { ProjectId = (Guid)args![0]!, Items = [], UnsupportedMembershipIds = [] }),
+                nameof(IAdminService.GetBranchPermissionSettingsAsync) => Task.FromResult(new BranchPermissionSettingsView
+                {
+                    BranchId = (Guid)args![1]!, DefaultPermissionMode = "default", Version = 1,
+                    FollowerCount = 0, OverrideCount = 0, UnavailableCount = 0, Members = []
+                }),
+                nameof(IAdminService.SetForegroundBranchesAsync) => Task.CompletedTask,
+                _ => throw new NotSupportedException(method.Name)
+            });
+            var events = ContextMenuServiceProxy.Make<IEventStreamService>((_, args) => EmptyEvents((CancellationToken)args![2]!));
+            return CreateShellWithEntries(queries, commands, admin, events, entries, friends);
         }
 
-        var tip = (ToolTip)rail.Resources[key];
-        tip.PlacementTarget = anchor;
-        tip.IsOpen = true;
-        try
+        private static MainWindowViewModel CreateShellWithEntries(IQueryService queries, ICommandService commands, IAdminService admin,
+            IEventStreamService events, MetaEntriesView? entries, MemberViewModel[] friends)
         {
-            Drain();
-            check(tip);
+            var shell = new MainWindowViewModel(new Info(), queries, commands, admin, events, new AvatarStore(Path.GetTempPath()), entries: entries);
+            var init = shell.InitializeAsync();
+            WaitFor(() => init.IsCompleted);
+            init.GetAwaiter().GetResult();
+            if (friends.Length > 0)
+            {
+                typeof(MainWindowViewModel).GetField("teamFriends", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(shell, friends);
+                typeof(MainWindowViewModel).GetMethod("RebuildRailEntries", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(shell, null);
+            }
+            return shell;
         }
-        finally
+
+        private Task<CommandResult<ProjectView>> OpenDirectUnexpected()
         {
-            tip.IsOpen = false;
-            host?.Close();
-            Drain();
+            OpenDirectChatCalls++;
+            throw new InvalidOperationException("Hovering must not create or open an unrequested direct chat.");
         }
+
+        private ProjectSnapshotView Snapshot(Guid projectId)
+        {
+            var project = projects[projectId];
+            var activeId = project.Branches.FirstOrDefault(b => b.IsActive)?.BranchId ?? project.Branches.FirstOrDefault()?.BranchId;
+            return new ProjectSnapshotView
+            {
+                Project = new ProjectView
+                {
+                    ProjectId = project.ProjectId, TeamId = project.TeamId, Name = project.Name, ConversationKind = project.Kind,
+                    DirectAgentId = project.DirectAgentId, Version = 1, DispatchPaused = false, CreatedAt = baseTime.AddDays(-1),
+                    ActiveBranchId = activeId, BranchRevision = 1
+                },
+                Members = [], RecentMessages = [], Tasks = [], ActiveRuns = [],
+                Usage = new UsageSummaryView
+                {
+                    Scope = UsageScopes.Project, CostByCurrency = [],
+                    InputTokens = new UsageMetricSummary { Quality = "unknown", Completeness = "unknown" },
+                    OutputTokens = new UsageMetricSummary { Quality = "unknown", Completeness = "unknown" },
+                    TotalTokens = new UsageMetricSummary { Quality = "unknown", Completeness = "unknown" }
+                },
+                EventCursor = 0, GeneratedAt = DateTimeOffset.UtcNow
+            };
+        }
+
+        private async Task<ConversationBranchesView> ReadBranchesAsync(Guid projectId, CancellationToken cancellationToken)
+        {
+            branchReads[projectId] = branchReads.GetValueOrDefault(projectId) + 1;
+            if (ThrowUnsupportedOnBranches)
+                throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedCapability, "Conversation branches are unsupported.");
+            if (FailNextBranchesRead.Remove(projectId))
+                throw new InvalidOperationException("Simulated branch read failure.");
+            if (HeldBranches.Remove(projectId, out var gate))
+                await gate.Task.WaitAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var project = projects[projectId];
+            var activeId = project.Branches.FirstOrDefault(b => b.IsActive)?.BranchId ?? project.Branches.FirstOrDefault()?.BranchId ?? Guid.Empty;
+            return new ConversationBranchesView
+            {
+                ProjectId = project.ProjectId, ActiveBranchId = activeId, BranchRevision = project.Branches.Count,
+                Branches = project.Branches.ToArray()
+            };
+        }
+
+        private static async IAsyncEnumerable<ProjectEventView> EmptyEvents(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            yield break;
+        }
+
+        private ConversationBranchView ToView(Guid projectId, BranchSeed seed) => new()
+        {
+            BranchId = seed.BranchId, ProjectId = projectId, Ordinal = seed.Ordinal, Title = seed.Title, TitleIsCustom = true,
+            IsActive = seed.Active, MessageCount = 3 * seed.Ordinal, EstimatedTokens = null,
+            CreatedAt = baseTime.AddDays(-1), LastActiveAt = baseTime.AddMinutes(-seed.MinutesAgo), Version = 1
+        };
+
+        internal sealed record BranchSeed(Guid BranchId, int Ordinal, string Title, bool Active, int MinutesAgo);
+        private sealed record ProjectState(Guid ProjectId, Guid TeamId, string Name, string Kind, Guid? DirectAgentId, List<ConversationBranchView> Branches);
     }
 
     private static string[] Visible(DependencyObject root) =>
@@ -657,6 +1420,7 @@ internal static class RailAvatarChecks
             Drain();
             Thread.Sleep(10);
         }
+        Assert(condition(), "Timed out waiting for synthetic WPF condition.");
     }
 
     private static Window Show(FrameworkElement view, double width, double height, string title)

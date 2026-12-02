@@ -41,6 +41,7 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverReports = true,
                 ReceiverWorkspaces = true,
                 ConversationReceiverRouting = true,
+                ConversationReceiverWorkspaces = true,
                 ReceiverWorkspaceIntents = true,
                 ReceiverWorkspaceEvents = true,
                 ReceiverWorkspaceResources = true,

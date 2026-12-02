@@ -56,6 +56,6 @@ public sealed partial class AdminService
                 membership_id = member.MembershipId, branch_id = command.BranchId,
                 generation = route.SessionGeneration, permission_revision = route.PermissionRevision
             });
-            return Task.FromResult(WorkspaceBindings.ToView(member, route, project));
+            return Task.FromResult(WorkspaceBindings.ToView(context.Session, member, route, project));
         }, cancellationToken: cancellationToken);
 }

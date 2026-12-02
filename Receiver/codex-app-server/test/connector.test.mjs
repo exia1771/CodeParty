@@ -1268,7 +1268,7 @@ test('workspace binding opens a native session before ready, persists isolated m
   assert.equal(receipt.generation, 0);
   assert.equal(receipt.actual_path, path.join(f.dir, 'work'));
   assert.equal(f.hub.reports.at(-1).capabilities.workspace_sessions.state, 'supported');
-  const metadata = path.join(f.dir, 'work', '.harness', 'codex', f.store.installationId, ids[15], projectId, membershipId, 'session.json');
+  const metadata = path.join(f.dir, 'work', '.harness', 'codex', f.store.installationId, ids[15], projectId, membershipId, connectorId, 'session.json');
   const saved = JSON.parse(await readFile(metadata, 'utf8'));
   assert.equal(saved.native_session_id, 'thread-1');
   assert.equal(saved.connector_id, connectorId);
@@ -3682,4 +3682,58 @@ test('connector negotiates and emits cross-end display metadata only when Hub de
   const task = route.work.snapshot().background_tasks.find(item => item.id === 'helper-meta');
   assert.equal(task.title_key, 'background_subagent');
   assert.equal(task.latest_activity_key, 'awaiting_user');
+});
+
+test('switching receivers in the same workspace isolates C2 and cleanly resets C1 on switch-back', async t => {
+  const otherConnector = ids[13];
+  const hub = workspaceHub();
+  let contextVersion = '1';
+  const baseGet = hub.get.bind(hub);
+  hub.get = async (url, query) => {
+    const result = await baseGet(url, query);
+    if (url.endsWith('/participation/context')) result.context_version = contextVersion;
+    return result;
+  };
+  const f = await workspaceSetup(t, { hub });
+  const workDir = path.join(f.dir, 'work');
+  // Advance C1 to generation 1 with a remembered native session and local approval flag.
+  hub.workspace = { generation: 1, request_id: ids[10], requested_path: null, history_after_event_seq: 0, state: 'pending', applied: null };
+  await f.instance.discover();
+  assert.equal(hub.reports.at(-1).workspace.state, 'ready');
+  await f.store.setBinding(projectId, { ...f.store.binding(projectId), sessionApproval: true });
+
+  // Hub switches membership to C2 on the same directory; C1 drops its route and C2 writes isolated metadata.
+  hub.visible = false;
+  await f.instance.discover();
+  assert.equal(f.store.wasRebound(projectId), true);
+  const c2Ids = { kind: 'codex', installationId: f.store.installationId, hubInstanceId: ids[15], projectId, membershipId, connectorId: otherConnector };
+  const c2File = path.join(workDir, '.harness', 'codex', f.store.installationId, ids[15], projectId, membershipId, otherConnector, 'session.json');
+  const { writeWorkspaceSession } = await import('../../common/workspace.mjs');
+  await writeWorkspaceSession(workDir, { ...c2Ids, generation: 1, sessionId: 'c2-native-1' });
+  assert.equal(JSON.parse(await readFile(c2File, 'utf8')).native_session_id, 'c2-native-1');
+
+  // Switch back to C1 with a fresh Hub session generation (0 < C1's prior generation 1).
+  hub.visible = true;
+  contextVersion = '2';
+  hub.workspace = { generation: 0, request_id: ids[11], requested_path: null, history_after_event_seq: 0, state: 'pending', applied: null };
+  await f.instance.discover();
+  assert.equal(hub.reports.at(-1).workspace.state, 'ready');
+  assert.equal(hub.reports.at(-1).workspace.error_code ?? null, null);
+  assert.equal(f.runtime.opened.at(-1).savedThreadId, null);
+  assert.equal(f.store.wasRebound(projectId), false);
+  const c1File = path.join(workDir, '.harness', 'codex', f.store.installationId, ids[15], projectId, membershipId, connectorId, 'session.json');
+  assert.equal(JSON.parse(await readFile(c1File, 'utf8')).generation, 0);
+  assert.equal(JSON.parse(await readFile(c2File, 'utf8')).native_session_id, 'c2-native-1');
+
+  // Even without dropRoute (offline C1 -> C2 -> C1), an advancing Hub context_version with reset generation avoids conflict.
+  hub.workspace = { generation: 2, request_id: ids[12], requested_path: null, history_after_event_seq: 0, state: 'pending', applied: null };
+  contextVersion = 'proj:3;evt:0;br:0';
+  await f.instance.discover();
+  assert.equal(hub.reports.at(-1).workspace.generation, 2);
+  contextVersion = 'proj:4;evt:0;br:0';
+  hub.workspace = { generation: 0, request_id: ids[14], requested_path: null, history_after_event_seq: 0, state: 'pending', applied: null };
+  await f.instance.discover();
+  assert.equal(hub.reports.at(-1).workspace.state, 'ready');
+  assert.equal(hub.reports.at(-1).workspace.generation, 0);
+  assert.equal(f.runtime.opened.at(-1).savedThreadId, null);
 });

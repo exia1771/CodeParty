@@ -211,7 +211,7 @@ internal static class BranchSessionProjections
         {
             BranchId = branch, AgentId = member.AgentId, AgentName = name, MembershipId = member.MembershipId, IsBase = isBase,
             State = BranchSessions.IsOpen(route) ? "open" : "closed", CloseReason = route.SessionCloseReason,
-            Workspace = WorkspaceBindings.ToView(member, route, project),
+            Workspace = WorkspaceBindings.ToView(session, member, route, project),
             Foreground = BranchPresence.IsForeground(project.Id, branch), IdleDeadlineAt = IdleDeadline(session, project, member, route, state, now, supportsBranches, idle),
             ConnectorId = member.ParticipationConnectorId, ReceiverInstanceId = state?.InstanceId,
             Session = state?.Session, Activity = modelUnavailable ? ReceiverActivities.Blocked : state?.Activity,

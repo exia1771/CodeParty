@@ -65,6 +65,9 @@ public partial class MainWindow : Window
         };
         OverviewPane.NavigateToMessage = (group, messageId, token) => ChatView.JumpToMessageAsync(group, messageId, token);
         this.viewModel = viewModel;
+        viewModel.PromptDirectWorkspaceDirectoryAsync = (connector, initialPath) =>
+            Task.FromResult(Members.ConversationReceiverWindow.PickConnectorDirectory(
+                this, viewModel.Gateway, connector, viewModel.SelectedGroup?.Name ?? connector.Label, initialPath));
         DataContext = viewModel;
         appearance = new AppearanceManager(this);
         Motion.SetUserReduced(viewModel.Settings.IsReducedMotion);
@@ -1077,7 +1080,11 @@ public partial class MainWindow : Window
         }
 
         // Close the top-most layer only.
-        if (viewModel.IsDeleteConfirmOpen)
+        if (Rail.IsHoverCardOpen)
+        {
+            Rail.CloseHoverCard(restoreFocus: true);
+        }
+        else if (viewModel.IsDeleteConfirmOpen)
         {
             Execute(viewModel.CloseDeleteConfirmCommand);
         }
