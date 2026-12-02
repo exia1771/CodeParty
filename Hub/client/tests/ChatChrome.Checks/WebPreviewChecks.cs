@@ -62,6 +62,7 @@ internal static class WebPreviewChecks
             CheckBrowserPreviewWindow(screenshots);
             CheckBrowserPreviewStreamingAndAutoPopup(tempRoot);
             CheckBrowserPreviewWsBlockedHttpFallback(tempRoot);
+            BrowserPreviewInteractionChecks.Run(tempRoot, screenshots);
 
             Console.WriteLine("PASS: HTML/.hhweb MIME, Receiver cross-language fixture, strict artifact validation, Save As & full export, inline rendered gallery web cards (real WebView2, preview/source/multifile switch, save/pop-out, fallback, recycling, virtualized scroll, fenced HTML), standalone WebView2 preview window, remote/local workspace HTML preview routing & cleanup, live BrowserPreviewWindow streaming/settings/auto-popup");
         }

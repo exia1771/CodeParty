@@ -135,7 +135,7 @@
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,10,0">
                         <controls:HubIcon Kind="Globe" Style="{StaticResource Secondary.CaptionIcon}" />
                         <TextBlock Text="Browser Use" Style="{StaticResource Secondary.CaptionText}" />
-                        <Border Style="{StaticResource Secondary.Badge}" Margin="8,0,0,0"
+                        <Border x:Name="LiveModeBadgeBorder" Style="{StaticResource Secondary.Badge}" Margin="8,0,0,0"
                                 ToolTip="{loc:T Preview.0108}">
                             <StackPanel Orientation="Horizontal">
                                 <Ellipse x:Name="LiveIndicatorDot" Width="6" Height="6" Margin="0,0,5,0" VerticalAlignment="Center"
@@ -168,6 +168,16 @@
                         BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,1">
                     <DockPanel LastChildFill="True">
                         <WrapPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
+                            <Button x:Name="TakeoverToggleButton" Style="{StaticResource ToolbarButton}" Margin="0,2,8,2"
+                                    Click="OnToggleTakeover" ToolTip="{loc:T Preview.0232}"
+                                    AutomationProperties.Name="{loc:T Preview.0225}" IsEnabled="False">
+                                <StackPanel Orientation="Horizontal">
+                                    <controls:HubIcon x:Name="TakeoverToggleIcon" Kind="Desktop" Width="12" Height="12" Margin="0,0,5,0"
+                                                      Foreground="{DynamicResource Brush.TextMuted}" />
+                                    <TextBlock x:Name="TakeoverToggleText" Text="{loc:T Preview.0225}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
                             <!-- 缩放切换：适应窗口 / 原始 1:1 -->
                             <Border x:Name="ZoomSegment" Style="{StaticResource SegmentGroup}" Margin="0,2,8,2">
                                 <StackPanel Orientation="Horizontal">
@@ -194,6 +204,17 @@
                                 </StackPanel>
                             </Button>
 
+                            <Button x:Name="SitesButton" Style="{StaticResource ToolbarButton}" Margin="0,2,6,2"
+                                    Click="OnOpenBrowserSites" Visibility="Collapsed"
+                                    ToolTip="{loc:T Preview.0295}"
+                                    AutomationProperties.Name="{loc:T Preview.0295}">
+                                <StackPanel Orientation="Horizontal">
+                                    <controls:HubIcon Kind="Globe" Width="12" Height="12" Margin="0,0,5,0"
+                                                      Foreground="{DynamicResource Brush.TextMuted}" />
+                                    <TextBlock Text="{loc:T Preview.0265}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
                             <Button x:Name="SettingsButton" Style="{StaticResource ToolbarIconButton}" Margin="0,2,6,2"
                                     Click="OnToggleSettingsPopup" ToolTip="{loc:T Preview.0201}"
                                     AutomationProperties.Name="{loc:T Preview.0201}">
@@ -206,11 +227,11 @@
                             </Button>
 
                             <Popup x:Name="SettingsPopup" PlacementTarget="{Binding ElementName=SettingsButton}"
-                                   Placement="Bottom" HorizontalOffset="-200" VerticalOffset="6"
+                                   Placement="Bottom" HorizontalOffset="-236" VerticalOffset="6"
                                    StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
                                 <Border Background="{DynamicResource Brush.Surface.Card}"
                                         BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1"
-                                        CornerRadius="8" Padding="12" Width="256">
+                                        CornerRadius="8" Padding="12" Width="292">
                                     <Border.Effect>
                                         <DropShadowEffect BlurRadius="14" ShadowDepth="4" Direction="270" Opacity="0.16" Color="#000000" />
                                     </Border.Effect>
@@ -248,7 +269,7 @@
                                             <TextBlock Text="{loc:T Preview.0204}" FontSize="11.5" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,5" />
                                             <Border Style="{StaticResource SegmentGroup}" HorizontalAlignment="Stretch">
-                                                <UniformGrid Rows="1" Columns="3">
+                                                <UniformGrid Rows="1" Columns="4">
                                                     <RadioButton x:Name="QualityAutoRadio" Style="{StaticResource SegmentRadio}" GroupName="BrowserStreamQuality"
                                                                  Tag="auto" Padding="4,0" IsChecked="True" Checked="OnStreamSettingChanged"
                                                                  Content="{loc:T Preview.0205}" />
@@ -258,6 +279,9 @@
                                                     <RadioButton x:Name="QualitySmoothRadio" Style="{StaticResource SegmentRadio}" GroupName="BrowserStreamQuality"
                                                                  Tag="smooth" Padding="4,0" Checked="OnStreamSettingChanged"
                                                                  Content="{loc:T Preview.0207}" />
+                                                    <RadioButton x:Name="QualityOriginalRadio" Style="{StaticResource SegmentRadio}" GroupName="BrowserStreamQuality"
+                                                                 Tag="original" Padding="4,0" Checked="OnStreamSettingChanged"
+                                                                 Content="{loc:T Preview.0229}" ToolTip="{loc:T Preview.0230}" IsEnabled="False" />
                                                 </UniformGrid>
                                             </Border>
                                         </StackPanel>
@@ -271,7 +295,7 @@
 
                         <DockPanel VerticalAlignment="Center" Margin="0,2,10,2">
                             <ComboBox x:Name="PreviewPicker" DockPanel.Dock="Left" Style="{StaticResource Secondary.ComboBox}"
-                                      MinWidth="220" MaxWidth="360" MinHeight="28" Height="28" Padding="10,2,26,2"
+                                      MinWidth="140" MaxWidth="360" MinHeight="28" Height="28" Padding="10,2,26,2"
                                       DisplayMemberPath="Label" SelectionChanged="OnPreviewSelected"
                                       AutomationProperties.Name="{loc:T Preview.0119}" />
                             <TextBlock x:Name="EntryText" Margin="10,0,0,0" FontFamily="{StaticResource Font.Code}" FontSize="11.5"
@@ -300,10 +324,21 @@
                     </DockPanel>
                 </Border>
 
-                <!-- 5. 主体画面视口（局部灰底衬托浏览器画面） -->
+                <!-- 5. 主体画面视口（局部灰底衬托浏览器画面；接管时承接鼠标/滚轮/键盘与中文 IME） -->
                 <Border x:Name="ViewportContainer" Margin="14,10,14,10" Background="{DynamicResource Brush.Surface.Sunken}"
                         CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" ClipToBounds="True">
-                    <Grid>
+                    <Grid x:Name="ViewportSurface" Focusable="True" FocusVisualStyle="{x:Null}"
+                          Background="Transparent"
+                          KeyboardNavigation.TabNavigation="None"
+                          InputMethod.IsInputMethodEnabled="True"
+                          MouseDown="OnViewportMouseDown"
+                          MouseMove="OnViewportMouseMove"
+                          MouseUp="OnViewportMouseUp"
+                          MouseWheel="OnViewportMouseWheel"
+                          LostMouseCapture="OnViewportLostMouseCapture"
+                          LostKeyboardFocus="OnViewportLostKeyboardFocus"
+                          PreviewKeyDown="OnViewportPreviewKeyDown"
+                          PreviewKeyUp="OnViewportPreviewKeyUp">
                         <!-- 适应窗口视图 -->
                         <Image x:Name="BrowserFrame" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"
                                HorizontalAlignment="Center" VerticalAlignment="Center"

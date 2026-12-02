@@ -12,8 +12,13 @@ namespace HarnessHub.Client.Data;
 public sealed class BrowserPreviewPreferencesStore(string dataDirectory)
 {
     public const string FileName = "browser-preview-prefs.json";
+    public const string OriginalQuality = "original";
 
     public static BrowserPreviewPreferencesStore? Shared { get; set; }
+
+    public static bool IsKnownQuality(string? quality) =>
+        BrowserPreviewStreamQuality.IsValid(quality)
+        || string.Equals(quality, OriginalQuality, StringComparison.Ordinal);
 
     public sealed record Preferences(
         [property: JsonPropertyName("fps")] int Fps = BrowserPreviewStreamProtocol.DefaultFps,
@@ -23,13 +28,15 @@ public sealed class BrowserPreviewPreferencesStore(string dataDirectory)
         public Preferences Normalize() => new(
             BrowserPreviewStreamProtocol.IsValidFps(Fps) ? Fps : BrowserPreviewStreamProtocol.DefaultFps,
             BrowserPreviewStreamProtocol.IsValidHeight(Height) ? Height : BrowserPreviewStreamProtocol.DefaultHeight,
-            BrowserPreviewStreamQuality.IsValid(Quality) ? Quality : BrowserPreviewStreamQuality.Auto);
+            IsKnownQuality(Quality) ? Quality : BrowserPreviewStreamQuality.Auto);
 
-        public BrowserPreviewStreamSettingsRequest ToRequest() => new()
+        public BrowserPreviewStreamSettingsRequest ToRequest(bool supportsOriginalQuality = false) => new()
         {
             Fps = Fps,
             Height = Height,
-            Quality = Quality
+            Quality = string.Equals(Quality, OriginalQuality, StringComparison.Ordinal) && !supportsOriginalQuality
+                ? BrowserPreviewStreamQuality.Auto
+                : (IsKnownQuality(Quality) ? Quality : BrowserPreviewStreamQuality.Auto)
         };
     }
 

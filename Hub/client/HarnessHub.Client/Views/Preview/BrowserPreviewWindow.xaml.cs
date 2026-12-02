@@ -9,9 +9,11 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Views.Members;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
-using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Views.Preview;
 
@@ -21,17 +23,41 @@ internal interface IBrowserPreviewSource
     object ScopeIdentity { get; }
     long Generation { get; }
     bool SupportsStreaming => false;
+    bool SupportsBrowserSites => false;
+    IBrowserSitesSource? CreateBrowserSitesSource() => null;
+    IReadOnlyList<BrowserSiteMemberChoice> GetBrowserSiteMembers() => [];
+    Task<IReadOnlyList<BrowserSiteMemberChoice>> LoadBrowserSiteMembersAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken) =>
+        Task.FromResult(GetBrowserSiteMembers());
     Task<IReadOnlyList<BrowserPreviewView>> ListAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken);
     Task<BrowserPreviewFrameView?> ReadAsync(Guid projectId, Guid branchId, Guid previewId, long afterSequence, CancellationToken cancellationToken);
     Task<IBrowserPreviewStreamConnection?> ConnectStreamAsync(Guid projectId, Guid branchId, Guid previewId, CancellationToken cancellationToken) =>
         Task.FromResult<IBrowserPreviewStreamConnection?>(null);
 }
 
-internal sealed class GatewayBrowserPreviewSource(ServiceGateway gateway) : IBrowserPreviewSource
+internal sealed class GatewayBrowserPreviewSource(
+    ServiceGateway gateway,
+    IReadOnlyList<BrowserSiteMemberChoice>? fallbackSiteMembers = null) : IBrowserPreviewSource
 {
     public object ScopeIdentity => gateway;
     public long Generation => gateway.Generation;
     public bool SupportsStreaming => gateway.SupportsBrowserPreviewStream;
+    public bool SupportsBrowserSites => gateway.SupportsBrowserInteractive;
+    public IBrowserSitesSource? CreateBrowserSitesSource() =>
+        gateway.SupportsBrowserInteractive ? new GatewayBrowserSitesSource(gateway) : null;
+    public IReadOnlyList<BrowserSiteMemberChoice> GetBrowserSiteMembers() =>
+        fallbackSiteMembers ?? [];
+
+    public async Task<IReadOnlyList<BrowserSiteMemberChoice>> LoadBrowserSiteMembersAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken)
+    {
+        if (fallbackSiteMembers is { Count: > 0 }) return fallbackSiteMembers;
+        if (!gateway.SupportsBrowserInteractive) return [];
+
+        var result = await gateway.QueryAsync((queries, ct) => queries.GetMembersAsync(projectId, ct), cancellationToken);
+        return result.Members
+            .Where(member => !member.Archived && member.AgentId != Guid.Empty && member.MembershipId != Guid.Empty && member.ScopeBranchId is null)
+            .Select(member => new BrowserSiteMemberChoice(member.MembershipId, member.Name))
+            .ToArray();
+    }
 
     public Task<IReadOnlyList<BrowserPreviewView>> ListAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken) =>
         gateway.AdminAsync(admin => admin.ListBrowserPreviewsAsync(projectId, branchId, cancellationToken));
@@ -85,6 +111,9 @@ public partial class BrowserPreviewWindow : Window
     private readonly HashSet<Guid> observedPreviewIds = [];
 
     private Option[] options = [];
+    private BrowserPreviewView[] latestRows = [];
+    private IReadOnlyList<BrowserSiteMemberChoice> queriedSiteMembers = [];
+    private bool siteMembersLoadInFlight;
     private Guid? currentPreview;
     private Guid? preferredPreviewId;
     private string? lastObservedAgentName;
@@ -172,6 +201,8 @@ public partial class BrowserPreviewWindow : Window
 
         SyncSettingsRadios(currentPreferences.Fps, currentPreferences.Height, currentPreferences.Quality);
         UpdateSettingsUiAvailability();
+        UpdateSitesButtonAvailability();
+        InitializeControlHost();
 
         decodeWorker = Task.Run(DecodeLoopAsync);
 
@@ -185,6 +216,7 @@ public partial class BrowserPreviewWindow : Window
             UpdateCaptionMaximizeButtons();
             if (autoPollEnabled && !isPaused && !isInvalidated && !isStreamMode) timer.Start();
             statusTimer.Start();
+            EnsureFallbackSiteMembersLoaded();
             _ = RefreshAsync();
         };
 
@@ -223,14 +255,29 @@ public partial class BrowserPreviewWindow : Window
 
     internal string SettingsStatusTextForTest => SettingsStatusText.Text;
 
+    internal bool IsSitesButtonVisibleForTest => SitesButton.Visibility == Visibility.Visible;
+
+    internal bool IsSitesButtonEnabledForTest => SitesButton.IsEnabled;
+
+    internal void OpenSitesWindowForTest() => OnOpenBrowserSites(SitesButton, new RoutedEventArgs());
+
     internal string NoticeBannerTextForTest => NoticeBanner.Visibility == Visibility.Visible ? NoticeBannerText.Text : string.Empty;
 
     internal string EmptyTitleTextForTest => EmptyState.Visibility == Visibility.Visible ? EmptyTitleText.Text : string.Empty;
 
-    public static void Open(ServiceGateway gateway, Guid projectId, Guid branchId, string conversation, Window? owner)
+    public static void Open(ServiceGateway gateway, Guid projectId, Guid branchId, string conversation, Window? owner) =>
+        Open(gateway, projectId, branchId, conversation, owner, fallbackSiteMembers: null);
+
+    internal static void Open(
+        ServiceGateway gateway,
+        Guid projectId,
+        Guid branchId,
+        string conversation,
+        Window? owner,
+        IReadOnlyList<BrowserSiteMemberChoice>? fallbackSiteMembers)
     {
         ArgumentNullException.ThrowIfNull(gateway);
-        _ = OpenWithSource(new GatewayBrowserPreviewSource(gateway), projectId, branchId, conversation, owner);
+        _ = OpenWithSource(new GatewayBrowserPreviewSource(gateway, fallbackSiteMembers), projectId, branchId, conversation, owner);
     }
 
     internal static BrowserPreviewWindow OpenAutoPopup(
@@ -383,6 +430,11 @@ public partial class BrowserPreviewWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs args)
     {
+        if (!ShouldWindowHandleKeyDown(args))
+        {
+            return;
+        }
+
         if (args.Key == Key.Escape)
         {
             if (SettingsPopup.IsOpen)
@@ -427,7 +479,7 @@ public partial class BrowserPreviewWindow : Window
 
         if (activeStreamConnection is { } connection && currentStreamState?.Capable == true)
         {
-            var req = next.ToRequest();
+            var req = next.ToRequest(SupportsOriginalQuality);
             SettingsStatusText.Text = Loc.T("Preview.0209");
             _ = SendStreamSettingsSafeAsync(connection, req);
         }
@@ -459,7 +511,8 @@ public partial class BrowserPreviewWindow : Window
         Res1080Radio.IsChecked == true ? 1080 : 720;
 
     private string SelectedQuality() =>
-        QualitySharpRadio.IsChecked == true ? BrowserPreviewStreamQuality.Sharp
+        QualityOriginalRadio.IsChecked == true ? BrowserPreviewPreferencesStore.OriginalQuality
+        : QualitySharpRadio.IsChecked == true ? BrowserPreviewStreamQuality.Sharp
         : QualitySmoothRadio.IsChecked == true ? BrowserPreviewStreamQuality.Smooth
         : BrowserPreviewStreamQuality.Auto;
 
@@ -476,9 +529,12 @@ public partial class BrowserPreviewWindow : Window
             Res720Radio.IsChecked = height != 1080;
             Res1080Radio.IsChecked = height == 1080;
 
-            QualityAutoRadio.IsChecked = quality is not (BrowserPreviewStreamQuality.Sharp or BrowserPreviewStreamQuality.Smooth);
+            var allowOriginal = SupportsOriginalQuality;
+            var useOriginal = allowOriginal && string.Equals(quality, BrowserPreviewPreferencesStore.OriginalQuality, StringComparison.Ordinal);
+            QualityOriginalRadio.IsChecked = useOriginal;
             QualitySharpRadio.IsChecked = quality == BrowserPreviewStreamQuality.Sharp;
             QualitySmoothRadio.IsChecked = quality == BrowserPreviewStreamQuality.Smooth;
+            QualityAutoRadio.IsChecked = !useOriginal && quality is not (BrowserPreviewStreamQuality.Sharp or BrowserPreviewStreamQuality.Smooth);
         }
         finally
         {
@@ -490,27 +546,35 @@ public partial class BrowserPreviewWindow : Window
     {
         var streamingSupported = source.SupportsStreaming && currentStreamState?.Capable == true;
         SettingsControlsPanel.IsEnabled = streamingSupported && !isInvalidated;
+        var originalSupported = streamingSupported && !isInvalidated && SupportsOriginalQuality;
+        QualityOriginalRadio.IsEnabled = originalSupported;
+        QualityOriginalRadio.ToolTip = Loc.T(originalSupported ? "Preview.0231" : "Preview.0230");
 
         if (!source.SupportsStreaming || (currentPreview is not null && currentStreamState is { Capable: false }))
         {
+            SettingsStatusText.ToolTip = null;
             SettingsStatusText.Text = Loc.T("Preview.0210");
             return;
         }
 
         if (!streamingSupported)
         {
+            SettingsStatusText.ToolTip = null;
             SettingsStatusText.Text = Loc.T("Preview.0210");
             return;
         }
 
         var state = currentStreamState!;
+        SettingsStatusText.ToolTip = state.EffectiveMaxFrameBytes is > 0 and var capBytes
+            ? Loc.F("Preview.0253", FormatByteLimit(capBytes))
+            : null;
         if (state.Applied is { } applied && state.AppliedRevision >= state.Requested.Revision)
         {
-            SettingsStatusText.Text = FormatAppliedSummary(applied);
+            SettingsStatusText.Text = FormatAppliedSummary(state, applied);
         }
         else if (state.Applied is { } partial)
         {
-            SettingsStatusText.Text = Loc.T("Preview.0209") + " (" + FormatAppliedSummary(partial) + ")";
+            SettingsStatusText.Text = Loc.T("Preview.0209") + " (" + FormatAppliedSummary(state, partial) + ")";
         }
         else
         {
@@ -518,13 +582,77 @@ public partial class BrowserPreviewWindow : Window
         }
     }
 
-    private static string FormatAppliedSummary(BrowserPreviewStreamActual applied) =>
-        applied.Fps > 0
-            ? Loc.F("Preview.0208", applied.Width, applied.Height, Math.Round(applied.Fps, 1), QualityLabel(applied.Quality))
-            : Loc.F("Preview.0221", applied.Width, applied.Height, QualityLabel(applied.Quality));
+    private string FormatAppliedSummary(BrowserPreviewStreamState state, BrowserPreviewStreamActual applied)
+    {
+        var effectiveEncoding = !string.IsNullOrWhiteSpace(state.Stats?.Encoding)
+            ? state.Stats!.Encoding
+            : !string.IsNullOrWhiteSpace(applied.Encoding)
+                ? applied.Encoding
+                : lastFrameEncoding;
+        var encodingTag = effectiveEncoding switch
+        {
+            "image/png" => " · PNG",
+            "image/jpeg" => " · JPEG",
+            _ => string.Empty
+        };
+        var effectiveQuality = !string.IsNullOrWhiteSpace(state.Stats?.Quality)
+            ? state.Stats!.Quality
+            : applied.Quality;
+        var baseSummary = (applied.Fps > 0
+            ? Loc.F("Preview.0208", applied.Width, applied.Height, Math.Round(applied.Fps, 1), QualityLabel(effectiveQuality))
+            : Loc.F("Preview.0221", applied.Width, applied.Height, QualityLabel(effectiveQuality))) + encodingTag;
+
+        var capText = state.EffectiveMaxFrameBytes is > 0 and var effectiveCapBytes
+            ? Loc.F("Preview.0253", FormatByteLimit(effectiveCapBytes))
+            : null;
+
+        if (string.Equals(state.Requested.Quality, BrowserPreviewPreferencesStore.OriginalQuality, StringComparison.Ordinal))
+        {
+            var isLegacyDowngrade = string.Equals(state.DowngradeReason, "legacy_viewer", StringComparison.Ordinal) ||
+                (string.IsNullOrWhiteSpace(state.DowngradeReason) &&
+                 !string.Equals(effectiveQuality, BrowserPreviewPreferencesStore.OriginalQuality, StringComparison.Ordinal) &&
+                 state.ViewerCount > 1);
+            if (isLegacyDowngrade)
+            {
+                var notice = Loc.F("Preview.0251", baseSummary);
+                return capText is not null ? notice + " · " + capText : notice;
+            }
+
+            if (string.Equals(effectiveEncoding, "image/jpeg", StringComparison.Ordinal))
+            {
+                var notice = Loc.F("Preview.0252", baseSummary);
+                return capText is not null && state.EffectiveMaxFrameBytes < BrowserPreviewStreamProtocol.MaxLargePayloadBytes
+                    ? notice + " · " + capText
+                    : notice;
+            }
+        }
+
+        if (capText is not null && state.EffectiveMaxFrameBytes < BrowserPreviewStreamProtocol.MaxLargePayloadBytes)
+        {
+            return baseSummary + " · " + capText;
+        }
+
+        return baseSummary;
+    }
+
+    private static string FormatByteLimit(int bytes)
+    {
+        if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) == 0)
+        {
+            return $"{bytes / (1024 * 1024)} MiB";
+        }
+
+        if (bytes >= 1024)
+        {
+            return $"{Math.Round(bytes / 1024d)} KiB";
+        }
+
+        return $"{bytes} B";
+    }
 
     private static string QualityLabel(string quality) => quality switch
     {
+        BrowserPreviewPreferencesStore.OriginalQuality => Loc.T("Preview.0229"),
         BrowserPreviewStreamQuality.Sharp => Loc.T("Preview.0206"),
         BrowserPreviewStreamQuality.Smooth => Loc.T("Preview.0207"),
         _ => Loc.T("Preview.0205")
@@ -538,16 +666,23 @@ public partial class BrowserPreviewWindow : Window
         isPaused = !isPaused;
         if (isPaused)
         {
+            if (controlSession.Phase == BrowserControlPhase.Controlling)
+            {
+                _ = HandbackControlWithReleaseAsync("takeover_released");
+            }
+            else
+            {
+                ReleaseControlInputs(emitRemoteReleases: false);
+            }
             timer.Stop();
             presentedTimestamps.Clear();
             PauseToggleIcon.Kind = "Play";
             PauseToggleText.Text = Loc.T("Chat.0665");
             System.Windows.Automation.AutomationProperties.SetName(PauseToggleButton, Loc.T("Preview.0125"));
-            LiveModeBadgeText.Text = Loc.T("Member.0063");
-            SetLiveDot("Brush.Warning");
             ShowNotice(Loc.T("Preview.0126"));
             if (activeStreamConnection is { } connection)
                 _ = SendPauseSafeAsync(connection, paused: true);
+            UpdateControlUi();
             UpdateStatusBar();
         }
         else
@@ -555,9 +690,7 @@ public partial class BrowserPreviewWindow : Window
             PauseToggleIcon.Kind = "Pause";
             PauseToggleText.Text = Loc.T("Preview.0116");
             System.Windows.Automation.AutomationProperties.SetName(PauseToggleButton, Loc.T("Preview.0115"));
-            LiveModeBadgeText.Text = Loc.T("Preview.0109");
-            SetLiveDot(BrowserFrame.Source is not null ? "Brush.AccentStrong" : "Brush.TextSubtle");
-            ClearNotice();
+            ClearTransientStreamNotice();
             if (isStreamMode && activeStreamConnection is { } connection)
             {
                 _ = SendPauseSafeAsync(connection, paused: false);
@@ -566,6 +699,7 @@ public partial class BrowserPreviewWindow : Window
             {
                 timer.Start();
             }
+            UpdateControlUi();
             _ = RefreshAsync(ignorePause: true);
         }
     }
@@ -617,6 +751,9 @@ public partial class BrowserPreviewWindow : Window
         displayedFrameSeq = 0;
         displayedWidth = 0;
         displayedHeight = 0;
+        logicalViewportWidth = 0;
+        logicalViewportHeight = 0;
+        lastFrameEncoding = null;
         currentStreamState = null;
         isStreamReconnecting = false;
         presentedTimestamps.Clear();
@@ -626,6 +763,7 @@ public partial class BrowserPreviewWindow : Window
         ActualSizeScroll.Visibility = Visibility.Collapsed;
         SequenceText.Text = string.Empty;
         EmptyState.Visibility = Visibility.Visible;
+        ResetControlContextOnStreamStop();
         UpdateSettingsUiAvailability();
     }
 
@@ -648,16 +786,24 @@ public partial class BrowserPreviewWindow : Window
         SetLiveDot(dotBrushKey);
     }
 
-    private void ShowNotice(string text)
-    {
-        NoticeBannerText.Text = text;
-        NoticeBanner.Visibility = Visibility.Visible;
-    }
+    private void ShowNotice(string text) => ShowStyledNotice(text, isAccent: false);
 
     private void ClearNotice()
     {
         NoticeBannerText.Text = string.Empty;
         NoticeBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void ClearTransientStreamNotice()
+    {
+        if (!string.IsNullOrWhiteSpace(controlFeedbackNotice))
+        {
+            ApplyActiveNoticeState();
+        }
+        else
+        {
+            ClearNotice();
+        }
     }
 
     private void SetLiveDot(string brushKey)
@@ -694,6 +840,7 @@ public partial class BrowserPreviewWindow : Window
 
     private void UpdatePickerOptions(BrowserPreviewView[] rows)
     {
+        latestRows = rows;
         var nextOptions = rows.Select(row => new Option(row.PreviewId, $"{row.AgentName} · {row.Title}")).ToArray();
         var desiredId = preferredPreviewId is { } pref && rows.Any(r => r.PreviewId == pref)
             ? pref
@@ -721,6 +868,98 @@ public partial class BrowserPreviewWindow : Window
         }
         if (preferredPreviewId is { } consumed && (PreviewPicker.SelectedItem as Option)?.Id == consumed)
             preferredPreviewId = null;
+
+        UpdateSitesButtonAvailability();
+        EnsureFallbackSiteMembersLoaded();
+    }
+
+    private IReadOnlyList<BrowserSiteMemberChoice> GetAvailableSiteMembers()
+    {
+        var seen = new HashSet<Guid>();
+        var result = new List<BrowserSiteMemberChoice>();
+        foreach (var row in latestRows)
+        {
+            if (row.MembershipId != Guid.Empty && seen.Add(row.MembershipId))
+            {
+                result.Add(new BrowserSiteMemberChoice(row.MembershipId, row.AgentName));
+            }
+        }
+
+        foreach (var fallback in source.GetBrowserSiteMembers())
+        {
+            if (fallback.MembershipId != Guid.Empty && seen.Add(fallback.MembershipId))
+            {
+                result.Add(fallback);
+            }
+        }
+
+        foreach (var queried in queriedSiteMembers)
+        {
+            if (queried.MembershipId != Guid.Empty && seen.Add(queried.MembershipId))
+            {
+                result.Add(queried);
+            }
+        }
+
+        return result;
+    }
+
+    private void EnsureFallbackSiteMembersLoaded()
+    {
+        if (closed || isInvalidated || !source.SupportsBrowserSites || siteMembersLoadInFlight || GetAvailableSiteMembers().Count > 0)
+            return;
+
+        siteMembersLoadInFlight = true;
+        _ = LoadFallbackSiteMembersCoreAsync();
+    }
+
+    private async Task LoadFallbackSiteMembersCoreAsync()
+    {
+        try
+        {
+            var loaded = await source.LoadBrowserSiteMembersAsync(projectId, branchId, lifetime.Token);
+            if (closed || isInvalidated || source.Generation != connectionGeneration) return;
+            queriedSiteMembers = loaded;
+            UpdateSitesButtonAvailability();
+        }
+        catch (OperationCanceledException) when (closed || lifetime.IsCancellationRequested) { }
+        catch (Exception exception) when (!closed && IsAuthorizationFailure(exception))
+        {
+            EnterConnectionInvalidatedState();
+        }
+        catch { }
+        finally
+        {
+            siteMembersLoadInFlight = false;
+        }
+    }
+
+    private void UpdateSitesButtonAvailability()
+    {
+        var supported = source.SupportsBrowserSites;
+        SitesButton.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
+        SitesButton.IsEnabled = supported && !isInvalidated && GetAvailableSiteMembers().Count > 0;
+    }
+
+    private void OnOpenBrowserSites(object sender, RoutedEventArgs args)
+    {
+        if (closed || isInvalidated || !source.SupportsBrowserSites) return;
+        if (source.CreateBrowserSitesSource() is not { IsSupported: true } sitesSource) return;
+
+        var choices = GetAvailableSiteMembers();
+        if (choices.Count == 0) return;
+
+        var preferredMembershipId = latestRows.FirstOrDefault(row => row.PreviewId == currentPreview)?.MembershipId
+            ?? choices[0].MembershipId;
+        var model = new BrowserSitesViewModel(
+            sitesSource,
+            projectId,
+            branchId,
+            ConversationText.Text,
+            choices,
+            preferredMembershipId,
+            () => !closed && !isInvalidated && source.Generation == connectionGeneration);
+        BrowserSitesWindow.Open(this, model);
     }
 
     private async Task RefreshAsync(bool ignorePause = false)
@@ -783,10 +1022,7 @@ public partial class BrowserPreviewWindow : Window
             }
 
             observedPreviewIds.Add(row.PreviewId);
-            lastObservedAgentName = row.AgentName;
-            lastObservedAction = row.Action;
-            EntryText.Text = row.Entry;
-            EntryText.ToolTip = row.Entry;
+            ApplyPreviewMetadata(row);
 
             if (source.SupportsStreaming)
             {
@@ -925,10 +1161,12 @@ public partial class BrowserPreviewWindow : Window
         var cts = activeStreamCts;
         activeStreamCts = null;
         activeStreamConnection = null;
+        DetachControlChannel(subscribedControlChannel);
         isStreamMode = false;
         isStreamFallbackToHttp = false;
         isStreamReconnecting = false;
         AdvanceTransportEpochAndClearPendingFrames();
+        ResetControlContextOnStreamStop();
         streamListTimer.Stop();
         if (cts is not null)
         {
@@ -947,6 +1185,7 @@ public partial class BrowserPreviewWindow : Window
         presentedTimestamps.Clear();
         streamListTimer.Stop();
         currentStreamState = new BrowserPreviewStreamState { Capable = false, Connected = false };
+        ResetControlContextOnStreamStop();
         UpdateSettingsUiAvailability();
         if (autoPollEnabled && !isPaused && !timer.IsEnabled) timer.Start();
         if (!isPaused)
@@ -985,6 +1224,7 @@ public partial class BrowserPreviewWindow : Window
             }
 
             IBrowserPreviewStreamConnection? connection = null;
+            IBrowserPreviewControlChannel? controlChannel = null;
             try
             {
                 connection = await source.ConnectStreamAsync(projectId, branchId, previewId, token);
@@ -999,6 +1239,11 @@ public partial class BrowserPreviewWindow : Window
                     attempt = 0;
                     var sentInitialPreferences = false;
                     var connectionEpoch = AdvanceTransportEpochAndClearPendingFrames();
+                    var streamControlAdapter = connection is IBrowserPreviewControlChannel
+                        ? null
+                        : new StreamBrowserPreviewControlChannel(previewId, connection);
+                    controlChannel = (connection as IBrowserPreviewControlChannel) ?? streamControlAdapter!;
+                    AttachControlChannel(controlChannel, previewId, connectionEpoch);
 
                     _ = Dispatcher.BeginInvoke(() =>
                     {
@@ -1006,8 +1251,10 @@ public partial class BrowserPreviewWindow : Window
                         isStreamFallbackToHttp = false;
                         isStreamMode = true;
                         isStreamReconnecting = false;
+                        controlSession.BindContext(previewId, connectionEpoch);
                         timer.Stop();
                         if (autoPollEnabled) streamListTimer.Start();
+                        UpdateControlUi();
                     });
 
                     if (isPaused) await connection.SetPausedAsync(true, token);
@@ -1021,32 +1268,60 @@ public partial class BrowserPreviewWindow : Window
                             {
                                 var preview = message.Preview;
                                 var stream = message.Stream;
+                                streamControlAdapter?.OnStateMessage(preview, stream);
+                                var initialReq = currentPreferences.ToRequest(controlChannel.SupportsOriginalQuality);
+                                BrowserPreviewStreamSettingsRequest? pendingInitialOverride = null;
                                 if (!sentInitialPreferences && stream is { Capable: true, Requested.Revision: <= 1 } &&
-                                    (stream.Requested.Fps != currentPreferences.Fps ||
-                                     stream.Requested.Height != currentPreferences.Height ||
-                                     !string.Equals(stream.Requested.Quality, currentPreferences.Quality, StringComparison.Ordinal)))
+                                    (stream.Requested.Fps != initialReq.Fps ||
+                                     stream.Requested.Height != initialReq.Height ||
+                                     !string.Equals(stream.Requested.Quality, initialReq.Quality, StringComparison.Ordinal)))
                                 {
                                     sentInitialPreferences = true;
-                                    _ = SendStreamSettingsSafeAsync(connection, currentPreferences.ToRequest());
+                                    pendingInitialOverride = initialReq;
+                                    _ = SendStreamSettingsSafeAsync(connection, initialReq);
                                 }
                                 else if (stream is { Capable: true })
                                 {
                                     sentInitialPreferences = true;
                                 }
 
-                                _ = Dispatcher.BeginInvoke(() => ApplyStreamState(previewId, streamCts, preview, stream));
+                                _ = Dispatcher.BeginInvoke(() => ApplyStreamState(previewId, streamCts, preview, stream, pendingInitialOverride));
                                 break;
                             }
                             case "stats":
                             {
                                 if (message.Stats is { } stats)
                                 {
+                                    streamControlAdapter?.OnStatsMessage(stats);
                                     _ = Dispatcher.BeginInvoke(() =>
                                     {
                                         if (closed || activeStreamCts != streamCts || currentStreamState is null) return;
                                         currentStreamState = currentStreamState with { Stats = stats };
+                                        UpdateSettingsUiAvailability();
                                     });
                                 }
+                                break;
+                            }
+                            case "control":
+                            {
+                                streamControlAdapter?.OnControlMessage(message.Control);
+                                break;
+                            }
+                            case "control_rejected":
+                            {
+                                streamControlAdapter?.OnControlRejectedMessage(message.ControlRejected);
+                                break;
+                            }
+                            case "input_ack":
+                            {
+                                streamControlAdapter?.OnInputAckMessage(message.InputAck);
+                                break;
+                            }
+                            case "error":
+                            {
+                                var errorCode = message.ErrorCode;
+                                var errorMessage = message.ErrorMessage;
+                                _ = Dispatcher.BeginInvoke(() => ApplyStreamError(previewId, streamCts, errorCode, errorMessage));
                                 break;
                             }
                             case "frame":
@@ -1086,6 +1361,7 @@ public partial class BrowserPreviewWindow : Window
             }
             finally
             {
+                DetachControlChannel(controlChannel);
                 if (ReferenceEquals(activeStreamConnection, connection)) activeStreamConnection = null;
                 if (connection is not null)
                 {
@@ -1127,7 +1403,12 @@ public partial class BrowserPreviewWindow : Window
         }
     }
 
-    private void ApplyStreamState(Guid previewId, CancellationTokenSource streamCts, BrowserPreviewView? preview, BrowserPreviewStreamState? stream)
+    private void ApplyStreamState(
+        Guid previewId,
+        CancellationTokenSource streamCts,
+        BrowserPreviewView? preview,
+        BrowserPreviewStreamState? stream,
+        BrowserPreviewStreamSettingsRequest? pendingInitialOverride = null)
     {
         if (closed || activeStreamCts != streamCts || currentPreview != previewId) return;
         isStreamFallbackToHttp = false;
@@ -1137,10 +1418,7 @@ public partial class BrowserPreviewWindow : Window
         if (autoPollEnabled && !streamListTimer.IsEnabled) streamListTimer.Start();
         if (preview is not null)
         {
-            lastObservedAgentName = preview.AgentName;
-            lastObservedAction = preview.Action;
-            EntryText.Text = preview.Entry;
-            EntryText.ToolTip = preview.Entry;
+            ApplyPreviewMetadata(preview);
             displayedSequence = Math.Max(displayedSequence, preview.Sequence);
             if (displayedWidth == 0 && preview.Width > 0)
             {
@@ -1150,10 +1428,31 @@ public partial class BrowserPreviewWindow : Window
         }
         if (stream is not null)
         {
-            currentStreamState = stream;
+            if (!string.IsNullOrWhiteSpace(stream.Stats?.Encoding))
+            {
+                lastFrameEncoding = stream.Stats!.Encoding;
+            }
+            else if (!string.IsNullOrWhiteSpace(stream.Applied?.Encoding))
+            {
+                lastFrameEncoding = stream.Applied!.Encoding;
+            }
+
+            currentStreamState = pendingInitialOverride is not null
+                ? stream with
+                {
+                    Requested = new BrowserPreviewStreamSettings
+                    {
+                        Revision = stream.Requested.Revision,
+                        Fps = pendingInitialOverride.Fps,
+                        Height = pendingInitialOverride.Height,
+                        Quality = pendingInitialOverride.Quality
+                    }
+                }
+                : stream;
             if (stream.Capable)
             {
-                SyncSettingsRadios(stream.Requested.Fps, stream.Requested.Height, stream.Requested.Quality);
+                var effectiveRequested = currentStreamState.Requested;
+                SyncSettingsRadios(effectiveRequested.Fps, effectiveRequested.Height, effectiveRequested.Quality);
             }
             if (!isPaused)
             {
@@ -1164,13 +1463,42 @@ public partial class BrowserPreviewWindow : Window
                 }
                 else
                 {
-                    ClearNotice();
-                    SetLiveDot(BrowserFrame.Source is not null || stream.Connected ? "Brush.AccentStrong" : "Brush.TextSubtle");
+                    ClearTransientStreamNotice();
                 }
             }
         }
         UpdateSettingsUiAvailability();
+        UpdateControlUi();
         UpdateStatusBar();
+    }
+
+    private void ApplyPreviewMetadata(BrowserPreviewView preview)
+    {
+        lastObservedAgentName = preview.AgentName;
+        lastObservedAction = preview.Action;
+        EntryText.Text = preview.Entry;
+        EntryText.ToolTip = !string.IsNullOrWhiteSpace(preview.SiteOrigin) &&
+            !string.Equals(preview.SiteOrigin, preview.Entry, StringComparison.Ordinal)
+            ? $"{preview.SiteOrigin}\n{preview.Entry}"
+            : preview.Entry;
+    }
+
+    private void ApplyStreamError(Guid previewId, CancellationTokenSource streamCts, string? errorCode, string? errorMessage)
+    {
+        if (closed || isInvalidated || activeStreamCts != streamCts || currentPreview != previewId) return;
+        if (!isPaused)
+        {
+            SetLiveDot("Brush.Warning");
+            var text = !string.IsNullOrWhiteSpace(errorMessage)
+                ? errorMessage
+                : (!string.IsNullOrWhiteSpace(errorCode) ? errorCode : Loc.T("Preview.0136"));
+            ShowNotice(text);
+        }
+        if (currentStreamState is { Capable: true } state)
+        {
+            SyncSettingsRadios(state.Requested.Fps, state.Requested.Height, state.Requested.Quality);
+        }
+        UpdateSettingsUiAvailability();
     }
 
     private void EnqueueRawFrame(PendingRawFrame raw)
@@ -1245,11 +1573,13 @@ public partial class BrowserPreviewWindow : Window
         if (ready is null || ready.PreviewId != currentPreview || ready.TransportEpoch != Volatile.Read(ref transportEpoch)) return;
 
         var resolutionChanged = displayedWidth != ready.Header.Width || displayedHeight != ready.Header.Height;
+        var encodingChanged = !string.Equals(lastFrameEncoding, ready.Header.MediaType, StringComparison.Ordinal);
         ApplyFrameImage(ready.Image);
         RecordPresentedFrame();
         hadObservedSession = true;
         displayedWidth = ready.Header.Width;
         displayedHeight = ready.Header.Height;
+        lastFrameEncoding = ready.Header.MediaType;
         if (ready.Header.FrameSequence > 0)
         {
             displayedFrameSeq = ready.Header.FrameSequence;
@@ -1262,9 +1592,10 @@ public partial class BrowserPreviewWindow : Window
 
         if (!isPaused && !isStreamReconnecting && currentStreamState is not { Capable: true, Connected: false })
         {
-            ClearNotice();
-            SetLiveDot("Brush.AccentStrong");
+            ClearTransientStreamNotice();
+            UpdateModeBadge();
         }
+        if (encodingChanged) UpdateSettingsUiAvailability();
         if (resolutionChanged) UpdateStatusBar();
     }
 
@@ -1306,9 +1637,15 @@ public partial class BrowserPreviewWindow : Window
 
         var who = string.IsNullOrWhiteSpace(lastObservedAgentName) ? Loc.T("Preview.0146") : lastObservedAgentName;
         var fps = ComputeMeasuredFps();
-        StatusText.Text = displayedWidth > 0 && displayedHeight > 0
+        var baseStatus = displayedWidth > 0 && displayedHeight > 0
             ? Loc.F("Preview.0217", connectionLabel, fps, displayedWidth, displayedHeight, who)
             : Loc.F("Preview.0218", connectionLabel, displayedWidth, displayedHeight, who);
+        if (logicalViewportWidth > 0 && logicalViewportHeight > 0 &&
+            (logicalViewportWidth != displayedWidth || logicalViewportHeight != displayedHeight))
+        {
+            baseStatus += " · " + Loc.F("Preview.0239", logicalViewportWidth, logicalViewportHeight);
+        }
+        StatusText.Text = baseStatus;
     }
 
     private void EnterConnectionInvalidatedState()
@@ -1321,11 +1658,13 @@ public partial class BrowserPreviewWindow : Window
         ClearFrameOnly();
         PreviewPicker.ItemsSource = null;
         PreviewPicker.IsEnabled = false;
+        TakeoverToggleButton.IsEnabled = false;
         PauseToggleButton.IsEnabled = false;
         SettingsButton.IsEnabled = false;
         RefreshButton.IsEnabled = false;
+        UpdateSitesButtonAvailability();
         EntryText.Text = string.Empty;
-        LiveModeBadgeText.Text = Loc.T("Settings.0042");
+        UpdateModeBadge();
         ShowEmpty(Loc.T("Preview.0138"), Loc.T("Preview.0139"), "Brush.Danger");
         ShowNotice(Loc.T("Preview.0140"));
         StatusText.Text = Loc.T("Preview.0140");
@@ -1354,6 +1693,17 @@ public partial class BrowserPreviewWindow : Window
         "scroll" => Loc.T("Preview.0144"),
         "snapshot" => Loc.T("Preview.0145"),
         "idle" => Loc.T("Background.0027"),
+        "navigate" => Loc.T("Preview.0240"),
+        "back" => Loc.T("Preview.0241"),
+        "forward" => Loc.T("Preview.0242"),
+        "hover" => Loc.T("Preview.0243"),
+        "type" => Loc.T("Preview.0244"),
+        "press" => Loc.T("Preview.0245"),
+        "select" => Loc.T("Preview.0246"),
+        "drag" => Loc.T("Preview.0247"),
+        "wait" => Loc.T("Preview.0248"),
+        "control_acquired" => Loc.T("Preview.0249"),
+        "control_released" => Loc.T("Preview.0250"),
         _ => Loc.T("Preview.0146")
     };
 
@@ -1361,6 +1711,7 @@ public partial class BrowserPreviewWindow : Window
     {
         closed = true;
         SettingsPopup.IsOpen = false;
+        DisposeControlHost();
         StopActiveStream();
         timer.Stop();
         statusTimer.Stop();

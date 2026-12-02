@@ -2,8 +2,25 @@ using System.Collections.ObjectModel;
 using System.Windows.Input;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Contracts.KeyVault;
 
 namespace HarnessHub.Client.ViewModels.KeyVault;
+
+internal static class KeyVaultDeviceText
+{
+    public static string Format(string? displayName, Guid? connectorId)
+    {
+        var name = string.IsNullOrWhiteSpace(displayName) ? null : displayName.Trim();
+        var shortId = connectorId is { } id && id != Guid.Empty ? id.ToString("N")[..8] : null;
+        return (name, shortId) switch
+        {
+            ({ } n, { } s) => $"{n} · {s}",
+            ({ } n, null) => n,
+            (null, { } s) => s,
+            _ => string.Empty
+        };
+    }
+}
 
 /// <summary>Key Vault 设置页内的二级分类。</summary>
 public enum KeyVaultSection
@@ -74,6 +91,69 @@ public sealed record KeyVaultEntryItem(
             : Loc.T("KeyVault.Secret.Missing");
 }
 
+/// <summary>Bound Receiver connector summary on an authorized website-account grant.</summary>
+public sealed record KeyVaultGrantDeviceItem(
+    Guid ConnectorId,
+    Guid InstallationId,
+    string? DisplayName)
+{
+    public string Label => KeyVaultDeviceText.Format(DisplayName, ConnectorId);
+}
+
+/// <summary>Receiver device candidate projected from team connectors for grant binding selection.</summary>
+public sealed record KeyVaultDeviceChoiceItem(
+    Guid ConnectorId,
+    Guid AgentId,
+    string DisplayName,
+    Guid? InstallationId = null,
+    string? PathKindLabel = null,
+    bool? IsOnline = null,
+    bool IsPending = false,
+    bool IsRevoked = false)
+{
+    public bool IsPaired => InstallationId is { } id && id != Guid.Empty;
+    public bool CanBind => !IsRevoked && IsPaired;
+}
+
+public sealed class KeyVaultDeviceSelectionRow : ObservableObject
+{
+    private readonly Action onChanged;
+    private bool isSelected;
+
+    public KeyVaultDeviceSelectionRow(
+        Guid connectorId,
+        string displayName,
+        string? detailLabel,
+        bool isSelectable,
+        bool isSelected,
+        Action onChanged)
+    {
+        ConnectorId = connectorId;
+        DisplayName = displayName;
+        DetailLabel = detailLabel;
+        IsSelectable = isSelectable;
+        this.isSelected = isSelected && isSelectable;
+        this.onChanged = onChanged;
+    }
+
+    public Guid ConnectorId { get; }
+    public string DisplayName { get; }
+    public string? DetailLabel { get; }
+    public bool IsSelectable { get; }
+    public bool HasDetail => !string.IsNullOrWhiteSpace(DetailLabel);
+
+    public bool IsSelected
+    {
+        get => isSelected;
+        set
+        {
+            if (!IsSelectable && value) return;
+            if (!SetProperty(ref isSelected, value)) return;
+            onChanged();
+        }
+    }
+}
+
 public sealed record KeyVaultGrantItem(
     Guid GrantId,
     Guid EntryId,
@@ -90,11 +170,19 @@ public sealed record KeyVaultGrantItem(
     string Status,
     DateTimeOffset? ExpiresAt,
     DateTimeOffset CreatedAt,
-    string? SiteOrigin = null)
+    string? SiteOrigin = null,
+    IReadOnlyList<KeyVaultGrantDeviceItem>? DeviceBindings = null)
 {
     public string StatusLabel => Loc.T("KeyVault.GrantStatus." + Status);
     public string AgentLabel => AgentDisplayName ?? AgentId.ToString("N")[..8];
     public string PurposesText => string.Join(", ", Purposes);
+    public bool HasDeviceBindings => DeviceBindings is { Count: > 0 };
+    public string DeviceBindingsText => DeviceBindings is { Count: > 0 } devices
+        ? string.Join(" · ", devices.Select(device => device.Label))
+        : string.Empty;
+    public string DeviceBindingsLine => HasDeviceBindings
+        ? Loc.T("KeyVault.Grant.DevicesPrefix") + DeviceBindingsText
+        : string.Empty;
     public string ExpiresLabel => ExpiresAt is { } value
         ? Loc.F("KeyVault.Grant.Expires", value.ToLocalTime().ToString("yyyy-MM-dd"))
         : string.Empty;
@@ -123,7 +211,10 @@ public sealed record KeyVaultUsageItem(
     string? SiteDomain = null,
     string? ProjectName = null,
     Guid? BranchId = null,
-    string? Note = null)
+    string? Note = null,
+    Guid? DeviceConnectorId = null,
+    Guid? DeviceInstallationId = null,
+    string? DeviceDisplayName = null)
 {
     public string StatusLabel => Loc.T("KeyVault.UsageStatus." + Status);
     public string TimeLabel => (CompletedAt ?? StartedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
@@ -132,6 +223,11 @@ public sealed record KeyVaultUsageItem(
     public string PurposeLabel => Purpose;
     public string ProjectLabel => ProjectName is { Length: > 0 } name ? name : BranchId is { } id ? id.ToString("N")[..8] : string.Empty;
     public string OutcomeLabel => OutcomeCode ?? string.Empty;
+    public string DeviceLabel => KeyVaultDeviceText.Format(DeviceDisplayName, DeviceConnectorId);
+    public bool HasDevice => DeviceLabel.Length > 0;
+    public string DeviceLine => HasDevice ? Loc.T("KeyVault.DevicePrefix") + DeviceLabel : string.Empty;
+    public string SiteDeviceSummary => string.Join(" · ", new[] { SiteLabel, DeviceLabel }.Where(value => value.Length > 0));
+    public bool HasSiteDeviceSummary => SiteDeviceSummary.Length > 0;
     public string ActiveLabel => IsActiveSession ? Loc.T("KeyVault.UsageStatus.in_use") : StatusLabel;
 }
 
@@ -145,10 +241,19 @@ public sealed record KeyVaultAuditItem(
     string FixedSummary,
     string? Note,
     string Status,
-    DateTimeOffset OccurredAt)
+    DateTimeOffset OccurredAt,
+    string? SiteOriginSnapshot = null,
+    string? SiteDomainSnapshot = null,
+    Guid? DeviceConnectorId = null,
+    Guid? DeviceInstallationId = null,
+    string? DeviceDisplayName = null)
 {
     public string ActionLabel => Loc.T("KeyVault.AuditAction." + Action);
     public string TimeLabel => OccurredAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+    public string SiteLabel => SiteOriginSnapshot ?? SiteDomainSnapshot ?? string.Empty;
+    public string DeviceLabel => KeyVaultDeviceText.Format(DeviceDisplayName, DeviceConnectorId);
+    public string SiteDeviceSummary => string.Join(" · ", new[] { SiteLabel, DeviceLabel }.Where(value => value.Length > 0));
+    public bool HasSiteDeviceSummary => SiteDeviceSummary.Length > 0;
 }
 
 public sealed record KeyVaultConsumerItem(string ConsumerKey, string DisplayName, IReadOnlyList<string> SupportedKinds);
@@ -165,7 +270,8 @@ public sealed record KeyVaultGrantDraft(
     string? ConsumerKey,
     string? Note,
     DateTimeOffset? ExpiresAt,
-    string? SiteOrigin = null);
+    string? SiteOrigin = null,
+    IReadOnlyList<Guid>? AllowedReceiverConnectorIds = null);
 
 public sealed record KeyVaultSnapshot(
     bool Supported,
@@ -265,7 +371,7 @@ public sealed class KeyVaultEntryEditor : ObservableObject
     public string? Username { get => username; set => SetProperty(ref username, value); }
     public string? Password { get => password; set => SetProperty(ref password, value); }
     public string? Error { get => error; set => SetProperty(ref error, value); }
-    public bool IsSaving { get => isSaving; set => SetProperty(ref isSaving, value); }
+    public bool IsSaving { get => isSaving; set { if (SetProperty(ref isSaving, value)) CommandManager.InvalidateRequerySuggested(); } }
 
     public string Title => IsRotate
         ? Loc.T("KeyVault.Editor.RotateTitle")
@@ -377,7 +483,11 @@ public sealed class KeyVaultEntryEditor : ObservableObject
 
 public sealed class KeyVaultGrantEditor : ObservableObject
 {
+    private readonly Dictionary<Guid, HashSet<Guid>> selectedDevicesByFriend = [];
     private IReadOnlyList<KeyVaultFriendItem> friends = [];
+    private IReadOnlyList<KeyVaultDeviceChoiceItem> allDevices = [];
+    private IReadOnlyList<KeyVaultGrantDeviceItem> existingBindings = [];
+    private Guid? originalGrantAgentId;
     private KeyVaultFriendItem? friend;
     private string scopeKind = KeyVaultGrantScopes.AnyAuthorizedSession;
     private string projectIdText = string.Empty;
@@ -388,14 +498,28 @@ public sealed class KeyVaultGrantEditor : ObservableObject
     private DateTime? expiresDate;
     private string? error;
     private bool isSaving;
+    private bool showDeviceBindings;
 
     public Guid EntryId { get; private set; }
     public Guid? GrantId { get; private set; }
     public int ExpectedVersion { get; private set; }
     public string? SiteOrigin { get; private set; }
+    public bool ShowDeviceBindings { get => showDeviceBindings; private set => SetProperty(ref showDeviceBindings, value); }
+    public ObservableCollection<KeyVaultDeviceSelectionRow> DeviceRows { get; } = [];
 
     public IReadOnlyList<KeyVaultFriendItem> Friends { get => friends; private set => SetProperty(ref friends, value); }
-    public KeyVaultFriendItem? Friend { get => friend; set => SetProperty(ref friend, value); }
+    public KeyVaultFriendItem? Friend
+    {
+        get => friend;
+        set
+        {
+            if (ReferenceEquals(friend, value)) return;
+            CaptureFriendDeviceSelection();
+            friend = value;
+            OnPropertyChanged();
+            RebuildDeviceRows();
+        }
+    }
     public string ScopeKind
     {
         get => scopeKind;
@@ -413,34 +537,61 @@ public sealed class KeyVaultGrantEditor : ObservableObject
     public string? Note { get => note; set => SetProperty(ref note, value); }
     public DateTime? ExpiresDate { get => expiresDate; set => SetProperty(ref expiresDate, value); }
     public string? Error { get => error; set => SetProperty(ref error, value); }
-    public bool IsSaving { get => isSaving; set => SetProperty(ref isSaving, value); }
+    public bool IsSaving { get => isSaving; set { if (SetProperty(ref isSaving, value)) CommandManager.InvalidateRequerySuggested(); } }
 
     public bool IsProjectScope => ScopeKind == KeyVaultGrantScopes.Project;
     public bool IsBranchScope => ScopeKind == KeyVaultGrantScopes.Branch;
+    public int SelectedDevicesCount => DeviceRows.Count(row => row.IsSelectable && row.IsSelected);
+    public string DeviceSelectionSummary => Loc.F("KeyVault.GrantEditor.DevicesCount", SelectedDevicesCount, KeyVaultContract.MaxDevicesPerGrant);
+    public bool ShowsSelectFriendForDevices => ShowDeviceBindings && Friend is null;
+    public bool HasDeviceRows => ShowDeviceBindings && Friend is not null && DeviceRows.Count > 0;
+    public bool ShowsNoDevicesForFriend => ShowDeviceBindings && Friend is not null && DeviceRows.Count == 0;
+    public bool ShowsUnselectedDeviceHint => ShowDeviceBindings && Friend is not null && SelectedDevicesCount == 0;
     public string Title => GrantId is null ? Loc.T("KeyVault.GrantEditor.CreateTitle") : Loc.T("KeyVault.GrantEditor.EditTitle");
 
-    public void Reset(Guid entryId, int expectedVersion, KeyVaultGrantItem? grant, IReadOnlyList<KeyVaultFriendItem> availableFriends, string? siteOrigin = null)
+    public void Reset(
+        Guid entryId,
+        int expectedVersion,
+        KeyVaultGrantItem? grant,
+        IReadOnlyList<KeyVaultFriendItem> availableFriends,
+        string? siteOrigin = null,
+        bool supportsDeviceBindings = false,
+        IReadOnlyList<KeyVaultDeviceChoiceItem>? availableDevices = null)
     {
         EntryId = entryId;
         ExpectedVersion = grant?.Version ?? expectedVersion;
         GrantId = grant?.GrantId;
         SiteOrigin = siteOrigin ?? grant?.SiteOrigin;
+        ShowDeviceBindings = supportsDeviceBindings;
+        allDevices = availableDevices ?? [];
+        existingBindings = grant?.DeviceBindings ?? [];
+        originalGrantAgentId = grant?.AgentId;
+        selectedDevicesByFriend.Clear();
+        if (grant?.DeviceBindings is { Count: > 0 } bindings)
+        {
+            selectedDevicesByFriend[grant.AgentId] = bindings.Select(item => item.ConnectorId).ToHashSet();
+        }
+
         Friends = availableFriends;
-        Friend = grant is null ? null : availableFriends.FirstOrDefault(friend => friend.AgentId == grant.AgentId);
+        friend = grant is null ? null : availableFriends.FirstOrDefault(item => item.AgentId == grant.AgentId);
+        OnPropertyChanged(nameof(Friend));
         ScopeKind = grant?.ScopeKind ?? KeyVaultGrantScopes.AnyAuthorizedSession;
         ProjectIdText = grant?.ProjectId?.ToString() ?? string.Empty;
         BranchIdText = grant?.BranchId?.ToString() ?? string.Empty;
-        PurposesText = grant is null ? string.Empty : string.Join(", ", grant.Purposes);
+        PurposesText = grant is null
+            ? (!string.IsNullOrWhiteSpace(SiteOrigin) ? KeyVaultWebsitePurposes.BrowserLogin : string.Empty)
+            : string.Join(", ", grant.Purposes);
         ConsumerKey = grant?.ConsumerKey;
         Note = grant?.Note;
         ExpiresDate = grant?.ExpiresAt?.ToLocalTime().Date;
         Error = null;
+        RebuildDeviceRows();
         OnPropertyChanged(nameof(Title));
     }
 
     public bool TryBuildDraft(out KeyVaultGrantDraft draft)
     {
-        if (Friend is not { } friend)
+        if (Friend is not { } selectedFriend)
         {
             Error = Loc.T("KeyVault.GrantEditor.FriendRequired");
             draft = null!;
@@ -456,6 +607,23 @@ public sealed class KeyVaultGrantEditor : ObservableObject
             Error = Loc.T("KeyVault.GrantEditor.PurposesRequired");
             draft = null!;
             return false;
+        }
+
+        IReadOnlyList<Guid>? allowedReceiverConnectorIds = null;
+        if (ShowDeviceBindings)
+        {
+            var selectedIds = DeviceRows
+                .Where(row => row.IsSelectable && row.IsSelected)
+                .Select(row => row.ConnectorId)
+                .Distinct()
+                .ToArray();
+            if (selectedIds.Length > KeyVaultContract.MaxDevicesPerGrant)
+            {
+                Error = Loc.F("KeyVault.GrantEditor.DevicesTooMany", KeyVaultContract.MaxDevicesPerGrant);
+                draft = null!;
+                return false;
+            }
+            allowedReceiverConnectorIds = selectedIds;
         }
 
         if (!TryParseOptionalId(ProjectIdText, out var projectId) || !TryParseOptionalId(BranchIdText, out var branchId))
@@ -494,7 +662,7 @@ public sealed class KeyVaultGrantEditor : ObservableObject
 
         Error = null;
         draft = new KeyVaultGrantDraft(
-            friend.AgentId,
+            selectedFriend.AgentId,
             ScopeKind,
             ScopeKind == KeyVaultGrantScopes.AnyAuthorizedSession ? null : projectId,
             ScopeKind == KeyVaultGrantScopes.Branch ? branchId : null,
@@ -502,8 +670,102 @@ public sealed class KeyVaultGrantEditor : ObservableObject
             string.IsNullOrWhiteSpace(ConsumerKey) ? null : ConsumerKey.Trim(),
             string.IsNullOrWhiteSpace(Note) ? null : Note.Trim(),
             expiresAt,
-            SiteOrigin);
+            SiteOrigin,
+            allowedReceiverConnectorIds);
         return true;
+    }
+
+    private void CaptureFriendDeviceSelection()
+    {
+        if (!ShowDeviceBindings || Friend is not { } previousFriend) return;
+        selectedDevicesByFriend[previousFriend.AgentId] = DeviceRows
+            .Where(row => row.IsSelectable && row.IsSelected)
+            .Select(row => row.ConnectorId)
+            .ToHashSet();
+    }
+
+    private void RebuildDeviceRows()
+    {
+        DeviceRows.Clear();
+        if (ShowDeviceBindings && Friend is { } selectedFriend)
+        {
+            selectedDevicesByFriend.TryGetValue(selectedFriend.AgentId, out var rememberedIds);
+            var candidateDevices = allDevices
+                .Where(device => device.AgentId == selectedFriend.AgentId)
+                .OrderByDescending(device => device.CanBind)
+                .ThenByDescending(device => device.IsOnline == true)
+                .ThenBy(device => device.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            var seen = new HashSet<Guid>();
+            foreach (var device in candidateDevices)
+            {
+                seen.Add(device.ConnectorId);
+                var isSelected = device.CanBind && rememberedIds?.Contains(device.ConnectorId) == true;
+                DeviceRows.Add(new KeyVaultDeviceSelectionRow(
+                    device.ConnectorId,
+                    device.DisplayName,
+                    BuildDeviceDetail(device),
+                    device.CanBind,
+                    isSelected,
+                    NotifyDeviceSelectionChanged));
+            }
+
+            if (originalGrantAgentId == selectedFriend.AgentId)
+            {
+                foreach (var bound in existingBindings)
+                {
+                    if (!seen.Add(bound.ConnectorId)) continue;
+                    DeviceRows.Add(new KeyVaultDeviceSelectionRow(
+                        bound.ConnectorId,
+                        bound.Label,
+                        Loc.T("KeyVault.GrantEditor.DeviceUnavailable"),
+                        isSelectable: false,
+                        isSelected: false,
+                        NotifyDeviceSelectionChanged));
+                }
+            }
+        }
+
+        NotifyDeviceSelectionChanged();
+    }
+
+    private void NotifyDeviceSelectionChanged()
+    {
+        OnPropertyChanged(nameof(SelectedDevicesCount));
+        OnPropertyChanged(nameof(DeviceSelectionSummary));
+        OnPropertyChanged(nameof(ShowsSelectFriendForDevices));
+        OnPropertyChanged(nameof(HasDeviceRows));
+        OnPropertyChanged(nameof(ShowsNoDevicesForFriend));
+        OnPropertyChanged(nameof(ShowsUnselectedDeviceHint));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private static string BuildDeviceDetail(KeyVaultDeviceChoiceItem device)
+    {
+        if (device.IsRevoked) return Loc.T("KeyVault.GrantEditor.DeviceRevoked");
+        if (!device.IsPaired) return Loc.T("KeyVault.GrantEditor.DeviceUnpaired");
+
+        var parts = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(device.PathKindLabel))
+        {
+            parts.Add(device.PathKindLabel.Trim());
+        }
+
+        var status = device.IsPending
+            ? Loc.T("Member.0261")
+            : device.IsOnline switch
+            {
+                true => Loc.T("Member.0246"),
+                false => Loc.T("Member.0247"),
+                null => null
+            };
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            parts.Add(status);
+        }
+
+        return string.Join(" · ", parts);
     }
 
     private static bool TryParseOptionalId(string text, out Guid? id)
@@ -621,9 +883,31 @@ public sealed class KeyVaultViewModel : ObservableObject
             ? Loc.T("KeyVault.Consumption.AvailableHint")
             : Loc.T("KeyVault.Consumption.NoneHint");
 
-    public KeyVaultEntryEditor? Editor { get => editor; private set { if (SetProperty(ref editor, value)) OnPropertyChanged(nameof(IsEditorOpen)); } }
+    public KeyVaultEntryEditor? Editor
+    {
+        get => editor;
+        private set
+        {
+            if (SetProperty(ref editor, value))
+            {
+                OnPropertyChanged(nameof(IsEditorOpen));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
     public bool IsEditorOpen => Editor is not null;
-    public KeyVaultGrantEditor? GrantEditor { get => grantEditor; private set { if (SetProperty(ref grantEditor, value)) OnPropertyChanged(nameof(IsGrantEditorOpen)); } }
+    public KeyVaultGrantEditor? GrantEditor
+    {
+        get => grantEditor;
+        private set
+        {
+            if (SetProperty(ref grantEditor, value))
+            {
+                OnPropertyChanged(nameof(IsGrantEditorOpen));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
     public bool IsGrantEditorOpen => GrantEditor is not null;
     public string StatusText
     {
@@ -917,16 +1201,18 @@ public sealed class KeyVaultViewModel : ObservableObject
     {
         if (SelectedEntry is not { Status: KeyVaultStatuses.Active } entry) return;
         DiscardEditor();
-        GrantEditor = new KeyVaultGrantEditor();
-        GrantEditor.Reset(entry.EntryId, entry.Version, grant: null, Friends);
+        var nextEditor = new KeyVaultGrantEditor();
+        nextEditor.Reset(entry.EntryId, entry.Version, grant: null, Friends);
+        GrantEditor = nextEditor;
     }
 
     private void StartEditGrant(KeyVaultGrantItem grant)
     {
         if (SelectedEntry is not { } entry || entry.EntryId != grant.EntryId) return;
         DiscardEditor();
-        GrantEditor = new KeyVaultGrantEditor();
-        GrantEditor.Reset(entry.EntryId, entry.Version, grant, Friends);
+        var nextEditor = new KeyVaultGrantEditor();
+        nextEditor.Reset(entry.EntryId, entry.Version, grant, Friends);
+        GrantEditor = nextEditor;
     }
 
     private void CloseGrantEditor()

@@ -1,0 +1,128 @@
+using HarnessHub.Client.ViewModels.KeyVault;
+using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.KeyVault;
+
+namespace HarnessHub.Client.Data;
+
+/// <summary>Shared Key Vault contract mapping between general and website-account gateway seams.</summary>
+internal static class KeyVaultGatewayMapper
+{
+    public static KeyVaultGrantItem MapGrant(KeyVaultGrantView grant) => new(
+        grant.GrantId,
+        grant.EntryId,
+        grant.Version,
+        grant.AgentId,
+        grant.AgentDisplayName,
+        grant.ScopeKind,
+        grant.ProjectId,
+        grant.ProjectName,
+        grant.BranchId,
+        grant.AllowedPurposes,
+        grant.ConsumerKey,
+        grant.Note,
+        grant.Status,
+        grant.ExpiresAt,
+        grant.CreatedAt,
+        grant.SiteOrigin,
+        grant.DeviceBindings.Select(MapGrantDevice).ToArray());
+
+    public static KeyVaultUsageItem MapUsage(KeyVaultUsageRecordView usage) => new(
+        usage.UsageId,
+        usage.EntryId,
+        usage.EntryDisplayName,
+        usage.Kind,
+        usage.AgentDisplayName,
+        usage.ConsumerKey,
+        usage.Purpose,
+        usage.Status,
+        usage.OutcomeCode,
+        usage.IsActiveSession,
+        usage.StartedAt,
+        usage.CompletedAt,
+        usage.SiteOrigin,
+        usage.SiteDomain,
+        usage.ProjectName,
+        usage.BranchId,
+        usage.Note,
+        usage.DeviceConnectorId,
+        usage.DeviceInstallationId,
+        usage.DeviceDisplayName);
+
+    public static KeyVaultAuditItem MapAudit(KeyVaultAccessLogView audit) => new(
+        audit.AuditId,
+        audit.EntryId,
+        audit.EntryDisplayNameSnapshot,
+        audit.Action,
+        audit.ActorDisplayNameSnapshot,
+        audit.TargetDisplayNameSnapshot,
+        audit.FixedSummary,
+        audit.SanitizedNote,
+        audit.Status,
+        audit.OccurredAt,
+        audit.SiteOriginSnapshot,
+        audit.SiteDomainSnapshot,
+        audit.DeviceConnectorId,
+        audit.DeviceInstallationId,
+        audit.DeviceDisplayName);
+
+    public static KeyVaultDeviceChoiceItem MapDeviceChoice(ConnectorView connector)
+    {
+        var metadata = ConnectorContractFields.Read(connector);
+        var name = ConnectorContractFields.ShortLabel(connector, metadata);
+        var pathKind = ConnectorContractFields.PathKindLabel(metadata.ReceiverPathKind);
+        return new KeyVaultDeviceChoiceItem(
+            connector.ConnectorId,
+            connector.AgentId,
+            name,
+            connector.ReceiverInstallationId,
+            pathKind,
+            metadata.IsReceiverOnline,
+            metadata.ReceiverPending,
+            connector.RevokedAt is not null);
+    }
+
+    public static SaveKeyVaultGrantCommand CreateSaveGrantCommand(
+        Guid? grantId,
+        int expectedVersion,
+        KeyVaultGrantDraft draft,
+        bool supportsDeviceBindings) => new()
+        {
+            GrantId = grantId,
+            ExpectedVersion = grantId is null ? null : expectedVersion,
+            AgentId = draft.AgentId,
+            ScopeKind = draft.ScopeKind,
+            ProjectId = draft.ProjectId,
+            BranchId = draft.BranchId,
+            AllowedPurposes = draft.Purposes,
+            ConsumerKey = draft.ConsumerKey,
+            SiteOrigin = draft.SiteOrigin,
+            AllowedReceiverConnectorIds = supportsDeviceBindings ? draft.AllowedReceiverConnectorIds : null,
+            Note = draft.Note,
+            ExpiresAt = draft.ExpiresAt
+        };
+
+    public static async Task<IReadOnlyList<KeyVaultFriendItem>> LoadFriendsAsync(
+        ServiceGateway gateway,
+        Func<Task<Guid?>> resolveTeam,
+        CancellationToken cancellationToken)
+    {
+        var team = await resolveTeam();
+        if (team is not { } teamId) return [];
+        var agents = await gateway.AdminAsync(admin => admin.GetTeamAgentsAsync(teamId, cancellationToken));
+        return agents.Agents
+            .Where(agent => agent.AgentId != Guid.Empty && !agent.Archived)
+            .Select(agent => new KeyVaultFriendItem(agent.AgentId, agent.Name))
+            .ToArray();
+    }
+
+    public static CommandOptions Options(string prefix) => new()
+    {
+        IdempotencyKey = $"key-vault-{prefix}-{Guid.NewGuid():N}"
+    };
+
+    private static KeyVaultGrantDeviceItem MapGrantDevice(KeyVaultGrantDeviceView device) => new(
+        device.ConnectorId,
+        device.InstallationId,
+        device.DisplayName);
+}

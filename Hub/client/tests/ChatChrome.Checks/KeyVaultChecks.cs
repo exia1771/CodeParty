@@ -31,6 +31,7 @@ internal static class KeyVaultChecks
         CheckGatewayMapping();
         CheckSettingsIntegration();
         CheckAllSettingsWindow(screenshots);
+        CheckDeviceBindingsAndUi(screenshots);
         CheckUnavailable();
         Console.WriteLine("PASS: Key Vault settings exposes a persistent submenu for website accounts and other credentials in the real AllSettingsWindow, shows only the selected section without an internal tab or duplicate title, keeps the submenu and a single unavailable hint on capability loss, refreshes on capability changes, clears drafts on section/category switch and close, drops late reads/pages across scope, account, connection and capability changes, and paginates usage without crossing tenants");
     }
@@ -244,11 +245,18 @@ internal static class KeyVaultChecks
         Pump(model.Websites.RevokeAccountAsync());
         Assert(websiteSource.RevokedAccounts.Count == 1, "revoking a website account did not reach the source");
 
+        model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[1];
+        Pump(model.Websites.RefreshAsync());
+        Assert(model.Websites.SelectedAccount?.AccountId == originalGroups[0].Accounts[1].AccountId,
+            "refreshing website accounts lost the selected account");
+
         model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
         model.Websites.NewGrantCommand.Execute(null);
         Assert(model.Websites.IsGrantEditorOpen && model.Websites.GrantEditor is { Friends.Count: 1 },
             "website grant editor did not open with friends");
         var websiteGrant = model.Websites.GrantEditor!;
+        Assert(websiteGrant.PurposesText == KeyVaultWebsitePurposes.BrowserLogin,
+            "new website grant did not prefill browser_login purpose");
         websiteGrant.Friend = websiteSource.Friends[0];
         websiteGrant.PurposesText = "browser_login";
         Pump(model.Websites.SaveGrantAsync());
@@ -678,14 +686,239 @@ internal static class KeyVaultChecks
             "website account create did not map its category/origin/credentials");
 
         Pump(website.SaveGrantAsync(entry.EntryId, null, 0, new KeyVaultGrantDraft(
-            grant.AgentId, KeyVaultScopeKinds.AnyAuthorizedSession, null, null, ["browser_login"], null, null, null, "https://example.com"),
+            grant.AgentId, KeyVaultScopeKinds.AnyAuthorizedSession, null, null, ["browser_login"], null, null, null, "https://example.com", [Guid.NewGuid()]),
             CancellationToken.None));
-        Assert(savedGrant?.SiteOrigin == "https://example.com",
-            "website grant did not pin the site origin");
+        Assert(savedGrant?.SiteOrigin == "https://example.com" && savedGrant.AllowedReceiverConnectorIds is null,
+            "legacy Hub without KeyVaultDeviceBindings did not keep AllowedReceiverConnectorIds omitted (null)");
+        Assert(!website.SupportsDeviceBindings && PumpResult(website.GetDevicesAsync(CancellationToken.None)).Count == 0,
+            "website source exposed device bindings when KeyVaultDeviceBindings was disabled");
 
         Pump(website.RevokeAccountAsync(entry.EntryId, entry.Version, CancellationToken.None));
         Assert(revokedEntry?.ExpectedVersion == entry.Version,
             "website account revoke did not carry the expected version");
+
+        // Enable Phase 2 KeyVaultDeviceBindings and verify connector discovery, device bindings, usage/audit projection, and empty clearing.
+        var pairedConnectorId = Guid.NewGuid();
+        var pairedInstallationId = Guid.NewGuid();
+        var unpairedConnectorId = Guid.NewGuid();
+        var revokedConnectorId = Guid.NewGuid();
+        var teamId = Guid.NewGuid();
+        var connectorCalls = 0;
+        var v2Grant = grant with
+        {
+            DeviceBindings =
+            [
+                new KeyVaultGrantDeviceView
+                {
+                    ConnectorId = pairedConnectorId,
+                    InstallationId = pairedInstallationId,
+                    DisplayName = "主工作台"
+                }
+            ]
+        };
+        var v2Entry = entry with { Grants = [v2Grant] };
+        var v2Catalog = catalog with { Entries = [v2Entry, generalEntry] };
+        var v2Usage = new PageResult<KeyVaultUsageRecordView>
+        {
+            Items =
+            [
+                new KeyVaultUsageRecordView
+                {
+                    UsageId = Guid.NewGuid(),
+                    EntryId = v2Entry.EntryId,
+                    EntryDisplayName = "工作",
+                    Kind = KeyVaultCredentialKinds.UsernamePassword,
+                    Category = KeyVaultEntryCategories.WebsiteAccount,
+                    SecretVersion = 1,
+                    SiteDomain = "example.com",
+                    SiteOrigin = "https://example.com",
+                    AgentDisplayName = "合成好友",
+                    ConsumerKey = KeyVaultConsumerKeys.ReceiverBrowserLogin,
+                    Purpose = "browser_login",
+                    Status = KeyVaultUsageStatuses.Succeeded,
+                    IsActiveSession = false,
+                    StartedAt = DateTimeOffset.UtcNow,
+                    CompletedAt = DateTimeOffset.UtcNow,
+                    DeviceConnectorId = pairedConnectorId,
+                    DeviceInstallationId = pairedInstallationId,
+                    DeviceDisplayName = "主工作台"
+                }
+            ]
+        };
+        var v2Audit = new PageResult<KeyVaultAccessLogView>
+        {
+            Items =
+            [
+                new KeyVaultAccessLogView
+                {
+                    AuditId = Guid.NewGuid(),
+                    EntryId = v2Entry.EntryId,
+                    EntryDisplayNameSnapshot = "工作",
+                    Category = KeyVaultEntryCategories.WebsiteAccount,
+                    SiteDomainSnapshot = "example.com",
+                    SiteOriginSnapshot = "https://example.com",
+                    Action = KeyVaultAuditActions.GrantSaved,
+                    ActorKind = "user",
+                    FixedSummary = "更新设备绑定",
+                    Status = "succeeded",
+                    OccurredAt = DateTimeOffset.UtcNow,
+                    DeviceConnectorId = pairedConnectorId,
+                    DeviceInstallationId = pairedInstallationId,
+                    DeviceDisplayName = "主工作台"
+                }
+            ]
+        };
+        var v2Admin = SearchChecksProxy.Make<IAdminService>((method, args) => method.Name switch
+        {
+            nameof(IAdminService.GetKeyVaultCatalogAsync) => Task.FromResult(v2Catalog),
+            nameof(IAdminService.GetKeyVaultUsageHistoryAsync) => Task.FromResult(v2Usage),
+            nameof(IAdminService.GetKeyVaultAuditLogsAsync) => Task.FromResult(v2Audit),
+            nameof(IAdminService.GetTeamAgentsAsync) => Task.FromResult(TeamAgentsForTest((Guid)args![0]!)),
+            nameof(IAdminService.GetTeamConnectorsAsync) => Task.FromResult(CountedConnectors()),
+            nameof(IAdminService.SaveKeyVaultGrantAsync) => Task.FromResult(Captured<SaveKeyVaultGrantCommand, KeyVaultEntryView>(args, 1, value => savedGrant = value, v2Entry)),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        AgentsResult TeamAgentsForTest(Guid requestedTeamId)
+        {
+            Assert(requestedTeamId == teamId, "LoadFriendsAsync did not pass teamId to GetTeamAgentsAsync");
+            return new AgentsResult
+            {
+                Agents =
+                [
+                    new AgentAdminView
+                    {
+                        AgentId = grant.AgentId,
+                        TeamId = teamId,
+                        Name = "合成好友",
+                        Role = "friend",
+                        Responsibilities = "合成职责",
+                        Permissions = [],
+                        Archived = false,
+                        Version = 1
+                    },
+                    new AgentAdminView
+                    {
+                        AgentId = Guid.NewGuid(),
+                        TeamId = teamId,
+                        Name = "已归档好友",
+                        Role = "friend",
+                        Responsibilities = "已归档",
+                        Permissions = [],
+                        Archived = true,
+                        Version = 1
+                    }
+                ]
+            };
+        }
+        ConnectorsResult CountedConnectors()
+        {
+            connectorCalls++;
+            return new ConnectorsResult
+            {
+                Connectors =
+                [
+                    new ConnectorView
+                    {
+                        ConnectorId = pairedConnectorId,
+                        AgentId = grant.AgentId,
+                        EntryType = "receiver",
+                        DisplayName = "主工作台",
+                        ReceiverPathKind = "windows",
+                        IsReceiverOnline = true,
+                        ReceiverInstallationId = pairedInstallationId,
+                        ProjectAllowlist = [],
+                        Capabilities = []
+                    },
+                    new ConnectorView
+                    {
+                        ConnectorId = unpairedConnectorId,
+                        AgentId = grant.AgentId,
+                        EntryType = "receiver",
+                        DisplayName = "未配对设备",
+                        ReceiverInstallationId = null,
+                        ProjectAllowlist = [],
+                        Capabilities = []
+                    },
+                    new ConnectorView
+                    {
+                        ConnectorId = revokedConnectorId,
+                        AgentId = grant.AgentId,
+                        EntryType = "receiver",
+                        DisplayName = "已吊销设备",
+                        ReceiverInstallationId = Guid.NewGuid(),
+                        RevokedAt = DateTimeOffset.UtcNow,
+                        ProjectAllowlist = [],
+                        Capabilities = []
+                    },
+                    new ConnectorView
+                    {
+                        ConnectorId = Guid.NewGuid(),
+                        AgentId = grant.AgentId,
+                        EntryType = "mcp",
+                        DisplayName = "非 Receiver 连接器",
+                        ProjectAllowlist = [],
+                        Capabilities = []
+                    }
+                ]
+            };
+        }
+
+        var v2Gateway = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            v2Admin,
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, KeyVault = true, KeyVaultWebsiteAccounts = true, KeyVaultDeviceBindings = true });
+        var v2Source = new GatewayKeyVaultSource(v2Gateway, () => Task.FromResult<Guid?>(teamId));
+        var v2Website = new GatewayKeyVaultWebsiteSource(v2Gateway, () => Task.FromResult<Guid?>(teamId));
+        Assert(v2Website.SupportsDeviceBindings, "website source did not enable device bindings from Hub meta");
+        var v2Groups = PumpResult(v2Website.GetAsync(CancellationToken.None));
+        Assert(v2Groups[0].Accounts[0].Grants is [{ HasDeviceBindings: true }]
+            && v2Groups[0].Accounts[0].Grants![0].DeviceBindings![0].ConnectorId == pairedConnectorId
+            && v2Groups[0].Accounts[0].Grants![0].DeviceBindingsText.Contains("主工作台", StringComparison.Ordinal),
+            "grant device bindings were not mapped on website account grants");
+        var v2Devices = PumpResult(v2Website.GetDevicesAsync(CancellationToken.None));
+        Assert(connectorCalls == 1 && v2Devices.Count == 3
+            && v2Devices.Single(item => item.ConnectorId == pairedConnectorId).CanBind
+            && !v2Devices.Single(item => item.ConnectorId == unpairedConnectorId).CanBind
+            && !v2Devices.Single(item => item.ConnectorId == revokedConnectorId).CanBind,
+            "team receiver connectors were not filtered or paired/revoked status mapped correctly");
+        var v2Friends = PumpResult(v2Website.GetFriendsAsync(CancellationToken.None));
+        Assert(v2Friends.Count == 1 && v2Friends[0].AgentId == grant.AgentId && v2Friends[0].DisplayName == "合成好友",
+            "website source did not load active team agents via GetTeamAgentsAsync");
+        var v2WebsiteUsage = PumpResult(v2Website.GetUsageAsync("https://example.com", null, null, CancellationToken.None));
+        Assert(v2WebsiteUsage.Items.Count == 1 && v2WebsiteUsage.Items[0].HasDevice
+            && v2WebsiteUsage.Items[0].DeviceConnectorId == pairedConnectorId
+            && v2WebsiteUsage.Items[0].DeviceLabel.Contains("主工作台", StringComparison.Ordinal),
+            "website usage record did not map device metadata");
+        var v2Snapshot = PumpResult(v2Source.GetAsync(CancellationToken.None));
+        Assert(v2Snapshot.Friends.Count == 1 && v2Snapshot.Friends[0].AgentId == grant.AgentId,
+            "general Key Vault source did not load active team agents via GetTeamAgentsAsync");
+        Assert(v2Snapshot.Audit.Count == 1
+            && v2Snapshot.Audit[0].SiteLabel == "https://example.com"
+            && v2Snapshot.Audit[0].DeviceLabel.Contains("主工作台", StringComparison.Ordinal),
+            "audit log did not map site snapshot and device metadata");
+
+        savedGrant = null;
+        Pump(v2Website.SaveGrantAsync(v2Entry.EntryId, v2Grant.GrantId, v2Grant.Version, new KeyVaultGrantDraft(
+            grant.AgentId, KeyVaultScopeKinds.AnyAuthorizedSession, null, null, ["browser_login"], null, null, null, "https://example.com", [pairedConnectorId]),
+            CancellationToken.None));
+        Assert(savedGrant?.AllowedReceiverConnectorIds is { Count: 1 } && savedGrant.AllowedReceiverConnectorIds[0] == pairedConnectorId,
+            "website grant save did not pass selected receiver connector IDs when KeyVaultDeviceBindings was enabled");
+
+        savedGrant = null;
+        Pump(v2Website.SaveGrantAsync(v2Entry.EntryId, v2Grant.GrantId, v2Grant.Version, new KeyVaultGrantDraft(
+            grant.AgentId, KeyVaultScopeKinds.AnyAuthorizedSession, null, null, ["browser_login"], null, null, null, "https://example.com", []),
+            CancellationToken.None));
+        Assert(savedGrant?.AllowedReceiverConnectorIds is { Count: 0 },
+            "website grant save did not pass explicit empty array when clearing device bindings");
+
+        savedGrant = null;
+        Pump(v2Source.SaveGrantAsync(generalEntry.EntryId, null, 0, new KeyVaultGrantDraft(
+            grant.AgentId, KeyVaultScopeKinds.Project, grant.ProjectId, null, ["chat"], null, null, null),
+            CancellationToken.None));
+        Assert(savedGrant?.AllowedReceiverConnectorIds is null,
+            "general credential grant save unexpectedly sent receiver device bindings");
     }
 
     private static CommandResult<TResult> Captured<TCommand, TResult>(object?[]? args, int index, Action<TCommand> capture, TResult result)
@@ -852,6 +1085,7 @@ internal static class KeyVaultChecks
 
         var admin = SearchChecksProxy.Make<IAdminService>((method, _) => method.Name switch
         {
+            nameof(IAdminService.GetTeamAgentsAsync) => Task.FromResult(new AgentsResult { Agents = [] }),
             nameof(IAdminService.GetTeamConnectorsAsync) => Task.FromResult(new ConnectorsResult { Connectors = [] }),
             nameof(IAdminService.GetTeamRolesAsync) => Task.FromResult(new TeamRolesResult { Roles = [] }),
             nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult { Teams = [] }),
@@ -1068,13 +1302,422 @@ internal static class KeyVaultChecks
         }
     }
 
+    private static void CheckDeviceBindingsAndUi(string? screenshots)
+    {
+        var friendA = new KeyVaultFriendItem(Guid.NewGuid(), "合成好友 A");
+        var friendB = new KeyVaultFriendItem(Guid.NewGuid(), "合成好友 B");
+        var pairedOnline = Guid.NewGuid();
+        var pairedOffline = Guid.NewGuid();
+        var unpairedId = Guid.NewGuid();
+        var revokedId = Guid.NewGuid();
+        var friendBDevice = Guid.NewGuid();
+        var missingBoundId = Guid.NewGuid();
+        var entryId = Guid.NewGuid();
+
+        IReadOnlyList<KeyVaultDeviceChoiceItem> allChoices =
+        [
+            new(pairedOnline, friendA.AgentId, "工作台-在线 · a1b2c3d4", Guid.NewGuid(), "Windows", IsOnline: true),
+            new(pairedOffline, friendA.AgentId, "笔记本-离线 · b2c3d4e5", Guid.NewGuid(), "Linux / WSL", IsOnline: false),
+            new(unpairedId, friendA.AgentId, "未配对设备 · c3d4e5f6", InstallationId: null, "Windows", IsOnline: true),
+            new(revokedId, friendA.AgentId, "已吊销设备 · d4e5f607", Guid.NewGuid(), "Windows", IsOnline: false, IsRevoked: true),
+            new(friendBDevice, friendB.AgentId, "乙端工作台 · e5f60718", Guid.NewGuid(), "Windows", IsOnline: true)
+        ];
+
+        var editor = new KeyVaultGrantEditor();
+        editor.Reset(entryId, 1, grant: null, [friendA, friendB], "https://example.com", supportsDeviceBindings: false, allChoices);
+        Assert(!editor.ShowDeviceBindings && editor.DeviceRows.Count == 0,
+            "grant editor exposed device rows without device binding capability");
+        editor.Friend = friendA;
+        editor.PurposesText = "browser_login";
+        Assert(editor.TryBuildDraft(out var legacyDraft) && legacyDraft.AllowedReceiverConnectorIds is null,
+            "legacy grant draft did not keep AllowedReceiverConnectorIds null");
+
+        editor.Reset(entryId, 1, grant: null, [friendA, friendB], "https://example.com", supportsDeviceBindings: true, allChoices);
+        Assert(editor.ShowDeviceBindings && editor.ShowsSelectFriendForDevices && editor.DeviceRows.Count == 0,
+            "grant editor did not prompt selecting a friend before showing receiver devices");
+        editor.Friend = friendA;
+        Assert(!editor.ShowsSelectFriendForDevices && editor.DeviceRows.Count == 4
+            && editor.DeviceRows.All(row => row.ConnectorId != friendBDevice),
+            "selecting friend A did not scope device rows strictly to friend A");
+        var unpairedRow = editor.DeviceRows.Single(row => row.ConnectorId == unpairedId);
+        var revokedRow = editor.DeviceRows.Single(row => row.ConnectorId == revokedId);
+        Assert(!unpairedRow.IsSelectable && !revokedRow.IsSelectable,
+            "unpaired or revoked receiver remained selectable");
+        unpairedRow.IsSelected = true;
+        revokedRow.IsSelected = true;
+        Assert(!unpairedRow.IsSelected && !revokedRow.IsSelected,
+            "disabled receiver accepted selection");
+
+        var offlineRow = editor.DeviceRows.Single(row => row.ConnectorId == pairedOffline);
+        offlineRow.IsSelected = true;
+        Assert(editor.SelectedDevicesCount == 1 && !editor.ShowsUnselectedDeviceHint,
+            "paired offline receiver could not be selected");
+
+        editor.Friend = friendB;
+        Assert(editor.DeviceRows.Count == 1 && editor.DeviceRows[0].ConnectorId == friendBDevice,
+            "switching friend did not swap receiver device choices");
+        editor.Friend = friendA;
+        Assert(editor.DeviceRows.Single(row => row.ConnectorId == pairedOffline).IsSelected,
+            "switching back did not restore friend A device selection");
+
+        editor.PurposesText = "browser_login";
+        Assert(editor.TryBuildDraft(out var singleDeviceDraft)
+            && singleDeviceDraft.AllowedReceiverConnectorIds is { Count: 1 }
+            && singleDeviceDraft.AllowedReceiverConnectorIds[0] == pairedOffline,
+            "website grant draft did not capture the checked receiver connector ID");
+
+        editor.DeviceRows.Single(row => row.ConnectorId == pairedOffline).IsSelected = false;
+        Assert(editor.SelectedDevicesCount == 0 && editor.ShowsUnselectedDeviceHint
+            && editor.TryBuildDraft(out var clearedDraft)
+            && clearedDraft.AllowedReceiverConnectorIds is { Count: 0 },
+            "clearing all receivers did not warn and emit explicit empty list");
+
+        var existingGrant = new KeyVaultGrantItem(
+            Guid.NewGuid(), entryId, 3, friendA.AgentId, friendA.DisplayName,
+            KeyVaultGrantScopes.AnyAuthorizedSession, null, null, null, ["browser_login"], null, null,
+            KeyVaultStatuses.Active, null, DateTimeOffset.UtcNow, "https://example.com",
+            [
+                new KeyVaultGrantDeviceItem(pairedOnline, allChoices[0].InstallationId!.Value, "工作台-在线"),
+                new KeyVaultGrantDeviceItem(missingBoundId, Guid.NewGuid(), "失效历史设备")
+            ]);
+        editor.Reset(entryId, 2, existingGrant, [friendA, friendB], "https://example.com", supportsDeviceBindings: true, allChoices);
+        var missingRow = editor.DeviceRows.Single(row => row.ConnectorId == missingBoundId);
+        Assert(editor.DeviceRows.Single(row => row.ConnectorId == pairedOnline).IsSelected
+            && !missingRow.IsSelectable && !missingRow.IsSelected
+            && editor.TryBuildDraft(out var editDraft)
+            && editDraft.AllowedReceiverConnectorIds!.SequenceEqual([pairedOnline]),
+            "editing an existing grant kept a missing bound connector or dropped active bindings");
+
+        var manyChoices = Enumerable.Range(0, KeyVaultContract.MaxDevicesPerGrant + 1)
+            .Select(index => new KeyVaultDeviceChoiceItem(Guid.NewGuid(), friendA.AgentId, $"设备 {index}", Guid.NewGuid(), "Windows", IsOnline: true))
+            .ToArray();
+        editor.Reset(entryId, 2, grant: null, [friendA], "https://example.com", supportsDeviceBindings: true, manyChoices);
+        editor.Friend = friendA;
+        editor.PurposesText = "browser_login";
+        foreach (var row in editor.DeviceRows) row.IsSelected = true;
+        Assert(!editor.TryBuildDraft(out _) && !string.IsNullOrEmpty(editor.Error),
+            "exceeding MaxDevicesPerGrant was not rejected");
+
+        // Verify real WPF UI rendering, SelectedGroup.SiteDomain fix, capability gating, usage/audit device metadata, and narrow Light/Dark themes.
+        var teamId = Guid.NewGuid();
+        var grantId = Guid.NewGuid();
+        var connId = pairedOnline;
+        var connInstId = allChoices[0].InstallationId!.Value;
+        var websiteEntry = new KeyVaultEntryView
+        {
+            EntryId = entryId,
+            Version = 2,
+            SecretVersion = 1,
+            DisplayName = "公司门户",
+            Kind = KeyVaultCredentialKinds.UsernamePassword,
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteDomain = "example.com",
+            SiteOrigin = "https://example.com",
+            AccountLabel = "工作账号",
+            UsernameHint = "w•••@example.com",
+            LastUsedAt = DateTimeOffset.UtcNow,
+            OwnerKind = KeyVaultOwnerKinds.User,
+            AllowedPurposes = ["browser_login"],
+            Status = KeyVaultEntryStatuses.Active,
+            SecretHealth = KeyVaultSecretHealthStates.Ok,
+            HasSecret = true,
+            HasUsername = true,
+            HasPassword = true,
+            SecretHint = "••••",
+            Consumable = true,
+            ConsumptionStatus = KeyVaultConsumptionStatuses.Supported,
+            SupportedConsumers = [KeyVaultConsumerKeys.ReceiverBrowserLogin],
+            ActiveLeaseCount = 0,
+            Grants =
+            [
+                new KeyVaultGrantView
+                {
+                    GrantId = grantId,
+                    EntryId = entryId,
+                    Version = 3,
+                    AgentId = friendA.AgentId,
+                    AgentDisplayName = friendA.DisplayName,
+                    ScopeKind = KeyVaultScopeKinds.AnyAuthorizedSession,
+                    AllowedPurposes = ["browser_login"],
+                    ConsumerKey = KeyVaultConsumerKeys.ReceiverBrowserLogin,
+                    SiteOrigin = "https://example.com",
+                    Status = KeyVaultGrantStatuses.Active,
+                    DeviceBindings =
+                    [
+                        new KeyVaultGrantDeviceView
+                        {
+                            ConnectorId = connId,
+                            InstallationId = connInstId,
+                            DisplayName = "工作台-在线"
+                        }
+                    ],
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    UpdatedAt = DateTimeOffset.UtcNow
+                }
+            ],
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        var catalog = new KeyVaultCatalogView
+        {
+            Consumers = [],
+            Entries = [websiteEntry],
+            ActiveSessions = [],
+            WebsiteDomains =
+            [
+                new KeyVaultWebsiteDomainGroupView
+                {
+                    SiteDomain = "example.com",
+                    Origins = ["https://example.com"],
+                    TotalAccounts = 1,
+                    ActiveAccounts = 1,
+                    PendingApprovalAccounts = 0,
+                    RevokedAccounts = 0,
+                    GrantedFriendsCount = 1,
+                    ActiveLeaseCount = 0,
+                    EntryIds = [entryId],
+                    LatestUpdatedAt = DateTimeOffset.UtcNow,
+                    LatestUsedAt = DateTimeOffset.UtcNow
+                }
+            ]
+        };
+        var usagePage = new PageResult<KeyVaultUsageRecordView>
+        {
+            Items =
+            [
+                new KeyVaultUsageRecordView
+                {
+                    UsageId = Guid.NewGuid(),
+                    EntryId = entryId,
+                    EntryDisplayName = "工作账号",
+                    Kind = KeyVaultCredentialKinds.UsernamePassword,
+                    Category = KeyVaultEntryCategories.WebsiteAccount,
+                    SecretVersion = 1,
+                    SiteDomain = "example.com",
+                    SiteOrigin = "https://example.com",
+                    AgentDisplayName = friendA.DisplayName,
+                    ConsumerKey = KeyVaultConsumerKeys.ReceiverBrowserLogin,
+                    Purpose = "browser_login",
+                    Status = KeyVaultUsageStatuses.Succeeded,
+                    IsActiveSession = false,
+                    StartedAt = DateTimeOffset.UtcNow,
+                    CompletedAt = DateTimeOffset.UtcNow,
+                    DeviceConnectorId = connId,
+                    DeviceInstallationId = connInstId,
+                    DeviceDisplayName = "工作台-在线"
+                }
+            ]
+        };
+        var auditPage = new PageResult<KeyVaultAccessLogView>
+        {
+            Items =
+            [
+                new KeyVaultAccessLogView
+                {
+                    AuditId = Guid.NewGuid(),
+                    EntryId = entryId,
+                    EntryDisplayNameSnapshot = "工作账号",
+                    Category = KeyVaultEntryCategories.WebsiteAccount,
+                    SiteDomainSnapshot = "example.com",
+                    SiteOriginSnapshot = "https://example.com",
+                    Action = KeyVaultAuditActions.GrantSaved,
+                    ActorKind = "user",
+                    FixedSummary = "已授权指定设备自动登录",
+                    Status = "succeeded",
+                    OccurredAt = DateTimeOffset.UtcNow,
+                    DeviceConnectorId = connId,
+                    DeviceInstallationId = connInstId,
+                    DeviceDisplayName = "工作台-在线"
+                }
+            ]
+        };
+        var admin = SearchChecksProxy.Make<IAdminService>((method, args) => method.Name switch
+        {
+            nameof(IAdminService.GetTeamAgentsAsync) => Task.FromResult(
+                (Guid)args![0]! == teamId
+                    ? new AgentsResult
+                    {
+                        Agents =
+                        [
+                            new AgentAdminView
+                            {
+                                AgentId = friendA.AgentId,
+                                TeamId = teamId,
+                                Name = friendA.DisplayName,
+                                Role = "friend",
+                                Responsibilities = "合成职责",
+                                Permissions = [],
+                                Archived = false,
+                                Version = 1
+                            },
+                            new AgentAdminView
+                            {
+                                AgentId = Guid.NewGuid(),
+                                TeamId = teamId,
+                                Name = "已归档成员",
+                                Role = "friend",
+                                Responsibilities = "已归档",
+                                Permissions = [],
+                                Archived = true,
+                                Version = 1
+                            }
+                        ]
+                    }
+                    : throw new InvalidOperationException("Unexpected team_id in GetTeamAgentsAsync")),
+            nameof(IAdminService.GetTeamConnectorsAsync) => Task.FromResult(new ConnectorsResult
+            {
+                Connectors =
+                [
+                    new ConnectorView
+                    {
+                        ConnectorId = connId,
+                        AgentId = friendA.AgentId,
+                        EntryType = "receiver",
+                        DisplayName = "工作台-在线",
+                        ReceiverPathKind = "windows",
+                        IsReceiverOnline = true,
+                        ReceiverInstallationId = connInstId,
+                        ProjectAllowlist = [],
+                        Capabilities = []
+                    },
+                    new ConnectorView
+                    {
+                        ConnectorId = unpairedId,
+                        AgentId = friendA.AgentId,
+                        EntryType = "receiver",
+                        DisplayName = "未配对设备",
+                        ReceiverInstallationId = null,
+                        ProjectAllowlist = [],
+                        Capabilities = []
+                    }
+                ]
+            }),
+            nameof(IAdminService.GetTeamRolesAsync) => Task.FromResult(new TeamRolesResult { Roles = [] }),
+            nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult
+            {
+                Teams = [new TeamView { TeamId = teamId, Name = "合成团队", CreatedAt = DateTimeOffset.UtcNow }]
+            }),
+            nameof(IAdminService.GetKeyVaultCatalogAsync) => Task.FromResult(catalog),
+            nameof(IAdminService.GetKeyVaultUsageHistoryAsync) => Task.FromResult(usagePage),
+            nameof(IAdminService.GetKeyVaultAuditLogsAsync) => Task.FromResult(auditPage),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var queries = SearchChecksProxy.Make<IQueryService>((method, _) => method.Name switch
+        {
+            nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new HarnessHub.Contracts.Queries.ProjectsResult { Projects = [] }),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var clientDir = Path.Combine(Path.GetTempPath(), "HarnessHub-kv-devices-" + Guid.NewGuid().ToString("N"));
+        var shell = new MainWindowViewModel(
+            new KeyVaultSettingsInfo(),
+            queries,
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            admin,
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            new AvatarStore(clientDir),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = false, EventStream = true, KeyVault = true, KeyVaultWebsiteAccounts = true, KeyVaultDeviceBindings = true });
+        shell.Settings.IsReducedMotion = true;
+        var settings = shell.AllSettings;
+        var keyVault = settings.KeyVault!;
+        settings.Category = SettingsCategory.KeyVaultWebsite;
+
+        var window = new AllSettingsWindow(shell, _ => { }) { Width = 860, Height = 680, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            WaitFor(() => keyVault.Websites.Groups.Count == 1
+                && keyVault.Websites.SelectedAccount is { Grants.Count: 1 }
+                && keyVault.Websites.Friends.Count == 1
+                && keyVault.Websites.Devices.Count == 2
+                && keyVault.Websites.Usage.Count == 1,
+                "website device bindings initial load");
+            var panel = (KeyVaultView)window.FindName("KeyVaultPanel");
+            WaitStable(panel);
+            var websiteView = Descendants<WebsiteAccountsView>(panel).First(view => view.IsVisible);
+            foreach (var expander in Descendants<Expander>(websiteView)) expander.IsExpanded = true;
+            WaitStable(panel);
+            Assert(HasVisibleText(websiteView, "example.com")
+                && !HasVisibleText(websiteView, keyVault.Websites.Groups[0].Accounts[0].Grants![0].AgentId.ToString())
+                && !HasVisibleText(websiteView, "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。"),
+                "SelectedGroup.SiteDomain or LoginNotConnected visibility gate was wrong in WebsiteAccountsView");
+            Assert(Descendants<TextBlock>(websiteView).Any(tb => tb.IsVisible && tb.Text.StartsWith("允许设备：", StringComparison.Ordinal) && tb.Text.Contains("工作台-在线", StringComparison.Ordinal))
+                && Descendants<TextBlock>(websiteView).Any(tb => tb.IsVisible && tb.Text.StartsWith("设备：", StringComparison.Ordinal) && tb.Text.Contains("工作台-在线", StringComparison.Ordinal)),
+                "grant/usage device binding label was not rendered in WebsiteAccountsView");
+
+            // Open inline GrantEditor and verify device switches + narrow Light/Dark visual rendering.
+            keyVault.Websites.EditGrantCommand.Execute(keyVault.Websites.SelectedAccount!.Grants![0]);
+            WaitFor(() => keyVault.Websites.IsGrantEditorOpen && keyVault.Websites.GrantEditor is { ShowDeviceBindings: true, DeviceRows.Count: 2 },
+                "website grant editor with receiver devices");
+            WaitFor(() => Descendants<Button>(websiteView).FirstOrDefault(b => ReferenceEquals(b.Command, keyVault.Websites.SaveGrantCommand)) is { IsEnabled: true },
+                "website grant save button enabled after editor opened");
+            window.Width = 560;
+            WaitStable(panel);
+            if (window.FindName("ContentScroll") is ScrollViewer scroll) scroll.ScrollToEnd();
+            Drain();
+            Assert(panel.TranslatePoint(new Point(panel.ActualWidth, 0), window).X <= window.ActualWidth + 0.5,
+                "WebsiteAccountsView device binding grant editor overflowed 560px narrow settings window");
+            Save(window, screenshots, "key-vault-website-devices-light.png");
+            WithPalette("Dark", () =>
+            {
+                WaitStable(panel);
+                Save(window, screenshots, "key-vault-website-devices-dark.png");
+            });
+
+            // Open WebsiteAccountEditorWindow while KeyVaultDeviceBindings=true and confirm obsolete LoginNotConnected caption stays hidden.
+            keyVault.Websites.CancelGrantCommand.Execute(null);
+            WaitFor(() => !keyVault.Websites.IsGrantEditorOpen, "website grant editor closed");
+            var editGrantButton = Descendants<Button>(websiteView).First(b => ReferenceEquals(b.Command, keyVault.Websites.EditGrantCommand) && b.IsVisible && b.IsEnabled);
+            ((IInvokeProvider)new ButtonAutomationPeer(editGrantButton).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => keyVault.Websites.IsGrantEditorOpen && keyVault.Websites.GrantEditor is { DeviceRows.Count: 2 },
+                "website grant editor reopened via UIA");
+            var deviceCheckBox = Descendants<CheckBox>(websiteView).First(c => c.IsVisible && c.IsEnabled && c.DataContext is KeyVaultDeviceSelectionRow);
+            ((IToggleProvider)new CheckBoxAutomationPeer(deviceCheckBox).GetPattern(PatternInterface.Toggle)!).Toggle();
+            WaitFor(() => Descendants<Button>(websiteView).FirstOrDefault(b => ReferenceEquals(b.Command, keyVault.Websites.SaveGrantCommand)) is { IsEnabled: true },
+                "website grant save button remained enabled after reopening and toggling device");
+            keyVault.Websites.CancelGrantCommand.Execute(null);
+            keyVault.Websites.NewAccountCommand.Execute(null);
+            WaitFor(() => keyVault.Websites.IsAccountEditorOpen, "website account editor open");
+            var editorDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
+            WaitStable(editorDialog);
+            Assert(!HasVisibleText(editorDialog, "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。"),
+                "WebsiteAccountEditorWindow kept obsolete LoginNotConnected note when KeyVaultDeviceBindings was enabled");
+            editorDialog.Close();
+            Drain();
+
+            // Flip KeyVaultDeviceBindings off on the same connection and confirm compatibility fallback restores LoginNotConnected and clears Devices.
+            SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: true, deviceBindings: false);
+            settings.OnConnectionChanged();
+            WaitFor(() => !keyVault.Websites.SupportsDeviceBindings
+                && keyVault.Websites.ShowsLoginNotConnected
+                && keyVault.Websites.Devices.Count == 0
+                && keyVault.Websites.Groups.Count == 1,
+                "KeyVaultDeviceBindings downgrade refresh");
+            WaitStable(panel);
+            Assert(HasVisibleText(websiteView, "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。"),
+                "LoginNotConnected caption did not return when KeyVaultDeviceBindings became unsupported");
+
+            // Check general credentials view UsageHistory/AuditLog expanders render SiteDeviceSummary without binding errors.
+            settings.Category = SettingsCategory.KeyVaultCredentials;
+            WaitFor(() => keyVault.ShowCredentialsSection && keyVault.Usage.Count == 1 && keyVault.Audit.Count == 1,
+                "KeyVault credentials history load");
+            foreach (var expander in Descendants<Expander>(panel)) expander.IsExpanded = true;
+            WaitStable(panel);
+            Assert(Descendants<TextBlock>(panel).Any(tb => tb.IsVisible && tb.Text.Contains("https://example.com", StringComparison.Ordinal) && tb.Text.Contains("工作台-在线", StringComparison.Ordinal)),
+                "KeyVaultView Usage/Audit did not show site origin and device summary");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     private static void ScrollSettingsToTop(Window window)
     {
         if (window.FindName("ContentScroll") is ScrollViewer scroll) scroll.ScrollToTop();
         Drain();
     }
 
-    private static void SetKeyVaultCapability(ServiceGateway gateway, bool keyVault, bool website)
+    private static void SetKeyVaultCapability(ServiceGateway gateway, bool keyVault, bool website, bool deviceBindings = false)
     {
         var field = typeof(ServiceGateway).GetField("fixedEntries", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("ServiceGateway.fixedEntries was not found");
@@ -1085,7 +1728,8 @@ internal static class KeyVaultChecks
             A2a = false,
             EventStream = true,
             KeyVault = keyVault,
-            KeyVaultWebsiteAccounts = website
+            KeyVaultWebsiteAccounts = website,
+            KeyVaultDeviceBindings = deviceBindings
         });
     }
 
@@ -1182,6 +1826,7 @@ internal static class KeyVaultChecks
     {
         public bool IsSupported => Supported;
         public bool Supported { get; set; } = true;
+        public bool SupportsDeviceBindings { get; set; } = true;
         public long Generation { get; set; } = 1;
         public object ScopeIdentity { get; set; } = new();
         public TaskCompletionSource<bool>? GetGate { get; set; }
@@ -1195,6 +1840,7 @@ internal static class KeyVaultChecks
         public List<KeyVaultGrantDraft> SavedGrants { get; } = [];
         public List<KeyVaultGrantItem> RevokedGrants { get; } = [];
         public IReadOnlyList<KeyVaultFriendItem> Friends { get; set; } = [new(Guid.NewGuid(), "合成好友")];
+        public IReadOnlyList<KeyVaultDeviceChoiceItem> Devices { get; set; } = [];
         public async Task<IReadOnlyList<KeyVaultWebsiteGroup>> GetAsync(CancellationToken cancellationToken)
         {
             var gate = GetGate;
@@ -1222,6 +1868,9 @@ internal static class KeyVaultChecks
 
         public Task<IReadOnlyList<KeyVaultFriendItem>> GetFriendsAsync(CancellationToken cancellationToken) =>
             Task.FromResult(Friends);
+
+        public Task<IReadOnlyList<KeyVaultDeviceChoiceItem>> GetDevicesAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(Devices);
 
         public Task SaveGrantAsync(Guid entryId, Guid? grantId, int expectedVersion, KeyVaultGrantDraft draft, CancellationToken cancellationToken)
         {
