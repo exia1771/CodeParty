@@ -1,4 +1,5 @@
 using HarnessHub.Client.ViewModels.Branches;
+using HarnessHub.Contracts.Errors;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -12,6 +13,10 @@ public sealed partial class MainWindowViewModel
 {
     private const int RailBranchReadConcurrency = 4;
     private int railBranchSerial;
+    private int openRailBranchSerial;
+    private long railBranchNavigationSerial;
+    private CancellationTokenSource? railBranchTipCts;
+    private GroupViewModel? railBranchTipGroup;
 
     /// <summary>Reads branch lists for conversations that are not open (called when the rail expands or the list changes).</summary>
     public async Task RefreshRailBranchesAsync()
@@ -49,13 +54,131 @@ public sealed partial class MainWindowViewModel
         })).ConfigureAwait(true);
     }
 
-    /// <summary>Click on a branch row: open its conversation and show that branch.</summary>
-    public void OpenRailBranch(GroupViewModel group, ConversationBranchItemViewModel item) =>
-        _ = WithRailBranchesAsync(group, branches =>
+    internal long RailBranchNavigationSerial => railBranchNavigationSerial;
+    internal int OpenRailBranchSerial => openRailBranchSerial;
+    internal bool HasDormantConnection(GroupViewModel group) => dormant.ContainsKey(group);
+
+    internal void InvalidateRailBranchNavigation() => railBranchNavigationSerial++;
+
+    /// <summary>Loads the hovered conversation's branches without blocking hover open.</summary>
+    public void PrepareRailBranchTip(GroupViewModel group)
+    {
+        if (!ReferenceEquals(railBranchTipGroup, group)) CancelRailBranchTip();
+
+        if (!gateway.SupportsConversationBranches || group.Branches is { IsSupported: false })
         {
+            group.MarkRailBranchTipUnsupported();
+            return;
+        }
+
+        var isLive = !dormant.ContainsKey(group);
+        if (group.ProjectId is not { } projectId || !group.NeedsRailBranchTipRead(DateTimeOffset.UtcNow, isLive))
+        {
+            return;
+        }
+
+        CancelRailBranchTip();
+        var cts = new CancellationTokenSource();
+        railBranchTipCts = cts;
+        railBranchTipGroup = group;
+        var version = group.BeginRailBranchTipRead();
+        var generation = gateway.Generation;
+        _ = ReadRailBranchTipAsync(group, projectId, version, generation, cts);
+    }
+
+    /// <summary>Cancels any in-flight hover card branch read when leaving the avatar, switching avatars, or shutting down.</summary>
+    public void CancelRailBranchTip(GroupViewModel? group = null)
+    {
+        if (group is not null && !ReferenceEquals(railBranchTipGroup, group)) return;
+        if (railBranchTipCts is { } cts)
+        {
+            railBranchTipCts = null;
+            cts.Cancel();
+            cts.Dispose();
+        }
+        if (railBranchTipGroup is { } activeGroup)
+        {
+            railBranchTipGroup = null;
+            activeGroup.CancelRailBranchTipRead();
+        }
+    }
+
+    private async Task ReadRailBranchTipAsync(GroupViewModel group, Guid projectId, int version, long generation, CancellationTokenSource cts)
+    {
+        var token = cts.Token;
+        try
+        {
+            var view = await gateway.QueryAsync((queries, queryToken) => queries.GetConversationBranchesAsync(projectId, queryToken), token)
+                .ConfigureAwait(true);
+            if (token.IsCancellationRequested || generation != gateway.Generation || isShuttingDown)
+            {
+                group.CancelRailBranchTipRead(version);
+                return;
+            }
+            group.CompleteRailBranchTipRead(view, version, DateTimeOffset.UtcNow);
+        }
+        catch (OperationCanceledException)
+        {
+            group.CancelRailBranchTipRead(version);
+        }
+        catch (Exception exception) when (IsUnsupportedBranchesException(exception))
+        {
+            if (token.IsCancellationRequested || generation != gateway.Generation || isShuttingDown)
+            {
+                group.CancelRailBranchTipRead(version);
+                return;
+            }
+            group.MarkRailBranchTipUnsupported(version);
+        }
+        catch (Exception)
+        {
+            if (token.IsCancellationRequested || generation != gateway.Generation || isShuttingDown)
+            {
+                group.CancelRailBranchTipRead(version);
+                return;
+            }
+            group.FailRailBranchTipRead(version);
+        }
+        finally
+        {
+            if (ReferenceEquals(railBranchTipCts, cts))
+            {
+                railBranchTipCts = null;
+                railBranchTipGroup = null;
+                cts.Dispose();
+            }
+        }
+    }
+
+    private static bool IsUnsupportedBranchesException(Exception exception) =>
+        exception is NotSupportedException
+            or HarnessHubBusinessException { Code: BusinessErrorCodes.UnsupportedCapability or BusinessErrorCodes.UnsupportedContractVersion };
+
+    /// <summary>Click on a branch row: open its conversation and show that branch.</summary>
+    public void OpenRailBranch(GroupViewModel group, ConversationBranchItemViewModel item)
+    {
+        if (!gateway.SupportsConversationBranches || group.IsRailTipBranchesUnsupported || group.Branches is { IsSupported: false })
+        {
+            return;
+        }
+
+        var serial = ++openRailBranchSerial;
+        _ = WithRailBranchesAsync(group, async (branches, expectedNavigation, expectedGeneration) =>
+        {
+            // Dormant conversations keep their pre-suspend IsListLoaded cache; refresh if the hover card found a newer branch.
+            if (branches.Branches.All(row => row.BranchId != item.BranchId))
+            {
+                var expectedViewSerial = branches.ViewSelectionSerial;
+                await branches.RefreshAsync().ConfigureAwait(true);
+                if (!IsRailBranchActionCurrent(group, branches, expectedNavigation, expectedGeneration, serial)
+                    || branches.ViewSelectionSerial != expectedViewSerial)
+                {
+                    return;
+                }
+            }
             branches.ViewFromRail(item);
-            return Task.CompletedTask;
-        });
+        }, serial);
+    }
 
     /// <summary>Row pop-out button / menu: the branch in its own window (CB-C2).</summary>
     public void OpenRailBranchWindow(GroupViewModel group, ConversationBranchItemViewModel item) => OpenBranchWindow(group, item.BranchId);
@@ -96,23 +219,69 @@ public sealed partial class MainWindowViewModel
         });
 
     /// <summary>Opens the conversation if needed and runs <paramref name="action"/> once its branch list is read (gives up after ~6 s).</summary>
-    internal async Task WithRailBranchesAsync(GroupViewModel group, Func<ConversationBranchesViewModel, Task> action)
+    internal Task WithRailBranchesAsync(GroupViewModel group, Func<ConversationBranchesViewModel, Task> action) =>
+        WithRailBranchesAsync(group, (branches, _, _) => action(branches), expectedActionSerial: null);
+
+    private async Task WithRailBranchesAsync(
+        GroupViewModel group,
+        Func<ConversationBranchesViewModel, long, long, Task> action,
+        int? expectedActionSerial)
     {
+        if (!gateway.SupportsConversationBranches || group.IsRailTipBranchesUnsupported || group.Branches is { IsSupported: false })
+        {
+            return;
+        }
+
+        InvalidateRailBranchNavigation();
         if (!ReferenceEquals(SelectedGroup, group)) OpenConversation(group);
+        var expectedNavigation = railBranchNavigationSerial;
+        var expectedGeneration = gateway.Generation;
+
         for (var attempt = 0; attempt < 120; attempt++)
         {
-            if (!ReferenceEquals(SelectedGroup, group)) return; // the user moved on
+            if (!IsRailBranchActionCurrent(group, branches: null, expectedNavigation, expectedGeneration, expectedActionSerial))
+            {
+                return;
+            }
             if (group.Branches is { } branches)
             {
+                if (!branches.IsSupported) return;
                 await branches.EnsureListAsync().ConfigureAwait(true);
+                if (!IsRailBranchActionCurrent(group, branches, expectedNavigation, expectedGeneration, expectedActionSerial))
+                {
+                    return;
+                }
                 if (branches.IsListLoaded)
                 {
-                    await action(branches).ConfigureAwait(true);
+                    await action(branches, expectedNavigation, expectedGeneration).ConfigureAwait(true);
+                    if (!IsRailBranchActionCurrent(group, branches, expectedNavigation, expectedGeneration, expectedActionSerial))
+                    {
+                        return;
+                    }
                     group.RaiseRailBranches();
                     return;
                 }
             }
             await Task.Delay(50).ConfigureAwait(true);
+            if (!IsRailBranchActionCurrent(group, branches: null, expectedNavigation, expectedGeneration, expectedActionSerial))
+            {
+                return;
+            }
         }
     }
+
+    private bool IsRailBranchActionCurrent(
+        GroupViewModel group,
+        ConversationBranchesViewModel? branches,
+        long expectedNavigation,
+        long expectedGeneration,
+        int? expectedActionSerial) =>
+        !isShuttingDown
+        && gateway.SupportsConversationBranches
+        && !group.IsRailTipBranchesUnsupported
+        && ReferenceEquals(SelectedGroup, group)
+        && railBranchNavigationSerial == expectedNavigation
+        && gateway.Generation == expectedGeneration
+        && (expectedActionSerial is not { } serial || serial == openRailBranchSerial)
+        && (branches is null || (ReferenceEquals(group.Branches, branches) && branches.IsSupported));
 }

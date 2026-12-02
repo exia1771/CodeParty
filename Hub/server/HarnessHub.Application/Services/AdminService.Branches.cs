@@ -25,7 +25,7 @@ public sealed partial class AdminService
                 throw Fail.Validation($"A conversation may hold at most {ConversationBranchLimits.BranchesPerConversation} branches.", "branches");
             var branch = ConversationBranch.Create(Guid.NewGuid(), projectId, (ordinals.Count == 0 ? 0 : ordinals.Max()) + 1,
                 title, context.Principal.PrincipalId, context.Now);
-            if (!command.CreateOnly && project.HasActiveBranch) RequireRoutesCanFollow(context, project);
+            if (!command.CreateOnly && project.HasActiveBranch) RequireRoutesCanFollow(context, project, branch);
             context.Session.Add(branch);
             if (command.CreateOnly) EmitBranchUpdated(context, branch);
             if (command.CreateOnly && project.HasActiveBranch)
@@ -49,7 +49,7 @@ public sealed partial class AdminService
                 ?? throw Fail.NotFound("Branch");
             if (branch.BranchId == project.ActiveBranchId)
                 throw Fail.InvalidTransition("The branch is already active.");
-            RequireRoutesCanFollow(context, project);
+            RequireRoutesCanFollow(context, project, branch);
             branch.Activate(context.Now);
             return await ActivateBranchAsync(context, project, branch, created: false, cancellationToken);
         }, cancellationToken: cancellationToken);
@@ -128,6 +128,23 @@ public sealed partial class AdminService
             else WorkspaceBindings.RequireCanRequest(context, member, allowOffline: true);
         }
         branch.SetWorkspacePath(path);
+        if (project.IsDirect && !project.ReceiversLocked && !project.IsTaskConversation && path is not null)
+        {
+            foreach (var member in AutomaticRoutes(context, project))
+            {
+                if (member.ParticipationConnectorId is not { } directConnectorId) continue;
+                var connector = context.Session.Query<Connector>()
+                    .SingleOrDefault(item => item.Id == directConnectorId && item.RevokedAt == null);
+                var endpoint = connector is null ? null : ReceiverEndpointProfiles.Find(context.Session, directConnectorId);
+                var compatible = connector is not null && (endpoint is null
+                    ? WorkspaceBindings.IsAbsolutePath(path) &&
+                      (connector.LocalWorkspaceRoot is null || WorkspaceBindings.MatchesEndpointRoots(path, connector, null))
+                    : WorkspaceBindings.MatchesPathKind(path, endpoint.PathKind) &&
+                      WorkspaceBindings.MatchesEndpointRoots(path, connector, endpoint));
+                if (compatible)
+                    MemberConnectorWorkspaces.Upsert(context.Session, member, directConnectorId, branch.BranchId, path, context.Now);
+            }
+        }
         foreach (var (member, route) in openRoutes)
         {
             if (member.ReceiverRoutingAutomatic &&
@@ -137,8 +154,9 @@ public sealed partial class AdminService
                 continue;
             }
             var inheritedPath = WorkspaceBindings.DesiredPath(member, project);
-            if (route is BranchSession extra) RequestExtraBranchSession(context, member, extra, inheritedPath, BranchSessionModes.Fresh, branchWorkspace: path);
-            else WorkspaceBindings.Request(context, member, inheritedPath);
+            var branchOverride = WorkspaceBindings.BranchOverridePath(context.Session, member, project, branch.BranchId);
+            if (route is BranchSession extra) RequestExtraBranchSession(context, member, extra, inheritedPath, BranchSessionModes.Fresh, branchWorkspace: branchOverride);
+            else WorkspaceBindings.Request(context, member, inheritedPath, branchWorkspace: branchOverride, explicitBranchWorkspace: true);
         }
         return true;
     }
@@ -176,9 +194,18 @@ public sealed partial class AdminService
             var project = LoadBranchProject(context, projectId);
             var branch = context.Session.Query<ConversationBranch>().SingleOrDefault(item => item.ProjectId == projectId &&
                 item.BranchId == branchId && item.DeletedAt == null) ?? throw Fail.NotFound("Branch");
-            var automatic = context.Session.Query<ProjectMember>()
-                .Where(member => member.ProjectId == projectId && member.ReceiverRoutingAutomatic).ToList();
-            ConversationReceivers.PrepareDelivery(context, project, branch, automatic.Select(member => member.AgentId).ToArray());
+            var deliveryTargets = context.Session.Query<ProjectMember>()
+                .Where(member => member.ProjectId == projectId &&
+                    (member.ReceiverRoutingAutomatic || member.ParticipationConnectorId != null))
+                .ToList()
+                .Where(member => member.ReceiverRoutingAutomatic ||
+                    (member.ScopeBranchId is { } scope ? scope == branchId :
+                        branchId == BranchSessions.BaseBranch(member, project) ||
+                        branchId == project.ActiveBranchId ||
+                        BranchSessions.Supports(context.Session, member)))
+                .Select(member => member.AgentId)
+                .ToArray();
+            ConversationReceivers.PrepareDelivery(context, project, branch, deliveryTargets);
             await context.Session.SaveChangesAsync(cancellationToken);
             var routes = AutomaticRoutes(context, project)
                 .Where(member => member.ScopeBranchId is { } scope ? scope == branchId :
@@ -214,9 +241,11 @@ public sealed partial class AdminService
                     else row.Reconnect(member.ParticipationConnectorId!.Value);
                     route = row;
                 }
-                route.RequestSession(Guid.NewGuid(), WorkspaceBindings.DesiredPath(member, project), cutoff,
+                var baseWorkspace = WorkspaceBindings.DesiredPath(member, project);
+                var branchOverride = WorkspaceBindings.BranchOverridePath(context.Session, member, project, branchId);
+                route.RequestSession(Guid.NewGuid(), baseWorkspace, cutoff,
                     branchId, BranchSessionModes.Fresh, BranchPermissionPolicies.SelectedMode(context.Session, branchId, member.MembershipId),
-                    branchWorkspace: branch.WorkspacePath);
+                    branchWorkspace: branchOverride);
                 route.TouchSession(context.Now);
                 ReceiverWorkRules.Clear(context.Session, projectId, member.MembershipId, branchId);
                 SessionTasks.Interrupt(context.Session, projectId, member.MembershipId, branchId, context.Now);
@@ -247,12 +276,12 @@ public sealed partial class AdminService
                     new Dictionary<string, object?> { ["active_branch_id"] = project.ActiveBranchId,
                         ["branch_revision"] = project.BranchRevision, ["latest_version"] = branch.Version });
             var deletingActive = branch.BranchId == project.ActiveBranchId;
-            if (deletingActive) RequireRoutesCanFollow(context, project);
             var replacement = deletingActive
                 ? context.Session.Query<ConversationBranch>()
                     .Where(item => item.ProjectId == projectId && item.BranchId != branchId && item.DeletedAt == null)
                     .ToList().OrderByDescending(item => item.LastActiveAt).ThenByDescending(item => item.Ordinal).FirstOrDefault()
                 : null;
+            if (deletingActive) RequireRoutesCanFollow(context, project, replacement);
             branch.Delete(context.Now);
             foreach (var clone in context.Session.Query<FriendCloneState>()
                          .Where(item => item.ProjectId == projectId && item.BranchId == branchId &&
@@ -299,14 +328,18 @@ public sealed partial class AdminService
             .ToList().OrderBy(member => member.AgentId).ToList();
 
     /// <summary>§5.2: all-or-nothing; any route that cannot follow rejects the whole change before anything is written.</summary>
-    private static void RequireRoutesCanFollow(CommandContext context, Project project)
+    private static void RequireRoutesCanFollow(CommandContext context, Project project, ConversationBranch? targetBranch = null)
     {
         var routes = AutomaticRoutes(context, project).Where(route => route.ScopeBranchId is null).ToList();
         var agentIds = routes.Select(route => route.AgentId).ToArray();
         var archived = context.Session.Query<Agent>().Where(agent => agentIds.Contains(agent.Id) && agent.Archived)
             .Select(agent => agent.Id).ToHashSet();
         foreach (var route in routes.Where(route => !route.ReceiverRoutingAutomatic && !archived.Contains(route.AgentId) && !BranchSessions.Supports(context.Session, route)))
+        {
             ConversationBranches.RequireCanSwitch(context, route);
+            if (targetBranch is not null)
+                MemberConnectorWorkspaces.RequireBranchDeliveryReady(context.Session, project, route, targetBranch);
+        }
     }
 
     /// <summary>§5.3: one branch-bound generation per automatic route, then one branch_changed event for the desktop.</summary>
@@ -327,8 +360,10 @@ public sealed partial class AdminService
         foreach (var route in routes.Where(route => !route.ReceiverRoutingAutomatic && !independent.Contains(route)))
         {
             // An offline route's unanswered request is superseded; the receiver only applies the newest generation.
-            route.RequestSession(Guid.NewGuid(), WorkspaceBindings.DesiredPath(route, project), cutoff, branch.BranchId, mode,
-                BranchPermissionPolicies.SelectedMode(context.Session, branch.BranchId, route.MembershipId), branchWorkspace: branch.WorkspacePath);
+            var basePath = WorkspaceBindings.DesiredPath(route, project);
+            var branchOverride = WorkspaceBindings.BranchOverridePath(context.Session, route, project, branch.BranchId);
+            route.RequestSession(Guid.NewGuid(), basePath, cutoff, branch.BranchId, mode,
+                BranchPermissionPolicies.SelectedMode(context.Session, branch.BranchId, route.MembershipId), branchWorkspace: branchOverride);
             context.Session.Query<ReceiverReport>()
                 .SingleOrDefault(item => item.ProjectId == project.Id && item.MembershipId == route.MembershipId)
                 ?.ClearRuntime();

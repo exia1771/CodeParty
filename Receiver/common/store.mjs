@@ -15,7 +15,7 @@ const TERMINAL = new Set(['completed', 'failed', 'unknown', 'skipped', 'supersed
 const PARKED_LIMIT = 8;
 
 function emptyState() {
-  return { version: STATE_VERSION, installationId: null, hubInstanceId: null, bindings: {}, cursors: {}, events: {}, queue: [], parked: {} };
+  return { version: STATE_VERSION, installationId: null, hubInstanceId: null, bindings: {}, cursors: {}, events: {}, queue: [], parked: {}, reboundProjects: {} };
 }
 
 export class Store {
@@ -52,6 +52,9 @@ export class Store {
       const error = new Error(`Unsupported connector state in ${file}.`);
       error.code = 'STATE_UNSUPPORTED';
       throw error;
+    }
+    if (state.reboundProjects === undefined || typeof state.reboundProjects !== 'object' || state.reboundProjects === null) {
+      state.reboundProjects = {};
     }
     return new Store(dir, state);
   }
@@ -126,6 +129,7 @@ export class Store {
       .slice(0, PARKED_LIMIT));
     this.#state.hubInstanceId = value;
     this.#state.bindings = {};
+    this.#state.reboundProjects = {};
     this.#state.cursors = restored?.cursors ?? {};
     this.#state.events = restored?.events ?? {};
     this.#state.queue = restored?.queue ?? [];
@@ -137,6 +141,10 @@ export class Store {
   // ----- bindings -------------------------------------------------------
   binding(projectId) {
     return this.#state.bindings[projectId] ?? null;
+  }
+
+  wasRebound(projectId) {
+    return Boolean(this.#state.reboundProjects?.[projectId]);
   }
 
   async setBinding(projectId, binding) {
@@ -155,6 +163,7 @@ export class Store {
       binding = { ...binding, sessionBranchId: previous.sessionBranchId };
     }
     this.#state.bindings[projectId] = binding;
+    if (binding.sessionId) delete this.#state.reboundProjects?.[projectId];
     await this.#persist();
   }
 
@@ -165,11 +174,16 @@ export class Store {
     return structuredClone(binding.branchSessions);
   }
 
-  async clearBinding(projectId) {
-    if (this.#state.bindings[projectId] === undefined) return false;
+  async clearBinding(projectId, { markRebound = false } = {}) {
+    const hadBinding = this.#state.bindings[projectId] !== undefined;
+    if (!hadBinding && (!markRebound || this.#state.reboundProjects?.[projectId])) return false;
     delete this.#state.bindings[projectId];
+    if (markRebound) {
+      this.#state.reboundProjects ??= {};
+      this.#state.reboundProjects[projectId] = true;
+    }
     await this.#persist();
-    return true;
+    return hadBinding;
   }
 
   // ----- cursor ---------------------------------------------------------

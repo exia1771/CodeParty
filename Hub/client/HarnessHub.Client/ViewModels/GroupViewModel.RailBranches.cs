@@ -74,7 +74,11 @@ public sealed partial class GroupViewModel
         RaiseRailMore();
     }
 
-    private void OnLiveRailBranchesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs args) => RaiseRailBranches();
+    private void OnLiveRailBranchesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs args)
+    {
+        railBranchTipPreferStandalone = false;
+        RaiseRailBranches();
+    }
 
     private ObservableCollection<ConversationBranchItemViewModel>? observedLiveBranches;
 
@@ -126,7 +130,10 @@ public sealed partial class GroupViewModel
     internal void ApplyRailBranches(ConversationBranchesView view, DateTimeOffset now)
     {
         railReadAt = now;
-        var ordered = view.Branches.OrderByDescending(item => item.LastActiveAt).ToArray();
+        var ordered = view.Branches
+            .OrderByDescending(item => item.LastActiveAt)
+            .ThenByDescending(item => item.Ordinal)
+            .ToArray();
         // Keep rows in place where possible so the list does not flash on refresh.
         for (var index = railRead.Count - 1; index >= 0; index--)
         {
@@ -144,6 +151,7 @@ public sealed partial class GroupViewModel
             }
         }
         RegisterUnreadBranches(ordered.Select(item => item.BranchId));
+        RecordRailBranchTipStandaloneRead(now);
         RaiseRailBranches();
     }
 
@@ -152,6 +160,7 @@ public sealed partial class GroupViewModel
         OnPropertyChanged(nameof(RailBranches));
         OnPropertyChanged(nameof(HasRailBranches));
         SyncRailShown();
+        RaiseRailBranchTip();
     }
 
     private void RaiseRailMore()

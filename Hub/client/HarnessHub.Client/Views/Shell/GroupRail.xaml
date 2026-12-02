@@ -7,87 +7,74 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+             xmlns:branches="clr-namespace:HarnessHub.Client.ViewModels.Branches"
              x:Name="Root">
     <UserControl.Resources>
-        <DataTemplate x:Key="RailTipFriendHeader">
-            <StackPanel Margin="0,0,0,8">
-                <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                <TextBlock Text="{Binding RailSubtitle}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap" Margin="0,1,0,0"
-                           Visibility="{Binding RailSubtitle, Converter={StaticResource VisibleWhen}}" />
-            </StackPanel>
+        <!-- 左侧头像悬浮快切分支按钮与行模板：只显示分支标题、未读数与最近活跃时间，不显示成员运行状态 -->
+        <Style x:Key="RailHoverBranchButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid Background="Transparent">
+                            <Border x:Name="Fill" CornerRadius="8" Background="{DynamicResource Brush.Hover}"
+                                    BorderBrush="Transparent" BorderThickness="1" Opacity="0" />
+                            <ContentPresenter Margin="8,4" VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsViewed}" Value="True">
+                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="Fill" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                                <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                            </DataTrigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                                <Setter TargetName="Fill" Property="Opacity" Value="1" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <DataTemplate x:Key="RailHoverBranchRow" DataType="{x:Type branches:ConversationBranchItemViewModel}">
+            <Button x:Name="HoverBranchButton" Style="{StaticResource RailHoverBranchButton}" Margin="0,1"
+                    Click="OnHoverBranchClick"
+                    AutomationProperties.Name="{Binding Title}"
+                    AutomationProperties.HelpText="{loc:T Shell.0239}">
+                <DockPanel>
+                    <TextBlock x:Name="BranchTime" DockPanel.Dock="Right" Text="{Binding LastActiveShortText}" FontSize="11" Margin="8,0,0,0"
+                               Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                    <Border x:Name="BranchUnread" DockPanel.Dock="Right" CornerRadius="7" MinWidth="14" Height="14" Padding="4,0" Margin="6,0,0,0"
+                            Background="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
+                            Visibility="{Binding HasUnread, Converter={StaticResource VisibleWhen}}"
+                            AutomationProperties.Name="{Binding UnreadText}">
+                        <TextBlock Text="{Binding UnreadCount}" FontSize="10" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <TextBlock x:Name="BranchTitle" Text="{Binding Title}" FontSize="12.5" TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
+                </DockPanel>
+            </Button>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding HasUnread}" Value="True">
+                    <Setter TargetName="BranchTitle" Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                    <Setter TargetName="BranchTitle" Property="FontWeight" Value="SemiBold" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsViewed}" Value="True">
+                    <Setter TargetName="BranchTitle" Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                    <Setter TargetName="BranchTitle" Property="FontWeight" Value="SemiBold" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
-        <!-- 群的好友一行：小头像（带连接点）+ 名字 + 在做什么 / 连接状态 -->
-        <DataTemplate x:Key="RailTipMemberRow">
-            <Grid Margin="0,3" AutomationProperties.Name="{Binding AccessibleName}">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <controls:Avatar Size="28" VerticalAlignment="Center" Initial="{Binding Initial}" StartColor="{Binding StartColor}" EndColor="{Binding EndColor}"
-                                 ImageSource="{Binding AvatarImage}" Connection="{Binding ConnectionDot}" ConnectionText="{Binding ConnectionText}" />
-                <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="{Binding RailSubtitle}" Style="{StaticResource Text.Caption}" FontSize="12" TextTrimming="CharacterEllipsis"
-                               Visibility="{Binding RailSubtitle, Converter={StaticResource VisibleWhen}}" />
-                </StackPanel>
-            </Grid>
-        </DataTemplate>
-        <!-- 会话 / 群聊条目的头像：DataContext = 会话（GroupViewModel）。私聊 = 好友运行信息；群 = 群名、人数和好友列表 -->
-        <ToolTip x:Key="ConversationRailTip" x:Shared="False" DataContext="{Binding PlacementTarget.DataContext.Group, RelativeSource={RelativeSource Self}}" Placement="Right" HorizontalOffset="-2" VerticalOffset="-12"
-                 HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0" Template="{StaticResource HoverCardTemplate}">
-            <StackPanel MinWidth="220" TextElement.Foreground="{DynamicResource Brush.Text}">
-                <StackPanel Visibility="{Binding IsDirect, Converter={StaticResource VisibleWhen}}">
-                    <ContentPresenter Content="{Binding RailTipPeer}" ContentTemplate="{StaticResource RailTipFriendHeader}" />
-                    <StackPanel Margin="0,0,0,2" Visibility="{Binding RailTipPeer, Converter={StaticResource CollapsedWhen}}">
-                        <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{loc:T Shell.0040}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" Margin="0,1,0,0" />
-                    </StackPanel>
-                    <ContentPresenter Content="{Binding RailTipPeer}" ContentTemplate="{StaticResource MemberRuntimeTipTemplate}" />
-                </StackPanel>
-                <StackPanel Visibility="{Binding IsDirect, Converter={StaticResource CollapsedWhen}}">
-                    <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="RailTipSummary" Text="{Binding RailTipSummary}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" Margin="0,1,0,0" />
-                    <ItemsControl ItemsSource="{Binding RailTipMembers}" ItemTemplate="{StaticResource RailTipMemberRow}" Focusable="False" Margin="0,6,0,0"
-                                  AutomationProperties.Name="{loc:T Shell.0031}" />
-                    <TextBlock Text="{Binding RailTipMoreText}" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"
-                               Visibility="{Binding RailTipMoreText, Converter={StaticResource VisibleWhen}}" />
-                </StackPanel>
-            </StackPanel>
-        </ToolTip>
-        <!-- 好友条目的头像：DataContext = 好友（MemberViewModel） -->
-        <ToolTip x:Key="FriendRailTip" x:Shared="False" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
-                 Placement="Right" HorizontalOffset="-2" VerticalOffset="-12"
-                 HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0" Template="{StaticResource HoverCardTemplate}">
-            <!-- Header follows the latest Friend; runtime follows the direct conversation's stable peer so selecting
-                 another group that contains the same friend does not change the private-chat hover card. -->
-            <StackPanel MinWidth="220" TextElement.Foreground="{DynamicResource Brush.Text}">
-                <!-- Name/profile stays on the latest Friend; the short status follows the direct peer so selecting a
-                     group that contains the friend cannot change the private-chat card. -->
-                <StackPanel Margin="0,0,0,8">
-                    <TextBlock Text="{Binding Friend.Name}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                    <TextBlock FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap" Margin="0,1,0,0">
-                        <TextBlock.Text>
-                            <PriorityBinding>
-                                <Binding Path="DirectGroup.RailTipPeer.RailSubtitle" />
-                                <Binding Path="Friend.RailSubtitle" />
-                            </PriorityBinding>
-                        </TextBlock.Text>
-                    </TextBlock>
-                </StackPanel>
-                <ContentPresenter ContentTemplate="{StaticResource MemberRuntimeTipTemplate}">
-                    <ContentPresenter.Style>
-                        <Style TargetType="ContentPresenter">
-                            <Setter Property="Content" Value="{Binding DataContext.DirectGroup.RailTipPeer, RelativeSource={RelativeSource AncestorType=ToolTip}}" />
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding DataContext.DirectGroup.RailTipPeer, RelativeSource={RelativeSource AncestorType=ToolTip}}" Value="{x:Null}">
-                                    <Setter Property="Content" Value="{Binding DataContext.Friend, RelativeSource={RelativeSource AncestorType=ToolTip}}" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </ContentPresenter.Style>
-                </ContentPresenter>
-            </StackPanel>
-        </ToolTip>
         <Style x:Key="RailList" TargetType="ListBox">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
@@ -337,15 +324,14 @@
                                 <RowDefinition Height="48" />
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
-                            <Grid Grid.Row="0" Width="48" Height="48" HorizontalAlignment="Center">
+                            <Grid x:Name="AvatarHitArea" Grid.Row="0" Width="48" Height="48" HorizontalAlignment="Center"
+                                  Background="Transparent"
+                                  MouseEnter="OnAvatarMouseEnter" MouseLeave="OnAvatarMouseLeave">
                                 <controls:GroupAvatar Size="44" Width="44" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center" Initial="{Binding Initial}" StartColor="{Binding StartColor}" EndColor="{Binding EndColor}"
                                                       Cells="{Binding AvatarCells}" ImageSource="{Binding AvatarImage}"
-                                                      ToolTip="{StaticResource ConversationRailTip}" ToolTipOpening="OnConversationTipOpening"
-                                                      ToolTipService.InitialShowDelay="250" ToolTipService.ShowDuration="30000"
                                                       Visibility="{Binding IsGroup, Converter={StaticResource VisibleWhen}}" />
                                 <controls:Avatar Size="44" Width="44" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center" Initial="{Binding Initial}" StartColor="{Binding StartColor}" EndColor="{Binding EndColor}"
                                                  ImageSource="{Binding AvatarImage}"
-                                                 ToolTip="{StaticResource FriendRailTip}" ToolTipService.InitialShowDelay="250" ToolTipService.ShowDuration="30000"
                                                  Visibility="{Binding IsFriend, Converter={StaticResource VisibleWhen}}" />
                                 <Border CornerRadius="8" MinWidth="16" Height="16" Padding="4,0" Margin="0,-5,-7,0"
                                         HorizontalAlignment="Right" VerticalAlignment="Top"
@@ -400,6 +386,52 @@
                     <controls:HubIcon Kind="Tiles" Width="17" Height="17" />
                 </ToggleButton>
             </StackPanel>
+
+            <Popup x:Name="RailHoverPopup" Placement="Right" HorizontalOffset="0" VerticalOffset="-10"
+                   StaysOpen="True" AllowsTransparency="True" PopupAnimation="None"
+                   Closed="OnRailHoverPopupClosed" PreviewKeyDown="OnHoverPopupPreviewKeyDown">
+                <Grid x:Name="RailHoverPopupRoot" Background="Transparent"
+                      MouseEnter="OnPopupMouseEnter" MouseLeave="OnPopupMouseLeave">
+                    <controls:LiquidBorder Margin="6,10,12,12" CornerRadius="16" Padding="10"
+                                           Background="{DynamicResource Brush.Tip}"
+                                           BorderBrush="{DynamicResource Brush.Liquid.Rim}" BorderThickness="1">
+                        <controls:LiquidBorder.Effect>
+                            <DropShadowEffect BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.18" Color="{DynamicResource Color.Shadow}" />
+                        </controls:LiquidBorder.Effect>
+                        <StackPanel MinWidth="220" MaxWidth="280" TextElement.Foreground="{DynamicResource Brush.Text}">
+                            <TextBlock x:Name="HoverCardTitle" Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis" Margin="8,0,8,6" />
+                            <StackPanel x:Name="HoverConversationSection" DataContext="{Binding Conversation}"
+                                        Visibility="{Binding Converter={StaticResource VisibleWhen}}">
+                                <ItemsControl x:Name="HoverBranchList" ItemsSource="{Binding RailTipBranches}"
+                                              ItemTemplate="{StaticResource RailHoverBranchRow}" Focusable="False"
+                                              Visibility="{Binding HasRailTipBranches, Converter={StaticResource VisibleWhen}}"
+                                              AutomationProperties.Name="{loc:T Shell.0238}" />
+                                <TextBlock x:Name="HoverEmptyState" Text="{Binding RailTipBranchesEmptyText}" FontSize="12" Margin="8,2,8,2"
+                                           TextWrapping="Wrap"
+                                           Visibility="{Binding RailTipBranchesEmptyText, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasRailTipBranchesError}" Value="True">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <TextBlock x:Name="HoverNoticeText" Text="{Binding RailTipBranchesNoticeText}" FontSize="11.5" Margin="8,4,8,2"
+                                           Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap"
+                                           Visibility="{Binding RailTipBranchesNoticeText, Converter={StaticResource VisibleWhen}}" />
+                            </StackPanel>
+                            <TextBlock x:Name="HoverDirectEmptyState" Text="{loc:T Shell.0197}" FontSize="12" Margin="8,2,8,2"
+                                       Foreground="{DynamicResource Brush.TextMuted}"
+                                       Visibility="{Binding Conversation, Converter={StaticResource CollapsedWhen}}" />
+                        </StackPanel>
+                    </controls:LiquidBorder>
+                </Grid>
+            </Popup>
         </Grid>
     </Border>
 </UserControl>

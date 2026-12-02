@@ -60,6 +60,12 @@ public partial class ActivityDetailWindow : Window
 
     private void OnCloseClick(object sender, RoutedEventArgs args) => Close();
 
+    private void OnRecoverWorkspaceClick(object sender, RoutedEventArgs args)
+    {
+        if (Model.WorkspaceFailure is { } failure)
+            failure.OpenPrimaryRecovery(this, () => IsLoaded && ReferenceEquals(DataContext, Model));
+    }
+
     private void OnAvatarMenuOpened(object sender, RoutedEventArgs args)
     {
         if (sender is not ContextMenu menu) return;

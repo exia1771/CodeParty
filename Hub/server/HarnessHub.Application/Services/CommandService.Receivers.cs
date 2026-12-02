@@ -148,8 +148,11 @@ public sealed partial class CommandService
                         // After downgrade the receiver again follows primary. Ask for
                         // a new fenced generation rather than relabel its old native
                         // history or leave the legacy receiver stranded in the old base.
+                        var baseBranchId = BranchSessions.BaseBranch(member, project);
                         WorkspaceBindings.Request(context, member, WorkspaceBindings.DesiredPath(member, project),
-                            HarnessHub.Contracts.Branches.BranchSessionModes.Resume);
+                            HarnessHub.Contracts.Branches.BranchSessionModes.Resume,
+                            branchWorkspace: WorkspaceBindings.BranchOverridePath(context.Session, member, project, baseBranchId),
+                            explicitBranchWorkspace: true);
                         reboundBase = true;
                     }
                 }

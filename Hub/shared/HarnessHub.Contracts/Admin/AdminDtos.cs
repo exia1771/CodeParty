@@ -37,6 +37,14 @@ public sealed record OpenDirectConversationCommand
 {
     [JsonPropertyName("connector_id")]
     public Guid? ConnectorId { get; init; }
+
+    [JsonPropertyName("workspace_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WorkspacePath { get; init; }
+
+    [JsonPropertyName("use_default_workspace")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? UseDefaultWorkspace { get; init; }
 }
 
 public sealed record CreateAgentCommand

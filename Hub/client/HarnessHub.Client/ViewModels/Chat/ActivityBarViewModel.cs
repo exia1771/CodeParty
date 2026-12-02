@@ -64,6 +64,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         group.PropertyChanged += OnGroupChanged;
         group.ModelSwitchStateChanged += RefreshModelSwitches;
         group.RouteModelPickersInvalidated += Refresh;
+        group.WorkspaceFailuresChanged += Refresh;
         Watch(group.TurnControls, refresh: false);
         WatchMembers();
         Refresh();
@@ -295,29 +296,41 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             if (!rowPool.TryGetValue(key, out var row))
                 rowPool[key] = row = new ActivityRowViewModel(key);
 
+            memberByKey.TryGetValue(key, out var member);
+            var failure = FindWorkspaceFailure(member);
             if (working.TryGetValue(key, out var build))
             {
                 build(row);
+                row.SetSuppressedWorkspaceFailure(failure);
             }
-            else if (memberByKey.TryGetValue(key, out var member))
+            else if (member is not null)
             {
-                // Preserve a recently-stopped pill's final timestamp until cleared or another run starts.
-                if (row.HasMember && row.IsStopped && !row.IsRecord)
+                var busyOrWaiting = IsMemberActivelyBusyOrWaiting(member);
+                if (!busyOrWaiting && failure is not null)
                 {
-                    row.RefreshStoppedMember(member);
-                }
-                else if (row.IsWorking)
-                {
-                    row.RefreshMember(member);
-                    row.Stop(now);
-                }
-                else if (member.AgentId is { } id && group.Work.FindPlan(id) is { } plan)
-                {
-                    row.ShowRecord(member, plan, now);
+                    row.ShowWorkspaceFailure(member, failure);
                 }
                 else
                 {
-                    row.ShowMember(member);
+                    // Preserve a recently-stopped pill's final timestamp until cleared or another run starts.
+                    if (row.HasMember && row.IsStopped && !row.IsRecord)
+                    {
+                        row.RefreshStoppedMember(member);
+                    }
+                    else if (row.IsWorking)
+                    {
+                        row.RefreshMember(member);
+                        row.Stop(now);
+                    }
+                    else if (member.AgentId is { } id && group.Work.FindPlan(id) is { } plan)
+                    {
+                        row.ShowRecord(member, plan, now);
+                    }
+                    else
+                    {
+                        row.ShowMember(member);
+                    }
+                    row.SetSuppressedWorkspaceFailure(failure);
                 }
             }
 
@@ -332,7 +345,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         }
 
         var ordered = nextRows
-            .OrderBy(row => row.IsWorking ? 0 : row.IsStopped || row.IsRecord ? 1 : 2)
+            .OrderBy(row => row.IsWorking ? 0 : row.HasWorkspaceWarning ? 1 : row.IsStopped || row.IsRecord ? 2 : 3)
             .ThenBy(row => row.Name, StringComparer.Ordinal)
             .ThenBy(row => row.Key, StringComparer.Ordinal)
             .ToList();
@@ -421,6 +434,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         group.PropertyChanged -= OnGroupChanged;
         group.ModelSwitchStateChanged -= RefreshModelSwitches;
         group.RouteModelPickersInvalidated -= Refresh;
+        group.WorkspaceFailuresChanged -= Refresh;
         Watch(null, refresh: false);
         if (watchedMemberCollection is not null)
         {
@@ -440,6 +454,22 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         var line = text.TrimStart().Split('\n', 2)[0].TrimEnd('\r');
         return line.Length > 160 ? line[..160] + "…" : line;
     }
+
+    private WorkspaceFailureRow? FindWorkspaceFailure(MemberViewModel? member)
+    {
+        if (member is null) return null;
+        return group.WorkspaceFailures.FirstOrDefault(item =>
+            (member.MembershipId is { } mid && mid != Guid.Empty && item.MembershipId == mid)
+            || ReferenceEquals(item.Member, member));
+    }
+
+    private bool IsMemberActivelyBusyOrWaiting(MemberViewModel member) =>
+        member.Presence is Presence.Working or Presence.Waiting
+        || member.Receiver.IsResponding
+        || member.Receiver.IsRetrying
+        || member.Receiver.IsWaitingUser
+        || (member.Receiver.IsLive && member.Receiver.ActiveTurn is not null)
+        || (member.MembershipId is { } mid && controls?.IsWaitingMember(mid) == true);
 }
 
 /// <summary>One fixed-height line of the activity bar; kept per friend and updated in place.</summary>
@@ -447,10 +477,11 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
 {
     private MemberViewModel? member;
     private RouteModelPickerViewModel? modelSpeedPicker;
+    private WorkspaceFailureRow? workspaceFailure;
     private string? modelSpeed;
     private string? pendingModelSwitchTip;
     private string name = string.Empty, state = string.Empty, elapsed = string.Empty;
-    private bool retrying, stopped, record, idle, turnEnabled, switchingModel;
+    private bool retrying, stopped, record, idle, workspaceBlocked, turnEnabled, switchingModel;
     private MemberTurnAction turn;
     private DateTimeOffset? stoppedAt;
     private string? stepBadge, stepShort, stepText, activityIcon, activityText, activityDetail;
@@ -460,11 +491,18 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     public string Key { get; } = key;
     public MemberViewModel? Member => member;
     public bool HasMember => member is not null;
+    public WorkspaceFailureRow? WorkspaceFailure => workspaceFailure;
+    public bool HasWorkspaceFailure => workspaceFailure is not null;
+    public bool HasWorkspaceWarning => workspaceBlocked && workspaceFailure is not null;
+    public bool HasWorkspaceSelectionRequired => HasWorkspaceWarning && workspaceFailure!.RequiresDirectorySelection;
+    public ConnectionState? AvatarConnection => HasWorkspaceWarning ? ConnectionState.Blocked : member?.ConnectionDot;
     public bool IsSwitchingModel => switchingModel;
     public string ModelSwitchStatus => IsSwitchingModel ? Loc.T("Chat.0072") : string.Empty;
     public bool HasPendingModelSwitch => !string.IsNullOrEmpty(pendingModelSwitchTip);
     public string? PendingModelSwitchTip => pendingModelSwitchTip;
-    public string? AvatarConnectionText => CombineConnectionText(member?.ConnectionText, pendingModelSwitchTip);
+    public string? AvatarConnectionText => CombineConnectionText(
+        CombineConnectionText(member?.ConnectionText, pendingModelSwitchTip),
+        workspaceFailure?.Detail);
     internal static string? CombineConnectionText(string? status, string? pendingTip) =>
         string.IsNullOrEmpty(pendingTip) ? status
         : string.IsNullOrEmpty(status) ? pendingTip
@@ -520,7 +558,8 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     /// <summary>
     /// The status identifier for automation and tooltips: thinking / retrying / stopped / paused / waiting / idle / unavailable / blocked / last.
     /// </summary>
-    public string Status => retrying ? "retrying"
+    public string Status => HasWorkspaceWarning ? "blocked"
+        : retrying ? "retrying"
         : idle ? (member?.IsUnavailable == true ? "unavailable" : member?.ConnectionDot == ConnectionState.Blocked ? "blocked" : "idle")
         : record ? (recordIsLastKnown ? "last" : "idle")
         : stopped ? "stopped"
@@ -562,10 +601,10 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     public bool IsRetrying => retrying;
     /// <summary>The friend stopped: the row stays in place (no layout change) until another friend takes the slot.</summary>
     public bool IsStopped => stopped;
-    /// <summary>A conversation member currently idle / offline / unknown (neither working, stopped nor recorded).</summary>
+    /// <summary>A conversation member currently idle / offline / unknown (neither working, warning, stopped nor recorded).</summary>
     public bool IsIdle => idle;
-    /// <summary>A real friend working now (not a stopped, recorded or idle row); views show these first when narrow.</summary>
-    public bool IsWorking => HasMember && !stopped && !record && !idle;
+    /// <summary>A real friend working now (not a warning, stopped, recorded or idle row); views show these first when narrow.</summary>
+    public bool IsWorking => HasMember && !stopped && !record && !idle && !workspaceBlocked;
     public DateTimeOffset? StoppedAt => stoppedAt;
     /// <summary>A friend not working now, shown from this conversation's recorded work.</summary>
     public bool IsRecord => record;
@@ -578,29 +617,80 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     /// <summary>The step segment opens this friend's task list in place.</summary>
     public string StepTip => StepBadge + (stepText is null ? string.Empty : "：" + stepText) + Loc.T("Chat.0079");
     public string ActivityIcon => activityIcon ?? "Activity";
-    /// <summary>The icon before the inline text: the running operation's kind (command, edit, read…), else the task list.</summary>
-    public string InlineIcon => activityIcon ?? (activityText is null && stepText is not null ? "Tasks" : "Activity");
+    /// <summary>The icon before the inline text: warning triangle when blocked on workspace, else running operation kind or task list.</summary>
+    public string InlineIcon => HasWorkspaceWarning ? "Warning" : activityIcon ?? (activityText is null && stepText is not null ? "Tasks" : "Activity");
     public string? ActivityText => activityText;
     public bool HasActivity => activityText is not null;
     /// <summary>The full command (or title) for the expanded details; may span lines.</summary>
     public string? ActivityDetail => activityDetail;
     public bool HasDetail => stepText is not null || activityDetail is not null;
-    /// <summary>What fills the rest of the item's width: the running operation, else the step in progress (or the end time).</summary>
-    public string? InlineText => activityText ?? stepText ?? (HasMember ? null : state);
+    /// <summary>What fills the rest of the item's width: workspace warning, running operation, or step in progress.</summary>
+    public string? InlineText => HasWorkspaceWarning ? workspaceFailure!.ShortStatusText : activityText ?? stepText ?? (HasMember ? null : state);
     public bool HasInline => InlineText is not null;
     /// <summary>A command (its kind icon is the terminal): monospace, without a "$ " prefix.</summary>
-    public bool InlineIsCode => activityText is not null && activityIcon == "Terminal";
+    public bool InlineIsCode => !HasWorkspaceWarning && activityText is not null && activityIcon == "Terminal";
     public string ElapsedText => elapsed;
     public bool HasElapsed => elapsed.Length > 0;
 
     public string AccessibleName => $"{Name} {StateText}"
         + (HasModelSpeed ? $"，{ModelSpeedName}" : string.Empty)
+        + (HasWorkspaceWarning ? $"，{workspaceFailure!.AccessibleText}" : string.Empty)
         + (HasStep ? $"，{StepBadge} {StepText}" : string.Empty)
         + (HasActivity ? Loc.F("Chat.0080", ActivityText) : string.Empty);
 
-    public string TipText => $"{Name} · {StateText}" + (HasElapsed ? Loc.F("Chat.0081", ElapsedText) : string.Empty)
-        + (HasStep ? $"\n{StepBadge} {StepText}" : string.Empty) + (HasActivity ? $"\n{ActivityDetail ?? ActivityText}" : string.Empty)
-        + (HasMember ? Loc.T("Chat.0082") : string.Empty);
+    public string TipText => HasWorkspaceWarning
+        ? $"{Name} · {workspaceFailure!.ShortStatusText}\n{workspaceFailure.Detail}\n{Loc.T("Chat.0798")}"
+        : $"{Name} · {StateText}" + (HasElapsed ? Loc.F("Chat.0081", ElapsedText) : string.Empty)
+            + (HasStep ? $"\n{StepBadge} {StepText}" : string.Empty) + (HasActivity ? $"\n{ActivityDetail ?? ActivityText}" : string.Empty)
+            + (workspaceFailure is { } failure ? $"\n{failure.Title} · {failure.Detail}" : string.Empty)
+            + (HasMember ? Loc.T("Chat.0082") : string.Empty);
+
+    internal void SetSuppressedWorkspaceFailure(WorkspaceFailureRow? failure)
+    {
+        if (ReferenceEquals(workspaceFailure, failure) && !workspaceBlocked) return;
+        workspaceFailure = failure;
+        OnPropertyChanged(nameof(WorkspaceFailure));
+        OnPropertyChanged(nameof(HasWorkspaceFailure));
+        OnPropertyChanged(nameof(HasWorkspaceWarning));
+        OnPropertyChanged(nameof(HasWorkspaceSelectionRequired));
+        OnPropertyChanged(nameof(AvatarConnection));
+        OnPropertyChanged(nameof(AvatarConnectionText));
+        OnPropertyChanged(nameof(TipText));
+        OnPropertyChanged(nameof(AccessibleName));
+    }
+
+    internal void ShowWorkspaceFailure(MemberViewModel member, WorkspaceFailureRow failure)
+    {
+        var nextName = member.Name;
+        var nextState = failure.ShortStatusText;
+        var changed = !workspaceBlocked || idle || stopped || record || retrying
+            || !ReferenceEquals(this.member, member)
+            || !ReferenceEquals(workspaceFailure, failure)
+            || name != nextName || state != nextState
+            || stepBadge is not null || stepShort is not null || stepText is not null
+            || activityIcon is not null || activityText is not null || activityDetail is not null
+            || elapsed.Length > 0;
+        workspaceBlocked = true;
+        idle = false;
+        stopped = false;
+        record = false;
+        stoppedAt = null;
+        retrying = false;
+        activeStatus = "blocked";
+        this.member = member;
+        workspaceFailure = failure;
+        name = nextName;
+        state = nextState;
+        stepBadge = stepShort = stepText = activityIcon = activityText = activityDetail = null;
+        elapsed = string.Empty;
+        if (changed) OnPropertyChanged(string.Empty);
+        else
+        {
+            OnPropertyChanged(nameof(TipText));
+            OnPropertyChanged(nameof(AvatarConnectionText));
+            OnPropertyChanged(nameof(AccessibleName));
+        }
+    }
 
     internal void RefreshMember(MemberViewModel member)
     {
@@ -620,12 +710,13 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     {
         var nextName = member.Name;
         var nextState = member.VisibleStatusText is { Length: > 0 } visible ? visible : member.ChatStatusText;
-        var changed = !idle || stopped || record || retrying || !ReferenceEquals(this.member, member)
+        var changed = !idle || workspaceBlocked || stopped || record || retrying || !ReferenceEquals(this.member, member)
             || name != nextName || state != nextState
             || stepBadge is not null || stepShort is not null || stepText is not null
             || activityIcon is not null || activityText is not null || activityDetail is not null
             || elapsed.Length > 0;
         if (!changed) return;
+        workspaceBlocked = false;
         idle = true;
         stopped = false;
         record = false;
@@ -648,11 +739,12 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         var nextShort = plan.HasPlan && plan.Current is { } shortCurrent ? $"Step {shortCurrent.Index}" : null;
         var nextStepText = plan.CurrentTask?.Title ?? plan.Current?.Text ?? plan.UnplannedActivity?.Items.FirstOrDefault()?.Title;
         var nextElapsed = Overview.Work.WorkText.Clock(plan.UpdatedAt, now);
-        var changed = !stopped || !record || idle || retrying || !ReferenceEquals(this.member, member)
+        var changed = workspaceBlocked || !stopped || !record || idle || retrying || !ReferenceEquals(this.member, member)
             || name != nextName || state != nextState
             || stepBadge != nextBadge || stepShort != nextShort || stepText != nextStepText
             || activityIcon is not null || activityText is not null || activityDetail is not null;
         var ticked = elapsed != nextElapsed;
+        workspaceBlocked = false;
         idle = false;
         stopped = true;
         record = true;
@@ -680,6 +772,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     /// <summary>Greys the row: "已停止", the final time kept, the end time where the running operation was.</summary>
     internal void Stop(DateTimeOffset at)
     {
+        workspaceBlocked = false;
         idle = false;
         stopped = true;
         record = false;
@@ -695,10 +788,11 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     internal void Set(MemberViewModel? member, string name, string state, bool retrying, string? stepBadge, string? stepShort, string? stepText,
         string? activityIcon, string? activityText, string? activityDetail, string elapsed, string status = "thinking")
     {
-        var changed = idle || stopped || record || !ReferenceEquals(this.member, member) || this.name != name || this.state != state || this.retrying != retrying
+        var changed = workspaceBlocked || idle || stopped || record || !ReferenceEquals(this.member, member) || this.name != name || this.state != state || this.retrying != retrying
             || this.activeStatus != status
             || this.stepBadge != stepBadge || this.stepShort != stepShort || this.stepText != stepText || this.activityIcon != activityIcon
             || this.activityText != activityText || this.activityDetail != activityDetail;
+        workspaceBlocked = false;
         idle = false;
         stopped = false;
         record = false;

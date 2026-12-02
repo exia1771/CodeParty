@@ -85,6 +85,8 @@ public sealed class HarnessHubDbContext : DbContext
 
     public DbSet<BranchSession> BranchSessions => Set<BranchSession>();
 
+    public DbSet<MemberConnectorWorkspace> MemberConnectorWorkspaces => Set<MemberConnectorWorkspace>();
+
     public DbSet<BranchRouteModelSetting> BranchRouteModelSettings => Set<BranchRouteModelSetting>();
 
     public DbSet<ReceiverModelSettings> ReceiverModelSettings => Set<ReceiverModelSettings>();

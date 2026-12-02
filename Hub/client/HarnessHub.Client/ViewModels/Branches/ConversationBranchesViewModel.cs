@@ -75,8 +75,10 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     private bool isSelecting;
     private readonly HashSet<Guid> deletedBranches = [];
     private long listSerial;
+    private long viewSelectionSerial;
     private bool refreshAgain;
     private bool refreshing;
+    private TaskCompletionSource? refreshCompletion;
     private long sessionSerial;
     private bool sessionsRefreshing;
     private bool sessionsAgain;
@@ -139,6 +141,16 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     public bool HasNoBranches => activeBranchId == Guid.Empty;
 
+    internal ServiceGateway Gateway => gateway;
+
+    internal ReceiverWorkspaceView? FindWorkspace(Guid membershipId, Guid branchId)
+    {
+        // The visible row may already contain a newer accepted request than the last list read.
+        // For a late result on another branch, use that branch's cached session instead.
+        return Members.FirstOrDefault(item => item.MembershipId == membershipId && item.BranchId == branchId)?.WorkspaceView
+            ?? sessions?.Items.FirstOrDefault(item => item.MembershipId == membershipId && item.BranchId == branchId)?.Workspace;
+    }
+
     public BranchPermissionSettingsViewModel PermissionSettings { get; }
 
     internal bool CanConfigureReceiver(MemberViewModel member) =>
@@ -146,14 +158,25 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         && group.CanManageConversation && !group.IsTaskConversation && group.Members.Contains(member)
         && member is { AgentId: not null, MembershipId: not null, ScopeBranchId: null };
 
-    internal ConversationReceiverPickerViewModel? CreateReceiverPicker(MemberViewModel member)
+    internal ConversationReceiverPickerViewModel? CreateReceiverPicker(
+        MemberViewModel member,
+        Guid? targetBranchId = null,
+        Action? onApplied = null,
+        bool requireBranchWorkspaceConfirmation = false)
     {
         if (!CanConfigureReceiver(member) || member.MembershipId is not { } membershipId) return null;
-        var branchId = ViewedBranchId;
+        var branchId = targetBranchId ?? ViewedBranchId;
         return new ConversationReceiverPickerViewModel(gateway, projectId, membershipId, branchId,
             $"{group.Name} · {member.Name}",
-            () => ViewedBranchId == branchId && member.MembershipId == membershipId && CanConfigureReceiver(member),
-            group.ReceiversLocked);
+            () => (targetBranchId is not null || ViewedBranchId == branchId) && member.MembershipId == membershipId && CanConfigureReceiver(member),
+            group.ReceiversLocked,
+            group.IsDirect,
+            () =>
+            {
+                _ = RefreshAsync();
+                onApplied?.Invoke();
+            },
+            requireBranchWorkspaceConfirmation);
     }
 
     /// <summary>The primary branch (BS-3): where friends whose receiver cannot run several branches work.</summary>
@@ -176,6 +199,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     public ObservableCollection<ConversationBranchItemViewModel> Branches { get; } = [];
 
     public bool IsListLoaded => listLoaded;
+
+    internal long ViewSelectionSerial => viewSelectionSerial;
 
     /// <summary>The primary branch's row.</summary>
     public ConversationBranchItemViewModel? ActiveBranch => Branches.FirstOrDefault(item => item.IsActive);
@@ -740,7 +765,11 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         if (paused == value) return;
         paused = value;
         UpdateClock();
-        if (!value) _ = RefreshSessionsAsync();
+        if (!value)
+        {
+            if (listLoaded && !initialViewApplied && !IsPinned) ApplyInitialView(activeBranchId);
+            _ = RefreshSessionsAsync();
+        }
     }
 
     /// <summary>Each auto-participating friend's receiver state, from every snapshot.</summary>
@@ -760,11 +789,23 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     // ---- Queries and commands ---------------------------------------------------------------------------
 
     /// <summary>Reads the list once at a time; a request while reading reads once more afterwards.</summary>
-    public async Task RefreshAsync()
+    public Task RefreshAsync()
     {
-        if (!IsSupported || lifetime.IsCancellationRequested) return;
-        if (refreshing) { refreshAgain = true; return; }
+        if (!IsSupported || lifetime.IsCancellationRequested) return Task.CompletedTask;
+        if (refreshing)
+        {
+            refreshAgain = true;
+            return refreshCompletion?.Task ?? Task.CompletedTask;
+        }
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        refreshCompletion = completion;
         refreshing = true;
+        _ = RunRefreshLoopAsync(completion);
+        return completion.Task;
+    }
+
+    private async Task RunRefreshLoopAsync(TaskCompletionSource completion)
+    {
         IsLoading = !listLoaded;
         try
         {
@@ -786,7 +827,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         finally
         {
             refreshing = false;
+            if (ReferenceEquals(refreshCompletion, completion)) refreshCompletion = null;
             if (!lifetime.IsCancellationRequested) IsLoading = false;
+            completion.TrySetResult();
         }
     }
 
@@ -831,7 +874,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     }
 
     /// <summary>Ensures the list is read (for the "@" picker); does nothing when it already is.</summary>
-    public Task EnsureListAsync() => listLoaded || !IsSupported ? Task.CompletedTask : RefreshAsync();
+    public Task EnsureListAsync() => listLoaded || !IsSupported
+        ? Task.CompletedTask
+        : refreshCompletion?.Task ?? RefreshAsync();
 
     /// <summary>From a search hit in another branch: show it here (main window) or in its own window (branch window).</summary>
     public async Task RequestSwitchToAsync(Guid branchId)
@@ -852,6 +897,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             return;
         }
         viewChosen = true;
+        viewSelectionSerial++;
         SetViewed(target.BranchId);
         // Remembered on this computer: the next start opens this branch again (main window only, never a branch window).
         group.PreferredBranchId = target.BranchId;
@@ -864,7 +910,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         var previous = ViewedBranchId;
         viewedBranchId = id;
         foreach (var item in Branches) item.SetViewed(item.BranchId == id);
-        if (id is { } branchId)
+        if (!paused && id is { } branchId)
         {
             group.MarkKnownBranchRead(branchId);
             Branches.FirstOrDefault(item => item.BranchId == branchId)?.ClearUnread();
@@ -1203,22 +1249,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         SetActive(view.ActiveBranchId, view.BranchRevision);
         // 2026-11-07 用户：“首次打开会话时，会话分支是最近活跃的一个”: the first list moves the opening view (the primary
         // branch until the list is known) to the branch with the latest activity, unless the user already picked one or
-        // this is a window pinned to its own branch. Only once: later refreshes never move what is shown.
-        if (!initialViewApplied)
-        {
-            initialViewApplied = true;
-            // Only a branch strictly more recent than the primary one moves the view; a tie stays on the primary branch.
-            var primary = ordered.FirstOrDefault(item => item.BranchId == view.ActiveBranchId);
-            // The branch the user chose last time (saved on this computer) wins while it still exists.
-            if (!IsPinned && !viewChosen && group.PreferredBranchId is { } preferred && ordered.Any(item => item.BranchId == preferred))
-            {
-                viewChosen = true;
-                if (preferred != ViewedBranchId) SetViewed(preferred);
-            }
-            else if (!IsPinned && !viewChosen && ordered.Count > 0 && ordered[0].BranchId != ViewedBranchId
-                && (primary is null || ordered[0].LastActiveAt > primary.LastActiveAt))
-                SetViewed(ordered[0].BranchId);
-        }
+        // this is a window pinned to its own branch. Only once: later refreshes never move what is shown, and dormant/
+        // paused background refreshes wait until the conversation returns to the foreground before auto-moving or marking read.
+        if (!initialViewApplied && !paused) ApplyInitialView(view.ActiveBranchId);
 
         // The remembered branch was deleted: forget it so the next start uses the usual rule.
         if (!IsPinned && group.PreferredBranchId is { } remembered && Branches.All(item => item.BranchId != remembered) && listLoaded)
@@ -1231,6 +1264,24 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         foreach (var id in removed) NoteDeleted(id);
         OnPropertyChanged(nameof(IsListLoaded));
         OnPropertyChanged(nameof(ActiveBranch));
+    }
+
+    private void ApplyInitialView(Guid? activeId)
+    {
+        initialViewApplied = true;
+        // Only a branch strictly more recent than the primary one moves the view; a tie stays on the primary branch.
+        var primary = Branches.FirstOrDefault(item => item.BranchId == activeId);
+        // The branch the user chose last time (saved on this computer) wins while it still exists.
+        if (!IsPinned && !viewChosen && group.PreferredBranchId is { } preferred && Branches.Any(item => item.BranchId == preferred))
+        {
+            viewChosen = true;
+            if (preferred != ViewedBranchId) SetViewed(preferred);
+        }
+        else if (!IsPinned && !viewChosen && Branches.Count > 0 && Branches[0].BranchId != ViewedBranchId
+            && (primary is null || Branches[0].LastActiveAt > primary.LastActiveAt))
+        {
+            SetViewed(Branches[0].BranchId);
+        }
     }
 
     private void SetActive(Guid active, long revision)
@@ -1434,11 +1485,21 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             BusinessErrorCodes.ValidationError when business.Details?.GetValueOrDefault("field") is "title" =>
                 Loc.F("Branch.0147", ConversationBranchLimits.TitleMaxLength),
             BusinessErrorCodes.NotFound => Loc.T("Branch.0148"),
+            BusinessErrorCodes.ParticipationConflict when DetailText(business, "reason") is "workspace_selection_required" or "workspace_required" =>
+                UiError.From(business).Message,
             BusinessErrorCodes.ParticipationConflict or BusinessErrorCodes.ParticipationStale => Loc.T("Branch.0149"),
             _ => UiError.From(exception).Message
         },
         _ => UiError.From(exception).Message
     };
+
+    private static string? DetailText(HarnessHubBusinessException business, string key) =>
+        business.Details?.GetValueOrDefault(key) switch
+        {
+            string text => text,
+            JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
+            _ => null
+        };
 
     private void Changed()
     {

@@ -18,6 +18,7 @@ namespace HarnessHub.Client.ViewModels;
 /// <summary>The requested and confirmed native context for each friend in a conversation.</summary>
 public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid projectId) : ObservableObject
 {
+    internal ServiceGateway Gateway => gateway;
     public ConversationExtensionsViewModel Extensions { get; } = new(gateway, projectId);
     private WorkspaceMemberViewModel? selectedMember;
     private GroupViewModel? conversation;
@@ -166,7 +167,10 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
         var baseWorkspace = member.Workspace?.BranchId == branch.BranchId ? member.Workspace : null;
         var openWorkspace = conversation.Branches?.ViewedOpenWorkspace(member.MembershipId);
         var workspace = openWorkspace?.Generation > baseWorkspace?.Generation ? openWorkspace : baseWorkspace ?? openWorkspace;
-        return branch.WorkspacePath is not { } path || string.Equals(path, workspace?.RequestedPath, StringComparison.Ordinal)
+        if (workspace is null) return null;
+        if (!conversation.ReceiversLocked && workspace.BranchId == branch.BranchId)
+            return workspace;
+        return branch.WorkspacePath is not { } path || string.Equals(path, workspace.RequestedPath, StringComparison.Ordinal)
             ? workspace : null;
     }
 

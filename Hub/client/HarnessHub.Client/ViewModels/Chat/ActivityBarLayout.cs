@@ -24,6 +24,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
     private double bandWidth = double.NaN;
     private int capacity = ActivityBarViewModel.MaxRows;
     private int columns = 1;
+    private bool pillsShown = true;
     private bool syncing;
     private bool disposed;
 
@@ -42,6 +43,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
             group.Thinking.Cleared += OnGroupActivityChanged;
             group.Work.Changed += OnWorkChanged;
             group.PropertyChanged += OnGroupPropertyChanged;
+            group.WorkspaceFailuresChanged += OnGroupActivityChanged;
             WatchTurnControls(group.TurnControls);
         }
         Sync();
@@ -50,7 +52,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
 
     public GroupViewModel? Group => group;
 
-    /// <summary>The pills this window shows (working friends first, then stopped/recorded, then idle/unknown members).</summary>
+    /// <summary>The pills this window shows (working friends first, then workspace warnings, stopped/recorded, idle members).</summary>
     public ObservableCollection<ActivityRowViewModel> Rows { get; } = [];
 
     /// <summary>Every conversation member and their real status/progress; always populated regardless of <see cref="HasOverflow"/>.</summary>
@@ -58,6 +60,14 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
 
     /// <summary>When <see cref="HasOverflow"/> is true, drives the clickable “+N” popup with every member and real status.</summary>
     public ObservableCollection<ActivityRowViewModel> OverflowRows { get; } = [];
+
+    /// <summary>
+    /// Workspace failures that do not currently appear inside an <see cref="ActivityBarViewModel"/> pill
+    /// (when friend activity pills are hidden or more members failed than visible pill slots).
+    /// </summary>
+    public ObservableCollection<WorkspaceFailureRow> HiddenWorkspaceFailures { get; } = [];
+
+    public bool HasHiddenWorkspaceFailures => HiddenWorkspaceFailures.Count > 0;
 
     /// <summary>Equal slots this window divides the line into (0–3).</summary>
     public int Capacity => capacity;
@@ -83,6 +93,14 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         if (disposed || double.IsNaN(width) || width <= 0) return;
         if (Math.Abs(width - availableWidth) < 0.5) return;
         availableWidth = width;
+        Sync();
+    }
+
+    /// <summary>Whether activity pills are visible in the chat view (when hidden, all workspace failures fall back to the notice strip).</summary>
+    internal void SetPillsShown(bool value)
+    {
+        if (disposed || pillsShown == value) return;
+        pillsShown = value;
         Sync();
     }
 
@@ -133,8 +151,8 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
     private void OnRowChanged(object? sender, PropertyChangedEventArgs args)
     {
         // Rows use OnPropertyChanged(string.Empty) for state/name changes; a tick only raises elapsed and cannot change slot layout.
-        if (args.PropertyName is "" or nameof(ActivityRowViewModel.IsWorking) or nameof(ActivityRowViewModel.IsStopped)
-            or nameof(ActivityRowViewModel.IsRecord) or nameof(ActivityRowViewModel.IsIdle)
+        if (args.PropertyName is "" or nameof(ActivityRowViewModel.IsWorking) or nameof(ActivityRowViewModel.HasWorkspaceWarning)
+            or nameof(ActivityRowViewModel.IsStopped) or nameof(ActivityRowViewModel.IsRecord) or nameof(ActivityRowViewModel.IsIdle)
             or nameof(ActivityRowViewModel.HasMember) or nameof(ActivityRowViewModel.Name))
         {
             Sync();
@@ -159,7 +177,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
     {
         var source = model.AllRows.Count > 0 ? model.AllRows : model.Rows;
         var all = source
-            .OrderBy(row => row.IsWorking ? 0 : row.IsStopped || row.IsRecord ? 1 : 2)
+            .OrderBy(row => row.IsWorking ? 0 : row.HasWorkspaceWarning ? 1 : row.IsStopped || row.IsRecord ? 2 : 3)
             .ThenBy(row => row.Name, StringComparer.Ordinal)
             .ThenBy(row => row.Key, StringComparer.Ordinal)
             .ToArray();
@@ -169,6 +187,19 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         var visible = capacity > 0 ? all.Take(capacity).ToArray() : [];
         SyncCollection(Rows, visible);
         SyncCollection(AllMemberRows, all);
+
+        var shownMemberIds = pillsShown
+            ? visible
+                .Select(row => row.Member?.MembershipId)
+                .Where(id => id is { } mid && mid != Guid.Empty)
+                .Select(id => id!.Value)
+                .ToHashSet()
+            : [];
+        IReadOnlyList<WorkspaceFailureRow> hiddenFailures = group is null
+            ? []
+            : group.WorkspaceFailures.Where(item => !shownMemberIds.Contains(item.MembershipId)).ToArray();
+        SyncCollection(HiddenWorkspaceFailures, hiddenFailures);
+        OnPropertyChanged(nameof(HasHiddenWorkspaceFailures));
 
         var nextColumns = visible.Length == 0 ? 1 : visible.Length;
         var nextBandWidth = visible.Length == 0 ? double.NaN : ComputeBandWidth();
@@ -209,9 +240,9 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         }
     }
 
-    private static void SyncCollection(ObservableCollection<ActivityRowViewModel> target, IReadOnlyList<ActivityRowViewModel> desired)
+    private static void SyncCollection<T>(ObservableCollection<T> target, IReadOnlyList<T> desired)
     {
-        if (desired.Count == target.Count && desired.Select((row, index) => ReferenceEquals(row, target[index])).All(same => same)) return;
+        if (desired.Count == target.Count && desired.Select((row, index) => EqualityComparer<T>.Default.Equals(row, target[index])).All(same => same)) return;
         for (var index = target.Count - 1; index >= 0; index--)
             if (!desired.Contains(target[index])) target.RemoveAt(index);
         for (var index = 0; index < desired.Count; index++)
@@ -254,6 +285,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
             group.Thinking.Cleared -= OnGroupActivityChanged;
             group.Work.Changed -= OnWorkChanged;
             group.PropertyChanged -= OnGroupPropertyChanged;
+            group.WorkspaceFailuresChanged -= OnGroupActivityChanged;
         }
         WatchTurnControls(null);
         foreach (var row in watched) row.PropertyChanged -= OnRowChanged;
