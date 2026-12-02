@@ -21,6 +21,7 @@ public static class DesktopProtocol
     public const string RouteModelAppliedHeader = "X-HarnessHub-Route-Model-Applied";
     public const string ConversationFeaturesHeader = "X-HarnessHub-Conversation-Features";
     public const string BranchWorkspaceHeader = "X-HarnessHub-Branch-Workspace";
+    public const string ConversationReceiverWorkspacesHeader = "X-HarnessHub-Conversation-Receiver-Workspaces";
     public const string ReceiverGroupWorkflowsHeader = "X-HarnessHub-Receiver-Group-Workflows";
     public const string ReceiverDirectoryV2Header = "X-HarnessHub-Receiver-Directory-V2";
     public const string BrowserPreviewsHeader = "X-HarnessHub-Browser-Previews";

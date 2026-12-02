@@ -600,6 +600,48 @@ public sealed class MigrationUpgradeTests : IDisposable
         Assert.Equal(0, await context.MessageAttachments.CountAsync());
     }
 
+    [Fact]
+    public async Task Existing_databases_upgrade_cleanly_to_include_member_connector_workspaces()
+    {
+        await using var connection = new SqliteConnection($"Data Source={Path.Combine(directory, "member-workspaces.db")};Pooling=False");
+        await connection.OpenAsync();
+        await using var context = new HarnessHubDbContext(
+            new DbContextOptionsBuilder<HarnessHubDbContext>().UseSqlite(connection).Options);
+
+        await context.GetService<IMigrator>().MigrateAsync("20261129210000_AddKeyVaultWebsiteAccountHints");
+        var teamId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var connectorId = Guid.NewGuid();
+        await using (var seed = connection.CreateCommand())
+        {
+            seed.CommandText = """
+                PRAGMA foreign_keys = OFF;
+                INSERT INTO teams (id, name, created_at) VALUES ($team, 'Team', '2026-11-30T08:00:00.000Z');
+                INSERT INTO projects (id, team_id, name, dispatch_paused, version, created_at, execution_approval, review_policy,
+                                      active_branch_id, branch_revision, idle_close_minutes) VALUES
+                    ($project, $team, 'Existing chat', 0, 1, '2026-11-30T08:00:00.000Z', 'not_required', 'flexible', $branch, 1, 30);
+                """;
+            seed.Parameters.AddWithValue("$team", teamId.ToString());
+            seed.Parameters.AddWithValue("$project", projectId.ToString());
+            seed.Parameters.AddWithValue("$branch", Guid.NewGuid().ToString());
+            await seed.ExecuteNonQueryAsync();
+        }
+
+        await context.Database.MigrateAsync();
+        Assert.Empty(await context.Database.GetPendingMigrationsAsync());
+        Assert.Equal(0, await context.MemberConnectorWorkspaces.CountAsync());
+
+        var now = DateTimeOffset.UtcNow;
+        context.MemberConnectorWorkspaces.Add(MemberConnectorWorkspace.Create(
+            projectId, membershipId, connectorId, Guid.Empty, @"D:\UpgradeKeep", now));
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var saved = await context.MemberConnectorWorkspaces.AsNoTracking().SingleAsync();
+        Assert.Equal(@"D:\UpgradeKeep", saved.WorkspacePath);
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

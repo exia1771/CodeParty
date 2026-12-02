@@ -126,6 +126,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     {
     }
 
+    internal ServiceGateway Gateway => gateway;
     internal ServiceGateway GatewayForTest => gateway;
 
     private MainWindowViewModel(
@@ -2977,6 +2978,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         }
     }
 
+    internal Func<ConnectorOption, string?, Task<string?>>? PromptDirectWorkspaceDirectoryAsync { get; set; }
+
     private async Task ChooseDirectConnectorAsync(ConnectorOption? option)
     {
         if (option is null || SelectedGroup is not { IsDirect: true, DirectAgentId: { } agentId } group)
@@ -2988,9 +2991,93 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         DirectError = null;
         try
         {
+            string? resolvedWorkspace = null;
+            var usedDefault = false;
+            var supportsWorkspaces = gateway.SupportsConversationReceiverWorkspaces;
+            if (supportsWorkspaces)
+            {
+                var hasEndpointProfile = !string.IsNullOrWhiteSpace(option.PathKind)
+                    || !string.IsNullOrWhiteSpace(option.DefaultWorkspace)
+                    || option.BrowseRoots.Count > 0;
+
+                if (gateway.SupportsConversationReceiverRouting && group.ProjectId is { } projectId
+                    && group.DirectFriend is { MembershipId: { } membershipId } && membershipId != Guid.Empty)
+                {
+                    try
+                    {
+                        var routing = await gateway.AdminAsync(admin => admin.GetConversationReceiverAsync(projectId, membershipId));
+                        if (SelectedGroup != group) return;
+                        if (routing.ConnectorWorkspaces?.TryGetValue(option.ConnectorId, out var mapped) == true
+                            && !string.IsNullOrWhiteSpace(mapped))
+                        {
+                            resolvedWorkspace = mapped;
+                        }
+                    }
+                    catch (Exception exception) when (IsLegacyDirectCapabilityError(exception)) { }
+                }
+
+                if (resolvedWorkspace is null && !string.IsNullOrWhiteSpace(option.DefaultWorkspace))
+                {
+                    resolvedWorkspace = option.DefaultWorkspace;
+                    usedDefault = true;
+                }
+
+                if (resolvedWorkspace is null && hasEndpointProfile)
+                {
+                    DirectError = Loc.T("Shell.0241");
+                    if (PromptDirectWorkspaceDirectoryAsync is null) return;
+                    resolvedWorkspace = await PromptDirectWorkspaceDirectoryAsync(option, null);
+                    if (SelectedGroup != group) return;
+                    if (string.IsNullOrWhiteSpace(resolvedWorkspace))
+                    {
+                        DirectError = Loc.T("Shell.0243");
+                        return;
+                    }
+                    DirectError = null;
+                    usedDefault = false;
+                }
+
+                if (resolvedWorkspace is not null && option.Connector.IsReceiverOnline == true)
+                {
+                    var verify = await VerifyDirectConnectorDirectoryAsync(option, resolvedWorkspace);
+                    if (SelectedGroup != group) return;
+                    if (verify.Failed)
+                    {
+                        DirectError = Loc.F("Shell.0242", option.Label, verify.Error ?? string.Empty);
+                        if (PromptDirectWorkspaceDirectoryAsync is null) return;
+                        var picked = await PromptDirectWorkspaceDirectoryAsync(option, resolvedWorkspace);
+                        if (SelectedGroup != group) return;
+                        if (string.IsNullOrWhiteSpace(picked))
+                        {
+                            DirectError = Loc.T("Shell.0243");
+                            return;
+                        }
+                        var reverify = await VerifyDirectConnectorDirectoryAsync(option, picked);
+                        if (SelectedGroup != group) return;
+                        if (reverify.Failed)
+                        {
+                            DirectError = Loc.F("Shell.0242", option.Label, reverify.Error ?? string.Empty);
+                            return;
+                        }
+                        resolvedWorkspace = reverify.CanonicalPath ?? picked;
+                        usedDefault = false;
+                        DirectError = null;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(verify.CanonicalPath))
+                    {
+                        resolvedWorkspace = verify.CanonicalPath;
+                    }
+                }
+            }
+
             await gateway.AdminAsync(admin => admin.OpenDirectConversationAsync(
                 agentId,
-                new OpenDirectConversationCommand { ConnectorId = option.ConnectorId },
+                new OpenDirectConversationCommand
+                {
+                    ConnectorId = option.ConnectorId,
+                    WorkspacePath = supportsWorkspaces ? resolvedWorkspace : null,
+                    UseDefaultWorkspace = supportsWorkspaces && usedDefault && resolvedWorkspace is not null ? true : null
+                },
                 new CommandOptions { IdempotencyKey = $"direct-end-{Guid.NewGuid():N}" }));
             if (connection is not null)
             {
@@ -3002,7 +3089,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.ParticipationConflict)
         {
             // Never switch ends silently: the service keeps the existing one; show what is true now.
-            DirectError = Loc.T("Shell.0099");
+            DirectError = UiError.From(exception).Message;
             if (connection is not null)
             {
                 await connection.RefreshAsync();
@@ -3019,6 +3106,33 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             IsDirectBusy = false;
         }
     }
+
+    private async Task<(bool Failed, string? CanonicalPath, string? Error)> VerifyDirectConnectorDirectoryAsync(
+        ConnectorOption option, string path)
+    {
+        try
+        {
+            var verified = await gateway.AdminAsync(admin => admin.VerifyReceiverDirectoryAsync(
+                option.ConnectorId,
+                new ReceiverDirectoryVerifyQuery { Path = path, ExpectedBrowseRoots = option.BrowseRoots }));
+            if (string.Equals(verified.State, "ready", StringComparison.OrdinalIgnoreCase))
+            {
+                return (false, string.IsNullOrWhiteSpace(verified.CanonicalPath) ? path : verified.CanonicalPath, null);
+            }
+            if (string.Equals(verified.ErrorCode, "unsupported", StringComparison.OrdinalIgnoreCase))
+            {
+                return (false, path, null);
+            }
+            return (true, null, RemoteDirectoryPickerViewModel.DescribeVerifyError(verified.ErrorCode));
+        }
+        catch (Exception exception) when (IsLegacyDirectCapabilityError(exception))
+        {
+            return (false, path, null);
+        }
+    }
+
+    private static bool IsLegacyDirectCapabilityError(Exception exception) => exception is NotSupportedException
+        || exception is HarnessHubBusinessException { Code: BusinessErrorCodes.UnsupportedCapability };
 
     /// <summary>
     /// The main window follows one conversation live; switching releases the old one (it goes back to

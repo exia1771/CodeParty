@@ -366,6 +366,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         request.Headers.Add(DesktopProtocol.RouteModelAppliedHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.ConversationFeaturesHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.BranchWorkspaceHeader, DesktopProtocol.Version);
+        request.Headers.Add(DesktopProtocol.ConversationReceiverWorkspacesHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.ReceiverGroupWorkflowsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.ReceiverDirectoryV2Header, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.BrowserPreviewsHeader, DesktopProtocol.Version);

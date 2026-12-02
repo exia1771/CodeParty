@@ -126,7 +126,7 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
                 items.Add(new ReceiverWorkspaceIntentView
                 {
                     ProjectId = row.Project.Id, MembershipId = row.Member.MembershipId,
-                    Workspace = WorkspaceBindings.ToView(row.Member, row.Project)
+                    Workspace = WorkspaceBindings.ToView(session, row.Member, row.Project)
                 });
             if (row.Member.ScopeBranchId is not null) continue;
             foreach (var branch in rows[(row.Project.Id, row.Member.MembershipId)].Where(branch => liveBranches.Contains(branch.BranchId)).OrderBy(item => item.BranchId))
@@ -135,7 +135,7 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
                 items.Add(new ReceiverWorkspaceIntentView
                 {
                     ProjectId = row.Project.Id, MembershipId = row.Member.MembershipId,
-                    Workspace = WorkspaceBindings.ToView(row.Member, branch, row.Project)
+                    Workspace = WorkspaceBindings.ToView(session, row.Member, branch, row.Project)
                 });
             }
         }

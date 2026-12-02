@@ -69,8 +69,8 @@
         <DataTemplate x:Key="OverflowFriendTemplate" DataType="{x:Type chat:ActivityRowViewModel}">
             <Grid Margin="2,4">
                 <Border CornerRadius="14" Background="{DynamicResource Brush.Composer.Fill}" />
-                <Border CornerRadius="14" Background="{Binding Member.StartColor, Converter={StaticResource Tint}}" Opacity="0.7" IsHitTestVisible="False" />
-                <Border CornerRadius="14" BorderThickness="1" BorderBrush="{Binding Member.StartColor, Converter={StaticResource IdentityStroke}}" IsHitTestVisible="False" />
+                <Border x:Name="OverflowWash" CornerRadius="14" Background="{Binding Member.StartColor, Converter={StaticResource Tint}}" Opacity="0.7" IsHitTestVisible="False" />
+                <Border x:Name="OverflowFrame" CornerRadius="14" BorderThickness="1" BorderBrush="{Binding Member.StartColor, Converter={StaticResource IdentityStroke}}" IsHitTestVisible="False" />
                 <DockPanel Margin="6,5">
                     <Button x:Name="OverflowWho" DockPanel.Dock="Left" Style="{StaticResource OverflowAvatarButton}" Margin="2,0,6,0" VerticalAlignment="Center"
                             CommandParameter="{Binding Member}"
@@ -95,7 +95,7 @@
                                                   Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
                             <controls:Avatar Size="36" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
                                              ImageSource="{Binding Member.AvatarImage}"
-                                             Connection="{Binding Member.ConnectionDot}" ConnectionText="{Binding AvatarConnectionText}"
+                                             Connection="{Binding AvatarConnection}" ConnectionText="{Binding AvatarConnectionText}"
                                              HasPendingModelSwitch="{Binding HasPendingModelSwitch}"
                                              HorizontalAlignment="Center" VerticalAlignment="Center"
                                              Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
@@ -161,7 +161,7 @@
                                     </StackPanel>
                                     <DockPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center"
                                                Visibility="{Binding HasInline, Converter={StaticResource VisibleWhen}}">
-                                        <controls:HubIcon DockPanel.Dock="Left" Kind="{Binding InlineIcon}" Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center"
+                                        <controls:HubIcon x:Name="OverflowActivityIcon" DockPanel.Dock="Left" Kind="{Binding InlineIcon}" Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center"
                                                           Foreground="{DynamicResource Brush.AccentStrong}" />
                                         <TextBlock x:Name="OverflowActivityText" Text="{Binding InlineText}" FontSize="13" Foreground="{DynamicResource Brush.TextMuted}"
                                                    TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
@@ -215,6 +215,22 @@
                 <DataTrigger Binding="{Binding TurnEnabled}" Value="False">
                     <Setter TargetName="TurnIcon" Property="Opacity" Value="0.45" />
                     <Setter TargetName="TurnDisc" Property="Opacity" Value="0.6" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding HasWorkspaceWarning}" Value="True">
+                    <Setter TargetName="OverflowWash" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                    <Setter TargetName="OverflowWash" Property="Opacity" Value="0.65" />
+                    <Setter TargetName="OverflowFrame" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
+                    <Setter TargetName="OverflowActivityIcon" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                    <Setter TargetName="OverflowActivityText" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                    <Setter TargetName="OverflowActivityText" Property="FontWeight" Value="SemiBold" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding HasWorkspaceSelectionRequired}" Value="True">
+                    <Setter TargetName="OverflowWash" Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
+                    <Setter TargetName="OverflowWash" Property="Opacity" Value="0.7" />
+                    <Setter TargetName="OverflowFrame" Property="BorderBrush" Value="{DynamicResource Brush.Warning}" />
+                    <Setter TargetName="OverflowActivityIcon" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                    <Setter TargetName="OverflowActivityText" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                    <Setter TargetName="OverflowActivityText" Property="FontWeight" Value="SemiBold" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>

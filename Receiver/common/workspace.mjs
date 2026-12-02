@@ -335,27 +335,53 @@ async function protectMetadata(directory, file) {
   }
 }
 
+async function readValidatedSessionFile(file, { installationId, hubInstanceId, projectId, membershipId, connectorId = null, requireMatchingConnector = true }) {
+  const existing = await lstat(file).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+  if (!existing) return null;
+  if (!existing.isFile() || existing.isSymbolicLink()) throw fault('WORKSPACE_UNAVAILABLE');
+  let content;
+  try { content = JSON.parse(await readFile(file, 'utf8')); } catch { throw fault('WORKSPACE_STATE_CONFLICT'); }
+  const expected = { version: 1, installation_id: installationId, hub_instance_id: hubInstanceId,
+    project_id: projectId, membership_id: membershipId };
+  if (Object.entries(expected).some(([key, value]) => content?.[key] !== value) ||
+      typeof content.connector_id !== 'string' || !content.connector_id ||
+      Object.keys(content).some(key => ![...Object.keys(expected), 'connector_id', 'generation', 'native_session_id'].includes(key)) ||
+      !Number.isSafeInteger(content.generation) || content.generation < 0 || typeof content.native_session_id !== 'string') {
+    throw fault('WORKSPACE_STATE_CONFLICT');
+  }
+  if (requireMatchingConnector && connectorId !== null && content.connector_id !== connectorId) {
+    throw fault('WORKSPACE_STATE_CONFLICT');
+  }
+  return content;
+}
+
 export async function prepareWorkspaceSession(directory, { kind, installationId, hubInstanceId, projectId, membershipId, connectorId }) {
-  const parts = ['.harness', ...[kind, installationId, hubInstanceId, projectId, membershipId].map(segment)];
-  let folder = directory;
-  for (const part of parts) {
-    folder = path.join(folder, part);
-    try { await mkdir(folder, { mode: 0o700 }); }
+  const membershipParts = ['.harness', ...[kind, installationId, hubInstanceId, projectId, membershipId].map(segment)];
+  const connectorSegment = segment(connectorId);
+  let membershipFolder = directory;
+  for (const part of membershipParts) {
+    membershipFolder = path.join(membershipFolder, part);
+    try { await mkdir(membershipFolder, { mode: 0o700 }); }
     catch (error) { if (error.code !== 'EEXIST') throw fault('WORKSPACE_UNAVAILABLE'); }
-    const info = await lstat(folder).catch(() => null);
+    const info = await lstat(membershipFolder).catch(() => null);
     if (!info?.isDirectory() || info.isSymbolicLink()) throw fault('WORKSPACE_UNAVAILABLE');
   }
+  const folder = path.join(membershipFolder, connectorSegment);
+  try { await mkdir(folder, { mode: 0o700 }); }
+  catch (error) { if (error.code !== 'EEXIST') throw fault('WORKSPACE_UNAVAILABLE'); }
+  const folderInfo = await lstat(folder).catch(() => null);
+  if (!folderInfo?.isDirectory() || folderInfo.isSymbolicLink()) throw fault('WORKSPACE_UNAVAILABLE');
+
   const file = path.join(folder, 'session.json');
-  const existing = await lstat(file).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-  if (existing && (!existing.isFile() || existing.isSymbolicLink())) throw fault('WORKSPACE_UNAVAILABLE');
-  if (existing) {
-    let content;
-    try { content = JSON.parse(await readFile(file, 'utf8')); } catch { throw fault('WORKSPACE_STATE_CONFLICT'); }
-    const expected = { version: 1, installation_id: installationId, hub_instance_id: hubInstanceId,
-      project_id: projectId, membership_id: membershipId, connector_id: connectorId };
-    if (Object.entries(expected).some(([key, value]) => content?.[key] !== value) ||
-        Object.keys(content).some(key => ![...Object.keys(expected), 'generation', 'native_session_id'].includes(key)) ||
-        !Number.isSafeInteger(content.generation) || content.generation < 0 || typeof content.native_session_id !== 'string') throw fault('WORKSPACE_STATE_CONFLICT');
+  const current = await readValidatedSessionFile(file, {
+    installationId, hubInstanceId, projectId, membershipId, connectorId, requireMatchingConnector: true,
+  });
+  if (!current) {
+    // Preserve compatibility with pre-isolation single-connector metadata without
+    // modifying legacy files or letting another connector's file cause a conflict.
+    await readValidatedSessionFile(path.join(membershipFolder, 'session.json'), {
+      installationId, hubInstanceId, projectId, membershipId, connectorId, requireMatchingConnector: false,
+    });
   }
   await protectMetadata(directory, file);
   const probe = path.join(folder, `.probe-${randomUUID()}.tmp`);
@@ -365,13 +391,22 @@ export async function prepareWorkspaceSession(directory, { kind, installationId,
   return file;
 }
 
-export async function writeWorkspaceSession(directory, { kind, installationId, hubInstanceId, projectId, membershipId, connectorId, generation, sessionId }) {
+export async function writeWorkspaceSession(directory, { kind, installationId, hubInstanceId, projectId, membershipId, connectorId, generation, sessionId, allowGenerationReset = false }) {
   if ((typeof generation !== 'string' && !Number.isSafeInteger(generation)) || String(generation).length > 200 ||
       typeof sessionId !== 'string' || !sessionId || sessionId.length > 200 || /[\u0000-\u001f\u007f]/.test(sessionId)) throw fault('WORKSPACE_METADATA_INVALID');
   segment(connectorId);
   const file = await prepareWorkspaceSession(directory, { kind, installationId, hubInstanceId, projectId, membershipId, connectorId });
-  const previous = await readFile(file, 'utf8').then(JSON.parse, error => { if (error.code === 'ENOENT') return null; throw error; });
-  if (previous && previous.generation > generation) throw fault('WORKSPACE_STATE_CONFLICT');
+  let previous = await readValidatedSessionFile(file, {
+    installationId, hubInstanceId, projectId, membershipId, connectorId, requireMatchingConnector: true,
+  });
+  if (!previous) {
+    const legacyFile = path.join(path.dirname(path.dirname(file)), 'session.json');
+    const legacy = await readValidatedSessionFile(legacyFile, {
+      installationId, hubInstanceId, projectId, membershipId, connectorId, requireMatchingConnector: false,
+    });
+    if (legacy?.connector_id === connectorId) previous = legacy;
+  }
+  if (!allowGenerationReset && previous && previous.generation > generation) throw fault('WORKSPACE_STATE_CONFLICT');
   const folder = path.dirname(file);
   const payload = { version: 1, installation_id: installationId, hub_instance_id: hubInstanceId,
     project_id: projectId, membership_id: membershipId, connector_id: connectorId, generation, native_session_id: sessionId };

@@ -118,6 +118,7 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
     };
 
     private ReceiverWorkspaceView? Workspace => Session?.Workspace;
+    internal ReceiverWorkspaceView? WorkspaceView => Workspace;
 
     private ReceiverWorkspaceReport? Confirmed => Workspace is { Applied: { } applied } workspace
         && applied.Generation == workspace.Generation && applied.RequestId == workspace.RequestId ? applied : null;

@@ -87,6 +87,14 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
         {
             return new SendOutcome(SendState.Failed, Error: Loc.T("Conn.0013"), RestoreDraft: true);
         }
+        catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.ParticipationConflict
+            && TryReadWorkspaceSelectionDetails(exception, out var recoveryMembershipId, out var recoveryBranchId))
+        {
+            return new SendOutcome(SendState.Failed,
+                Error: UiError.From(exception).Message,
+                WorkspaceRecoveryMembershipId: recoveryMembershipId,
+                WorkspaceRecoveryBranchId: recoveryBranchId);
+        }
         catch (DesktopTransportException exception)
         {
             return new SendOutcome(SendState.Failed,
@@ -99,6 +107,48 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
         catch (Exception exception)
         {
             return new SendOutcome(SendState.Failed, Error: UiError.From(exception).Message);
+        }
+    }
+
+    private static bool TryReadWorkspaceSelectionDetails(
+        HarnessHubBusinessException exception,
+        out Guid membershipId,
+        out Guid? branchId)
+    {
+        membershipId = Guid.Empty;
+        branchId = null;
+        if (exception.Details is null) return false;
+        var reason = TryReadStringDetail(exception.Details, "reason");
+        if (reason is not ("workspace_selection_required" or "workspace_required")) return false;
+        if (!TryReadGuidDetail(exception.Details, "membership_id", out membershipId)) return false;
+        branchId = TryReadGuidDetail(exception.Details, "branch_id", out var parsedBranchId) ? parsedBranchId : null;
+        return true;
+    }
+
+    private static string? TryReadStringDetail(IReadOnlyDictionary<string, object?> details, string key) =>
+        details.GetValueOrDefault(key) switch
+        {
+            string text => text,
+            JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
+            _ => null
+        };
+
+    private static bool TryReadGuidDetail(IReadOnlyDictionary<string, object?> details, string key, out Guid value)
+    {
+        switch (details.GetValueOrDefault(key))
+        {
+            case Guid guid when guid != Guid.Empty:
+                value = guid;
+                return true;
+            case string text when Guid.TryParse(text, out var parsed) && parsed != Guid.Empty:
+                value = parsed;
+                return true;
+            case JsonElement { ValueKind: JsonValueKind.String } element when element.TryGetGuid(out var parsed) && parsed != Guid.Empty:
+                value = parsed;
+                return true;
+            default:
+                value = Guid.Empty;
+                return false;
         }
     }
 }
@@ -1381,7 +1431,9 @@ public sealed partial class ProjectConnection : IDisposable
 
         var thread = existing;
         thread ??= new ThreadViewModel(root, group.Name, new ProjectMessageChannel(gateway, projectId, () => ShownBranchId), group.ResolveMentions,
-            () => group.CanSend && thread is not null && group.ContainsInlineThread(thread));
+            () => group.CanSend && thread is not null && group.ContainsInlineThread(thread),
+            onWorkspaceSelectionRequired: group.RecordPreflightWorkspaceSelection,
+            onWorkspaceDeliverySucceeded: group.ClearPreflightWorkspaceFailure);
         thread.IsLoading = true;
         thread.Error = null;
         thread.TimelineRoot = group.ResolveTimelineLocation(rootId)?.Outer ?? root;

@@ -110,6 +110,25 @@ public sealed class BranchSession : IRouteSession
         ConnectorId = connectorId;
     }
 
+    public void ResetForConnectorChange(Guid? connectorId, string closeReason, DateTimeOffset now)
+    {
+        if (connectorId is { } next) ConnectorId = next;
+        SessionGeneration = 0;
+        SessionRequestId = null;
+        RequestedWorkspace = null;
+        HistoryAfterEventSeq = 0;
+        WorkspaceReceiptJson = null;
+        SessionMode = null;
+        PermissionMode = null;
+        PermissionRevision = 0;
+        SessionClosedAt ??= now;
+        SessionCloseReason ??= closeReason;
+        ReportJson = null;
+        RuntimeJson = null;
+        ReportInstanceId = null;
+        ReportedAt = null;
+    }
+
     public void RecordWorkspace(string receiptJson) => WorkspaceReceiptJson = receiptJson;
     public void RequestPermissionMode(string permissionMode)
     {

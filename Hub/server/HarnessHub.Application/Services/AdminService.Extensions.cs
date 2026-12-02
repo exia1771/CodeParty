@@ -52,8 +52,11 @@ public sealed partial class AdminService
                 var desired = new ReceiverExtensionSelection { CatalogVersion = catalog.Version, ExtensionIds = ids,
                     DefinitionVersions = ids.ToDictionary(id => id, id => catalog.Entries.Single(entry => entry.ExtensionId == id).DefinitionVersion, StringComparer.Ordinal) };
                 member.SelectExtensions(ReceiverModelSettingsRules.Json(desired));
-                WorkspaceBindings.Request(context, member, WorkspaceBindings.DesiredPath(member, project));
-                return Task.FromResult(WorkspaceBindings.ToView(member, project));
+                var baseBranchId = BranchSessions.BaseBranch(member, project);
+                var basePath = WorkspaceBindings.DesiredPath(member, project);
+                var branchOverride = WorkspaceBindings.BranchOverridePath(context.Session, member, project, baseBranchId);
+                WorkspaceBindings.Request(context, member, basePath, branchWorkspace: branchOverride, explicitBranchWorkspace: true);
+                return Task.FromResult(WorkspaceBindings.ToView(context.Session, member, member, project));
             }, cancellationToken: cancellationToken,
             authorize: context =>
             {

@@ -124,6 +124,77 @@ public sealed class DesktopReceiverGroupCompatibilityTests(ServerTestFixture fix
         Assert.Equal(BusinessErrorCodes.ValidationError, body.GetProperty("error").GetProperty("code").GetString());
     }
 
+    [Fact]
+    public async Task Old_desktop_omits_conversation_receiver_workspace_fields_while_opted_in_receives_them()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        using var desktop = fixture.App.GetTestClient();
+        await using var remote = RemoteFactory(desktop);
+        var admin = remote.Create<IAdminService>();
+        var direct = (await admin.OpenDirectConversationAsync(world.Developer.Agent.AgentId,
+            new OpenDirectConversationCommand { ConnectorId = world.Developer.Connector.ConnectorId, WorkspacePath = @"D:\MappedDirect" },
+            fixture.Options())).Data;
+        var member = Assert.Single((await remote.Create<IQueryService>().GetMembersAsync(direct.ProjectId)).Members);
+
+        var modern = await admin.GetConversationReceiverAsync(direct.ProjectId, member.MembershipId);
+        Assert.True((await remote.ProbeAsync()).Meta.Entries.ConversationReceiverWorkspaces);
+        Assert.Equal(@"D:\MappedDirect", modern.BranchWorkspacePath);
+        Assert.Equal(@"D:\MappedDirect", modern.ConnectorWorkspaces![world.Developer.Connector.ConnectorId]);
+
+        using var legacyProbeReq = DesktopRequest(HttpMethod.Get, "/connection");
+        var legacyProbeJson = await ReadAsync(desktop, legacyProbeReq);
+        Assert.False(legacyProbeJson.GetProperty("meta").GetProperty("entries").TryGetProperty("conversation_receiver_workspaces", out _));
+
+        using var legacyReq = RpcRequest("admin", nameof(IAdminService.GetConversationReceiverAsync),
+            direct.ProjectId, member.MembershipId, null);
+        var legacyJson = await ReadAsync(desktop, legacyReq);
+        Assert.False(legacyJson.TryGetProperty("branch_workspace_path", out _));
+        Assert.False(legacyJson.TryGetProperty("connector_workspaces", out _));
+
+        // Legacy Desktop -> New Hub: old commands without new optional fields still work cleanly.
+        var c2 = (await admin.CreateConnectorAsync(world.Developer.Agent.AgentId,
+            new CreateConnectorCommand { EntryType = "acp", ProjectAllowlist = [], DisplayName = "C2", LocalWorkspaceRoot = @"D:\MappedDirect" },
+            fixture.Options())).Data.ConnectorId;
+        using var legacySetReq = RpcRequest("admin", nameof(IAdminService.SetConversationReceiverAsync),
+            direct.ProjectId,
+            new SetConversationReceiverCommand { MembershipId = member.MembershipId, ExpectedRevision = modern.Revision, Automatic = false, ConnectorId = c2 },
+            fixture.Options());
+        var legacySetJson = await ReadAsync(desktop, legacySetReq);
+        Assert.Equal(c2, legacySetJson.GetProperty("data").GetProperty("connector_id").GetGuid());
+        Assert.False(legacySetJson.GetProperty("data").TryGetProperty("branch_workspace_path", out _));
+        Assert.False(legacySetJson.GetProperty("data").TryGetProperty("connector_workspaces", out _));
+
+        // New Desktop -> Old Hub schema check: when ConversationReceiverWorkspaces is unsupported, gated requests omit new fields under strict UnmappedMemberHandling.Disallow.
+        var gatedSetJson = JsonSerializer.Serialize(new SetConversationReceiverCommand
+        {
+            MembershipId = member.MembershipId, ExpectedRevision = 1, Automatic = false, ConnectorId = c2,
+            WorkspacePath = null, UseDefaultWorkspace = null
+        }, HarnessJson.Options);
+        var strictLegacySet = JsonSerializer.Deserialize<LegacySetConversationReceiverCommand>(gatedSetJson, HarnessJson.Options)!;
+        Assert.Equal(c2, strictLegacySet.ConnectorId);
+
+        var gatedOpenJson = JsonSerializer.Serialize(new OpenDirectConversationCommand
+        {
+            ConnectorId = c2, WorkspacePath = null, UseDefaultWorkspace = null
+        }, HarnessJson.Options);
+        var strictLegacyOpen = JsonSerializer.Deserialize<LegacyOpenDirectConversationCommand>(gatedOpenJson, HarnessJson.Options)!;
+        Assert.Equal(c2, strictLegacyOpen.ConnectorId);
+    }
+
+    private sealed record LegacySetConversationReceiverCommand
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("membership_id")] public Guid MembershipId { get; init; }
+        [System.Text.Json.Serialization.JsonPropertyName("expected_revision")] public long ExpectedRevision { get; init; }
+        [System.Text.Json.Serialization.JsonPropertyName("automatic")] public bool Automatic { get; init; }
+        [System.Text.Json.Serialization.JsonPropertyName("connector_id")] public Guid? ConnectorId { get; init; }
+        [System.Text.Json.Serialization.JsonPropertyName("branch_id")] public Guid? BranchId { get; init; }
+    }
+
+    private sealed record LegacyOpenDirectConversationCommand
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("connector_id")] public Guid? ConnectorId { get; init; }
+    }
+
     private async Task SeedReceiverDataAsync(ProjectView project, Member friend)
     {
         await using var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None);

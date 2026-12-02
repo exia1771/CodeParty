@@ -62,10 +62,10 @@ test('directory must exist, be a directory, and its actual path is returned', as
   }
 });
 
-test('project metadata isolates receiver, Hub, project and member while persisting no extra fields', async t => {
+test('project metadata isolates receiver, Hub, project, member and connector while persisting no extra fields', async t => {
   const dir = await temporary(t);
   const file = await writeWorkspaceSession(dir, { ...route, secret: 'SYNTHETIC_SECRET', prompt: 'SYNTHETIC_PROMPT' });
-  assert.equal(file, path.join(dir, '.harness', 'deepseek', 'installation-a', 'hub-a', 'project-a', 'member-a', 'session.json'));
+  assert.equal(file, path.join(dir, '.harness', 'deepseek', 'installation-a', 'hub-a', 'project-a', 'member-a', 'connector-a', 'session.json'));
   const first = JSON.parse(await readFile(file, 'utf8'));
   assert.deepEqual(first, { version: 1, installation_id: 'installation-a', hub_instance_id: 'hub-a', project_id: 'project-a',
     membership_id: 'member-a', connector_id: 'connector-a', generation: 1, native_session_id: 'native-1' });
@@ -74,6 +74,7 @@ test('project metadata isolates receiver, Hub, project and member while persisti
   assert.equal(JSON.parse(await readFile(file, 'utf8')).generation, 2);
   assert.equal(JSON.parse(await readFile(other, 'utf8')).native_session_id, 'other');
   await assert.rejects(writeWorkspaceSession(dir, { ...route, membershipId: '../escape' }), { code: 'WORKSPACE_METADATA_INVALID' });
+  await assert.rejects(writeWorkspaceSession(dir, { ...route, connectorId: '../escape' }), { code: 'WORKSPACE_METADATA_INVALID' });
 });
 
 test('a .harness symlink cannot redirect metadata writes outside the selected workspace', async t => {
@@ -85,10 +86,12 @@ test('a .harness symlink cannot redirect metadata writes outside the selected wo
   await assert.rejects(writeWorkspaceSession(work, route), { code: 'WORKSPACE_UNAVAILABLE' });
 });
 
-test('unknown metadata, a different connector and generation rollback cannot be overwritten', async t => {
+test('different connectors are isolated in metadata while unknown metadata and generation rollback cannot be overwritten', async t => {
   const dir = await temporary(t);
   const file = await writeWorkspaceSession(dir, route);
-  await assert.rejects(writeWorkspaceSession(dir, { ...route, connectorId: 'connector-b' }), { code: 'WORKSPACE_STATE_CONFLICT' });
+  const otherFile = await writeWorkspaceSession(dir, { ...route, connectorId: 'connector-b', generation: 0, sessionId: 'native-b' });
+  assert.equal(otherFile, path.join(dir, '.harness', 'deepseek', 'installation-a', 'hub-a', 'project-a', 'member-a', 'connector-b', 'session.json'));
+  assert.equal(JSON.parse(await readFile(otherFile, 'utf8')).connector_id, 'connector-b');
   await assert.rejects(writeWorkspaceSession(dir, { ...route, generation: 0 }), { code: 'WORKSPACE_STATE_CONFLICT' });
   await writeFile(file, '{}');
   await assert.rejects(writeWorkspaceSession(dir, route), { code: 'WORKSPACE_STATE_CONFLICT' });

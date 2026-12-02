@@ -19,6 +19,8 @@ public sealed class ThreadViewModel : ObservableObject
     private Func<bool>? deliveryOwnerAttached;
     private Action<MessageItemViewModel>? restoreDetachedSend;
     private Action<MessageItemViewModel, MessageItemViewModel?>? restoreCanceledUpload;
+    private readonly Action<Guid, Guid?, string?>? onWorkspaceSelectionRequired;
+    private readonly Action<Guid, Guid?>? onWorkspaceDeliverySucceeded;
     private string draft = string.Empty;
     private bool isLoading = true;
     private string? error;
@@ -27,7 +29,8 @@ public sealed class ThreadViewModel : ObservableObject
     private readonly HashSet<MessageItemViewModel> observedReplies = [];
     private readonly HashSet<MessageItemViewModel> failedReplies = [];
 
-    public ThreadViewModel(MessageItemViewModel root, string groupName, IMessageChannel channel, Func<string, IReadOnlyList<Guid>> resolveMentions, Func<bool>? canSend = null)
+    public ThreadViewModel(MessageItemViewModel root, string groupName, IMessageChannel channel, Func<string, IReadOnlyList<Guid>> resolveMentions, Func<bool>? canSend = null,
+        Action<Guid, Guid?, string?>? onWorkspaceSelectionRequired = null, Action<Guid, Guid?>? onWorkspaceDeliverySucceeded = null)
     {
         Root = root;
         timelineRoot = root;
@@ -35,6 +38,8 @@ public sealed class ThreadViewModel : ObservableObject
         this.channel = channel;
         this.resolveMentions = resolveMentions;
         this.canSend = canSend ?? (() => true);
+        this.onWorkspaceSelectionRequired = onWorkspaceSelectionRequired;
+        this.onWorkspaceDeliverySucceeded = onWorkspaceDeliverySucceeded;
         SendCommand = new RelayCommand(Send, () => this.canSend() && !string.IsNullOrWhiteSpace(Draft));
 
         // Only stored replies can be answered; the root is answered by replying without a target.
@@ -329,7 +334,9 @@ public sealed class ThreadViewModel : ObservableObject
             onBranchConflict: restoreDetachedSend is null ? null : RestoreSend,
             isAttached: () => Replies.Contains(message) && (deliveryOwnerAttached?.Invoke() ?? true),
             onDetachedFailure: restoreDetachedSend is null ? null : RestoreSend,
-            onRestoreDraft: restoreCanceledUpload is null ? null : RestoreCanceledUpload);
+            onRestoreDraft: restoreCanceledUpload is null ? null : RestoreCanceledUpload,
+            onWorkspaceSelectionRequired: onWorkspaceSelectionRequired,
+            onWorkspaceDeliverySucceeded: onWorkspaceDeliverySucceeded);
         if (openOnConfirmation && message.MessageId is not null && !message.IsFailed && Replies.Contains(message)
             && (deliveryOwnerAttached?.Invoke() ?? true))
         {

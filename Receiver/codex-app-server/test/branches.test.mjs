@@ -1145,7 +1145,7 @@ test('CB2 routes concurrent branch turns independently and ACK waits for an unop
   assert.equal(context.branch_id, B);
   assert.equal(f.instance.approvalContext(base, base.threadId).branch_id, undefined);
   const metadata = JSON.parse(await readFile(path.join(f.dir, 'work', '.harness', 'codex', f.store.installationId, f.store.hubInstanceId,
-    projectId, membershipId, 'session.json'), 'utf8'));
+    projectId, membershipId, connectorId, 'session.json'), 'utf8'));
   assert.equal(metadata.native_session_id, base.threadId);
   assert.equal(Object.keys(metadata).length, 8);
   f.runtime.emit('work', { threadId: other.threadId, type: 'plan', plan: [{ text: 'SYNTHETIC_B_STEP', status: 'in_progress' }] });

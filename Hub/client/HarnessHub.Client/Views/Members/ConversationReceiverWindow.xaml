@@ -3,7 +3,7 @@
         xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
-        Title="{loc:T Member.0486}" Width="460" Height="360" MinWidth="360" MinHeight="260" ResizeMode="CanResize"
+        Title="{loc:T Member.0486}" Width="460" Height="440" MinWidth="360" MinHeight="280" ResizeMode="CanResize"
         behaviors:HubWindowChrome.TitleIcon="Desktop"
         WindowStartupLocation="CenterOwner" behaviors:HubWindowChrome.UseBackdrop="False"
         FontFamily="{StaticResource Font.Ui}" Foreground="{DynamicResource Brush.Text}"
@@ -55,6 +55,26 @@
                                           ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected}" DisplayMemberPath="Label"
                                           MaxDropDownHeight="300" AutomationProperties.Name="{loc:T Member.0486}"
                                           IsEnabled="{Binding CanEdit}" />
+
+                                <StackPanel x:Name="WorkspaceSectionPanel" Margin="0,12,0,0"
+                                            Visibility="{Binding ShowsWorkspaceSection, Converter={StaticResource VisibleWhen}}">
+                                    <Border Style="{StaticResource Secondary.HairlineDivider}" Margin="0,0,0,10" />
+                                    <TextBlock Text="{loc:T Member.0649}" Style="{StaticResource Secondary.FieldLabel}" />
+                                    <TextBox x:Name="WorkspacePathText" Text="{Binding WorkspaceDisplayText, Mode=OneWay}" IsReadOnly="True"
+                                             FontFamily="{StaticResource Font.Code}" FontSize="11.5" BorderThickness="0" Background="Transparent"
+                                             Padding="0" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" />
+                                    <TextBlock x:Name="WorkspaceStatusText" Text="{Binding WorkspaceStatusText}" Style="{StaticResource Secondary.Hint}"
+                                               Margin="0,4,0,0" Visibility="{Binding WorkspaceStatusText, Converter={StaticResource VisibleWhen}}" />
+                                    <TextBlock x:Name="WorkspaceErrorText" Text="{Binding WorkspaceError}" Style="{StaticResource Secondary.FieldError}"
+                                               Margin="0,4,0,0" Visibility="{Binding WorkspaceError, Converter={StaticResource VisibleWhen}}" />
+                                    <WrapPanel Margin="0,8,0,0">
+                                        <Button x:Name="ChooseWorkspaceButton" Style="{StaticResource CardSecondaryButton}" Content="{loc:T Member.0651}"
+                                                Command="{Binding ChooseDirectoryCommand}" Margin="0,0,8,0" Padding="10,4" MinHeight="28" />
+                                        <Button x:Name="UseDefaultWorkspaceButton" Style="{StaticResource CardSecondaryButton}" Content="{loc:T Member.0652}"
+                                                Command="{Binding UseDefaultWorkspaceCommand}" Padding="10,4" MinHeight="28"
+                                                Visibility="{Binding CanUseDefaultWorkspace, Converter={StaticResource VisibleWhen}}" />
+                                    </WrapPanel>
+                                </StackPanel>
                             </StackPanel>
                         </StackPanel>
                     </Border>

@@ -91,14 +91,22 @@ internal static class ConversationReceivers
     {
         if (project.ReceiversLocked || recipients.Count == 0) return;
         var members = context.Session.Query<ProjectMember>().Where(member => member.ProjectId == project.Id &&
-            member.ReceiverRoutingAutomatic && recipients.Contains(member.AgentId)).ToList();
+            recipients.Contains(member.AgentId)).ToList();
         foreach (var member in members)
         {
-            var match = Resolve(context, project, member, branch);
-            if (match.Connector is null) throw Unmatched(member, match.Reason!);
-            if (UseConnector(context, project, member, match.Connector, branch.BranchId)) EmitChanged(context, member);
-            if (branch.BranchId != BranchSessions.BaseBranch(member, project) && !BranchSessions.Supports(context.Session, member))
-                throw new BusinessException(BusinessErrorCodes.ResourceBusy, "接收端尚未确认支持此分支。请等接收端就绪后再发送。");
+            if (member.ReceiverRoutingAutomatic)
+            {
+                var prev = member.ParticipationConnectorId;
+                var match = Resolve(context, project, member, branch);
+                if (match.Connector is null) throw Unmatched(member, match.Reason!);
+                if (UseConnector(context, project, member, match.Connector, branch.BranchId, branch))
+                    EmitChanged(context, member, prev);
+                if (branch.BranchId != BranchSessions.BaseBranch(member, project) && !BranchSessions.Supports(context.Session, member))
+                    throw new BusinessException(BusinessErrorCodes.ResourceBusy, "接收端尚未确认支持此分支。请等接收端就绪后再发送。");
+                continue;
+            }
+
+            MemberConnectorWorkspaces.RequireBranchDeliveryReady(context.Session, project, member, branch);
         }
     }
 
@@ -111,16 +119,29 @@ internal static class ConversationReceivers
             _ => "此文件夹没有匹配的接收端。请检查好友的本机工作目录设置。"
         }, new Dictionary<string, object?> { ["membership_id"] = member.MembershipId, ["reason"] = reason });
 
-    public static bool UseConnector(CommandContext context, Project project, ProjectMember member, Connector? next, Guid branchId)
+    public static bool UseConnector(
+        CommandContext context,
+        Project project,
+        ProjectMember member,
+        Connector? next,
+        Guid branchId,
+        ConversationBranch? branch = null,
+        bool allowFailedQueued = false)
     {
         if (member.ParticipationConnectorId == next?.Id) return false;
         RequireUnlocked(project);
 
+        var allRows = context.Session.Query<BranchSession>()
+            .Where(item => item.ProjectId == project.Id && item.MembershipId == member.MembershipId)
+            .ToList();
+        var rows = allRows.Where(item => item.SessionClosedAt == null).ToList();
         var previous = member.ParticipationConnectorId;
         if (previous is { } previousId)
         {
-            var rows = BranchSessions.OpenRows(context.Session, member);
-            RequireIdle(context, member, previousId, rows);
+            RequireIdle(context, member, previousId, rows, allowFailedQueued);
+            var activeBranch = branch ?? context.Session.Query<ConversationBranch>()
+                .SingleOrDefault(item => item.ProjectId == project.Id && item.BranchId == branchId && item.DeletedAt == null);
+            MemberConnectorWorkspaces.RememberCurrent(context.Session, project, member, activeBranch, context.Now);
             var baseBranch = BranchSessions.BaseBranch(member, project);
             BranchSessions.Close(context, member, member, baseBranch, RouteSessionCloseReasons.ConnectorChanged);
             foreach (var row in rows) BranchSessions.Close(context, member, row, row.BranchId, RouteSessionCloseReasons.ConnectorChanged);
@@ -130,11 +151,15 @@ internal static class ConversationReceivers
             context.Session.Query<Connector>().SingleOrDefault(item => item.Id == previousId)?.RemoveProject(project.Id);
         }
 
+        foreach (var row in allRows)
+            row.ResetForConnectorChange(next?.Id, RouteSessionCloseReasons.ConnectorChanged, context.Now);
+
         member.SelectParticipationConnector(next?.Id);
         member.PinSessionBranch(branchId);
         // A changed endpoint starts a fresh native session on the next delivery. The input cutoff then
         // excludes old deliveries, and old connector credentials lose access before the new input exists.
         member.CloseSession(RouteSessionCloseReasons.ConnectorChanged, context.Now);
+        project.TouchVersion();
         next?.AddProject(project.Id);
         return true;
     }
@@ -145,15 +170,21 @@ internal static class ConversationReceivers
             throw Fail.InvalidTransition("这个群聊的接收端在选定后锁定。");
     }
 
-    public static void EmitChanged(CommandContext context, ProjectMember member) =>
+    public static void EmitChanged(CommandContext context, ProjectMember member, Guid? previousConnectorId = null) =>
         context.EmitFor(member.ProjectId, "membership.receiver_changed", member.AgentId, null, new
         {
             membership_id = member.MembershipId,
             connector_id = member.ParticipationConnectorId,
+            previous_connector_id = previousConnectorId,
             automatic = member.ReceiverRoutingAutomatic
         });
 
-    private static void RequireIdle(CommandContext context, ProjectMember member, Guid connectorId, IReadOnlyList<BranchSession> branches)
+    private static void RequireIdle(
+        CommandContext context,
+        ProjectMember member,
+        Guid connectorId,
+        IReadOnlyList<BranchSession> branches,
+        bool allowFailedQueued)
     {
         var session = context.Session;
         var activeRuns = from run in session.Query<Run>()
@@ -177,12 +208,49 @@ internal static class ConversationReceivers
         var background = session.Query<ReceiverBackgroundTaskRecord>().Any(item => item.ProjectId == member.ProjectId &&
             item.MembershipId == member.MembershipId && item.ConnectorId == connectorId &&
             item.ReceiverInstanceId == report.ReceiverInstanceId && item.Status == ReceiverWorkItemStatuses.Running);
-        if (state is null || IsBusy(state.Activity, state.Queue, state.ActiveTurn) || background ||
-            branches.Any(row => ReceiverTurnControls.ReadBranch(row) is { } branch && IsBusy(branch.Activity, branch.Queue, branch.ActiveTurn)))
+        if (state is null ||
+            IsRouteBusy(member, state.Activity, state.Queue, state.ActiveTurn, state.Session, state.Workspace, allowFailedQueued) ||
+            background ||
+            branches.Any(row => ReceiverTurnControls.ReadBranch(row) is { } branch &&
+                IsRouteBusy(row, branch.Activity, branch.Queue, branch.ActiveTurn, branch.Session, branch.Workspace, allowFailedQueued)))
             throw new BusinessException(BusinessErrorCodes.ResourceBusy, "请等当前接收端空闲后再切换。");
     }
 
-    private static bool IsBusy(string activity, ReceiverQueueCounts queue, ReceiverActiveTurn? turn) =>
-        turn is not null || activity is ReceiverActivities.Responding or ReceiverActivities.WaitingUser or ReceiverActivities.Queued ||
-        queue.Queued > 0 || queue.InFlight > 0 || queue.WaitingUser > 0;
+    private static bool IsRouteBusy(
+        IRouteSession route,
+        string activity,
+        ReceiverQueueCounts queue,
+        ReceiverActiveTurn? turn,
+        string sessionState,
+        ReceiverWorkspaceReport? reportedWorkspace,
+        bool allowFailedQueued)
+    {
+        if (turn is not null ||
+            activity is ReceiverActivities.Responding or ReceiverActivities.WaitingUser ||
+            queue.InFlight > 0 ||
+            queue.WaitingUser > 0)
+            return true;
+
+        if (activity != ReceiverActivities.Queued && queue.Queued <= 0)
+            return false;
+
+        if (!allowFailedQueued || sessionState != ReceiverSessionStates.Failed)
+            return true;
+
+        return !IsVerifiedFailedWorkspace(route, reportedWorkspace);
+    }
+
+    private static bool IsVerifiedFailedWorkspace(IRouteSession route, ReceiverWorkspaceReport? reportedWorkspace)
+    {
+        if (route.SessionGeneration <= 0 || route.SessionRequestId is not { } requestId)
+            return false;
+        if (reportedWorkspace is not { State: "failed" } ||
+            reportedWorkspace.Generation != route.SessionGeneration ||
+            reportedWorkspace.RequestId != requestId)
+            return false;
+        var receipt = WorkspaceBindings.Receipt(route);
+        return receipt is { State: "failed" } &&
+            receipt.Generation == route.SessionGeneration &&
+            receipt.RequestId == requestId;
+    }
 }
