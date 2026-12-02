@@ -1297,7 +1297,9 @@
             </Grid.ColumnDefinitions>
 
             <!-- 标题区（没有群时不显示） -->
-            <DockPanel x:Name="HeaderBar" Grid.ColumnSpan="2" Margin="20,10,12,10" Background="Transparent" behaviors:WindowDrag.IsEnabled="True" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+            <!-- Keep the inset inside the drag surface so the whole header, not just its content, accepts dragging. -->
+            <Border x:Name="HeaderBar" Grid.ColumnSpan="2" Padding="20,10,12,10" Background="Transparent" behaviors:WindowDrag.IsEnabled="True" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+            <DockPanel Background="Transparent">
                 <!-- 后台任务（2026-11-05，取代原来的入口位置）：Harness 自发的子 Agent / 后台命令，只看正在查看的分支；
                      群聊直接编辑群信息；群聊 / 私聊均可直接打开会话扩展。主窗口与弹出窗口共用这一行。
                      2026-11-10 第四轮：按钮组右对齐，标题栏到达窗口右上角时放在窗口按钮下方，上下各留间距。 -->
@@ -1361,6 +1363,7 @@
                                Visibility="{Binding SelectedGroup.Branches.HasNotifyError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                 </StackPanel>
             </DockPanel>
+            </Border>
             <Rectangle Grid.Row="1" Height="1" Fill="{DynamicResource Brush.Border}" />
 
             <!-- 阅读区的极光底：气泡本身不透明，正文可读性不受影响。2026-11-16 定稿：铺到输入区底下，输入框与药丸浮在同一片底色上；

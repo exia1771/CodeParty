@@ -9,7 +9,9 @@ using System.Windows.Shell;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using System.Windows.Interop;
 using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
@@ -85,8 +87,11 @@ internal static class FlatShellChecks
                 && ((Button)window.FindName("CloseButton")).IsVisible, "caption buttons are missing from the titleless window");
             Assert(Math.Abs(caption.TranslatePoint(new Point(caption.ActualWidth, 0), window).X - ((FrameworkElement)window.Content).ActualWidth) < 1
                 && Math.Abs(caption.TranslatePoint(new Point(), window).Y) < 1, "caption buttons are not in the top-right corner");
+            AssertTitleDragSurface(window, chat);
             ((IInvokeProvider)new ButtonAutomationPeer(maximizeButton).GetPattern(PatternInterface.Invoke)!).Invoke(); WaitFor(() => window.WindowState == WindowState.Maximized);
             Assert(window.WindowState == WindowState.Maximized && AutomationProperties.GetName(maximizeButton) == "向下还原", "caption maximize failed or kept its maximize name");
+            AssertTitleDragSurface(window, chat);
+            AssertMaximizedCaptionMove(window, chat.Header);
             ((IInvokeProvider)new ButtonAutomationPeer(maximizeButton).GetPattern(PatternInterface.Invoke)!).Invoke(); WaitFor(() => window.WindowState == WindowState.Normal);
             Assert(window.WindowState == WindowState.Normal, "caption restore failed");
             AssertCaptionClear(window, caption, overview, "wide overview header");
@@ -170,6 +175,7 @@ internal static class FlatShellChecks
                 OpenGroupSettingsCommand = new HarnessHub.Client.Mvvm.RelayCommand(() => edits++) };
             editGroup.DataContext = groupHeader; Drain();
             Assert(editGroup.IsVisible, "group header lost direct editing");
+            AssertTitleDragSurface(window, chat);
             ((IInvokeProvider)new ButtonAutomationPeer(editGroup).GetPattern(PatternInterface.Invoke)!).Invoke(); Drain();
             Assert(edits == 1, "group edit entry did not invoke its command once");
             Save(window, screenshots, "group-edit-entry.png");
@@ -196,6 +202,7 @@ internal static class FlatShellChecks
             Assert(overview.IsVisible && Math.Abs(chat.ActualWidth - compactChatWidth) < 0.5,
                 "showing floating tiles again in a narrow window changed chat width");
             AssertCaptionClear(window, caption, chat, "compact chat header");
+            AssertTitleDragSurface(window, chat);
             Save(window, screenshots, "hub-flat-compact.png");
             var overviewAction = (ToggleButton)navigation.FindName("OverviewAction");
             Assert(!overviewAction.IsVisible, "redundant compact rail overview button should stay hidden now that tiles float at all widths");
@@ -203,6 +210,57 @@ internal static class FlatShellChecks
         }
         finally { window.Close(); model.Shutdown(); }
         Console.WriteLine("PASS: flat shell wide/compact layout, light/dark palettes and contextual panel dismissal (synthetic data)");
+    }
+
+    private static void AssertTitleDragSurface(MainWindow window, HarnessHub.Client.Views.Chat.ChatView chat)
+    {
+        window.UpdateLayout();
+        var header = chat.Header;
+        var title = (FrameworkElement)chat.FindName("ConversationTitle");
+        Assert(WindowDrag.GetIsEnabled(header), "the conversation header has no window drag behavior");
+        bool IsDragAt(FrameworkElement element, Point point) =>
+            WindowDrag.IsDragSurface(header, window.InputHitTest(element.TranslatePoint(point, window)) as DependencyObject);
+        void AssertDragAt(FrameworkElement element, Point point, string area)
+        {
+            Assert(IsDragAt(element, point), $"{area} is not a drag handle");
+            var screen = element.PointToScreen(point);
+            var coordinates = unchecked(((int)screen.Y & 0xffff) << 16 | ((int)screen.X & 0xffff));
+            var hwnd = new WindowInteropHelper(window).Handle;
+            Assert(SendMessage(hwnd, 0x0084, IntPtr.Zero, (IntPtr)coordinates) == (IntPtr)1,
+                $"the native chrome prevents {area} from receiving client mouse input");
+        }
+        AssertDragAt(title, new Point(title.ActualWidth / 2, title.ActualHeight / 2), "the title text");
+        AssertDragAt(header, new Point(8, header.ActualHeight / 2), "the leading header padding");
+        AssertDragAt(header, new Point(header.ActualWidth / 2, 8), "the top header padding");
+        AssertDragAt(header, new Point(header.ActualWidth / 2, header.ActualHeight - 3), "the bottom header padding");
+        var edit = (Button)chat.FindName("EditGroupButton");
+        var editPoint = edit.TranslatePoint(new Point(edit.ActualWidth / 2, edit.ActualHeight / 2), window);
+        var editHit = window.InputHitTest(editPoint);
+        Assert(!edit.IsVisible || !edit.IsEnabled || !IsDragAt(edit, new Point(edit.ActualWidth / 2, edit.ActualHeight / 2)),
+            $"a header command button was swallowed by window dragging: size={edit.RenderSize}, point={editPoint}, hit={editHit}");
+        var close = (Button)window.FindName("CloseButton");
+        Assert(!IsDragAt(close, new Point(close.ActualWidth / 2, close.ActualHeight / 2)), "the close button became a drag handle");
+    }
+
+    private static void AssertMaximizedCaptionMove(MainWindow window, FrameworkElement header)
+    {
+        // Observe the native message without starting the OS modal move loop or moving the user's mouse.
+        var source = HwndSource.FromHwnd(new WindowInteropHelper(window).Handle);
+        var screen = header.PointToScreen(new Point(8, header.ActualHeight / 2));
+        var sawCaption = false;
+        HwndSourceHook hook = (IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled) =>
+        {
+            if (message != 0x00A1) return IntPtr.Zero;
+            var packed = lParam.ToInt32();
+            sawCaption = wParam == (IntPtr)2 && unchecked((short)packed) == (int)screen.X
+                && unchecked((short)(packed >> 16)) == (int)screen.Y;
+            handled = true;
+            return IntPtr.Zero;
+        };
+        source.AddHook(hook);
+        try { WindowDrag.BeginMove(window, screen); }
+        finally { source.RemoveHook(hook); }
+        Assert(sawCaption, "maximized title drag did not enter a native caption move at the pointer");
     }
 
     /// <summary>No visible button of the pane may sit under the caption buttons.</summary>
