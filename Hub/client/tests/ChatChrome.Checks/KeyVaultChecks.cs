@@ -2253,14 +2253,33 @@ internal static class KeyVaultChecks
             Assert(!websiteVm.ShowsDeviceBindingSummary && websiteVm.ShowsLoginNotConnected,
                 "legacy Hub capability downgrade must hide device-binding summary");
 
+            // Cold-open FocusAccountLabel through RefreshAsync (unique, missing).
+            websiteSource.SupportsDeviceBindings = true;
+            var coldLabelVm = new KeyVaultWebsiteViewModel(websiteSource);
+            coldLabelVm.FocusAccountLabel("多设备");
+            Pump(coldLabelVm.OpenAsync());
+            Assert(coldLabelVm.SelectedAccount?.AccountId == entryMultiId
+                && !coldLabelVm.StatusText.Contains("未找到", StringComparison.Ordinal),
+                $"cold-open FocusAccountLabel did not select 多设备; selected={coldLabelVm.SelectedAccount?.Label}");
+
+            var coldMissingVm = new KeyVaultWebsiteViewModel(websiteSource);
+            coldMissingVm.FocusAccountLabel("MissingCold");
+            Pump(coldMissingVm.OpenAsync());
+            Assert(coldMissingVm.SelectedAccount?.AccountId == entrySingleId
+                && coldMissingVm.StatusText.Contains("MissingCold", StringComparison.Ordinal)
+                && coldMissingVm.StatusText.Contains("未找到", StringComparison.Ordinal),
+                $"cold-open missing FocusAccountLabel did not preserve default and report notice; status='{coldMissingVm.StatusText}'");
+
             // 2) Real MainWindowViewModel + ChatWindowViewModel + AllSettingsWindow + WebsiteAccountsView + GatewayBrowserPreviewSource end-to-end flow.
             var teamId = Guid.NewGuid();
             var friendAgentId = Guid.NewGuid();
             var connOnlineId = connA;
             var connOnlineInst = Guid.NewGuid();
             var workEntryId = Guid.NewGuid();
+            var dupExampleEntryId = Guid.NewGuid();
             var portEntryId = Guid.NewGuid();
             var rootEntryId = Guid.NewGuid();
+            var dupPortalEntryId = Guid.NewGuid();
 
             var catalogEntries = new List<KeyVaultEntryView>
             {
@@ -2276,6 +2295,34 @@ internal static class KeyVaultChecks
                     SiteOrigin = "https://example.com",
                     AccountLabel = "默认站点",
                     UsernameHint = "secret-user-1@example.com",
+                    OwnerKind = KeyVaultOwnerKinds.User,
+                    AllowedPurposes = ["browser_login"],
+                    Status = KeyVaultEntryStatuses.Active,
+                    SecretHealth = KeyVaultSecretHealthStates.Ok,
+                    HasSecret = true,
+                    HasUsername = true,
+                    HasPassword = true,
+                    SecretHint = "••••",
+                    Consumable = true,
+                    ConsumptionStatus = KeyVaultConsumptionStatuses.Supported,
+                    SupportedConsumers = [KeyVaultConsumerKeys.ReceiverBrowserLogin],
+                    ActiveLeaseCount = 0,
+                    Grants = [],
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    UpdatedAt = DateTimeOffset.UtcNow
+                },
+                new()
+                {
+                    EntryId = dupExampleEntryId,
+                    Version = 1,
+                    SecretVersion = 1,
+                    DisplayName = "共享重名账号",
+                    Kind = KeyVaultCredentialKinds.UsernamePassword,
+                    Category = KeyVaultEntryCategories.WebsiteAccount,
+                    SiteDomain = "example.com",
+                    SiteOrigin = "https://example.com",
+                    AccountLabel = "SharedLabel",
+                    UsernameHint = "dup1@example.com",
                     OwnerKind = KeyVaultOwnerKinds.User,
                     AllowedPurposes = ["browser_login"],
                     Status = KeyVaultEntryStatuses.Active,
@@ -2391,6 +2438,34 @@ internal static class KeyVaultChecks
                     ],
                     CreatedAt = DateTimeOffset.UtcNow,
                     UpdatedAt = DateTimeOffset.UtcNow
+                },
+                new()
+                {
+                    EntryId = dupPortalEntryId,
+                    Version = 1,
+                    SecretVersion = 1,
+                    DisplayName = "门户重名账号",
+                    Kind = KeyVaultCredentialKinds.UsernamePassword,
+                    Category = KeyVaultEntryCategories.WebsiteAccount,
+                    SiteDomain = "portal.example.org",
+                    SiteOrigin = "https://portal.example.org",
+                    AccountLabel = "SharedLabel",
+                    UsernameHint = "dup2@portal.example.org",
+                    OwnerKind = KeyVaultOwnerKinds.User,
+                    AllowedPurposes = ["browser_login"],
+                    Status = KeyVaultEntryStatuses.Active,
+                    SecretHealth = KeyVaultSecretHealthStates.Ok,
+                    HasSecret = true,
+                    HasUsername = true,
+                    HasPassword = true,
+                    SecretHint = "••••",
+                    Consumable = true,
+                    ConsumptionStatus = KeyVaultConsumptionStatuses.Supported,
+                    SupportedConsumers = [KeyVaultConsumerKeys.ReceiverBrowserLogin],
+                    ActiveLeaseCount = 0,
+                    Grants = [],
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    UpdatedAt = DateTimeOffset.UtcNow
                 }
             };
 
@@ -2400,26 +2475,26 @@ internal static class KeyVaultChecks
                 {
                     SiteDomain = "example.com",
                     Origins = ["https://example.com"],
-                    TotalAccounts = 1,
-                    ActiveAccounts = 1,
+                    TotalAccounts = 2,
+                    ActiveAccounts = 2,
                     PendingApprovalAccounts = 0,
                     RevokedAccounts = 0,
                     GrantedFriendsCount = 0,
                     ActiveLeaseCount = 0,
-                    EntryIds = [workEntryId],
+                    EntryIds = [workEntryId, dupExampleEntryId],
                     LatestUpdatedAt = DateTimeOffset.UtcNow
                 },
                 new()
                 {
                     SiteDomain = "portal.example.org",
                     Origins = ["https://portal.example.org:8443", "https://portal.example.org"],
-                    TotalAccounts = 2,
-                    ActiveAccounts = 2,
+                    TotalAccounts = 3,
+                    ActiveAccounts = 3,
                     PendingApprovalAccounts = 0,
                     RevokedAccounts = 0,
                     GrantedFriendsCount = 1,
                     ActiveLeaseCount = 0,
-                    EntryIds = [portEntryId, rootEntryId],
+                    EntryIds = [portEntryId, rootEntryId, dupPortalEntryId],
                     LatestUpdatedAt = DateTimeOffset.UtcNow
                 }
             };
@@ -2595,6 +2670,36 @@ internal static class KeyVaultChecks
                     && websites.SelectedAccount?.AccountId == rootEntryId
                     && summaryBlock.Text == "未绑设备（1 条有效授权）",
                     $"OpenWebsiteSettings for portal root did not switch exact origin/unbound summary; origin={websites.SelectedAccount?.SiteOrigin}, summary='{summaryBlock.Text}'");
+
+                // Account-label focusing from @key_vault.<label>: unique match, duplicate fallback, and missing fallback.
+                popOutHost.OpenWebsiteSettings(accountLabel: "默认站点");
+                Drain();
+                Assert(websites.SelectedGroup?.SiteDomain == "example.com"
+                    && websites.SelectedAccount?.AccountId == workEntryId
+                    && !websites.StatusText.Contains("未找到", StringComparison.Ordinal)
+                    && !websites.StatusText.Contains("同名", StringComparison.Ordinal),
+                    $"OpenWebsiteSettings(accountLabel: 默认站点) did not focus unique account; account={websites.SelectedAccount?.Label}, status='{websites.StatusText}'");
+
+                popOutHost.OpenWebsiteSettings(accountLabel: "Portal-Port");
+                Drain();
+                Assert(websites.SelectedGroup?.SiteDomain == "portal.example.org"
+                    && websites.SelectedAccount?.AccountId == portEntryId,
+                    $"OpenWebsiteSettings(accountLabel: Portal-Port) did not switch to matching account");
+
+                mainHost.OpenWebsiteSettings(accountLabel: "SharedLabel");
+                Drain();
+                Assert(websites.SelectedGroup?.SiteDomain == "portal.example.org"
+                    && websites.SelectedAccount?.AccountId == portEntryId
+                    && websites.StatusText.Contains("SharedLabel", StringComparison.Ordinal)
+                    && websites.StatusText.Contains("手动选择", StringComparison.Ordinal),
+                    $"duplicate label must leave selection to user and show ambiguity status; selected={websites.SelectedAccount?.AccountId}, status='{websites.StatusText}'");
+
+                mainHost.OpenWebsiteSettings(accountLabel: "NoSuchAccount");
+                Drain();
+                Assert(websites.SelectedAccount?.AccountId == portEntryId
+                    && websites.StatusText.Contains("NoSuchAccount", StringComparison.Ordinal)
+                    && websites.StatusText.Contains("未找到", StringComparison.Ordinal),
+                    $"missing label must leave selection to user and show not-found status; status='{websites.StatusText}'");
 
                 // Empty catalog safety when preview invokes OpenWebsiteSettings(null).
                 returnEmptyCatalog = true;

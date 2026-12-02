@@ -15,13 +15,17 @@ public sealed class MentionCandidate
         string? relativePath,
         Branches.ConversationBranchItemViewModel? branch = null,
         ExtensionReferenceViewModel? extension = null,
-        bool duplicateExtensionName = false)
+        bool duplicateExtensionName = false,
+        bool isKeyVaultShortcut = false,
+        string? keyVaultShortcutLabel = null)
     {
         Member = member;
         RelativePath = relativePath;
         Branch = branch;
         Extension = extension;
         DuplicateExtensionName = duplicateExtensionName;
+        IsKeyVaultShortcut = isKeyVaultShortcut;
+        KeyVaultShortcutLabel = keyVaultShortcutLabel;
     }
 
     public static MentionCandidate Friend(MemberViewModel member) => new(member, null);
@@ -40,19 +44,29 @@ public sealed class MentionCandidate
             StartsSkillGroup = firstOfGroup && extension.IsSkill
         };
 
+    /// <summary>A desktop-local Key Vault website settings shortcut ("@key_vault" / "@key_vault.&lt;label&gt;").</summary>
+    public static MentionCandidate ForKeyVaultShortcut(string? label, bool firstOfGroup = true) =>
+        new(null, null, isKeyVaultShortcut: true, keyVaultShortcutLabel: label)
+        {
+            StartsKeyVaultShortcutGroup = firstOfGroup
+        };
+
     public Branches.ConversationBranchItemViewModel? Branch { get; }
     public ExtensionReferenceViewModel? Extension { get; }
     public bool DuplicateExtensionName { get; }
+    public string? KeyVaultShortcutLabel { get; }
 
     public bool IsBranch => Branch is not null;
     public bool IsExtension => Extension is not null;
     public bool IsMcp => Extension?.IsMcp == true;
     public bool IsSkill => Extension?.IsSkill == true;
+    public bool IsKeyVaultShortcut { get; }
 
     /// <summary>The first branch row carries the "会话分支" group label.</summary>
     public bool StartsBranchGroup { get; private init; }
     public bool StartsMcpGroup { get; private init; }
     public bool StartsSkillGroup { get; private init; }
+    public bool StartsKeyVaultShortcutGroup { get; private init; }
 
     public MemberViewModel? Member { get; }
 
@@ -63,14 +77,22 @@ public sealed class MentionCandidate
 
     public bool IsFriend => Member is not null;
 
-    /// <summary>What shows in bold: the friend's name, extension name, branch title, or file name.</summary>
-    public string Title => Member?.Name ?? Extension?.DisplayName ?? Branch?.Title ?? Path.GetFileName(RelativePath!.TrimEnd('/'));
+    /// <summary>What shows in bold: the friend's name, extension name, branch title, shortcut action, or file name.</summary>
+    public string Title => IsKeyVaultShortcut
+        ? (KeyVaultShortcutLabel is { Length: > 0 } label ? Loc.F("Chat.0801", label) : Loc.T("Chat.0802"))
+        : Member?.Name ?? Extension?.DisplayName ?? Branch?.Title ?? Path.GetFileName(RelativePath!.TrimEnd('/'));
 
-    /// <summary>The second line: connection state, extension description/disambiguator, branch subtitle, or directory.</summary>
+    /// <summary>The second line: connection state, extension description/disambiguator, branch subtitle, shortcut hint, or directory.</summary>
     public string? Subtitle
     {
         get
         {
+            if (IsKeyVaultShortcut)
+            {
+                return KeyVaultShortcutLabel is { Length: > 0 } label
+                    ? Loc.F("Chat.0803", label)
+                    : Loc.T("Chat.0804");
+            }
             if (Member is not null) return Member.ConnectionText;
             if (Extension is { } ext)
             {
@@ -84,9 +106,12 @@ public sealed class MentionCandidate
     }
 
     /// <summary>Text written into the composer after "@".</summary>
-    public string InsertText => Member?.Name ?? Extension?.DisplayName ?? Branch?.Title ?? RelativePath!;
+    public string InsertText => IsKeyVaultShortcut
+        ? (KeyVaultShortcutLabel is { Length: > 0 } label ? $"{KeyVaultShortcutText.Namespace}.{label}" : KeyVaultShortcutText.Namespace)
+        : Member?.Name ?? Extension?.DisplayName ?? Branch?.Title ?? RelativePath!;
 
-    public string AccessibleName => Member is not null ? Loc.F("Member.0336", Member.Name)
+    public string AccessibleName => IsKeyVaultShortcut ? Loc.F("Chat.0805", Title, Subtitle ?? string.Empty)
+        : Member is not null ? Loc.F("Member.0336", Member.Name)
         : Extension is not null ? Extension.AccessibleName
         : Branch is not null ? Loc.F("Member.0337", Branch.Title, Branch.MetaText)
         : $"{(RelativePath!.EndsWith('/') ? Loc.T("Member.0338") : Loc.T("Background.0052"))} {RelativePath}";

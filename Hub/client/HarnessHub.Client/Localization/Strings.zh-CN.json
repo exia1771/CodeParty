@@ -2743,6 +2743,7 @@
   "Ui.0267": "此路径不可公开浏览。",
   "Ui.0268": "文件或目录已不存在，或路径不可访问。",
   "Ui.0269": "接入端离线或读取超时，请稍后刷新重试。",
+  "Ui.0270": "本地快捷设置 · 点击或确认后打开网站账号设置（不发给模型）",
   "Shell.0107": "调整群列表宽度",
   "Shell.0108": "调整全景宽度",
   "Shell.0109": "设置",
@@ -4324,6 +4325,8 @@
   "KeyVault.Website.DevicesSummaryBound": "已绑定 {0} 台设备",
   "KeyVault.Website.DevicesSummaryUnbound": "未绑设备（{0} 条有效授权）",
   "KeyVault.Website.DevicesSummaryNoGrants": "无有效授权",
+  "KeyVault.Website.ShortcutAmbiguous": "找到多个同名账号“{0}”，请在下方列表手动选择。",
+  "KeyVault.Website.ShortcutNotFound": "未找到显示标签“{0}”，请在下方手动选择或新建账号。",
   "KeyVault.Grant.DevicesPrefix": "允许设备：",
   "KeyVault.DevicePrefix": "设备：",
   "KeyVault.GrantEditor.Devices": "允许自动登录的 Receiver 设备",
@@ -4366,5 +4369,13 @@
   "Chat.0797": "目录不可用",
   "Chat.0798": "点击进行工作区恢复",
   "Chat.0799": "修复工作区…",
-  "Chat.0800": "当前分支尚未配置工作目录"
+  "Chat.0800": "当前分支尚未配置工作目录",
+  "Chat.0801": "打开网站账号：{0}",
+  "Chat.0802": "打开网站账号设置",
+  "Chat.0803": "仅消费此命令并尝试定位“{0}”（找不到或重名时可手动选择）",
+  "Chat.0804": "仅消费此命令并打开网站账号设置，不传入密码或 Cookie",
+  "Chat.0805": "{0}，{1}",
+  "Chat.0806": "仅桌面本地快捷操作 · Enter / Tab 或点击打开设置，Esc 关闭",
+  "Chat.0807": "{0} 个本地设置快捷",
+  "Chat.0808": "输入框仍有未处理的 @key_vault 本地命令，请先选择打开网站账号设置或删除该命令后再发送。"
 }

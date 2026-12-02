@@ -116,6 +116,22 @@ public static class MentionPicker
 
     public static void SetBranchSource(DependencyObject element, ViewModels.GroupViewModel? value) => element.SetValue(BranchSourceProperty, value);
 
+    /// <summary>Optional desktop UI host used for local Key Vault website settings shortcuts ("@key_vault.A").</summary>
+    public static readonly DependencyProperty WebsiteSettingsHostProperty = DependencyProperty.RegisterAttached(
+        "WebsiteSettingsHost",
+        typeof(ViewModels.IChatHost),
+        typeof(MentionPicker),
+        new PropertyMetadata(null, (element, _) =>
+        {
+            if (element.GetValue(StateProperty) is PickerState state) state.Refresh();
+        }));
+
+    public static ViewModels.IChatHost? GetWebsiteSettingsHost(DependencyObject element) =>
+        (ViewModels.IChatHost?)element.GetValue(WebsiteSettingsHostProperty);
+
+    public static void SetWebsiteSettingsHost(DependencyObject element, ViewModels.IChatHost? value) =>
+        element.SetValue(WebsiteSettingsHostProperty, value);
+
     private static readonly DependencyPropertyKey IsOpenPropertyKey = DependencyProperty.RegisterAttachedReadOnly(
         "IsOpen",
         typeof(bool),
@@ -304,6 +320,18 @@ public static class MentionPicker
                 return;
             }
 
+            if (KeyVaultShortcutText.TryParseQuery(query, out var shortcutLabel))
+            {
+                var shortcutMatches = new List<MentionCandidate>();
+                if (ResolveWebsiteSettingsHost()?.CanOpenWebsiteSettings == true)
+                {
+                    shortcutMatches.Add(MentionCandidate.ForKeyVaultShortcut(shortcutLabel));
+                }
+
+                ShowResult(shortcutMatches, query);
+                return;
+            }
+
             var matches = MatchMembers(query);
             AddExtensions(matches, query, version);
             if (version != refreshVersion)
@@ -315,6 +343,11 @@ public static class MentionPicker
             if (version != refreshVersion)
             {
                 return;
+            }
+
+            if (KeyVaultShortcutText.IsPrefixQuery(query) && ResolveWebsiteSettingsHost()?.CanOpenWebsiteSettings == true)
+            {
+                matches.Add(MentionCandidate.ForKeyVaultShortcut(null));
             }
 
             if (GetRemoteSource(textBox) is { } remote && query.Length > 0)
@@ -704,25 +737,37 @@ public static class MentionPicker
             return result;
         }
 
+        private ViewModels.IChatHost? ResolveWebsiteSettingsHost() =>
+            GetWebsiteSettingsHost(textBox) ?? textBox.DataContext as ViewModels.IChatHost;
+
         private static bool SameTarget(MentionCandidate left, MentionCandidate right) =>
-            left.IsFile == right.IsFile && left.IsBranch == right.IsBranch && left.IsExtension == right.IsExtension && (left.IsFile
+            left.IsFile == right.IsFile && left.IsBranch == right.IsBranch && left.IsExtension == right.IsExtension
+            && left.IsKeyVaultShortcut == right.IsKeyVaultShortcut && (left.IsFile
                 ? string.Equals(left.RelativePath, right.RelativePath, StringComparison.OrdinalIgnoreCase)
                 : left.IsBranch ? left.Branch!.BranchId == right.Branch!.BranchId
                 : left.IsExtension ? left.Extension!.Kind == right.Extension!.Kind && left.Extension.Id == right.Extension.Id
+                : left.IsKeyVaultShortcut ? true
                 : ReferenceEquals(left.Member, right.Member));
 
         private string HintFor(List<MentionCandidate> matches, string query)
         {
+            if (matches.Count == 1 && matches[0].IsKeyVaultShortcut)
+            {
+                return Loc.T("Chat.0806");
+            }
+
             var friends = matches.Count(candidate => candidate.IsFriend);
             var mcpCount = matches.Count(candidate => candidate.IsMcp);
             var skillCount = matches.Count(candidate => candidate.IsSkill);
             var branchCount = matches.Count(candidate => candidate.IsBranch);
-            var files = matches.Count - friends - mcpCount - skillCount - branchCount;
+            var keyVaultCount = matches.Count(candidate => candidate.IsKeyVaultShortcut);
+            var files = matches.Count - friends - mcpCount - skillCount - branchCount - keyVaultCount;
             var parts = new List<string>();
             if (friends > 0) parts.Add(Loc.F("Chat.0014", friends));
             if (mcpCount > 0) parts.Add(Loc.F("Chat.0015", mcpCount));
             if (skillCount > 0) parts.Add(Loc.F("Chat.0016", skillCount));
             if (branchCount > 0) parts.Add(Loc.F("Chat.0017", branchCount));
+            if (keyVaultCount > 0) parts.Add(Loc.F("Chat.0807", keyVaultCount));
             if (files > 0) parts.Add(Loc.F("Chat.0018", files));
             var counts = string.Join(" · ", parts);
             var tip = query.Length == 0 && (GetRemoteSource(textBox) is not null || GetFolder(textBox) is { Length: > 0 })
@@ -740,6 +785,23 @@ public static class MentionPicker
 
             var caret = textBox.CaretIndex;
             var start = anchor;
+            if (candidate.IsKeyVaultShortcut)
+            {
+                var text = textBox.Text;
+                var deleteEnd = caret;
+                if ((start == 0 || text[start - 1] == ' ') && deleteEnd < text.Length && text[deleteEnd] == ' ')
+                {
+                    deleteEnd++;
+                }
+
+                var host = ResolveWebsiteSettingsHost();
+                textBox.Select(start, Math.Max(0, deleteEnd - start));
+                InsertSelection(textBox, string.Empty);
+                Close();
+                textBox.Focus();
+                host?.OpenWebsiteSettings(accountLabel: candidate.KeyVaultShortcutLabel);
+                return;
+            }
             if (candidate.Extension is { } extension)
             {
                 // An extension reference is structured (extension_mentions: id + version), so the typed "@…" becomes a chip, not text.

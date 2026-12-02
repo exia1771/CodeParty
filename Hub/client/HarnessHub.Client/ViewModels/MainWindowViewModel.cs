@@ -619,10 +619,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
     public bool CanOpenWebsiteSettings => AllSettings.HasKeyVault && AllSettings.KeyVault?.Websites.IsSupported == true;
 
-    public void OpenWebsiteSettings(string? siteOrigin = null)
+    public void OpenWebsiteSettings(string? siteOrigin = null, string? accountLabel = null)
     {
         if (!CanOpenWebsiteSettings) return;
-        AllSettings.KeyVault?.Websites.FocusSiteOrigin(siteOrigin);
+        if (!string.IsNullOrWhiteSpace(accountLabel))
+            AllSettings.KeyVault?.Websites.FocusAccountLabel(accountLabel);
+        else
+            AllSettings.KeyVault?.Websites.FocusSiteOrigin(siteOrigin);
         AllSettings.Category = SettingsCategory.KeyVaultWebsite;
         OpenAllSettingsCommand.Execute(null);
     }

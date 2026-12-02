@@ -1180,10 +1180,22 @@ public sealed partial class GroupViewModel : ObservableObject
         set
         {
             var wasEmpty = string.IsNullOrWhiteSpace(draft);
-            if (SetProperty(ref draft, value) && wasEmpty != string.IsNullOrWhiteSpace(value))
+            if (SetProperty(ref draft, value))
             {
-                // Only the send button depends on the draft: no global requery on every keystroke (P7).
-                sendCommand?.RaiseCanExecuteChanged();
+                if (activeLocalShortcutNotice is not null && !KeyVaultShortcutText.ContainsCommand(value))
+                {
+                    if (string.Equals(Composer.Notice, activeLocalShortcutNotice, StringComparison.Ordinal))
+                    {
+                        Composer.Notice = null;
+                    }
+                    activeLocalShortcutNotice = null;
+                }
+
+                if (wasEmpty != string.IsNullOrWhiteSpace(value))
+                {
+                    // Only the send button depends on the draft: no global requery on every keystroke (P7).
+                    sendCommand?.RaiseCanExecuteChanged();
+                }
             }
         }
     }
@@ -1831,6 +1843,7 @@ public sealed partial class GroupViewModel : ObservableObject
     private DateTimeOffset extensionsLoadedAt;
     private bool supportsUnifiedExtensions;
     private string? activeExtensionNotice;
+    private string? activeLocalShortcutNotice;
     private long extensionsGeneration;
     private long appliedExtensionsGeneration;
     private Task<bool>? inFlightExtensionsLoad;
@@ -2129,6 +2142,12 @@ public sealed partial class GroupViewModel : ObservableObject
         {
             activeExtensionNotice = extWarning;
             Composer.Notice = extWarning;
+            return;
+        }
+        if (KeyVaultShortcutText.ContainsCommand(Draft))
+        {
+            activeLocalShortcutNotice = Loc.T("Chat.0808");
+            Composer.Notice = activeLocalShortcutNotice;
             return;
         }
 

@@ -1511,6 +1511,7 @@
         <TextBlock x:Name="BranchGroupLabel" Text="{loc:T Ui.0127}" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
         <TextBlock x:Name="McpGroupLabel" Text="{loc:T Ui.0128}" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
         <TextBlock x:Name="SkillGroupLabel" Text="{loc:T Ui.0129}" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
+        <TextBlock x:Name="KeyVaultGroupLabel" Text="{loc:T Ui.0270}" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
         <StackPanel Orientation="Horizontal">
             <Border x:Name="BranchIcon" Width="40" Height="40" CornerRadius="12" Background="{DynamicResource Brush.AccentSoft}" Visibility="Collapsed">
                 <controls:HubIcon Kind="Branch" Width="22" Height="22" Foreground="{DynamicResource Brush.AccentStrong}" />
@@ -1518,6 +1519,9 @@
             <Border x:Name="ExtensionIcon" Width="32" Height="32" CornerRadius="9" Background="{DynamicResource Brush.AccentSoft}" Visibility="Collapsed">
                 <TextBlock Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"
                            Foreground="{DynamicResource Brush.AccentStrong}" />
+            </Border>
+            <Border x:Name="KeyVaultIcon" Width="36" Height="36" CornerRadius="10" Background="{DynamicResource Brush.AccentSoft}" Visibility="Collapsed">
+                <controls:HubIcon Kind="Shield" Width="18" Height="18" Foreground="{DynamicResource Brush.AccentStrong}" />
             </Border>
             <controls:Avatar x:Name="FriendAvatar" Size="40" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}"
                              EndColor="{Binding Member.EndColor}" ImageSource="{Binding Member.AvatarImage}" />
@@ -1551,6 +1555,13 @@
             </DataTrigger>
             <DataTrigger Binding="{Binding StartsSkillGroup}" Value="True">
                 <Setter TargetName="SkillGroupLabel" Property="Visibility" Value="Visible" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsKeyVaultShortcut}" Value="True">
+                <Setter TargetName="FriendAvatar" Property="Visibility" Value="Collapsed" />
+                <Setter TargetName="KeyVaultIcon" Property="Visibility" Value="Visible" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StartsKeyVaultShortcutGroup}" Value="True">
+                <Setter TargetName="KeyVaultGroupLabel" Property="Visibility" Value="Visible" />
             </DataTrigger>
             <DataTrigger Binding="{Binding IsFile}" Value="True">
                 <Setter TargetName="FriendAvatar" Property="Visibility" Value="Collapsed" />

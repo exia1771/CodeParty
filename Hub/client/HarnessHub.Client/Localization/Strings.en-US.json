@@ -2743,6 +2743,7 @@
   "Ui.0267": "This path is not open for browsing.",
   "Ui.0268": "File or directory no longer exists or is inaccessible.",
   "Ui.0269": "Receiver is offline or read timed out. Refresh to try again.",
+  "Ui.0270": "Local shortcut · Opens website account settings only (never sent)",
   "Shell.0107": "Resize group list",
   "Shell.0108": "Resize Overview",
   "Shell.0109": "Settings",
@@ -4324,6 +4325,8 @@
   "KeyVault.Website.DevicesSummaryBound": "{0} device(s) bound",
   "KeyVault.Website.DevicesSummaryUnbound": "No device bound ({0} active grant(s))",
   "KeyVault.Website.DevicesSummaryNoGrants": "No active grants",
+  "KeyVault.Website.ShortcutAmbiguous": "Multiple accounts share label \"{0}\"; select the one you want below.",
+  "KeyVault.Website.ShortcutNotFound": "No website account labeled \"{0}\" was found; choose or add one below.",
   "KeyVault.Grant.DevicesPrefix": "Allowed devices: ",
   "KeyVault.DevicePrefix": "Device: ",
   "KeyVault.GrantEditor.Devices": "Allowed Receiver devices",
@@ -4366,5 +4369,13 @@
   "Chat.0797": "Folder unavailable",
   "Chat.0798": "Click to recover workspace",
   "Chat.0799": "Fix workspace…",
-  "Chat.0800": "No workspace folder configured for this branch"
+  "Chat.0800": "No workspace folder configured for this branch",
+  "Chat.0801": "Open website account: {0}",
+  "Chat.0802": "Open website account settings",
+  "Chat.0803": "Consumes this command and tries to focus \"{0}\" (pick manually if missing or duplicated)",
+  "Chat.0804": "Consumes this command and opens website account settings without sharing credentials",
+  "Chat.0805": "{0}, {1}",
+  "Chat.0806": "Desktop-local action · Enter / Tab or click to open settings, Esc to close",
+  "Chat.0807": "{0} local shortcut",
+  "Chat.0808": "Confirm or remove the local @key_vault shortcut before sending; it cannot be sent to friends or models."
 }

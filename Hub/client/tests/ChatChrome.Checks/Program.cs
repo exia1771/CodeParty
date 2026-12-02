@@ -899,6 +899,11 @@ public sealed class ChatFixture(GroupViewModel group, ConversationSearchViewMode
     public ICommand RetryCommand => NoOp;
     public ICommand ChooseDirectConnectorCommand => NoOp;
     public ICommand SetUpDirectAccessCommand => NoOp;
+    public Func<bool>? CanOpenWebsiteSettingsOverride { get; set; }
+    public Action<string?, string?>? OnOpenWebsiteSettings { get; set; }
+    public bool CanOpenWebsiteSettings => CanOpenWebsiteSettingsOverride?.Invoke() ?? false;
+    public void OpenWebsiteSettings(string? siteOrigin = null, string? accountLabel = null) =>
+        OnOpenWebsiteSettings?.Invoke(siteOrigin, accountLabel);
 }
 
 public sealed class RailFixture

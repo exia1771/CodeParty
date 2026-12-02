@@ -2213,6 +2213,7 @@
                                              behaviors:MentionPicker.Folder="{Binding SelectedGroup.ResourceFolder}"
                                              behaviors:MentionPicker.RemoteSource="{Binding SelectedGroup.WorkspaceSessions.RemoteResources}"
                                              behaviors:MentionPicker.BranchSource="{Binding SelectedGroup}"
+                                             behaviors:MentionPicker.WebsiteSettingsHost="{Binding}"
                                              behaviors:ResourceMentionDrag.Folder="{Binding SelectedGroup.ResourceFolder}"
                                              behaviors:ComposerAttachmentInput.PasteTarget="{Binding SelectedGroup.Composer}"
                                              behaviors:ComposerAttachmentInput.PasteSettings="{Binding Settings}"

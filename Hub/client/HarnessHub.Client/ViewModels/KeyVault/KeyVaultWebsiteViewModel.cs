@@ -215,6 +215,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     private KeyVaultWebsiteGroup? selectedGroup;
     private KeyVaultWebsiteAccount? selectedAccount;
     private string? pendingFocusSiteOrigin;
+    private string? pendingFocusAccountLabel;
     private string statusText = string.Empty;
     private bool busy;
     private bool opened;
@@ -312,10 +313,24 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
 
     public void FocusSiteOrigin(string? siteOrigin)
     {
+        pendingFocusAccountLabel = null;
         pendingFocusSiteOrigin = string.IsNullOrWhiteSpace(siteOrigin) ? null : siteOrigin.Trim();
-        if (pendingFocusSiteOrigin is null || Groups.Count == 0) return;
-        _ = ApplyFocusSiteOrigin(pendingFocusSiteOrigin);
-        if (opened && !busy) pendingFocusSiteOrigin = null;
+        if (!opened || busy) return;
+        if (pendingFocusSiteOrigin is not null && Groups.Count > 0)
+            _ = ApplyFocusSiteOrigin(pendingFocusSiteOrigin);
+        StatusText = Groups.Count > 0 ? Loc.F("KeyVault.Website.Loaded", Groups.Count) : string.Empty;
+        pendingFocusSiteOrigin = null;
+    }
+
+    public void FocusAccountLabel(string? accountLabel)
+    {
+        pendingFocusSiteOrigin = null;
+        pendingFocusAccountLabel = string.IsNullOrWhiteSpace(accountLabel) ? null : accountLabel.Trim();
+        if (pendingFocusAccountLabel is null || !opened || busy) return;
+        _ = TryFocusAccountLabel(pendingFocusAccountLabel, out var notice);
+        StatusText = notice
+            ?? (Groups.Count > 0 ? Loc.F("KeyVault.Website.Loaded", Groups.Count) : string.Empty);
+        pendingFocusAccountLabel = null;
     }
 
     public bool HasGroups => Groups.Count > 0;
@@ -412,13 +427,17 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         {
             var groups = await source.GetAsync(CancellationToken.None);
             if (!IsCurrent(generation, scope)) return;
-            var focusTarget = pendingFocusSiteOrigin;
+            var focusOrigin = pendingFocusSiteOrigin;
+            var focusLabel = pendingFocusAccountLabel;
             pendingFocusSiteOrigin = null;
+            pendingFocusAccountLabel = null;
+            string? focusNotice = null;
             var previousDomain = SelectedGroup?.SiteDomain;
             var previousAccountId = SelectedAccount?.AccountId;
             Groups.Clear();
             foreach (var group in groups) Groups.Add(group);
-            if (!ApplyFocusSiteOrigin(focusTarget))
+            if (!ApplyFocusSiteOrigin(focusOrigin)
+                && !TryFocusAccountLabel(focusLabel, out focusNotice))
             {
                 var nextGroup = previousDomain is not null
                     ? Groups.FirstOrDefault(group => string.Equals(group.SiteDomain, previousDomain, StringComparison.Ordinal)) ?? Groups.FirstOrDefault()
@@ -455,7 +474,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             if (!IsCurrent(generation, scope)) return;
             OnPropertyChanged(nameof(Devices));
             CommandManager.InvalidateRequerySuggested();
-            StatusText = Groups.Count > 0 ? Loc.F("KeyVault.Website.Loaded", Groups.Count) : string.Empty;
+            StatusText = focusNotice ?? (Groups.Count > 0 ? Loc.F("KeyVault.Website.Loaded", Groups.Count) : string.Empty);
             OnPropertyChanged(nameof(HasGroups));
             OnPropertyChanged(nameof(ShowsEmptyState));
         }
@@ -496,6 +515,8 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
 
         currentGeneration = nextGeneration;
         currentScope = nextScope;
+        pendingFocusSiteOrigin = null;
+        pendingFocusAccountLabel = null;
         IsBusy = false;
         ClearSensitiveDraft();
         friends = [];
@@ -793,6 +814,45 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             return true;
         }
 
+        return false;
+    }
+
+    private bool TryFocusAccountLabel(string? accountLabel, out string? notice)
+    {
+        if (string.IsNullOrWhiteSpace(accountLabel))
+        {
+            notice = null;
+            return false;
+        }
+
+        var target = accountLabel.Trim();
+        var exactMatches = new List<(KeyVaultWebsiteGroup Group, KeyVaultWebsiteAccount Account)>();
+        var caseInsensitiveMatches = new List<(KeyVaultWebsiteGroup Group, KeyVaultWebsiteAccount Account)>();
+        foreach (var group in Groups)
+        {
+            foreach (var account in group.Accounts)
+            {
+                var candidateLabel = account.Label?.Trim();
+                if (string.IsNullOrEmpty(candidateLabel)) continue;
+                if (string.Equals(candidateLabel, target, StringComparison.Ordinal))
+                    exactMatches.Add((group, account));
+                else if (string.Equals(candidateLabel, target, StringComparison.OrdinalIgnoreCase))
+                    caseInsensitiveMatches.Add((group, account));
+            }
+        }
+
+        var matches = exactMatches.Count > 0 ? exactMatches : caseInsensitiveMatches;
+        if (matches.Count == 1)
+        {
+            SelectedGroup = matches[0].Group;
+            SelectedAccount = matches[0].Account;
+            notice = null;
+            return true;
+        }
+
+        notice = matches.Count > 1
+            ? Loc.F("KeyVault.Website.ShortcutAmbiguous", target)
+            : Loc.F("KeyVault.Website.ShortcutNotFound", target);
         return false;
     }
 

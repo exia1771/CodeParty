@@ -32,8 +32,8 @@ public interface IChatHost
     /// <summary>True when website account settings can be opened directly from preview or chat surfaces.</summary>
     bool CanOpenWebsiteSettings => false;
 
-    /// <summary>Opens All Settings positioned on website accounts, optionally focusing the specified site origin.</summary>
-    void OpenWebsiteSettings(string? siteOrigin = null) { }
+    /// <summary>Opens All Settings positioned on website accounts, optionally focusing a site origin or account display label.</summary>
+    void OpenWebsiteSettings(string? siteOrigin = null, string? accountLabel = null) { }
 
     /// <summary>Hide all when any tile is visible; otherwise show all, without changing chat width.</summary>
     void ToggleTiles() { }

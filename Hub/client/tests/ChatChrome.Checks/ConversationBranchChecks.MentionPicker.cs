@@ -1,5 +1,7 @@
 using System.Collections;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Reflection;
@@ -102,6 +104,7 @@ internal static partial class ConversationBranchChecks
             Console.WriteLine("PASS: simulated IME composition preserves open mention candidates and refreshes on commit or empty cancellation update");
             CheckUnifiedExtensionMentions(composer, group, hub);
             CheckRemoteMentionPicker(composer, group, hub.ProjectId);
+            CheckKeyVaultLocalShortcut(view, composer, (ChatFixture)view.DataContext, group, hub, members);
         }
         finally { window.Close(); }
         MentionPickerRefreshChecks.Run();
@@ -253,12 +256,221 @@ internal static partial class ConversationBranchChecks
         Console.WriteLine("PASS: real chat composer requests confirmed remote directories and inserts relative file mentions");
     }
 
+    private static void CheckKeyVaultLocalShortcut(
+        ChatView view,
+        TextBox composer,
+        ChatFixture host,
+        GroupViewModel group,
+        BranchHub hub,
+        CountingMentionMembers members)
+    {
+        var canOpenWebsite = true;
+        var openedCalls = new List<(string? Origin, string? Label)>();
+        host.CanOpenWebsiteSettingsOverride = () => canOpenWebsite;
+        host.OnOpenWebsiteSettings = (origin, label) => openedCalls.Add((origin, label));
+
+        var remoteFixture = new RemoteMentionFixture();
+        var gateway = new ServiceGateway(null!, null!, null!, null!, remoteFixture);
+        var workspace = new ConversationWorkspaceViewModel(gateway, hub.ProjectId);
+        group.SetWorkspaceSessions(workspace);
+        var report = new ReceiverWorkspaceReport
+        {
+            Generation = 2,
+            RequestId = Guid.NewGuid(),
+            State = "ready",
+            ActualPath = "/srv/keyvault-workspace",
+            PathKind = "linux",
+            HostName = "synthetic-remote-receiver"
+        };
+        workspace.ApplyMembers([new MemberView
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid(),
+            ParticipationConnectorId = Guid.NewGuid(),
+            Name = "key_friend",
+            Role = "developer",
+            Responsibilities = "",
+            Permissions = [],
+            Archived = false,
+            Version = 1,
+            ActiveRunCount = 0,
+            Workspace = new ReceiverWorkspaceView
+            {
+                Generation = report.Generation,
+                RequestId = report.RequestId,
+                State = "ready",
+                HistoryAfterEventSeq = 0,
+                Applied = report
+            },
+            Receiver = new ReceiverStatusView
+            {
+                ReceiverInstanceId = Guid.NewGuid(),
+                Status = "live",
+                Session = "ready",
+                Activity = "idle",
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+                Capabilities = new Dictionary<string, ReceiverCapability>
+                {
+                    [ReceiverCapabilityKeys.WorkspaceResources] = new() { State = "supported" }
+                }
+            }
+        }]);
+        Drain();
+
+        var attachmentPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"kv-shortcut-{Guid.NewGuid():N}.txt");
+        System.IO.File.WriteAllText(attachmentPath, "synthetic attachment");
+        try
+        {
+            var sendButton = (Button)view.FindName("SendButton")!;
+            var noticeBlock = (TextBlock)view.FindName("ComposerNotice")!;
+            var stateProperty = (DependencyProperty)typeof(MentionPicker)
+                .GetField("StateProperty", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+
+            // Stage one attachment to prove shortcut confirmation & blocked-send retain attachments.
+            group.Composer.AddFiles([attachmentPath]);
+            WaitFor(() => group.Composer.Items.Count == 1 && group.Composer.IsSendable && group.Composer.HasReady,
+                "staged attachment ready");
+
+            // 1) Namespace isolation + mouse click confirmation preserves remaining draft and attachment without remote calls.
+            remoteFixture.BrowseCount = 0;
+            var sendsBefore = hub.Sends.Count;
+            composer.Focus();
+            composer.Text = "请查收 @key_vault.GitHub 并确认";
+            composer.CaretIndex = "请查收 @key_vault.GitHub".Length;
+            WaitFor(() => MentionPicker.GetIsOpen(composer)
+                && PickerItems(composer).Count == 1
+                && PickerItems(composer)[0].IsKeyVaultShortcut
+                && PickerItems(composer)[0].KeyVaultShortcutLabel == "GitHub",
+                "@key_vault.GitHub independent local candidate");
+            Thread.Sleep(220);
+            Drain();
+            Assert(remoteFixture.BrowseCount == 0
+                && !MentionText.Find(composer.Text, MentionText.NamesOf(members), fallback: false).Any(),
+                $"@key_vault shortcut must not query remote resources or highlight as friend mention; browse={remoteFixture.BrowseCount}");
+
+            var pickerState = composer.GetValue(stateProperty)!;
+            var pickerList = (ListBox)pickerState.GetType().GetField("list", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(pickerState)!;
+            WaitFor(() => pickerList.ItemContainerGenerator.ContainerFromIndex(0) is ListBoxItem,
+                "rendered @key_vault candidate container");
+            var listItem = (ListBoxItem)pickerList.ItemContainerGenerator.ContainerFromIndex(0);
+            listItem.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+            {
+                RoutedEvent = Mouse.PreviewMouseUpEvent,
+                Source = listItem
+            });
+            Drain();
+
+            Assert(!MentionPicker.GetIsOpen(composer)
+                && openedCalls.Count == 1 && openedCalls[0] == (null, "GitHub")
+                && composer.Text == "请查收 并确认"
+                && group.Draft == "请查收 并确认"
+                && group.Composer.Items.Count == 1
+                && hub.Sends.Count == sendsBefore,
+                $"mouse-picking @key_vault.GitHub failed; opened={openedCalls.Count}, draft='{group.Draft}', items={group.Composer.Items.Count}, sends={hub.Sends.Count}");
+
+            // 2) Keyboard confirmation (Enter & Tab) for @key_vault and quoted @"key_vault.Work Account".
+            composer.Text = "@key_vault";
+            composer.CaretIndex = composer.Text.Length;
+            WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Single().KeyVaultShortcutLabel is null,
+                "@key_vault without label candidate");
+            composer.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(composer), 0, Key.Enter)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Drain();
+            Assert(!MentionPicker.GetIsOpen(composer) && openedCalls.Count == 2 && openedCalls[1] == (null, null)
+                && composer.Text == string.Empty && hub.Sends.Count == sendsBefore,
+                $"Enter on @key_vault failed; draft='{composer.Text}'");
+
+            composer.Text = "@\"key_vault.Work Account";
+            composer.CaretIndex = composer.Text.Length;
+            WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Single().KeyVaultShortcutLabel == "Work Account",
+                "quoted @\"key_vault.Work Account candidate");
+            composer.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(composer), 0, Key.Tab)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Drain();
+            Assert(openedCalls.Count == 3 && openedCalls[2] == (null, "Work Account") && composer.Text == string.Empty,
+                "Tab confirmation on quoted @key_vault label failed");
+
+            // 3) Unhandled @key_vault command blocks Send, displays notice, retains draft + attachment, and clears once confirmed.
+            composer.Text = "附件请看 @key_vault.Portal-Port";
+            composer.CaretIndex = 0;
+            Drain();
+            var sendPeer = UIElementAutomationPeer.CreatePeerForElement(sendButton) ?? new ButtonAutomationPeer(sendButton);
+            ((IInvokeProvider)sendPeer.GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Assert(hub.Sends.Count == sendsBefore
+                && group.Draft == "附件请看 @key_vault.Portal-Port"
+                && group.Composer.Items.Count == 1
+                && !string.IsNullOrWhiteSpace(group.Composer.Notice)
+                && noticeBlock.Visibility == Visibility.Visible,
+                "sending with unhandled @key_vault command must block send, keep draft/attachment, and show ComposerNotice");
+
+            composer.CaretIndex = composer.Text.Length;
+            WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Single().KeyVaultShortcutLabel == "Portal-Port",
+                "@key_vault.Portal-Port candidate before Enter confirmation");
+            composer.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(composer), 0, Key.Enter)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Drain();
+            Assert(openedCalls.Count == 4 && openedCalls[3] == (null, "Portal-Port")
+                && group.Draft == "附件请看 "
+                && string.IsNullOrWhiteSpace(group.Composer.Notice)
+                && group.Composer.Items.Count == 1,
+                $"confirming @key_vault.Portal-Port did not consume token or clear notice; draft='{group.Draft}', notice='{group.Composer.Notice}'");
+            Assert(remoteFixture.BrowseCount == 0,
+                $"expected zero remote queries throughout @key_vault namespace checks, got {remoteFixture.BrowseCount}");
+
+            // Sending remaining text after consuming @key_vault token succeeds cleanly without @key_vault.
+            group.SendCommand.Execute(null);
+            WaitFor(() => hub.Sends.Count == sendsBefore + 1, "send remaining draft after shortcut consumption");
+            var cleanSent = hub.Sends.Last();
+            Assert(cleanSent.Body == "附件请看" && !cleanSent.Body.Contains("key_vault", StringComparison.OrdinalIgnoreCase)
+                && (cleanSent.Mentions?.Count ?? 0) == 0,
+                $"unexpected message body or mentions after consuming shortcut: '{cleanSent.Body}'");
+
+            // 4) Unsupported capability closes popup without remote lookup AND still blocks sending raw @key_vault text.
+            canOpenWebsite = false;
+            composer.Text = "@key_vault.A";
+            composer.CaretIndex = composer.Text.Length;
+            Drain();
+            Thread.Sleep(220);
+            Drain();
+            Assert(!MentionPicker.GetIsOpen(composer) && remoteFixture.BrowseCount == 0,
+                "unsupported Key Vault website capability must not open @key_vault popup or fire remote queries");
+            group.SendCommand.Execute(null);
+            Drain();
+            Assert(hub.Sends.Count == sendsBefore + 1 && !string.IsNullOrWhiteSpace(group.Composer.Notice),
+                "unhandled @key_vault text must still block send even when Key Vault capability is off");
+            composer.Text = "user@key_vault.com 普通邮件说明";
+            composer.CaretIndex = composer.Text.Length;
+            Drain();
+            Assert(string.IsNullOrWhiteSpace(group.Composer.Notice) && !MentionPicker.GetIsOpen(composer),
+                "replacing unhandled @key_vault with ordinary email must clear warning and not open picker");
+            group.SendCommand.Execute(null);
+            WaitFor(() => hub.Sends.Count == sendsBefore + 2, "ordinary email containing @key_vault.com must send");
+
+            // 5) Ordinary @file containing key_vault_ prefix still behaves as a file mention, not blocked shortcut.
+            composer.Text = "@key_vault_config";
+            composer.CaretIndex = composer.Text.Length;
+            WaitFor(() => remoteFixture.BrowseCount > 0,
+                "ordinary @key_vault_config file query must still use normal remote lookup");
+            composer.Clear();
+            Drain();
+            Console.WriteLine("PASS: @key_vault local shortcut mouse/keyboard confirmation, token consumption, draft/attachment retention, zero remote lookup and send guard");
+        }
+        finally
+        {
+            workspace.CloseRemoteResources();
+            try { System.IO.File.Delete(attachmentPath); } catch { }
+        }
+    }
+
     private sealed class RemoteMentionFixture : IReceiverResourceService
     {
+        public int BrowseCount { get; set; }
         public ReceiverResourceQuery? LastQuery { get; private set; }
 
         public Task<ReceiverResourceResult> BrowseAsync(Guid projectId, ReceiverResourceQuery query, CancellationToken cancellationToken = default)
         {
+            BrowseCount++;
             LastQuery = query;
             return Task.FromResult(new ReceiverResourceResult
             {
