@@ -68,6 +68,11 @@ public sealed class ProjectMember : IRouteSession
     /// <summary>Explicit complete extension selection, scoped to this membership and selected connector.</summary>
     public string? ExtensionSelectionJson { get; private set; }
 
+    /// <summary>Approved external browser origins and subresource origins for this route.</summary>
+    public string? BrowserSitesJson { get; private set; }
+
+    public long BrowserSitesRevision { get; private set; }
+
     public DateTimeOffset JoinedAt { get; private set; }
 
     public string AddedByPrincipalId { get; private set; } = string.Empty;
@@ -190,6 +195,12 @@ public sealed class ProjectMember : IRouteSession
     public void ScopeToBranch(Guid branchId) => ScopeBranchId = branchId;
 
     public void SelectExtensions(string selectionJson) => ExtensionSelectionJson = selectionJson;
+
+    public void ConfigureBrowserSites(string? browserSitesJson)
+    {
+        BrowserSitesJson = browserSitesJson;
+        BrowserSitesRevision = checked(BrowserSitesRevision + 1);
+    }
 }
 
 public sealed class ParticipationReceipt

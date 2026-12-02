@@ -89,7 +89,7 @@ internal static class BrowserPreviewWebSockets
             {
                 while (!sessionCts.IsCancellationRequested && socket.State == WebSocketState.Open)
                 {
-                    var (messageType, payload) = await ReceiveMessageAsync(socket, BrowserPreviewStreamProtocol.MaxBinaryMessageBytes, sessionCts.Token);
+                    var (messageType, payload) = await ReceiveMessageAsync(socket, publisher.MaxBinaryMessageBytes, sessionCts.Token);
                     if (messageType == WebSocketMessageType.Close) break;
                     if (payload is null)
                     {
@@ -134,6 +134,8 @@ internal static class BrowserPreviewWebSockets
 
             if (publisher.ReplacedToken.IsCancellationRequested && socket.State == WebSocketState.Open)
                 await TryCloseAsync(socket, CloseConflict, "Stream replaced or closed.");
+            else if (socket.State == WebSocketState.CloseReceived)
+                await TryCloseAsync(socket, socket.CloseStatus ?? WebSocketCloseStatus.NormalClosure, socket.CloseStatusDescription ?? string.Empty);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (WebSocketException) { }
@@ -169,10 +171,11 @@ internal static class BrowserPreviewWebSockets
             acceptedProtocol = DesktopProtocol.BrowserPreviewStreamSubprotocol;
         }
 
+        var supportsInteractive = context.Request.Headers[DesktopProtocol.BrowserPreviewInteractiveHeader] == DesktopProtocol.Version;
         BrowserPreviewDesktopSubscription subscription;
         try
         {
-            subscription = await previews.SubscribeDesktopAsync(projectId, branchId, previewId, context.RequestAborted);
+            subscription = await previews.SubscribeDesktopAsync(projectId, branchId, previewId, supportsInteractive, context.RequestAborted);
         }
         catch (BusinessException exception)
         {
@@ -213,6 +216,9 @@ internal static class BrowserPreviewWebSockets
                 sessionCts.Cancel();
                 await Task.WhenAll(IgnoreCancelAsync(sendTask), IgnoreCancelAsync(recheckTask));
             }
+
+            if (socket.State == WebSocketState.CloseReceived)
+                await TryCloseAsync(socket, socket.CloseStatus ?? WebSocketCloseStatus.NormalClosure, socket.CloseStatusDescription ?? string.Empty);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (WebSocketException) { }
@@ -228,10 +234,48 @@ internal static class BrowserPreviewWebSockets
 
     private static async Task PumpPublisherControlsAsync(WebSocket socket, BrowserPreviewPublisherSession publisher, CancellationToken ct)
     {
-        await foreach (var json in publisher.OutboundControlReader.ReadAllAsync(ct))
+        var controlWait = publisher.OutboundControlReader.WaitToReadAsync(ct).AsTask();
+        var inputWait = publisher.OutboundInputReader.WaitToReadAsync(ct).AsTask();
+        while (!ct.IsCancellationRequested && socket.State == WebSocketState.Open)
         {
-            if (socket.State != WebSocketState.Open) break;
-            await SendTextAsync(socket, json, ct);
+            var drained = false;
+            while (publisher.OutboundControlReader.TryRead(out var controlJson))
+            {
+                drained = true;
+                await SendTextAsync(socket, controlJson, ct);
+            }
+            if (publisher.OutboundInputReader.TryRead(out var inputJson))
+            {
+                drained = true;
+                publisher.OnInputDequeued();
+                await SendTextAsync(socket, inputJson, ct);
+            }
+            if (drained) continue;
+
+            if (controlWait.IsCompleted)
+            {
+                if (!await controlWait) break;
+                controlWait = publisher.OutboundControlReader.WaitToReadAsync(ct).AsTask();
+                continue;
+            }
+            if (inputWait.IsCompleted)
+            {
+                if (!await inputWait) break;
+                inputWait = publisher.OutboundInputReader.WaitToReadAsync(ct).AsTask();
+                continue;
+            }
+
+            var completed = await Task.WhenAny(controlWait, inputWait);
+            if (completed == controlWait)
+            {
+                if (!await controlWait) break;
+                controlWait = publisher.OutboundControlReader.WaitToReadAsync(ct).AsTask();
+            }
+            else
+            {
+                if (!await inputWait) break;
+                inputWait = publisher.OutboundInputReader.WaitToReadAsync(ct).AsTask();
+            }
         }
     }
 
@@ -255,21 +299,84 @@ internal static class BrowserPreviewWebSockets
         }
     }
 
-    private sealed record PublisherStatsEnvelope(
-        string Type,
-        double ActualFps,
-        int Width,
-        int Height,
-        string Quality,
-        int JpegQuality,
-        long Dropped,
-        long BufferedBytes);
+    private sealed record PublisherStatsEnvelope
+    {
+        public required string Type { get; init; }
+        public double ActualFps { get; init; }
+        public int Width { get; init; }
+        public int Height { get; init; }
+        public required string Quality { get; init; }
+        public string? Encoding { get; init; }
+        public BrowserPreviewViewport? Viewport { get; init; }
+        public int JpegQuality { get; init; }
+        public long Dropped { get; init; }
+        public long BufferedBytes { get; init; }
+    }
 
-    private sealed record DesktopSettingsEnvelope(
-        string Type,
-        int Fps,
-        int Height,
-        string Quality);
+    private sealed record PublisherInputAckEnvelope
+    {
+        public required string Type { get; init; }
+        public Guid? PreviewId { get; init; }
+        public int ControlRevision { get; init; }
+        public long InputSeq { get; init; }
+        public bool Accepted { get; init; }
+        public string? Reason { get; init; }
+    }
+
+    private sealed record PublisherBrowserLoginPreparedEnvelope
+    {
+        public required string Type { get; init; }
+        public Guid UsageId { get; init; }
+        public Guid PreviewId { get; init; }
+        public bool Ready { get; init; }
+        public long PageGeneration { get; init; }
+        public int ControlRevision { get; init; }
+        public string? Controller { get; init; }
+        public string? DocumentOrigin { get; init; }
+        public string? FormOrigin { get; init; }
+        public bool HasPasswordField { get; init; }
+        public bool HasCrossOriginIframe { get; init; }
+        public string? Reason { get; init; }
+    }
+
+    private sealed record PublisherBrowserLoginResultEnvelope
+    {
+        public required string Type { get; init; }
+        public Guid UsageId { get; init; }
+        public Guid PreviewId { get; init; }
+        public required string Status { get; init; }
+        public string? OutcomeCode { get; init; }
+        public string? ActualOrigin { get; init; }
+    }
+
+    private sealed record DesktopSettingsEnvelope
+    {
+        public required string Type { get; init; }
+        public int Fps { get; init; }
+        public int Height { get; init; }
+        public required string Quality { get; init; }
+    }
+
+    private sealed record DesktopInputEnvelope
+    {
+        public required string Type { get; init; }
+        public int ControlRevision { get; init; }
+        public long InputSeq { get; init; }
+        public required string Event { get; init; }
+        public double? X { get; init; }
+        public double? Y { get; init; }
+        public int? ViewportWidth { get; init; }
+        public int? ViewportHeight { get; init; }
+        public string? Button { get; init; }
+        public int? ClickCount { get; init; }
+        public double? DeltaX { get; init; }
+        public double? DeltaY { get; init; }
+        public string? Key { get; init; }
+        public string? Code { get; init; }
+        public bool Repeat { get; init; }
+        public IReadOnlyList<string>? Modifiers { get; init; }
+        public string? Text { get; init; }
+    }
 
     private static async Task<bool> HandlePublisherTextAsync(
         WebSocket socket,
@@ -306,11 +413,86 @@ internal static class BrowserPreviewWebSockets
                         Width = envelope.Width,
                         Height = envelope.Height,
                         Quality = envelope.Quality,
+                        Encoding = envelope.Encoding,
+                        Viewport = envelope.Viewport,
                         JpegQuality = envelope.JpegQuality,
                         Dropped = envelope.Dropped,
                         BufferedBytes = envelope.BufferedBytes
                     };
                     return previews.AcceptPublisherStats(publisher, stats);
+                }
+                case "control_state":
+                {
+                    if (!doc.RootElement.TryGetProperty("controller", out var ctrlProp) || ctrlProp.ValueKind != JsonValueKind.String ||
+                        !doc.RootElement.TryGetProperty("revision", out var revProp) || !revProp.TryGetInt32(out var revision))
+                        return false;
+                    if (doc.RootElement.TryGetProperty("preview_id", out var pidProp) && pidProp.ValueKind != JsonValueKind.Null &&
+                        (pidProp.ValueKind != JsonValueKind.String || !Guid.TryParse(pidProp.GetString(), out var controlPreviewId) || controlPreviewId != publisher.PreviewId))
+                        return false;
+                    var applied = true;
+                    if (doc.RootElement.TryGetProperty("applied", out var appProp))
+                    {
+                        if (appProp.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
+                        applied = appProp.GetBoolean();
+                    }
+                    string? reason = null;
+                    if (doc.RootElement.TryGetProperty("reason", out var reasonProp) && reasonProp.ValueKind != JsonValueKind.Null)
+                    {
+                        if (reasonProp.ValueKind != JsonValueKind.String) return false;
+                        reason = reasonProp.GetString();
+                    }
+                    return previews.AcceptPublisherControlState(publisher, ctrlProp.GetString()!, revision, applied, reason);
+                }
+                case "input_ack":
+                {
+                    if (!doc.RootElement.TryGetProperty("control_revision", out _) ||
+                        !doc.RootElement.TryGetProperty("input_seq", out _) ||
+                        !doc.RootElement.TryGetProperty("accepted", out _))
+                        return false;
+                    var envelope = doc.RootElement.Deserialize<PublisherInputAckEnvelope>(HarnessJson.Options);
+                    if (envelope is null) return false;
+                    if (envelope.PreviewId is { } ackPreviewId && ackPreviewId != publisher.PreviewId)
+                        return false;
+                    var ack = new BrowserPreviewInputAck
+                    {
+                        ControlRevision = envelope.ControlRevision,
+                        InputSeq = envelope.InputSeq,
+                        Accepted = envelope.Accepted,
+                        Reason = envelope.Reason
+                    };
+                    return previews.AcceptPublisherInputAck(publisher, ack);
+                }
+                case "browser_login_prepared":
+                {
+                    var envelope = doc.RootElement.Deserialize<PublisherBrowserLoginPreparedEnvelope>(HarnessJson.Options);
+                    if (envelope is null) return false;
+                    return previews.AcceptPublisherBrowserLoginPrepared(publisher, new BrowserPreviewLoginPrepared
+                    {
+                        UsageId = envelope.UsageId,
+                        PreviewId = envelope.PreviewId,
+                        Ready = envelope.Ready,
+                        PageGeneration = envelope.PageGeneration,
+                        ControlRevision = envelope.ControlRevision,
+                        Controller = envelope.Controller,
+                        DocumentOrigin = envelope.DocumentOrigin,
+                        FormOrigin = envelope.FormOrigin,
+                        HasPasswordField = envelope.HasPasswordField,
+                        HasCrossOriginIframe = envelope.HasCrossOriginIframe,
+                        Reason = envelope.Reason
+                    });
+                }
+                case "login_result":
+                {
+                    var envelope = doc.RootElement.Deserialize<PublisherBrowserLoginResultEnvelope>(HarnessJson.Options);
+                    if (envelope is null) return false;
+                    return previews.AcceptPublisherBrowserLoginResult(publisher, new BrowserPreviewLoginResult
+                    {
+                        UsageId = envelope.UsageId,
+                        PreviewId = envelope.PreviewId,
+                        Status = envelope.Status,
+                        OutcomeCode = envelope.OutcomeCode,
+                        ActualOrigin = envelope.ActualOrigin
+                    });
                 }
                 case "ping":
                     previews.TouchPublisherAlive(publisher);
@@ -336,6 +518,7 @@ internal static class BrowserPreviewWebSockets
     {
         var ct = sessionCts.Token;
         var controlWait = subscription.ControlReader.WaitToReadAsync(ct).AsTask();
+        var ackWait = subscription.InputAckReader.WaitToReadAsync(ct).AsTask();
         var frameWait = subscription.FrameReader.WaitToReadAsync(ct).AsTask();
         while (!ct.IsCancellationRequested && socket.State == WebSocketState.Open)
         {
@@ -344,6 +527,11 @@ internal static class BrowserPreviewWebSockets
             {
                 drained = true;
                 await SendTextAsync(socket, json, ct);
+            }
+            while (subscription.InputAckReader.TryRead(out var ackJson))
+            {
+                drained = true;
+                await SendTextAsync(socket, ackJson, ct);
             }
             if (subscription.FrameReader.TryRead(out var packet))
             {
@@ -359,6 +547,12 @@ internal static class BrowserPreviewWebSockets
                 controlWait = subscription.ControlReader.WaitToReadAsync(ct).AsTask();
                 continue;
             }
+            if (ackWait.IsCompleted)
+            {
+                if (!await ackWait) break;
+                ackWait = subscription.InputAckReader.WaitToReadAsync(ct).AsTask();
+                continue;
+            }
             if (frameWait.IsCompleted)
             {
                 if (!await frameWait) break;
@@ -366,11 +560,16 @@ internal static class BrowserPreviewWebSockets
                 continue;
             }
 
-            var completed = await Task.WhenAny(controlWait, frameWait);
+            var completed = await Task.WhenAny(controlWait, ackWait, frameWait);
             if (completed == controlWait)
             {
                 if (!await controlWait) break;
                 controlWait = subscription.ControlReader.WaitToReadAsync(ct).AsTask();
+            }
+            else if (completed == ackWait)
+            {
+                if (!await ackWait) break;
+                ackWait = subscription.InputAckReader.WaitToReadAsync(ct).AsTask();
             }
             else
             {
@@ -383,6 +582,8 @@ internal static class BrowserPreviewWebSockets
         {
             while (subscription.ControlReader.TryRead(out var tail))
                 await SendTextAsync(socket, tail, ct);
+            while (subscription.InputAckReader.TryRead(out var ackTail))
+                await SendTextAsync(socket, ackTail, ct);
             await TryCloseAsync(socket, CloseGone, "Preview closed.");
             sessionCts.Cancel();
         }
@@ -440,6 +641,10 @@ internal static class BrowserPreviewWebSockets
                     if (request is not null && BrowserPreviewStreamProtocol.TryValidateSettings(request))
                     {
                         try { _ = previews.ApplyRequestedSettings(subscription.ProjectId, subscription.BranchId, subscription.PreviewId, request); }
+                        catch (BusinessException ex) when (subscription.SupportsInteractive && ex.Code == BusinessErrorCodes.UnsupportedCapability)
+                        {
+                            previews.NotifySubscriberError(subscription, ex.Code, ex.Message);
+                        }
                         catch (BusinessException) { /* Legacy snapshot previews ignore settings requests cleanly. */ }
                     }
                     break;
@@ -451,6 +656,41 @@ internal static class BrowserPreviewWebSockets
                     {
                         previews.SetSubscriberPaused(subscription, pausedProp.GetBoolean());
                     }
+                    break;
+                }
+                case "control":
+                {
+                    if (doc.RootElement.TryGetProperty("action", out var actionProp) && actionProp.ValueKind == JsonValueKind.String)
+                    {
+                        previews.RequestControl(subscription, actionProp.GetString()!);
+                    }
+                    break;
+                }
+                case "input":
+                {
+                    var envelope = doc.RootElement.Deserialize<DesktopInputEnvelope>(HarnessJson.Options);
+                    var input = envelope is null
+                        ? null
+                        : new BrowserPreviewInputCommand
+                        {
+                            ControlRevision = envelope.ControlRevision,
+                            InputSeq = envelope.InputSeq,
+                            Event = envelope.Event,
+                            X = envelope.X,
+                            Y = envelope.Y,
+                            ViewportWidth = envelope.ViewportWidth,
+                            ViewportHeight = envelope.ViewportHeight,
+                            Button = envelope.Button,
+                            ClickCount = envelope.ClickCount,
+                            DeltaX = envelope.DeltaX,
+                            DeltaY = envelope.DeltaY,
+                            Key = envelope.Key,
+                            Code = envelope.Code,
+                            Repeat = envelope.Repeat,
+                            Modifiers = envelope.Modifiers,
+                            Text = envelope.Text
+                        };
+                    previews.ForwardDesktopInput(subscription, input);
                     break;
                 }
             }

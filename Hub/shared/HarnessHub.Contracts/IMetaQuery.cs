@@ -86,6 +86,9 @@ public sealed record MetaEntriesView
     [JsonPropertyName("receiver_browser_preview_stream")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverBrowserPreviewStream { get; init; }
+    [JsonPropertyName("receiver_browser_interactive")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReceiverBrowserInteractive { get; init; }
     [JsonPropertyName("receiver_web_drafts")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverWebDrafts { get; init; }
@@ -348,6 +351,11 @@ public sealed record MetaEntriesView
     [JsonPropertyName("key_vault_website_accounts")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool KeyVaultWebsiteAccounts { get; init; }
+
+    /// <summary>Receiver device binding fields on connectors, grants, usage records, and audit logs. Opt-in via <c>X-HarnessHub-Key-Vault-Device-Bindings: 1</c>.</summary>
+    [JsonPropertyName("key_vault_device_bindings")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KeyVaultDeviceBindings { get; init; }
 
 }
 

@@ -33,6 +33,8 @@ internal sealed class BranchSessionConfiguration : IEntityTypeConfiguration<Bran
         builder.Property(item => item.ReportInstanceId).HasColumnName("report_instance_id");
         builder.Property(item => item.ReportedAt).HasColumnName("reported_at");
         builder.Property(item => item.RuntimeJson).HasColumnName("runtime_json");
+        builder.Property(item => item.BrowserSitesJson).HasColumnName("browser_sites_json");
+        builder.Property(item => item.BrowserSitesRevision).HasColumnName("browser_sites_revision").HasDefaultValue(0L);
         builder.Ignore(item => item.SessionBranchId);
         builder.Ignore(item => item.IsOpen);
         // branch-sessions.md §3: one session per route and branch.

@@ -57,7 +57,8 @@ internal static class ReceiverEndpointProfiles
             ReceiverDefaultWorkspace = endpoint?.DefaultWorkspace,
             ReceiverPathKind = endpoint?.PathKind,
             ReceiverBrowseRoots = endpoint?.BrowseRoots.ToArray() ?? Array.Empty<string>(),
-            ReceiverDeviceFingerprint = endpoint?.DeviceFingerprint
+            ReceiverDeviceFingerprint = endpoint?.DeviceFingerprint,
+            ReceiverInstallationId = endpoint?.InstallationId
         };
     }
 }

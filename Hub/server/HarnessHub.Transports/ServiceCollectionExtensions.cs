@@ -80,6 +80,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<DecisionService>();
         services.AddSingleton<IKeyVaultSecretProtector>(_ => new DeferredKeyVaultSecretProtector(
             () => new KeyVaultSecretProtector(options.ResolveKeyVaultSecretKeyPath())));
+        services.AddSingleton<KeyVaultBrowserLoginConsumer>();
+        services.AddSingleton<IKeyVaultConsumer>(provider => provider.GetRequiredService<KeyVaultBrowserLoginConsumer>());
         services.AddSingleton<KeyVaultService>();
         services.AddSingleton<IKeyVaultService>(provider => provider.GetRequiredService<KeyVaultService>());
         services.AddSingleton<IEventNotifier, EventNotifier>();

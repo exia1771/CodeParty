@@ -7,6 +7,7 @@ public static class KeyVaultContract
     public const string Capability = "key-vault/1";
     public const int MaxEntriesPerTenant = 256;
     public const int MaxGrantsPerEntry = 64;
+    public const int MaxDevicesPerGrant = 16;
     public const int MaxPurposesPerEntryOrGrant = 16;
     public const int MaxDisplayNameChars = 100;
     public const int MaxAccountLabelChars = 120;
@@ -167,6 +168,24 @@ public sealed record KeyVaultConsumerCapabilityView
     public required IReadOnlyList<string> SupportedPurposes { get; init; }
 }
 
+public static class KeyVaultConsumerKeys
+{
+    public const string ReceiverBrowserLogin = "receiver_browser_login";
+}
+
+public sealed record KeyVaultGrantDeviceView
+{
+    [JsonPropertyName("connector_id")]
+    public required Guid ConnectorId { get; init; }
+
+    [JsonPropertyName("installation_id")]
+    public required Guid InstallationId { get; init; }
+
+    [JsonPropertyName("display_name")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DisplayName { get; init; }
+}
+
 public sealed record KeyVaultGrantView
 {
     [JsonPropertyName("grant_id")]
@@ -204,6 +223,9 @@ public sealed record KeyVaultGrantView
 
     [JsonPropertyName("site_origin")]
     public string? SiteOrigin { get; init; }
+
+    [JsonPropertyName("device_bindings")]
+    public IReadOnlyList<KeyVaultGrantDeviceView> DeviceBindings { get; init; } = Array.Empty<KeyVaultGrantDeviceView>();
 
     [JsonPropertyName("note")]
     public string? Note { get; init; }
@@ -406,6 +428,18 @@ public sealed record KeyVaultUsageRecordView
 
     [JsonPropertyName("expires_at")]
     public DateTimeOffset? ExpiresAt { get; init; }
+
+    [JsonPropertyName("device_connector_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? DeviceConnectorId { get; init; }
+
+    [JsonPropertyName("device_installation_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? DeviceInstallationId { get; init; }
+
+    [JsonPropertyName("device_display_name")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeviceDisplayName { get; init; }
 }
 
 /// <summary>Immutable fixed access/grant/mutation log unaffected by later editable entry descriptions.</summary>
@@ -473,6 +507,18 @@ public sealed record KeyVaultAccessLogView
 
     [JsonPropertyName("occurred_at")]
     public required DateTimeOffset OccurredAt { get; init; }
+
+    [JsonPropertyName("device_connector_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? DeviceConnectorId { get; init; }
+
+    [JsonPropertyName("device_installation_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? DeviceInstallationId { get; init; }
+
+    [JsonPropertyName("device_display_name")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeviceDisplayName { get; init; }
 }
 
 /// <summary>Browser-password-manager style grouping for website_account entries sharing a canonical domain.</summary>
@@ -694,6 +740,10 @@ public sealed record SaveKeyVaultGrantCommand
     [JsonPropertyName("site_origin")]
     public string? SiteOrigin { get; init; }
 
+    [JsonPropertyName("allowed_receiver_connector_ids")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<Guid>? AllowedReceiverConnectorIds { get; init; }
+
     [JsonPropertyName("note")]
     public string? Note { get; init; }
 
@@ -750,4 +800,64 @@ public sealed record KeyVaultAuditQuery
 
     [JsonPropertyName("cursor")]
     public string? Cursor { get; init; }
+}
+
+public sealed record BrowserLoginRequest
+{
+    [JsonPropertyName("membership_id")]
+    public required Guid MembershipId { get; init; }
+
+    [JsonPropertyName("receiver_instance_id")]
+    public required Guid ReceiverInstanceId { get; init; }
+
+    [JsonPropertyName("generation")]
+    public required long Generation { get; init; }
+
+    [JsonPropertyName("branch_id")]
+    public Guid? BranchId { get; init; }
+
+    [JsonPropertyName("preview_id")]
+    public required Guid PreviewId { get; init; }
+
+    [JsonPropertyName("entry_id")]
+    public required Guid EntryId { get; init; }
+
+    [JsonPropertyName("grant_id")]
+    public Guid? GrantId { get; init; }
+
+    [JsonPropertyName("site_origin")]
+    public required string SiteOrigin { get; init; }
+
+    [JsonPropertyName("lease_seconds")]
+    public int? LeaseSeconds { get; init; }
+
+    [JsonPropertyName("native_session_ref")]
+    public string? NativeSessionRef { get; init; }
+}
+
+public sealed record BrowserLoginResult
+{
+    [JsonPropertyName("usage_id")]
+    public required Guid UsageId { get; init; }
+
+    [JsonPropertyName("status")]
+    public required string Status { get; init; }
+
+    [JsonPropertyName("outcome_code")]
+    public string? OutcomeCode { get; init; }
+
+    [JsonPropertyName("site_origin")]
+    public string? SiteOrigin { get; init; }
+
+    [JsonPropertyName("actual_origin")]
+    public string? ActualOrigin { get; init; }
+
+    [JsonPropertyName("safe_summary")]
+    public string? SafeSummary { get; init; }
+
+    [JsonPropertyName("started_at")]
+    public DateTimeOffset StartedAt { get; init; }
+
+    [JsonPropertyName("completed_at")]
+    public DateTimeOffset? CompletedAt { get; init; }
 }

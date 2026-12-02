@@ -30,7 +30,7 @@ internal sealed class RemoteBrowserPreviewStream(WebSocket socket) : IBrowserPre
                     var result = await socket.ReceiveAsync(chunk.AsMemory(), cancellationToken);
                     if (result.MessageType == WebSocketMessageType.Close) yield break;
                     var limit = result.MessageType == WebSocketMessageType.Binary
-                        ? BrowserPreviewStreamProtocol.MaxBinaryMessageBytes
+                        ? BrowserPreviewStreamProtocol.MaxLargeBinaryMessageBytes
                         : BrowserPreviewStreamProtocol.MaxControlMessageBytes;
                     if (buffer.Length + result.Count > limit)
                         throw new InvalidDataException("Browser preview stream message exceeds bounded limit.");
@@ -42,7 +42,7 @@ internal sealed class RemoteBrowserPreviewStream(WebSocket socket) : IBrowserPre
                 if (messageType == WebSocketMessageType.Binary)
                 {
                     var packet = buffer.GetBuffer().AsSpan(0, (int)buffer.Length);
-                    if (!BrowserPreviewStreamProtocol.TryParseFrame(packet, out var header, out var payload))
+                    if (!BrowserPreviewStreamProtocol.TryParseFrame(packet, BrowserPreviewStreamProtocol.MaxLargePayloadBytes, out var header, out var payload))
                         continue;
                     yield return new BrowserPreviewStreamMessage("frame", FrameHeader: header, FramePayload: payload.ToArray());
                 }
@@ -79,6 +79,41 @@ internal sealed class RemoteBrowserPreviewStream(WebSocket socket) : IBrowserPre
         return SendTextAsync(json, cancellationToken);
     }
 
+    public Task SendControlAsync(string action, CancellationToken cancellationToken = default)
+    {
+        if (!BrowserPreviewControlActions.IsValid(action))
+            throw new ArgumentException("Control action must be acquire or release.", nameof(action));
+        var json = JsonSerializer.Serialize(new { type = "control", action }, HarnessJson.Options);
+        return SendTextAsync(json, cancellationToken);
+    }
+
+    public Task SendInputAsync(BrowserPreviewInputCommand input, CancellationToken cancellationToken = default)
+    {
+        if (!BrowserPreviewStreamProtocol.TryValidateInput(input))
+            throw new ArgumentException("Browser preview input command is invalid.", nameof(input));
+        var json = JsonSerializer.Serialize(new
+        {
+            type = "input",
+            control_revision = input.ControlRevision,
+            input_seq = input.InputSeq,
+            @event = input.Event,
+            x = input.X,
+            y = input.Y,
+            viewport_width = input.ViewportWidth,
+            viewport_height = input.ViewportHeight,
+            button = input.Button,
+            click_count = input.ClickCount,
+            delta_x = input.DeltaX,
+            delta_y = input.DeltaY,
+            key = input.Key,
+            code = input.Code,
+            repeat = input.Repeat,
+            modifiers = input.Modifiers,
+            text = input.Text
+        }, HarnessJson.Options);
+        return SendTextAsync(json, cancellationToken);
+    }
+
     private async Task SendTextAsync(string json, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -93,6 +128,33 @@ internal sealed class RemoteBrowserPreviewStream(WebSocket socket) : IBrowserPre
         {
             sendGate.Release();
         }
+    }
+
+    private sealed record ControlRejectedEnvelope
+    {
+        public required string Type { get; init; }
+        public required string Reason { get; init; }
+        public required BrowserPreviewControlState Control { get; init; }
+    }
+
+    private sealed record InputAckEnvelope
+    {
+        public required string Type { get; init; }
+        public int ControlRevision { get; init; }
+        public long InputSeq { get; init; }
+        public bool Accepted { get; init; }
+        public string? Reason { get; init; }
+    }
+
+    private sealed record ControlStateEnvelope
+    {
+        public required string Type { get; init; }
+        public string Controller { get; init; } = BrowserPreviewControllers.Agent;
+        public string AppliedController { get; init; } = BrowserPreviewControllers.Agent;
+        public int Revision { get; init; }
+        public int AppliedRevision { get; init; }
+        public bool OwnedBySelf { get; init; }
+        public string? Reason { get; init; }
     }
 
     private static BrowserPreviewStreamMessage? ParseControl(ReadOnlySpan<byte> utf8)
@@ -120,6 +182,41 @@ internal sealed class RemoteBrowserPreviewStream(WebSocket socket) : IBrowserPre
                     Stats: doc.RootElement.TryGetProperty("stats", out var st)
                         ? st.Deserialize<BrowserPreviewStreamStats>(HarnessJson.Options)
                         : doc.RootElement.Deserialize<BrowserPreviewStreamStats>(HarnessJson.Options)),
+                "control" => new BrowserPreviewStreamMessage(
+                    "control",
+                    Control: doc.RootElement.TryGetProperty("control", out var ctrl)
+                        ? ctrl.Deserialize<BrowserPreviewControlState>(HarnessJson.Options)
+                        : doc.RootElement.Deserialize<ControlStateEnvelope>(HarnessJson.Options) is { } ce
+                            ? new BrowserPreviewControlState
+                            {
+                                Controller = ce.Controller,
+                                AppliedController = ce.AppliedController,
+                                Revision = ce.Revision,
+                                AppliedRevision = ce.AppliedRevision,
+                                OwnedBySelf = ce.OwnedBySelf,
+                                Reason = ce.Reason
+                            }
+                            : null),
+                "control_rejected" => doc.RootElement.Deserialize<ControlRejectedEnvelope>(HarnessJson.Options) is { } cre
+                    ? new BrowserPreviewStreamMessage(
+                        "control_rejected",
+                        ControlRejected: new BrowserPreviewControlRejected { Reason = cre.Reason, Control = cre.Control })
+                    : null,
+                "input_ack" => doc.RootElement.Deserialize<InputAckEnvelope>(HarnessJson.Options) is { } iae
+                    ? new BrowserPreviewStreamMessage(
+                        "input_ack",
+                        InputAck: new BrowserPreviewInputAck
+                        {
+                            ControlRevision = iae.ControlRevision,
+                            InputSeq = iae.InputSeq,
+                            Accepted = iae.Accepted,
+                            Reason = iae.Reason
+                        })
+                    : null,
+                "error" => new BrowserPreviewStreamMessage(
+                    "error",
+                    ErrorCode: doc.RootElement.TryGetProperty("code", out var ec) && ec.ValueKind == JsonValueKind.String ? ec.GetString() : null,
+                    ErrorMessage: doc.RootElement.TryGetProperty("message", out var em) && em.ValueKind == JsonValueKind.String ? em.GetString() : null),
                 "closed" => new BrowserPreviewStreamMessage("closed"),
                 _ => null
             };

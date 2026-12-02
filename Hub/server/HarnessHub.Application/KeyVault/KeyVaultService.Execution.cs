@@ -49,7 +49,10 @@ public sealed partial class KeyVaultService
                         context.Now,
                         usage.CategorySnapshot,
                         usage.SiteDomainSnapshot,
-                        usage.SiteOriginSnapshot));
+                        usage.SiteOriginSnapshot,
+                        usage.DeviceConnectorId,
+                        usage.DeviceInstallationId,
+                        usage.DeviceDisplayName));
                     throw new BusinessException(BusinessErrorCodes.KeyVaultLeaseExpired, "The usage lease has already expired.");
                 }
 
@@ -85,7 +88,10 @@ public sealed partial class KeyVaultService
                     context.Now,
                     usage.CategorySnapshot,
                     usage.SiteDomainSnapshot,
-                    usage.SiteOriginSnapshot));
+                    usage.SiteOriginSnapshot,
+                    usage.DeviceConnectorId,
+                    usage.DeviceInstallationId,
+                    usage.DeviceDisplayName));
 
                 var agentNames = LoadAgentNames(context.Session, new[] { usage.AgentId });
                 var projectNames = LoadProjectNames(context.Session, new[] { usage.ProjectId });
@@ -353,7 +359,8 @@ public sealed partial class KeyVaultService
                 usage.AgentId, usage.AgentDisplayNameSnapshot, usage.ProjectId, usage.BranchId, usage.Purpose,
                 $"Key Vault lease expired before completion for '{usage.AgentDisplayNameSnapshot}'.",
                 usage.SanitizedNote, KeyVaultUsageStatuses.Expired, finishedAt,
-                usage.CategorySnapshot, usage.SiteDomainSnapshot, usage.SiteOriginSnapshot));
+                usage.CategorySnapshot, usage.SiteDomainSnapshot, usage.SiteOriginSnapshot,
+                usage.DeviceConnectorId, usage.DeviceInstallationId, usage.DeviceDisplayName));
             await session.SaveChangesAsync(cancellationToken);
             await session.CommitAsync(cancellationToken);
             return KeyVaultUsageStatuses.Expired;
@@ -368,7 +375,8 @@ public sealed partial class KeyVaultService
                 usage.AgentId, usage.AgentDisplayNameSnapshot, usage.ProjectId, usage.BranchId, usage.Purpose,
                 $"Key Vault consumption succeeded for '{usage.AgentDisplayNameSnapshot}' ({usage.Purpose}).",
                 usage.SanitizedNote, KeyVaultUsageStatuses.Succeeded, finishedAt,
-                usage.CategorySnapshot, usage.SiteDomainSnapshot, usage.SiteOriginSnapshot));
+                usage.CategorySnapshot, usage.SiteDomainSnapshot, usage.SiteOriginSnapshot,
+                usage.DeviceConnectorId, usage.DeviceInstallationId, usage.DeviceDisplayName));
         }
         else
         {
@@ -380,7 +388,8 @@ public sealed partial class KeyVaultService
                 usage.AgentId, usage.AgentDisplayNameSnapshot, usage.ProjectId, usage.BranchId, usage.Purpose,
                 $"Key Vault consumption failed for '{usage.AgentDisplayNameSnapshot}' ({normalizedCode}).",
                 usage.SanitizedNote, KeyVaultUsageStatuses.Failed, finishedAt,
-                usage.CategorySnapshot, usage.SiteDomainSnapshot, usage.SiteOriginSnapshot));
+                usage.CategorySnapshot, usage.SiteDomainSnapshot, usage.SiteOriginSnapshot,
+                usage.DeviceConnectorId, usage.DeviceInstallationId, usage.DeviceDisplayName));
         }
 
         await session.SaveChangesAsync(cancellationToken);
@@ -622,7 +631,8 @@ public sealed partial class KeyVaultService
                 lease.AgentId, lease.AgentDisplayNameSnapshot, lease.ProjectId, lease.BranchId, lease.Purpose,
                 "Active Key Vault lease expired prior to identity revocation.",
                 lease.SanitizedNote, KeyVaultUsageStatuses.Expired, now,
-                lease.CategorySnapshot, lease.SiteDomainSnapshot, lease.SiteOriginSnapshot));
+                lease.CategorySnapshot, lease.SiteDomainSnapshot, lease.SiteOriginSnapshot,
+                lease.DeviceConnectorId, lease.DeviceInstallationId, lease.DeviceDisplayName));
         }
         else
         {
@@ -633,7 +643,8 @@ public sealed partial class KeyVaultService
                 lease.AgentId, lease.AgentDisplayNameSnapshot, lease.ProjectId, lease.BranchId, lease.Purpose,
                 $"Terminated active Key Vault lease ({reasonCode}).",
                 lease.SanitizedNote, KeyVaultUsageStatuses.Revoked, now,
-                lease.CategorySnapshot, lease.SiteDomainSnapshot, lease.SiteOriginSnapshot));
+                lease.CategorySnapshot, lease.SiteDomainSnapshot, lease.SiteOriginSnapshot,
+                lease.DeviceConnectorId, lease.DeviceInstallationId, lease.DeviceDisplayName));
         }
     }
 
@@ -666,7 +677,8 @@ public sealed partial class KeyVaultService
                     lease.AgentId, lease.AgentDisplayNameSnapshot, lease.ProjectId, lease.BranchId, lease.Purpose,
                     "Active Key Vault lease expired prior to revocation.",
                     lease.SanitizedNote, KeyVaultUsageStatuses.Expired, now,
-                    lease.CategorySnapshot, lease.SiteDomainSnapshot, lease.SiteOriginSnapshot));
+                    lease.CategorySnapshot, lease.SiteDomainSnapshot, lease.SiteOriginSnapshot,
+                    lease.DeviceConnectorId, lease.DeviceInstallationId, lease.DeviceDisplayName));
             }
             else
             {
@@ -677,7 +689,8 @@ public sealed partial class KeyVaultService
                     lease.AgentId, lease.AgentDisplayNameSnapshot, lease.ProjectId, lease.BranchId, lease.Purpose,
                     $"Terminated active Key Vault lease ({reasonCode}).",
                     lease.SanitizedNote, KeyVaultUsageStatuses.Revoked, now,
-                    categorySnapshot, siteDomainSnapshot, siteOriginSnapshot));
+                    categorySnapshot, siteDomainSnapshot, siteOriginSnapshot,
+                    lease.DeviceConnectorId, lease.DeviceInstallationId, lease.DeviceDisplayName));
             }
         }
     }
@@ -699,7 +712,8 @@ public sealed partial class KeyVaultService
                 lease.AgentId, lease.AgentDisplayNameSnapshot, lease.ProjectId, lease.BranchId, lease.Purpose,
                 $"Key Vault lease expired at {exp:O}.",
                 lease.SanitizedNote, KeyVaultUsageStatuses.Expired, now,
-                lease.CategorySnapshot, lease.SiteDomainSnapshot, lease.SiteOriginSnapshot));
+                lease.CategorySnapshot, lease.SiteDomainSnapshot, lease.SiteOriginSnapshot,
+                lease.DeviceConnectorId, lease.DeviceInstallationId, lease.DeviceDisplayName));
         }
         return expiredCount;
     }

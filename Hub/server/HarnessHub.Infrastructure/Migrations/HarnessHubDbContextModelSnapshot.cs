@@ -275,6 +275,16 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("branch_id");
 
+                    b.Property<string>("BrowserSitesJson")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("browser_sites_json");
+
+                    b.Property<long>("BrowserSitesRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0L)
+                        .HasColumnName("browser_sites_revision");
+
                     b.Property<string>("ConnectorId")
                         .IsRequired()
                         .HasColumnType("TEXT")
@@ -1601,6 +1611,19 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasDefaultValue("general")
                         .HasColumnName("category_snapshot");
 
+                    b.Property<string>("DeviceConnectorId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("device_connector_id");
+
+                    b.Property<string>("DeviceDisplayName")
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("device_display_name");
+
+                    b.Property<string>("DeviceInstallationId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("device_installation_id");
+
                     b.Property<string>("EntryDisplayNameSnapshot")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -1891,6 +1914,10 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("created_at");
 
+                    b.Property<string>("DeviceBindingsJson")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("device_bindings_json");
+
                     b.Property<string>("EntryId")
                         .IsRequired()
                         .HasColumnType("TEXT")
@@ -2038,6 +2065,19 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("TEXT")
                         .HasColumnName("credential_kind_snapshot");
+
+                    b.Property<string>("DeviceConnectorId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("device_connector_id");
+
+                    b.Property<string>("DeviceDisplayName")
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("device_display_name");
+
+                    b.Property<string>("DeviceInstallationId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("device_installation_id");
 
                     b.Property<string>("EntryDisplayNameSnapshot")
                         .IsRequired()
@@ -2669,6 +2709,16 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("TEXT")
                         .HasColumnName("added_by_principal_id");
+
+                    b.Property<string>("BrowserSitesJson")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("browser_sites_json");
+
+                    b.Property<long>("BrowserSitesRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0L)
+                        .HasColumnName("browser_sites_revision");
 
                     b.Property<string>("ExtensionSelectionJson")
                         .HasColumnType("TEXT")

@@ -371,11 +371,13 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         request.Headers.Add(DesktopProtocol.ReceiverDirectoryV2Header, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.BrowserPreviewsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.BrowserPreviewStreamHeader, DesktopProtocol.Version);
+        request.Headers.Add(DesktopProtocol.BrowserPreviewInteractiveHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.UnifiedExtensionsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.ReceiverDisplayMetadataHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.DecisionRuleTargetsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.KeyVaultHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.KeyVaultWebsiteAccountsHeader, DesktopProtocol.Version);
+        request.Headers.Add(DesktopProtocol.KeyVaultDeviceBindingsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.UpdatesHeader, DesktopProtocol.UpdatesVersion);
         request.Headers.Add(DesktopProtocol.SessionHeader, sessionId.ToString());
         if (current.ClientId is { } clientId) request.Headers.Add(DesktopProtocol.ClientIdHeader, clientId.ToString());

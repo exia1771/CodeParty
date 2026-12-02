@@ -101,6 +101,7 @@ internal sealed class KeyVaultGrantConfiguration : IEntityTypeConfiguration<KeyV
         builder.Property(x => x.AllowedPurposes).HasColumnName("allowed_purposes_json").IsRequired().HasJsonList();
         builder.Property(x => x.ConsumerKey).HasColumnName("consumer_key").HasMaxLength(80);
         builder.Property(x => x.SiteOrigin).HasColumnName("site_origin").HasMaxLength(270);
+        builder.Property(x => x.DeviceBindingsJson).HasColumnName("device_bindings_json");
         builder.Property(x => x.Note).HasColumnName("note").HasMaxLength(240);
         builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(16).IsRequired();
         builder.Property(x => x.ExpiresAt).HasColumnName("expires_at");
@@ -155,6 +156,9 @@ internal sealed class KeyVaultUsageLogConfiguration : IEntityTypeConfiguration<K
         builder.Property(x => x.CompletedAt).HasColumnName("completed_at");
         builder.Property(x => x.ExpiresAt).HasColumnName("expires_at");
         builder.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+        builder.Property(x => x.DeviceConnectorId).HasColumnName("device_connector_id");
+        builder.Property(x => x.DeviceInstallationId).HasColumnName("device_installation_id");
+        builder.Property(x => x.DeviceDisplayName).HasColumnName("device_display_name").HasMaxLength(100);
 
         builder.HasIndex(x => new { x.Status, x.StartedAt });
         builder.HasIndex(x => new { x.EntryId, x.StartedAt });
@@ -199,6 +203,9 @@ internal sealed class KeyVaultAuditLogConfiguration : IEntityTypeConfiguration<K
         builder.Property(x => x.SanitizedNote).HasColumnName("sanitized_note").HasMaxLength(240);
         builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(32).IsRequired();
         builder.Property(x => x.OccurredAt).HasColumnName("occurred_at").IsRequired();
+        builder.Property(x => x.DeviceConnectorId).HasColumnName("device_connector_id");
+        builder.Property(x => x.DeviceInstallationId).HasColumnName("device_installation_id");
+        builder.Property(x => x.DeviceDisplayName).HasColumnName("device_display_name").HasMaxLength(100);
 
         builder.HasIndex(x => new { x.EntryId, x.OccurredAt });
         builder.HasIndex(x => new { x.CategorySnapshot, x.SiteDomainSnapshot, x.OccurredAt });

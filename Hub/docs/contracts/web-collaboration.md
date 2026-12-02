@@ -49,3 +49,30 @@
 - 桌面端窗口与自动弹窗：
   - 观察窗工具栏提供齿轮设置弹出菜单，修改后即时下发并持久化本地用户偏好；适应窗口 / 1:1 仅控制显示缩放。后台解码 + UI 线程合并最新帧；底栏显示本地实际接收并呈现的 FPS、实际分辨率及连接状态。
   - 当前会话分支在启用 Browser Use 开关时收到新的有效 `browser_open` 预览，自动打开非模态观察窗；已有窗口时复用并切换至新预览，连续帧、刷新和流重连不反复弹窗或抢焦点；用户主动关闭后同一 `preview_id` 不再自动弹出，新 `preview_id` 可再次弹出，工具栏按钮始终保留手动入口。其他群聊或分支的预览不会弹到当前窗口。
+
+## 6. Browser Use 交互接管、“原画”协商与外站预览兼容（2026-12-02）
+
+- **能力协商与向后兼容**：
+  - 请求头 `X-HarnessHub-Browser-Interactive: 1`（`DesktopProtocol.BrowserPreviewInteractiveHeader`）。仅携带该头时 `/api/v1/meta`、`/desktop/v1/connection` 的 `entries.receiver_browser_interactive` 返回 `true`；未携带时省略该能力位，桌面 RPC 剥离 `BrowserPreviewView.site_origin` / `control_capable` 及 `BrowserPreviewStreamState` 的新增字段，并将 `"original"` 折叠为 `"sharp"`。
+  - `TenantGateway` 对带 `X-HarnessHub-Browser-Interactive: 1` 的 WebSocket 升级放行至 `24 + 8 MiB`（`8,388,632` 字节）；未携带该头的升级维持 `24 + 768 KiB`（`786,456` 字节）。
+  - Receiver WS `hello` 可额外携带 `capabilities`（`"control-v1"`、`"quality-original-v1"`）与 `max_frame_bytes`：
+    - 缺少 `"quality-original-v1"` 的旧 Receiver 锁定 `max_frame_bytes = 786,432`（768 KiB）与 `supported_qualities = ["auto", "sharp", "smooth"]`；
+    - 声明 `"quality-original-v1"` 时 Hub 将协商上限裁剪至 `[768 KiB, 8 MiB]`（默认与最高 `8,388,608` 字节）并在 `welcome` 中返回 `{ max_frame_bytes, capabilities, settings, control }`。
+  - 旧 Desktop WS 订阅端（未带 `X-HarnessHub-Browser-Interactive: 1`）绝不接收超过 `786,456` 字节的二进制包，且忽略其 `"control"` / `"input"` 消息。
+- **“原画”画质协商与实际编码上报**：
+  - `quality` 取值扩充为 `"auto" | "sharp" | "smooth" | "original"`（默认仍为 `"auto"`）。若 Receiver 不支持 `"original"`，RPC 修改返回 `UNSUPPORTED_CAPABILITY`，WS 返回 `error` 消息且不改写当前设置。
+  - 选 `"original"` 时 Receiver 优先按所选视口（720p / 1080p）发送无损 PNG（`BPF1` 头 `encoding = 2`、`quality = 0`），拥塞时先丢帧保持分辨率与无损；单帧超过协商 `max_frame_bytes` 时可单帧回退高质 JPEG 并在 `stats.encoding` / `actual.encoding`（`"image/png" | "image/jpeg"`）及 `jpeg_quality` 如实报告。
+- **控制权交接与安全释放**：
+  - Hub 维护权威控制状态 `stream.control`（`controller`, `applied_controller`, `revision`, `applied_revision`, `owned_by_self`, `reason`），默认 `"agent"`。
+  - 持 `X-HarnessHub-Browser-Interactive: 1` 的桌面订阅端发送 `{"type":"control","action":"acquire"|"release"}`。仅当 `control_capable && connected` 且当前空闲或由本人持有时 `acquire` 成功（递增 `revision`），若已被其他观察窗持有则返回 `control_rejected(reason="already_controlled")`。
+  - Hub 向 Receiver 下发 `{"type":"control","controller":"user"|"agent","revision":N,"reason":"..."}`；Receiver 收到后切换同标签页的 AI 输入暂停/恢复，并回执 `{"type":"control_state","controller":"...","revision":N,"applied":true|false,"reason":"..."}`。
+  - 桌面端断开、鉴权失效、预览关闭或发布端断开时，Hub 立即将控制权回收到 `"agent"`（`revision++`）并通知 Receiver；Receiver 断线或桌面失焦时同步释放全部已按下键与鼠标键。
+- **输入转发与输入回执**：
+  - 仅在 `controller == "user"`、同一 `OwnerSubscriberId`、`control_revision` 匹配当前 `revision` 且 **Receiver 已通过 `control_state` 确认接管**（`applied_controller == "user" && applied_revision == revision`）时转发 `{"type":"input","control_revision":N,"input_seq":S,"event":"..."}`；未确认期间回 `input_ack(accepted=false, reason="control_pending")`。
+  - Hub 控制/输入/回执全部采用 `BoundedChannelFullMode.Wait`，Desktop 拆出独立 `InputAcks` 通道按 `Controls -> InputAcks -> Frames` 优先级泵送；按每轮接管强制策略 A 单条在途 `input_seq`（从 `1` 递增），重发最新已确认 `input_seq` 时原样重放缓存 `input_ack`，并发（`input_pending`）、跳号（`sequence_gap`）或队列满（`throttled`）回拒并自动交还控制权。`input_ack` / `control_state` 精简结构不带 `preview_id`（兼容校验可选同 `preview_id`）。
+- **`layout-viewport-v1` 与混看方案 A**：
+  - Receiver `hello.capabilities` 声明 `"layout-viewport-v1"` 后，`welcome.capabilities` 回显确认，`applied.actual.viewport` 与 `stats.viewport` 传嵌套 `{ "width": int, "height": int }`（网页布局视口）；`stats` 维持旧字段 + `encoding` + 可选 `viewport`，对无 `X-HarnessHub-Browser-Interactive: 1` 的旧桌面剥离 `viewport`。
+  - 当任一非交互 WS 订阅或旧 HTTP `ReadBrowserPreviewAsync` 租约存在时，Hub 向支持原画的 Receiver 下发 `settings(quality="sharp", max_frame_bytes=786432)`（仅对支持原画的 Receiver 附 `max_frame_bytes`），`stream` 暴露 `downgrade_reason="legacy_viewer"` 与 `effective_max_frame_bytes=786432`（对旧端隐藏，且不覆盖 `requested.quality`）；旧观察者全部退出或租约到期后自动推回 `"original"`。HTTP `ReadBrowserPreviewAsync` 绝不返回超 `768 KiB` 帧或错配类型，优先短暂等待降档后新帧或回退最近一帧 `<= 768 KiB` 有界帧。
+- **外站配置同步与回环开关**：
+  - 外站交互预览复用 `kind = "browser"`，扩展 `BrowserPreviewReport.entry` 允许规范 `https://...`（生产默认禁回环/私网，仅显式配置测试开关 `HarnessHubServerOptions.AllowLoopbackBrowserOrigins=true` 时允许回环 HTTP），`web-draft` 仍严格仅限本地 `.html`/`.htm`。
+  - 桌面 RPC `IAdminService.GetBrowserSitesAsync` / `SetBrowserSitesAsync` 维护每条路由（`ProjectMember` / `BranchSession`）最多 16 站、每站最多 32 个 `resource_origins`；Receiver 可通过 `GET /api/v1/projects/{project_id}/browser-sites` 拉取，或在携带 `X-HarnessHub-Browser-Interactive: 1` 时由 `GET /api/v1/receiver-workspaces` 与工作区 SSE `GET /api/v1/receiver-workspaces/events`（`event: workspace_intents`）按路由推送最新 `browser_sites` 快照（含单调 `revision`）；未携带该头的老端自动省略 `browser_sites`。

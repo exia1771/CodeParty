@@ -50,6 +50,10 @@ public sealed record ReceiverWorkspaceIntentView
     [JsonPropertyName("project_id")] public required Guid ProjectId { get; init; }
     [JsonPropertyName("membership_id")] public required Guid MembershipId { get; init; }
     [JsonPropertyName("workspace")] public required ReceiverWorkspaceView Workspace { get; init; }
+
+    [JsonPropertyName("browser_sites")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BrowserSiteAuthorizationSetView? BrowserSites { get; init; }
 }
 
 /// <summary>Desktop intent for one membership's base session, or an explicitly fenced branch session.</summary>

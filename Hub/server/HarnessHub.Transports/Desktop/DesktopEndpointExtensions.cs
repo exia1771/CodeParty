@@ -51,14 +51,15 @@ public static class DesktopEndpointExtensions
 
     // Desktop responses can nest these DTOs inside snapshots, search results, threads, command results and message receipts.
     // Suppress optional capability fields by DTO type so every nested envelope uses the same compatibility rules.
-    private static readonly ConcurrentDictionary<(bool Workflows, bool Unified, bool DisplayMetadata, bool WebsiteAccounts), JsonSerializerOptions>
+    private static readonly ConcurrentDictionary<(bool Workflows, bool Unified, bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings), JsonSerializerOptions>
         DesktopJsonOptionsCache = new();
 
     private static JsonSerializerOptions CreateSuppressedOptions(
         bool omitReceiverGroupWorkflows,
         bool omitUnifiedExtensions,
         bool omitReceiverDisplayMetadata,
-        bool omitKeyVaultWebsiteAccounts) =>
+        bool omitKeyVaultWebsiteAccounts,
+        bool omitKeyVaultDeviceBindings) =>
         new(HarnessJson.Options)
         {
             TypeInfoResolver = new DefaultJsonTypeInfoResolver
@@ -71,6 +72,7 @@ public static class DesktopEndpointExtensions
                         if (omitUnifiedExtensions) ApiResults.OmitFields(info, UnifiedExtensionFields);
                         if (omitReceiverDisplayMetadata) ApiResults.OmitReceiverDisplayMetadata(info);
                         if (omitKeyVaultWebsiteAccounts) ApiResults.OmitKeyVaultWebsiteAccounts(info);
+                        if (omitKeyVaultDeviceBindings) ApiResults.OmitKeyVaultDeviceBindings(info);
                     }
                 }
             }
@@ -85,21 +87,26 @@ public static class DesktopEndpointExtensions
     private static bool SupportsKeyVaultWebsiteAccounts(HttpContext context) =>
         context.Request.Headers[DesktopProtocol.KeyVaultWebsiteAccountsHeader] == DesktopProtocol.Version;
 
+    private static bool SupportsKeyVaultDeviceBindings(HttpContext context) =>
+        context.Request.Headers[DesktopProtocol.KeyVaultDeviceBindingsHeader] == DesktopProtocol.Version;
+
     private static JsonSerializerOptions ResponseOptions(HttpContext context)
     {
         var workflows = context.Request.Headers[DesktopProtocol.ReceiverGroupWorkflowsHeader] == DesktopProtocol.Version;
         var unified = SupportsUnifiedExtensions(context);
         var displayMetadata = SupportsReceiverDisplayMetadata(context);
         var websiteAccounts = SupportsKeyVaultWebsiteAccounts(context);
-        if (workflows && unified && displayMetadata && websiteAccounts)
+        var deviceBindings = SupportsKeyVaultDeviceBindings(context);
+        if (workflows && unified && displayMetadata && websiteAccounts && deviceBindings)
             return HarnessJson.Options;
 
-        return DesktopJsonOptionsCache.GetOrAdd((workflows, unified, displayMetadata, websiteAccounts),
+        return DesktopJsonOptionsCache.GetOrAdd((workflows, unified, displayMetadata, websiteAccounts, deviceBindings),
             static key => CreateSuppressedOptions(
                 omitReceiverGroupWorkflows: !key.Workflows,
                 omitUnifiedExtensions: !key.Unified,
                 omitReceiverDisplayMetadata: !key.DisplayMetadata,
-                omitKeyVaultWebsiteAccounts: !key.WebsiteAccounts));
+                omitKeyVaultWebsiteAccounts: !key.WebsiteAccounts,
+                omitKeyVaultDeviceBindings: !key.DeviceBindings));
     }
 
     public static IServiceCollection AddHarnessHubDesktopServer(this IServiceCollection services, string accessToken)
@@ -211,6 +218,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { ReceiverBrowserPreviews = false, ReceiverWebDrafts = false } };
         if (context.Request.Headers[DesktopProtocol.BrowserPreviewStreamHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverBrowserPreviewStream = false } };
+        if (context.Request.Headers[DesktopProtocol.BrowserPreviewInteractiveHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ReceiverBrowserInteractive = false } };
         if (!SupportsUnifiedExtensions(context))
             meta = meta with { Entries = meta.Entries with { UnifiedExtensions = false, MessageExtensionMentions = false } };
         if (context.Request.Headers[DesktopProtocol.ToolHelpHeader] != DesktopProtocol.Version)
@@ -221,6 +230,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { KeyVault = false } };
         if (!SupportsKeyVaultWebsiteAccounts(context))
             meta = meta with { Entries = meta.Entries with { KeyVaultWebsiteAccounts = false } };
+        if (!SupportsKeyVaultDeviceBindings(context))
+            meta = meta with { Entries = meta.Entries with { KeyVaultDeviceBindings = false } };
         if (context.Request.Headers[DesktopProtocol.ModelMcpSurfaceHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ModelMcpSurface = false } };
         if (context.Request.Headers[DesktopProtocol.ReceiverDirectoryV2Header] != DesktopProtocol.Version)
@@ -431,8 +442,41 @@ public static class DesktopEndpointExtensions
                 _ => result
             };
         }
+        if (context.Request.Headers[DesktopProtocol.BrowserPreviewInteractiveHeader] != DesktopProtocol.Version)
+        {
+            result = result switch
+            {
+                IReadOnlyList<BrowserPreviewView> list => list.Select(item => item with { SiteOrigin = null, ControlCapable = false }).ToArray(),
+                BrowserPreviewFrameView frame => frame with { Preview = frame.Preview with { SiteOrigin = null, ControlCapable = false } },
+                BrowserPreviewStreamState state => SanitizeStreamStateForLegacy(state),
+                _ => result
+            };
+        }
         return Results.Json(result, responseOptions);
     }
+
+    private static BrowserPreviewStreamState SanitizeStreamStateForLegacy(BrowserPreviewStreamState state) => new()
+    {
+        Capable = state.Capable,
+        Connected = state.Connected,
+        ViewerCount = state.ViewerCount,
+        Requested = state.Requested.Quality == BrowserPreviewStreamQuality.Original
+            ? state.Requested with { Quality = BrowserPreviewStreamQuality.Sharp }
+            : state.Requested,
+        Applied = state.Applied is null ? null : state.Applied with
+        {
+            Quality = state.Applied.Quality == BrowserPreviewStreamQuality.Original ? BrowserPreviewStreamQuality.Sharp : state.Applied.Quality,
+            Encoding = null,
+            Viewport = null
+        },
+        AppliedRevision = state.AppliedRevision,
+        Stats = state.Stats is null ? null : state.Stats with
+        {
+            Quality = state.Stats.Quality == BrowserPreviewStreamQuality.Original ? BrowserPreviewStreamQuality.Sharp : state.Stats.Quality,
+            Encoding = null,
+            Viewport = null
+        }
+    };
 
     private static object? WithoutDecisionRuleTargets(object? result) => result switch
     {

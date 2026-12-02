@@ -215,6 +215,7 @@ public sealed class KeyVaultGrant
     public List<string> AllowedPurposes { get; private set; } = new();
     public string? ConsumerKey { get; private set; }
     public string? SiteOrigin { get; private set; }
+    public string? DeviceBindingsJson { get; private set; }
     public string? Note { get; private set; }
     public string Status { get; private set; } = "active";
     public DateTimeOffset? ExpiresAt { get; private set; }
@@ -234,7 +235,8 @@ public sealed class KeyVaultGrant
         string? note,
         DateTimeOffset? expiresAt,
         DateTimeOffset now,
-        string? siteOrigin = null) =>
+        string? siteOrigin = null,
+        string? deviceBindingsJson = null) =>
         new()
         {
             Id = id,
@@ -247,6 +249,7 @@ public sealed class KeyVaultGrant
             AllowedPurposes = allowedPurposes.ToList(),
             ConsumerKey = consumerKey,
             SiteOrigin = siteOrigin,
+            DeviceBindingsJson = deviceBindingsJson,
             Note = note,
             Status = "active",
             ExpiresAt = expiresAt,
@@ -263,7 +266,9 @@ public sealed class KeyVaultGrant
         string? note,
         DateTimeOffset? expiresAt,
         DateTimeOffset now,
-        string? siteOrigin = null)
+        string? siteOrigin = null,
+        bool updateDeviceBindings = false,
+        string? deviceBindingsJson = null)
     {
         ScopeKind = scopeKind;
         ProjectId = projectId;
@@ -271,6 +276,7 @@ public sealed class KeyVaultGrant
         AllowedPurposes = allowedPurposes.ToList();
         ConsumerKey = consumerKey;
         SiteOrigin = siteOrigin;
+        if (updateDeviceBindings) DeviceBindingsJson = deviceBindingsJson;
         Note = note;
         ExpiresAt = expiresAt;
         Version = checked(Version + 1);
@@ -320,6 +326,9 @@ public sealed class KeyVaultUsageLog
     public DateTimeOffset? CompletedAt { get; private set; }
     public DateTimeOffset? ExpiresAt { get; private set; }
     public DateTimeOffset? RevokedAt { get; private set; }
+    public Guid? DeviceConnectorId { get; private set; }
+    public Guid? DeviceInstallationId { get; private set; }
+    public string? DeviceDisplayName { get; private set; }
 
     public static KeyVaultUsageLog StartInUse(
         Guid id,
@@ -343,7 +352,10 @@ public sealed class KeyVaultUsageLog
         DateTimeOffset expiresAt,
         string categorySnapshot = "general",
         string? siteDomainSnapshot = null,
-        string? siteOriginSnapshot = null) =>
+        string? siteOriginSnapshot = null,
+        Guid? deviceConnectorId = null,
+        Guid? deviceInstallationId = null,
+        string? deviceDisplayName = null) =>
         new()
         {
             Id = id,
@@ -368,7 +380,10 @@ public sealed class KeyVaultUsageLog
             SanitizedNote = sanitizedNote,
             Status = "in_use",
             StartedAt = startedAt,
-            ExpiresAt = expiresAt
+            ExpiresAt = expiresAt,
+            DeviceConnectorId = deviceConnectorId,
+            DeviceInstallationId = deviceInstallationId,
+            DeviceDisplayName = deviceDisplayName
         };
 
     public static KeyVaultUsageLog RecordDenied(
@@ -393,7 +408,10 @@ public sealed class KeyVaultUsageLog
         DateTimeOffset now,
         string categorySnapshot = "general",
         string? siteDomainSnapshot = null,
-        string? siteOriginSnapshot = null) =>
+        string? siteOriginSnapshot = null,
+        Guid? deviceConnectorId = null,
+        Guid? deviceInstallationId = null,
+        string? deviceDisplayName = null) =>
         new()
         {
             Id = id,
@@ -419,7 +437,10 @@ public sealed class KeyVaultUsageLog
             Status = "denied",
             OutcomeCode = outcomeCode,
             StartedAt = now,
-            CompletedAt = now
+            CompletedAt = now,
+            DeviceConnectorId = deviceConnectorId,
+            DeviceInstallationId = deviceInstallationId,
+            DeviceDisplayName = deviceDisplayName
         };
 
     public void MarkSucceeded(DateTimeOffset now, string? outcomeCode = null)
@@ -481,6 +502,9 @@ public sealed class KeyVaultAuditLog
     public string? SanitizedNote { get; private set; }
     public string Status { get; private set; } = string.Empty;
     public DateTimeOffset OccurredAt { get; private set; }
+    public Guid? DeviceConnectorId { get; private set; }
+    public Guid? DeviceInstallationId { get; private set; }
+    public string? DeviceDisplayName { get; private set; }
 
     public static KeyVaultAuditLog Create(
         Guid id,
@@ -503,7 +527,10 @@ public sealed class KeyVaultAuditLog
         DateTimeOffset occurredAt,
         string categorySnapshot = "general",
         string? siteDomainSnapshot = null,
-        string? siteOriginSnapshot = null) =>
+        string? siteOriginSnapshot = null,
+        Guid? deviceConnectorId = null,
+        Guid? deviceInstallationId = null,
+        string? deviceDisplayName = null) =>
         new()
         {
             Id = id,
@@ -526,6 +553,9 @@ public sealed class KeyVaultAuditLog
             FixedSummary = fixedSummary,
             SanitizedNote = sanitizedNote,
             Status = status,
-            OccurredAt = occurredAt
+            OccurredAt = occurredAt,
+            DeviceConnectorId = deviceConnectorId,
+            DeviceInstallationId = deviceInstallationId,
+            DeviceDisplayName = deviceDisplayName
         };
 }

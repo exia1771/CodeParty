@@ -225,10 +225,15 @@ internal sealed class TenantGateway(NativeCredentialResolver credentials)
             throw new GatewayFailure(502, "SERVICE_UNREACHABLE", "The tenant WebSocket endpoint rejected the connection.");
         }
 
+        var maxBinaryMessageBytes =
+            context.Request.Headers[DesktopProtocol.BrowserPreviewInteractiveHeader] == DesktopProtocol.Version
+                ? BrowserPreviewStreamProtocol.MaxLargeBinaryMessageBytes
+                : BrowserPreviewStreamProtocol.MaxBinaryMessageBytes;
+
         using var downstream = await context.WebSockets.AcceptWebSocketAsync(upstream.SubProtocol);
         using var bridgeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var upToDown = PumpWebSocketAsync(upstream, downstream, bridgeCts.Token);
-        var downToUp = PumpWebSocketAsync(downstream, upstream, bridgeCts.Token);
+        var upToDown = PumpWebSocketAsync(upstream, downstream, maxBinaryMessageBytes, bridgeCts.Token);
+        var downToUp = PumpWebSocketAsync(downstream, upstream, maxBinaryMessageBytes, bridgeCts.Token);
         await Task.WhenAny(upToDown, downToUp);
         bridgeCts.Cancel();
         try { await Task.WhenAll(upToDown, downToUp); }
@@ -237,7 +242,7 @@ internal sealed class TenantGateway(NativeCredentialResolver credentials)
         catch (IOException) { }
     }
 
-    private static async Task PumpWebSocketAsync(WebSocket source, WebSocket destination, CancellationToken cancellationToken)
+    private static async Task PumpWebSocketAsync(WebSocket source, WebSocket destination, long maxBinaryMessageBytes, CancellationToken cancellationToken)
     {
         var buffer = ArrayPool<byte>.Shared.Rent(32 * 1024);
         try
@@ -260,7 +265,10 @@ internal sealed class TenantGateway(NativeCredentialResolver credentials)
                 }
 
                 messageBytes += result.Count;
-                if (messageBytes > BrowserPreviewStreamProtocol.MaxBinaryMessageBytes)
+                var limit = result.MessageType == WebSocketMessageType.Binary
+                    ? maxBinaryMessageBytes
+                    : BrowserPreviewStreamProtocol.MaxControlMessageBytes;
+                if (messageBytes > limit)
                 {
                     if (destination.State is WebSocketState.Open or WebSocketState.CloseReceived)
                     {

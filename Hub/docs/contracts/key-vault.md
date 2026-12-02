@@ -57,4 +57,16 @@
 - **起源绑定授权与变更隔离**：
   - 为 `website_account` 创建或更新 `KeyVaultGrant` 时，推荐用途常量为 `browser_login`（`KeyVaultWebsitePurposes.BrowserLogin`），且授权记录必须锁定到条目当前的 `site_origin`（若提交 `site_origin` 参数，必须与 `entry.site_origin` 规范等价，跨起源输入一律拒绝；为 `general` 条目授权时禁止传入 `site_origin`）。
   - 管理员编辑 `website_account` 修改 `site_origin` 时，服务端原子吊销该条目既有全部活跃授权（`grant_revoked`）与活跃租约（`site_origin_changed`），防止旧起源授权静默迁移到新网站。好友维护自建 `pending_approval` 条目元数据时不可更改 `category` 或 `site_origin`。
-  - 使用记录（`KeyVaultUsageAudit`）与审计日志（`KeyVaultAuditLog`）持久化不可变快照 `category_snapshot`、`site_domain_snapshot`、`site_origin_snapshot`，支持按 `category` / `site_domain` / `site_origin` 筛选历史；本阶段不暴露明文密码/Cookie 读取接口，不注册无人值守浏览器登录消费者，保持 `consumable = false`（`no_registered_consumer`）。
+  - 使用记录（`KeyVaultUsageAudit`）与审计日志（`KeyVaultAuditLog`）持久化不可变快照 `category_snapshot`、`site_domain_snapshot`、`site_origin_snapshot` 与执行设备快照（`device_connector_id`、`device_installation_id`、`device_display_name`），支持按 `category` / `site_domain` / `site_origin` 筛选历史；本阶段与二期均不暴露通用明文密码或 Cookie 读取接口。
+
+## 5. 二期 `browser_login` 设备绑定与受信任两步消费端
+
+1. **授权设备绑定（独立受 `X-HarnessHub-Key-Vault-Device-Bindings: 1` 门控，不占用 `ffd8e85` 已发送的 `X-HarnessHub-Key-Vault-Website-Accounts: 1`）**：
+   - `/api/v1/meta` 与 `/desktop/v1/connection` 的 `entries.key_vault_device_bindings` 仅当请求携带 `X-HarnessHub-Key-Vault-Device-Bindings: 1`（`DesktopProtocol.KeyVaultDeviceBindingsHeader`）时返回 `true`。
+   - 仅当客户端协商该新头时，`ConnectorView` 才投影 `receiver_installation_id`，`KeyVaultGrantView` 才投影 `device_bindings`，`KeyVaultUsageRecordView` 与 `KeyVaultAccessLogView` 才投影 `device_connector_id`、`device_installation_id`、`device_display_name`；仅发送 `X-HarnessHub-Key-Vault-Website-Accounts: 1` 的旧桌面（`ffd8e85`）一律省略上述字段，避免触发严格 JSON 反序列化异常。
+   - `SaveKeyVaultGrantCommand` 支持 `allowed_receiver_connector_ids`（绑定时要求连接器归属该好友、未撤销且已配对非空 `ReceiverEndpoint.InstallationId`，最多 `16` 台）：旧端或未开通该能力的桌面编辑既有授权时省略该字段（`null`）**保留原设备绑定不变**；仅新版桌面显式提交空数组 `[]` 时清空既有设备绑定，非空列表覆盖更新。
+   - 未绑定设备的历史授权完全保留既有非 `browser_login` 权限；执行 `browser_login` 时必须命中该授权 `device_bindings` 中当前在线设备的 `(connector_id, installation_id)` 及活动租约，否则拒绝（`device_not_authorized`）。
+2. **受信任两步消费边界（`receiver_browser_login`）**：
+   - 已注册 `KeyVaultBrowserLoginConsumer`（`consumer_key = "receiver_browser_login"`，`kind = "username_password"`，`category = "website_account"`，`purpose = "browser_login"`）；`POST /api/v1/projects/{project_id}/key-vault/browser-login`（Connector 鉴权）校验路由、预览、授权、设备与 `controller == "agent"` 后：
+     1) **Step 1（未解密前）**：通过 WS 下发 `browser_login_prepare` 并等待 `browser_login_prepared`，核验 `ready == true`、`controller == "agent"`、`control_revision` 一致、`has_password_field == true`、`has_cross_origin_iframe == false` 且规范 HTTPS `document_origin == form_origin == entry.site_origin`；任一项不通过直接拒绝并记录审计，**绝不解密**。
+     2) **Step 2（复核后内存短解密）**：在独立事务中复核授权未撤销/过期、设备未变更且控制权仍属 `"agent"` / `control_revision` 未变后解密并下发一次性短 TTL `login_request`（携带 `document_origin_expected`、`form_origin_expected`、`page_generation_expected`、`control_revision_expected`）；Receiver **只代填不自动提交表单**，收到 `login_result`（成功回执**必须**返回与 `entry.site_origin` 一致的规范 HTTPS `actual_origin`，缺失或空白按未通过 `actual_origin_missing` 处理；结果中的 `actual_origin` 仅反映 Step 2 回执上报并规范化的目标起源，缺失、非法或未收到回执时为 `null`、不回退 Step 1 `document_origin`，`actual_origin_mismatch` 时保留上报的不一致起源；默认 `outcome_code = "filled"`，摘要描述 `Filled authorized website credentials...`）后在 `finally` 中立即清零内存凭据并完成终态审计，仅返回脱敏 `BrowserLoginResult`，绝不回传明文密码、用户名或 Cookie。

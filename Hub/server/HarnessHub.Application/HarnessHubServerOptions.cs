@@ -58,6 +58,9 @@ public sealed class HarnessHubServerOptions
 
     public bool McpEnabled { get; set; } = true;
 
+    /// <summary>Disabled by default; set true only in synthetic test harnesses to allow loopback HTTP browser origins.</summary>
+    public bool AllowLoopbackBrowserOrigins { get; set; }
+
     /// <summary>MCP protocol revisions supported by the locked SDK; filled by the transport registration.</summary>
     public IReadOnlyList<string> McpProtocolVersions { get; set; } = Array.Empty<string>();
 

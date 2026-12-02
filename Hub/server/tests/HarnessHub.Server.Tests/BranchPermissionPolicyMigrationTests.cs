@@ -51,8 +51,36 @@ public sealed class BranchPermissionPolicyMigrationTests(ServerTestFixture fixtu
         oldBranch.RequestSession(Guid.NewGuid(), null, 19, other, "fresh", "workspace_write");
         oldBranch.RequestPermissionMode("workspace_write");
         oldBranch.CloseSession("user", DateTimeOffset.UtcNow);
-        context.BranchSessions.Add(oldBranch);
-        await context.SaveChangesAsync();
+        await using (var insertBranch = connection.CreateCommand())
+        {
+            insertBranch.CommandText = """
+                INSERT INTO branch_sessions (
+                    project_id, agent_id, membership_id, branch_id, connector_id,
+                    opened_at, history_after_event_seq, permission_mode, permission_revision,
+                    session_close_reason, session_closed_at, session_generation, session_mode, session_request_id)
+                VALUES (
+                    $projectId, $agentId, $membershipId, $branchId, $connectorId,
+                    $openedAt, $historyAfterSeq, $permissionMode, $permissionRevision,
+                    $closeReason, $closedAt, $generation, $sessionMode, $requestId);
+                """;
+            insertBranch.Parameters.AddWithValue("$projectId", oldBranch.ProjectId.ToString());
+            insertBranch.Parameters.AddWithValue("$agentId", oldBranch.AgentId.ToString());
+            insertBranch.Parameters.AddWithValue("$membershipId", oldBranch.MembershipId.ToString());
+            insertBranch.Parameters.AddWithValue("$branchId", oldBranch.BranchId.ToString());
+            insertBranch.Parameters.AddWithValue("$connectorId", oldBranch.ConnectorId.ToString());
+            insertBranch.Parameters.AddWithValue("$openedAt", oldBranch.OpenedAt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture));
+            insertBranch.Parameters.AddWithValue("$historyAfterSeq", oldBranch.HistoryAfterEventSeq);
+            insertBranch.Parameters.AddWithValue("$permissionMode", (object?)oldBranch.PermissionMode ?? DBNull.Value);
+            insertBranch.Parameters.AddWithValue("$permissionRevision", oldBranch.PermissionRevision);
+            insertBranch.Parameters.AddWithValue("$closeReason", (object?)oldBranch.SessionCloseReason ?? DBNull.Value);
+            insertBranch.Parameters.AddWithValue("$closedAt", oldBranch.SessionClosedAt is { } closed
+                ? closed.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture)
+                : DBNull.Value);
+            insertBranch.Parameters.AddWithValue("$generation", oldBranch.SessionGeneration);
+            insertBranch.Parameters.AddWithValue("$sessionMode", (object?)oldBranch.SessionMode ?? DBNull.Value);
+            insertBranch.Parameters.AddWithValue("$requestId", oldBranch.SessionRequestId is { } reqId ? reqId.ToString() : DBNull.Value);
+            await insertBranch.ExecuteNonQueryAsync();
+        }
         var generation = oldBranch.SessionGeneration;
         var request = oldBranch.SessionRequestId;
         await migrator.MigrateAsync();

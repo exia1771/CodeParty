@@ -116,24 +116,28 @@ internal static class McpToolHelpCatalog
             ]),
         new(
             Topic: "browser",
-            Title: "Isolated Local Browser Use",
-            Summary: "Opening, inspecting, interacting with, and closing an isolated local HTML preview.",
-            Tools: ["browser_open", "browser_snapshot", "browser_click", "browser_fill", "browser_scroll", "browser_reload", "browser_close"],
-            Aliases: ["browser_use", "preview", "browser_open", "browser_snapshot", "browser_click", "browser_fill", "browser_scroll", "browser_reload", "browser_close"],
-            LocalToolsNote: "All browser_* tools are Receiver-local tools gated by active binding and negotiated Hub capability (receiver_browser_previews); do not assume availability when undeclared and report honestly if unavailable.",
+            Title: "Isolated Local & Authorized-Site Browser Use",
+            Summary: "Opening, inspecting, interacting with, and closing an isolated local HTML (browser_open) or approved external-site (browser_open_site) preview.",
+            Tools: ["browser_open", "browser_open_site", "browser_observe", "browser_snapshot", "browser_click", "browser_fill", "browser_scroll", "browser_reload", "browser_close"],
+            Aliases: ["browser_use", "preview", "browser_sites", "open_site", "observe", "browser_open", "browser_open_site", "browser_observe", "browser_snapshot", "browser_click", "browser_fill", "browser_scroll", "browser_reload", "browser_close"],
+            LocalToolsNote: "All browser_* tools are Receiver-local tools gated by active binding and negotiated Hub capabilities (receiver_browser_previews; browser_open_site also requires receiver_browser_interactive); do not assume availability when undeclared and report honestly if unavailable.",
             Rules:
             [
-                "browser_open launches an isolated local browser strictly for an explicitly selected local HTML project directory inside the bound workspace (not arbitrary external URLs).",
+                "browser_open launches an isolated Receiver-owned browser ONLY for a selected local workspace HTML project (root/entry/title); never pass arbitrary URLs to browser_open.",
+                "browser_open_site launches an isolated preview for a user-approved external HTTPS site URL (requires receiver_browser_interactive and fails closed without a route authorization set); approved external sites and resource origins are bounded per route (up to 16 sites, 32 resource_origins per site) and unapproved top-level navigation is blocked.",
+                "browser_observe lists actionable elements on the current page with stable selectors and bounds before calling browser_click or browser_fill.",
+                "When the desktop user acquires interactive control of the preview, wait cleanly until control returns to agent before mutating the page; never fight user input or echo sensitive text/passwords in logs.",
                 "Browser Use is separate from web_draft_open: closing a web draft does not stop Browser Use, and closing Browser Use does not close a draft.",
-                "Operate only inside the selected authorized directory and report rendered results accurately."
+                "Never paste base64 frames or raw credentials into chat; Key Vault login (when enabled) stays inside the Hub/Receiver trusted boundary and fills only without exposing secrets."
             ],
             Fields:
             [
-                "browser_open: root (workspace-relative POSIX dir), entry (.html/.htm), title",
-                "browser_snapshot / browser_reload / browser_close: preview_id",
+                "browser_open: root (workspace-relative POSIX dir; \".\" explicitly selects workspace root), entry (.html/.htm path relative to root), title",
+                "browser_open_site: url (absolute HTTPS URL inside an approved site origin, or enabled loopback test origin), title",
+                "browser_observe / browser_snapshot / browser_reload / browser_close: preview_id",
                 "browser_click: preview_id, selector OR (x, y)",
                 "browser_fill: preview_id, selector, value (<=2000 chars)",
-                "browser_scroll: preview_id, delta_x, delta_y"
+                "browser_scroll: preview_id, delta_x (-2000..2000), delta_y (-2000..2000)"
             ]),
         new(
             Topic: "decision",
@@ -282,7 +286,7 @@ internal static class McpToolHelpCatalog
     {
         "attachments_send", "attachments_cache",
         "web_draft_open", "web_draft_close", "web_artifact_publish", "web_artifact_receive",
-        "browser_open", "browser_snapshot", "browser_click", "browser_fill", "browser_scroll", "browser_reload", "browser_close",
+        "browser_open", "browser_open_site", "browser_observe", "browser_snapshot", "browser_click", "browser_fill", "browser_scroll", "browser_reload", "browser_close",
         "memory_save", "memory_list", "memory_search", "memory_read", "memory_delete",
         "extension_activate"
     };

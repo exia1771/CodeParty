@@ -292,4 +292,10 @@ public interface IAdminService
     Task<CommandResult<KeyVaultUsageRecordView>> RevokeKeyVaultLeaseAsync(Guid usageId, RevokeKeyVaultLeaseCommand command, CommandOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
     Task<PageResult<KeyVaultUsageRecordView>> GetKeyVaultUsageHistoryAsync(KeyVaultAuditQuery query, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
     Task<PageResult<KeyVaultAccessLogView>> GetKeyVaultAuditLogsAsync(KeyVaultAuditQuery query, CancellationToken cancellationToken = default) => throw new NotSupportedException("Key Vault is unavailable.");
+
+    Task<BrowserSiteAuthorizationSetView> GetBrowserSitesAsync(Guid projectId, Guid membershipId, Guid? branchId = null, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Browser site authorizations are unavailable.");
+
+    Task<CommandResult<BrowserSiteAuthorizationSetView>> SetBrowserSitesAsync(Guid projectId, SetBrowserSitesCommand command, CommandOptions options, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Browser site authorizations are unavailable.");
 }
