@@ -175,6 +175,16 @@ public sealed partial class GroupViewModel : ObservableObject
             ComposerFocusRequested?.Invoke();
             _ = OpenReplyThreadAsync(open, message);
         });
+
+        QuoteCommand = new RelayCommand(parameter =>
+        {
+            if (parameter is not MessageItemViewModel message || !message.HasBody)
+            {
+                return;
+            }
+
+            InsertQuote(message);
+        });
         ToggleThreadCommand = new RelayCommand(parameter =>
         {
             if (parameter is not MessageItemViewModel { MessageId: not null, IsReply: false } message || ThreadOpener is not { } open)
@@ -1324,6 +1334,8 @@ public sealed partial class GroupViewModel : ObservableObject
     /// <summary>Asks the view to put the caret in the main composer (after choosing 回复 from a menu).</summary>
     public event Action? ComposerFocusRequested;
 
+    public event Action? ComposerQuoteInserted;
+
     /// <summary>A reply sent from a folded thread was confirmed; reveal that exact stored reply.</summary>
     public event Action<Guid>? StoredReplySent;
 
@@ -1377,9 +1389,90 @@ public sealed partial class GroupViewModel : ObservableObject
 
     internal bool ContainsInlineThread(ThreadViewModel item) => ReferenceEquals(FindInlineThread(item.RootId), item);
 
-    private ThreadViewModel? ThreadFor(MessageItemViewModel message) =>
-        (message.ParentMessageId ?? message.MessageId) is { } rootId && FindInlineThread(rootId) is { } open
-        && (ReferenceEquals(open.Root, message) || open.Replies.Contains(message)) ? open : null;
+    private ThreadViewModel? ThreadFor(MessageItemViewModel message)
+    {
+        var rootId = message.ParentMessageId ?? message.MessageId;
+        if (rootId is not { } id)
+        {
+            return null;
+        }
+
+        var open = FindInlineThread(id)
+            ?? (Thread?.RootId == id ? Thread : null)
+            ?? (ResolveTimelineLocation(id)?.Target is MessageItemViewModel root ? root.InlineThread : null);
+        if (open is null)
+        {
+            return null;
+        }
+
+        return message.IsReply
+            || ReferenceEquals(open.Root, message)
+            || open.Root.MessageId == message.MessageId
+            || open.Replies.Any(reply => ReferenceEquals(reply, message)
+                || (message.MessageId is not null && reply is MessageItemViewModel item && item.MessageId == message.MessageId))
+            ? open
+            : null;
+    }
+
+    internal void RebindOpenThreadRoots()
+    {
+        foreach (var open in InlineThreads)
+        {
+            if (ResolveTimelineLocation(open.RootId) is not { } location)
+            {
+                continue;
+            }
+
+            if (location.Target is MessageItemViewModel root && !ReferenceEquals(open.Root, root))
+            {
+                var wasTarget = ReferenceEquals(ReplyTarget, open.Root);
+                open.RebindRoot(root);
+                if (wasTarget)
+                {
+                    ReplyTarget = root;
+                }
+            }
+
+            open.TimelineRoot = location.Outer;
+        }
+    }
+
+    private void InsertQuote(MessageItemViewModel message)
+    {
+        var quote = FormatQuote(message);
+        if (string.IsNullOrEmpty(quote))
+        {
+            return;
+        }
+
+        Draft = string.IsNullOrWhiteSpace(Draft)
+            ? quote
+            : Draft.TrimEnd('\r', '\n') + "\n\n" + quote;
+        ComposerQuoteInserted?.Invoke();
+    }
+
+    internal static string FormatQuote(MessageItemViewModel message)
+    {
+        var body = (message.Body ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').Trim('\n');
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return string.Empty;
+        }
+
+        var lines = new List<string>();
+        var sender = message.AuthorName?.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (!string.IsNullOrEmpty(sender))
+        {
+            lines.Add("> " + Loc.F("Chat.0810", sender));
+        }
+
+        foreach (var line in body.Split('\n'))
+        {
+            lines.Add(line.Length == 0 ? ">" : "> " + line);
+        }
+
+        return string.Join("\n", lines) + "\n\n";
+    }
 
     /// <summary>Opens a stored message's thread; set by the live connection, null for demo groups.</summary>
     public Func<MessageItemViewModel, Task>? ThreadOpener { get; set; }
@@ -1424,6 +1517,8 @@ public sealed partial class GroupViewModel : ObservableObject
     public ICommand CancelReplyCommand { get; }
 
     public ICommand CopyCommand { get; }
+
+    public ICommand QuoteCommand { get; }
 
     public ICommand OpenMemberCommand { get; }
 

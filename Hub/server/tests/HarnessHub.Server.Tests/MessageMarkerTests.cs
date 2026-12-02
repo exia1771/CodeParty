@@ -14,6 +14,14 @@ namespace HarnessHub.Server.Tests;
 public sealed class MessageMarkerTests(ServerTestFixture fixture) : IClassFixture<ServerTestFixture>
 {
     [Fact]
+    public void SelfMention_ignores_quoted_lines_and_matches_outside_quotes()
+    {
+        Assert.False(HarnessHub.Contracts.Queries.SelfMention.Matches("> Alice：\n> @Exia 请查看\n\n已处理", "Exia"));
+        Assert.False(HarnessHub.Contracts.Queries.SelfMention.Matches("  >@Exia", "Exia"));
+        Assert.True(HarnessHub.Contracts.Queries.SelfMention.Matches("> Alice：\n> @Exia 请查看\n\n@Exia 请复核", "Exia"));
+    }
+
+    [Fact]
     public async Task Scoped_personal_marks_include_folded_nested_replies_and_page_without_bodies()
     {
         var world = await fixture.CreateWorldAsync();

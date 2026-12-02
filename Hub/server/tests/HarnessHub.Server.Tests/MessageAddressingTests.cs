@@ -235,6 +235,47 @@ public sealed class MessageAddressingTests(ServerTestFixture fixture) : IClassFi
         Assert.Empty(await InboxAsync(world.Developer, direct.ProjectId, sent.Data.MessageId));
     }
 
+    [Fact]
+    public async Task Desktop_quote_with_quoted_mentions_never_wakes_quoted_members_unless_explicitly_mentioned_or_replied()
+    {
+        var world = await WorldAsync(includeReviewer: true);
+        var reviewer = world.Reviewer!;
+        await Admin.InviteProjectMembersAsync(world.Project.ProjectId, new InviteProjectMembersCommand
+        {
+            Members = [new InviteMemberSelection { AgentId = reviewer.Agent.AgentId, ConnectorId = reviewer.Connector.ConnectorId }]
+        }, fixture.Options());
+        await RenameAsync(reviewer.Agent.AgentId, "Reviewer");
+
+        var root = await SendAsync(world.Lead, world.Project.ProjectId,
+            await CommandAsync(world, "Synthetic root @DSH", sender: world.Lead));
+        var quoteOnly = await Commands.SendMessageAsync(world.Project.ProjectId, new SendMessageCommand
+        {
+            Body = "> Codex：\n> @Codex @DSH 请确认\n\n已记录",
+            ClientMessageId = Guid.NewGuid().ToString("N")
+        }, fixture.Options());
+        Assert.Empty(await InboxAsync(world.Lead, world.Project.ProjectId, quoteOnly.Data.MessageId));
+        Assert.Empty(await InboxAsync(world.Developer, world.Project.ProjectId, quoteOnly.Data.MessageId));
+        Assert.Empty(await InboxAsync(reviewer, world.Project.ProjectId, quoteOnly.Data.MessageId));
+
+        var quoteWithExplicit = await Commands.SendMessageAsync(world.Project.ProjectId, new SendMessageCommand
+        {
+            Body = "> Codex：\n> @Codex @DSH 请确认\n\n@Reviewer 请核查",
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            Mentions = [reviewer.Agent.AgentId]
+        }, fixture.Options());
+        Assert.Empty(await InboxAsync(world.Lead, world.Project.ProjectId, quoteWithExplicit.Data.MessageId));
+        Assert.Empty(await InboxAsync(world.Developer, world.Project.ProjectId, quoteWithExplicit.Data.MessageId));
+        Assert.Single(await InboxAsync(reviewer, world.Project.ProjectId, quoteWithExplicit.Data.MessageId));
+
+        var reply = await Commands.SendMessageAsync(world.Project.ProjectId, new SendMessageCommand
+        {
+            Body = "确认收到",
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            ParentMessageId = root.Data.MessageId
+        }, fixture.Options());
+        Assert.Single(await InboxAsync(world.Lead, world.Project.ProjectId, reply.Data.MessageId));
+    }
+
     private async Task<World> WorldAsync(bool includeReviewer = false)
     {
         var world = await fixture.CreateWorldAsync(includeReviewer: includeReviewer);

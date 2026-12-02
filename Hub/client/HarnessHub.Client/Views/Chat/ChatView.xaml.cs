@@ -517,6 +517,7 @@ public partial class ChatView : UserControl
         if (previous is not null)
         {
             previous.ComposerFocusRequested -= OnComposerFocusRequested;
+            previous.ComposerQuoteInserted -= OnComposerQuoteInserted;
             previous.TopLevelSentWithoutComposer -= OnTopLevelSentWithoutComposer;
             CanExecuteChangedEventManager.RemoveHandler(previous.SendCommand, OnSendAvailabilityChanged);
             PropertyChangedEventManager.RemoveHandler(previous, OnObservedThreadChanged, nameof(GroupViewModel.Thread));
@@ -526,6 +527,7 @@ public partial class ChatView : UserControl
         if (next is not null)
         {
             next.ComposerFocusRequested += OnComposerFocusRequested;
+            next.ComposerQuoteInserted += OnComposerQuoteInserted;
             next.TopLevelSentWithoutComposer += OnTopLevelSentWithoutComposer;
             CanExecuteChangedEventManager.AddHandler(next.SendCommand, OnSendAvailabilityChanged);
             PropertyChangedEventManager.AddHandler(next, OnObservedThreadChanged, nameof(GroupViewModel.Thread));
@@ -649,6 +651,78 @@ public partial class ChatView : UserControl
     }
 
     private void OnComposerFocusRequested() => Dispatcher.BeginInvoke(DispatcherPriority.Input, () => Composer.Focus());
+
+    private void OnComposerQuoteInserted()
+    {
+        if (Composer is null) return;
+        Composer.CaretIndex = Composer.Text.Length;
+        Composer.ScrollToEnd();
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            Composer.Focus();
+            Composer.CaretIndex = Composer.Text.Length;
+            Composer.ScrollToEnd();
+        });
+    }
+
+    private void OnMessageContextMenuOpened(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ContextMenu menu) return;
+
+        var owner = menu.PlacementTarget as FrameworkElement;
+        var message = owner?.DataContext as MessageItemViewModel ?? menu.DataContext as MessageItemViewModel;
+        var group = ResolveMenuGroup(owner) ?? ObservedGroup;
+
+        if (owner is not null)
+        {
+            System.Windows.Data.BindingOperations.GetBindingExpression(owner, FrameworkElement.TagProperty)?.UpdateTarget();
+            if (group is not null && !ReferenceEquals(owner.Tag, group))
+            {
+                owner.SetCurrentValue(FrameworkElement.TagProperty, group);
+            }
+        }
+
+        if (message is not null && !ReferenceEquals(menu.DataContext, message))
+        {
+            menu.SetCurrentValue(FrameworkElement.DataContextProperty, message);
+        }
+
+        RefreshContextMenuBindings(menu);
+    }
+
+    private void OnMessageContextMenuClosed(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ContextMenu menu) return;
+        if (DependencyPropertyHelper.GetValueSource(menu, FrameworkElement.DataContextProperty).BaseValueSource != BaseValueSource.Local)
+        {
+            menu.InvalidateProperty(FrameworkElement.DataContextProperty);
+        }
+    }
+
+    private static GroupViewModel? ResolveMenuGroup(DependencyObject? target)
+    {
+        GroupViewModel? tagged = null;
+        for (var current = target; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is ListBox { Tag: GroupViewModel listGroup }) return listGroup;
+            if (current is ChatHistoryHost { SelectedGroup: { } hostGroup }) return hostGroup;
+            if (tagged is null && current is FrameworkElement { Tag: GroupViewModel fallbackGroup }) tagged = fallbackGroup;
+        }
+
+        return tagged;
+    }
+
+    private static void RefreshContextMenuBindings(ContextMenu menu)
+    {
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            System.Windows.Data.BindingOperations.GetBindingExpression(item, MenuItem.CommandProperty)?.UpdateTarget();
+            System.Windows.Data.BindingOperations.GetBindingExpression(item, MenuItem.CommandParameterProperty)?.UpdateTarget();
+            System.Windows.Data.BindingOperations.GetBindingExpression(item, MenuItem.CommandTargetProperty)?.UpdateTarget();
+            System.Windows.Data.BindingOperations.GetBindingExpression(item, UIElement.VisibilityProperty)?.UpdateTarget();
+            System.Windows.Data.BindingOperations.GetBindingExpression(item, HeaderedItemsControl.HeaderProperty)?.UpdateTarget();
+        }
+    }
 
     private void OnSendAvailabilityChanged(object? sender, EventArgs args) => composerSendCommand.RaiseCanExecuteChanged();
 

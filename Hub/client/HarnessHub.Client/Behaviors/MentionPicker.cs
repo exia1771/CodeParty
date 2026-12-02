@@ -689,6 +689,11 @@ public static class MentionPicker
                 var c = text[index];
                 if (c == '@')
                 {
+                    if (HarnessHub.Contracts.Queries.SelfMention.IsQuotedLineAt(text, index))
+                    {
+                        return null;
+                    }
+
                     // "@" must start a word, so e-mail addresses do not open the list.
                     if (index > 0 && !char.IsWhiteSpace(text[index - 1]) && !char.IsPunctuation(text[index - 1]))
                     {

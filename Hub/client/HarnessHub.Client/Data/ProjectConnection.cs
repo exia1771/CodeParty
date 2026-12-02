@@ -702,17 +702,7 @@ public sealed partial class ProjectConnection : IDisposable
             NoteFriendMessages(page.Items);
             PruneAppliedMessages();
             LoadUnloadedDecisionCards();
-            foreach (var open in group.InlineThreads)
-            {
-                if (group.ResolveTimelineLocation(open.RootId) is not { } location) continue;
-                if (location.Target is MessageItemViewModel root && !ReferenceEquals(open.Root, root))
-                {
-                    var wasTarget = ReferenceEquals(group.ReplyTarget, open.Root);
-                    open.RebindRoot(root);
-                    if (wasTarget) group.ReplyTarget = root;
-                }
-                open.TimelineRoot = location.Outer;
-            }
+            group.RebindOpenThreadRoots();
             return Current();
         }
         finally { ReleaseTimelineBuildSends(); }
@@ -772,6 +762,7 @@ public sealed partial class ProjectConnection : IDisposable
                 .Select(message => (Item: (ChatItemViewModel)ToRoot(message), At: message.CreatedAt))
                 .ToList();
             group.PrependTimeline(older.OrderBy(entry => entry.At).ToList(), group.Items.IndexOf(edge));
+            group.RebindOpenThreadRoots();
             edge.HasMore = olderCursor is not null;
             LoadUnloadedDecisionCards();
         }

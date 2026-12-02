@@ -31,6 +31,7 @@ internal static class Program
             Pump(LinkGeometryChecks.RunAsync(folder));
             Pump(RichDisplayChecks.RunAsync(folder));
             CheckSizing();
+            Pump(CheckReplyQuoteSelectionMenuAndRecycleAsync());
             Console.WriteLine("PASS: multiline selections, async and captured-link redraw, routed selection/file/message menus, stale paths, focus, copy availability, wheel routing and text-sized layout");
             return 0;
         }
@@ -268,6 +269,75 @@ internal static class Program
             CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.FromCurrentSynchronizationContext());
         Dispatcher.PushFrame(frame);
         task.GetAwaiter().GetResult();
+    }
+
+    private static async Task CheckReplyQuoteSelectionMenuAndRecycleAsync()
+    {
+        var teal = System.Windows.Media.Colors.Teal;
+        var alice = new HarnessHub.Client.ViewModels.Members.MemberViewModel("Alice", "dev", teal, teal,
+            HarnessHub.Client.ViewModels.Members.Presence.Idle, "", []) { AgentId = Guid.NewGuid() };
+        var channel = new NoopChannel();
+        var group = new HarnessHub.Client.ViewModels.GroupViewModel("SelectionMenu", "", [teal], [alice], channel);
+        var withBody = new HarnessHub.Client.ViewModels.Chat.MessageItemViewModel(alice, "第一行内容\n第二行", DateTimeOffset.UtcNow)
+        {
+            MessageId = Guid.NewGuid()
+        };
+        var withoutBody = new HarnessHub.Client.ViewModels.Chat.MessageItemViewModel(alice, "", DateTimeOffset.UtcNow)
+        {
+            MessageId = Guid.NewGuid()
+        };
+
+        var selectable = new SelectableMessage();
+        RichText.SetIsPlainText(selectable, true);
+        RichText.SetNames(selectable, Array.Empty<object>());
+        var host = new Border { Tag = group, Child = selectable };
+        var window = new Window { Content = host, Width = 400, Height = 200, ShowInTaskbar = false, ShowActivated = false };
+        window.Show();
+        try
+        {
+            selectable.DataContext = withBody;
+            RichText.SetText(selectable, "第一行内容");
+            await UntilAsync(() => new TextRange(selectable.Document.ContentStart, selectable.Document.ContentEnd).Text.Contains("第一行内容"));
+            selectable.Selection.Select(selectable.Document.ContentStart, selectable.Document.ContentEnd);
+            Assert(!selectable.Selection.IsEmpty, "expected non-empty selection on withBody");
+
+            selectable.RaiseEvent(ContextEvent(selectable, keyboard: true));
+            var menu = selectable.ContextMenu;
+            Assert(menu is { IsOpen: true }, "selection menu failed to open");
+            var headers = menu!.Items.OfType<MenuItem>().Select(item => item.Header?.ToString()).ToArray();
+            var expectedOrder = new[] { "复制选中文字", "回复", "引用", "复制全部" };
+            Assert(headers.SequenceEqual(expectedOrder), $"unexpected SelectionMenu order: [{string.Join(", ", headers)}]");
+            menu.IsOpen = false;
+
+            // Replacing text with new message body (preserveSelection:false) must clear previous selection.
+            RichText.SetText(selectable, "替换后的文本");
+            await UntilAsync(() => new TextRange(selectable.Document.ContentStart, selectable.Document.ContentEnd).Text.Contains("替换后的文本"));
+            Assert(selectable.Selection.IsEmpty, "RichText replacement retained stale selection");
+
+            // Recycling container DataContext must clear selection and skip 引用 when HasBody is false.
+            selectable.Selection.Select(selectable.Document.ContentStart, selectable.Document.ContentEnd);
+            selectable.DataContext = withoutBody;
+            Assert(selectable.Selection.IsEmpty, "recycling DataContext retained previous Selection");
+            Assert(selectable.ContextMenu is null, "recycling DataContext retained previous _selectionMenu");
+
+            RichText.SetText(selectable, "附件占位");
+            await UntilAsync(() => new TextRange(selectable.Document.ContentStart, selectable.Document.ContentEnd).Text.Contains("附件占位"));
+            selectable.Selection.Select(selectable.Document.ContentStart, selectable.Document.ContentEnd);
+            selectable.RaiseEvent(ContextEvent(selectable, keyboard: true));
+            var noBodyHeaders = selectable.ContextMenu!.Items.OfType<MenuItem>().Select(item => item.Header?.ToString()).ToArray();
+            Assert(!noBodyHeaders.Contains("引用"), "HasBody=false message must not show 引用 in SelectionMenu");
+            selectable.ContextMenu.IsOpen = false;
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private sealed class NoopChannel : HarnessHub.Client.ViewModels.IMessageChannel
+    {
+        public Task<HarnessHub.Client.ViewModels.SendOutcome> SendAsync(HarnessHub.Client.ViewModels.Chat.MessageItemViewModel message) =>
+            Task.FromResult(new HarnessHub.Client.ViewModels.SendOutcome(HarnessHub.Client.ViewModels.Chat.SendState.Received));
     }
 
     private static void Assert(bool condition, string message)

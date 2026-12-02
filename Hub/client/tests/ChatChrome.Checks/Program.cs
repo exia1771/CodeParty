@@ -48,6 +48,12 @@ internal static class Program
         PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Error;
         try
         {
+            if (args.Contains("--reply-quote-only"))
+            {
+                ReplyQuoteChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--composer-review-only"))
             {
                 ComposerReviewChecks.Run(output);
@@ -103,6 +109,7 @@ internal static class Program
             {
                 CheckThread(output);
                 MarkdownChatChecks.Run(output);
+                ReplyQuoteChecks.Run();
                 ChatHistoryHostChecks.Run();
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
@@ -480,6 +487,7 @@ internal static class Program
             ReceiverTurnControlsChecks.Run(output);
             CheckThread(output);
             MarkdownChatChecks.Run(output);
+            ReplyQuoteChecks.Run();
             CheckRail(output);
             RailAvatarChecks.Run(output);
             CheckActivityOnlyThoughts(output);

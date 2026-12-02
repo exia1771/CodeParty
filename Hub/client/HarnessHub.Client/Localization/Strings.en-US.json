@@ -4377,5 +4377,7 @@
   "Chat.0805": "{0}, {1}",
   "Chat.0806": "Desktop-local action · Enter / Tab or click to open settings, Esc to close",
   "Chat.0807": "{0} local shortcut",
-  "Chat.0808": "Confirm or remove the local @key_vault shortcut before sending; it cannot be sent to friends or models."
+  "Chat.0808": "Confirm or remove the local @key_vault shortcut before sending; it cannot be sent to friends or models.",
+  "Chat.0809": "Quote",
+  "Chat.0810": "{0}:"
 }

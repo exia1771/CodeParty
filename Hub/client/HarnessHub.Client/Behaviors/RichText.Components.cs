@@ -405,17 +405,17 @@ public static partial class RichText
     }
 
     private static Section RenderHtmlCallout(IElement quote, (string Kind, IElement Marker, INode[] Remainder) callout,
-        MarkdownRender markdown, Dictionary<string, List<Token>> tokens, string brush)
+        MarkdownRender markdown, Dictionary<string, List<Token>> tokens, string brush, bool inQuote = true)
     {
         var section = CalloutSection(callout.Kind);
         if (callout.Remainder.Any(IsHtmlContent))
         {
             var paragraph = MarkdownParagraph();
-            RenderHtmlInlines(callout.Remainder, paragraph.Inlines, tokens, brush);
+            RenderHtmlInlines(callout.Remainder, paragraph.Inlines, tokens, brush, inQuote: inQuote);
             section.Blocks.Add(paragraph);
         }
         var after = quote.ChildNodes.SkipWhile(node => node != callout.Marker).Skip(1).Where(IsHtmlFlowContent).ToArray();
-        if (after.Length > 0) RenderHtmlBlocks(after, section.Blocks, markdown, tokens, brush);
+        if (after.Length > 0) RenderHtmlBlocks(after, section.Blocks, markdown, tokens, brush, inQuote);
         return section;
     }
 
@@ -423,7 +423,8 @@ public static partial class RichText
     /// &lt;details&gt;/&lt;summary&gt; as a toggle header followed by native, selectable content.
     /// Collapsed content is not laid out; the open state survives re-rendering of the same message.
     /// </summary>
-    private static Section RenderHtmlDetails(IElement element, MarkdownRender markdown, Dictionary<string, List<Token>> tokens, string brush)
+    private static Section RenderHtmlDetails(IElement element, MarkdownRender markdown, Dictionary<string, List<Token>> tokens, string brush,
+        bool inQuote = false)
     {
         var key = markdown.Html!.Keys[element];
         var summary = element.Children.FirstOrDefault(child => child.LocalName == "summary");
@@ -460,7 +461,7 @@ public static partial class RichText
             body.Blocks.Clear();
             if (body.Parent is not null) section.Blocks.Remove(body);
             if (!expanded) return;
-            AddHtmlPaged(element, body.Blocks, markdown, tokens, brush, summary);
+            AddHtmlPaged(element, body.Blocks, markdown, tokens, brush, summary, inQuote);
             if (body.Blocks.Count > 0) section.Blocks.Add(body);
         }
         Update();

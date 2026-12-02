@@ -48,6 +48,7 @@ public sealed class SelectableMessage : RichTextBox
     private readonly EmojiLayer _emojiLayer;
     private bool _changingDocument;
     private int _selectionRevision;
+    private ContextMenu? _selectionMenu;
     internal int SelectionRevision => _selectionRevision;
 
     static SelectableMessage() => ColorEmoji.Prewarm();
@@ -74,6 +75,7 @@ public sealed class SelectableMessage : RichTextBox
         IsReadOnly = true;
         IsReadOnlyCaretVisible = false;
         IsDocumentEnabled = true;
+        DataContextChanged += OnDataContextChanged;
         IsUndoEnabled = false;
         AcceptsReturn = false;
         AllowDrop = false;
@@ -179,6 +181,10 @@ public sealed class SelectableMessage : RichTextBox
             {
                 RestoreSelectionOffsets(start, end);
             }
+            else if (!Selection.IsEmpty)
+            {
+                Selection.Select(Document.ContentStart, Document.ContentStart);
+            }
         }
         finally { EndChange(); _changingDocument = false; }
     }
@@ -201,6 +207,10 @@ public sealed class SelectableMessage : RichTextBox
             if (preserveSelection)
             {
                 RestoreSelectionOffsets(start, end);
+            }
+            else if (!Selection.IsEmpty)
+            {
+                Selection.Select(Document.ContentStart, Document.ContentStart);
             }
         }
         finally { EndChange(); _changingDocument = false; }
@@ -552,11 +562,43 @@ public sealed class SelectableMessage : RichTextBox
         return start.GetPositionAtOffset(low)!;
     }
 
+    private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        // Under VirtualizationMode="Recycling", containers are reused across messages; clear prior
+        // text selection and selection menus so an unselected recycled bubble never inherits them.
+        if (args.OldValue is null || ReferenceEquals(args.OldValue, args.NewValue))
+        {
+            return;
+        }
+
+        ClearSelectionState();
+        if (ReferenceEquals(ContextMenu, _selectionMenu) && _selectionMenu is not null)
+        {
+            _selectionMenu.IsOpen = false;
+            ClearValue(ContextMenuProperty);
+        }
+
+        _selectionMenu = null;
+    }
+
+    private void ClearSelectionState()
+    {
+        CancelLinkGesture();
+        _mouseDown = default;
+        _selecting = false;
+        if (!Selection.IsEmpty)
+        {
+            Selection.Select(Document.ContentStart, Document.ContentStart);
+            _selectionRevision++;
+        }
+    }
+
     protected override void OnContextMenuOpening(ContextMenuEventArgs args)
     {
         if (!Selection.IsEmpty)
         {
             var menu = SelectionMenu();
+            _selectionMenu = menu;
             ContextMenu = menu;
             OpenMenu(menu, args, Selection.Start);
             return;
@@ -577,7 +619,16 @@ public sealed class SelectableMessage : RichTextBox
         {
             if (parent is FrameworkElement { ContextMenu: { } menu } owner)
             {
+                if (_selectionMenu is { IsOpen: true } openSelection)
+                {
+                    openSelection.IsOpen = false;
+                }
+
                 menu.PlacementTarget = owner;
+                menu.Placement = keyboard ? PlacementMode.RelativePoint : PlacementMode.MousePoint;
+                menu.PlacementRectangle = keyboard && Selection.Start.GetCharacterRect(LogicalDirection.Forward) is { IsEmpty: false } rect
+                    ? new Rect(TranslatePoint(rect.BottomLeft, owner), rect.Size)
+                    : Rect.Empty;
                 menu.IsOpen = true;
                 args.Handled = true;
                 return;
@@ -588,8 +639,8 @@ public sealed class SelectableMessage : RichTextBox
     }
 
     /// <summary>
-    /// With a selection: 复制选中文字 / 回复 / 复制全部 / 复制 Markdown 源文 (P9). The message menu's
-    /// reply and copy commands live on the owning group, reached through the bubble's Tag.
+    /// With a selection: 复制选中文字 / 回复 / 引用 / 复制全部 / 复制 Markdown 源文 (P9). The message menu's
+    /// reply, quote and copy commands live on the owning group, reached through the bubble's Tag.
     /// </summary>
     private ContextMenu SelectionMenu()
     {
@@ -600,6 +651,11 @@ public sealed class SelectableMessage : RichTextBox
         if (message is { ShowsReplyAction: true } && group?.ReplyCommand is { } reply)
         {
             menu.Items.Add(new MenuItem { Header = Loc.T("Chat.0063"), Command = reply, CommandParameter = message });
+        }
+
+        if (message is { HasBody: true } && group?.QuoteCommand is { } quote)
+        {
+            menu.Items.Add(new MenuItem { Header = Loc.T("Chat.0809"), Command = quote, CommandParameter = message });
         }
 
         if (group?.CopyCommand is { } copy)
@@ -621,6 +677,8 @@ public sealed class SelectableMessage : RichTextBox
         for (DependencyObject? parent = VisualTreeHelper.GetParent(this); parent is not null; parent = VisualTreeHelper.GetParent(parent))
         {
             if (parent is FrameworkElement { Tag: GroupViewModel group }) return group;
+            if (parent is ChatHistoryHost { SelectedGroup: { } hostGroup }) return hostGroup;
+            if (parent is FrameworkElement { DataContext: GroupViewModel dataGroup }) return dataGroup;
         }
 
         return null;
@@ -630,10 +688,9 @@ public sealed class SelectableMessage : RichTextBox
     {
         menu.PlacementTarget = this;
         menu.Placement = args.CursorLeft == -1 ? PlacementMode.RelativePoint : PlacementMode.MousePoint;
-        if (args.CursorLeft == -1)
-        {
-            menu.PlacementRectangle = anchor.GetCharacterRect(LogicalDirection.Forward);
-        }
+        menu.PlacementRectangle = args.CursorLeft == -1
+            ? anchor.GetCharacterRect(LogicalDirection.Forward)
+            : Rect.Empty;
         menu.IsOpen = true;
         args.Handled = true;
     }

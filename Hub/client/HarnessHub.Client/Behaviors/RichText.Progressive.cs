@@ -180,14 +180,14 @@ public static partial class RichText
     }
 
     private static IEnumerable<int> MarkdownInlineSteps(Markdig.Syntax.Inlines.Inline? first, InlineCollection target,
-        Dictionary<string, List<Token>> tokens, string brush, bool allowLinks = true)
+        Dictionary<string, List<Token>> tokens, string brush, bool allowLinks = true, bool inQuote = false)
     {
         for (var inline = first; inline is not null; inline = inline.NextSibling)
         {
             switch (inline)
             {
                 case LiteralInline literal:
-                    foreach (var work in MarkdownTextSteps(target, literal.Content.ToString(), tokens, brush, allowLinks)) yield return work;
+                    foreach (var work in MarkdownTextSteps(target, literal.Content.ToString(), tokens, brush, allowLinks, inQuote)) yield return work;
                     break;
                 case CodeInline code:
                     var path = allowLinks && tokens.TryGetValue("c:" + code.Content, out var paths) ? paths.FirstOrDefault().FullPath : null;
@@ -208,7 +208,7 @@ public static partial class RichText
                     else if (emphasis.DelimiterCount >= 2) span.FontWeight = FontWeights.Bold;
                     else span.FontStyle = FontStyles.Italic;
                     target.Add(span);
-                    foreach (var work in MarkdownInlineSteps(emphasis.FirstChild, span.Inlines, tokens, brush, allowLinks)) yield return work;
+                    foreach (var work in MarkdownInlineSteps(emphasis.FirstChild, span.Inlines, tokens, brush, allowLinks, inQuote)) yield return work;
                     break;
                 case LinkInline media when allowLinks && IsVideoMedia(media.Url) is { } mediaIsVideo:
                     var mediaUrl = media.Url!;
@@ -233,7 +233,7 @@ public static partial class RichText
                     }
                     if (link.IsImage) target.Add(new Run(Loc.T("Chat.0053")));
                     target.Add(rendered);
-                    foreach (var work in MarkdownInlineSteps(link.FirstChild, label.Inlines, tokens, brush, allowLinks: false)) yield return work;
+                    foreach (var work in MarkdownInlineSteps(link.FirstChild, label.Inlines, tokens, brush, allowLinks: false, inQuote)) yield return work;
                     break;
                 case AutolinkInline auto:
                     var url = auto.IsEmail ? "mailto:" + auto.Url : auto.Url;
@@ -252,10 +252,10 @@ public static partial class RichText
     }
 
     private static IEnumerable<int> MarkdownTextSteps(InlineCollection target, string text,
-        Dictionary<string, List<Token>> segments, string brush, bool allowLinks)
+        Dictionary<string, List<Token>> segments, string brush, bool allowLinks, bool inQuote = false)
     {
         var position = 0;
-        if (segments.TryGetValue("t:" + text, out var tokens))
+        if (segments.TryGetValue((inQuote ? "q:" : "t:") + text, out var tokens))
             foreach (var token in tokens)
             {
                 if (token.Kind == TokenKind.File && !allowLinks) continue;
@@ -297,7 +297,7 @@ public static partial class RichText
     }
 
     private static IEnumerable<int> MarkdownBlockSteps(IEnumerable<Markdig.Syntax.Block> source, BlockCollection blocks,
-        MarkdownRender markdown, Dictionary<string, List<Token>> tokens, string brush)
+        MarkdownRender markdown, Dictionary<string, List<Token>> tokens, string brush, bool inQuote = false)
     {
         foreach (var block in source)
         {
@@ -305,7 +305,7 @@ public static partial class RichText
             {
                 var text = MarkdownParagraph();
                 blocks.Add(text);
-                foreach (var work in MarkdownInlineSteps(paragraph.Inline?.FirstChild, text.Inlines, tokens, brush)) yield return work;
+                foreach (var work in MarkdownInlineSteps(paragraph.Inline?.FirstChild, text.Inlines, tokens, brush, inQuote: inQuote)) yield return work;
             }
             else if (block is HeadingBlock heading)
             {
@@ -315,7 +315,7 @@ public static partial class RichText
                 title.LineHeight = double.NaN;
                 title.Margin = new Thickness(0, 5, 0, 8);
                 blocks.Add(title);
-                foreach (var work in MarkdownInlineSteps(heading.Inline?.FirstChild, title.Inlines, tokens, brush)) yield return work;
+                foreach (var work in MarkdownInlineSteps(heading.Inline?.FirstChild, title.Inlines, tokens, brush, inQuote: inQuote)) yield return work;
             }
             else if (block is QuoteBlock quote)
             {
@@ -328,9 +328,9 @@ public static partial class RichText
                 {
                     var text = MarkdownParagraph();
                     section.Blocks.Add(text);
-                    foreach (var work in MarkdownInlineSteps(remainder, text.Inlines, tokens, brush)) yield return work;
+                    foreach (var work in MarkdownInlineSteps(remainder, text.Inlines, tokens, brush, inQuote: true)) yield return work;
                 }
-                foreach (var work in MarkdownBlockSteps(callout is not null ? quote.Skip(1) : quote, section.Blocks, markdown, tokens, brush)) yield return work;
+                foreach (var work in MarkdownBlockSteps(callout is not null ? quote.Skip(1) : quote, section.Blocks, markdown, tokens, brush, inQuote: true)) yield return work;
             }
             else if (block is ListBlock list)
             {
@@ -345,7 +345,7 @@ public static partial class RichText
                 {
                     var item = new ListItem { Margin = new Thickness(0, 0, 0, 3) };
                     items.ListItems.Add(item);
-                    foreach (var work in MarkdownBlockSteps(child, item.Blocks, markdown, tokens, brush)) yield return work;
+                    foreach (var work in MarkdownBlockSteps(child, item.Blocks, markdown, tokens, brush, inQuote)) yield return work;
                     yield return 1;
                 }
             }
@@ -375,7 +375,7 @@ public static partial class RichText
                             _ => TextAlignment.Left
                         };
                         targetRow.Cells.Add(targetCell);
-                        foreach (var work in MarkdownBlockSteps(cell, targetCell.Blocks, markdown, tokens, brush)) yield return work;
+                        foreach (var work in MarkdownBlockSteps(cell, targetCell.Blocks, markdown, tokens, brush, inQuote)) yield return work;
                         yield return 1;
                     }
                 }
@@ -387,7 +387,7 @@ public static partial class RichText
             else
             {
                 // Fenced code/SVG and separators retain their established semantic renderer and explicit code controls.
-                RenderMarkdownBlocks([block], blocks, markdown, tokens, brush);
+                RenderMarkdownBlocks([block], blocks, markdown, tokens, brush, inQuote: inQuote);
                 yield return Math.Max(1, block.Span.Length);
             }
         }

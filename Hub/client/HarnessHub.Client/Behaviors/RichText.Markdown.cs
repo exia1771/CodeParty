@@ -101,9 +101,9 @@ public static partial class RichText
             markdown, parts, version, state.Probe.Token);
     }
 
-    private readonly record struct MarkdownPart(string Text, bool Code = false, bool Destination = false)
+    private readonly record struct MarkdownPart(string Text, bool Code = false, bool Destination = false, bool InQuote = false)
     {
-        public string Key => (Code ? "c:" : Destination ? "u:" : "t:") + Text;
+        public string Key => (Code ? "c:" : Destination ? "u:" : InQuote ? "q:" : "t:") + Text;
     }
 
     private static IEnumerable<MarkdownPart> MarkdownParts(MarkdownDocument document, HtmlDisplay? html)
@@ -113,11 +113,11 @@ public static partial class RichText
             foreach (var part in HtmlParts(html.Nodes)) yield return part;
             yield break;
         }
-        foreach (var node in Walk(document))
+        foreach (var (node, inQuote) in WalkParts(document))
         {
             switch (node)
             {
-                case LiteralInline literal: yield return new(literal.Content.ToString()); break;
+                case LiteralInline literal: yield return new(literal.Content.ToString(), InQuote: inQuote); break;
                 case CodeInline code: yield return new(code.Content, Code: true); break;
                 case CodeBlock code: yield return new(code.Lines.ToString(), Code: true); break;
                 case LinkInline { Url: { } url }: yield return new(url, Destination: true); break;
@@ -138,6 +138,20 @@ public static partial class RichText
                 foreach (var child in Walk(inline)) yield return child;
     }
 
+    private static IEnumerable<(MarkdownObject Node, bool InQuote)> WalkParts(MarkdownObject node, bool inQuote = false)
+    {
+        yield return (node, inQuote);
+        var nextQuote = inQuote || node is QuoteBlock;
+        if (node is ContainerBlock blocks)
+            foreach (var block in blocks)
+                foreach (var child in WalkParts(block, nextQuote)) yield return child;
+        else if (node is LeafBlock { Inline: { } inlines })
+            foreach (var child in WalkParts(inlines, nextQuote)) yield return child;
+        else if (node is ContainerInline container)
+            for (var inline = container.FirstChild; inline is not null; inline = inline.NextSibling)
+                foreach (var child in WalkParts(inline, nextQuote)) yield return child;
+    }
+
     private static Dictionary<string, List<Token>> BuildMarkdownTokens(MarkdownPart[] parts,
         IReadOnlyList<string> names, WorkspaceIndex? index, bool resolveFiles, CancellationToken cancellationToken)
     {
@@ -155,7 +169,8 @@ public static partial class RichText
             }
             else
             {
-                AddInline(tokens, part.Text, 0, part.Text.Length, names, index, resolveFiles, cancellationToken);
+                AddInline(tokens, part.Text, 0, part.Text.Length, names, index, resolveFiles, cancellationToken,
+                    allowMentions: !part.InQuote, checkQuotedLines: false);
             }
             result[part.Key] = tokens;
         }
@@ -238,14 +253,14 @@ public static partial class RichText
     }
 
     private static void RenderMarkdownBlocks(IEnumerable<Markdig.Syntax.Block> source, BlockCollection blocks, MarkdownRender markdown,
-        Dictionary<string, List<Token>> tokens, string brush, int count = int.MaxValue)
+        Dictionary<string, List<Token>> tokens, string brush, int count = int.MaxValue, bool inQuote = false)
     {
         foreach (var block in source.Take(count))
         {
             switch (block)
             {
                 case Markdig.Extensions.Tables.Table table:
-                    blocks.Add(RenderMarkdownTable(table, markdown, tokens, brush));
+                    blocks.Add(RenderMarkdownTable(table, markdown, tokens, brush, inQuote));
                     break;
                 case HeadingBlock heading:
                     var title = MarkdownParagraph();
@@ -253,12 +268,12 @@ public static partial class RichText
                     title.FontWeight = FontWeights.SemiBold;
                     title.LineHeight = double.NaN;
                     title.Margin = new Thickness(0, 5, 0, 8);
-                    RenderMarkdownInlines(heading.Inline, title.Inlines, tokens, brush);
+                    RenderMarkdownInlines(heading.Inline, title.Inlines, tokens, brush, inQuote: inQuote);
                     blocks.Add(title);
                     break;
                 case ParagraphBlock paragraph:
                     var text = MarkdownParagraph();
-                    RenderMarkdownInlines(paragraph.Inline, text.Inlines, tokens, brush);
+                    RenderMarkdownInlines(paragraph.Inline, text.Inlines, tokens, brush, inQuote: inQuote);
                     blocks.Add(text);
                     break;
                 case CodeBlock code:
@@ -269,16 +284,16 @@ public static partial class RichText
                     if (callout.Remainder is not null)
                     {
                         var calloutText = MarkdownParagraph();
-                        RenderMarkdownInlineSequence(callout.Remainder, calloutText.Inlines, tokens, brush);
+                        RenderMarkdownInlineSequence(callout.Remainder, calloutText.Inlines, tokens, brush, inQuote: true);
                         calloutSection.Blocks.Add(calloutText);
                     }
-                    RenderMarkdownBlocks(quote.Skip(1), calloutSection.Blocks, markdown, tokens, brush);
+                    RenderMarkdownBlocks(quote.Skip(1), calloutSection.Blocks, markdown, tokens, brush, inQuote: true);
                     blocks.Add(calloutSection);
                     break;
                 case QuoteBlock quote:
                     var section = new Section { Margin = new Thickness(0, 4, 0, 8), Padding = new Thickness(10, 0, 0, 0), BorderThickness = new Thickness(3, 0, 0, 0) };
                     section.SetResourceReference(Block.BorderBrushProperty, "Brush.Border");
-                    RenderMarkdownBlocks(quote, section.Blocks, markdown, tokens, brush);
+                    RenderMarkdownBlocks(quote, section.Blocks, markdown, tokens, brush, inQuote: true);
                     blocks.Add(section);
                     break;
                 case ListBlock list:
@@ -295,7 +310,7 @@ public static partial class RichText
                         foreach (var child in children.Skip(from).Take(to - from))
                         {
                             var item = new ListItem { Margin = new Thickness(0, 0, 0, 3) };
-                            RenderMarkdownBlocks(child, item.Blocks, markdown, tokens, brush);
+                            RenderMarkdownBlocks(child, item.Blocks, markdown, tokens, brush, inQuote: inQuote);
                             items.ListItems.Add(item);
                         }
                     }
@@ -323,7 +338,7 @@ public static partial class RichText
                     blocks.Add(separator);
                     break;
                 case ContainerBlock container:
-                    RenderMarkdownBlocks(container, blocks, markdown, tokens, brush);
+                    RenderMarkdownBlocks(container, blocks, markdown, tokens, brush, inQuote: inQuote);
                     break;
             }
         }
@@ -331,7 +346,7 @@ public static partial class RichText
     }
 
     private static Block RenderMarkdownTable(Markdig.Extensions.Tables.Table table, MarkdownRender markdown,
-        Dictionary<string, List<Token>> tokens, string brush)
+        Dictionary<string, List<Token>> tokens, string brush, bool inQuote = false)
     {
         var result = new WpfTable { CellSpacing = 0, Margin = new Thickness(0, 4, 0, 10) };
         // Star columns wrap long cell text inside the bubble instead of widening the chat.
@@ -360,7 +375,7 @@ public static partial class RichText
                             TableColumnAlign.Right => TextAlignment.Right,
                             _ => TextAlignment.Left
                         };
-                    RenderMarkdownBlocks(cell, targetCell.Blocks, markdown, tokens, brush);
+                    RenderMarkdownBlocks(cell, targetCell.Blocks, markdown, tokens, brush, inQuote: inQuote);
                     targetRow.Cells.Add(targetCell);
                 }
                 rows.Rows.Add(targetRow);
@@ -402,21 +417,21 @@ public static partial class RichText
     }
 
     private static void RenderMarkdownInlines(ContainerInline? source, InlineCollection target,
-        Dictionary<string, List<Token>> tokens, string brush, bool allowLinks = true)
+        Dictionary<string, List<Token>> tokens, string brush, bool allowLinks = true, bool inQuote = false)
     {
         if (source is null) return;
-        RenderMarkdownInlineSequence(source.FirstChild, target, tokens, brush, allowLinks);
+        RenderMarkdownInlineSequence(source.FirstChild, target, tokens, brush, allowLinks, inQuote);
     }
 
     private static void RenderMarkdownInlineSequence(Markdig.Syntax.Inlines.Inline? first, InlineCollection target,
-        Dictionary<string, List<Token>> tokens, string brush, bool allowLinks = true)
+        Dictionary<string, List<Token>> tokens, string brush, bool allowLinks = true, bool inQuote = false)
     {
         for (var inline = first; inline is not null; inline = inline.NextSibling)
         {
             switch (inline)
             {
                 case LiteralInline literal:
-                    AppendMarkdownText(target, literal.Content.ToString(), tokens, brush, allowLinks);
+                    AppendMarkdownText(target, literal.Content.ToString(), tokens, brush, allowLinks, inQuote);
                     break;
                 case CodeInline code:
                     var path = allowLinks && tokens.TryGetValue("c:" + code.Content, out var paths) ? paths.FirstOrDefault().FullPath : null;
@@ -430,7 +445,7 @@ public static partial class RichText
                     if (emphasis.DelimiterChar == '~') span.TextDecorations = TextDecorations.Strikethrough;
                     else if (emphasis.DelimiterCount >= 2) span.FontWeight = FontWeights.Bold;
                     else span.FontStyle = FontStyles.Italic;
-                    RenderMarkdownInlines(emphasis, span.Inlines, tokens, brush, allowLinks);
+                    RenderMarkdownInlines(emphasis, span.Inlines, tokens, brush, allowLinks, inQuote);
                     target.Add(span);
                     break;
                 case LinkInline media when allowLinks && IsVideoMedia(media.Url) is { } mediaIsVideo:
@@ -442,7 +457,7 @@ public static partial class RichText
                     var destination = link.Url ?? string.Empty;
                     Inline? renderedLink = null;
                     var label = new Span();
-                    RenderMarkdownInlines(link, label.Inlines, tokens, brush, allowLinks: false);
+                    RenderMarkdownInlines(link, label.Inlines, tokens, brush, allowLinks: false, inQuote: inQuote);
                     if (!link.IsImage && allowLinks)
                     {
                         if (TryWebUri(destination, out var uri)) renderedLink = WebLink(label, uri!, brush);
@@ -465,16 +480,17 @@ public static partial class RichText
                     target.Add(new Run(entity.Transcoded.ToString()));
                     break;
                 case ContainerInline container:
-                    RenderMarkdownInlines(container, target, tokens, brush, allowLinks);
+                    RenderMarkdownInlines(container, target, tokens, brush, allowLinks, inQuote);
                     break;
             }
         }
     }
 
-    private static void AppendMarkdownText(InlineCollection target, string text, Dictionary<string, List<Token>> segments, string brush, bool allowLinks)
+    private static void AppendMarkdownText(InlineCollection target, string text, Dictionary<string, List<Token>> segments, string brush,
+        bool allowLinks, bool inQuote = false)
     {
         var position = 0;
-        if (segments.TryGetValue("t:" + text, out var tokens))
+        if (segments.TryGetValue((inQuote ? "q:" : "t:") + text, out var tokens))
             foreach (var token in tokens)
             {
                 if (token.Kind == TokenKind.File && !allowLinks) continue;

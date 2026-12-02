@@ -390,7 +390,7 @@ public static partial class RichText
     }
 
     private static void AddInline(List<Token> tokens, string text, int from, int to, IReadOnlyList<string> names, WorkspaceIndex? index, bool resolveFiles,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool allowMentions = true, bool checkQuotedLines = true)
     {
         if (to <= from)
         {
@@ -398,9 +398,12 @@ public static partial class RichText
         }
 
         var segment = text[from..to];
-        var mentions = MentionText.Find(segment, names, fallback: false)
-            .Select(span => new Token(from + span.Start, span.Length, TokenKind.Mention, null))
-            .ToList();
+        var mentions = allowMentions
+            ? MentionText.Find(segment, names, fallback: false, ignoreQuotedLines: false)
+                .Where(span => !checkQuotedLines || !HarnessHub.Contracts.Queries.SelfMention.IsQuotedLineAt(text, from + span.Start))
+                .Select(span => new Token(from + span.Start, span.Length, TokenKind.Mention, null))
+                .ToList()
+            : [];
         tokens.AddRange(mentions);
 
         if (!resolveFiles)

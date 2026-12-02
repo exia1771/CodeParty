@@ -60,12 +60,16 @@
         </DataTemplate>
 
         <!-- 消息菜单：键盘用户在选中消息上按菜单键 / Shift+F10 打开 -->
-        <ContextMenu x:Key="MessageMenu" x:Shared="False">
-<MenuItem Header="{loc:T Chat.0588}" Command="{x:Static chatViews:ChatView.RetryMessageCommand}" CommandParameter="{Binding}"
+        <ContextMenu x:Key="MessageMenu" x:Shared="False"
+                     Opened="OnMessageContextMenuOpened"
+                     Closed="OnMessageContextMenuClosed">
+            <MenuItem Header="{loc:T Chat.0588}" Command="{x:Static chatViews:ChatView.RetryMessageCommand}" CommandParameter="{Binding}"
                       CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                       Visibility="{Binding IsFailed, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Chat.0063}" Command="{Binding PlacementTarget.Tag.ReplyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding ShowsReplyAction, Converter={StaticResource VisibleWhen}}" />
+            <MenuItem Header="{loc:T Chat.0809}" Command="{Binding PlacementTarget.Tag.QuoteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
+                      Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Chat.0064}" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
             <MenuItem Header="{Binding ThreadToggleText}" Command="{Binding PlacementTarget.Tag.ToggleThreadCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}" />
@@ -284,12 +288,16 @@
 
         <!-- 消息气泡的右键菜单（2026-11-02 用户：不要悬浮工具条，右键里有回复和全部复制）。
              放在气泡上：正文里没有选中文字时右键也打开它；选中文字时仍是原生的复制选中文字菜单。Tag = 当前群。 -->
-        <ContextMenu x:Key="BubbleMenu" x:Shared="False">
-<MenuItem Header="{loc:T Chat.0588}" Command="{x:Static chatViews:ChatView.RetryMessageCommand}" CommandParameter="{Binding}"
+        <ContextMenu x:Key="BubbleMenu" x:Shared="False"
+                     Opened="OnMessageContextMenuOpened"
+                     Closed="OnMessageContextMenuClosed">
+            <MenuItem Header="{loc:T Chat.0588}" Command="{x:Static chatViews:ChatView.RetryMessageCommand}" CommandParameter="{Binding}"
                       CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                       Visibility="{Binding IsFailed, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Chat.0063}" Command="{Binding PlacementTarget.Tag.ReplyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding ShowsReplyAction, Converter={StaticResource VisibleWhen}}" InputGestureText="Enter" />
+            <MenuItem Header="{loc:T Chat.0809}" Command="{Binding PlacementTarget.Tag.QuoteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
+                      Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Chat.0064}" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
             <MenuItem Header="{Binding ThreadToggleText}" Command="{Binding PlacementTarget.Tag.ToggleThreadCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}" />

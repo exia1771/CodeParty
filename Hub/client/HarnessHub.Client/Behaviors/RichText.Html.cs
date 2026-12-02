@@ -114,15 +114,15 @@ public static partial class RichText
         return result.ToString();
     }
 
-    private static IEnumerable<MarkdownPart> HtmlParts(IEnumerable<INode> nodes)
+    private static IEnumerable<MarkdownPart> HtmlParts(IEnumerable<INode> nodes, bool inQuote = false)
     {
         foreach (var node in nodes)
         {
             if (node is IText text)
             {
                 var normalized = HtmlText(text.Data);
-                yield return new MarkdownPart(normalized);
-                if (normalized.StartsWith(' ')) yield return new MarkdownPart(normalized.TrimStart(' '));
+                yield return new MarkdownPart(normalized, InQuote: inQuote);
+                if (normalized.StartsWith(' ')) yield return new MarkdownPart(normalized.TrimStart(' '), InQuote: inQuote);
                 continue;
             }
             if (node is not IElement element || DropHtml(element)) continue;
@@ -145,7 +145,8 @@ public static partial class RichText
                     yield return new MarkdownPart(href, Destination: true);
                     break;
             }
-            foreach (var part in HtmlParts(element.ChildNodes)) yield return part;
+            var childQuote = inQuote || element.LocalName == "blockquote";
+            foreach (var part in HtmlParts(element.ChildNodes, childQuote)) yield return part;
         }
     }
 
@@ -181,7 +182,7 @@ public static partial class RichText
     }
 
     private static void RenderHtmlBlocks(IEnumerable<INode> nodes, BlockCollection blocks, MarkdownRender markdown,
-        Dictionary<string, List<Token>> tokens, string brush)
+        Dictionary<string, List<Token>> tokens, string brush, bool inQuote = false)
     {
         Paragraph? pending = null;
         foreach (var node in nodes)
@@ -192,7 +193,7 @@ public static partial class RichText
                 if (node is IText whitespace && IsHtmlSpace(whitespace.Data) && pending is null) continue;
                 if (node is not (IElement or IText)) continue;
                 if (pending is null) { pending = MarkdownParagraph(); blocks.Add(pending); }
-                RenderHtmlInlines([node], pending.Inlines, tokens, brush);
+                RenderHtmlInlines([node], pending.Inlines, tokens, brush, inQuote: inQuote);
                 continue;
             }
             pending = null;
@@ -211,7 +212,7 @@ public static partial class RichText
                     }
                     ApplyHtmlColors(element, paragraph);
                     ApplyHtmlBlockStyles(element, paragraph);
-                    RenderHtmlInlines(element.ChildNodes, paragraph.Inlines, tokens, brush);
+                    RenderHtmlInlines(element.ChildNodes, paragraph.Inlines, tokens, brush, inQuote: inQuote);
                     blocks.Add(paragraph);
                     break;
                 case "pre":
@@ -225,13 +226,13 @@ public static partial class RichText
                     ApplyHtmlBlockStyles(element, codeParagraph);
                     break;
                 case "details":
-                    blocks.Add(RenderHtmlDetails(element, markdown, tokens, brush));
+                    blocks.Add(RenderHtmlDetails(element, markdown, tokens, brush, inQuote));
                     break;
                 case "ul": case "ol":
-                    blocks.Add(RenderHtmlList(element, markdown, tokens, brush));
+                    blocks.Add(RenderHtmlList(element, markdown, tokens, brush, inQuote));
                     break;
                 case "table":
-                    blocks.Add(RenderHtmlTable(element, markdown, tokens, brush));
+                    blocks.Add(RenderHtmlTable(element, markdown, tokens, brush, inQuote));
                     break;
                 case "hr":
                     var rule = new Paragraph { FontSize = 1, LineHeight = 1, Margin = new Thickness(0, 6, 0, 9), BorderThickness = new Thickness(0, 0, 0, 1) };
@@ -239,10 +240,11 @@ public static partial class RichText
                     blocks.Add(rule);
                     break;
                 case "blockquote" when HtmlCallout(element) is { } callout:
-                    blocks.Add(RenderHtmlCallout(element, callout, markdown, tokens, brush));
+                    blocks.Add(RenderHtmlCallout(element, callout, markdown, tokens, brush, inQuote: true));
                     break;
                 default:
                     var section = new Section();
+                    var childQuote = inQuote || element.LocalName == "blockquote";
                     if (element.LocalName == "blockquote")
                     {
                         section.Margin = new Thickness(0, 4, 0, 8);
@@ -252,7 +254,7 @@ public static partial class RichText
                     }
                     ApplyHtmlColors(element, section);
                     ApplyHtmlBlockStyles(element, section);
-                    AddHtmlPaged(element, section.Blocks, markdown, tokens, brush);
+                    AddHtmlPaged(element, section.Blocks, markdown, tokens, brush, inQuote: childQuote);
                     blocks.Add(section);
                     break;
             }
@@ -262,12 +264,12 @@ public static partial class RichText
     }
 
     private static void AddHtmlPaged(IElement element, BlockCollection blocks, MarkdownRender markdown,
-        Dictionary<string, List<Token>> tokens, string brush, INode? skip = null)
+        Dictionary<string, List<Token>> tokens, string brush, INode? skip = null, bool inQuote = false)
     {
         var children = element.ChildNodes.Where(node => node != skip && IsHtmlFlowContent(node)).ToArray();
         var key = markdown.Html!.Keys[element];
         var visible = markdown.ContainerPages.GetValueOrDefault(key, 40);
-        RenderHtmlBlocks(children.Take(visible), blocks, markdown, tokens, brush);
+        RenderHtmlBlocks(children.Take(visible), blocks, markdown, tokens, brush, inQuote);
         if (visible >= children.Length) return;
         var more = MoreButton(Loc.T("Chat.0049"));
         var tail = new BlockUIContainer(more);
@@ -275,7 +277,7 @@ public static partial class RichText
         more.Click += (_, _) =>
         {
             blocks.Remove(tail);
-            RenderHtmlBlocks(children.Skip(visible).Take(40), blocks, markdown, tokens, brush);
+            RenderHtmlBlocks(children.Skip(visible).Take(40), blocks, markdown, tokens, brush, inQuote);
             visible += 40;
             markdown.ContainerPages[key] = visible;
             if (visible < children.Length) blocks.Add(tail);
@@ -283,7 +285,7 @@ public static partial class RichText
     }
 
     private static System.Windows.Documents.List RenderHtmlList(IElement element, MarkdownRender markdown,
-        Dictionary<string, List<Token>> tokens, string brush)
+        Dictionary<string, List<Token>> tokens, string brush, bool inQuote = false)
     {
         var result = new System.Windows.Documents.List
         {
@@ -303,7 +305,7 @@ public static partial class RichText
                 var item = new ListItem { Margin = new Thickness(0, 0, 0, 3) };
                 ApplyHtmlColors(child, item);
                 ApplyHtmlBlockStyles(child, item);
-                RenderHtmlBlocks(child.ChildNodes, item.Blocks, markdown, tokens, brush);
+                RenderHtmlBlocks(child.ChildNodes, item.Blocks, markdown, tokens, brush, inQuote);
                 result.ListItems.Add(item);
             }
         }
@@ -324,7 +326,8 @@ public static partial class RichText
         return result;
     }
 
-    private static Block RenderHtmlTable(IElement element, MarkdownRender markdown, Dictionary<string, List<Token>> tokens, string brush)
+    private static Block RenderHtmlTable(IElement element, MarkdownRender markdown, Dictionary<string, List<Token>> tokens, string brush,
+        bool inQuote = false)
     {
         var result = new System.Windows.Documents.Table { CellSpacing = 0, Margin = new Thickness(0, 4, 0, 10) };
         ApplyHtmlColors(element, result);
@@ -352,7 +355,7 @@ public static partial class RichText
                     target.SetResourceReference(TableCell.BorderBrushProperty, "Brush.Border");
                     ApplyHtmlColors(cell, target);
                     ApplyHtmlBlockStyles(cell, target);
-                    RenderHtmlBlocks(cell.ChildNodes, target.Blocks, markdown, tokens, brush);
+                    RenderHtmlBlocks(cell.ChildNodes, target.Blocks, markdown, tokens, brush, inQuote);
                     targetRow.Cells.Add(target);
                 }
                 rows.Rows.Add(targetRow);
@@ -375,7 +378,7 @@ public static partial class RichText
     }
 
     private static void RenderHtmlInlines(IEnumerable<INode> nodes, InlineCollection target,
-        Dictionary<string, List<Token>> tokens, string brush, bool allowLinks = true)
+        Dictionary<string, List<Token>> tokens, string brush, bool allowLinks = true, bool inQuote = false)
     {
         foreach (var node in nodes)
         {
@@ -383,7 +386,7 @@ public static partial class RichText
             {
                 var value = HtmlText(text.Data);
                 if (target.Count == 0 || target.LastInline is LineBreak) value = value.TrimStart(' ');
-                AppendMarkdownText(target, value, tokens, brush, allowLinks);
+                AppendMarkdownText(target, value, tokens, brush, allowLinks, inQuote);
                 continue;
             }
             if (node is not IElement element || DropHtml(element)) continue;
@@ -426,7 +429,8 @@ public static partial class RichText
                 case "sup": span.BaselineAlignment = BaselineAlignment.Superscript; span.FontSize = 11; break;
             }
             ApplyHtmlTextStyles(element, span);
-            RenderHtmlInlines(element.ChildNodes, span.Inlines, tokens, brush, allowLinks && element.LocalName != "a");
+            RenderHtmlInlines(element.ChildNodes, span.Inlines, tokens, brush, allowLinks && element.LocalName != "a",
+                inQuote || element.LocalName == "blockquote");
             DecorateHtmlInline(element, span);
             if (element.LocalName == "a" && allowLinks && element.GetAttribute("href") is { } href)
             {

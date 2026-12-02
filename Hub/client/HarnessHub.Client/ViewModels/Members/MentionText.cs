@@ -34,7 +34,10 @@ public static class MentionText
     /// With <paramref name="fallback"/>, an "@" followed by an unknown word still counts up to the
     /// first space, for friends who have left the group.
     /// </summary>
-    public static IEnumerable<(int Start, int Length)> Find(string text, IReadOnlyList<string> names, bool fallback)
+    public static IEnumerable<(int Start, int Length)> Find(string text, IReadOnlyList<string> names, bool fallback) =>
+        Find(text, names, fallback, ignoreQuotedLines: true);
+
+    public static IEnumerable<(int Start, int Length)> Find(string text, IReadOnlyList<string> names, bool fallback, bool ignoreQuotedLines)
     {
         var index = 0;
         while (index < text.Length)
@@ -45,8 +48,8 @@ public static class MentionText
                 yield break;
             }
 
-            // "@" must start a word, so e-mail addresses are not mentions.
-            if (!SelfMention.CanStartAt(text, at))
+            // "@" must start a word and cannot be on a quoted line, so e-mails and quotes are not mentions.
+            if (!SelfMention.CanStartAt(text, at) || (ignoreQuotedLines && SelfMention.IsQuotedLineAt(text, at)))
             {
                 index = at + 1;
                 continue;
