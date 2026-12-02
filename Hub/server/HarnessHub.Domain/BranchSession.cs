@@ -26,12 +26,15 @@ public interface IRouteSession
     string? SessionCloseReason { get; }
     /// <summary>Latest message / turn / approval activity; the idle timer starts here.</summary>
     DateTimeOffset? SessionActivityAt { get; }
+    string? BrowserSitesJson { get; }
+    long BrowserSitesRevision { get; }
 
     void RequestSession(Guid requestId, string? path, long historyAfterEventSeq, Guid? branchId = null, string mode = "fresh", string? permissionMode = null, bool preservePermissionMode = true, string? branchWorkspace = null);
     void RecordWorkspace(string receiptJson);
     void RequestPermissionMode(string permissionMode);
     void CloseSession(string reason, DateTimeOffset now);
     void TouchSession(DateTimeOffset now);
+    void ConfigureBrowserSites(string? browserSitesJson);
 }
 
 public static class RouteSessionCloseReasons
@@ -150,4 +153,13 @@ public sealed class BranchSession : IRouteSession
     }
 
     public void RecordRuntime(string runtimeJson) => RuntimeJson = runtimeJson;
+
+    public string? BrowserSitesJson { get; private set; }
+    public long BrowserSitesRevision { get; private set; }
+
+    public void ConfigureBrowserSites(string? browserSitesJson)
+    {
+        BrowserSitesJson = browserSitesJson;
+        BrowserSitesRevision = checked(BrowserSitesRevision + 1);
+    }
 }

@@ -27,12 +27,13 @@ internal static class ServerSentEvents
             context.Response.Headers.Connection = "keep-alive";
             context.Response.Headers["X-Accel-Buffering"] = "no";
             await context.Response.StartAsync(lifetime.Token);
+            var jsonOptions = ApiResults.ApiJsonOptions(context);
             while (!lifetime.IsCancellationRequested)
             {
                 var (eventName, data) = enumerator.Current switch
                 {
-                    ReceiverWorkspaceEvent.Intents intents => ("workspace_intents", JsonSerializer.Serialize(intents.View, HarnessJson.Options)),
-                    ReceiverWorkspaceEvent.InboxWake wake => ("inbox_wake", JsonSerializer.Serialize(new { project_id = wake.ProjectId })),
+                    ReceiverWorkspaceEvent.Intents intents => ("workspace_intents", JsonSerializer.Serialize(intents.View, jsonOptions)),
+                    ReceiverWorkspaceEvent.InboxWake wake => ("inbox_wake", JsonSerializer.Serialize(new { project_id = wake.ProjectId }, jsonOptions)),
                     _ => throw new InvalidOperationException("Unknown receiver workspace event.")
                 };
                 await WriteAsync(context.Response.BodyWriter, $"event: {eventName}\ndata: {data}\n\n", lifetime.Token);

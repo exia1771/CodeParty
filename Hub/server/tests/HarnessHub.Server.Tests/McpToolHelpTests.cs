@@ -207,6 +207,8 @@ public sealed class McpToolHelpTests : IClassFixture<ServerTestFixture>
             ("web_artifact_publish", "web"),
             ("web_draft_open", "web"),
             ("browser_open", "browser"),
+            ("browser_open_site", "browser"),
+            ("browser_observe", "browser"),
             ("attachments_cache", "attachments"),
             ("memory_save", "memory"),
             ("extension_activate", "extensions")
@@ -236,6 +238,21 @@ public sealed class McpToolHelpTests : IClassFixture<ServerTestFixture>
             Assert.True(root.GetProperty("read_only").GetBoolean());
             var available = root.GetProperty("available_topics").EnumerateArray().Select(item => item.GetString()).ToArray();
             Assert.Equal(expectedTopics, available);
+        }
+
+        // Verify "browser" topic separates local browser_open (root/entry) from approved-site browser_open_site (url) and lists browser_observe.
+        var browserHelpResult = await client.CallToolAsync("tool_help", new Dictionary<string, object?> { ["topic"] = "browser" }, cancellationToken: CancellationToken.None);
+        Assert.NotEqual(true, browserHelpResult.IsError);
+        var browserHelpRaw = Text(browserHelpResult);
+        using (var browserDoc = JsonDocument.Parse(browserHelpRaw))
+        {
+            var browserRoot = browserDoc.RootElement;
+            var listedTools = browserRoot.GetProperty("tools").EnumerateArray().Select(t => t.GetString()!).ToArray();
+            Assert.Equal(["browser_open", "browser_open_site", "browser_observe", "browser_snapshot", "browser_click", "browser_fill", "browser_scroll", "browser_reload", "browser_close"], listedTools);
+            var fields = browserRoot.GetProperty("fields").EnumerateArray().Select(f => f.GetString()!).ToArray();
+            Assert.Contains(fields, f => f.StartsWith("browser_open:", StringComparison.Ordinal) && f.Contains("root", StringComparison.Ordinal) && f.Contains("entry", StringComparison.Ordinal));
+            Assert.Contains(fields, f => f.StartsWith("browser_open_site:", StringComparison.Ordinal) && f.Contains("url", StringComparison.Ordinal));
+            Assert.Contains(fields, f => f.Contains("browser_observe", StringComparison.Ordinal) && f.Contains("preview_id", StringComparison.Ordinal));
         }
 
         // Pure static read-only: calling tool_help leaves project messages and interactions completely untouched.

@@ -90,6 +90,7 @@ public sealed record KeyVaultConsumerDescriptor
     public required string DisplayName { get; init; }
     public required IReadOnlyList<string> SupportedKinds { get; init; }
     public required IReadOnlyList<string> SupportedPurposes { get; init; }
+    public IReadOnlyList<string>? SupportedCategories { get; init; }
 }
 
 public sealed record KeyVaultExecutionContext

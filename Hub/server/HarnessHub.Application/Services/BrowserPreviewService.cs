@@ -19,7 +19,7 @@ namespace HarnessHub.Application.Services;
 /// <summary>Bounded, transient desktop observation of an actual Receiver-owned browser.
 /// Frames and draft source never enter SQLite, event logs, chat, or a Harness query tool.</summary>
 public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, IPrincipalAccessor accessor,
-    IConnectorAuthenticator authenticator, IClock clock) : IBrowserPreviewService
+    IConnectorAuthenticator authenticator, IClock clock, HarnessHubServerOptions serverOptions) : IBrowserPreviewService
 {
     public const int MaxFrameBytes = BrowserPreviewStreamProtocol.MaxPayloadBytes;
     public const int MaxSourceTextBytes = 64 * 1024;
@@ -31,9 +31,12 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
     private const int MaxClosedTombstones = 128;
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan LegacyObserverLease = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan LegacyBoundedWaitTimeout = TimeSpan.FromMilliseconds(750);
     private static readonly Encoding SourceEncoding = new UTF8Encoding(false, true);
     private readonly object gate = new();
     private readonly Dictionary<Guid, PreviewSlot> frames = [];
+
+    private readonly record struct EffectiveSettingsSnapshot(int Fps, int Height, string Quality, int? MaxFrameBytes);
 
     private sealed class PreviewSlot
     {
@@ -64,8 +67,36 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
         public BrowserPreviewStreamSettings RequestedSettings { get; set; } = new();
         public BrowserPreviewStreamActual? AppliedSettings { get; set; }
         public int AppliedRevision { get; set; }
+        public int OutboundSettingsRevision { get; set; } = 1;
+        public EffectiveSettingsSnapshot? LastPushedSettings { get; set; }
+        public string? DowngradeReason { get; set; }
+        public int? EffectiveMaxFrameBytes { get; set; }
         public BrowserPreviewStreamStats? LatestStats { get; set; }
         public Dictionary<Guid, BrowserPreviewDesktopSubscription> Subscribers { get; } = [];
+
+        // Last <=768 KiB frame cache & waiter for legacy HTTP/WS fallback.
+        public string? LastBoundedFrameType { get; set; }
+        public byte[]? LastBoundedFrameBytes { get; set; }
+        public int LastBoundedWidth { get; set; }
+        public int LastBoundedHeight { get; set; }
+        public TaskCompletionSource<bool>? BoundedFrameWaiter { get; set; }
+
+        // Interactive control & negotiated frame ceiling (kind == "browser").
+        public bool ControlCapable { get; set; }
+        public bool SupportsOriginalQuality { get; set; }
+        public bool SupportsLayoutViewport { get; set; }
+        public int NegotiatedMaxFrameBytes { get; set; } = BrowserPreviewStreamProtocol.MaxPayloadBytes;
+        public string ControlController { get; set; } = BrowserPreviewControllers.Agent;
+        public string AppliedControlController { get; set; } = BrowserPreviewControllers.Agent;
+        public int ControlRevision { get; set; }
+        public int AppliedControlRevision { get; set; }
+        public Guid? ControlOwnerSubscriberId { get; set; }
+        public string? ControlReason { get; set; }
+
+        // Option A per-takeover input sequence tracking.
+        public long NextExpectedInputSeq { get; set; } = 1;
+        public long? InFlightInputSeq { get; set; }
+        public BrowserPreviewInputAck? LastCompletedInputAck { get; set; }
     }
 
     public async Task<BrowserPreviewReportResult> ReportAsync(Guid projectId, BrowserPreviewReport report,
@@ -76,7 +107,7 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
             principal.AgentId is not { } actorId || principal.TokenId is not { } tokenId)
             throw Fail.Forbidden("Only the selected receiver may report a browser preview.");
         if (!principal.CanAccess(projectId)) throw Fail.NotFound("Project");
-        var decodedFrame = Validate(report);
+        var (decodedFrame, normalizedSiteOrigin) = Validate(report, serverOptions.AllowLoopbackBrowserOrigins);
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         var now = clock.UtcNow;
         // Recheck the credential/grant in the same read snapshot as the route. A
@@ -130,6 +161,7 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
             var closing = report.State == "closed";
             var streamCapable = !closing && previous?.StreamCapable == true;
             var streamConnected = !closing && previous?.Publisher is not null;
+            var controlCapable = !closing && previous?.ControlCapable == true;
             var nextReadSequence = previous is null
                 ? report.Sequence
                 : Math.Max(previous.ReadSequence + 1, report.Sequence);
@@ -139,11 +171,12 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
                 Kind = report.Kind, AgentName = agentName, BranchId = branchId, Sequence = nextReadSequence, Title = report.Title,
                 // A source-only draft replaces, rather than silently retaining,
                 // the old rendered frame. Its list projection has no dimensions.
-                Entry = report.Entry, Width = report.Width ?? (closing ? previous?.View.Width : null) ?? 0,
+                Entry = report.Entry, SiteOrigin = normalizedSiteOrigin, Width = report.Width ?? (closing ? previous?.View.Width : null) ?? 0,
                 Height = report.Height ?? (closing ? previous?.View.Height : null) ?? 0,
                 Action = report.Action, UpdatedAt = now,
                 StreamCapable = streamCapable,
-                StreamConnected = streamConnected
+                StreamConnected = streamConnected,
+                ControlCapable = controlCapable
             };
 
             PreviewSlot slot;
@@ -186,6 +219,10 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
             if (closing)
             {
                 slot.LatestPacket = null;
+                slot.LastBoundedFrameBytes = null;
+                slot.LastBoundedFrameType = null;
+                slot.BoundedFrameWaiter?.TrySetResult(false);
+                slot.BoundedFrameWaiter = null;
                 CloseStreamParticipantsLocked(slot);
                 // A close may arrive before a delayed/lost first open. Retain a
                 // terminal tombstone even then; it contains no frame and never
@@ -196,6 +233,7 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
             }
             else if (slot.View.Kind == "browser" && decodedFrame is not null)
             {
+                RecordBoundedFrameLocked(slot, report.FrameType!, decodedFrame, view.Width, view.Height);
                 var encoding = BrowserPreviewStreamProtocol.EncodingForMediaType(report.FrameType);
                 if (encoding != 0)
                 {
@@ -253,30 +291,18 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         RequireBranch(session, projectId, branchId);
         PreviewSlot? item;
-        BrowserPreviewView? view = null;
-        string? frameType = null;
-        byte[]? frameBytes = null;
-        string? sourceText = null;
-        var sourceTruncated = false;
-        var closed = false;
         var now = clock.UtcNow;
         lock (gate)
         {
             Prune(now);
-            if (frames.TryGetValue(previewId, out item))
-            {
-                closed = item.Closed;
-                view = item.View;
-                frameType = item.FrameType;
-                frameBytes = item.FrameBytes ?? (item.LatestPacket is { Length: > BrowserPreviewStreamProtocol.HeaderSize } packet
-                    ? packet[BrowserPreviewStreamProtocol.HeaderSize..]
-                    : null);
-                sourceText = item.SourceText;
-                sourceTruncated = item.SourceTruncated;
-            }
+            frames.TryGetValue(previewId, out item);
+            if (item is null || item.Closed || item.ProjectId != projectId || item.View.BranchId != branchId)
+                return null;
         }
-        if (item is null || closed || view is null || item.ProjectId != projectId || view.BranchId != branchId || !IsCurrent(session, item, now)) return null;
-        if (view.Kind == "browser")
+        if (!IsCurrent(session, item, now)) return null;
+
+        TaskCompletionSource<bool>? boundedWaiter = null;
+        if (item.View.Kind == "browser")
         {
             lock (gate)
             {
@@ -284,16 +310,116 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
                     current.ProjectId == projectId && current.View.BranchId == branchId && current.View.Kind == "browser")
                 {
                     current.LegacyObserverUntil = now + LegacyObserverLease;
-                    SyncPublisherViewerCountLocked(current, now);
+                    var viewerChanged = SyncPublisherViewerCountLocked(current, now);
+                    var settingsChanged = SyncPublisherSettingsLocked(current, now);
+                    if ((viewerChanged || settingsChanged) && current.Subscribers.Count > 0)
+                        BroadcastStateLocked(current, now);
+                    var currentFrameLen = current.FrameBytes?.Length
+                        ?? (current.LatestPacket is { Length: > BrowserPreviewStreamProtocol.HeaderSize } pkt
+                            ? pkt.Length - BrowserPreviewStreamProtocol.HeaderSize
+                            : 0);
+                    if (current.View.Sequence > afterSequence &&
+                        current.Publisher is not null &&
+                        currentFrameLen > MaxFrameBytes)
+                    {
+                        boundedWaiter = current.BoundedFrameWaiter ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    }
                 }
             }
         }
+
+        if (boundedWaiter is not null)
+        {
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            waitCts.CancelAfter(LegacyBoundedWaitTimeout);
+            try { await boundedWaiter.Task.WaitAsync(waitCts.Token); }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+        }
+
+        BrowserPreviewView? view = null;
+        string? frameType = null;
+        byte[]? frameBytes = null;
+        string? sourceText = null;
+        var sourceTruncated = false;
+        lock (gate)
+        {
+            if (!frames.TryGetValue(previewId, out var current) || current.Closed ||
+                current.ProjectId != projectId || current.View.BranchId != branchId)
+                return null;
+            view = current.View;
+            sourceText = current.SourceText;
+            sourceTruncated = current.SourceTruncated;
+            var liveBytes = current.FrameBytes ?? (current.LatestPacket is { Length: > BrowserPreviewStreamProtocol.HeaderSize } packet
+                ? packet[BrowserPreviewStreamProtocol.HeaderSize..]
+                : null);
+            if (current.View.Kind == "browser")
+            {
+                if (liveBytes is { Length: > 0 and <= MaxFrameBytes })
+                {
+                    frameType = current.FrameType;
+                    frameBytes = liveBytes;
+                }
+                else if (current.LastBoundedFrameBytes is { Length: > 0 and <= MaxFrameBytes } fallback)
+                {
+                    view = current.View with
+                    {
+                        Width = current.LastBoundedWidth > 0 ? current.LastBoundedWidth : current.View.Width,
+                        Height = current.LastBoundedHeight > 0 ? current.LastBoundedHeight : current.View.Height
+                    };
+                    frameType = current.LastBoundedFrameType;
+                    frameBytes = fallback;
+                }
+            }
+            else
+            {
+                frameType = current.FrameType;
+                frameBytes = liveBytes;
+            }
+        }
+
         var newer = view.Sequence > afterSequence;
         return new BrowserPreviewFrameView(view, newer ? frameType : null, newer && frameBytes is not null ? Convert.ToBase64String(frameBytes) : null)
         {
             SourceText = newer ? sourceText : null,
             SourceTruncated = newer && sourceTruncated
         };
+    }
+
+    public async Task<BrowserSiteAuthorizationSetView> GetBrowserSitesForReceiverAsync(
+        Guid projectId,
+        Guid membershipId,
+        Guid receiverInstanceId,
+        Guid? branchId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var principal = await authenticator.RevalidateAsync(accessor.Current, cancellationToken);
+        if (principal.Kind != PrincipalKind.Connector || principal.ConnectorId is not { } connectorId ||
+            principal.AgentId is not { } actorId || principal.TokenId is not { } tokenId)
+            throw Fail.Forbidden("Only the selected receiver may read approved browser sites.");
+        if (!principal.CanAccess(projectId)) throw Fail.NotFound("Project");
+        if (membershipId == Guid.Empty) throw Fail.Validation("membership_id is required.", "membership_id");
+        if (receiverInstanceId == Guid.Empty) throw Fail.Validation("receiver_instance_id is required.", "receiver_instance_id");
+        if (branchId == Guid.Empty) throw Fail.Validation("branch_id must identify a branch.", "branch_id");
+
+        await using var session = await sessions.BeginReadAsync(cancellationToken);
+        var now = clock.UtcNow;
+        if (!TokenUsable(session, connectorId, tokenId, now))
+            throw new BusinessException(BusinessErrorCodes.TokenRevoked, "The receiver credential is no longer usable.");
+        if (!HasProjectGrant(session, projectId, connectorId, actorId)) throw Fail.NotFound("Project");
+        var lease = session.QueryNoTracking<ReceiverLease>().SingleOrDefault(item => item.ConnectorId == connectorId);
+        if (lease?.IsHeldBy(receiverInstanceId, now) != true)
+            throw new BusinessException(BusinessErrorCodes.ReceiverConflict, "Approved browser sites require the current live receiver lease.");
+
+        var project = session.QueryNoTracking<Project>().SingleOrDefault(item => item.Id == projectId && item.ArchivedAt == null)
+            ?? throw Fail.NotFound("Project");
+        var member = session.QueryNoTracking<ProjectMember>().SingleOrDefault(item => item.ProjectId == projectId && item.MembershipId == membershipId)
+            ?? throw Fail.NotFound("Membership");
+        if (member.AgentId != actorId || member.ParticipationConnectorId != connectorId)
+            throw Fail.Forbidden("The membership route does not belong to this receiver.");
+        var targetBranchId = branchId ?? BranchSessions.BaseBranch(member, project);
+        RequireBranch(session, projectId, targetBranchId);
+        var route = BranchSessions.Find(session, member, project, targetBranchId);
+        return BrowserSitePolicies.ToView(projectId, member.MembershipId, targetBranchId, route);
     }
 
     private bool IsCurrent(IDataSession session, PreviewSlot item, DateTimeOffset now)
@@ -323,6 +449,10 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
         slot.Closed = true;
         slot.LatestPacket = null;
         slot.FrameBytes = null;
+        slot.LastBoundedFrameBytes = null;
+        slot.LastBoundedFrameType = null;
+        slot.BoundedFrameWaiter?.TrySetResult(false);
+        slot.BoundedFrameWaiter = null;
         CloseStreamParticipantsLocked(slot);
     }
 
@@ -391,16 +521,44 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
 
     private static BusinessException Stale() => new(BusinessErrorCodes.ParticipationStale, "The browser preview route is no longer current.");
 
-    private static byte[]? Validate(BrowserPreviewReport report)
+    private static (byte[]? Frame, string? SiteOrigin) Validate(BrowserPreviewReport report, bool allowLoopbackOrigins)
     {
         if (report is null || report.PreviewId == Guid.Empty || report.MembershipId == Guid.Empty || report.ReceiverInstanceId == Guid.Empty ||
             report.Generation < 0 || report.Sequence <= 0 || report.BranchId == Guid.Empty || report.WorkspaceRequestId == Guid.Empty ||
             report.State is not ("open" or "closed") || report.Kind is not ("browser" or "web-draft") ||
             string.IsNullOrWhiteSpace(report.Title) || report.Title.Length > 160 || report.Title.Any(char.IsControl) ||
-            !ReceiverResourceService.ValidPath(report.Entry) || report.Entry.Length > 240 ||
-            !(report.Entry.EndsWith(".html", StringComparison.OrdinalIgnoreCase) || report.Entry.EndsWith(".htm", StringComparison.OrdinalIgnoreCase)) ||
-            report.Action is not ("open" or "reload" or "click" or "fill" or "scroll" or "snapshot" or "idle" or "close"))
+            !IsValidReportAction(report.Action))
             throw Fail.Validation("Invalid browser preview report.");
+
+        string? normalizedSiteOrigin = null;
+        if (report.Kind == "web-draft")
+        {
+            if (report.SiteOrigin is not null || !IsValidLocalEntryPath(report.Entry))
+                throw Fail.Validation("Invalid web draft preview entry.");
+        }
+        else
+        {
+            if (IsValidLocalEntryPath(report.Entry))
+            {
+                if (report.SiteOrigin is not null)
+                    throw Fail.Validation("site_origin is only allowed for external site previews.", "site_origin");
+            }
+            else if (BrowserSitePolicies.TryNormalizeExternalEntry(report.Entry, allowLoopbackOrigins, out var entryOrigin))
+            {
+                if (report.SiteOrigin is not null)
+                {
+                    if (!BrowserSitePolicies.TryNormalizeSiteOrigin(report.SiteOrigin, allowLoopbackOrigins, out var declaredOrigin) ||
+                        !string.Equals(declaredOrigin, entryOrigin, StringComparison.Ordinal))
+                        throw Fail.Validation("site_origin must match the external entry origin.", "site_origin");
+                }
+                normalizedSiteOrigin = entryOrigin;
+            }
+            else
+            {
+                throw Fail.Validation("Invalid browser preview entry.");
+            }
+        }
+
         if (report.State == "closed")
         {
             var minimum = report.Kind == "web-draft" ? 0 : 1;
@@ -409,7 +567,7 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
                 report.Width is { } width && (width < minimum || width > 1920) ||
                 report.Height is { } height && (height < minimum || height > 1080))
                 throw Fail.Validation("A closed preview has no frame or source text.");
-            return null;
+            return (null, normalizedSiteOrigin);
         }
         if (report.Action == "close") throw Fail.Validation("An open preview cannot report close.");
         if (report.Kind == "browser" && (report.SourceText is not null || report.SourceTruncated) ||
@@ -430,7 +588,7 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
         {
             if (report.SourceText is null || report.Width.GetValueOrDefault() != 0 || report.Height.GetValueOrDefault() != 0)
                 throw Fail.Validation("A source-only web draft requires source text and no frame dimensions.");
-            return null;
+            return (null, normalizedSiteOrigin);
         }
         if (report.Width is null or < 1 or > 1920 || report.Height is null or < 1 or > 1080 ||
             report.FrameType is not ("image/jpeg" or "image/png") || string.IsNullOrEmpty(report.FrameBase64) ||
@@ -440,11 +598,21 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
         if (!Convert.TryFromBase64String(report.FrameBase64, bytes, out var written) || written == 0 ||
             !ValidateImageBytes(bytes.AsSpan(0, written), report.FrameType, report.Width.Value, report.Height.Value))
             throw Fail.Validation("The browser frame bytes and declared dimensions do not match.");
-        return written == bytes.Length ? bytes : bytes.AsSpan(0, written).ToArray();
+        return (written == bytes.Length ? bytes : bytes.AsSpan(0, written).ToArray(), normalizedSiteOrigin);
     }
 
-    private static bool ValidateImageBytes(ReadOnlySpan<byte> bytes, string mediaType, int width, int height) =>
-        bytes.Length is > 0 and <= MaxFrameBytes &&
+    private static bool IsValidReportAction(string action) => action is
+        "open" or "reload" or "click" or "fill" or "scroll" or "snapshot" or "idle" or "close" or
+        "navigate" or "back" or "forward" or "hover" or "type" or "press" or "select" or "drag" or "wait" or
+        "control_acquired" or "control_released";
+
+    private static bool IsValidLocalEntryPath(string? entry) =>
+        ReceiverResourceService.ValidPath(entry) &&
+        entry is { Length: <= 240 } &&
+        (entry.EndsWith(".html", StringComparison.OrdinalIgnoreCase) || entry.EndsWith(".htm", StringComparison.OrdinalIgnoreCase));
+
+    private static bool ValidateImageBytes(ReadOnlySpan<byte> bytes, string mediaType, int width, int height, int maxBytes = MaxFrameBytes) =>
+        bytes.Length > 0 && bytes.Length <= maxBytes &&
         ImageSniffer.Inspect(bytes) is { } image &&
         image.MediaType == mediaType &&
         image.Width == width &&

@@ -121,12 +121,14 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
         var items = new List<ReceiverWorkspaceIntentView>();
         foreach (var row in visible.OrderBy(row => row.Project.Id).ThenBy(row => row.Member.MembershipId))
         {
-            BranchPermissionPolicies.Reconcile(session, row.Member, BranchSessions.BaseBranch(row.Member, row.Project));
-            if (BranchSessions.IsOpen(row.Member) && liveBranches.Contains(BranchSessions.BaseBranch(row.Member, row.Project)))
+            var baseBranchId = BranchSessions.BaseBranch(row.Member, row.Project);
+            BranchPermissionPolicies.Reconcile(session, row.Member, baseBranchId);
+            if (BranchSessions.IsOpen(row.Member) && liveBranches.Contains(baseBranchId))
                 items.Add(new ReceiverWorkspaceIntentView
                 {
                     ProjectId = row.Project.Id, MembershipId = row.Member.MembershipId,
-                    Workspace = WorkspaceBindings.ToView(row.Member, row.Project)
+                    Workspace = WorkspaceBindings.ToView(row.Member, row.Project),
+                    BrowserSites = BrowserSitePolicies.ToView(row.Project.Id, row.Member.MembershipId, baseBranchId, row.Member)
                 });
             if (row.Member.ScopeBranchId is not null) continue;
             foreach (var branch in rows[(row.Project.Id, row.Member.MembershipId)].Where(branch => liveBranches.Contains(branch.BranchId)).OrderBy(item => item.BranchId))
@@ -135,7 +137,8 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
                 items.Add(new ReceiverWorkspaceIntentView
                 {
                     ProjectId = row.Project.Id, MembershipId = row.Member.MembershipId,
-                    Workspace = WorkspaceBindings.ToView(row.Member, branch, row.Project)
+                    Workspace = WorkspaceBindings.ToView(row.Member, branch, row.Project),
+                    BrowserSites = BrowserSitePolicies.ToView(row.Project.Id, row.Member.MembershipId, branch.BranchId, branch)
                 });
             }
         }

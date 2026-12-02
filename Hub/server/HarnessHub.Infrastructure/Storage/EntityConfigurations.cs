@@ -123,6 +123,8 @@ internal sealed class ProjectMemberConfiguration : IEntityTypeConfiguration<Proj
         builder.Property(x => x.HistoryAfterEventSeq).HasColumnName("history_after_event_seq").HasDefaultValue(0L);
         builder.Property(x => x.WorkspaceReceiptJson).HasColumnName("workspace_receipt_json");
         builder.Property(x => x.ExtensionSelectionJson).HasColumnName("extension_selection_json");
+        builder.Property(x => x.BrowserSitesJson).HasColumnName("browser_sites_json");
+        builder.Property(x => x.BrowserSitesRevision).HasColumnName("browser_sites_revision").HasDefaultValue(0L);
         builder.Property(x => x.SessionBranchId).HasColumnName("session_branch_id");
         builder.Property(x => x.SessionMode).HasColumnName("session_mode").HasMaxLength(16);
         builder.Property(x => x.PermissionMode).HasColumnName("permission_mode").HasMaxLength(16);

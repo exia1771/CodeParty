@@ -188,7 +188,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
 
         var admin = remote.Create<IAdminService>();
         var catalog = await admin.GetKeyVaultCatalogAsync();
-        Assert.Empty(catalog.Consumers);
+        Assert.Contains(catalog.Consumers, c => c.ConsumerKey == KeyVaultConsumerKeys.ReceiverBrowserLogin);
 
         var created = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
         {
@@ -1241,6 +1241,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
         var probe = await optedRemote.ProbeAsync();
         Assert.True(probe.Meta.Entries.KeyVault);
         Assert.True(probe.Meta.Entries.KeyVaultWebsiteAccounts);
+        Assert.True(probe.Meta.Entries.KeyVaultDeviceBindings);
 
         var general = (await admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
         {
@@ -1305,7 +1306,10 @@ public sealed class KeyVaultTests : IAsyncLifetime
                 Assert.False(item.TryGetProperty("username_hint", out _));
                 Assert.False(item.TryGetProperty("last_used_at", out _));
                 foreach (var grant in item.GetProperty("grants").EnumerateArray())
+                {
                     Assert.False(grant.TryGetProperty("site_origin", out _));
+                    Assert.False(grant.TryGetProperty("device_bindings", out _));
+                }
             }
         }
 
@@ -1330,6 +1334,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
             Assert.False(entryJson.TryGetProperty("username_hint", out _));
             Assert.False(entryJson.TryGetProperty("last_used_at", out _));
             Assert.False(entryJson.GetProperty("grants")[0].TryGetProperty("site_origin", out _));
+            Assert.False(entryJson.GetProperty("grants")[0].TryGetProperty("device_bindings", out _));
         }
 
         using var optedConnector = fixture.CreateClient(world.Developer.Token);
@@ -1351,8 +1356,10 @@ public sealed class KeyVaultTests : IAsyncLifetime
         using var secretProbe = await optedConnector.GetAsync($"/api/v1/key-vault/entries/{siteEntry.EntryId}/secret");
         Assert.Equal(HttpStatusCode.NotFound, secretProbe.StatusCode);
         Assert.Equal(KeyVaultEntryCategories.General, general.Category);
-        Assert.False(siteEntry.Consumable);
-        Assert.Equal(KeyVaultConsumptionStatuses.NoRegisteredConsumer, siteEntry.ConsumptionStatus);
+        Assert.False(general.Consumable);
+        Assert.True(siteEntry.Consumable);
+        Assert.Equal(KeyVaultConsumptionStatuses.Supported, siteEntry.ConsumptionStatus);
+        Assert.Equal([KeyVaultConsumerKeys.ReceiverBrowserLogin], siteEntry.SupportedConsumers);
     }
 
     [Fact]

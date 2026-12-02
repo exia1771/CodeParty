@@ -41,6 +41,7 @@ public sealed partial class AdminService : IAdminService
     private readonly DecisionService decisions;
     private readonly KeyVaultService keyVault;
     private readonly ReceiverModelCatalogRefresh modelCatalogRefresh;
+    private readonly HarnessHubServerOptions serverOptions;
 
     public AdminService(
         CommandExecutor executor,
@@ -53,7 +54,8 @@ public sealed partial class AdminService : IAdminService
         IBrowserPreviewService browserPreviews,
         DecisionService decisions,
         KeyVaultService keyVault,
-        ReceiverModelCatalogRefresh modelCatalogRefresh)
+        ReceiverModelCatalogRefresh modelCatalogRefresh,
+        HarnessHubServerOptions serverOptions)
     {
         this.executor = executor;
         this.tokenGenerator = tokenGenerator;
@@ -66,6 +68,7 @@ public sealed partial class AdminService : IAdminService
         this.decisions = decisions;
         this.keyVault = keyVault;
         this.modelCatalogRefresh = modelCatalogRefresh;
+        this.serverOptions = serverOptions;
     }
 
     public Task<CommandResult<TeamView>> CreateTeamAsync(

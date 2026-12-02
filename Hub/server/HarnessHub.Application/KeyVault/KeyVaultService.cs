@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using HarnessHub.Application.Abstractions;
 using HarnessHub.Application.Commands;
 using HarnessHub.Application.Errors;
@@ -11,6 +12,7 @@ using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.KeyVault;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Serialization;
 using HarnessHub.Domain;
 
 namespace HarnessHub.Application.KeyVault;
@@ -32,6 +34,8 @@ public sealed partial class KeyVaultService : IKeyVaultService
     private readonly IKeyVaultSecretProtector secretProtector;
     private readonly IReadOnlyDictionary<string, IKeyVaultConsumer> consumers;
     private readonly HarnessHubServerOptions serverOptions;
+    private readonly IConnectorAuthenticator authenticator;
+    private readonly BrowserPreviewService browserPreviews;
 
     public KeyVaultService(
         IDataSessionFactory sessions,
@@ -40,7 +44,9 @@ public sealed partial class KeyVaultService : IKeyVaultService
         IClock clock,
         IKeyVaultSecretProtector secretProtector,
         IEnumerable<IKeyVaultConsumer> consumers,
-        HarnessHubServerOptions serverOptions)
+        HarnessHubServerOptions serverOptions,
+        IConnectorAuthenticator authenticator,
+        BrowserPreviewService browserPreviews)
     {
         this.sessions = sessions;
         this.executor = executor;
@@ -49,6 +55,8 @@ public sealed partial class KeyVaultService : IKeyVaultService
         this.secretProtector = secretProtector;
         this.consumers = consumers.ToDictionary(c => c.Descriptor.ConsumerKey, StringComparer.Ordinal);
         this.serverOptions = serverOptions;
+        this.authenticator = authenticator;
+        this.browserPreviews = browserPreviews;
     }
 
     private void RequireAdmin()
@@ -691,6 +699,14 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 }
 
                 var sanitizedNote = KeyVaultSanitizer.SanitizeNote(command.Note);
+                var existingPlaintexts = ReadExistingPlaintextsBestEffort(entry, grantSecretRows);
+                var resolvedDevices = command.AllowedReceiverConnectorIds is null
+                    ? null
+                    : ResolveGrantDeviceBindings(context.Session, agent.Id, entry.Category, command.AllowedReceiverConnectorIds, existingPlaintexts);
+                var serializedDevices = resolvedDevices is null || resolvedDevices.Count == 0
+                    ? null
+                    : JsonSerializer.Serialize(resolvedDevices, HarnessJson.Options);
+
                 var existingGrants = context.Session.Query<KeyVaultGrant>()
                     .Where(g => g.EntryId == entry.Id)
                     .ToList();
@@ -706,17 +722,31 @@ public sealed partial class KeyVaultService : IKeyVaultService
                         throw Fail.VersionConflict(ev, grant.Version, "key_vault_grant");
                     if (grant.AgentId != command.AgentId)
                         throw Fail.Validation("Cannot reassign an existing grant to a different friend.", "agent_id");
-                    grant.Update(scopeKind, projectId, branchId, purposes, consumerKey, sanitizedNote, command.ExpiresAt, context.Now, grantSiteOrigin);
+                    grant.Update(
+                        scopeKind,
+                        projectId,
+                        branchId,
+                        purposes,
+                        consumerKey,
+                        sanitizedNote,
+                        command.ExpiresAt,
+                        context.Now,
+                        grantSiteOrigin,
+                        updateDeviceBindings: resolvedDevices is not null,
+                        deviceBindingsJson: serializedDevices);
                 }
                 else
                 {
                     if (existingGrants.Count(g => g.Status == KeyVaultGrantStatuses.Active) >= KeyVaultContract.MaxGrantsPerEntry)
                         throw Fail.Validation($"At most {KeyVaultContract.MaxGrantsPerEntry} grants are allowed per entry.", "grants");
                     grant = KeyVaultGrant.Create(Guid.NewGuid(), entry.Id, command.AgentId, scopeKind,
-                        projectId, branchId, purposes, consumerKey, sanitizedNote, command.ExpiresAt, context.Now, grantSiteOrigin);
+                        projectId, branchId, purposes, consumerKey, sanitizedNote, command.ExpiresAt, context.Now,
+                        grantSiteOrigin, serializedDevices);
                     context.Session.Add(grant);
                 }
 
+                var auditDevices = ReadGrantDevices(grant.DeviceBindingsJson);
+                var singleAuditDevice = auditDevices.Count == 1 ? auditDevices[0] : null;
                 context.Session.Add(KeyVaultAuditLog.Create(
                     Guid.NewGuid(),
                     entry.Id,
@@ -732,13 +762,18 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     projectId: projectId,
                     branchId: branchId,
                     purposeSnapshot: string.Join(",", purposes),
-                    fixedSummary: $"Administrator saved Key Vault grant for '{agent.Name}' ({scopeKind}).",
+                    fixedSummary: auditDevices.Count > 0
+                        ? $"Administrator saved Key Vault grant for '{agent.Name}' ({scopeKind}, devices={auditDevices.Count})."
+                        : $"Administrator saved Key Vault grant for '{agent.Name}' ({scopeKind}).",
                     sanitizedNote: sanitizedNote,
                     status: grant.Status,
                     occurredAt: context.Now,
                     categorySnapshot: entry.Category,
                     siteDomainSnapshot: entry.SiteDomain,
-                    siteOriginSnapshot: grantSiteOrigin ?? entry.SiteOrigin));
+                    siteOriginSnapshot: grantSiteOrigin ?? entry.SiteOrigin,
+                    deviceConnectorId: singleAuditDevice?.ConnectorId,
+                    deviceInstallationId: singleAuditDevice?.InstallationId,
+                    deviceDisplayName: singleAuditDevice?.DisplayName));
 
                 await context.Session.SaveChangesAsync(cancellationToken);
                 return BuildAdminEntryView(context.Session, entry, context.Now);
@@ -2048,7 +2083,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
         DateTimeOffset now)
     {
         var supportingConsumers = consumers.Values
-            .Where(c => c.Descriptor.SupportedKinds.Contains(entry.Kind, StringComparer.Ordinal))
+            .Where(c => ConsumerSupportsEntry(c, entry))
             .Select(c => c.Descriptor.ConsumerKey)
             .OrderBy(k => k, StringComparer.Ordinal)
             .ToArray();
@@ -2129,6 +2164,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
             AllowedPurposes = grant.AllowedPurposes.ToArray(),
             ConsumerKey = grant.ConsumerKey,
             SiteOrigin = grant.SiteOrigin,
+            DeviceBindings = ReadGrantDevices(grant.DeviceBindingsJson),
             Note = grant.Note,
             Status = status,
             ExpiresAt = grant.ExpiresAt,
@@ -2136,6 +2172,96 @@ public sealed partial class KeyVaultService : IKeyVaultService
             UpdatedAt = grant.UpdatedAt,
             RevokedAt = grant.RevokedAt
         };
+    }
+
+    private static bool ConsumerSupportsEntry(IKeyVaultConsumer consumer, KeyVaultEntry entry)
+    {
+        var descriptor = consumer.Descriptor;
+        if (!descriptor.SupportedKinds.Contains(entry.Kind, StringComparer.Ordinal))
+            return false;
+        if (descriptor.SupportedCategories is { Count: > 0 } categories &&
+            !categories.Contains(entry.Category, StringComparer.Ordinal))
+            return false;
+        if (descriptor.SupportedPurposes.Count > 0 &&
+            !entry.AllowedPurposes.Any(purpose => descriptor.SupportedPurposes.Contains(purpose, StringComparer.Ordinal)))
+            return false;
+        return true;
+    }
+
+    private static IReadOnlyList<KeyVaultGrantDeviceView> ResolveGrantDeviceBindings(
+        IDataSession session,
+        Guid agentId,
+        string entryCategory,
+        IReadOnlyList<Guid> connectorIds,
+        IReadOnlyCollection<string?> existingSecrets)
+    {
+        if (connectorIds.Count > KeyVaultContract.MaxDevicesPerGrant)
+            throw Fail.Validation($"At most {KeyVaultContract.MaxDevicesPerGrant} authorized receiver devices are allowed per grant.", "allowed_receiver_connector_ids");
+        if (connectorIds.Count > 0 && entryCategory != KeyVaultEntryCategories.WebsiteAccount)
+            throw Fail.Validation("allowed_receiver_connector_ids is only supported for website_account grants.", "allowed_receiver_connector_ids");
+        if (connectorIds.Count == 0)
+            return Array.Empty<KeyVaultGrantDeviceView>();
+
+        var unique = new List<Guid>(connectorIds.Count);
+        var seen = new HashSet<Guid>();
+        foreach (var id in connectorIds)
+        {
+            if (id == Guid.Empty)
+                throw Fail.Validation("Each authorized receiver connector ID must be a valid UUID.", "allowed_receiver_connector_ids");
+            if (seen.Add(id)) unique.Add(id);
+        }
+
+        var connectors = session.QueryNoTracking<Connector>()
+            .Where(c => unique.Contains(c.Id))
+            .ToDictionary(c => c.Id);
+        var endpoints = session.QueryNoTracking<ReceiverEndpoint>()
+            .Where(e => unique.Contains(e.ConnectorId))
+            .ToDictionary(e => e.ConnectorId);
+
+        var result = new List<KeyVaultGrantDeviceView>(unique.Count);
+        foreach (var cid in unique)
+        {
+            if (!connectors.TryGetValue(cid, out var connector) ||
+                connector.AgentId != agentId ||
+                !connector.IsActive)
+            {
+                throw Fail.Validation("Each authorized receiver device must be an active connector belonging to the granted friend.", "allowed_receiver_connector_ids");
+            }
+
+            if (!endpoints.TryGetValue(cid, out var endpoint) ||
+                endpoint.InstallationId is not { } installationId ||
+                installationId == Guid.Empty)
+            {
+                throw Fail.Validation("Each authorized receiver device must already be paired with an installation identity.", "allowed_receiver_connector_ids");
+            }
+
+            var displayName = KeyVaultSanitizer.SanitizeNote(connector.DisplayName ?? endpoint.DisplayName ?? connector.HarnessName);
+            KeyVaultSanitizer.RejectSecretInMetadata(existingSecrets, noteOrReason: displayName, noteFieldName: "allowed_receiver_connector_ids");
+            if (displayName is { Length: > 100 }) displayName = displayName[..100];
+
+            result.Add(new KeyVaultGrantDeviceView
+            {
+                ConnectorId = cid,
+                InstallationId = installationId,
+                DisplayName = displayName
+            });
+        }
+
+        return result;
+    }
+
+    private static IReadOnlyList<KeyVaultGrantDeviceView> ReadGrantDevices(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return Array.Empty<KeyVaultGrantDeviceView>();
+        try
+        {
+            return JsonSerializer.Deserialize<KeyVaultGrantDeviceView[]>(json, HarnessJson.Options)
+                ?? Array.Empty<KeyVaultGrantDeviceView>();
+        }
+        catch (JsonException)
+        {
+            return Array.Empty<KeyVaultGrantDeviceView>();
+        }
     }
 
     private static KeyVaultUsageRecordView ToUsageView(
@@ -2172,7 +2298,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
             IsActiveSession = status == KeyVaultUsageStatuses.InUse,
             StartedAt = usage.StartedAt,
             CompletedAt = usage.CompletedAt ?? (status == KeyVaultUsageStatuses.Expired ? usage.ExpiresAt : null),
-            ExpiresAt = usage.ExpiresAt
+            ExpiresAt = usage.ExpiresAt,
+            DeviceConnectorId = usage.DeviceConnectorId,
+            DeviceInstallationId = usage.DeviceInstallationId,
+            DeviceDisplayName = usage.DeviceDisplayName
         };
     }
 
@@ -2198,7 +2327,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
         FixedSummary = log.FixedSummary,
         SanitizedNote = log.SanitizedNote,
         Status = log.Status,
-        OccurredAt = log.OccurredAt
+        OccurredAt = log.OccurredAt,
+        DeviceConnectorId = log.DeviceConnectorId,
+        DeviceInstallationId = log.DeviceInstallationId,
+        DeviceDisplayName = log.DeviceDisplayName
     };
 
     private static string EffectiveUsageStatus(KeyVaultUsageLog usage, DateTimeOffset now) =>

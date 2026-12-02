@@ -22,6 +22,7 @@ public sealed record BrowserPreviewStreamHello
     public Guid? BranchId { get; init; }
     public Guid PreviewId { get; init; }
     public IReadOnlyList<string>? Capabilities { get; init; }
+    public int? MaxFrameBytes { get; init; }
     public uint LastFrameSeq { get; init; }
     public BrowserPreviewStreamActual? Actual { get; init; }
 }
@@ -37,6 +38,9 @@ public enum BrowserPreviewFrameAcceptStatus
 
 public sealed class BrowserPreviewPublisherSession : IDisposable
 {
+    internal const int DefaultInputChannelCapacity = 64;
+    private int pendingInputs;
+
     internal BrowserPreviewPublisherSession(
         Guid streamId,
         Guid projectId,
@@ -49,8 +53,10 @@ public sealed class BrowserPreviewPublisherSession : IDisposable
         long generation,
         Guid? workspaceRequestId,
         Guid branchId,
+        int maxPayloadBytes,
         ExecutionPrincipal principal,
-        string welcomeJson)
+        string welcomeJson,
+        int inputChannelCapacity = DefaultInputChannelCapacity)
     {
         StreamId = streamId;
         ProjectId = projectId;
@@ -63,11 +69,18 @@ public sealed class BrowserPreviewPublisherSession : IDisposable
         Generation = generation;
         WorkspaceRequestId = workspaceRequestId;
         BranchId = branchId;
+        MaxPayloadBytes = maxPayloadBytes;
         Principal = principal;
         WelcomeJson = welcomeJson;
-        OutboundControls = Channel.CreateBounded<string>(new BoundedChannelOptions(32)
+        OutboundControls = Channel.CreateBounded<string>(new BoundedChannelOptions(64)
         {
-            FullMode = BoundedChannelFullMode.DropOldest,
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = true,
+            SingleWriter = false
+        });
+        OutboundInputs = Channel.CreateBounded<string>(new BoundedChannelOptions(Math.Max(1, inputChannelCapacity))
+        {
+            FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true,
             SingleWriter = false
         });
@@ -76,6 +89,8 @@ public sealed class BrowserPreviewPublisherSession : IDisposable
     public Guid StreamId { get; }
     public Guid ProjectId { get; }
     public Guid PreviewId { get; }
+    public int MaxPayloadBytes { get; }
+    public int MaxBinaryMessageBytes => BrowserPreviewStreamProtocol.HeaderSize + MaxPayloadBytes;
     internal Guid MembershipId { get; }
     internal Guid ConnectorId { get; }
     internal Guid ActorId { get; }
@@ -87,40 +102,70 @@ public sealed class BrowserPreviewPublisherSession : IDisposable
     internal ExecutionPrincipal Principal { get; }
     public string WelcomeJson { get; }
     public ChannelReader<string> OutboundControlReader => OutboundControls.Reader;
+    public ChannelReader<string> OutboundInputReader => OutboundInputs.Reader;
     internal Channel<string> OutboundControls { get; }
+    internal Channel<string> OutboundInputs { get; }
     public CancellationToken ReplacedToken => replacedCts.Token;
     private readonly CancellationTokenSource replacedCts = new();
+
+    internal bool TryEnqueueInput(string json)
+    {
+        if (!OutboundInputs.Writer.TryWrite(json))
+            return false;
+        Interlocked.Increment(ref pendingInputs);
+        return true;
+    }
+
+    public void OnInputDequeued()
+    {
+        if (Interlocked.Decrement(ref pendingInputs) < 0)
+            Interlocked.Exchange(ref pendingInputs, 0);
+    }
 
     internal void SignalReplaced()
     {
         try { replacedCts.Cancel(); } catch (ObjectDisposedException) { }
         OutboundControls.Writer.TryComplete();
+        OutboundInputs.Writer.TryComplete();
     }
 
     public void Dispose()
     {
         OutboundControls.Writer.TryComplete();
+        OutboundInputs.Writer.TryComplete();
         replacedCts.Dispose();
     }
 }
 
 public sealed class BrowserPreviewDesktopSubscription : IDisposable
 {
-    internal BrowserPreviewDesktopSubscription(Guid subscriberId, Guid projectId, Guid branchId, Guid previewId)
+    internal BrowserPreviewDesktopSubscription(
+        Guid subscriberId,
+        Guid projectId,
+        Guid branchId,
+        Guid previewId,
+        bool supportsInteractive)
     {
         SubscriberId = subscriberId;
         ProjectId = projectId;
         BranchId = branchId;
         PreviewId = previewId;
+        SupportsInteractive = supportsInteractive;
         Frames = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
             SingleWriter = false
         });
-        Controls = Channel.CreateBounded<string>(new BoundedChannelOptions(32)
+        Controls = Channel.CreateBounded<string>(new BoundedChannelOptions(64)
         {
-            FullMode = BoundedChannelFullMode.DropOldest,
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = true,
+            SingleWriter = false
+        });
+        InputAcks = Channel.CreateBounded<string>(new BoundedChannelOptions(64)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true,
             SingleWriter = false
         });
@@ -130,23 +175,28 @@ public sealed class BrowserPreviewDesktopSubscription : IDisposable
     public Guid ProjectId { get; }
     public Guid BranchId { get; }
     public Guid PreviewId { get; }
+    public bool SupportsInteractive { get; }
     public bool IsPaused { get; internal set; }
     public ChannelReader<byte[]> FrameReader => Frames.Reader;
     public ChannelReader<string> ControlReader => Controls.Reader;
+    public ChannelReader<string> InputAckReader => InputAcks.Reader;
     internal Channel<byte[]> Frames { get; }
     internal Channel<string> Controls { get; }
+    internal Channel<string> InputAcks { get; }
 
     internal void Complete(string? finalControlJson = null)
     {
         if (finalControlJson is not null) Controls.Writer.TryWrite(finalControlJson);
         Frames.Writer.TryComplete();
         Controls.Writer.TryComplete();
+        InputAcks.Writer.TryComplete();
     }
 
     public void Dispose()
     {
         Frames.Writer.TryComplete();
         Controls.Writer.TryComplete();
+        InputAcks.Writer.TryComplete();
     }
 }
 
@@ -185,6 +235,7 @@ public sealed partial class BrowserPreviewService
     {
         if (!BrowserPreviewStreamProtocol.TryValidateSettings(settings))
             throw Fail.Validation("Invalid browser preview stream settings.");
+        var now = clock.UtcNow;
         lock (gate)
         {
             if (!frames.TryGetValue(previewId, out var slot) || slot.Closed ||
@@ -193,6 +244,9 @@ public sealed partial class BrowserPreviewService
             if (!slot.StreamCapable)
                 throw new BusinessException(BusinessErrorCodes.UnsupportedCapability,
                     "This browser preview is using legacy snapshots and does not support live stream settings.");
+            if (settings.Quality == BrowserPreviewStreamQuality.Original && !slot.SupportsOriginalQuality)
+                throw new BusinessException(BusinessErrorCodes.UnsupportedCapability,
+                    "Original lossless quality is not supported by this browser preview receiver.");
             var next = new BrowserPreviewStreamSettings
             {
                 Revision = slot.RequestedSettings.Revision + 1,
@@ -201,16 +255,24 @@ public sealed partial class BrowserPreviewService
                 Quality = settings.Quality
             };
             slot.RequestedSettings = next;
-            slot.Publisher?.OutboundControls.Writer.TryWrite(SerializeSettingsMessage(next));
-            BroadcastStateLocked(slot);
-            return BuildStreamStateLocked(slot);
+            _ = SyncPublisherSettingsLocked(slot, now);
+            BroadcastStateLocked(slot, now);
+            return BuildStreamStateLocked(slot, subscriber: null, now);
         }
     }
 
-    public async Task<BrowserPreviewPublisherSession> AttachPublisherAsync(
+    public Task<BrowserPreviewPublisherSession> AttachPublisherAsync(
         Guid projectId,
         ExecutionPrincipal currentPrincipal,
         BrowserPreviewStreamHello hello,
+        CancellationToken cancellationToken = default) =>
+        AttachPublisherAsync(projectId, currentPrincipal, hello, BrowserPreviewPublisherSession.DefaultInputChannelCapacity, cancellationToken);
+
+    internal async Task<BrowserPreviewPublisherSession> AttachPublisherAsync(
+        Guid projectId,
+        ExecutionPrincipal currentPrincipal,
+        BrowserPreviewStreamHello hello,
+        int inputChannelCapacity,
         CancellationToken cancellationToken = default)
     {
         var principal = await authenticator.RevalidateAsync(currentPrincipal, cancellationToken);
@@ -238,29 +300,94 @@ public sealed partial class BrowserPreviewService
                 slot.WorkspaceRequestId != hello.WorkspaceRequestId)
                 throw Stale();
 
+            var caps = (hello.Capabilities ?? [])
+                .Where(item => !string.IsNullOrWhiteSpace(item))
+                .ToHashSet(StringComparer.Ordinal);
+            var supportsControl = caps.Contains(BrowserPreviewStreamProtocol.CapabilityControlV1);
+            var supportsOriginal = caps.Contains(BrowserPreviewStreamProtocol.CapabilityQualityOriginalV1);
+            var supportsLayoutViewport = caps.Contains(BrowserPreviewStreamProtocol.CapabilityLayoutViewportV1);
+            var negotiatedMaxFrameBytes = supportsOriginal
+                ? (hello.MaxFrameBytes is > 0
+                    ? Math.Clamp(hello.MaxFrameBytes.Value, MaxFrameBytes, BrowserPreviewStreamProtocol.MaxLargePayloadBytes)
+                    : BrowserPreviewStreamProtocol.MaxLargePayloadBytes)
+                : MaxFrameBytes;
+
             var streamId = Guid.NewGuid();
             var previousPublisher = slot.Publisher;
             slot.StreamCapable = true;
+            slot.ControlCapable = supportsControl;
+            slot.SupportsOriginalQuality = supportsOriginal;
+            slot.SupportsLayoutViewport = supportsLayoutViewport;
+            slot.NegotiatedMaxFrameBytes = negotiatedMaxFrameBytes;
             slot.ActiveStreamId = streamId;
             slot.LastAliveAt = now;
-            if (hello.Actual is not null && ValidateActual(hello.Actual) && slot.AppliedSettings is null)
+            if (!supportsOriginal && slot.RequestedSettings.Quality == BrowserPreviewStreamQuality.Original)
+            {
+                slot.RequestedSettings = slot.RequestedSettings with
+                {
+                    Revision = slot.RequestedSettings.Revision + 1,
+                    Quality = BrowserPreviewStreamQuality.Sharp
+                };
+            }
+            if (slot.ControlController == BrowserPreviewControllers.User)
+            {
+                slot.ControlRevision++;
+                slot.ControlController = BrowserPreviewControllers.Agent;
+                slot.AppliedControlController = BrowserPreviewControllers.Agent;
+                slot.AppliedControlRevision = slot.ControlRevision;
+                slot.ControlOwnerSubscriberId = null;
+                slot.ControlReason = "publisher_replaced";
+                ResetTakeoverInputTrackingLocked(slot);
+            }
+            else
+            {
+                slot.AppliedControlController = slot.ControlController;
+                slot.AppliedControlRevision = slot.ControlRevision;
+            }
+            if (hello.Actual is not null && ValidateActual(hello.Actual, allowViewport: false) && slot.AppliedSettings is null)
                 slot.AppliedSettings = hello.Actual;
-            slot.View = slot.View with { StreamCapable = true, StreamConnected = true };
+            slot.View = slot.View with { StreamCapable = true, StreamConnected = true, ControlCapable = supportsControl };
+
+            var negotiatedCaps = new List<string>(5)
+            {
+                BrowserPreviewStreamProtocol.CapabilityFrameStreamV1,
+                BrowserPreviewStreamProtocol.CapabilitySettingsV1
+            };
+            if (supportsControl) negotiatedCaps.Add(BrowserPreviewStreamProtocol.CapabilityControlV1);
+            if (supportsOriginal) negotiatedCaps.Add(BrowserPreviewStreamProtocol.CapabilityQualityOriginalV1);
+            if (supportsLayoutViewport) negotiatedCaps.Add(BrowserPreviewStreamProtocol.CapabilityLayoutViewportV1);
 
             var viewerCount = ActiveViewerCountLocked(slot, now);
             slot.LastNotifiedViewerCount = viewerCount;
+
+            var (effectiveSettings, effectiveSettingsMaxBytes, downgradeReason, effectiveMaxBytes) = ComputeEffectiveSettingsLocked(slot, now);
+            slot.DowngradeReason = downgradeReason;
+            slot.EffectiveMaxFrameBytes = effectiveMaxBytes;
+            slot.OutboundSettingsRevision = Math.Max(slot.OutboundSettingsRevision, effectiveSettings.Revision);
+            var welcomeSettings = effectiveSettings with { Revision = slot.OutboundSettingsRevision };
+            slot.LastPushedSettings = new EffectiveSettingsSnapshot(
+                welcomeSettings.Fps, welcomeSettings.Height, welcomeSettings.Quality, effectiveSettingsMaxBytes);
+
             var welcomeJson = JsonSerializer.Serialize(new
             {
                 type = "welcome",
                 stream_id = streamId,
                 viewer_count = viewerCount,
-                settings = slot.RequestedSettings
+                max_frame_bytes = negotiatedMaxFrameBytes,
+                capabilities = negotiatedCaps,
+                settings = welcomeSettings,
+                control = BuildControlStateLocked(slot, subscriberId: null)
             }, HarnessJson.Options);
 
             var publisher = new BrowserPreviewPublisherSession(
                 streamId, projectId, hello.PreviewId, hello.MembershipId, connectorId, actorId, tokenId,
-                hello.ReceiverInstanceId, hello.Generation, hello.WorkspaceRequestId, branchId, principal, welcomeJson);
+                hello.ReceiverInstanceId, hello.Generation, hello.WorkspaceRequestId, branchId,
+                negotiatedMaxFrameBytes, principal, welcomeJson, inputChannelCapacity);
             slot.Publisher = publisher;
+            if (downgradeReason is not null && supportsOriginal && effectiveSettingsMaxBytes is { } capBytes)
+            {
+                publisher.OutboundControls.Writer.TryWrite(SerializeSettingsMessage(welcomeSettings, capBytes));
+            }
             previousPublisher?.SignalReplaced();
             BroadcastStateLocked(slot, now);
             return publisher;
@@ -287,7 +414,9 @@ public sealed partial class BrowserPreviewService
                     slot.ActiveStreamId != publisher.StreamId)
                     return false;
                 slot.LastAliveAt = now;
-                SyncPublisherViewerCountLocked(slot, now);
+                var viewerChanged = SyncPublisherViewerCountLocked(slot, now);
+                var settingsChanged = SyncPublisherSettingsLocked(slot, now);
+                if (viewerChanged || settingsChanged) BroadcastStateLocked(slot, now);
                 return true;
             }
         }
@@ -299,10 +428,10 @@ public sealed partial class BrowserPreviewService
 
     public BrowserPreviewFrameAcceptStatus AcceptPublisherFrame(BrowserPreviewPublisherSession publisher, ReadOnlySpan<byte> packet)
     {
-        if (!BrowserPreviewStreamProtocol.TryParseFrame(packet, out var header, out var payload))
+        if (!BrowserPreviewStreamProtocol.TryParseFrame(packet, publisher.MaxPayloadBytes, out var header, out var payload))
             return BrowserPreviewFrameAcceptStatus.InvalidFormat;
         var mediaType = header.MediaType;
-        if (mediaType is null || !ValidateImageBytes(payload, mediaType, header.Width, header.Height))
+        if (mediaType is null || !ValidateImageBytes(payload, mediaType, header.Width, header.Height, publisher.MaxPayloadBytes))
             return BrowserPreviewFrameAcceptStatus.InvalidImage;
 
         var now = clock.UtcNow;
@@ -322,6 +451,11 @@ public sealed partial class BrowserPreviewService
             slot.FrameType = mediaType;
             slot.FrameBytes = null;
             slot.LastAliveAt = now;
+            if (payload.Length <= MaxFrameBytes)
+            {
+                RecordBoundedFrameLocked(slot, mediaType, payload.ToArray(), header.Width, header.Height);
+            }
+            var settingsChanged = SyncPublisherSettingsLocked(slot, now);
             slot.View = slot.View with
             {
                 Sequence = slot.ReadSequence,
@@ -329,29 +463,31 @@ public sealed partial class BrowserPreviewService
                 Height = header.Height,
                 UpdatedAt = now,
                 StreamCapable = true,
-                StreamConnected = true
+                StreamConnected = true,
+                ControlCapable = slot.ControlCapable
             };
             BroadcastFrameLocked(slot, copy);
-            if (dimensionsChanged) BroadcastStateLocked(slot, now);
+            if (dimensionsChanged || settingsChanged) BroadcastStateLocked(slot, now);
             return BrowserPreviewFrameAcceptStatus.Accepted;
         }
     }
 
     public bool AcceptPublisherApplied(BrowserPreviewPublisherSession publisher, int revision, BrowserPreviewStreamActual actual)
     {
-        if (revision < 0 || !ValidateActual(actual)) return false;
+        if (revision < 0 || actual is null) return false;
         var now = clock.UtcNow;
         lock (gate)
         {
             if (!frames.TryGetValue(publisher.PreviewId, out var slot) || slot.Closed ||
                 slot.ActiveStreamId != publisher.StreamId)
                 return false;
+            if (!ValidateActual(actual, slot.SupportsLayoutViewport)) return false;
             slot.LastAliveAt = now;
             if (revision >= slot.AppliedRevision)
             {
                 slot.AppliedRevision = revision;
                 slot.AppliedSettings = actual;
-                BroadcastStateLocked(slot);
+                BroadcastStateLocked(slot, now);
             }
             return true;
         }
@@ -359,7 +495,46 @@ public sealed partial class BrowserPreviewService
 
     public bool AcceptPublisherStats(BrowserPreviewPublisherSession publisher, BrowserPreviewStreamStats stats)
     {
-        if (!ValidateStats(stats)) return false;
+        if (stats is null) return false;
+        var now = clock.UtcNow;
+        lock (gate)
+        {
+            if (!frames.TryGetValue(publisher.PreviewId, out var slot) || slot.Closed ||
+                slot.ActiveStreamId != publisher.StreamId)
+                return false;
+            if (!ValidateStats(stats, slot.SupportsLayoutViewport)) return false;
+            slot.LastAliveAt = now;
+            slot.LatestStats = stats;
+            var viewerChanged = SyncPublisherViewerCountLocked(slot, now);
+            var settingsChanged = SyncPublisherSettingsLocked(slot, now);
+            if (viewerChanged || settingsChanged) BroadcastStateLocked(slot, now);
+            var interactiveJson = JsonSerializer.Serialize(new { type = "stats", stats }, HarnessJson.Options);
+            string? legacyJson = null;
+            foreach (var sub in slot.Subscribers.Values)
+            {
+                if (sub.SupportsInteractive)
+                {
+                    sub.Controls.Writer.TryWrite(interactiveJson);
+                }
+                else
+                {
+                    legacyJson ??= JsonSerializer.Serialize(new { type = "stats", stats = SanitizeStatsForLegacy(stats) }, HarnessJson.Options);
+                    sub.Controls.Writer.TryWrite(legacyJson);
+                }
+            }
+            return true;
+        }
+    }
+
+    public bool AcceptPublisherControlState(
+        BrowserPreviewPublisherSession publisher,
+        string controller,
+        int revision,
+        bool applied,
+        string? reason)
+    {
+        if (!BrowserPreviewControllers.IsValid(controller) || revision < 0) return false;
+        var safeReason = SanitizeControlCode(reason);
         var now = clock.UtcNow;
         lock (gate)
         {
@@ -367,10 +542,79 @@ public sealed partial class BrowserPreviewService
                 slot.ActiveStreamId != publisher.StreamId)
                 return false;
             slot.LastAliveAt = now;
-            slot.LatestStats = stats;
-            SyncPublisherViewerCountLocked(slot, now);
-            var json = JsonSerializer.Serialize(new { type = "stats", stats }, HarnessJson.Options);
-            BroadcastControlLocked(slot, json);
+            if (revision < slot.AppliedControlRevision || revision > slot.ControlRevision)
+                return true;
+
+            if (!applied)
+            {
+                if (controller == BrowserPreviewControllers.User && slot.ControlController == BrowserPreviewControllers.User)
+                {
+                    ReleaseControlLocked(slot, safeReason ?? "receiver_rejected");
+                }
+                else if (controller == BrowserPreviewControllers.Agent)
+                {
+                    slot.ControlController = BrowserPreviewControllers.Agent;
+                    slot.ControlOwnerSubscriberId = null;
+                    slot.AppliedControlController = BrowserPreviewControllers.Agent;
+                    slot.AppliedControlRevision = revision;
+                    slot.ControlReason = safeReason ?? "receiver_rejected";
+                    ResetTakeoverInputTrackingLocked(slot);
+                }
+            }
+            else
+            {
+                slot.AppliedControlController = controller;
+                slot.AppliedControlRevision = revision;
+                if (controller == BrowserPreviewControllers.Agent && slot.ControlController == BrowserPreviewControllers.User)
+                {
+                    slot.ControlController = BrowserPreviewControllers.Agent;
+                    slot.ControlOwnerSubscriberId = null;
+                    slot.ControlReason = safeReason ?? "receiver_released";
+                    ResetTakeoverInputTrackingLocked(slot);
+                }
+            }
+            BroadcastStateLocked(slot, now);
+            return true;
+        }
+    }
+
+    public bool AcceptPublisherInputAck(BrowserPreviewPublisherSession publisher, BrowserPreviewInputAck ack)
+    {
+        if (ack is null || ack.ControlRevision < 0 || ack.InputSeq < 1) return false;
+        var safeReason = SanitizeControlCode(ack.Reason);
+        var now = clock.UtcNow;
+        lock (gate)
+        {
+            if (!frames.TryGetValue(publisher.PreviewId, out var slot) || slot.Closed ||
+                slot.ActiveStreamId != publisher.StreamId)
+                return false;
+            slot.LastAliveAt = now;
+            if (slot.ControlController == BrowserPreviewControllers.User &&
+                slot.ControlOwnerSubscriberId is { } ownerId &&
+                slot.Subscribers.TryGetValue(ownerId, out var ownerSub) &&
+                ownerSub.SupportsInteractive &&
+                ack.ControlRevision == slot.ControlRevision &&
+                slot.InFlightInputSeq == ack.InputSeq)
+            {
+                var settled = new BrowserPreviewInputAck
+                {
+                    ControlRevision = ack.ControlRevision,
+                    InputSeq = ack.InputSeq,
+                    Accepted = ack.Accepted,
+                    Reason = safeReason
+                };
+                slot.InFlightInputSeq = null;
+                slot.LastCompletedInputAck = settled;
+                slot.NextExpectedInputSeq = checked(ack.InputSeq + 1);
+                ownerSub.InputAcks.Writer.TryWrite(SerializeInputAck(settled.ControlRevision, settled.InputSeq, settled.Accepted, settled.Reason));
+
+                if (!settled.Accepted &&
+                    settled.Reason is "sequence_gap" or "input_pending" or "not_in_control" or "stale_revision")
+                {
+                    ReleaseControlLocked(slot, settled.Reason);
+                    BroadcastStateLocked(slot, now);
+                }
+            }
             return true;
         }
     }
@@ -384,13 +628,16 @@ public sealed partial class BrowserPreviewService
                 slot.ActiveStreamId == publisher.StreamId)
             {
                 slot.LastAliveAt = now;
-                SyncPublisherViewerCountLocked(slot, now);
+                var viewerChanged = SyncPublisherViewerCountLocked(slot, now);
+                var settingsChanged = SyncPublisherSettingsLocked(slot, now);
+                if (viewerChanged || settingsChanged) BroadcastStateLocked(slot, now);
             }
         }
     }
 
     public void DetachPublisher(BrowserPreviewPublisherSession publisher)
     {
+        var now = clock.UtcNow;
         lock (gate)
         {
             if (!frames.TryGetValue(publisher.PreviewId, out var slot) ||
@@ -398,8 +645,24 @@ public sealed partial class BrowserPreviewService
                 return;
             slot.ActiveStreamId = null;
             slot.Publisher = null;
+            slot.LastPushedSettings = null;
+            slot.DowngradeReason = null;
+            slot.EffectiveMaxFrameBytes = null;
+            slot.BoundedFrameWaiter?.TrySetResult(false);
+            slot.BoundedFrameWaiter = null;
+            if (slot.ControlController == BrowserPreviewControllers.User)
+            {
+                slot.ControlRevision++;
+                slot.ControlController = BrowserPreviewControllers.Agent;
+                slot.AppliedControlController = BrowserPreviewControllers.Agent;
+                slot.AppliedControlRevision = slot.ControlRevision;
+                slot.ControlOwnerSubscriberId = null;
+                slot.ControlReason = "publisher_disconnected";
+                ResetTakeoverInputTrackingLocked(slot);
+            }
             slot.View = slot.View with { StreamConnected = false };
-            if (!slot.Closed) BroadcastStateLocked(slot);
+            CancelPendingBrowserLoginsLocked(publisher.PreviewId, "publisher_disconnected");
+            if (!slot.Closed) BroadcastStateLocked(slot, now);
         }
     }
 
@@ -407,6 +670,14 @@ public sealed partial class BrowserPreviewService
         Guid projectId,
         Guid branchId,
         Guid previewId,
+        CancellationToken cancellationToken = default) =>
+        await SubscribeDesktopAsync(projectId, branchId, previewId, supportsInteractive: false, cancellationToken);
+
+    public async Task<BrowserPreviewDesktopSubscription> SubscribeDesktopAsync(
+        Guid projectId,
+        Guid branchId,
+        Guid previewId,
+        bool supportsInteractive,
         CancellationToken cancellationToken = default)
     {
         if (!accessor.Current.IsAdmin) throw Fail.Forbidden("Only the desktop user may subscribe to browser previews.");
@@ -429,18 +700,29 @@ public sealed partial class BrowserPreviewService
             if (!frames.TryGetValue(previewId, out var current) || current.Closed ||
                 current.ProjectId != projectId || current.View.BranchId != branchId || current.View.Kind != "browser")
                 throw Fail.NotFound("Browser preview");
-            var sub = new BrowserPreviewDesktopSubscription(Guid.NewGuid(), projectId, branchId, previewId);
+            var sub = new BrowserPreviewDesktopSubscription(Guid.NewGuid(), projectId, branchId, previewId, supportsInteractive);
             current.Subscribers[sub.SubscriberId] = sub;
             var changed = SyncPublisherViewerCountLocked(current, now);
-            var stateJson = SerializeStateMessageLocked(current, now);
-            sub.Controls.Writer.TryWrite(stateJson);
+            var settingsChanged = SyncPublisherSettingsLocked(current, now);
+            sub.Controls.Writer.TryWrite(SerializeStateMessageLocked(current, sub, now));
             var initialPacket = EnsureLatestPacketLocked(current);
-            if (initialPacket is not null) sub.Frames.Writer.TryWrite(initialPacket);
-            if (changed && current.Subscribers.Count > 1)
+            if (initialPacket is not null)
+            {
+                if (sub.SupportsInteractive || initialPacket.Length <= BrowserPreviewStreamProtocol.MaxBinaryMessageBytes)
+                {
+                    sub.Frames.Writer.TryWrite(initialPacket);
+                }
+                else if (BuildBoundedFallbackPacketLocked(current) is { } boundedInitial)
+                {
+                    sub.Frames.Writer.TryWrite(boundedInitial);
+                }
+            }
+            if ((changed || settingsChanged) && current.Subscribers.Count > 1)
             {
                 foreach (var other in current.Subscribers.Values)
                 {
-                    if (other.SubscriberId != sub.SubscriberId) other.Controls.Writer.TryWrite(stateJson);
+                    if (other.SubscriberId != sub.SubscriberId)
+                        other.Controls.Writer.TryWrite(SerializeStateMessageLocked(current, other, now));
                 }
             }
             return sub;
@@ -457,15 +739,188 @@ public sealed partial class BrowserPreviewService
                 return;
             if (subscription.IsPaused == paused) return;
             subscription.IsPaused = paused;
-            if (SyncPublisherViewerCountLocked(slot, now))
+            var viewerChanged = SyncPublisherViewerCountLocked(slot, now);
+            var settingsChanged = SyncPublisherSettingsLocked(slot, now);
+            if (viewerChanged || settingsChanged)
             {
                 BroadcastStateLocked(slot, now);
             }
             if (!paused)
             {
                 var latest = EnsureLatestPacketLocked(slot);
-                if (latest is not null) subscription.Frames.Writer.TryWrite(latest);
+                if (latest is not null &&
+                    (subscription.SupportsInteractive || latest.Length <= BrowserPreviewStreamProtocol.MaxBinaryMessageBytes))
+                    subscription.Frames.Writer.TryWrite(latest);
             }
+        }
+    }
+
+    public void NotifySubscriberError(BrowserPreviewDesktopSubscription subscription, string code, string message)
+    {
+        if (!subscription.SupportsInteractive) return;
+        var errorJson = JsonSerializer.Serialize(new
+        {
+            type = "error",
+            code,
+            message
+        }, HarnessJson.Options);
+        subscription.Controls.Writer.TryWrite(errorJson);
+    }
+
+    public void RequestControl(BrowserPreviewDesktopSubscription subscription, string action)
+    {
+        if (!subscription.SupportsInteractive)
+        {
+            subscription.Controls.Writer.TryWrite(SerializeControlRejected("unsupported_capability", new BrowserPreviewControlState()));
+            return;
+        }
+        if (!BrowserPreviewControlActions.IsValid(action)) return;
+
+        var now = clock.UtcNow;
+        lock (gate)
+        {
+            if (!frames.TryGetValue(subscription.PreviewId, out var slot) || slot.Closed ||
+                slot.ProjectId != subscription.ProjectId || slot.View.BranchId != subscription.BranchId ||
+                slot.View.Kind != "browser" || !slot.Subscribers.ContainsKey(subscription.SubscriberId))
+                return;
+
+            if (!slot.ControlCapable)
+            {
+                subscription.Controls.Writer.TryWrite(SerializeControlRejected("unsupported_capability", BuildControlStateLocked(slot, subscription.SubscriberId)));
+                return;
+            }
+            if (slot.Publisher is null)
+            {
+                subscription.Controls.Writer.TryWrite(SerializeControlRejected("publisher_disconnected", BuildControlStateLocked(slot, subscription.SubscriberId)));
+                return;
+            }
+
+            if (action == BrowserPreviewControlActions.Acquire)
+            {
+                if (slot.ControlController == BrowserPreviewControllers.User)
+                {
+                    if (slot.ControlOwnerSubscriberId == subscription.SubscriberId)
+                    {
+                        subscription.Controls.Writer.TryWrite(SerializeStateMessageLocked(slot, subscription, now));
+                        return;
+                    }
+                    subscription.Controls.Writer.TryWrite(SerializeControlRejected("already_controlled", BuildControlStateLocked(slot, subscription.SubscriberId)));
+                    return;
+                }
+
+                slot.ControlRevision++;
+                slot.ControlController = BrowserPreviewControllers.User;
+                slot.ControlOwnerSubscriberId = subscription.SubscriberId;
+                slot.ControlReason = "user_takeover";
+                ResetTakeoverInputTrackingLocked(slot);
+                if (!slot.Publisher.OutboundControls.Writer.TryWrite(
+                    SerializeControlCommand(slot.ControlController, slot.ControlRevision, slot.ControlReason)))
+                {
+                    slot.ControlController = BrowserPreviewControllers.Agent;
+                    slot.ControlOwnerSubscriberId = null;
+                    slot.ControlReason = "throttled";
+                    subscription.Controls.Writer.TryWrite(SerializeControlRejected("throttled", BuildControlStateLocked(slot, subscription.SubscriberId)));
+                }
+                BroadcastStateLocked(slot, now);
+            }
+            else
+            {
+                if (slot.ControlController != BrowserPreviewControllers.User)
+                {
+                    subscription.Controls.Writer.TryWrite(SerializeStateMessageLocked(slot, subscription, now));
+                    return;
+                }
+                if (slot.ControlOwnerSubscriberId != subscription.SubscriberId)
+                {
+                    subscription.Controls.Writer.TryWrite(SerializeControlRejected("not_controller", BuildControlStateLocked(slot, subscription.SubscriberId)));
+                    return;
+                }
+
+                ReleaseControlLocked(slot, "user_released");
+                BroadcastStateLocked(slot, now);
+            }
+        }
+    }
+
+    public void ForwardDesktopInput(BrowserPreviewDesktopSubscription subscription, BrowserPreviewInputCommand? input)
+    {
+        if (!subscription.SupportsInteractive || !BrowserPreviewStreamProtocol.TryValidateInput(input))
+        {
+            if (input is { InputSeq: >= 1 })
+                subscription.InputAcks.Writer.TryWrite(SerializeInputAck(Math.Max(0, input.ControlRevision), input.InputSeq, accepted: false, "invalid_input"));
+            return;
+        }
+
+        var now = clock.UtcNow;
+        lock (gate)
+        {
+            if (!frames.TryGetValue(subscription.PreviewId, out var slot) || slot.Closed ||
+                slot.ProjectId != subscription.ProjectId || slot.View.BranchId != subscription.BranchId ||
+                slot.View.Kind != "browser" || !slot.Subscribers.ContainsKey(subscription.SubscriberId))
+                return;
+
+            if (!slot.ControlCapable)
+            {
+                subscription.InputAcks.Writer.TryWrite(SerializeInputAck(input.ControlRevision, input.InputSeq, accepted: false, "unsupported_capability"));
+                return;
+            }
+            if (slot.Publisher is null)
+            {
+                subscription.InputAcks.Writer.TryWrite(SerializeInputAck(input.ControlRevision, input.InputSeq, accepted: false, "publisher_disconnected"));
+                return;
+            }
+            if (slot.ControlController != BrowserPreviewControllers.User ||
+                slot.ControlOwnerSubscriberId != subscription.SubscriberId)
+            {
+                subscription.InputAcks.Writer.TryWrite(SerializeInputAck(input.ControlRevision, input.InputSeq, accepted: false, "not_in_control"));
+                return;
+            }
+            if (input.ControlRevision != slot.ControlRevision)
+            {
+                var reason = input.ControlRevision < slot.ControlRevision ? "stale_revision" : "invalid_input";
+                subscription.InputAcks.Writer.TryWrite(SerializeInputAck(input.ControlRevision, input.InputSeq, accepted: false, reason));
+                return;
+            }
+            if (slot.AppliedControlController != BrowserPreviewControllers.User ||
+                slot.AppliedControlRevision != slot.ControlRevision)
+            {
+                subscription.InputAcks.Writer.TryWrite(SerializeInputAck(input.ControlRevision, input.InputSeq, accepted: false, "control_pending"));
+                return;
+            }
+
+            if (slot.InFlightInputSeq is null &&
+                slot.LastCompletedInputAck is { } lastAck &&
+                lastAck.ControlRevision == slot.ControlRevision &&
+                input.InputSeq == lastAck.InputSeq)
+            {
+                subscription.InputAcks.Writer.TryWrite(SerializeInputAck(lastAck.ControlRevision, lastAck.InputSeq, lastAck.Accepted, lastAck.Reason));
+                return;
+            }
+            if (slot.InFlightInputSeq is not null)
+            {
+                subscription.InputAcks.Writer.TryWrite(SerializeInputAck(input.ControlRevision, input.InputSeq, accepted: false, "input_pending"));
+                ReleaseControlLocked(slot, "input_pending");
+                BroadcastStateLocked(slot, now);
+                return;
+            }
+            if (input.InputSeq != slot.NextExpectedInputSeq)
+            {
+                subscription.InputAcks.Writer.TryWrite(SerializeInputAck(input.ControlRevision, input.InputSeq, accepted: false, "sequence_gap"));
+                ReleaseControlLocked(slot, "sequence_gap");
+                BroadcastStateLocked(slot, now);
+                return;
+            }
+
+            var json = SerializeInputMessage(input);
+            if (!slot.Publisher.TryEnqueueInput(json))
+            {
+                subscription.InputAcks.Writer.TryWrite(SerializeInputAck(input.ControlRevision, input.InputSeq, accepted: false, "throttled"));
+                ReleaseControlLocked(slot, "throttled");
+                BroadcastStateLocked(slot, now);
+                return;
+            }
+
+            slot.InFlightInputSeq = input.InputSeq;
         }
     }
 
@@ -493,8 +948,17 @@ public sealed partial class BrowserPreviewService
             if (!frames.TryGetValue(subscription.PreviewId, out var slot) ||
                 !slot.Subscribers.Remove(subscription.SubscriberId))
                 return;
-            SyncPublisherViewerCountLocked(slot, now);
-            if (!slot.Closed && slot.Subscribers.Count > 0) BroadcastStateLocked(slot, now);
+            var released = false;
+            if (slot.ControlController == BrowserPreviewControllers.User &&
+                slot.ControlOwnerSubscriberId == subscription.SubscriberId)
+            {
+                ReleaseControlLocked(slot, "subscriber_disconnected");
+                released = true;
+            }
+            var viewerChanged = SyncPublisherViewerCountLocked(slot, now);
+            var settingsChanged = SyncPublisherSettingsLocked(slot, now);
+            if (!slot.Closed && slot.Subscribers.Count > 0 && (released || viewerChanged || settingsChanged))
+                BroadcastStateLocked(slot, now);
         }
     }
 
@@ -530,25 +994,117 @@ public sealed partial class BrowserPreviewService
     {
         if (hello is null || hello.Type != "hello" || hello.Protocol != BrowserPreviewStreamProtocol.ProtocolVersion ||
             hello.PreviewId == Guid.Empty || hello.MembershipId == Guid.Empty || hello.ReceiverInstanceId == Guid.Empty ||
-            hello.Generation < 0 || hello.BranchId == Guid.Empty || hello.WorkspaceRequestId == Guid.Empty)
+            hello.Generation < 0 || hello.BranchId == Guid.Empty || hello.WorkspaceRequestId == Guid.Empty ||
+            hello.MaxFrameBytes is <= 0)
             throw Fail.Validation("Invalid browser preview stream hello.");
-        if (hello.Actual is not null && !ValidateActual(hello.Actual))
+        if (hello.Actual is not null && !ValidateActual(hello.Actual, allowViewport: false))
             throw Fail.Validation("Invalid initial browser preview stream settings.");
     }
 
-    private static bool ValidateActual(BrowserPreviewStreamActual actual) =>
+    private static bool ValidateActual(BrowserPreviewStreamActual actual, bool allowViewport) =>
         double.IsFinite(actual.Fps) && actual.Fps is >= 0 and <= 120 &&
         actual.Width is >= 1 and <= BrowserPreviewStreamProtocol.MaxWidth &&
         actual.Height is >= 1 and <= BrowserPreviewStreamProtocol.MaxHeight &&
-        BrowserPreviewStreamQuality.IsValid(actual.Quality);
+        BrowserPreviewStreamQuality.IsValid(actual.Quality) &&
+        BrowserPreviewStreamProtocol.IsValidEncoding(actual.Encoding) &&
+        (actual.Viewport is null || (allowViewport && BrowserPreviewStreamProtocol.TryValidateViewport(actual.Viewport)));
 
-    private static bool ValidateStats(BrowserPreviewStreamStats stats) =>
+    private static bool ValidateStats(BrowserPreviewStreamStats stats, bool allowViewport) =>
         double.IsFinite(stats.ActualFps) && stats.ActualFps is >= 0 and <= 120 &&
         stats.Width is >= 0 and <= BrowserPreviewStreamProtocol.MaxWidth &&
         stats.Height is >= 0 and <= BrowserPreviewStreamProtocol.MaxHeight &&
         BrowserPreviewStreamQuality.IsValid(stats.Quality) &&
+        BrowserPreviewStreamProtocol.IsValidEncoding(stats.Encoding) &&
+        (stats.Viewport is null || (allowViewport && BrowserPreviewStreamProtocol.TryValidateViewport(stats.Viewport))) &&
         stats.JpegQuality is >= 0 and <= 100 &&
         stats.Dropped >= 0 && stats.BufferedBytes >= 0;
+
+    private static bool HasLegacyViewerLocked(PreviewSlot slot, DateTimeOffset now)
+    {
+        if (slot.LegacyObserverUntil is { } until && until <= now)
+            slot.LegacyObserverUntil = null;
+        return slot.Subscribers.Values.Any(sub => !sub.SupportsInteractive) || slot.LegacyObserverUntil is not null;
+    }
+
+    private static (BrowserPreviewStreamSettings Settings, int? MaxFrameBytes, string? DowngradeReason, int? EffectiveMaxBytes) ComputeEffectiveSettingsLocked(
+        PreviewSlot slot,
+        DateTimeOffset now)
+    {
+        var requested = slot.RequestedSettings;
+        var hasLegacy = HasLegacyViewerLocked(slot, now);
+        if (!slot.SupportsOriginalQuality)
+        {
+            var safeQuality = requested.Quality == BrowserPreviewStreamQuality.Original
+                ? BrowserPreviewStreamQuality.Sharp
+                : requested.Quality;
+            return (requested with { Quality = safeQuality }, null, null, null);
+        }
+
+        var maxBytes = hasLegacy ? BrowserPreviewStreamProtocol.MaxPayloadBytes : slot.NegotiatedMaxFrameBytes;
+        if (requested.Quality == BrowserPreviewStreamQuality.Original && hasLegacy)
+        {
+            var downgraded = requested with { Quality = BrowserPreviewStreamQuality.Sharp };
+            return (downgraded, BrowserPreviewStreamProtocol.MaxPayloadBytes, "legacy_viewer", BrowserPreviewStreamProtocol.MaxPayloadBytes);
+        }
+
+        return (requested, maxBytes, null, maxBytes);
+    }
+
+    private static bool SyncPublisherSettingsLocked(PreviewSlot slot, DateTimeOffset now)
+    {
+        var (effective, maxFrameBytes, downgradeReason, effectiveMaxBytes) = ComputeEffectiveSettingsLocked(slot, now);
+        var metaChanged = !string.Equals(slot.DowngradeReason, downgradeReason, StringComparison.Ordinal) ||
+            slot.EffectiveMaxFrameBytes != effectiveMaxBytes;
+        slot.DowngradeReason = downgradeReason;
+        slot.EffectiveMaxFrameBytes = effectiveMaxBytes;
+
+        var snapshot = new EffectiveSettingsSnapshot(effective.Fps, effective.Height, effective.Quality, maxFrameBytes);
+        if (slot.Publisher is null) return metaChanged;
+        if (slot.LastPushedSettings == snapshot) return metaChanged;
+
+        slot.LastPushedSettings = snapshot;
+        slot.OutboundSettingsRevision = Math.Max(slot.OutboundSettingsRevision + 1, effective.Revision);
+        var outbound = effective with { Revision = slot.OutboundSettingsRevision };
+        slot.Publisher.OutboundControls.Writer.TryWrite(SerializeSettingsMessage(outbound, maxFrameBytes));
+        return true;
+    }
+
+    private static void RecordBoundedFrameLocked(PreviewSlot slot, string mediaType, byte[] frameBytes, int width, int height)
+    {
+        if (frameBytes.Length == 0 || frameBytes.Length > MaxFrameBytes) return;
+        slot.LastBoundedFrameType = mediaType;
+        slot.LastBoundedFrameBytes = frameBytes;
+        slot.LastBoundedWidth = width;
+        slot.LastBoundedHeight = height;
+        var waiter = slot.BoundedFrameWaiter;
+        slot.BoundedFrameWaiter = null;
+        waiter?.TrySetResult(true);
+    }
+
+    private static byte[]? BuildBoundedFallbackPacketLocked(PreviewSlot slot)
+    {
+        if (slot.LastBoundedFrameBytes is not { Length: > 0 and <= MaxFrameBytes } bytes) return null;
+        var encoding = BrowserPreviewStreamProtocol.EncodingForMediaType(slot.LastBoundedFrameType);
+        if (encoding == 0 || slot.LastBoundedWidth <= 0 || slot.LastBoundedHeight <= 0) return null;
+        return BrowserPreviewStreamProtocol.BuildPacket(
+            new BrowserPreviewFrameHeader(
+                BrowserPreviewStreamProtocol.ProtocolVersion,
+                encoding,
+                BrowserPreviewStreamProtocol.FlagActionKeyframe,
+                0,
+                slot.LastAcceptedFrameSeq,
+                0,
+                (ushort)slot.LastBoundedWidth,
+                (ushort)slot.LastBoundedHeight),
+            bytes);
+    }
+
+    private static void ResetTakeoverInputTrackingLocked(PreviewSlot slot)
+    {
+        slot.NextExpectedInputSeq = 1;
+        slot.InFlightInputSeq = null;
+        slot.LastCompletedInputAck = null;
+    }
 
     private static int ActiveViewerCountLocked(PreviewSlot slot, DateTimeOffset now)
     {
@@ -574,34 +1130,185 @@ public sealed partial class BrowserPreviewService
         slot.Publisher.OutboundControls.Writer.TryWrite(json);
     }
 
-    private static string SerializeSettingsMessage(BrowserPreviewStreamSettings settings) =>
-        JsonSerializer.Serialize(new
+    private static string SerializeSettingsMessage(BrowserPreviewStreamSettings settings, int? maxFrameBytes = null) =>
+        JsonSerializer.Serialize(new OutboundSettingsEnvelope
         {
-            type = "settings",
-            revision = settings.Revision,
-            fps = settings.Fps,
-            height = settings.Height,
-            quality = settings.Quality
+            Type = "settings",
+            Revision = settings.Revision,
+            Fps = settings.Fps,
+            Height = settings.Height,
+            Quality = settings.Quality,
+            MaxFrameBytes = maxFrameBytes
         }, HarnessJson.Options);
 
-    private BrowserPreviewStreamState BuildStreamStateLocked(PreviewSlot slot, DateTimeOffset? now = null) => new()
+    private sealed record OutboundSettingsEnvelope
     {
-        Capable = slot.StreamCapable,
-        Connected = slot.Publisher is not null,
-        ViewerCount = ActiveViewerCountLocked(slot, now ?? clock.UtcNow),
-        Requested = slot.RequestedSettings,
-        Applied = slot.AppliedSettings,
-        AppliedRevision = slot.AppliedRevision,
-        Stats = slot.LatestStats
+        public required string Type { get; init; }
+        public int Revision { get; init; }
+        public int Fps { get; init; }
+        public int Height { get; init; }
+        public required string Quality { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public int? MaxFrameBytes { get; init; }
+    }
+
+    private static string SerializeControlCommand(string controller, int revision, string? reason) =>
+        JsonSerializer.Serialize(new
+        {
+            type = "control",
+            controller,
+            revision,
+            reason
+        }, HarnessJson.Options);
+
+    private static string SerializeControlRejected(string reason, BrowserPreviewControlState control) =>
+        JsonSerializer.Serialize(new
+        {
+            type = "control_rejected",
+            reason,
+            control
+        }, HarnessJson.Options);
+
+    private static string SerializeInputMessage(BrowserPreviewInputCommand input) =>
+        JsonSerializer.Serialize(new
+        {
+            type = "input",
+            control_revision = input.ControlRevision,
+            input_seq = input.InputSeq,
+            @event = input.Event,
+            x = input.X,
+            y = input.Y,
+            viewport_width = input.ViewportWidth,
+            viewport_height = input.ViewportHeight,
+            button = input.Button,
+            click_count = input.ClickCount,
+            delta_x = input.DeltaX,
+            delta_y = input.DeltaY,
+            key = input.Key,
+            code = input.Code,
+            repeat = input.Repeat,
+            modifiers = input.Modifiers,
+            text = input.Text
+        }, HarnessJson.Options);
+
+    private static string SerializeInputAck(int controlRevision, long inputSeq, bool accepted, string? reason) =>
+        JsonSerializer.Serialize(new
+        {
+            type = "input_ack",
+            control_revision = controlRevision,
+            input_seq = inputSeq,
+            accepted,
+            reason
+        }, HarnessJson.Options);
+
+    private static string? SanitizeControlCode(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var trimmed = value.Trim();
+        return trimmed.Length <= 64 && !trimmed.Any(char.IsControl) ? trimmed : null;
+    }
+
+    private static void ReleaseControlLocked(PreviewSlot slot, string reason)
+    {
+        slot.ControlRevision++;
+        slot.ControlController = BrowserPreviewControllers.Agent;
+        slot.ControlOwnerSubscriberId = null;
+        slot.ControlReason = reason;
+        ResetTakeoverInputTrackingLocked(slot);
+        if (slot.Publisher is { } publisher)
+        {
+            publisher.OutboundControls.Writer.TryWrite(
+                SerializeControlCommand(BrowserPreviewControllers.Agent, slot.ControlRevision, reason));
+        }
+        else
+        {
+            slot.AppliedControlController = BrowserPreviewControllers.Agent;
+            slot.AppliedControlRevision = slot.ControlRevision;
+        }
+    }
+
+    private static BrowserPreviewControlState BuildControlStateLocked(PreviewSlot slot, Guid? subscriberId) => new()
+    {
+        Controller = slot.ControlController,
+        AppliedController = slot.AppliedControlController,
+        Revision = slot.ControlRevision,
+        AppliedRevision = slot.AppliedControlRevision,
+        OwnedBySelf = subscriberId is { } id && slot.ControlController == BrowserPreviewControllers.User && slot.ControlOwnerSubscriberId == id,
+        Reason = slot.ControlReason
     };
 
-    private string SerializeStateMessageLocked(PreviewSlot slot, DateTimeOffset? now = null) =>
-        JsonSerializer.Serialize(new
+    private static BrowserPreviewStreamStats SanitizeStatsForLegacy(BrowserPreviewStreamStats stats) => stats with
+    {
+        Quality = stats.Quality == BrowserPreviewStreamQuality.Original ? BrowserPreviewStreamQuality.Sharp : stats.Quality,
+        Encoding = null,
+        Viewport = null
+    };
+
+    private static BrowserPreviewStreamActual? SanitizeActualForLegacy(BrowserPreviewStreamActual? actual) => actual is null ? null : actual with
+    {
+        Quality = actual.Quality == BrowserPreviewStreamQuality.Original ? BrowserPreviewStreamQuality.Sharp : actual.Quality,
+        Encoding = null,
+        Viewport = null
+    };
+
+    private BrowserPreviewStreamState BuildStreamStateLocked(
+        PreviewSlot slot,
+        BrowserPreviewDesktopSubscription? subscriber = null,
+        DateTimeOffset? now = null)
+    {
+        var interactive = subscriber is null || subscriber.SupportsInteractive;
+        if (!interactive)
+        {
+            return new BrowserPreviewStreamState
+            {
+                Capable = slot.StreamCapable,
+                Connected = slot.Publisher is not null,
+                ViewerCount = ActiveViewerCountLocked(slot, now ?? clock.UtcNow),
+                Requested = slot.RequestedSettings.Quality == BrowserPreviewStreamQuality.Original
+                    ? slot.RequestedSettings with { Quality = BrowserPreviewStreamQuality.Sharp }
+                    : slot.RequestedSettings,
+                Applied = SanitizeActualForLegacy(slot.AppliedSettings),
+                AppliedRevision = slot.AppliedRevision,
+                Stats = slot.LatestStats is { } legacyStats ? SanitizeStatsForLegacy(legacyStats) : null
+            };
+        }
+
+        return new BrowserPreviewStreamState
+        {
+            Capable = slot.StreamCapable,
+            Connected = slot.Publisher is not null,
+            ViewerCount = ActiveViewerCountLocked(slot, now ?? clock.UtcNow),
+            Requested = slot.RequestedSettings,
+            Applied = slot.AppliedSettings,
+            AppliedRevision = slot.AppliedRevision,
+            Stats = slot.LatestStats,
+            ControlCapable = slot.ControlCapable,
+            MaxFrameBytes = slot.NegotiatedMaxFrameBytes,
+            SupportedQualities = slot.SupportsOriginalQuality
+                ? BrowserPreviewStreamProtocol.InteractiveQualities
+                : BrowserPreviewStreamProtocol.LegacyQualities,
+            Control = BuildControlStateLocked(slot, subscriber?.SubscriberId),
+            DowngradeReason = slot.DowngradeReason,
+            EffectiveMaxFrameBytes = slot.EffectiveMaxFrameBytes
+        };
+    }
+
+    private string SerializeStateMessageLocked(
+        PreviewSlot slot,
+        BrowserPreviewDesktopSubscription? subscriber,
+        DateTimeOffset? now = null)
+    {
+        var interactive = subscriber is null || subscriber.SupportsInteractive;
+        var preview = interactive
+            ? slot.View
+            : slot.View with { SiteOrigin = null, ControlCapable = false };
+        return JsonSerializer.Serialize(new
         {
             type = "state",
-            preview = slot.View,
-            stream = BuildStreamStateLocked(slot, now)
+            preview,
+            stream = BuildStreamStateLocked(slot, subscriber, now)
         }, HarnessJson.Options);
+    }
 
     private static byte[]? EnsureLatestPacketLocked(PreviewSlot slot)
     {
@@ -626,24 +1333,26 @@ public sealed partial class BrowserPreviewService
     private void BroadcastStateLocked(PreviewSlot slot, DateTimeOffset? now = null)
     {
         if (slot.Subscribers.Count == 0) return;
-        BroadcastControlLocked(slot, SerializeStateMessageLocked(slot, now));
-    }
-
-    private static void BroadcastControlLocked(PreviewSlot slot, string json)
-    {
-        foreach (var sub in slot.Subscribers.Values) sub.Controls.Writer.TryWrite(json);
+        foreach (var sub in slot.Subscribers.Values)
+            sub.Controls.Writer.TryWrite(SerializeStateMessageLocked(slot, sub, now));
     }
 
     private static void BroadcastFrameLocked(PreviewSlot slot, byte[] packet)
     {
         foreach (var sub in slot.Subscribers.Values)
         {
-            if (!sub.IsPaused) sub.Frames.Writer.TryWrite(packet);
+            if (sub.IsPaused) continue;
+            if (!sub.SupportsInteractive && packet.Length > BrowserPreviewStreamProtocol.MaxBinaryMessageBytes) continue;
+            sub.Frames.Writer.TryWrite(packet);
         }
     }
 
-    private static void CloseStreamParticipantsLocked(PreviewSlot slot)
+    private void CloseStreamParticipantsLocked(PreviewSlot slot)
     {
+        CancelPendingBrowserLoginsLocked(slot.View.PreviewId, "preview_closed");
+        if (slot.ControlController == BrowserPreviewControllers.User)
+            ReleaseControlLocked(slot, "preview_closed");
+
         var publisher = slot.Publisher;
         slot.Publisher = null;
         slot.ActiveStreamId = null;

@@ -405,6 +405,10 @@ public sealed record ConnectorView
 
     [JsonPropertyName("receiver_device_fingerprint")]
     public string? ReceiverDeviceFingerprint { get; init; }
+
+    [JsonPropertyName("receiver_installation_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ReceiverInstallationId { get; init; }
 }
 
 /// <summary>

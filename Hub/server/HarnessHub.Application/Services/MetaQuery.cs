@@ -46,6 +46,7 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverWorkspaceResources = true,
                 ReceiverBrowserPreviews = true,
                 ReceiverBrowserPreviewStream = true,
+                ReceiverBrowserInteractive = true,
                 ReceiverWebDrafts = true,
                 TaskConversations = false,
                 DelegationRetired = true,
@@ -118,7 +119,8 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverMessageAttachments = true,
                 ReceiverDisplayMetadata = true,
                 KeyVault = true,
-                KeyVaultWebsiteAccounts = true
+                KeyVaultWebsiteAccounts = true,
+                KeyVaultDeviceBindings = true
             },
             Limits = new MetaLimits
             {

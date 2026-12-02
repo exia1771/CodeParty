@@ -78,6 +78,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { ReceiverBrowserPreviews = false, ReceiverWebDrafts = false } };
                 if (context.Request.Headers[DesktopProtocol.BrowserPreviewStreamHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { ReceiverBrowserPreviewStream = false } };
+                if (context.Request.Headers[DesktopProtocol.BrowserPreviewInteractiveHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { ReceiverBrowserInteractive = false } };
                 if (context.Request.Headers[DesktopProtocol.UnifiedExtensionsHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { UnifiedExtensions = false, MessageExtensionMentions = false } };
                 if (context.Request.Headers[DesktopProtocol.ToolHelpHeader] != DesktopProtocol.Version)
@@ -90,6 +92,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { KeyVault = false } };
                 if (context.Request.Headers[DesktopProtocol.KeyVaultWebsiteAccountsHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { KeyVaultWebsiteAccounts = false } };
+                if (context.Request.Headers[DesktopProtocol.KeyVaultDeviceBindingsHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { KeyVaultDeviceBindings = false } };
                 return ApiResults.Data(context, view);
             });
 
@@ -147,6 +151,17 @@ public static class EndpointRouteBuilderExtensions
                     ?? throw Fail.Validation("The Key Vault revocation payload is required.");
                 return ApiResults.Command(context, await vault.RevokeOwnPendingEntryAsync(entryId, command, options, context.RequestAborted));
             }));
+
+        api.MapPost("/projects/{projectId:guid}/key-vault/browser-login",
+            (Guid projectId, HarnessHub.Application.KeyVault.KeyVaultService vault, HttpContext context) =>
+                ApiResults.RunAsync(context, async () =>
+                {
+                    RequestBodyLimit.Apply(context, BusinessLimits.CommandBodyBytes);
+                    var request = await JsonSerializer.DeserializeAsync<BrowserLoginRequest>(
+                        context.Request.Body, HarnessJson.Options, context.RequestAborted)
+                        ?? throw Fail.Validation("The browser login payload is required.");
+                    return ApiResults.Data(context, await vault.ExecuteBrowserLoginAsync(projectId, request, context.RequestAborted));
+                }));
 
         api.MapPost("/receiver-costs/sync",
             (IReceiverCostService costs, HttpContext context) => ApiResults.RunAsync(context, async () =>
@@ -281,6 +296,12 @@ public static class EndpointRouteBuilderExtensions
         api.MapGet("/projects/{projectId:guid}/browser-previews/stream",
             (Guid projectId, BrowserPreviewService previews, HttpContext context) =>
                 BrowserPreviewWebSockets.HandleReceiverAsync(projectId, context, previews));
+
+        api.MapGet("/projects/{projectId:guid}/browser-sites",
+            (Guid projectId, Guid membership_id, Guid receiver_instance_id, Guid? branch_id,
+             IBrowserPreviewService previews, HttpContext context) =>
+                ApiResults.RunAsync(context, async () => ApiResults.Data(context,
+                    await previews.GetBrowserSitesForReceiverAsync(projectId, membership_id, receiver_instance_id, branch_id, context.RequestAborted))));
 
         api.MapPost("/projects/{projectId:guid}/receiver-event-failures",
             (Guid projectId, IReceiverEventFailureService failures, HttpContext context) => ApiResults.RunAsync(context, async () =>
