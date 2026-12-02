@@ -1,5 +1,7 @@
 using HarnessHub.Application.Abstractions;
+using HarnessHub.Application.Commands;
 using HarnessHub.Application.Errors;
+using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
@@ -20,7 +22,7 @@ public sealed partial class AdminService
 
     public Task<CommandResult<ConversationReceiverView>> SetConversationReceiverAsync(Guid projectId,
         SetConversationReceiverCommand command, CommandOptions options, CancellationToken cancellationToken = default) =>
-        executor.ExecuteAdminAsync("admin.conversation_receiver.set", projectId, options, command, context =>
+        executor.ExecuteAdminAsync("admin.conversation_receiver.set", projectId, options, command, async context =>
         {
             context.RequireAdmin();
             var (project, member, branch) = LoadReceiverSelection(context.Session, projectId, command.MembershipId, command.BranchId);
@@ -30,19 +32,101 @@ public sealed partial class AdminService
                     new Dictionary<string, object?> { ["latest_version"] = member.ReceiverRoutingRevision });
             if (command.Automatic == (command.ConnectorId is not null))
                 throw Fail.Validation("Choose automatic routing or specify one receiver.", "connector_id");
+            if (command.Automatic)
+            {
+                if (!string.IsNullOrWhiteSpace(command.WorkspacePath))
+                    throw Fail.Validation("Automatic routing does not accept workspace_path.", "workspace_path");
+                if (command.UseDefaultWorkspace is not null)
+                    throw Fail.Validation("Automatic routing does not accept use_default_workspace.", "use_default_workspace");
+            }
 
+            var startingRevision = member.ReceiverRoutingRevision;
             var candidates = ConversationReceivers.Candidates(context.Session, member.AgentId);
             var online = ConversationReceivers.OnlineConnectors(context.Session, candidates.Select(item => item.Id).ToArray(), context.Now);
+            var previousConnector = member.ParticipationConnectorId is { } prevId
+                ? candidates.SingleOrDefault(item => item.Id == prevId)
+                    ?? context.Session.Query<Connector>().SingleOrDefault(item => item.Id == prevId)
+                : null;
             var match = command.Automatic ? ConversationReceivers.Resolve(project, branch, candidates, online) :
                 new ConversationReceivers.Match(candidates.SingleOrDefault(connector => connector.Id == command.ConnectorId)
                     ?? throw Fail.Validation("Select an active receiver belonging to this friend.", "connector_id"), null);
-            var changed = ConversationReceivers.UseConnector(context, project, member, match.Connector, branch.BranchId);
-            if (changed || member.ReceiverRoutingAutomatic != command.Automatic)
+
+            string? resolvedWorkspace = null;
+            if (!command.Automatic && match.Connector is { } targetConnector)
             {
-                member.ConfigureReceiverRouting(command.Automatic);
-                ConversationReceivers.EmitChanged(context, member);
+                resolvedWorkspace = MemberConnectorWorkspaces.ResolveForConnectorSelection(
+                    context.Session, project, member, branch, previousConnector, targetConnector,
+                    command.WorkspacePath, command.UseDefaultWorkspace);
             }
-            return Task.FromResult(ReceiverSelectionView(context.Session, project, member, branch, context.Now, candidates, online));
+
+            var changed = ConversationReceivers.UseConnector(
+                context, project, member, match.Connector, branch.BranchId, branch, allowFailedQueued: true);
+            var updatedMapping = false;
+            var updatedDirectBranch = false;
+            var reRequested = false;
+            if (!command.Automatic && match.Connector is { } selectedConnector)
+            {
+                if (resolvedWorkspace is not null)
+                {
+                    var existingMapping = MemberConnectorWorkspaces.Find(
+                        context.Session, member, selectedConnector.Id, branch.BranchId, allowDefaultFallback: false);
+                    updatedMapping = !string.Equals(existingMapping?.WorkspacePath, resolvedWorkspace, StringComparison.Ordinal);
+                    if (updatedMapping)
+                        MemberConnectorWorkspaces.Upsert(context.Session, member, selectedConnector.Id, branch.BranchId, resolvedWorkspace, context.Now);
+                }
+
+                if (project.IsDirect && !string.Equals(branch.WorkspacePath, resolvedWorkspace, StringComparison.Ordinal))
+                {
+                    branch.SetWorkspacePath(resolvedWorkspace);
+                    EmitBranchUpdated(context, branch);
+                    updatedDirectBranch = true;
+                }
+
+                if (!changed)
+                {
+                    var currentRoute = BranchSessions.Find(context.Session, member, project, branch.BranchId);
+                    var currentReceipt = currentRoute is null ? null : WorkspaceBindings.Receipt(currentRoute);
+                    var failedWorkspace = currentRoute is not null && currentReceipt is { State: "failed" } &&
+                        currentReceipt.Generation == currentRoute.SessionGeneration &&
+                        currentReceipt.RequestId == currentRoute.SessionRequestId;
+                    var currentRoutePath = currentRoute is null
+                        ? null
+                        : (currentRoute as ProjectMember)?.SessionWorkspaceOverride ?? currentRoute.RequestedWorkspace;
+                    if (currentRoute is not null && (failedWorkspace || !string.Equals(currentRoutePath, resolvedWorkspace, StringComparison.Ordinal)))
+                    {
+                        if (currentRoute is BranchSession extraRow)
+                        {
+                            RequireBranchCanRequest(context, member, extraRow, allowOffline: true);
+                            RequestExtraBranchSession(context, member, extraRow, resolvedWorkspace, BranchSessionModes.Fresh,
+                                branchWorkspace: resolvedWorkspace);
+                        }
+                        else
+                        {
+                            var baseRequested = project.IsDirect
+                                ? resolvedWorkspace
+                                : WorkspaceBindings.DesiredPath(member, project);
+                            WorkspaceBindings.RequireCanRequest(context, member, allowOffline: true);
+                            WorkspaceBindings.Request(context, member, baseRequested, BranchSessionModes.Fresh,
+                                branchWorkspace: resolvedWorkspace, explicitBranchWorkspace: true);
+                        }
+                        reRequested = true;
+                    }
+                }
+            }
+
+            var automaticChanged = member.ReceiverRoutingAutomatic != command.Automatic;
+            if (automaticChanged)
+                member.ConfigureReceiverRouting(command.Automatic);
+
+            var mutated = changed || automaticChanged || updatedMapping || updatedDirectBranch || reRequested;
+            if (mutated)
+            {
+                if (member.ReceiverRoutingRevision == startingRevision)
+                    member.BumpReceiverRoutingRevision();
+                ConversationReceivers.EmitChanged(context, member, changed ? previousConnector?.Id : null);
+            }
+            await context.Session.SaveChangesAsync(cancellationToken);
+            return ReceiverSelectionView(context.Session, project, member, branch, context.Now, candidates, online);
         }, cancellationToken: cancellationToken);
 
     private static (Project Project, ProjectMember Member, ConversationBranch Branch) LoadReceiverSelection(
@@ -76,6 +160,13 @@ public sealed partial class AdminService
         var automatic = !project.ReceiversLocked && member.ReceiverRoutingAutomatic;
         var match = automatic ? ConversationReceivers.Resolve(project, branch, candidates, online) :
             new ConversationReceivers.Match(candidates.SingleOrDefault(item => item.Id == member.ParticipationConnectorId), null);
+        var connectorWorkspaces = MemberConnectorWorkspaces.MapForBranch(
+            session, member, branch.BranchId, allowDefaultFallback: false);
+        var currentBranchWorkspace = project.IsDirect && match.Connector is { } currentConn
+            ? connectorWorkspaces.GetValueOrDefault(currentConn.Id) ?? branch.WorkspacePath ??
+              (MemberConnectorWorkspaces.IsBranchWorkspaceReady(session, project, member, branch) &&
+               project.Repository is { } repo && WorkspaceBindings.IsAbsolutePath(repo) ? repo : null)
+            : branch.WorkspacePath ?? (project.Repository is { } r && WorkspaceBindings.IsAbsolutePath(r) ? r : null);
         return new ConversationReceiverView
         {
             MembershipId = member.MembershipId,
@@ -85,7 +176,9 @@ public sealed partial class AdminService
             Connectors = candidates.OrderBy(item => item.DisplayName ?? item.HarnessName ?? item.EntryType, StringComparer.CurrentCulture)
                 .ThenBy(item => item.Id).Select(item => ReceiverEndpointProfiles.Decorate(session, item,
                     ConversationReceivers.ViewConnector(item, null, activeTokens.GetValueOrDefault(item.Id), online.Contains(item.Id)), now)).ToArray(),
-            Reason = match.Reason
+            Reason = match.Reason,
+            BranchWorkspacePath = currentBranchWorkspace,
+            ConnectorWorkspaces = connectorWorkspaces
         };
     }
 }

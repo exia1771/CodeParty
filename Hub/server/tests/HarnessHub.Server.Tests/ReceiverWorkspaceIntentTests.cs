@@ -424,7 +424,8 @@ public sealed class ReceiverWorkspaceIntentTests(ServerTestFixture fixture) : IC
             private static void RequireControlType<T>() => Assert.Contains(typeof(T), new[]
             {
                 typeof(ProjectMember), typeof(Project), typeof(ReceiverLease), typeof(BranchSession), typeof(ConversationBranch),
-                typeof(BranchPermissionOverride), typeof(ReceiverReport), typeof(BranchRouteModelSetting), typeof(ReceiverModelSettings)
+                typeof(BranchPermissionOverride), typeof(ReceiverReport), typeof(BranchRouteModelSetting), typeof(ReceiverModelSettings),
+                typeof(MemberConnectorWorkspace)
             });
             public IQueryable<T> QueryNoTracking<T>() where T : class
             {

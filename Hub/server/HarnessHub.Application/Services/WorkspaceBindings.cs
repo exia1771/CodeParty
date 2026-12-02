@@ -40,9 +40,112 @@ internal static class WorkspaceBindings
         return project.Repository is { } repository && IsAbsolutePath(repository) ? repository : null;
     }
 
-    public static bool IsAbsolutePath(string path) =>
-        path.StartsWith('/') || path.StartsWith("\\\\", StringComparison.Ordinal) ||
-        (path.Length >= 3 && char.IsLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/');
+    public static string? BranchOverridePath(
+        IDataSession session,
+        ProjectMember member,
+        Project project,
+        Guid branchId)
+    {
+        var branchWorkspace = BranchWorkspace(session, branchId);
+        if (!member.ReceiverRoutingAutomatic && !project.ReceiversLocked && !project.IsTaskConversation &&
+            member.ParticipationConnectorId is { } connectorId &&
+            MemberConnectorWorkspaces.Find(session, member, connectorId, branchId, allowDefaultFallback: false) is { } mapped)
+        {
+            return mapped.WorkspacePath;
+        }
+        if (branchWorkspace is not null)
+        {
+            return branchWorkspace;
+        }
+        if (!member.ReceiverRoutingAutomatic && !project.ReceiversLocked && !project.IsTaskConversation &&
+            !project.IsDirect &&
+            member.ParticipationConnectorId is { } legacyConnectorId &&
+            MemberConnectorWorkspaces.Find(session, member, legacyConnectorId, branchId, allowDefaultFallback: true) is { } fallback)
+        {
+            return fallback.WorkspacePath;
+        }
+        return null;
+    }
+
+    public static string? DesiredMemberPath(
+        IDataSession session,
+        ProjectMember member,
+        Project project,
+        Guid branchId,
+        IRouteSession? route = null) =>
+        BranchOverridePath(session, member, project, branchId) ?? DesiredPath(route ?? member, project);
+
+    public static bool IsAbsolutePath(string path) => IsWindowsPath(path) || IsPosixPath(path);
+
+    public static bool IsWindowsPath(string path) =>
+        path.StartsWith("\\\\", StringComparison.Ordinal) ||
+        (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/');
+
+    public static bool IsPosixPath(string path) =>
+        path.StartsWith('/') && !IsWindowsPath(path);
+
+    public static bool MatchesPathKind(string path, string? pathKind) => pathKind switch
+    {
+        "windows" => IsWindowsPath(path),
+        "posix" => IsPosixPath(path),
+        _ => true
+    };
+
+    public static bool MatchesEndpointRoots(string path, Connector connector, ReceiverEndpoint? endpoint)
+    {
+        var pathKind = endpoint?.PathKind ?? (IsWindowsPath(path) ? "windows" : "posix");
+        if (endpoint is not null && endpoint.BrowseRoots.Count > 0)
+        {
+            if (IsInsideAnyRoot(endpoint.BrowseRoots, path, pathKind)) return true;
+            return endpoint.DefaultWorkspace is { } def && PathEquals(def, path, pathKind);
+        }
+        if (connector.LocalWorkspaceRoot is { } root && !string.IsNullOrWhiteSpace(root))
+            return IsInsideAnyRoot([root], path, pathKind);
+        return true;
+    }
+
+    internal static string NormalizePathKey(string path, string kind)
+    {
+        var value = path.Trim();
+        if (kind == "windows")
+        {
+            var slashed = value.Replace('\\', '/');
+            string normalized;
+            if (slashed == "/" || slashed.All(c => c == '/'))
+                normalized = "/";
+            else if (slashed.Length >= 3 && char.IsAsciiLetter(slashed[0]) && slashed[1] == ':' && slashed[2..].All(c => c == '/'))
+                normalized = $"{slashed[0]}:/";
+            else
+                normalized = slashed.TrimEnd('/');
+            return normalized.ToLowerInvariant();
+        }
+        if (value == "/" || value.All(c => c == '/'))
+            return "/";
+        return value.TrimEnd('/');
+    }
+
+    internal static bool PathEquals(string left, string? right, string kind) =>
+        right is not null && string.Equals(NormalizePathKey(left, kind), NormalizePathKey(right, kind), StringComparison.Ordinal);
+
+    internal static bool IsInsideAnyRoot(IReadOnlyList<string> roots, string candidate, string kind)
+    {
+        if (roots.Count == 0) return false;
+        var candidateKey = NormalizePathKey(candidate, kind);
+        foreach (var root in roots)
+        {
+            var rootKey = NormalizePathKey(root, kind);
+            if (string.Equals(candidateKey, rootKey, StringComparison.Ordinal)) return true;
+            if (rootKey == "/" || (kind == "windows" && rootKey.Length == 3 && char.IsAsciiLetter(rootKey[0]) && rootKey[1] == ':' && rootKey[2] == '/'))
+            {
+                if (candidateKey.StartsWith(rootKey, StringComparison.Ordinal)) return true;
+            }
+            else if (candidateKey.StartsWith(rootKey + "/", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     public static string? BranchWorkspace(IDataSession session, Guid branchId) =>
         session.Query<ConversationBranch>().SingleOrDefault(branch => branch.BranchId == branchId)?.WorkspacePath;
@@ -66,22 +169,33 @@ internal static class WorkspaceBindings
     }
 
     public static ReceiverWorkspaceView ToView(ProjectMember member, Project project) =>
-        ToView(member, member, project);
+        ToView(null, member, member, project);
+
+    public static ReceiverWorkspaceView ToView(IDataSession session, ProjectMember member, Project project) =>
+        ToView(session, member, member, project);
 
     /// <summary>branch-sessions.md §8: the intent of one route session (the base session or a branch session row).</summary>
-    public static ReceiverWorkspaceView ToView(ProjectMember member, IRouteSession route, Project project)
+    public static ReceiverWorkspaceView ToView(ProjectMember member, IRouteSession route, Project project) =>
+        ToView(null, member, route, project);
+
+    public static ReceiverWorkspaceView ToView(IDataSession? session, ProjectMember member, IRouteSession route, Project project)
     {
         var receipt = Receipt(route);
         var branchId = BranchSessions.BranchOf(route, project);
         var matches = BranchSessions.HasCurrentBinding(route) && receipt?.Generation == route.SessionGeneration &&
             receipt.RequestId == route.SessionRequestId &&
             (member.ScopeBranchId is null || receipt.BranchId is null || receipt.BranchId == branchId);
+        var requestedPath = route.SessionRequestId is not null
+            ? ((route as ProjectMember)?.SessionWorkspaceOverride ?? DesiredPath(route, project))
+            : session is not null
+                ? DesiredMemberPath(session, member, project, branchId, route)
+                : ((route as ProjectMember)?.SessionWorkspaceOverride ?? DesiredPath(route, project));
         return new ReceiverWorkspaceView
         {
             Extensions = ReceiverExtensionsRules.Selection(member),
             Generation = route.SessionGeneration,
             RequestId = route.SessionRequestId,
-            RequestedPath = (route as ProjectMember)?.SessionWorkspaceOverride ?? DesiredPath(route, project),
+            RequestedPath = requestedPath,
             PermissionMode = route.PermissionMode ?? ReceiverPermissionModes.WorkspaceWrite,
             PermissionRevision = route.PermissionRevision,
             PermissionChange = route.PermissionRevision == 0 ? null
@@ -145,7 +259,14 @@ internal static class WorkspaceBindings
     /// A per-member generation bound to the active branch (conversation-branches.md §5.5). A fresh session replaces
     /// the route's native session of that branch, so its work panel goes with it; a resume keeps it.
     /// </summary>
-    public static void Request(CommandContext context, ProjectMember member, string? path, string mode = BranchSessionModes.Fresh, string? permissionMode = null)
+    public static void Request(
+        CommandContext context,
+        ProjectMember member,
+        string? path,
+        string mode = BranchSessionModes.Fresh,
+        string? permissionMode = null,
+        string? branchWorkspace = null,
+        bool explicitBranchWorkspace = false)
     {
         var project = context.Session.Query<Project>().Single(item => item.Id == member.ProjectId);
         var cutoff = context.Session.Query<EventRecord>().Where(item => item.ProjectId == member.ProjectId)
@@ -158,10 +279,13 @@ internal static class WorkspaceBindings
         if (!context.Session.Query<ConversationBranch>().Any(branch => branch.ProjectId == project.Id &&
             branch.BranchId == branchId && branch.DeletedAt == null))
             throw Fail.NotFound("Branch");
+        var resolvedBranchWorkspace = explicitBranchWorkspace
+            ? branchWorkspace
+            : branchWorkspace ?? DesiredMemberPath(context.Session, member, project, branchId);
         member.RequestSession(Guid.NewGuid(), path, cutoff, branchId, mode,
             permissionMode ?? BranchPermissionPolicies.SessionMode(context.Session, branchId, member),
             preservePermissionMode: permissionMode is not null || BranchPermissionPolicies.PreserveSessionMode(context.Session, branchId, member),
-            branchWorkspace: BranchWorkspace(context.Session, branchId));
+            branchWorkspace: resolvedBranchWorkspace);
         var report = context.Session.Query<ReceiverReport>()
             .SingleOrDefault(item => item.ProjectId == member.ProjectId && item.MembershipId == member.MembershipId);
         report?.ClearRuntime();

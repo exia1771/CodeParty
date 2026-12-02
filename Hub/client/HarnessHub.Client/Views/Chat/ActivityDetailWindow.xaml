@@ -79,6 +79,22 @@
                     </StackPanel>
                 </StackPanel>
             </DockPanel>
+            <!-- 工作区阻断紧凑恢复条：仅当前成员存在工作区失败或目录待选时展示 -->
+            <Border x:Name="WorkspaceFailureBar" DockPanel.Dock="Top" Margin="0,0,0,10" Style="{StaticResource Secondary.CalloutWarning}" Padding="10,7"
+                    Visibility="{Binding HasWorkspaceFailure, Converter={StaticResource VisibleWhen}}">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" MinHeight="26" Padding="10,3" Margin="8,0,0,0"
+                            Content="{Binding WorkspaceRecoveryLabel}" Click="OnRecoverWorkspaceClick" />
+                    <controls:HubIcon DockPanel.Dock="Left" Kind="Warning" Width="14" Height="14" Margin="0,2,8,0"
+                                      VerticalAlignment="Top" Foreground="{DynamicResource Brush.Warning}" />
+                    <StackPanel>
+                        <TextBlock Text="{Binding WorkspaceFailureTitle}" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Warning}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding WorkspaceFailureDetail}" FontSize="11.5" Margin="0,2,0,0" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource Brush.TextMuted}" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
             <!-- 正在运行的操作：完整命令（等宽、实底、可选中复制），只在窗口里显示，不推动会话 -->
             <controls:LiquidBorder x:Name="RunningBlock" DockPanel.Dock="Top" Margin="0,0,0,10" Padding="10,8" CornerRadius="8"
                     Background="{DynamicResource Brush.AccentSoft}" BorderBrush="{DynamicResource Brush.SelectedOutline}" BorderThickness="1"

@@ -114,7 +114,9 @@ public sealed class HubIcon : Control
             ["Desktop"] = "M 3 5 H 21 V 16 H 3 Z M 9 20 H 15 M 12 16 V 20",
             ["Mobile"] = "M 7 3 H 17 V 21 H 7 Z M 11 18 H 13",
             // Decision API 群聊调度规则入口（2026-11-26）
-            ["Decision"] = "M 12 3 L 19 10 L 12 17 L 5 10 Z M 12 17 V 21 M 8 21 H 16"
+            ["Decision"] = "M 12 3 L 19 10 L 12 17 L 5 10 Z M 12 17 V 21 M 8 21 H 16",
+            // 工作区/状态异常统一警告三角图标
+            ["Warning"] = "M 12 3 L 21 19 H 3 Z M 12 9.5 V 13.5 M 12 16.5 H 12.1"
         };
         return paths.ToDictionary(pair => pair.Key, pair =>
         {

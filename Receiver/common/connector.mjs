@@ -69,6 +69,17 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OBJECT_KEYS = { 'message.created': 'message_id', 'proposal.decided': 'proposal_id',
   'interaction.answered': 'interaction_id', 'interaction.closed': 'interaction_id', 'execution_approval.decided': 'approval_id' };
 const fault = code => Object.assign(new Error(code), { code });
+const contextProgress = version => {
+  if (typeof version !== 'string') return null;
+  const hub = /^proj:(\d+);evt:(\d+)(?:;br:(\d+))?/.exec(version);
+  if (hub) return [Number(hub[1]), Number(hub[2]), hub[3] ? Number(hub[3]) : 0];
+  return /^\d+$/.test(version) ? [Number(version), 0, 0] : null;
+};
+const contextVersionAdvanced = (next, previous) => {
+  const a = contextProgress(next), b = contextProgress(previous);
+  if (!a || !b) return false;
+  return a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2];
+};
 
 /**
  * 409 is not one thing: a stale report is retryable, a lease conflict freezes,
@@ -683,7 +694,12 @@ export class Connector {
       }
       seen.add(id);
       this.lastProjectId = id;
-      if (previous && this.sameBinding(previous.binding, binding)) {
+      const hubReassigned = Boolean(previous && this.sameBinding(previous.binding, binding)
+        && contextVersionAdvanced(binding.contextVersion, previous.binding.contextVersion)
+        && (binding.workspace?.generation ?? -1) <= (previous.binding.workspace?.generation ?? -1)
+        && (binding.workspace?.request_id ?? null) !== (previous.binding.workspace?.request_id ?? null)
+        && binding.workspace?.state === 'pending' && !confirmedWorkspaceReceipt(binding.workspace));
+      if (previous && this.sameBinding(previous.binding, binding) && !hubReassigned) {
         if (this.branchSessionsOn()) {
           previous.discoveredWorkspace = binding.workspace;
           // Only the authoritative full intent snapshot may replace a session
@@ -722,12 +738,12 @@ export class Connector {
         await this.closeRoute(previous);
         // Cancelled/uncertain native work must not automatically run a second time.
         await this.reconcileInterrupted(id);
-        await this.store.clearBinding(id);
+        await this.store.clearBinding(id, { markRebound: true });
       }
       const saved = this.store.binding(this.routeKey(route));
       if (saved && !this.sameBinding(saved, binding)) {
         await this.reconcileInterrupted(id);
-        await this.store.clearBinding(id);
+        await this.store.clearBinding(id, { markRebound: true });
       }
       if (!previous) this.log.info('project-discovered', { projectId: id, direct: binding.project.conversation_kind === 'direct' });
       await this.initializeRoute(route);
@@ -1128,11 +1144,18 @@ export class Connector {
     }
     if (!currentIntent() || route.workspaceApplying || this.modelSettings.applying.has(route)) return;
     const previous = this.store.binding(this.routeKey(route));
-    const sameLocalIntent = Boolean(previous && this.sameBinding(previous, route.binding) &&
+    const confirmed = branch ? this.confirmedHistory(route) ?? confirmedWorkspaceReceipt(requested) : null;
+    const contextAdvanced = contextVersionAdvanced(route.binding.contextVersion, previous?.contextVersion);
+    const resetAllowed = !route.extraBranch && Boolean(
+      this.store.wasRebound?.(id) ||
+      (previous && this.sameBinding(previous, route.binding) && contextAdvanced &&
+       intent.generation <= (previous.workspaceGeneration ?? 0) &&
+       intent.requestId !== (previous.workspaceRequestId ?? null) &&
+       requested.state === 'pending' && !confirmed));
+    const sameLocalIntent = !resetAllowed && Boolean(previous && this.sameBinding(previous, route.binding) &&
       sameWorkspace(previous, intent, { resumeLegacyDefault: true }));
     const restart = sameLocalIntent && (!branch || this.savedSessionMatchesBranch(previous, requested));
     const previousHistory = branch && restart ? matchingBranchReceipt(previous.workspaceReceipt, requested) : null;
-    const confirmed = branch ? this.confirmedHistory(route) ?? confirmedWorkspaceReceipt(requested) : null;
     // A failed request is terminal until the user creates a new generation.
     const failed = route.binding.workspace.state === 'failed' && route.binding.workspace.applied?.state === 'failed'
       && sameReceiptGeneration(route.binding.workspace.applied, requested)
@@ -1274,7 +1297,7 @@ export class Connector {
           || JSON.stringify([...applied.extension_ids].sort()) !== JSON.stringify([...effectiveExtensions.extension_ids].sort())) throw fault('EXTENSIONS_UNCONFIRMED');
         receipt.extensions = applied;
       }
-      if (!route.extraBranch) await writeWorkspaceSession(resolved.directory, { ...this.workspaceIds(route), generation: intent.generation, sessionId: threadId });
+      if (!route.extraBranch) await writeWorkspaceSession(resolved.directory, { ...this.workspaceIds(route), generation: intent.generation, sessionId: threadId, allowGenerationReset: resetAllowed });
       if (!currentIntent() || route.threadId !== threadId) return;
       await this.store.setBinding(this.routeKey(route), { membershipId: route.binding.membershipId, agentId: route.binding.agentId,
         connectorId: route.binding.connectorId, contextVersion: route.binding.contextVersion, sessionId: threadId,
@@ -1398,7 +1421,7 @@ export class Connector {
     }
     await this.closeRoute(route);
     if (!route.extraBranch) await this.store.abandonProject(id, 'membership_revoked');
-    await this.store.clearBinding(this.routeKey(route));
+    await this.store.clearBinding(this.routeKey(route), !route.extraBranch ? { markRebound: true } : undefined);
     this.log.info(this.harness.revokedLogEvent ?? 'route-revoked', { projectId: id });
   }
 
@@ -1412,7 +1435,7 @@ export class Connector {
       item.rebinding = true;
       item.closed = true;
       this.routes.delete(this.routeKey(item));
-      await this.store.clearBinding(this.routeKey(item));
+      await this.store.clearBinding(this.routeKey(item), !item.extraBranch ? { markRebound: true } : undefined);
     }
     await Promise.allSettled(obsolete.map(item => this.closeRoute(item)));
     await this.reconcileInterrupted(id);

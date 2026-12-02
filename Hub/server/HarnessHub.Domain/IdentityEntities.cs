@@ -191,6 +191,9 @@ public sealed class Project
     /// <summary>Branch-list changes that do not replace the active conversation or native workspace.</summary>
     public void AdvanceBranchRevision() => BranchRevision = checked(BranchRevision + 1);
 
+    /// <summary>Bumps context version when route receiver ownership changes so switched-back receivers re-sync cleanly.</summary>
+    public void TouchVersion() => Version = checked(Version + 1);
+
     public bool IsArchived => ArchivedAt is not null;
 
     /// <summary>New groups and every direct conversation. Rows from before the policies existed are migrated to independent.</summary>

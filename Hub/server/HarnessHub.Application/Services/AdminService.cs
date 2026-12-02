@@ -215,6 +215,13 @@ public sealed partial class AdminService : IAdminService
                             "connector_id must reference an active connector owned by the member.",
                             "connector_id");
                 }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(command.WorkspacePath))
+                        throw Fail.Validation("workspace_path requires connector_id.", "workspace_path");
+                    if (command.UseDefaultWorkspace is not null)
+                        throw Fail.Validation("use_default_workspace requires connector_id.", "use_default_workspace");
+                }
 
                 var project = context.Session.Query<Project>()
                     .SingleOrDefault(item => item.TeamId == agent.TeamId && item.DirectAgentId == agent.Id);
@@ -264,6 +271,18 @@ public sealed partial class AdminService : IAdminService
                         membership.SelectParticipationConnector(connector.Id);
                         BranchPermissionPolicies.ReconcileBase(context.Session, membership);
                         connector.AddProject(project.Id);
+                        if (command.WorkspacePath is not null || command.UseDefaultWorkspace == true)
+                        {
+                            var initialBranch = project.Branches.Single();
+                            var selectedPath = MemberConnectorWorkspaces.ResolveForConnectorSelection(
+                                context.Session, project, membership, initialBranch, null, connector,
+                                command.WorkspacePath, command.UseDefaultWorkspace);
+                            if (selectedPath is not null)
+                            {
+                                initialBranch.SetWorkspacePath(selectedPath);
+                                MemberConnectorWorkspaces.Upsert(context.Session, membership, connector.Id, initialBranch.BranchId, selectedPath, context.Now);
+                            }
+                        }
                     }
 
                     context.Session.Add(membership);
@@ -289,6 +308,22 @@ public sealed partial class AdminService : IAdminService
                         existing.SelectParticipationConnector(connector.Id);
                         BranchPermissionPolicies.ReconcileBase(context.Session, existing);
                         connector.AddProject(project.Id);
+                        if (command.WorkspacePath is not null || command.UseDefaultWorkspace == true)
+                        {
+                            var activeBranch = context.Session.Query<ConversationBranch>()
+                                .SingleOrDefault(item => item.ProjectId == project.Id && item.BranchId == project.ActiveBranchId && item.DeletedAt == null);
+                            if (activeBranch is not null)
+                            {
+                                var selectedPath = MemberConnectorWorkspaces.ResolveForConnectorSelection(
+                                    context.Session, project, existing, activeBranch, null, connector,
+                                    command.WorkspacePath, command.UseDefaultWorkspace);
+                                if (selectedPath is not null)
+                                {
+                                    if (activeBranch.LastMessageAt is null) activeBranch.SetWorkspacePath(selectedPath);
+                                    MemberConnectorWorkspaces.Upsert(context.Session, existing, connector.Id, activeBranch.BranchId, selectedPath, context.Now);
+                                }
+                            }
+                        }
                     }
 
                     EmitMemberAdded(context, project.Id, project.Version, agent, existing);
@@ -297,9 +332,11 @@ public sealed partial class AdminService : IAdminService
 
                 if (connector is not null)
                 {
+                    Connector? currentConnector = null;
+                    var switched = false;
                     if (existing.ParticipationConnectorId is { } current && current != connector.Id)
                     {
-                        var currentConnector = context.Session.Query<Connector>()
+                        currentConnector = context.Session.Query<Connector>()
                             .SingleOrDefault(item => item.Id == current);
                         if (currentConnector is { RevokedAt: null })
                         {
@@ -309,11 +346,62 @@ public sealed partial class AdminService : IAdminService
                         }
 
                         // A revoked end cannot route anymore; an explicit new connector may take over.
+                        switched = true;
+                    }
+
+                    var branch = context.Session.Query<ConversationBranch>()
+                        .SingleOrDefault(item => item.ProjectId == project.Id && item.BranchId == project.ActiveBranchId && item.DeletedAt == null);
+                    string? resolvedPath = null;
+                    if (branch is not null && (switched || command.WorkspacePath is not null || command.UseDefaultWorkspace == true))
+                    {
+                        if (switched)
+                            MemberConnectorWorkspaces.RememberCurrent(context.Session, project, existing, branch, context.Now);
+                        resolvedPath = MemberConnectorWorkspaces.ResolveForConnectorSelection(
+                            context.Session, project, existing, branch, currentConnector, connector,
+                            command.WorkspacePath, command.UseDefaultWorkspace);
+                    }
+
+                    if (switched)
+                    {
+                        foreach (var row in context.Session.Query<BranchSession>()
+                            .Where(item => item.ProjectId == existing.ProjectId && item.MembershipId == existing.MembershipId).ToList())
+                            row.ResetForConnectorChange(connector.Id, RouteSessionCloseReasons.ConnectorChanged, context.Now);
+                        project.TouchVersion();
                     }
 
                     existing.SelectParticipationConnector(connector.Id);
+                    if (branch is not null) existing.PinSessionBranch(branch.BranchId);
+                    if (switched) existing.CloseSession(RouteSessionCloseReasons.ConnectorChanged, context.Now);
                     BranchPermissionPolicies.ReconcileBase(context.Session, existing);
                     connector.AddProject(project.Id);
+
+                    if (branch is not null && (switched || command.WorkspacePath is not null || command.UseDefaultWorkspace == true))
+                    {
+                        var mappingUpdated = false;
+                        if (resolvedPath is not null)
+                        {
+                            var priorMap = MemberConnectorWorkspaces.Find(
+                                context.Session, existing, connector.Id, branch.BranchId, allowDefaultFallback: false);
+                            mappingUpdated = !string.Equals(priorMap?.WorkspacePath, resolvedPath, StringComparison.Ordinal);
+                            if (mappingUpdated)
+                                MemberConnectorWorkspaces.Upsert(context.Session, existing, connector.Id, branch.BranchId, resolvedPath, context.Now);
+                        }
+                        var branchUpdated = false;
+                        if (!string.Equals(branch.WorkspacePath, resolvedPath, StringComparison.Ordinal))
+                        {
+                            branch.SetWorkspacePath(resolvedPath);
+                            EmitBranchUpdated(context, branch);
+                            branchUpdated = true;
+                        }
+                        if (!switched && (mappingUpdated || branchUpdated))
+                        {
+                            existing.BumpReceiverRoutingRevision();
+                        }
+                        if (switched || mappingUpdated || branchUpdated)
+                        {
+                            ConversationReceivers.EmitChanged(context, existing);
+                        }
+                    }
                 }
 
                 return Task.FromResult(Projections.ToView(context.Session, project));
@@ -1052,7 +1140,7 @@ public sealed partial class AdminService : IAdminService
                                 var boundBranch = BranchSessions.BaseBranch(route, project);
                                 BranchSessions.Close(context, route, route, boundBranch, RouteSessionCloseReasons.ConnectorChanged);
                             }
-                            else if (project.HasActiveBranch) WorkspaceBindings.Request(context, route, desiredRepository);
+                            else if (project.HasActiveBranch) WorkspaceBindings.Request(context, route, desiredRepository, branchWorkspace: desiredRepository, explicitBranchWorkspace: true);
                         }
                     }
                 }

@@ -1742,12 +1742,37 @@
                                                 <Condition Binding="{Binding SelectedGroup.WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Collapsed" />
                                                 <Condition Binding="{Binding Visibility, ElementName=BarSessionFeedback}" Value="Collapsed" />
                                                 <Condition Binding="{Binding SelectedGroup.ModelChangeNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Collapsed" />
+                                                <Condition Binding="{Binding ActivityLayout.HasHiddenWorkspaceFailures, ElementName=Root, FallbackValue=False}" Value="False" />
                                             </MultiDataTrigger.Conditions>
                                             <Setter Property="Visibility" Value="Collapsed" />
                                         </MultiDataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </StackPanel.Style>
+                            <ItemsControl x:Name="WorkspaceRecoveryFallback" ItemsSource="{Binding ActivityLayout.HiddenWorkspaceFailures, ElementName=Root}"
+                                          Margin="0,0,0,4"
+                                          Visibility="{Binding ActivityLayout.HasHiddenWorkspaceFailures, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource Secondary.CalloutWarning}" Padding="10,5" Margin="0,2,0,0"
+                                                ToolTip="{Binding Detail}" AutomationProperties.Name="{Binding AccessibleText}">
+                                            <Border.ContextMenu>
+                                                <ContextMenu Opened="OnFallbackRecoveryMenuOpened" />
+                                            </Border.ContextMenu>
+                                            <DockPanel>
+                                                <Button x:Name="FallbackRecoverButton" DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}"
+                                                        MinHeight="24" Padding="10,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                        Content="{Binding PrimaryActionLabel}" Click="OnFallbackRecoverClick"
+                                                        IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}" />
+                                                <controls:HubIcon DockPanel.Dock="Left" Kind="Warning" Width="13" Height="13" Margin="0,0,6,0"
+                                                                  VerticalAlignment="Center" Foreground="{DynamicResource Brush.Warning}" />
+                                                <TextBlock Text="{Binding Title}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" />
+                                            </DockPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                             <DockPanel Margin="0,0,0,2" Visibility="{Binding SelectedGroup.WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                                 <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" Style="{StaticResource Text.Icon}" Foreground="{DynamicResource Brush.Warning}"
                                            VerticalAlignment="Center" Margin="0,0,6,0" />
@@ -1917,7 +1942,7 @@
                                                                           Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
                                                     <controls:Avatar x:Name="ActivityAvatar" Size="48" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
                                                                      ImageSource="{Binding Member.AvatarImage}"
-                                                                     Connection="{Binding Member.ConnectionDot}" ConnectionText="{Binding AvatarConnectionText}"
+                                                                     Connection="{Binding AvatarConnection}" ConnectionText="{Binding AvatarConnectionText}"
                                                                      HasPendingModelSwitch="{Binding HasPendingModelSwitch}"
                                                                      HorizontalAlignment="Center" Margin="0" VerticalAlignment="Center"
                                                                      Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
@@ -1946,6 +1971,9 @@
                                                         ToolTip="{Binding TipText}"
                                                         AutomationProperties.Name="{loc:F Chat.0672, Path=InlineText, NullKey=Chat.0673}"
                                                         AutomationProperties.HelpText="{loc:T Chat.0674}">
+                                                    <Button.ContextMenu>
+                                                        <ContextMenu Opened="OnPillMemberMenuOpened" />
+                                                    </Button.ContextMenu>
                                                     <DockPanel>
                                                         <controls:HubIcon x:Name="RowIcon" DockPanel.Dock="Left" Kind="{Binding InlineIcon}" Width="13" Height="13" Margin="0,0,5,0"
                                                                           VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}"
@@ -2020,6 +2048,22 @@
                                             <Setter TargetName="Wash" Property="Opacity" Value="0.35" />
                                             <Setter TargetName="RowDetail" Property="Opacity" Value="0.7" />
                                             <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding HasWorkspaceWarning}" Value="True">
+                                            <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                                            <Setter TargetName="Wash" Property="Opacity" Value="0.6" />
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
+                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                            <Setter TargetName="RowDetail" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                            <Setter TargetName="RowDetail" Property="FontWeight" Value="SemiBold" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding HasWorkspaceSelectionRequired}" Value="True">
+                                            <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
+                                            <Setter TargetName="Wash" Property="Opacity" Value="0.65" />
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Warning}" />
+                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                            <Setter TargetName="RowDetail" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                            <Setter TargetName="RowDetail" Property="FontWeight" Value="SemiBold" />
                                         </DataTrigger>
                                     </DataTemplate.Triggers>
                                 </DataTemplate>

@@ -139,6 +139,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     public bool HasNoBranches => activeBranchId == Guid.Empty;
 
+    internal ServiceGateway Gateway => gateway;
+
     public BranchPermissionSettingsViewModel PermissionSettings { get; }
 
     internal bool CanConfigureReceiver(MemberViewModel member) =>
@@ -146,14 +148,25 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         && group.CanManageConversation && !group.IsTaskConversation && group.Members.Contains(member)
         && member is { AgentId: not null, MembershipId: not null, ScopeBranchId: null };
 
-    internal ConversationReceiverPickerViewModel? CreateReceiverPicker(MemberViewModel member)
+    internal ConversationReceiverPickerViewModel? CreateReceiverPicker(
+        MemberViewModel member,
+        Guid? targetBranchId = null,
+        Action? onApplied = null,
+        bool requireBranchWorkspaceConfirmation = false)
     {
         if (!CanConfigureReceiver(member) || member.MembershipId is not { } membershipId) return null;
-        var branchId = ViewedBranchId;
+        var branchId = targetBranchId ?? ViewedBranchId;
         return new ConversationReceiverPickerViewModel(gateway, projectId, membershipId, branchId,
             $"{group.Name} · {member.Name}",
-            () => ViewedBranchId == branchId && member.MembershipId == membershipId && CanConfigureReceiver(member),
-            group.ReceiversLocked);
+            () => (targetBranchId is not null || ViewedBranchId == branchId) && member.MembershipId == membershipId && CanConfigureReceiver(member),
+            group.ReceiversLocked,
+            group.IsDirect,
+            () =>
+            {
+                _ = RefreshAsync();
+                onApplied?.Invoke();
+            },
+            requireBranchWorkspaceConfirmation);
     }
 
     /// <summary>The primary branch (BS-3): where friends whose receiver cannot run several branches work.</summary>
@@ -1434,11 +1447,21 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             BusinessErrorCodes.ValidationError when business.Details?.GetValueOrDefault("field") is "title" =>
                 Loc.F("Branch.0147", ConversationBranchLimits.TitleMaxLength),
             BusinessErrorCodes.NotFound => Loc.T("Branch.0148"),
+            BusinessErrorCodes.ParticipationConflict when DetailText(business, "reason") is "workspace_selection_required" or "workspace_required" =>
+                UiError.From(business).Message,
             BusinessErrorCodes.ParticipationConflict or BusinessErrorCodes.ParticipationStale => Loc.T("Branch.0149"),
             _ => UiError.From(exception).Message
         },
         _ => UiError.From(exception).Message
     };
+
+    private static string? DetailText(HarnessHubBusinessException business, string key) =>
+        business.Details?.GetValueOrDefault(key) switch
+        {
+            string text => text,
+            JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
+            _ => null
+        };
 
     private void Changed()
     {

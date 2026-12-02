@@ -490,7 +490,7 @@ test('DSH keeps one native session per branch, resumes it on switch-back and nev
   assert.deepEqual(Object.fromEntries(Object.entries(map).map(([key, value]) => [key, value.sessionId])), { [A]: 'native-1', [B]: 'native-2', [C]: 'native-3' });
   assert.equal(map[A].actualPath, f.work);
   // The workspace metadata keeps exactly its eight keys and the current session only.
-  const metadata = path.join(f.work, '.harness', 'deepseek', f.store.installationId, ids[15], projectId, membershipId, 'session.json');
+  const metadata = path.join(f.work, '.harness', 'deepseek', f.store.installationId, ids[15], projectId, membershipId, connectorId, 'session.json');
   const saved = JSON.parse(await readFile(metadata, 'utf8'));
   assert.deepEqual(Object.keys(saved).sort(), ['connector_id', 'generation', 'hub_instance_id', 'installation_id', 'membership_id',
     'native_session_id', 'project_id', 'version']);
@@ -611,7 +611,7 @@ for (const branchSessions of [false, true]) test(`permission SSE preserves the r
   await f.report(0);
   assert.equal(f.hub.reports.at(-1).capabilities.live_permission_modes.state, 'supported');
   const thread = f.store.binding(projectId).sessionId;
-  const metadata = path.join(f.work, '.harness', 'deepseek', f.store.installationId, ids[15], projectId, membershipId, 'session.json');
+  const metadata = path.join(f.work, '.harness', 'deepseek', f.store.installationId, ids[15], projectId, membershipId, connectorId, 'session.json');
   const originalMetadata = await readFile(metadata, 'utf8');
   await f.control({ holdFirstPrompt: true });
   f.hub.send(1);
@@ -1332,7 +1332,7 @@ test('CB2 isolates simultaneous branch intents, stages unopened inputs and keeps
   const key = `${projectId}:${B}`;
   assert.equal(f.store.binding(key).sessionId, 'native-2');
   const metadata = JSON.parse(await readFile(path.join(f.work, '.harness', 'deepseek', f.store.installationId,
-    f.store.hubInstanceId, projectId, membershipId, 'session.json'), 'utf8'));
+    f.store.hubInstanceId, projectId, membershipId, connectorId, 'session.json'), 'utf8'));
   assert.equal(metadata.native_session_id, 'native-1');
   f.hub.additional = [];
   await until(() => !f.hub.reports.at(-1).branch_sessions?.length);

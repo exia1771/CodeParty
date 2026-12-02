@@ -83,9 +83,10 @@ internal static class BranchSessions
         if (!CanDeliver(context.Session, member, project, branchId)) return null;
 
         IRouteSession? route = Find(context.Session, member, project, branchId);
-        var branchWorkspace = WorkspaceBindings.BranchWorkspace(context.Session, branchId);
+        var branchWorkspace = WorkspaceBindings.DesiredMemberPath(context.Session, member, project, branchId, route);
         if (route is not null && IsOpen(route) &&
-            (route is not ProjectMember baseRoute || baseRoute.SessionWorkspaceOverride == branchWorkspace))
+            (route is not ProjectMember baseRoute ||
+                string.Equals(baseRoute.SessionWorkspaceOverride ?? WorkspaceBindings.DesiredPath(baseRoute, project), branchWorkspace, StringComparison.Ordinal)))
         {
             BranchPermissionPolicies.Reconcile(context.Session, route, branchId);
             route.TouchSession(context.Now);
@@ -108,14 +109,16 @@ internal static class BranchSessions
         // A route that ran this branch before resumes it; a first session there starts fresh.
         var mode = HasCurrentBinding(route) && route.SessionGeneration > 0 && string.Equals(
             (route as ProjectMember)?.SessionWorkspaceOverride ?? WorkspaceBindings.DesiredPath(route, project),
-            branchWorkspace ?? WorkspaceBindings.DesiredPath(member, project), StringComparison.Ordinal)
+            branchWorkspace, StringComparison.Ordinal)
             ? BranchSessionModes.Resume : BranchSessionModes.Fresh;
         var cutoff = context.Session.Query<EventRecord>().Where(item => item.ProjectId == member.ProjectId)
             .Select(item => (long?)item.Seq).Max() ?? 0;
-        route.RequestSession(Guid.NewGuid(), WorkspaceBindings.DesiredPath(member, project), cutoff, branchId, mode,
+        var requestedBase = WorkspaceBindings.DesiredPath(member, project);
+        var branchOverride = WorkspaceBindings.BranchOverridePath(context.Session, member, project, branchId);
+        route.RequestSession(Guid.NewGuid(), requestedBase, cutoff, branchId, mode,
             BranchPermissionPolicies.SessionMode(context.Session, branchId, member),
             preservePermissionMode: BranchPermissionPolicies.PreserveSessionMode(context.Session, branchId, member),
-            branchWorkspace: branchWorkspace);
+            branchWorkspace: branchOverride);
         route.TouchSession(context.Now);
         EmitRequested(context, member, route, branchId);
         return route;

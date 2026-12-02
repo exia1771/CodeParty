@@ -150,7 +150,7 @@ public sealed partial class QueryService : IQueryService
 
         return new ParticipationContextView
         {
-            Workspace = WorkspaceBindings.ToView(member, route, project),
+            Workspace = WorkspaceBindings.ToView(session, member, route, project),
             Branch = ConversationBranches.ParticipationView(session, project, contextBranch),
             MembershipId = member.MembershipId,
             AgentId = principal.AgentId.Value,

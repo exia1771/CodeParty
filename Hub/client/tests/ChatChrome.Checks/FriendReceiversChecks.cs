@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -15,10 +16,13 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views;
+using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Members;
+using HarnessHub.Client.Views.Overview;
 using HarnessHub.Client.Views.Shell;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
@@ -36,8 +40,12 @@ internal static class FriendReceiversChecks
         CheckRemoteDirectoryPickerAddressBarThemesAndAbsoluteMode();
         CheckOutsideBrowseRootVerificationAndOneTimeConfirmation();
         CheckLockedReceiverReadOnlyWindow();
+        CheckConversationReceiverWorkspacesAndFailureRecovery();
         CheckResizableWindowsAndRailPreservation();
         CheckDialogHostModelessAndCloseReentrancy();
+        CheckMessageWorkspaceSelectionRecovery();
+        CheckWorkspaceFailureRecoveryScopeGuards();
+        CheckUnifiedWorkspaceRecoveryPillMemberListAndFallback();
         CheckEditFriendDialogIntegration();
         Console.WriteLine("PASS: pairing token window, receiver profiles, resizable dialogs, rail preservation, create-group per-row directories, remote directory picker and locked receiver read-only view");
     }
@@ -1067,6 +1075,288 @@ internal static class FriendReceiversChecks
         }
     }
 
+    private static void CheckConversationReceiverWorkspacesAndFailureRecovery()
+    {
+        using var f = new Fixture();
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var c1 = f.AddExisting(f.Agent, "Win 本地", @"D:\WinDefault", isOnline: true, pathKind: "windows",
+            browseRoots: [@"D:\WinDefault"], deviceFingerprint: "host-a");
+        var c2 = f.AddExisting(f.Agent, "WSL 远端", "/home/dev/c2-default", isOnline: true, pathKind: "posix",
+            browseRoots: ["/home/dev"], deviceFingerprint: "host-b");
+        var c3 = f.AddExisting(f.Agent, "Win 映射端", @"D:\C3Default", isOnline: true, pathKind: "windows",
+            browseRoots: [@"D:\"], deviceFingerprint: "host-a");
+
+        var mappedPath = @"D:\MappedC3";
+        bool isGroupMode = false;
+        Guid? currentConnectorId = c1;
+        string directBranchPath = @"D:\WinDefault";
+        var connectorWorkspaces = new Dictionary<Guid, string> { [c3] = mappedPath };
+        f.GetConversationReceiverHandler = (_, mId, _) => new ConversationReceiverView
+        {
+            MembershipId = mId,
+            Revision = 3,
+            Automatic = false,
+            ConnectorId = currentConnectorId,
+            Connectors = f.Connectors.ToArray(),
+            BranchWorkspacePath = isGroupMode ? @"D:\GroupShared" : directBranchPath,
+            ConnectorWorkspaces = new Dictionary<Guid, string>(connectorWorkspaces)
+        };
+        f.SetConversationReceiverHandler = (_, command) =>
+        {
+            currentConnectorId = command.ConnectorId;
+            if (!isGroupMode && !command.Automatic && !string.IsNullOrWhiteSpace(command.WorkspacePath))
+            {
+                directBranchPath = command.WorkspacePath;
+                if (command.ConnectorId is { } targetId) connectorWorkspaces[targetId] = command.WorkspacePath;
+            }
+            return new ConversationReceiverView
+            {
+                MembershipId = command.MembershipId,
+                Revision = command.ExpectedRevision + 1,
+                Automatic = command.Automatic,
+                ConnectorId = currentConnectorId,
+                Connectors = f.Connectors.ToArray(),
+                BranchWorkspacePath = isGroupMode ? @"D:\GroupShared" : directBranchPath,
+                ConnectorWorkspaces = new Dictionary<Guid, string>(connectorWorkspaces)
+            };
+        };
+
+        // 1. Direct chat picker: shows default directory, verifies online reachability, remembers mapped path, blocks unreachable.
+        var directPicker = new ConversationReceiverPickerViewModel(
+            f.Gateway, projectId, membershipId, branchId, "私聊 · 好友", () => true,
+            receiversLocked: false, isDirect: true);
+        var window = new ConversationReceiverWindow(null, directPicker) { ShowActivated = false };
+        window.Show();
+        try
+        {
+            Drain();
+            Until(() => !directPicker.IsBusy && directPicker.Current is not null);
+            var wsSection = (StackPanel)window.FindName("WorkspaceSectionPanel");
+            var pathBox = (TextBox)window.FindName("WorkspacePathText");
+            var errText = (TextBlock)window.FindName("WorkspaceErrorText");
+            Assert(wsSection.IsVisible && pathBox.Text == @"D:\WinDefault", "current direct connector path was not displayed");
+
+            directPicker.Selected = directPicker.Choices.Single(c => c.ConnectorId == c2);
+            Drain();
+            Until(() => !directPicker.IsBusy && pathBox.Text == "/home/dev/c2-default");
+            Assert(!errText.IsVisible && directPicker.ApplyCommand.CanExecute(null),
+                "verified default workspace should enable Apply");
+            directPicker.ApplyCommand.Execute(null);
+            Until(() => !directPicker.IsBusy && !directPicker.IsSaving && f.SetConversationReceiverCommands.Count == 1);
+            var cmdToC2 = f.SetConversationReceiverCommands[^1];
+            Assert(cmdToC2.ConnectorId == c2 && cmdToC2.WorkspacePath == "/home/dev/c2-default" && cmdToC2.UseDefaultWorkspace == true,
+                "direct switch to unmapped connector did not pass target default_workspace");
+
+            // Mapped connector uses remembered directory without UseDefaultWorkspace.
+            directPicker.Selected = directPicker.Choices.Single(c => c.ConnectorId == c3);
+            Drain();
+            Until(() => pathBox.Text == mappedPath);
+            Assert(!directPicker.UsingDefaultWorkspace, "remembered connector path should not report default fallback");
+
+            // Verification failure blocks Apply until user picks a reachable directory.
+            f.VerifyHandler = (id, q) => id == c2 && q.Path == "/home/dev/c2-default"
+                ? new ReceiverDirectoryVerifyView { State = "failed", ErrorCode = "not_found", BrowseRoots = ["/home/dev"] }
+                : new ReceiverDirectoryVerifyView { State = "ready", CanonicalPath = q.Path, PathKind = "posix", BrowseRoots = ["/home/dev"] };
+            directPicker.Selected = directPicker.Choices.Single(c => c.ConnectorId == c2);
+            Drain();
+            Until(() => errText.IsVisible);
+            Assert(!directPicker.ApplyCommand.CanExecute(null), "failed directory verify must block Apply");
+            Wait(directPicker.ApplyPickedDirectoryAsync("/home/dev/fixed"));
+            Drain();
+            Assert(!errText.IsVisible && pathBox.Text == "/home/dev/fixed" && directPicker.ApplyCommand.CanExecute(null),
+                "picking reachable replacement directory did not re-enable Apply");
+        }
+        finally { window.Close(); }
+
+        // 2. Non-locked Group picker: uncertain cross-host / POSIX<->Windows mapping requires manual selection.
+        isGroupMode = true;
+        currentConnectorId = c1;
+        connectorWorkspaces = new Dictionary<Guid, string> { [c3] = mappedPath };
+        f.VerifyHandler = (_, q) => new ReceiverDirectoryVerifyView { State = "ready", CanonicalPath = q.Path, BrowseRoots = [] };
+        using var groupPicker = new ConversationReceiverPickerViewModel(
+            f.Gateway, projectId, membershipId, branchId, "非锁定群 · 好友", () => true,
+            receiversLocked: false, isDirect: false);
+        Wait(groupPicker.LoadAsync());
+        groupPicker.Selected = groupPicker.Choices.Single(c => c.ConnectorId == c2);
+        Drain();
+        Assert(groupPicker.SelectedWorkspacePath is null && !groupPicker.ApplyCommand.CanExecute(null),
+            "uncertain cross-host group switch allowed Apply without selecting member directory");
+        Wait(groupPicker.ApplyPickedDirectoryAsync("/home/dev/group-wsl"));
+        Assert(groupPicker.SelectedWorkspacePath == "/home/dev/group-wsl" && groupPicker.ApplyCommand.CanExecute(null),
+            "explicit group member folder selection did not enable Apply");
+
+        // 3. ChooseDirectConnectorAsync: prompts when default directory fails verify and respects cancel.
+        var directOpened = new List<(Guid AgentId, OpenDirectConversationCommand Cmd)>();
+        f.OpenDirectHandler = (aId, cmd) =>
+        {
+            directOpened.Add((aId, cmd));
+            return new ProjectView
+            {
+                ProjectId = projectId, TeamId = f.Team, Name = "私聊", ConversationKind = "direct",
+                DispatchPaused = false, DirectAgentId = f.Agent, ActiveBranchId = branchId, BranchRevision = 1, Version = 1, CreatedAt = DateTimeOffset.UtcNow
+            };
+        };
+        var shell = new MainWindowViewModel(
+            new Info(),
+            ModelSettingsServiceProxy.Make<IQueryService>((method, _) => method.Name switch
+            {
+                nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
+                _ => throw new NotSupportedException(method.Name)
+            }),
+            ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            f.Admin,
+            ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            new AvatarStore(Path.GetTempPath()));
+        try
+        {
+            var friend = new MemberViewModel("私聊好友", "dev", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+            {
+                AgentId = f.Agent, Version = 1, MembershipId = membershipId, ParticipationConnectorId = c1
+            };
+            var directGroup = new GroupViewModel(friend.Name, "私聊", [Colors.CadetBlue, Colors.SteelBlue], [friend],
+                new StubChannel())
+            {
+                ProjectId = projectId, IsDirect = true, DirectAgentId = f.Agent
+            };
+            shell.Groups.Add(directGroup);
+            shell.SelectedGroup = directGroup;
+
+            f.VerifyHandler = (id, q) => id == c2 && q.Path == "/home/dev/c2-default"
+                ? new ReceiverDirectoryVerifyView { State = "failed", ErrorCode = "not_found", BrowseRoots = ["/home/dev"] }
+                : new ReceiverDirectoryVerifyView { State = "ready", CanonicalPath = q.Path, PathKind = "posix", BrowseRoots = ["/home/dev"] };
+
+            // Cancel prompt does not open/bind broken default.
+            shell.PromptDirectWorkspaceDirectoryAsync = (_, _) => Task.FromResult<string?>(null);
+            var opt2 = new ConnectorOption(f.Connectors.Single(x => x.ConnectorId == c2));
+            shell.ChooseDirectConnectorCommand.Execute(opt2);
+            Drain();
+            Until(() => !shell.IsDirectBusy);
+            Assert(directOpened.Count == 0 && !string.IsNullOrWhiteSpace(shell.DirectError),
+                "cancelled direct workspace pick still called OpenDirectConversationAsync or hid error");
+
+            // Picking valid replacement directory succeeds.
+            shell.PromptDirectWorkspaceDirectoryAsync = (_, _) => Task.FromResult<string?>("/home/dev/picked-direct");
+            shell.ChooseDirectConnectorCommand.Execute(opt2);
+            Drain();
+            Until(() => !shell.IsDirectBusy && directOpened.Count == 1);
+            Assert(directOpened[0].Cmd.WorkspacePath == "/home/dev/picked-direct" && directOpened[0].Cmd.UseDefaultWorkspace is null,
+                "ChooseDirectConnectorAsync did not submit user-picked directory");
+
+            // 4. Delivered message + workspace failed: DirectStatusText never says 排队中, WorkspaceFailures surfaces recovery actions.
+            var failedWs = new ReceiverWorkspaceView
+            {
+                Generation = 2, RequestId = Guid.NewGuid(), HistoryAfterEventSeq = 10,
+                RequestedPath = "/home/dev/missing", State = "failed", BranchId = branchId,
+                Applied = new ReceiverWorkspaceReport { Generation = 2, RequestId = Guid.NewGuid(), State = "failed", ErrorCode = "directory_unavailable" }
+            };
+            friend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Activity = ReceiverActivities.Queued,
+                Session = ReceiverSessionStates.Failed, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(2),
+                Queue = new ReceiverQueueCounts { Queued = 1, InFlight = 0, WaitingUser = 0, Failed = 0, Unknown = 0 }
+            }, selected: true, DateTimeOffset.UtcNow));
+            var wsVm = new ConversationWorkspaceViewModel(f.Gateway, projectId);
+            directGroup.SetWorkspaceSessions(wsVm);
+            wsVm.ApplyMembers([new MemberView
+            {
+                MembershipId = membershipId, AgentId = f.Agent, Name = friend.Name, Role = "dev",
+                Responsibilities = "", Permissions = [], Archived = false, Version = 1, ActiveRunCount = 0,
+                JoinedAt = DateTimeOffset.UtcNow, ParticipationConnectorId = c2, Workspace = failedWs
+            }]);
+            directGroup.RefreshWorkspaceFailures();
+            Assert(friend.ChatStatusText != "排队中" && friend.ChatStatusText.Contains("目录", StringComparison.Ordinal)
+                && friend.ChatStatusState == ConnectionState.Blocked,
+                $"failed workspace status masked as queued or unblocked: text='{friend.ChatStatusText}', state='{friend.ChatStatusState}'");
+            Assert(directGroup.HasWorkspaceFailures && directGroup.WorkspaceFailures.Count == 1
+                && directGroup.WorkspaceFailures[0].Detail.Contains("/home/dev/missing", StringComparison.Ordinal)
+                && directGroup.WorkspaceFailures[0].Detail.Contains("不会自动重放", StringComparison.Ordinal)
+                && directGroup.WorkspaceFailures[0].CanChooseFolder,
+                "workspace failure recovery banner did not expose directory failure & no-replay recovery details");
+        }
+        finally
+        {
+            shell.Shutdown();
+        }
+
+        // 5. Old Hub compatibility: SupportsConversationReceiverWorkspaces=false hides workspace section and omits new command fields.
+        var oldEntries = new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ConversationReceiverRouting = true, ConversationReceiverWorkspaces = false };
+        var oldQueries = ModelSettingsServiceProxy.Make<IQueryService>((method, _) => method.Name switch
+        {
+            nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var oldCommands = ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
+        var oldEvents = ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name));
+        var oldGateway = new ServiceGateway(oldQueries, oldCommands, f.Admin, oldEvents, entries: oldEntries);
+        Assert(!oldGateway.SupportsConversationReceiverWorkspaces, "old Hub meta must disable SupportsConversationReceiverWorkspaces");
+        f.VerifyHandler = (_, _) => throw new InvalidOperationException("old Hub compatibility must not call VerifyReceiverDirectoryAsync");
+        using var oldPicker = new ConversationReceiverPickerViewModel(
+            oldGateway, projectId, membershipId, branchId, "旧版 Hub · 好友", () => true, receiversLocked: false, isDirect: true);
+        Wait(oldPicker.LoadAsync());
+        oldPicker.Selected = oldPicker.Choices.Single(c => c.ConnectorId == c3);
+        Drain();
+        Assert(!oldPicker.ShowsWorkspaceSection && oldPicker.ApplyCommand.CanExecute(null),
+            "old Hub picker unexpectedly showed workspace section or blocked connector switch");
+        var beforeSetCount = f.SetConversationReceiverCommands.Count;
+        oldPicker.ApplyCommand.Execute(null);
+        Until(() => !oldPicker.IsBusy && !oldPicker.IsSaving && f.SetConversationReceiverCommands.Count == beforeSetCount + 1);
+        var oldSetCmd = f.SetConversationReceiverCommands[^1];
+        Assert(oldSetCmd.WorkspacePath is null && oldSetCmd.UseDefaultWorkspace is null,
+            "old Hub SetConversationReceiverCommand leaked WorkspacePath or UseDefaultWorkspace");
+
+        var oldShell = new MainWindowViewModel(new Info(), oldQueries, oldCommands, f.Admin, oldEvents, new AvatarStore(Path.GetTempPath()), entries: oldEntries);
+        try
+        {
+            var oldFriend = new MemberViewModel("旧端好友", "dev", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+            {
+                AgentId = f.Agent, Version = 1, MembershipId = membershipId, ParticipationConnectorId = c1
+            };
+            var oldGroup = new GroupViewModel(oldFriend.Name, "私聊", [Colors.CadetBlue, Colors.SteelBlue], [oldFriend], new StubChannel())
+            {
+                ProjectId = projectId, IsDirect = true, DirectAgentId = f.Agent
+            };
+            oldShell.Groups.Add(oldGroup);
+            oldShell.SelectedGroup = oldGroup;
+            oldShell.PromptDirectWorkspaceDirectoryAsync = (_, _) => throw new InvalidOperationException("old Hub must not prompt direct workspace");
+            var beforeOpenCount = directOpened.Count;
+            oldShell.ChooseDirectConnectorCommand.Execute(new ConnectorOption(f.Connectors.Single(x => x.ConnectorId == c2)));
+            Drain();
+            Until(() => !oldShell.IsDirectBusy && directOpened.Count == beforeOpenCount + 1);
+            var oldOpenCmd = directOpened[^1].Cmd;
+            Assert(oldOpenCmd.WorkspacePath is null && oldOpenCmd.UseDefaultWorkspace is null,
+                "old Hub OpenDirectConversationCommand leaked WorkspacePath or UseDefaultWorkspace");
+
+            var oldWsVm = new ConversationWorkspaceViewModel(oldGateway, projectId);
+            oldGroup.SetWorkspaceSessions(oldWsVm);
+            oldWsVm.ApplyMembers([new MemberView
+            {
+                MembershipId = membershipId, AgentId = f.Agent, Name = oldFriend.Name, Role = "dev",
+                Responsibilities = "", Permissions = [], Archived = false, Version = 1, ActiveRunCount = 0,
+                JoinedAt = DateTimeOffset.UtcNow, ParticipationConnectorId = c2,
+                Workspace = new ReceiverWorkspaceView
+                {
+                    Generation = 1, RequestId = Guid.NewGuid(), HistoryAfterEventSeq = 1,
+                    RequestedPath = @"D:\OldMissing", State = "failed", BranchId = branchId,
+                    Applied = new ReceiverWorkspaceReport { Generation = 1, RequestId = Guid.NewGuid(), State = "failed", ErrorCode = "directory_unavailable" }
+                }
+            }]);
+            oldGroup.RefreshWorkspaceFailures();
+            Assert(oldGroup.HasWorkspaceFailures && !oldGroup.WorkspaceFailures[0].CanChooseFolder,
+                "old Hub failure banner should hide unsupported choose-folder button");
+        }
+        finally
+        {
+            oldShell.Shutdown();
+        }
+    }
+
+    private sealed class StubChannel : IMessageChannel
+    {
+        public Task<SendOutcome> SendAsync(MessageItemViewModel message) => Task.FromResult(new SendOutcome(SendState.Failed));
+    }
+
     private static void CheckResizableWindowsAndRailPreservation()
     {
         using var f = new Fixture();
@@ -1501,6 +1791,860 @@ internal static class FriendReceiversChecks
         window.RaiseEvent(args);
     }
 
+    private static void CheckMessageWorkspaceSelectionRecovery()
+    {
+        var recoveryMembershipId = Guid.NewGuid();
+        var recoveryBranchId = Guid.NewGuid();
+        var message = new MessageItemViewModel(null, "Cross-branch send", DateTimeOffset.UtcNow, SendState.Pending)
+        {
+            ExpectedBranchId = recoveryBranchId
+        };
+        var items = new System.Collections.ObjectModel.ObservableCollection<ChatItemViewModel> { message };
+
+        var nextOutcome = new SendOutcome(
+            SendState.Failed,
+            Error: "需要为此分支选择工作目录",
+            WorkspaceRecoveryMembershipId: recoveryMembershipId,
+            WorkspaceRecoveryBranchId: recoveryBranchId);
+        var stubChannel = new StubMessageChannel(_ => Task.FromResult(nextOutcome));
+
+        var member = new MemberViewModel("群分支好友", "dev", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(), Version = 1, MembershipId = recoveryMembershipId
+        };
+        var otherMember = new MemberViewModel("Other friend", "dev", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(), Version = 1, MembershipId = Guid.NewGuid()
+        };
+        var group = new GroupViewModel("测试群", "预检失败合并", [Colors.CadetBlue, Colors.SteelBlue], [member, otherMember], stubChannel)
+        {
+            ProjectId = Guid.NewGuid()
+        };
+        using var activity = new ActivityBarViewModel(group);
+        void Deliver(MessageItemViewModel item) => Wait(GroupViewModel.DeliverAsync(stubChannel, item, items,
+            onWorkspaceSelectionRequired: group.RecordPreflightWorkspaceSelection,
+            onWorkspaceDeliverySucceeded: group.ClearPreflightWorkspaceFailure));
+
+        Deliver(message);
+        Assert(message.IsFailed
+               && message.HasWorkspaceRecovery
+               && message.WorkspaceRecoveryMembershipId == recoveryMembershipId
+               && message.WorkspaceRecoveryBranchId == recoveryBranchId,
+            "workspace_selection_required send failure did not arm workspace recovery metadata on MessageItemViewModel");
+        Assert(group.WorkspaceFailures.Count == 1
+               && !group.WorkspaceFailures[0].HasReceiptFailure
+               && group.WorkspaceFailures[0].RequiresDirectorySelection
+               && group.WorkspaceFailures[0].ShortStatusText == "需选择目录",
+            "Preflight workspace_selection_required was not unified into GroupViewModel.WorkspaceFailures");
+        var otherMessage = new MessageItemViewModel(null, "@Other friend", DateTimeOffset.UtcNow, SendState.Pending)
+        {
+            ExpectedBranchId = recoveryBranchId, MentionIds = [otherMember.AgentId!.Value]
+        };
+        items.Add(otherMessage);
+        var successfulSend = new SendOutcome(SendState.Received, MessageId: Guid.NewGuid());
+        nextOutcome = successfulSend;
+        Deliver(otherMessage);
+        Assert(!otherMessage.IsFailed
+               && group.WorkspaceFailures.Count == 1
+               && group.WorkspaceFailures[0].MembershipId == recoveryMembershipId
+               && activity.AllRows.Any(row => row.Member == member && row.HasWorkspaceWarning),
+            "Another member's successful send on the same branch cleared the preflight recovery entry");
+
+        // A confirmed retry clears only the server-reported member and branch, including the
+        // stream/page-confirmed path; an independent branch failure must remain.
+        var otherRetry = new MessageItemViewModel(null, "@Other friend again", DateTimeOffset.UtcNow, SendState.Pending)
+        {
+            ExpectedBranchId = recoveryBranchId, MentionIds = [otherMember.AgentId!.Value]
+        };
+        items.Add(otherRetry);
+        nextOutcome = new SendOutcome(SendState.Failed, Error: "workspace_selection_required",
+            WorkspaceRecoveryMembershipId: otherMember.MembershipId, WorkspaceRecoveryBranchId: recoveryBranchId);
+        Deliver(otherRetry);
+        Assert(group.WorkspaceFailures.Count == 2, "Other member's preflight rejection was not recorded");
+        var anotherBranchId = Guid.NewGuid();
+        var otherBranchMessage = new MessageItemViewModel(null, "@Other friend from another branch", DateTimeOffset.UtcNow, SendState.Pending)
+        {
+            ExpectedBranchId = anotherBranchId, MentionIds = [otherMember.AgentId!.Value]
+        };
+        items.Add(otherBranchMessage);
+        nextOutcome = nextOutcome with { WorkspaceRecoveryBranchId = anotherBranchId };
+        Deliver(otherBranchMessage);
+        nextOutcome = new SendOutcome(SendState.Received, MessageId: Guid.NewGuid());
+        Deliver(otherRetry);
+        Assert(group.WorkspaceFailures.Count == 2
+               && group.WorkspaceFailures.Any(row => row.MembershipId == recoveryMembershipId && row.WorkspaceBranchId == recoveryBranchId)
+               && group.WorkspaceFailures.Any(row => row.MembershipId == otherMember.MembershipId && row.WorkspaceBranchId == anotherBranchId),
+            "Retry confirmation cleared an unrelated member or branch's recovery entry");
+        otherBranchMessage.MessageId = Guid.NewGuid();
+        Deliver(otherBranchMessage);
+        Assert(!otherBranchMessage.IsFailed && !otherBranchMessage.HasWorkspaceRecovery
+               && group.WorkspaceFailures.Count == 1 && group.WorkspaceFailures[0].MembershipId == recoveryMembershipId,
+            "Previously confirmed message retry cleared an unrelated recovery entry or left its own");
+
+        group.OnWorkspaceRecoveryApplied(recoveryMembershipId, recoveryBranchId);
+        Assert(group.WorkspaceFailures.Count == 0 && message.IsFailed && message.HasWorkspaceRecovery,
+            "Applying preflight recovery should clear failure indicator while preserving unsent failed message for manual retry");
+
+        var sentMessageId = Guid.NewGuid();
+        nextOutcome = new SendOutcome(SendState.Received, MessageId: sentMessageId);
+        Deliver(message);
+        Assert(!message.IsFailed
+               && message.MessageId == sentMessageId
+               && !message.HasWorkspaceRecovery
+               && message.WorkspaceRecoveryMembershipId is null,
+            "Successful resend did not clear workspace recovery metadata on MessageItemViewModel");
+
+        using var f = new Fixture();
+        var wslId = f.AddExisting(f.Agent, "WSL 端", "/home/wsl/default", isOnline: true, pathKind: "posix", browseRoots: ["/home/wsl"]);
+        var currentBranchId = Guid.Empty;
+        f.GetConversationReceiverHandler = (_, mId, bId) =>
+        {
+            currentBranchId = bId ?? Guid.Empty;
+            return new ConversationReceiverView
+            {
+                MembershipId = mId,
+                Revision = 3,
+                Automatic = false,
+                ConnectorId = wslId,
+                Connectors = f.Connectors.ToArray(),
+                BranchWorkspacePath = "/home/wsl/shared-from-other-host",
+                ConnectorWorkspaces = new Dictionary<Guid, string>()
+            };
+        };
+        using var branchRecoveryPicker = new ConversationReceiverPickerViewModel(
+            f.Gateway,
+            Guid.NewGuid(),
+            recoveryMembershipId,
+            recoveryBranchId,
+            "群聊 · 好友",
+            () => true,
+            receiversLocked: false,
+            isDirect: false,
+            requireWorkspaceConfirmation: true);
+        branchRecoveryPicker.ReloadCommand.Execute(null);
+        Until(() => !branchRecoveryPicker.IsBusy && branchRecoveryPicker.Choices.Count > 1);
+        Assert(currentBranchId == recoveryBranchId
+               && branchRecoveryPicker.Selected is { Automatic: false } chosen && chosen.ConnectorId == wslId
+               && branchRecoveryPicker.SelectedWorkspacePath is null
+               && !branchRecoveryPicker.ApplyCommand.CanExecute(null),
+            "Branch recovery picker with requireWorkspaceConfirmation must not auto-accept unconfirmed branch folder");
+
+        f.VerifyHandler = (_, _) => new ReceiverDirectoryVerifyView
+        {
+            State = "ready",
+            CanonicalPath = "/home/wsl/branch-b",
+            PathKind = "posix",
+            InBrowseRoots = true,
+            BrowseRoots = ["/home/wsl"]
+        };
+        Wait(branchRecoveryPicker.ApplyPickedDirectoryAsync("/home/wsl/branch-b"));
+        Drain();
+        Assert(branchRecoveryPicker.SelectedWorkspacePath == "/home/wsl/branch-b" && branchRecoveryPicker.ApplyCommand.CanExecute(null),
+            "Picking and verifying a branch folder in recovery picker did not enable Apply");
+
+        var beforeSave = f.SetConversationReceiverCommands.Count;
+        branchRecoveryPicker.ApplyCommand.Execute(null);
+        Until(() => !branchRecoveryPicker.IsBusy && !branchRecoveryPicker.IsSaving && f.SetConversationReceiverCommands.Count == beforeSave + 1);
+        var savedCmd = f.SetConversationReceiverCommands[^1];
+        Assert(savedCmd.BranchId == recoveryBranchId
+               && savedCmd.ConnectorId == wslId
+               && savedCmd.WorkspacePath == "/home/wsl/branch-b",
+            "Recovery picker Apply did not save per-branch workspace path for the target branch");
+    }
+
+    private sealed class StubMessageChannel(Func<MessageItemViewModel, Task<SendOutcome>> send) : IMessageChannel
+    {
+        public Task<SendOutcome> SendAsync(MessageItemViewModel message) => send(message);
+    }
+
+    private static void CheckWorkspaceFailureRecoveryScopeGuards()
+    {
+        using var f = new Fixture();
+        var projectId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var branchA = Guid.NewGuid();
+        var branchB = Guid.NewGuid();
+        var c1 = f.AddExisting(f.Agent, "WSL A", "/home/wsl/default", isOnline: true, pathKind: "posix", browseRoots: ["/home/wsl"]);
+        var c2 = f.AddExisting(f.Agent, "WSL B", "/home/wsl/other", isOnline: true, pathKind: "posix", browseRoots: ["/home/wsl"]);
+
+        var activeBranchId = branchA;
+        var currentReqId = Guid.NewGuid();
+        long currentGeneration = 5;
+
+        var queries = ModelSettingsServiceProxy.Make<IQueryService>((method, _) =>
+        {
+            if (method.Name == nameof(IQueryService.GetConversationBranchesAsync))
+            {
+                return Task.FromResult(new ConversationBranchesView
+                {
+                    ProjectId = projectId,
+                    ActiveBranchId = activeBranchId,
+                    BranchRevision = 1,
+                    Branches =
+                    [
+                        new ConversationBranchView
+                        {
+                            BranchId = branchA, ProjectId = projectId, Ordinal = 1, Title = "Branch A",
+                            IsActive = activeBranchId == branchA, MessageCount = 0, Version = 1,
+                            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-10), LastActiveAt = DateTimeOffset.UtcNow
+                        },
+                        new ConversationBranchView
+                        {
+                            BranchId = branchB, ProjectId = projectId, Ordinal = 2, Title = "Branch B",
+                            IsActive = activeBranchId == branchB, MessageCount = 0, Version = 1,
+                            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-10), LastActiveAt = DateTimeOffset.UtcNow.AddMinutes(-5)
+                        }
+                    ]
+                });
+            }
+            throw new NotSupportedException(method.Name);
+        });
+        var commands = ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
+        var events = ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name));
+        var currentSet = new ServiceSet(1, null, null, queries, commands, f.Admin, events, null);
+        var gateway = new ServiceGateway(() => currentSet, null);
+
+        MemberViewModel MakeFriend(Guid connectorId) => new("恢复测试好友", "dev", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = f.Agent, Version = 1, MembershipId = membershipId, ParticipationConnectorId = connectorId
+        };
+
+        ReceiverWorkspaceView MakeFailedWs(Guid branchId, long generation, Guid requestId) => new()
+        {
+            Generation = generation,
+            RequestId = requestId,
+            HistoryAfterEventSeq = 1,
+            RequestedPath = "/home/wsl/missing",
+            State = "failed",
+            BranchId = branchId,
+            Applied = new ReceiverWorkspaceReport
+            {
+                Generation = generation,
+                RequestId = requestId,
+                State = "failed",
+                ErrorCode = "directory_unavailable"
+            }
+        };
+
+        MemberView MakeMemberView(Guid connectorId, ReceiverWorkspaceView ws) => new()
+        {
+            MembershipId = membershipId,
+            AgentId = f.Agent,
+            Name = "恢复测试好友",
+            Role = "dev",
+            Responsibilities = string.Empty,
+            Permissions = [],
+            Archived = false,
+            Version = 1,
+            ActiveRunCount = 0,
+            JoinedAt = DateTimeOffset.UtcNow,
+            ParticipationConnectorId = connectorId,
+            Workspace = ws
+        };
+
+        var friend = MakeFriend(c1);
+        var group = new GroupViewModel("测试群", "作用域防护", [Colors.CadetBlue, Colors.SteelBlue], [friend], new StubMessageChannel(_ => throw new NotSupportedException()))
+        {
+            ProjectId = projectId, IsDirect = false
+        };
+        var otherGroup = new GroupViewModel("另一群", "切换目标", [Colors.CadetBlue, Colors.SteelBlue], [MakeFriend(c2)], new StubMessageChannel(_ => throw new NotSupportedException()))
+        {
+            ProjectId = Guid.NewGuid(), IsDirect = false
+        };
+        var hostView = new Border { DataContext = new StubChatHost(group) };
+        bool HostScopeIsCurrent()
+        {
+            hostView.Dispatcher.VerifyAccess();
+            return ReferenceEquals((hostView.DataContext as IChatHost)?.SelectedGroup, group);
+        }
+        var branches = new HarnessHub.Client.ViewModels.Branches.ConversationBranchesViewModel(gateway, projectId, group);
+        var wsVm = new ConversationWorkspaceViewModel(gateway, projectId);
+        group.SetBranches(branches);
+        group.SetWorkspaceSessions(wsVm);
+
+        var previousSyncContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(hostView.Dispatcher));
+        try
+        {
+            branches.ApplyProject(branchA, 1);
+            Until(() => branches.ViewedBranchId == branchA && branches.Branches.Count == 2);
+
+            f.GetConversationReceiverHandler = (_, mId, bId) => new ConversationReceiverView
+            {
+                MembershipId = mId,
+                Revision = 4,
+                Automatic = false,
+                ConnectorId = c1,
+                Connectors = f.Connectors.ToArray(),
+                BranchWorkspacePath = "/home/wsl/missing"
+            };
+
+            void SeedFailure(Guid branchId, Guid connectorId, long generation, Guid requestId)
+            {
+                friend.UpdateProfile("恢复测试好友", "dev", "", "", [], 1, membershipId, newParticipationConnectorId: connectorId);
+                wsVm.ApplyMembers([MakeMemberView(connectorId, MakeFailedWs(branchId, generation, requestId))]);
+                group.RefreshWorkspaceFailures();
+            }
+
+            Task<ReceiverDirectoryVerifyView> CompleteUnrelatedOrHoldPicked(
+                ReceiverDirectoryVerifyQuery query,
+                TaskCompletionSource<ReceiverDirectoryVerifyView> tcs,
+                ref int pickedVerifyCount)
+            {
+                if (string.Equals(query.Path, "/home/wsl/missing", StringComparison.Ordinal))
+                {
+                    return Task.FromResult(new ReceiverDirectoryVerifyView
+                    {
+                        State = "ready", CanonicalPath = query.Path, PathKind = "posix", InBrowseRoots = true, BrowseRoots = ["/home/wsl"]
+                    });
+                }
+                pickedVerifyCount++;
+                return tcs.Task;
+            }
+
+            // 1. Delayed VerifyReceiverDirectoryAsync + server switch (gateway.Generation 1 -> 2): SetConversationReceiverAsync must NOT be called.
+            SeedFailure(branchA, c1, currentGeneration, currentReqId);
+            Assert(group.WorkspaceFailures.Count == 1, "Failed row was not created for server-switch test");
+            var verifyTcs1 = new TaskCompletionSource<ReceiverDirectoryVerifyView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var verifyCount = 0;
+            f.VerifyTaskHandler = (_, query) => CompleteUnrelatedOrHoldPicked(query, verifyTcs1, ref verifyCount);
+
+            var row1 = group.WorkspaceFailures[0];
+            var recover1 = row1.RecoverChooseFolderAsync((_, _, _, _) => "/home/wsl/picked-1", HostScopeIsCurrent);
+            Until(() => verifyCount == 1);
+            currentSet = currentSet with { Generation = 2 };
+            verifyTcs1.SetResult(new ReceiverDirectoryVerifyView
+            {
+                State = "ready", CanonicalPath = "/home/wsl/picked-1", PathKind = "posix", InBrowseRoots = true, BrowseRoots = ["/home/wsl"]
+            });
+            Wait(recover1);
+            Drain();
+            Assert(f.SetConversationReceiverCommands.Count == 0 && !row1.IsBusy && string.IsNullOrEmpty(row1.Error),
+                "Server switch (gateway.Generation change) during delayed verify still called SetConversationReceiverAsync, threw, or left row busy");
+
+            // Reset back to generation 1 for remaining subcases.
+            currentSet = currentSet with { Generation = 1 };
+
+            // 2a. Delayed Verify + original failure recovered (removed from WorkspaceFailures): Set must NOT be called.
+            var verifyTcs2 = new TaskCompletionSource<ReceiverDirectoryVerifyView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            f.VerifyTaskHandler = (_, query) => CompleteUnrelatedOrHoldPicked(query, verifyTcs2, ref verifyCount);
+            var row2 = group.WorkspaceFailures[0];
+            var recover2 = row2.RecoverChooseFolderAsync((_, _, _, _) => "/home/wsl/picked-2", HostScopeIsCurrent);
+            Until(() => verifyCount == 2);
+            wsVm.ApplyMembers([MakeMemberView(c1, new ReceiverWorkspaceView
+            {
+                Generation = currentGeneration,
+                RequestId = currentReqId,
+                HistoryAfterEventSeq = 1,
+                RequestedPath = "/home/wsl/missing",
+                State = "ready",
+                BranchId = branchA,
+                Applied = new ReceiverWorkspaceReport { Generation = currentGeneration, RequestId = currentReqId, State = "ready", ActualPath = "/home/wsl/missing" }
+            })]);
+            group.RefreshWorkspaceFailures();
+            Assert(group.WorkspaceFailures.Count == 0, "Recovered member did not clear WorkspaceFailures");
+            verifyTcs2.SetResult(new ReceiverDirectoryVerifyView
+            {
+                State = "ready", CanonicalPath = "/home/wsl/picked-2", PathKind = "posix", InBrowseRoots = true, BrowseRoots = ["/home/wsl"]
+            });
+            Wait(recover2);
+            Drain();
+            Assert(f.SetConversationReceiverCommands.Count == 0,
+                "Original failure recovery during delayed verify still called SetConversationReceiverAsync");
+
+            // 2b. Delayed Verify + row refreshed with switched connector (c1 -> c2): Set must NOT be called and new row stays idle.
+            SeedFailure(branchA, c1, currentGeneration, currentReqId);
+            var verifyTcs3 = new TaskCompletionSource<ReceiverDirectoryVerifyView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            f.VerifyTaskHandler = (_, query) => CompleteUnrelatedOrHoldPicked(query, verifyTcs3, ref verifyCount);
+            var row3 = group.WorkspaceFailures[0];
+            var recover3 = row3.RecoverChooseFolderAsync((_, _, _, _) => "/home/wsl/picked-3", HostScopeIsCurrent);
+            Until(() => verifyCount == 3);
+            var nextReqId = Guid.NewGuid();
+            var nextMember = MakeFriend(c2);
+            row3.Refresh(nextMember, null, MakeFailedWs(branchA, currentGeneration + 1, nextReqId), "failed", true, true, true);
+            verifyTcs3.SetResult(new ReceiverDirectoryVerifyView
+            {
+                State = "ready", CanonicalPath = "/home/wsl/picked-3", PathKind = "posix", InBrowseRoots = true, BrowseRoots = ["/home/wsl"]
+            });
+            Wait(recover3);
+            Drain();
+            Assert(f.SetConversationReceiverCommands.Count == 0 && !row3.IsBusy,
+                "Failure row refresh with connector/generation change during delayed verify still called Set or left row busy");
+
+            // 3. Delayed GetConversationReceiverAsync + branch switch (branchA -> branchB): neither Verify nor Set runs.
+            SeedFailure(branchA, c1, ++currentGeneration, currentReqId = Guid.NewGuid());
+            var getTcs = new TaskCompletionSource<ConversationReceiverView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var getCalled = false;
+            f.GetConversationReceiverTaskHandler = (_, _, _) =>
+            {
+                getCalled = true;
+                return getTcs.Task;
+            };
+            var row4 = group.WorkspaceFailures[0];
+            var verifyBeforeBranchSwitch = verifyCount;
+            var recover4 = row4.RecoverChooseFolderAsync((_, _, _, _) => "/home/wsl/picked-4", HostScopeIsCurrent);
+            Until(() => getCalled);
+            branches.ViewFromRail(branches.Branches.Single(item => item.BranchId == branchB));
+            getTcs.SetResult(new ConversationReceiverView
+            {
+                MembershipId = membershipId,
+                Revision = 4,
+                Automatic = false,
+                ConnectorId = c1,
+                Connectors = f.Connectors.ToArray(),
+                BranchWorkspacePath = "/home/wsl/missing"
+            });
+            Wait(recover4);
+            Drain();
+            Assert(f.SetConversationReceiverCommands.Count == 0 && verifyCount == verifyBeforeBranchSwitch,
+                "Branch switch during delayed GetConversationReceiverAsync still ran verify or SetConversationReceiverAsync");
+
+            // 4. Stale WPF DependencyObject host (DataContext switches to otherGroup during delayed verify): no cross-thread exception and Set is NOT called.
+            branches.ViewFromRail(branches.Branches.Single(item => item.BranchId == branchA));
+            f.GetConversationReceiverTaskHandler = null;
+            SeedFailure(branchA, c1, ++currentGeneration, currentReqId = Guid.NewGuid());
+            var verifyTcsHost = new TaskCompletionSource<ReceiverDirectoryVerifyView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            f.VerifyTaskHandler = (_, query) => CompleteUnrelatedOrHoldPicked(query, verifyTcsHost, ref verifyCount);
+            var rowStaleHost = group.WorkspaceFailures[0];
+            var beforeHostCount = verifyCount;
+            var recoverStaleHost = rowStaleHost.RecoverChooseFolderAsync((_, _, _, _) => "/home/wsl/picked-stale-host", HostScopeIsCurrent);
+            Until(() => verifyCount == beforeHostCount + 1);
+            hostView.DataContext = new StubChatHost(otherGroup);
+            verifyTcsHost.SetResult(new ReceiverDirectoryVerifyView
+            {
+                State = "ready", CanonicalPath = "/home/wsl/picked-stale-host", PathKind = "posix", InBrowseRoots = true, BrowseRoots = ["/home/wsl"]
+            });
+            Wait(recoverStaleHost);
+            Drain();
+            Assert(f.SetConversationReceiverCommands.Count == 0 && string.IsNullOrEmpty(rowStaleHost.Error) && !rowStaleHost.IsBusy,
+                "Stale WPF DependencyObject host switch threw or called SetConversationReceiverAsync");
+
+            // 5. Switch back to active DependencyObject host and complete recovery cleanly on unchanged target -> Set runs without cross-thread exception.
+            hostView.DataContext = new StubChatHost(group);
+            f.VerifyTaskHandler = (_, query) => Task.FromResult(new ReceiverDirectoryVerifyView
+            {
+                State = "ready",
+                CanonicalPath = string.Equals(query.Path, "/home/wsl/missing", StringComparison.Ordinal) ? query.Path : "/home/wsl/recovered-canonical",
+                PathKind = "posix",
+                InBrowseRoots = true,
+                BrowseRoots = ["/home/wsl"]
+            });
+            SeedFailure(branchA, c1, ++currentGeneration, currentReqId = Guid.NewGuid());
+            var row5 = group.WorkspaceFailures[0];
+            Wait(row5.RecoverChooseFolderAsync((_, _, _, _) => "/home/wsl/recovered-picked", HostScopeIsCurrent));
+            Drain();
+            Assert(f.SetConversationReceiverCommands.Count == 1
+                   && f.SetConversationReceiverCommands[0].MembershipId == membershipId
+                   && f.SetConversationReceiverCommands[0].ConnectorId == c1
+                   && f.SetConversationReceiverCommands[0].BranchId == branchA
+                   && f.SetConversationReceiverCommands[0].WorkspacePath == "/home/wsl/recovered-canonical"
+                   && string.IsNullOrEmpty(row5.Error),
+                $"Clean WorkspaceFailureRow recovery with WPF Dispatcher.VerifyAccess host failed (error='{row5.Error}', count={f.SetConversationReceiverCommands.Count})");
+
+            // 6. Pill/member-list unified CreateRecoveryPicker keeps identical scope guards across server switch, cleared failure, branch switch, stale host, and valid preflight recovery.
+            SeedFailure(branchA, c1, ++currentGeneration, currentReqId = Guid.NewGuid());
+            var rowPicker = group.WorkspaceFailures[0];
+            using var gatedPicker = rowPicker.CreateRecoveryPicker(HostScopeIsCurrent);
+            Assert(gatedPicker is not null && gatedPicker.IsScopeCurrent, "CreateRecoveryPicker did not build a scoped recovery picker");
+            Wait(gatedPicker!.LoadAsync());
+            Wait(gatedPicker.ApplyPickedDirectoryAsync("/home/wsl/picker-branch-a"));
+            Assert(gatedPicker.ApplyCommand.CanExecute(null), "Scoped recovery picker was not ready to Apply");
+
+            var countBeforeGuardedSet = f.SetConversationReceiverCommands.Count;
+            hostView.DataContext = new StubChatHost(otherGroup);
+            Assert(!gatedPicker.IsScopeCurrent && !WaitApply(gatedPicker),
+                "CreateRecoveryPicker allowed ApplyAsync after WPF host switched away");
+            hostView.DataContext = new StubChatHost(group);
+
+            currentSet = currentSet with { Generation = 2 };
+            Assert(!gatedPicker.IsScopeCurrent && !WaitApply(gatedPicker),
+                "CreateRecoveryPicker allowed ApplyAsync after gateway generation switch");
+            currentSet = currentSet with { Generation = 1 };
+
+            branches.ViewFromRail(branches.Branches.Single(item => item.BranchId == branchB));
+            Assert(!gatedPicker.IsScopeCurrent && !WaitApply(gatedPicker),
+                "CreateRecoveryPicker allowed ApplyAsync after branch switch");
+            branches.ViewFromRail(branches.Branches.Single(item => item.BranchId == branchA));
+
+            wsVm.ApplyMembers([MakeMemberView(c1, new ReceiverWorkspaceView
+            {
+                Generation = currentGeneration + 1,
+                RequestId = Guid.NewGuid(),
+                HistoryAfterEventSeq = 2,
+                RequestedPath = "/home/wsl/picker-branch-a",
+                State = "ready",
+                BranchId = branchA,
+                Applied = new ReceiverWorkspaceReport { Generation = currentGeneration + 1, RequestId = Guid.NewGuid(), State = "ready", ActualPath = "/home/wsl/picker-branch-a" }
+            })]);
+            group.RefreshWorkspaceFailures();
+            Assert(!gatedPicker.IsScopeCurrent && !WaitApply(gatedPicker),
+                "CreateRecoveryPicker allowed ApplyAsync after workspace failure was already resolved");
+            Assert(f.SetConversationReceiverCommands.Count == countBeforeGuardedSet,
+                "Blocked CreateRecoveryPicker invocations unexpectedly called SetConversationReceiverAsync");
+
+            // Preflight-only CreateRecoveryPicker succeeds when scope remains current and clears preflight row onApply.
+            group.RecordPreflightWorkspaceSelection(membershipId, branchA, "需为当前分支选择目录");
+            Assert(group.WorkspaceFailures.Count == 1, "Preflight failure was not registered on branchA");
+            var preflightRow = group.WorkspaceFailures[0];
+            using var preflightPicker = preflightRow.CreateRecoveryPicker(HostScopeIsCurrent);
+            Assert(preflightPicker is not null, "CreateRecoveryPicker returned null for preflight-only row");
+            Wait(preflightPicker!.LoadAsync());
+            Wait(preflightPicker.ApplyPickedDirectoryAsync("/home/wsl/preflight-resolved"));
+            Assert(WaitApply(preflightPicker), "Preflight-only CreateRecoveryPicker did not succeed when scope remained valid");
+            Assert(group.WorkspaceFailures.Count == 0 && f.SetConversationReceiverCommands.Count == countBeforeGuardedSet + 1,
+                "Preflight CreateRecoveryPicker onApplied did not clear preflight failure or persist receiver command");
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousSyncContext);
+            branches.Dispose();
+        }
+    }
+
+    private static bool WaitApply(ConversationReceiverPickerViewModel picker)
+    {
+        var task = picker.ApplyAsync();
+        Wait(task);
+        return task.Result;
+    }
+
+    private static void CheckUnifiedWorkspaceRecoveryPillMemberListAndFallback()
+    {
+        using var f = new Fixture();
+        var projectId = Guid.NewGuid();
+        var groupBranchId = Guid.NewGuid();
+        var directProjectId = Guid.NewGuid();
+        var directBranchId = Guid.NewGuid();
+        var mAlice = Guid.NewGuid();
+        var mBob = Guid.NewGuid();
+        var mCarol = Guid.NewGuid();
+        var mDirect = Guid.NewGuid();
+        var agentAlice = f.Agent;
+        var agentBob = f.OtherAgent;
+        var agentCarol = Guid.NewGuid();
+        var connAlice = f.AddExisting(agentAlice, "Win-A", @"D:\Work\A", isOnline: true, pathKind: "windows");
+        var connBob = f.AddExisting(agentBob, "WSL-B", "/home/wsl/default", isOnline: true, pathKind: "posix", browseRoots: ["/home/wsl"]);
+        var connCarol = f.AddExisting(agentCarol, "Linux-C", "/srv/c", isOnline: true, pathKind: "posix", browseRoots: ["/srv"]);
+
+        var queries = ModelSettingsServiceProxy.Make<IQueryService>((method, _) => method.Name switch
+        {
+            nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
+            nameof(IQueryService.GetConversationBranchesAsync) => Task.FromResult(new ConversationBranchesView
+            {
+                ProjectId = projectId,
+                ActiveBranchId = groupBranchId,
+                BranchRevision = 1,
+                Branches =
+                [
+                    new ConversationBranchView
+                    {
+                        BranchId = groupBranchId, ProjectId = projectId, Ordinal = 1, Title = "main",
+                        IsActive = true, MessageCount = 0, Version = 1,
+                        CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-10), LastActiveAt = DateTimeOffset.UtcNow
+                    }
+                ]
+            }),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var commands = ModelSettingsServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
+        var events = ModelSettingsServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name));
+        var shell = new MainWindowViewModel(new Info(), queries, commands, f.Admin, events, new AvatarStore(Path.GetTempPath()));
+
+        var alice = new MemberViewModel("合成Alice", "architect", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = agentAlice, Version = 1, MembershipId = mAlice, ParticipationConnectorId = connAlice
+        };
+        var bob = new MemberViewModel("合成Bob", "developer", Colors.Coral, Colors.Goldenrod, Presence.Idle, "", [])
+        {
+            AgentId = agentBob, Version = 1, MembershipId = mBob, ParticipationConnectorId = connBob
+        };
+        var carol = new MemberViewModel("合成Carol", "reviewer", Colors.Teal, Colors.DarkCyan, Presence.Idle, "", [])
+        {
+            AgentId = agentCarol, Version = 1, MembershipId = mCarol, ParticipationConnectorId = connCarol
+        };
+        var group = new GroupViewModel("多成员研发群", "工作区失败合并与恢复", [Colors.CadetBlue, Colors.SteelBlue], [alice, bob, carol], new Channel())
+        {
+            ProjectId = projectId, IsDirect = false
+        };
+        var branches = new HarnessHub.Client.ViewModels.Branches.ConversationBranchesViewModel(shell.Gateway, projectId, group);
+        var wsVm = new ConversationWorkspaceViewModel(shell.Gateway, projectId);
+        group.SetBranches(branches);
+        group.SetWorkspaceSessions(wsVm);
+        branches.ApplyProject(groupBranchId, 1);
+
+        MemberView MakeGroupMember(Guid mid, Guid aid, string name, Guid cid, ReceiverWorkspaceView? ws) => new()
+        {
+            MembershipId = mid, AgentId = aid, Name = name, Role = "dev",
+            Responsibilities = "", Permissions = [], Archived = false, Version = 1, ActiveRunCount = 0,
+            JoinedAt = DateTimeOffset.UtcNow, ParticipationConnectorId = cid, Workspace = ws
+        };
+        ReceiverWorkspaceView MakeFailed(Guid bId, long gen, string code, string path) => new()
+        {
+            Generation = gen, RequestId = Guid.NewGuid(), HistoryAfterEventSeq = 2,
+            RequestedPath = path, State = "failed", BranchId = bId,
+            Applied = new ReceiverWorkspaceReport { Generation = gen, RequestId = Guid.NewGuid(), State = "failed", ErrorCode = code }
+        };
+        ReceiverWorkspaceView MakeReady(Guid bId, long gen, string path) => new()
+        {
+            Generation = gen, RequestId = Guid.NewGuid(), HistoryAfterEventSeq = 2,
+            RequestedPath = path, State = "ready", BranchId = bId,
+            Applied = new ReceiverWorkspaceReport { Generation = gen, RequestId = Guid.NewGuid(), State = "ready", ActualPath = path }
+        };
+
+        var directFriend = new MemberViewModel("私聊单友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = agentBob, Version = 1, MembershipId = mDirect, ParticipationConnectorId = connBob
+        };
+        var directGroup = new GroupViewModel(directFriend.Name, "私聊工作区恢复", [Colors.CadetBlue, Colors.SteelBlue], [directFriend], new Channel())
+        {
+            ProjectId = directProjectId, IsDirect = true, DirectAgentId = agentBob
+        };
+        var directWsVm = new ConversationWorkspaceViewModel(shell.Gateway, directProjectId);
+        directGroup.SetWorkspaceSessions(directWsVm);
+
+        shell.Groups.Add(group);
+        shell.Groups.Add(directGroup);
+        shell.SelectedGroup = group;
+
+        var chatView = new ChatView { DataContext = shell };
+        var overflowView = new ActivityOverflowView { Host = shell, FillsHost = true, ShowsClose = false };
+        var hostGrid = new Grid();
+        hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(360) });
+        Grid.SetColumn(chatView, 0);
+        Grid.SetColumn(overflowView, 1);
+        hostGrid.Children.Add(chatView);
+        hostGrid.Children.Add(overflowView);
+
+        var window = new Window
+        {
+            Content = hostGrid,
+            Width = 1360,
+            Height = 760,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Title = "HarnessHub synthetic unified workspace failure pills & member list check"
+        };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        window.Show();
+        try
+        {
+            Drain();
+            Assert(chatView.FindName("WorkspaceFailureBanner") is null,
+                "Old standalone WorkspaceFailureBanner must be removed from ChatView.xaml");
+
+            // 1. Overlapping receipt failure + preflight selection on Bob -> single unified WorkspaceFailureRow and single warning pill; Alice/Carol stay clean.
+            wsVm.ApplyMembers([
+                MakeGroupMember(mAlice, agentAlice, alice.Name, connAlice, MakeReady(groupBranchId, 1, @"D:\Work\A")),
+                MakeGroupMember(mBob, agentBob, bob.Name, connBob, MakeFailed(groupBranchId, 2, "directory_unavailable", "/home/wsl/missing")),
+                MakeGroupMember(mCarol, agentCarol, carol.Name, connCarol, MakeReady(groupBranchId, 1, "/srv/c"))
+            ]);
+            bob.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Activity = ReceiverActivities.Queued,
+                Session = ReceiverSessionStates.Failed, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            }, selected: true, DateTimeOffset.UtcNow));
+            group.RecordPreflightWorkspaceSelection(mBob, groupBranchId, "需要为此分支选择工作目录");
+
+            var failedMsg = new MessageItemViewModel(null, "请检查这个分支", DateTimeOffset.UtcNow, SendState.Failed)
+            {
+                ExpectedBranchId = groupBranchId,
+                SendError = "需要为此分支选择工作目录"
+            };
+            failedMsg.SetWorkspaceRecovery(mBob, groupBranchId);
+            failedMsg.RetryCommand = new RelayCommand(() => { }, () => failedMsg.IsFailed);
+            group.Items.Add(failedMsg);
+            Drain();
+
+            Assert(group.WorkspaceFailures.Count == 1
+                   && group.WorkspaceFailures[0].MembershipId == mBob
+                   && group.WorkspaceFailures[0].HasReceiptFailure
+                   && group.WorkspaceFailures[0].RequiresDirectorySelection
+                   && group.WorkspaceFailures[0].ShortStatusText == "需选择目录",
+                "Receipt failure + preflight selection for same member/branch did not merge into a single row");
+
+            var bobRow = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, bob));
+            var aliceRow = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, alice));
+            var carolRow = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, carol));
+            Assert(bobRow.HasWorkspaceWarning
+                   && bobRow.HasWorkspaceSelectionRequired
+                   && bobRow.AvatarConnection == ConnectionState.Blocked
+                   && bobRow.InlineIcon == "Warning"
+                   && bobRow.InlineText == "需选择目录"
+                   && !aliceRow.HasWorkspaceWarning && aliceRow.AvatarConnection != ConnectionState.Blocked
+                   && !carolRow.HasWorkspaceWarning && carolRow.AvatarConnection != ConnectionState.Blocked,
+                "Workspace failure did not mark only the affected member pill even when queued");
+
+            // Check no duplicate folder-pick button exists inside message bubble while manual Retry button stays visible.
+            var msgButtons = FindVisualChildren<Button>(chatView, b => ReferenceEquals(b.DataContext, failedMsg)).ToArray();
+            Assert(msgButtons.Any(b => b.IsVisible && b.Content?.ToString() == "重试")
+                   && !msgButtons.Any(b => b.Content?.ToString() == "选择目录…"),
+                "Failed message bubble must retain manual Retry and remove duplicate 选择目录… button");
+
+            // Check BarSessionNotice fallback stays hidden while pills show all failed members.
+            var notices = (FrameworkElement)chatView.FindName("BarSessionNotice");
+            Assert(chatView.ActivityLayout is { HasHiddenWorkspaceFailures: false } && !notices.IsVisible,
+                "Fallback notice bar showed a duplicate entry while ActivityBar pills already displayed the failed member");
+
+            // Check right-side member list (ActivityOverflowView / FriendsList) renders same single status + unified context menu.
+            var overflowRows = FindVisualChildren<Grid>(overflowView, g => ReferenceEquals(g.DataContext, bobRow)).ToArray();
+            var overflowActivity = FindVisualChildren<TextBlock>(overflowView, t => t.Name == "OverflowActivityText" && ReferenceEquals(t.DataContext, bobRow)).FirstOrDefault();
+            Assert(overflowRows.Length > 0 && overflowActivity is { IsVisible: true, Text: "需选择目录" },
+                "Right-side member list (ActivityOverflowView) did not reflect the unified workspace warning state");
+
+            var pillMenu = new ContextMenu { PlacementTarget = FindVisualChildren<Button>(chatView, b => b.Name == "ActivityNow" && ReferenceEquals(b.DataContext, bobRow)).First() };
+            MemberMenu.Build(pillMenu, group, bob, group.OpenMemberCommand);
+            var menuHeaders = pillMenu.Items.OfType<MenuItem>()
+                .Select(m => m.Header switch { TextBlock tb => tb.Text, string s => s, _ => string.Empty })
+                .ToArray();
+            Assert(menuHeaders.Any(h => h.Contains("选择目录", StringComparison.Ordinal))
+                   && menuHeaders.Any(h => h.Contains("重试恢复", StringComparison.Ordinal))
+                   && menuHeaders.Any(h => h.Contains("接收端", StringComparison.Ordinal))
+                   && menuHeaders.Any(h => h.Contains("不会自动重放", StringComparison.Ordinal)),
+                $"Unified MemberMenu lacked consolidated recovery items: [{string.Join(", ", menuHeaders)}]");
+
+            // 2. Receipt-only failure on Bob shows concise 目录不可用, and active Thinking on Alice overrides any workspace warning while active.
+            group.ClearPreflightWorkspaceFailure(mBob, groupBranchId);
+            group.RefreshWorkspaceFailures();
+            Assert(bobRow.HasWorkspaceWarning && !bobRow.HasWorkspaceSelectionRequired && bobRow.InlineText == "目录不可用",
+                $"Receipt-only failure showed unexpected text: '{bobRow.InlineText}'");
+
+            wsVm.ApplyMembers([
+                MakeGroupMember(mAlice, agentAlice, alice.Name, connAlice, MakeFailed(groupBranchId, 3, "directory_unavailable", @"D:\Work\Bad")),
+                MakeGroupMember(mBob, agentBob, bob.Name, connBob, MakeFailed(groupBranchId, 2, "directory_unavailable", "/home/wsl/missing")),
+                MakeGroupMember(mCarol, agentCarol, carol.Name, connCarol, MakeFailed(groupBranchId, 4, "directory_unavailable", "/srv/c-bad"))
+            ]);
+            alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Activity = ReceiverActivities.Responding,
+                Session = ReceiverSessionStates.Ready, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            }, selected: true, DateTimeOffset.UtcNow));
+            carol.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Activity = ReceiverActivities.WaitingUser,
+                Session = ReceiverSessionStates.Ready, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            }, selected: true, DateTimeOffset.UtcNow));
+            group.Thinking.Update([alice]);
+            Drain();
+            Assert(aliceRow.IsWorking && !aliceRow.HasWorkspaceWarning && aliceRow.InlineText != "目录不可用" && aliceRow.HasWorkspaceFailure,
+                "Active Thinking state on Alice was wrongly overwritten by workspace failure pill");
+            Assert(!carolRow.HasWorkspaceWarning && carolRow.HasWorkspaceFailure && carolRow.InlineText != "目录不可用",
+                "WaitingUser state on Carol was wrongly overwritten by workspace failure pill");
+            Assert(group.Activity.Rows.Take(2).Contains(aliceRow) && group.Activity.Rows.Take(2).Contains(bobRow),
+                "Workspace warning did not rank ahead of idle members");
+
+            // ActivityDetailWindow opened for working Alice still exposes her workspace failure warning bar.
+            ActivityDetailWindow.Open(group, alice, window);
+            Drain();
+            var detailWindow = Application.Current.Windows.OfType<ActivityDetailWindow>().Single(w => ReferenceEquals(w.Model.Member, alice));
+            try
+            {
+                var detailBar = (FrameworkElement)detailWindow.FindName("WorkspaceFailureBar");
+                Assert(detailBar.IsVisible && detailWindow.Model.HasWorkspaceFailure && detailWindow.Model.WorkspaceFailureTitle == "目录不可用",
+                    "ActivityDetailWindow did not surface compact workspace failure bar for suppressed busy member");
+            }
+            finally
+            {
+                detailWindow.Close();
+                Drain();
+            }
+
+            // Clear Carol failure before narrow-window check so Bob is the sole failing member in the narrow overflow.
+            wsVm.ApplyMembers([
+                MakeGroupMember(mAlice, agentAlice, alice.Name, connAlice, MakeFailed(groupBranchId, 3, "directory_unavailable", @"D:\Work\Bad")),
+                MakeGroupMember(mBob, agentBob, bob.Name, connBob, MakeFailed(groupBranchId, 2, "directory_unavailable", "/home/wsl/missing")),
+                MakeGroupMember(mCarol, agentCarol, carol.Name, connCarol, MakeReady(groupBranchId, 5, "/srv/c"))
+            ]);
+            carol.UpdateReceiver(ReceiverStatusViewModel.NoInformation);
+            Drain();
+
+            // 3. Narrow window overflow (shrink window so ChatView gets ~340 DIPs -> 1 pill slot -> working Alice keeps pill, failed Bob enters fallback strip).
+            window.Width = 700;
+            Drain();
+            var layout = chatView.ActivityLayout!;
+            Assert(layout.Capacity == 1
+                   && layout.Rows.Count == 1
+                   && ReferenceEquals(layout.Rows[0], aliceRow)
+                   && layout.HasHiddenWorkspaceFailures
+                   && layout.HiddenWorkspaceFailures.Any(item => item.MembershipId == mBob)
+                   && notices.IsVisible,
+                $"Narrow window did not surface overflowing workspace failure in compact fallback notice (cap={layout.Capacity}, rows={layout.Rows.Count}, hidden={layout.HiddenWorkspaceFailures.Count}, notices={notices.IsVisible})");
+
+            // Restore wide width and verify ShowFriendActivity=false collapses ActivityBar while keeping compact fallback strip reachable.
+            window.Width = 1360;
+            Drain();
+            shell.Settings.ShowFriendActivity = false;
+            Drain();
+            var bar = (FrameworkElement)chatView.FindName("ActivityBar");
+            Assert(!bar.IsVisible
+                   && layout.HasHiddenWorkspaceFailures
+                   && layout.HiddenWorkspaceFailures.Count == 2
+                   && notices.IsVisible,
+                "Hiding ActivityBar (ShowFriendActivity=false) failed to show compact workspace failure fallback");
+
+            shell.Settings.ShowFriendActivity = true;
+            group.Thinking.Reset();
+            Drain();
+            Assert(bar.IsVisible && !layout.HasHiddenWorkspaceFailures && !notices.IsVisible,
+                "Re-enabling ShowFriendActivity at wide width did not collapse fallback notice cleanly");
+
+            // 4. Resolution clears warning state across pill & member list while failed message retains manual Retry (no auto-replay).
+            wsVm.ApplyMembers([
+                MakeGroupMember(mAlice, agentAlice, alice.Name, connAlice, MakeReady(groupBranchId, 4, @"D:\Work\A")),
+                MakeGroupMember(mBob, agentBob, bob.Name, connBob, MakeReady(groupBranchId, 3, "/home/wsl/fixed")),
+                MakeGroupMember(mCarol, agentCarol, carol.Name, connCarol, MakeReady(groupBranchId, 1, "/srv/c"))
+            ]);
+            bob.UpdateReceiver(ReceiverStatusViewModel.NoInformation);
+            Drain();
+            var resolvedBobRow = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, bob));
+            var resolvedOverflowBobText = FindVisualChildren<TextBlock>(overflowView, t => t.Name == "OverflowActivityText" && ReferenceEquals(t.DataContext, resolvedBobRow)).FirstOrDefault();
+            Assert(group.WorkspaceFailures.Count == 0
+                   && !resolvedBobRow.HasWorkspaceWarning
+                   && resolvedBobRow.AvatarConnection != ConnectionState.Blocked
+                   && resolvedOverflowBobText is not { Text: "目录不可用" or "需选择目录" }
+                   && failedMsg.IsFailed
+                   && failedMsg.RetryCommand!.CanExecute(null),
+                $"Resolving workspace failure did not clear pill/member warning or cleared unsent message's manual Retry (failures={group.WorkspaceFailures.Count}, warn={resolvedBobRow.HasWorkspaceWarning}, conn={resolvedBobRow.AvatarConnection}, failed={failedMsg.IsFailed})");
+
+            // 5. Direct chat: single failed friend renders 1 pill and no duplicate fallback.
+            shell.SelectedGroup = directGroup;
+            directWsVm.ApplyMembers([MakeGroupMember(mDirect, agentBob, directFriend.Name, connBob, MakeFailed(directBranchId, 2, "directory_unavailable", "/home/wsl/direct-missing"))]);
+            directGroup.RefreshWorkspaceFailures();
+            Drain();
+            Assert(directGroup.Activity.Rows.Count == 1
+                   && directGroup.Activity.Rows[0].HasWorkspaceWarning
+                   && directGroup.Activity.Rows[0].InlineText == "目录不可用"
+                   && directGroup.Activity.Rows[0].AvatarConnection == ConnectionState.Blocked
+                   && chatView.ActivityLayout is { HasHiddenWorkspaceFailures: false }
+                   && !notices.IsVisible,
+                "Direct chat did not surface failure inside the single member pill without duplicating fallback banner");
+        }
+        finally
+        {
+            group.Thinking.Reset();
+            shell.Shutdown();
+            window.Close();
+        }
+    }
+
+    private static IEnumerable<T> FindVisualChildren<T>(DependencyObject root, Func<T, bool>? predicate = null) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match && (predicate is null || predicate(match)))
+                yield return match;
+            foreach (var nested in FindVisualChildren(child, predicate))
+                yield return nested;
+        }
+    }
+
+    private sealed class StubChatHost(GroupViewModel? selectedGroup) : IChatHost
+    {
+        public GroupViewModel? SelectedGroup => selectedGroup;
+    }
+
     private static void CheckEditFriendDialogIntegration()
     {
         using var f = new Fixture();
@@ -1638,6 +2782,12 @@ internal static class FriendReceiversChecks
         public bool FailNextBrowse;
         public Exception? BrowseExceptionOnce;
         public Func<Guid, ReceiverDirectoryVerifyQuery, ReceiverDirectoryVerifyView>? VerifyHandler;
+        public Func<Guid, ReceiverDirectoryVerifyQuery, Task<ReceiverDirectoryVerifyView>>? VerifyTaskHandler;
+        public Func<Guid, Guid, Guid?, ConversationReceiverView>? GetConversationReceiverHandler;
+        public Func<Guid, Guid, Guid?, Task<ConversationReceiverView>>? GetConversationReceiverTaskHandler;
+        public Func<Guid, SetConversationReceiverCommand, ConversationReceiverView>? SetConversationReceiverHandler;
+        public List<SetConversationReceiverCommand> SetConversationReceiverCommands { get; } = [];
+        public Func<Guid, OpenDirectConversationCommand, ProjectView>? OpenDirectHandler;
         public List<CreateProjectWithInvitesCommand> CreatedProjects { get; } = [];
         public List<Guid> CreatedProjectTeams { get; } = [];
         public List<InviteProjectMembersCommand> InvitedMembers { get; } = [];
@@ -1747,6 +2897,10 @@ internal static class FriendReceiversChecks
                 {
                     var connectorId = (Guid)args![0]!;
                     var query = (ReceiverDirectoryVerifyQuery)args[1]!;
+                    if (VerifyTaskHandler is not null)
+                    {
+                        return VerifyTaskHandler(connectorId, query);
+                    }
                     if (VerifyHandler is not null)
                     {
                         return Task.FromResult(VerifyHandler(connectorId, query));
@@ -1793,7 +2947,18 @@ internal static class FriendReceiversChecks
 
                 if (method.Name == nameof(IAdminService.GetConversationReceiverAsync))
                 {
-                    var membershipId = (Guid)args![1]!;
+                    var projectId = (Guid)args![0]!;
+                    var membershipId = (Guid)args[1]!;
+                    var branchId = (Guid?)args[2];
+                    if (GetConversationReceiverTaskHandler is not null)
+                    {
+                        return GetConversationReceiverTaskHandler(projectId, membershipId, branchId);
+                    }
+                    if (GetConversationReceiverHandler is not null)
+                    {
+                        return Task.FromResult(GetConversationReceiverHandler(projectId, membershipId, branchId));
+                    }
+
                     var first = Connectors.FirstOrDefault(item => item.AgentId == Agent);
                     return Task.FromResult(new ConversationReceiverView
                     {
@@ -1806,9 +2971,50 @@ internal static class FriendReceiversChecks
                     });
                 }
 
+                if (method.Name == nameof(IAdminService.SetConversationReceiverAsync))
+                {
+                    var projectId = (Guid)args![0]!;
+                    var command = (SetConversationReceiverCommand)args[1]!;
+                    SetConversationReceiverCommands.Add(command);
+                    if (SetConversationReceiverHandler is not null)
+                    {
+                        return Task.FromResult(Result(SetConversationReceiverHandler(projectId, command)));
+                    }
+
+                    return Task.FromResult(Result(GetConversationReceiverHandler is not null
+                        ? GetConversationReceiverHandler(projectId, command.MembershipId, command.BranchId) with
+                        {
+                            Revision = command.ExpectedRevision + 1,
+                            Automatic = command.Automatic,
+                            ConnectorId = command.ConnectorId
+                        }
+                        : new ConversationReceiverView
+                        {
+                            MembershipId = command.MembershipId,
+                            Revision = command.ExpectedRevision + 1,
+                            Automatic = command.Automatic,
+                            ConnectorId = command.ConnectorId,
+                            Connectors = Connectors.Where(item => item.AgentId == Agent).ToArray()
+                        }));
+                }
+
+                if (method.Name == nameof(IAdminService.GetBranchSessionsAsync))
+                {
+                    return Task.FromResult(new BranchSessionListView
+                    {
+                        ProjectId = (Guid)args![0]!,
+                        Items = [],
+                        UnsupportedMembershipIds = []
+                    });
+                }
+
                 if (method.Name == nameof(IAdminService.OpenDirectConversationAsync))
                 {
                     OpenDirectCalls++;
+                    if (OpenDirectHandler is not null)
+                    {
+                        return Task.FromResult(Result(OpenDirectHandler((Guid)args![0]!, (OpenDirectConversationCommand)args[1]!)));
+                    }
                     throw new InvalidOperationException("OpenDirectConversationAsync should not be invoked for new single-friend chats.");
                 }
 

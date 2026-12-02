@@ -7,7 +7,8 @@
 ## 文件夹锁定
 
 - 桌面右侧的“更换文件夹”针对当前会话分支。群聊和私聊的空白分支可以通过 `UpdateConversationBranchSettingsAsync` 提交 `expected_version` 和绝对 `workspace_path`。空字符串恢复继承目录，省略该字段保留当前值。服务在收到 `X-HarnessHub-Branch-Workspace: 1` 时，向桌面返回自定义的 `workspace_path` 及是否曾有公开记录的 `workspace_folder_locked`。
-- 分支的第一条公开记录会锁定该分支的文件夹。清除时间线后仍保持锁定。变更与检查处于同一写事务，已锁定时返回 HTTP 409 `folder_locked`。同一路径无变更。群设置中的默认 `repository` 以及旧客户端的成员级 `change_workspace` 仍按全群历史锁定。任务会话保留固定目录。
+- 分支的第一条公开记录会锁定该分支的文件夹。清除时间线后仍保持锁定。变更与检查处于同一写事务，已锁定时返回 HTTP 409 `folder_locked`。同一路径无变更。群设置中的默认 `repository` 以及旧客户端的成员级 `change_workspace` 仍按全群历史锁定。任务会话保留固定目录。当非锁定会话的成员工作区回执已处于 `failed` 时，可通过恢复动作或更换目录为该成员重新选定目录并开启新代次（不自动重放已投递消息）。
+- Receiver 持久化 `.harness/<kind>/<installation_id>/<hub_instance_id>/<project_id>/<membership_id>/<connector_id>/session.json`（八键结构与既有权限/`gitignore`/Git 跟踪检查保持不变），同时兼容读取同一接入端的旧 `<membership_id>/session.json` 路径而不跨端复用或覆盖。
 - 未启动的分支保存路径后，在第一次发送时把新路径作为 `workspace.requested_path`。已经开启的分支重新请求该分支的会话代次。其他分支继续使用各自的路径或继承目录，旧接收端随主分支切换目标路径。
 - `ProjectView.message_count` 是所有分支的公开时间线条目总数，包含消息、回复和卡片，不包含思考或其他私有状态；项目列表、快照、参与上下文、项目变更返回值及所有 `project.updated` 事件均携带实际非负整数。C# 属性为 `int? MessageCount`，仅用于区分旧服务端缺字段的响应（null），新服务端的空会话为 0。旧服务端回退本地历史判断，新客户端对非 null 值采用服务端计数，并在本地收到新记录时立即锁定。
 - 没有记录的会话可以在已上报的接收端离线（停止或租约失效）时保存新文件夹。上线后按持久化的新意图开启会话。活跃运行及未回执的会话请求仍拒绝。单纯重开同一路径沿用原有在线要求。
