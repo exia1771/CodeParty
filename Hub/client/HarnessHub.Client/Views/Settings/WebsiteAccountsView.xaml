@@ -21,7 +21,6 @@
                 </Button>
                 <Button x:Name="AddWebsiteAccountButton" Style="{StaticResource CardPrimaryButton}" MinWidth="112"
                         Command="{Binding NewAccountCommand}"
-                        ToolTip="{loc:T KeyVault.Website.LoginNotConnected}"
                         AutomationProperties.Name="{loc:T KeyVault.Website.Add}">
                     <StackPanel Orientation="Horizontal">
                         <controls:HubIcon Kind="Add" Width="11" Height="11" Margin="0,0,6,0"
@@ -67,7 +66,7 @@
                 Visibility="{Binding HasAccounts, Converter={StaticResource VisibleWhen}}">
             <StackPanel Margin="16,12,16,14">
                 <DockPanel>
-                    <TextBlock Text="{Binding SelectedGroup.Domain}" FontSize="14" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding SelectedGroup.SiteDomain}" FontSize="14" FontWeight="SemiBold" />
                     <TextBlock Text="{Binding SelectedGroup.CountLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
                 </DockPanel>
                 <ListBox ItemsSource="{Binding SelectedGroup.Accounts}" SelectedItem="{Binding SelectedAccount}"
@@ -160,6 +159,8 @@
                                             <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
                                         </StackPanel>
                                         <TextBlock Text="{Binding PurposesText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding DeviceBindingsLine}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                   Visibility="{Binding HasDeviceBindings, Converter={StaticResource VisibleWhen}}" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0,0,0" VerticalAlignment="Center">
                                         <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Grant.Edit}"
@@ -203,6 +204,8 @@
                                         <Run Text=" · " />
                                         <Run Text="{Binding SiteLabel, Mode=OneWay}" />
                                     </TextBlock>
+                                    <TextBlock Text="{Binding DeviceLine}" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"
+                                               Visibility="{Binding HasDevice, Converter={StaticResource VisibleWhen}}" />
                                     <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap">
                                         <Run Text="{Binding ProjectLabel, Mode=OneWay}" />
                                         <Run Text="{Binding Note, Mode=OneWay}" />
@@ -221,7 +224,8 @@
                         Visibility="{Binding HasMoreUsage, Converter={StaticResource VisibleWhen}}" />
 
                 <TextBlock Text="{loc:T KeyVault.Website.LoginNotConnected}" Style="{StaticResource Text.Caption}"
-                           Margin="0,12,0,0" TextWrapping="Wrap" />
+                           Margin="0,12,0,0" TextWrapping="Wrap"
+                           Visibility="{Binding ShowsLoginNotConnected, Converter={StaticResource VisibleWhen}}" />
                 <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                     <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Edit}"
                             Command="{Binding EditAccountCommand}" Margin="0,0,6,0" Padding="8,4" MinHeight="28" FontSize="11.5" />
@@ -252,6 +256,41 @@
                 <TextBlock Text="{loc:T KeyVault.GrantEditor.Friend}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
                 <ComboBox ItemsSource="{Binding Friends}" DisplayMemberPath="DisplayName" SelectedItem="{Binding Friend}"
                           Style="{StaticResource Secondary.ComboBox}" />
+                <StackPanel Margin="0,8,0,0"
+                            Visibility="{Binding ShowDeviceBindings, Converter={StaticResource VisibleWhen}}">
+                    <DockPanel Margin="0,0,0,4">
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding DeviceSelectionSummary}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                        <TextBlock Text="{loc:T KeyVault.GrantEditor.Devices}" Style="{StaticResource Text.Caption}" />
+                    </DockPanel>
+                    <TextBlock Text="{loc:T KeyVault.GrantEditor.SelectFriendFirst}" Style="{StaticResource Text.Caption}"
+                               TextWrapping="Wrap" Margin="0,2,0,2"
+                               Visibility="{Binding ShowsSelectFriendForDevices, Converter={StaticResource VisibleWhen}}" />
+                    <TextBlock Text="{loc:T KeyVault.GrantEditor.NoDevicesForFriend}" Style="{StaticResource Text.Caption}"
+                               TextWrapping="Wrap" Margin="0,2,0,2"
+                               Visibility="{Binding ShowsNoDevicesForFriend, Converter={StaticResource VisibleWhen}}" />
+                    <ItemsControl ItemsSource="{Binding DeviceRows}"
+                                  Visibility="{Binding HasDeviceRows, Converter={StaticResource VisibleWhen}}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}"
+                                        BorderThickness="1" CornerRadius="7" Padding="10,6" Margin="0,0,0,4">
+                                    <CheckBox Style="{StaticResource ToggleSwitch}" Padding="0" HorizontalContentAlignment="Stretch"
+                                              IsChecked="{Binding IsSelected, Mode=TwoWay}" IsEnabled="{Binding IsSelectable}"
+                                              AutomationProperties.Name="{Binding DisplayName}">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding DisplayName}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding DetailLabel}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis"
+                                                       Visibility="{Binding HasDetail, Converter={StaticResource VisibleWhen}}" />
+                                        </StackPanel>
+                                    </CheckBox>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="{loc:T KeyVault.GrantEditor.NoDeviceSelectedHint}" Style="{StaticResource Text.Caption}"
+                               Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="0,2,0,2"
+                               Visibility="{Binding ShowsUnselectedDeviceHint, Converter={StaticResource VisibleWhen}}" />
+                </StackPanel>
                 <TextBlock Text="{loc:T KeyVault.GrantEditor.Scope}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
                 <ComboBox SelectedValuePath="Tag" SelectedValue="{Binding ScopeKind}" Style="{StaticResource Secondary.ComboBox}">
                     <ComboBoxItem Content="{loc:T KeyVault.Scope.AnySession}" Tag="any_authorized_session" />

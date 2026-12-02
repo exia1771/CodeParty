@@ -34,6 +34,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     internal MemberViewModel? FindMember(Guid membershipId) =>
         group.Members.FirstOrDefault(item => item.MembershipId == membershipId);
     public bool SupportsBrowserPreviews => gateway.SupportsBrowserPreviews;
+    public bool SupportsBrowserInteractive => gateway.SupportsBrowserInteractive;
     private readonly Guid projectId;
     private readonly GroupViewModel group;
     private readonly Guid? pinnedBranchId;
@@ -154,6 +155,36 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             $"{group.Name} · {member.Name}",
             () => ViewedBranchId == branchId && member.MembershipId == membershipId && CanConfigureReceiver(member),
             group.ReceiversLocked);
+    }
+
+    internal bool CanConfigureBrowserSites(MemberViewModel? member = null) =>
+        SupportsBrowserInteractive && !lifetime.IsCancellationRequested && !HasNoBranches
+        && group.CanManageConversation && !group.IsTaskConversation
+        && (member is null
+            ? GetBrowserSiteMembers().Count > 0
+            : group.Members.Contains(member) && member is { AgentId: not null, MembershipId: not null, ScopeBranchId: null });
+
+    internal IReadOnlyList<BrowserSiteMemberChoice> GetBrowserSiteMembers() =>
+        group.Members
+            .Where(item => item is { AgentId: not null, MembershipId: not null, ScopeBranchId: null })
+            .Select(item => new BrowserSiteMemberChoice(item.MembershipId!.Value, item.Name, item.HarnessName))
+            .ToArray();
+
+    internal BrowserSitesViewModel? CreateBrowserSites(MemberViewModel? preferredMember = null)
+    {
+        if (!CanConfigureBrowserSites(preferredMember)) return null;
+        var choices = GetBrowserSiteMembers();
+        if (choices.Count == 0) return null;
+        var branchId = ViewedBranchId;
+        var initialMemberId = preferredMember?.MembershipId ?? choices[0].MembershipId;
+        return new BrowserSitesViewModel(
+            new GatewayBrowserSitesSource(gateway),
+            projectId,
+            branchId,
+            group.Name,
+            choices,
+            initialMemberId,
+            () => ViewedBranchId == branchId && CanConfigureBrowserSites(preferredMember));
     }
 
     /// <summary>The primary branch (BS-3): where friends whose receiver cannot run several branches work.</summary>

@@ -254,11 +254,15 @@
                 <ItemsControl ItemsSource="{Binding Usage}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <DockPanel Margin="0,0,0,4">
-                                <TextBlock DockPanel.Dock="Right" Text="{Binding TimeLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
-                                <TextBlock Text="{Binding EntryDisplayName}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
-                            </DockPanel>
+                            <StackPanel Margin="0,0,0,5">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding TimeLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                                    <TextBlock Text="{Binding EntryDisplayName}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                                </DockPanel>
+                                <TextBlock Text="{Binding SiteDeviceSummary}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis"
+                                           Visibility="{Binding HasSiteDeviceSummary, Converter={StaticResource VisibleWhen}}" />
+                            </StackPanel>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
@@ -281,6 +285,8 @@
                                     <TextBlock Text="{Binding ActionLabel}" FontWeight="SemiBold" />
                                 </DockPanel>
                                 <TextBlock Text="{Binding FixedSummary}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding SiteDeviceSummary}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis"
+                                           Visibility="{Binding HasSiteDeviceSummary, Converter={StaticResource VisibleWhen}}" />
                             </StackPanel>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>

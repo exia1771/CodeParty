@@ -31,6 +31,7 @@ public static class MemberMenu
         {
             AddModelPicker(menu, group, member, openModelPicker);
             AddReceiverPicker(menu, group, member);
+            AddBrowserSitesAction(menu, group, member);
             AddCloneAction(menu, group, member);
         }
 
@@ -120,6 +121,24 @@ public static class MemberMenu
             if (menu.PlacementTarget is FrameworkElement target && Window.GetWindow(target) is { } owner
                 && group.Branches?.CreateReceiverPicker(member) is { } model)
                 ConversationReceiverWindow.Open(owner, model);
+        };
+        menu.Items.Add(entry);
+    }
+
+    internal static void AddBrowserSitesAction(ContextMenu menu, GroupViewModel group, MemberViewModel member)
+    {
+        if (group.Branches?.CanConfigureBrowserSites(member) != true) return;
+        var entry = new MenuItem
+        {
+            Header = Loc.T("Preview.0266"),
+            Icon = new HubIcon { Kind = "Globe", Width = 14, Height = 14 }
+        };
+        AutomationProperties.SetName(entry, Loc.F("Preview.0267", member.Name));
+        entry.Click += (_, _) =>
+        {
+            if (menu.PlacementTarget is FrameworkElement target && Window.GetWindow(target) is { } owner
+                && group.Branches?.CreateBrowserSites(member) is { } model)
+                BrowserSitesWindow.Open(owner, model);
         };
         menu.Items.Add(entry);
     }

@@ -89,7 +89,7 @@ public partial class ChatView : UserControl
         if ((DataContext as IChatHost)?.IsBrowserUseEnabled == true
             && ObservedGroup is { ProjectId: { } projectId, Branches: { ViewedBranchId: { } branchId, SupportsBrowserPreviews: true } branches } group)
             Preview.BrowserPreviewWindow.Open(branches.BrowserPreviewGateway, projectId, branchId,
-                group.HeaderTitle, Window.GetWindow(this));
+                group.HeaderTitle, Window.GetWindow(this), branches.GetBrowserSiteMembers());
     }
 
     /// <summary>One persisted common permission policy for the shown branch.</summary>
@@ -98,7 +98,16 @@ public partial class ChatView : UserControl
         if (sender is not Button button || (DataContext as IChatHost)?.SelectedGroup is not { Branches: { } branches } group) return;
         await branches.PermissionSettings.RefreshAsync();
         if (!button.IsVisible || !ReferenceEquals((DataContext as IChatHost)?.SelectedGroup?.Branches, branches)) return;
-        var menu = PermissionMenu.BuildSessionMenu(branches.PermissionSettings, PermissionMenu.CreateScope(button, group));
+        Action? openBrowserSites = branches.CanConfigureBrowserSites()
+            ? () =>
+            {
+                if (ObservedGroup?.Branches?.CreateBrowserSites() is { } sitesModel)
+                {
+                    Members.BrowserSitesWindow.Open(Window.GetWindow(this), sitesModel);
+                }
+            }
+            : null;
+        var menu = PermissionMenu.BuildSessionMenu(branches.PermissionSettings, PermissionMenu.CreateScope(button, group), openBrowserSites);
         menu.PlacementTarget = button;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
         menu.Closed += (_, _) => { if (ReferenceEquals(button.ContextMenu, menu)) button.ContextMenu = null; };

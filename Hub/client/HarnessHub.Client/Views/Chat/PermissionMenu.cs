@@ -40,12 +40,12 @@ public static class PermissionMenu
         (ReceiverPermissionModes.FullAccess, Loc.T("Settings.0195"))
     ];
 
-    public static ContextMenu BuildSessionMenu(BranchPermissionSettingsViewModel model, Scope? scope = null)
+    public static ContextMenu BuildSessionMenu(BranchPermissionSettingsViewModel model, Scope? scope = null, Action? openBrowserSites = null)
     {
         var menu = new ContextMenu();
         menu.SetResourceReference(Control.FontFamilyProperty, "Font.Ui");
         AutomationProperties.SetName(menu, Loc.T("Settings.0243"));
-        void Populate() => PopulateSession(menu, model, scope);
+        void Populate() => PopulateSession(menu, model, scope, openBrowserSites);
         Observe(menu, model, Populate, () => Fingerprint(model), scope);
         Populate();
         return menu;
@@ -149,10 +149,22 @@ public static class PermissionMenu
         Problems = Modes.Select(mode => model.ProblemFor(mode.Mode)).ToArray()
     });
 
-    private static void PopulateSession(ItemsControl menu, BranchPermissionSettingsViewModel model, Scope? scope)
+    private static void PopulateSession(ItemsControl menu, BranchPermissionSettingsViewModel model, Scope? scope, Action? openBrowserSites = null)
     {
         menu.Items.Clear();
         foreach (var (mode, label) in Modes) menu.Items.Add(Choice(model, mode, label, scope));
+        if (openBrowserSites is not null)
+        {
+            menu.Items.Add(new Separator());
+            var sitesItem = new MenuItem
+            {
+                Header = Loc.T("Preview.0266"),
+                Icon = new Controls.HubIcon { Kind = "Globe", Width = 14, Height = 14 }
+            };
+            AutomationProperties.SetName(sitesItem, Loc.T("Preview.0295"));
+            sitesItem.Click += (_, _) => openBrowserSites();
+            menu.Items.Add(sitesItem);
+        }
     }
 
     private static MenuItem Choice(BranchPermissionSettingsViewModel model, string mode, string label, Scope? scope)

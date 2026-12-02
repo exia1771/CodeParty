@@ -65,6 +65,7 @@ public sealed record KeyVaultWebsiteAccountDraft(
 public interface IKeyVaultWebsiteSource
 {
     bool IsSupported { get; }
+    bool SupportsDeviceBindings { get; }
     long Generation { get; }
     object ScopeIdentity { get; }
     Task<IReadOnlyList<KeyVaultWebsiteGroup>> GetAsync(CancellationToken cancellationToken);
@@ -72,6 +73,7 @@ public interface IKeyVaultWebsiteSource
     Task RevokeAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken);
     Task ApproveAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken);
     Task<IReadOnlyList<KeyVaultFriendItem>> GetFriendsAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<KeyVaultDeviceChoiceItem>> GetDevicesAsync(CancellationToken cancellationToken);
     Task SaveGrantAsync(Guid entryId, Guid? grantId, int expectedVersion, KeyVaultGrantDraft draft, CancellationToken cancellationToken);
     Task RevokeGrantAsync(Guid entryId, Guid grantId, int expectedVersion, CancellationToken cancellationToken);
     Task<KeyVaultHistoryPage<KeyVaultUsageItem>> GetUsageAsync(string siteOrigin, Guid? entryId, string? cursor, CancellationToken cancellationToken);
@@ -130,7 +132,7 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
     public string? Username { get => username; set => SetProperty(ref username, value); }
     public string? Password { get => password; set => SetProperty(ref password, value); }
     public string? Error { get => error; set => SetProperty(ref error, value); }
-    public bool IsSaving { get => isSaving; set => SetProperty(ref isSaving, value); }
+    public bool IsSaving { get => isSaving; set { if (SetProperty(ref isSaving, value)) CommandManager.InvalidateRequerySuggested(); } }
     public string Title => EntryId is null ? Loc.T("KeyVault.Website.Editor.CreateTitle") : Loc.T("KeyVault.Website.Editor.EditTitle");
 
     public void ClearSensitive()
@@ -218,12 +220,14 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     private KeyVaultWebsiteAccountEditor? accountEditor;
     private KeyVaultGrantEditor? grantEditor;
     private IReadOnlyList<KeyVaultFriendItem> friends = [];
+    private IReadOnlyList<KeyVaultDeviceChoiceItem> devices = [];
     private string? usageCursor;
     private bool showAllSiteUsage = true;
     private long usageRequestGeneration;
     private long currentGeneration;
     private object? currentScope;
     private bool currentSupported;
+    private bool currentDeviceBindingsSupported;
     private long capabilityEpoch;
 
     public event Action? EditorRequested;
@@ -234,6 +238,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         currentGeneration = source?.Generation ?? 0;
         currentScope = source?.ScopeIdentity;
         currentSupported = source?.IsSupported == true;
+        currentDeviceBindingsSupported = source?.SupportsDeviceBindings == true;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
         NewAccountCommand = new RelayCommand(StartNewAccount, () => IsSupported && !busy && AccountEditor is null);
         EditAccountCommand = new RelayCommand(() =>
@@ -270,6 +275,8 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
 
     public bool IsSupported => source?.IsSupported == true;
     public bool IsUnavailable => !IsSupported;
+    public bool SupportsDeviceBindings => source?.SupportsDeviceBindings == true;
+    public bool ShowsLoginNotConnected => IsSupported && !SupportsDeviceBindings;
     public string UnavailableText => Loc.T("KeyVault.Website.Unavailable");
     public ObservableCollection<KeyVaultWebsiteGroup> Groups { get; } = [];
 
@@ -312,7 +319,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     }
 
     public bool HasStatusText => StatusText.Length > 0;
-    public bool IsBusy { get => busy; private set => SetProperty(ref busy, value); }
+    public bool IsBusy { get => busy; private set { if (SetProperty(ref busy, value)) CommandManager.InvalidateRequerySuggested(); } }
 
     public ICommand RefreshCommand { get; }
     public ICommand NewAccountCommand { get; }
@@ -335,7 +342,11 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         get => accountEditor;
         private set
         {
-            if (SetProperty(ref accountEditor, value)) OnPropertyChanged(nameof(IsAccountEditorOpen));
+            if (SetProperty(ref accountEditor, value))
+            {
+                OnPropertyChanged(nameof(IsAccountEditorOpen));
+                CommandManager.InvalidateRequerySuggested();
+            }
         }
     }
 
@@ -346,12 +357,17 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         get => grantEditor;
         private set
         {
-            if (SetProperty(ref grantEditor, value)) OnPropertyChanged(nameof(IsGrantEditorOpen));
+            if (SetProperty(ref grantEditor, value))
+            {
+                OnPropertyChanged(nameof(IsGrantEditorOpen));
+                CommandManager.InvalidateRequerySuggested();
+            }
         }
     }
 
     public bool IsGrantEditorOpen => GrantEditor is not null;
     public IReadOnlyList<KeyVaultFriendItem> Friends => friends;
+    public IReadOnlyList<KeyVaultDeviceChoiceItem> Devices => devices;
     public ObservableCollection<KeyVaultUsageItem> Usage { get; } = [];
     public bool HasUsage => Usage.Count > 0;
     public bool HasMoreUsage => usageCursor is not null;
@@ -383,9 +399,19 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         {
             var groups = await source.GetAsync(CancellationToken.None);
             if (!IsCurrent(generation, scope)) return;
+            var previousDomain = SelectedGroup?.SiteDomain;
+            var previousAccountId = SelectedAccount?.AccountId;
             Groups.Clear();
             foreach (var group in groups) Groups.Add(group);
-            SelectedGroup = Groups.FirstOrDefault();
+            var nextGroup = previousDomain is not null
+                ? Groups.FirstOrDefault(group => string.Equals(group.SiteDomain, previousDomain, StringComparison.Ordinal)) ?? Groups.FirstOrDefault()
+                : Groups.FirstOrDefault();
+            SelectedGroup = nextGroup;
+            if (previousAccountId is { } accountId && nextGroup is not null
+                && nextGroup.Accounts.FirstOrDefault(account => account.AccountId == accountId) is { } matchedAccount)
+            {
+                SelectedAccount = matchedAccount;
+            }
             try
             {
                 friends = await source.GetFriendsAsync(CancellationToken.None);
@@ -394,7 +420,20 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             {
                 friends = [];
             }
+            if (!IsCurrent(generation, scope)) return;
             OnPropertyChanged(nameof(Friends));
+            try
+            {
+                devices = source.SupportsDeviceBindings
+                    ? await source.GetDevicesAsync(CancellationToken.None)
+                    : [];
+            }
+            catch (Exception)
+            {
+                devices = [];
+            }
+            if (!IsCurrent(generation, scope)) return;
+            OnPropertyChanged(nameof(Devices));
             CommandManager.InvalidateRequerySuggested();
             StatusText = Groups.Count > 0 ? Loc.F("KeyVault.Website.Loaded", Groups.Count) : string.Empty;
             OnPropertyChanged(nameof(HasGroups));
@@ -417,13 +456,18 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         var nextScope = source?.ScopeIdentity;
         var supported = IsSupported;
         var supportChanged = supported != currentSupported;
+        var deviceSupported = SupportsDeviceBindings;
+        var deviceSupportChanged = deviceSupported != currentDeviceBindingsSupported;
         currentSupported = supported;
-        if (supportChanged) capabilityEpoch++;
+        currentDeviceBindingsSupported = deviceSupported;
+        if (supportChanged || deviceSupportChanged) capabilityEpoch++;
         var changed = nextGeneration != currentGeneration || !ReferenceEquals(nextScope, currentScope);
-        if (!changed && !supportChanged)
+        if (!changed && !supportChanged && !deviceSupportChanged)
         {
             OnPropertyChanged(nameof(IsSupported));
             OnPropertyChanged(nameof(IsUnavailable));
+            OnPropertyChanged(nameof(SupportsDeviceBindings));
+            OnPropertyChanged(nameof(ShowsLoginNotConnected));
             if (opened && Groups.Count == 0) _ = RefreshAsync();
             return;
         }
@@ -433,7 +477,9 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         IsBusy = false;
         ClearSensitiveDraft();
         friends = [];
+        devices = [];
         OnPropertyChanged(nameof(Friends));
+        OnPropertyChanged(nameof(Devices));
         ResetUsage();
         Groups.Clear();
         SelectedGroup = null;
@@ -441,6 +487,8 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         StatusText = string.Empty;
         OnPropertyChanged(nameof(IsSupported));
         OnPropertyChanged(nameof(IsUnavailable));
+        OnPropertyChanged(nameof(SupportsDeviceBindings));
+        OnPropertyChanged(nameof(ShowsLoginNotConnected));
         OnPropertyChanged(nameof(HasGroups));
         OnPropertyChanged(nameof(ShowsEmptyState));
         OnPropertyChanged(nameof(HasAccounts));
@@ -624,8 +672,9 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             editor.ClearSensitive();
             AccountEditor = null;
         }
-        GrantEditor = new KeyVaultGrantEditor();
-        GrantEditor.Reset(account.AccountId, account.Version, grant: null, Friends, account.SiteOrigin);
+        var nextEditor = new KeyVaultGrantEditor();
+        nextEditor.Reset(account.AccountId, account.Version, grant: null, Friends, account.SiteOrigin, SupportsDeviceBindings, devices);
+        GrantEditor = nextEditor;
     }
 
     private void StartEditGrant(KeyVaultGrantItem grant)
@@ -636,8 +685,9 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             editor.ClearSensitive();
             AccountEditor = null;
         }
-        GrantEditor = new KeyVaultGrantEditor();
-        GrantEditor.Reset(account.AccountId, account.Version, grant, Friends, account.SiteOrigin);
+        var nextEditor = new KeyVaultGrantEditor();
+        nextEditor.Reset(account.AccountId, account.Version, grant, Friends, account.SiteOrigin, SupportsDeviceBindings, devices);
+        GrantEditor = nextEditor;
     }
 
     private void CloseGrantEditor()
