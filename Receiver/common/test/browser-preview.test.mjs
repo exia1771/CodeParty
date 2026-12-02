@@ -34,6 +34,13 @@ function fakeEngine() {
       this.currentUrl = url;
       engine.frameCounter += 1;
     },
+    async reload(options) {
+      calls.push(['reload', options]);
+      const route = makeRoute(this.currentUrl, { navigation: true });
+      await routes.http(route);
+      if (route.aborted) throw new Error('synthetic reload denied');
+      engine.frameCounter += 1;
+    },
     locator(selector) {
       return {
         click: async () => { calls.push(['click', selector]); engine.frameCounter += 1; },
@@ -43,7 +50,16 @@ function fakeEngine() {
     mouse: {
       click: async (x, y) => { calls.push(['mouse', x, y]); engine.frameCounter += 1; },
       wheel: async (x, y) => { calls.push(['wheel', x, y]); engine.frameCounter += 1; },
+      move: async (x, y) => { calls.push(['mouse-move', x, y]); },
+      down: async options => { calls.push(['mouse-down', options?.button ?? 'left']); },
+      up: async options => { calls.push(['mouse-up', options?.button ?? 'left']); },
     },
+    keyboard: {
+      down: async key => { calls.push(['key-down', key]); },
+      up: async key => { calls.push(['key-up', key]); },
+      insertText: async text => { calls.push(['text', text]); },
+    },
+    async evaluate(fn) { calls.push(['evaluate', typeof fn]); return []; },
     async setViewportSize(size) {
       if (engine.viewportDelayMs) await delay(engine.viewportDelayMs);
       calls.push(['viewport', size.width, size.height, this.viewportSize?.width ?? null]);
@@ -80,7 +96,7 @@ function makeRoute(url, { method = 'GET', navigation = false } = {}) {
     request: () => ({ url: () => url, method: () => method, isNavigationRequest: () => navigation }),
     async abort() { this.aborted = true; },
     async fulfill(response) { this.response = response; },
-    async continue() { throw new Error('the preview must never continue a browser request to the network'); },
+    async continue() { this.continued = true; },
   };
 }
 
@@ -118,7 +134,7 @@ const call = (f, name, args, engine, options = {}) =>
 
 test('tool inventory is bounded and the capability plus exact native route are required', async t => {
   const f = await fixture(t), engine = fakeEngine();
-  assert.equal(BROWSER_PREVIEW_TOOLS.length, 7);
+  assert.equal(BROWSER_PREVIEW_TOOLS.length, 9);
   assert.ok(BROWSER_PREVIEW_TOOLS.every(tool => isBrowserPreviewTool(tool.name) && tool.name.length <= 20
     && tool.inputSchema.additionalProperties === false));
   assert.equal(isBrowserPreviewTool('browser_eval'), false);
@@ -581,4 +597,132 @@ test('HTTP fallback captures never straddle a viewport resize', async t => {
   assert.equal(last.width, 1920);
   assert.equal(last.height, 1080);
   await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: open.preview_id }, { launchEngine: engine.launch });
+});
+
+test('external sites open only through a trusted authorization set and keep the report sanitized', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const bridge = { ...f.bridge, meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } } };
+  const callSite = (args, options = {}) => callBrowserPreviewTool(bridge, 'browser_open_site', args,
+    { ...idleLong, launchEngine: engine.launch, siteAuthorizations: async () => [{ origin: 'https://example.com',
+      resource_origins: ['https://static.example.com'] }], ...options });
+
+  await assert.rejects(callSite({ url: 'https://example.com/page?token=secret#frag', title: 'Synthetic site' },
+    { siteAuthorizations: undefined }), { code: 'BROWSER_SITE_NOT_AUTHORIZED' });
+  await assert.rejects(callSite({ url: 'https://evil.example/', title: 'Nope' }), { code: 'BROWSER_SITE_NOT_ALLOWED' });
+
+  const receipt = await callSite({ url: 'https://example.com/page?token=secret#frag', title: 'Synthetic site' });
+  assert.equal(receipt.reported, true);
+  const { body } = f.hub.reports.find(report => report.body.action === 'open');
+  assert.equal(body.entry, 'https://example.com/page');
+  assert.equal(body.site_origin, 'https://example.com');
+  assert.doesNotMatch(JSON.stringify(body), /token=secret/);
+
+  const approved = makeRoute('https://static.example.com/app.js');
+  await engine.routes.http(approved);
+  assert.equal(approved.continued, true);
+  const unauthorized = makeRoute('https://evil-cdn.example/app.js');
+  await engine.routes.http(unauthorized);
+  assert.equal(unauthorized.aborted, true);
+  const redirect = makeRoute('https://evil.example/login', { navigation: true });
+  await engine.routes.http(redirect);
+  assert.equal(redirect.aborted, true);
+  await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, { launchEngine: engine.launch });
+});
+
+test('browser_observe never exposes form values and marks password/OTP fields', async t => {
+  const f = await fixture(t);
+  const nodes = [
+    { tagName: 'INPUT', id: 'pw', disabled: false, innerText: '', value: 'S3cret!password', labels: [],
+      attrs: { type: 'password', autocomplete: 'current-password', placeholder: '密码', 'data-hh-ref': 'e1' },
+      getAttribute(name) { return this.attrs[name] ?? null; }, closest() { return null; },
+      getBoundingClientRect() { return { x: 1, y: 2, width: 120, height: 30 }; } },
+    { tagName: 'INPUT', id: 'otp', disabled: false, innerText: '', value: '123456', labels: [],
+      attrs: { type: 'text', autocomplete: 'one-time-code', 'aria-label': '验证码', 'data-hh-ref': 'e2' },
+      getAttribute(name) { return this.attrs[name] ?? null; }, closest() { return null; },
+      getBoundingClientRect() { return { x: 1, y: 40, width: 120, height: 30 }; } },
+    { tagName: 'BUTTON', id: 'go', disabled: false, innerText: '登录', labels: [],
+      attrs: { 'data-hh-ref': 'e3' },
+      getAttribute(name) { return this.attrs[name] ?? null; }, closest() { return null; },
+      getBoundingClientRect() { return { x: 1, y: 80, width: 80, height: 30 }; } },
+  ];
+  const engine = fakeEngine();
+  engine.page.evaluate = async fn => {
+    const previous = { document: globalThis.document, CSS: globalThis.CSS };
+    globalThis.document = { querySelectorAll: () => nodes, querySelector: () => null };
+    globalThis.CSS = { escape: value => value };
+    try { return await fn(); } finally { globalThis.document = previous.document; globalThis.CSS = previous.CSS; }
+  };
+  const receipt = await call(f, 'browser_open', openArgs, engine);
+  const observed = await call(f, 'browser_observe', { preview_id: receipt.preview_id }, engine);
+  const serialized = JSON.stringify(observed.elements);
+  assert.doesNotMatch(serialized, /S3cret|123456/);
+  assert.deepEqual(observed.elements.map(item => [item.tag, item.name, item.sensitive]), [
+    ['input', '密码', true], ['input', '验证码', true], ['button', '登录', false],
+  ]);
+  await call(f, 'browser_close', { preview_id: receipt.preview_id }, engine);
+});
+
+test('reloading an external page refreshes the live tab instead of the local artifact', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const bridge = { ...f.bridge, meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } } };
+  const options = { ...idleLong, launchEngine: engine.launch,
+    siteAuthorizations: async () => [{ origin: 'https://example.com', resource_origins: [] }] };
+  const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
+    { url: 'https://example.com/login', title: 'Synthetic site' }, options);
+  const reloaded = await callBrowserPreviewTool(bridge, 'browser_reload', { preview_id: receipt.preview_id }, options);
+  assert.equal(reloaded.reported, true);
+  assert.ok(engine.calls.some(entry => entry[0] === 'reload'));
+  const last = f.hub.reports.at(-1).body;
+  assert.equal(last.entry, 'https://example.com/login');
+  assert.equal(last.site_origin, 'https://example.com');
+  await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, options);
+});
+
+test('the default site provider pulls the bound authorization set from the Hub', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  let asked = null;
+  const bridge = { ...f.bridge, meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } },
+    hub: { ...f.hub, async browserSites(query) { asked = query; return [{ origin: 'https://example.com', resource_origins: [] }]; } } };
+  const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
+    { url: 'https://example.com/page', title: 'Bound site' }, { ...idleLong, launchEngine: engine.launch });
+  assert.equal(receipt.reported, true);
+  assert.equal(asked.projectId, PROJECT);
+  assert.equal(asked.membershipId, MEMBER);
+  assert.equal(asked.branchId, BRANCH);
+  assert.equal(asked.receiverInstanceId, RECEIVER);
+  await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, { launchEngine: engine.launch });
+});
+
+test('removing the current document origin while another site remains closes the tab', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  let revision = 1, sites = [{ origin: 'https://a.example', resource_origins: [] }];
+  const bridge = { ...f.bridge, meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } },
+    hub: { ...f.hub, async browserSites() { return { revision, sites }; } } };
+  const options = { ...idleLong, launchEngine: engine.launch };
+  const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
+    { url: 'https://a.example/start', title: 'Site A' }, options);
+  revision = 2;
+  sites = [{ origin: 'https://b.example', resource_origins: [] }];
+  await delay(2100);
+  const navigation = makeRoute('https://a.example/next', { navigation: true });
+  await engine.routes.http(navigation);
+  await delay(30);
+  assert.equal(navigation.aborted, true);
+  assert.ok(f.hub.reports.some(item => item.body.action === 'close'), 'a revoking refresh must close the tab');
+  assert.equal(f.hub.reports.at(-1).body.entry, 'https://a.example/start');
+  void receipt;
+});
+
+test('an idle external tab still closes when its document origin is revoked', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  let revision = 1, sites = [{ origin: 'https://a.example', resource_origins: [] }];
+  const bridge = { ...f.bridge, meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } },
+    hub: { ...f.hub, async browserSites() { return { revision, sites }; } } };
+  const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
+    { url: 'https://a.example/start', title: 'Idle revoke' }, { ...idleLong, launchEngine: engine.launch });
+  revision = 2;
+  sites = [{ origin: 'https://b.example', resource_origins: [] }];
+  await delay(2300);
+  assert.ok(f.hub.reports.some(item => item.body.action === 'close'), 'idle tab must close on revocation');
+  assert.equal(receipt.preview_id.length, 36);
 });

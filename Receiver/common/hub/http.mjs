@@ -114,7 +114,8 @@ export class HubClient {
     let timer = setTimeout(() => controller.abort(), 30000);
     let reader;
     try {
-      const response = await fetch(url, { headers: { Accept: 'text/event-stream', Authorization: `Bearer ${this.#token}` }, signal: combined });
+      const response = await fetch(url, { headers: { Accept: 'text/event-stream', Authorization: `Bearer ${this.#token}`,
+        'X-HarnessHub-Browser-Interactive': '1' }, signal: combined });
       clearTimeout(timer);
       if (!response.ok) {
         let body;
@@ -189,11 +190,24 @@ export class HubClient {
         'X-HarnessHub-Background-Task-Targets': '1',
         'X-HarnessHub-Browser-Previews': '1',
         'X-HarnessHub-Browser-Preview-Stream': '1',
+        'X-HarnessHub-Browser-Interactive': '1',
         'X-HarnessHub-Unified-Extensions': '1',
         'X-HarnessHub-Tool-Help': '1',
         'X-HarnessHub-Receiver-Display-Metadata': '1',
         'X-HarnessHub-Model-Mcp': '1',
       },
+    }, { signal });
+    const body = await response.json();
+    return body.data ?? body;
+  }
+
+  /** Approved external sites for one bound session; the Hub fails closed when none are configured. */
+  async browserSites({ projectId, membershipId, branchId, receiverInstanceId, signal } = {}) {
+    const query = new URLSearchParams({ membership_id: String(membershipId ?? ''),
+      receiver_instance_id: String(receiverInstanceId ?? '') });
+    if (branchId) query.set('branch_id', String(branchId));
+    const response = await this.#fetch(`/api/v1/projects/${projectId}/browser-sites?${query}`, {
+      method: 'GET', headers: { Accept: 'application/json', 'X-HarnessHub-Browser-Interactive': '1' },
     }, { signal });
     const body = await response.json();
     return body.data ?? body;

@@ -179,7 +179,8 @@ const HUB_SERVER = 'harnesshub';
 const HUB_PUBLIC_SEND_TOOLS = /(?:^|[\s:/.]|__)(?:messages_send|interactions_create|attachments_send|web_artifact_publish)(?:$|\b)/i;
 const ATTACHMENT_TOOLS = ['attachments_send', 'attachments_cache', 'web_artifact_publish', 'web_artifact_receive',
   'memory_save', 'memory_list', 'memory_search', 'memory_read', 'memory_delete',
-  'browser_open', 'browser_snapshot', 'browser_click', 'browser_fill', 'browser_scroll', 'browser_reload', 'browser_close',
+  'browser_open', 'browser_open_site', 'browser_observe', 'browser_snapshot', 'browser_click', 'browser_fill',
+  'browser_scroll', 'browser_reload', 'browser_close',
   'web_draft_open', 'web_draft_close'];
 
 /** ACP `PromptCapabilities.image` may be an object (`{}`), `true`, `false`, or null/absent. */

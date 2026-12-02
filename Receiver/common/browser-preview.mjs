@@ -8,6 +8,9 @@ import path from 'node:path';
 import { packWebArtifact, validWebArtifactPath } from './web-artifacts.mjs';
 import { msg } from './locale.mjs';
 import { BrowserPreviewStream, DEFAULT_STREAM_SETTINGS, MAX_FRAME_BYTES, jpegQualityFor, qualityLadder } from './browser-frame-stream.mjs';
+import { PreviewControl } from './browser-control.mjs';
+import { SitePolicyError, navigationAllowed, normalizeSiteAuthorizations, reportEntry, resourceAllowed, validateSiteTarget } from './browser-sites.mjs';
+import { authorizeBrowserLoginFill, prepareBrowserLogin } from './browser-login.mjs';
 
 const WIDTH = 1280, HEIGHT = 720;
 const IDLE_INTERVAL_MS = 5000, HEARTBEAT_MS = 20000;
@@ -64,6 +67,11 @@ export const BROWSER_PREVIEW_TOOLS = [
     inputSchema: schema({ preview_id: previewId }, ['preview_id']) },
   { name: 'browser_close', description: 'Close the isolated browser and remove its live preview.',
     inputSchema: schema({ preview_id: previewId }, ['preview_id']) },
+  { name: 'browser_open_site', description: 'Open a site the user approved for this session; needs the Browser Interactive capability and fails closed without a trusted authorization set.',
+    inputSchema: schema({ url: string('Absolute HTTPS URL inside an approved site origin (or the loopback test origin).'),
+      title: string('Short human-readable preview title.') }, ['url', 'title']) },
+  { name: 'browser_observe', description: 'List actionable elements on the current page with stable selectors and bounds.',
+    inputSchema: schema({ preview_id: previewId }, ['preview_id']) },
 ];
 
 export const WEB_DRAFT_TOOLS = [
@@ -118,6 +126,12 @@ function selectorOf(value) {
 const boundedInteger = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
 
 function parseAction(name, args) {
+  if (name === 'browser_open_site') {
+    exactArgs(args, ['url', 'title']);
+    if (typeof args.title !== 'string' || !args.title.trim() || args.title.length > 200 || /\p{Cc}/u.test(args.title))
+      throw invalid('请提供站点标题。');
+    return { url: args.url, title: args.title.trim() };
+  }
   if (name === 'browser_open' || name === 'web_draft_open') {
     exactArgs(args, ['root', 'entry', 'title']);
     if (!(args.root === '.' || validWebArtifactPath(args.root)) || !validWebArtifactPath(args.entry) || !/\.html?$/i.test(args.entry)
@@ -148,6 +162,7 @@ function parseAction(name, args) {
         throw invalid('滚动距离必须为 -2000 至 2000 的整数。');
       return { ...request, delta_x: args.delta_x, delta_y: args.delta_y };
     case 'browser_snapshot':
+    case 'browser_observe':
     case 'browser_reload':
     case 'browser_close':
     case 'web_draft_close':
@@ -280,6 +295,59 @@ async function serveArtifact(preview, route) {
     headers: PREVIEW_HEADERS, body: method === 'HEAD' ? Buffer.alloc(0) : bytes }).catch(() => {});
 }
 
+/** Every request of an external page is checked: documents per hop, subresources per authorization. */
+/** Re-read the bound authorization set at most every 2s, so revocation reaches an open tab. */
+async function refreshSiteAuthorizations(preview) {
+  if (typeof preview.siteSource !== 'function' || preview.revoked) return;
+  if (Date.now() - (preview.sitesFetchedAt ?? 0) < 2000) return;
+  preview.sitesFetchedAt = Date.now();
+  try {
+    const view = await preview.siteSource();
+    const raw = Array.isArray(view) ? view : view?.sites;
+    const revision = Number.isSafeInteger(view?.revision) ? view.revision : null;
+    // An older fetch never overwrites a newer revocation/re-grant.
+    if (revision != null && preview.sitesRevision != null && revision < preview.sitesRevision) return;
+    const sites = normalizeSiteAuthorizations(raw, { allowLoopback: preview.allowLoopback,
+      testOrigins: preview.testOrigins });
+    if (revision != null) preview.sitesRevision = revision;
+    if (sites.length) preview.authorizations = sites;
+    else preview.revoked = true;
+  } catch { /* an unreachable provider keeps the last verified set, never widens it */ }
+}
+
+async function guardSiteRequest(preview, route) {
+  const request = route.request();
+  const url = request.url();
+  const options = { allowLoopback: preview.allowLoopback, testOrigins: preview.testOrigins };
+  await refreshSiteAuthorizations(preview);
+  const current = preview.page?.url() ?? '';
+  const httpDocument = /^https?:/i.test(current);
+  const currentRevoked = httpDocument && !navigationAllowed(current, preview.authorizations ?? [], options);
+  if (preview.revoked || currentRevoked) {
+    await route.abort('blockedbyclient').catch(() => {});
+    // A still-open document whose own origin was just removed must close, even when other
+    // approved sites remain in the set.
+    if (currentRevoked) preview.revoked = true;
+    void closePreview(preview).catch(() => {});
+    return;
+  }
+  let allowed;
+  if (request.isNavigationRequest()) allowed = navigationAllowed(url, preview.authorizations ?? [preview.authorization], options);
+  else {
+    // After an approved switch to another site, subresources follow that document's own set.
+    let origin = null;
+    try { origin = new URL(preview.page?.url() ?? preview.targetUrl).origin; } catch { /* about:blank */ }
+    const authorization = (preview.authorizations ?? []).find(site => site.origin === origin) ?? preview.authorization;
+    allowed = resourceAllowed(url, authorization, options);
+  }
+  if (!allowed) {
+    preview.blockedRequests = (preview.blockedRequests ?? 0) + 1;
+    await route.abort('blockedbyclient').catch(() => {});
+    return;
+  }
+  await route.continue().catch(() => {});
+}
+
 async function collectTree(preview, cfg, signal) {
   const packed = await packWebArtifact({ workspace: cfg.workspace, root: preview.root, entry: preview.entry, title: preview.title,
     artifact_id: preview.artifactId, excludedRoots: [cfg.stateDir, cfg.cacheDir, cfg.localContext?.memoryRoot, ...(cfg.harnessRoots ?? [])], signal });
@@ -310,22 +378,27 @@ function draftSource(bytes) {
 }
 
 function allowedDocument(preview) {
+  if (preview.external) return navigationAllowed(preview.page.url(), preview.authorizations ?? [preview.authorization],
+    { allowLoopback: preview.allowLoopback, testOrigins: preview.testOrigins });
   const name = servedPath(preview.origin, preview.page.url());
   return Boolean(name && /\.html?$/i.test(name) && preview.files.has(name));
 }
 
 async function navigateEntry(preview) {
-  await preview.page.goto(relativeUrl(preview.origin, preview.entry), { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
+  const target = preview.external ? preview.targetUrl : relativeUrl(preview.origin, preview.entry);
+  await preview.page.goto(target, { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
   if (!allowedDocument(preview))
-    throw new BrowserPreviewError('BROWSER_PREVIEW_NAVIGATION_BLOCKED', '浏览器只能打开当前选定网页作品内的 HTML 页面。');
+    throw new BrowserPreviewError('BROWSER_PREVIEW_NAVIGATION_BLOCKED',
+      preview.external ? '目标不在本次会话获准的站点起源内。' : '浏览器只能打开当前选定网页作品内的 HTML 页面。');
 }
 
 async function checkDocument(preview) {
   if (allowedDocument(preview)) return;
-  // A denied link or a script attempting to leave the local artifact does not become a shared
-  // arbitrary browser tab. Restore the chosen HTML page (never the attempted destination).
+  // A denied link or a script attempting to leave the approved page does not become a shared
+  // arbitrary browser tab. Restore the last approved entry (never the attempted destination).
   await navigateEntry(preview);
-  throw new BrowserPreviewError('BROWSER_PREVIEW_NAVIGATION_BLOCKED', '已拦截离开选定网页作品的导航。');
+  throw new BrowserPreviewError('BROWSER_PREVIEW_NAVIGATION_BLOCKED',
+    preview.external ? '已拦截离开获准站点的导航。' : '已拦截离开选定网页作品的导航。');
 }
 
 async function captureFrame(preview, signal) {
@@ -336,10 +409,36 @@ async function captureFrame(preview, signal) {
     const bytes = await preview.page.screenshot({ type: 'jpeg', quality, scale: 'css', fullPage: false, timeout: ACTION_TIMEOUT_MS });
     if (Buffer.isBuffer(bytes) && bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes.length <= MAX_FRAME_BYTES) {
       preview.lastFrameQuality = quality;
+      preview.lastFrameEncoding = 'jpeg';
       return bytes;
     }
   }
   throw new BrowserPreviewError('BROWSER_PREVIEW_FRAME_FAILED', '无法捕获符合大小上限的真实浏览器画面。');
+}
+
+function currentSite(preview) {
+  try {
+    const url = new URL(preview.page?.url() ?? preview.targetUrl);
+    return { origin: url.origin, entry: reportEntry(url) };
+  } catch { return null; }
+}
+
+/** Stream frames may be lossless PNG; HTTP snapshots keep the smaller JPEG path. */
+async function captureStreamFrame(preview, signal, maxBytes) {
+  if (preview.streamSettings.quality === 'original') {
+    cancelled(signal);
+    const png = await preview.page.screenshot({ type: 'png', scale: 'css', fullPage: false, timeout: ACTION_TIMEOUT_MS });
+    const cap = Number.isSafeInteger(maxBytes) ? maxBytes : MAX_FRAME_BYTES;
+    if (Buffer.isBuffer(png) && png.length > 8 && png[0] === 0x89 && png[1] === 0x50 && png[2] === 0x4e && png[3] === 0x47
+      && png.length <= cap) {
+      preview.lastFrameQuality = 0;
+      preview.lastFrameEncoding = 'png';
+      return { bytes: png, width: preview.viewport.width, height: preview.viewport.height, encoding: 'png', quality: 0 };
+    }
+  }
+  const bytes = await captureFrame(preview, signal);
+  return { bytes, width: preview.viewport.width, height: preview.viewport.height,
+    encoding: 'jpeg', quality: preview.lastFrameQuality ?? jpegQualityFor(preview.streamSettings.quality) };
 }
 
 function reportedResult(preview, action, state = 'open', frame = true, viewport = null) {
@@ -355,8 +454,10 @@ async function report(preview, action, { signal, frame = null, closed = false, v
   const webDraft = preview.kind === 'web-draft';
   if (!closed && !webDraft && !frame) throw invalid('普通浏览器预览需要真实画面。');
   const size = viewport ?? preview.viewport ?? { width: WIDTH, height: HEIGHT };
+  const site = preview.external ? currentSite(preview) : null;
   const body = { ...preview.binding.identity, preview_id: preview.id, state: closed ? 'closed' : 'open',
-    sequence: ++preview.sequence, title: preview.title, entry: preview.entry, action,
+    sequence: ++preview.sequence, title: preview.title, entry: site?.entry ?? preview.entry, action,
+    ...(site ? { site_origin: site.origin } : {}),
     ...(webDraft ? { kind: 'web-draft', ...(!closed ? preview.source : {}) } : {}),
     ...(!closed && frame ? { width: size.width, height: size.height,
       frame_type: 'image/jpeg', frame_base64: frame.toString('base64') } : {}) };
@@ -410,6 +511,7 @@ async function disposePreview(preview) {
   stopIdle(preview);
   try { preview.stream?.stop(); } catch { /* socket already gone */ }
   preview.stream = null;
+  if (preview.revokeTimer) { clearInterval(preview.revokeTimer); preview.revokeTimer = null; }
   preview.abort.abort();
   if (installed.get(preview.binding.key) === preview) installed.delete(preview.binding.key);
   if (preview.draftKey && drafts.get(preview.draftKey) === preview) drafts.delete(preview.draftKey);
@@ -493,13 +595,13 @@ async function initializeRenderer(preview, launchEngine, signal) {
   });
   cancelled(signal);
   preview.context = await browser.newContext({ viewport: { ...(preview.viewport ?? { width: WIDTH, height: HEIGHT }) }, deviceScaleFactor: 1,
-    offline: true, serviceWorkers: 'block', acceptDownloads: false, javaScriptEnabled: true, bypassCSP: false,
+    offline: !preview.external, serviceWorkers: 'block', acceptDownloads: false, javaScriptEnabled: true, bypassCSP: false,
     permissions: [] });
   cancelled(signal);
   // All HTTP(S) data comes from the validated artifact; the offline context is additionally
   // fenced against workers, sockets and page-controlled WebRTC/WebTransport.
   if (typeof preview.context.routeWebSocket !== 'function') throw unavailable('浏览器预览引擎版本缺少请求隔离能力。');
-  await preview.context.route('**/*', route => serveArtifact(preview, route));
+  await preview.context.route('**/*', route => preview.external ? guardSiteRequest(preview, route) : serveArtifact(preview, route));
   await preview.context.routeWebSocket('**/*', route => route.close().catch(() => {}));
   await preview.context.addInitScript(() => {
     for (const key of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
@@ -509,6 +611,23 @@ async function initializeRenderer(preview, launchEngine, signal) {
   });
   preview.page = await preview.context.newPage();
   preview.page.setDefaultTimeout(ACTION_TIMEOUT_MS);
+  // Refresh, in-page links and site switches all replace the prepared document.
+  if (preview.external && typeof preview.context.newCDPSession === 'function') {
+    try {
+      const cdp = await preview.context.newCDPSession(preview.page);
+      await cdp.send('Page.enable');
+      // loaderId is assigned by the browser per document; page script cannot forge it. Same-document
+      // pushState emits Page.navigatedWithinDocument instead and must keep the prepared generation.
+      cdp.on('Page.frameNavigated', ({ frame }) => {
+        if (!frame || frame.parentId) return;
+        preview.documentLoaderId = frame.loaderId ?? null;
+        preview.pageGeneration = (preview.pageGeneration ?? 0) + 1;
+      });
+      preview.documentIdentityTrusted = true;
+    } catch { preview.documentIdentityTrusted = false; }
+  } else if (preview.external) {
+    preview.documentIdentityTrusted = false;
+  }
   preview.context.on('page', page => { if (page !== preview.page) void page.close().catch(() => {}); });
   preview.page.on('dialog', dialog => { void dialog.dismiss().catch(() => {}); });
   preview.page.on('download', download => { void download.cancel().catch(() => {}); });
@@ -538,13 +657,11 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
     viewport: () => preview.viewport,
     withPage: preview.withPage,
     jpegQuality: () => preview.lastFrameQuality ?? jpegQualityFor(preview.streamSettings.quality),
-    capture: async () => {
+    capture: async maxFrameBytes => {
       if (preview.closed || !preview.page) return null;
       // An explicit MCP action currently owns the page; skip this frame instead of queueing it.
       if (pending.has(preview.binding.key)) return null;
-      const bytes = await captureFrame(preview, preview.abort.signal);
-      return { bytes, width: preview.viewport.width, height: preview.viewport.height,
-        quality: preview.lastFrameQuality ?? jpegQualityFor(preview.streamSettings.quality) };
+      return await captureStreamFrame(preview, preview.abort.signal, maxFrameBytes);
     },
     applySettings: async settings => {
       if (preview.closed || !preview.page) return { ...preview.viewport, quality: preview.streamSettings.quality };
@@ -566,16 +683,181 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
       else startIdle(preview, idleIntervalMs, heartbeatMs);
     },
     onState: ({ state }) => {
-      if (state === 'degraded') startIdle(preview, idleIntervalMs, heartbeatMs);
+      if (state !== 'degraded') return;
+      startIdle(preview, idleIntervalMs, heartbeatMs);
+      // A dropped control channel must not leave a key or mouse button pressed on the page.
+      const released = preview.control?.releaseLocal('disconnected');
+      if (released?.applied && released.releases.length) {
+        void withPreviewPage(preview, async () => {
+          for (const release of released.releases) await releaseInput(preview, release);
+        }).catch(() => {});
+      }
     },
     onTerminate: () => {
       // Authorization loss is not a transport outage: never keep uploading HTTP snapshots afterwards.
       void disposePreview(preview).catch(() => {});
     },
+    interactive: preview.external === true && preview.bridge?.meta?.entries?.receiver_browser_interactive === true,
+    onControl: message => queueControl(preview, async () => {
+      if (!preview.control || preview.closed) return null;
+      const applied = preview.control.applyControl({ controller: message.controller, revision: message.revision,
+        reason: message.reason ?? null });
+      // A stale control revision is not echoed as applied; the Hub already owns the newer state.
+      if (!applied.applied) return null;
+      for (const release of applied.releases) {
+        await withPreviewPage(preview, () => releaseInput(preview, release)).catch(() => {});
+      }
+      return applied.state;
+    }),
+    onLoginPrepare: message => queueControl(preview, async () => {
+      if (!preview.control || preview.closed) return null;
+      const page = await loginPageFacts(preview).catch(() => null);
+      const prepared = prepareBrowserLogin({ previewId: preview.id, usageId: message.usage_id,
+        siteOrigin: message.site_origin, page, control: loginControl(preview), request: message });
+      if (prepared.ready) {
+        const expires = Date.parse(message.expires_at ?? '');
+        preview.loginPrepared = { usageId: message.usage_id, generation: prepared.page_generation,
+          revision: prepared.control_revision, expires };
+      }
+      return prepared;
+    }),
+    onLoginRequest: message => queueControl(preview, async () => {
+      if (!preview.control || preview.closed) return null;
+      const page = await loginPageFacts(preview).catch(() => null);
+      // Execute only for the exact preparation this preview handed out, once.
+      const prepared = preview.loginPrepared;
+      if (!prepared || prepared.usageId !== message.usage_id || Date.now() > (prepared.expires ?? 0) + 2000) {
+        return loginResult(preview, message, 'rejected', 'page_unavailable', page?.documentOrigin);
+      }
+      preview.loginPrepared = null;
+      const allowed = authorizeBrowserLoginFill({ request: message, page, control: loginControl(preview) });
+      if (!allowed.ok) return loginResult(preview, message, 'rejected', allowed.reason, page?.documentOrigin);
+      try {
+        await fillBrowserLogin(preview, message);
+        // The one shared success code with the Hub: credentials were filled, never submitted.
+        return loginResult(preview, message, 'succeeded', 'filled', page.documentOrigin);
+      } catch {
+        return loginResult(preview, message, 'rejected', 'action_failed', page?.documentOrigin);
+      }
+    }),
+    onInput: message => queueControl(preview, async () => {
+      if (!preview.control || preview.closed) return null;
+      const prepared = preview.control.prepareInput(message);
+      if (!prepared.ok) {
+        for (const release of prepared.releases ?? []) await withPreviewPage(preview, () => releaseInput(preview, release)).catch(() => {});
+        return prepared.ack;
+      }
+      try {
+        await withPreviewPage(preview, () => applyInput(preview, prepared.event));
+        const done = preview.control.complete(prepared);
+        for (const release of done.releases) await withPreviewPage(preview, () => releaseInput(preview, release)).catch(() => {});
+        return done.ack;
+      } catch {
+        const failed = preview.control.abandon(prepared, 'action_failed');
+        return failed.ack;
+      }
+    }),
   });
   preview.stream = stream;
   stream.start();
   return true;
+}
+
+async function selectSiteAuthorizations(bridge, options) {
+  let raw;
+  try {
+    if (typeof options?.siteAuthorizations === 'function') raw = await options.siteAuthorizations(bridge);
+    else if (typeof bridge?.hub?.browserSites === 'function') {
+      const cfg = bridge.config ?? {}, ctx = cfg.localContext ?? {};
+      raw = await bridge.hub.browserSites({ projectId: cfg.projectId, membershipId: cfg.membershipId,
+        branchId: ctx.branchId, receiverInstanceId: ctx.receiverInstanceId });
+      raw = Array.isArray(raw) ? raw : raw?.sites;
+    } else throw new Error('no trusted source');
+  } catch {
+    throw new BrowserPreviewError('BROWSER_SITE_NOT_AUTHORIZED', '当前会话没有可信的站点授权来源，未打开任何外站。');
+  }
+  const sites = normalizeSiteAuthorizations(raw, { allowLoopback: options.allowLoopback === true,
+    testOrigins: options.testOrigins ?? [] });
+  if (!sites.length)
+    throw new BrowserPreviewError('BROWSER_SITE_NOT_AUTHORIZED', '当前会话没有获准的站点起源，未打开任何外站。');
+  return sites;
+}
+
+function siteDocumentRevoked(preview) {
+  const current = preview.page?.url() ?? '';
+  if (preview.revoked) return true;
+  return /^https?:/i.test(current)
+    && !navigationAllowed(current, preview.authorizations ?? [], { allowLoopback: preview.allowLoopback,
+      testOrigins: preview.testOrigins });
+}
+
+/** Revocation must reach the process that owns the page even when the tab makes no requests. */
+function startRevocationWatch(preview) {
+  if (typeof preview.siteSource !== 'function' || preview.revokeTimer) return;
+  preview.revokeTimer = setInterval(() => {
+    if (preview.closed) return;
+    void (async () => {
+      await refreshSiteAuthorizations(preview);
+      if (!preview.closed && siteDocumentRevoked(preview)) {
+        preview.revoked = true;
+        await closePreview(preview).catch(() => {});
+      }
+    })();
+  }, 2000);
+  preview.revokeTimer.unref?.();
+}
+
+async function openSite(bridge, binding, request, options) {
+  const { signal } = options;
+  cancelled(signal);
+  if (bridge.meta?.entries?.receiver_browser_interactive !== true)
+    throw unavailable('当前 Hub 未启用外站交互预览能力。');
+  const sites = await selectSiteAuthorizations(bridge, options);
+  let target;
+  try {
+    target = validateSiteTarget(request.url, sites, { allowLoopback: options.allowLoopback === true,
+      testOrigins: options.testOrigins ?? [] });
+  } catch (error) {
+    if (error instanceof SitePolicyError)
+      throw new BrowserPreviewError('BROWSER_SITE_NOT_ALLOWED', error.message, { reason: error.code });
+    throw error;
+  }
+  const previous = installed.get(binding.key);
+  if (previous) await closePreview(previous, signal).catch(() => {});
+  const id = randomUUID();
+  const preview = { ...request, kind: 'site', external: true, id, binding, bridge, sequence: 0,
+    closed: false, abort: new AbortController(), reportedAt: 0, reportedHash: null, openedAt: performance.now(),
+    viewport: { width: WIDTH, height: HEIGHT }, streamSettings: { ...DEFAULT_STREAM_SETTINGS },
+    qualityLadder: qualityLadder(DEFAULT_STREAM_SETTINGS.quality), stream: null, withPage: createPageMutex(),
+    targetUrl: target.url, authorizations: sites,
+    authorization: sites.find(site => site.origin === target.origin),
+    siteOrigin: target.origin, entry: target.entry, allowLoopback: options.allowLoopback === true,
+    testOrigins: options.testOrigins ?? [],
+    siteSource: typeof options.siteAuthorizations === 'function'
+      ? () => options.siteAuthorizations(bridge)
+      : (typeof bridge.hub?.browserSites === 'function'
+        ? () => bridge.hub.browserSites({ projectId: binding.cfg.projectId, membershipId: binding.cfg.membershipId,
+          branchId: binding.identity.branch_id, receiverInstanceId: binding.identity.receiver_instance_id })
+        : null),
+    control: new PreviewControl({ previewId: id, branchId: binding.identity.branch_id }) };
+  const scopedSignal = signal ? AbortSignal.any([signal, preview.abort.signal]) : preview.abort.signal;
+  opening.add(preview);
+  try {
+    await initializeRenderer(preview, options.launchEngine ?? launchBrowserPreviewEngine, scopedSignal);
+    await navigateEntry(preview);
+    const receipt = await captureAndReport(preview, 'open', scopedSignal);
+    cancelled(scopedSignal);
+    installed.set(binding.key, preview);
+    startIdle(preview, options.idleIntervalMs ?? IDLE_INTERVAL_MS, options.heartbeatMs ?? HEARTBEAT_MS);
+    try { await startStreaming(preview, options); } catch { /* HTTP snapshots remain */ }
+    startRevocationWatch(preview);
+    return receipt;
+  } catch (error) {
+    await closePreview(preview).catch(() => {});
+    cancelled(signal);
+    if (error instanceof BrowserPreviewError) throw error;
+    throw unavailable('无法打开获准的外站页面。');
+  } finally { opening.delete(preview); }
 }
 
 async function openPreview(bridge, binding, request, { launchEngine, signal, idleIntervalMs, heartbeatMs, webSocketFactory }) {
@@ -781,10 +1063,133 @@ export async function closeWebDraftForArtifact(bridge, { root, entry } = {}) {
   });
 }
 
+/** Read-only enumeration for the model; refs are stable selectors inside this isolated page. */
+async function observeElements(preview) {
+  const elements = await preview.page.evaluate(() => {
+    const seen = new Set();
+    const selector = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [onclick], [contenteditable="true"]';
+    const nodes = [...document.querySelectorAll(selector)].slice(0, 400);
+    const items = [];
+    for (const node of nodes) {
+      const rect = node.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      if (node.closest('[aria-hidden="true"]')) continue;
+      let ref = node.getAttribute('data-hh-ref');
+      if (!ref) {
+        ref = `e${items.length + 1}`;
+        node.setAttribute('data-hh-ref', ref);
+      }
+      if (seen.has(ref)) continue;
+      seen.add(ref);
+      const tag = node.tagName.toLowerCase();
+      const labelled = node.getAttribute('aria-label')
+        || node.labels?.[0]?.innerText
+        || (node.id ? document.querySelector(`label[for="${CSS.escape(node.id)}"]`)?.innerText : '')
+        || node.getAttribute('placeholder') || node.getAttribute('title') || node.getAttribute('alt') || '';
+      // Never read a form's current value: password, verification code and typed text stay out of
+      // everything the friend's tools can see. Only non-form controls may fall back to visible text.
+      const name = (labelled || (['input', 'textarea', 'select'].includes(tag) ? '' : node.innerText || ''))
+        .replace(/\s+/g, ' ').trim().slice(0, 80);
+      const type = (node.getAttribute('type') || '').toLowerCase();
+      items.push({ ref, selector: `[data-hh-ref="${ref}"]`, tag,
+        role: node.getAttribute('role') || null, type: type || null,
+        sensitive: type === 'password' || /one-time-code/.test(node.getAttribute('autocomplete') || ''),
+        name, disabled: Boolean(node.disabled),
+        bounds: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } });
+      if (items.length >= 120) break;
+    }
+    return items;
+  });
+  return Array.isArray(elements) ? elements : [];
+}
+
+/** Apply one already-authorized human input to the page; resolution is reported back to the Hub. */
+async function applyInput(preview, event) {
+  switch (event.type) {
+    case 'mouse':
+      // A bare down/up would press wherever the pointer last was; the event's coordinates rule.
+      await preview.page.mouse.move(event.x, event.y);
+      if (event.action === 'down') await preview.page.mouse.down({ button: event.button });
+      else if (event.action === 'up') await preview.page.mouse.up({ button: event.button });
+      return;
+    case 'wheel':
+      await preview.page.mouse.move(event.x, event.y);
+      await preview.page.mouse.wheel(event.delta_x, event.delta_y);
+      return;
+    case 'key':
+      if (event.action === 'down') await preview.page.keyboard.down(event.key);
+      else await preview.page.keyboard.up(event.key);
+      return;
+    case 'text':
+      await preview.page.keyboard.insertText(event.text);
+      return;
+    case 'release_all': {
+      // Take the held set atomically; a control(agent) racing this path gets an empty list.
+      for (const release of preview.control?.drainHeldInputs?.() ?? []) await releaseInput(preview, release);
+      return;
+    }
+    default:
+      throw new BrowserPreviewError('BROWSER_PREVIEW_ACTION_FAILED', '未知的人工输入。');
+  }
+}
+
+/** Facts for browser_login: the live top document, its form action, and cross-origin frames. */
+async function loginPageFacts(preview) {
+  const facts = await preview.page.evaluate(() => {
+    const password = document.querySelector('input[type="password"]');
+    const form = password?.form ?? null;
+    let formOrigin = null;
+    try { formOrigin = form ? new URL(form.getAttribute('action') || location.href, location.href).origin : null; } catch { formOrigin = null; }
+    const crossOriginIframe = [...document.querySelectorAll('iframe')].some(frame => {
+      try { return new URL(frame.getAttribute('src') || 'about:blank', location.href).origin !== location.origin; }
+      catch { return true; }
+    });
+    return { documentOrigin: location.origin, formOrigin, hasPasswordField: Boolean(password), hasCrossOriginIframe: crossOriginIframe };
+  });
+  return { ...facts, generation: preview.pageGeneration ?? 0 };
+}
+
+function loginControl(preview) {
+  return { controller: preview.control?.controller ?? 'agent', revision: preview.control?.revision ?? 0 };
+}
+
+function loginResult(preview, message, status, outcomeCode, actualOrigin) {
+  return { type: 'login_result', usage_id: message.usage_id, preview_id: preview.id, status,
+    outcome_code: outcomeCode ?? null, actual_origin: actualOrigin ?? null };
+}
+
+/** Fill the bound username/password fields once. Never submits; the secret is not echoed. */
+async function fillBrowserLogin(preview, request) {
+  const username = typeof request.username === 'string' ? request.username : '';
+  const password = preview.page.locator('form:has(input[type="password"]) input[type="password"]').first();
+  const formScoped = await password.count().catch(() => 0) > 0;
+  if (username) {
+    // A site's search box often sits above the login form; never fill anything outside that form.
+    const field = formScoped
+      ? preview.page.locator('form:has(input[type="password"]) input:not([type="password"]):not([type="hidden"]):not([type="submit"]):not([type="checkbox"])').first()
+      : preview.page.locator('input[type="password"]').first().locator('xpath=preceding::input[1]');
+    if (await field.count().catch(() => 0)) await field.fill(username);
+  }
+  await (formScoped ? password : preview.page.locator('input[type="password"]').first()).fill(String(request.secret ?? ''));
+}
+
+/** Control and input share one chain: a hand-back never races a release_all mid-apply. */
+function queueControl(preview, operation) {
+  const previous = preview.controlChain ?? Promise.resolve();
+  const next = previous.then(operation, operation);
+  preview.controlChain = next.then(() => {}, () => {});
+  return next;
+}
+
+async function releaseInput(preview, release) {
+  if (release.type === 'key_up') await preview.page?.keyboard.up(release.key);
+  else if (release.type === 'mouse_up') await preview.page?.mouse.up({ button: release.button });
+}
+
 /** The only model-callable actions; no generic Playwright API, eval, URL navigation or shell. */
 export async function callBrowserPreviewTool(bridge, name, args, { signal, launchEngine = launchBrowserPreviewEngine,
   idleIntervalMs = IDLE_INTERVAL_MS, heartbeatMs = HEARTBEAT_MS, draftIntervalMs = DRAFT_INTERVAL_MS,
-  webSocketFactory } = {}) {
+  webSocketFactory, siteAuthorizations, allowLoopback = false, testOrigins = [] } = {}) {
   const webDraft = isWebDraftTool(name);
   if (!isBrowserPreviewTool(name) && !webDraft) throw invalid('未知浏览器预览工具。');
   cancelled(signal);
@@ -802,12 +1207,27 @@ export async function callBrowserPreviewTool(bridge, name, args, { signal, launc
     cancelled(signal);
     if (name === 'browser_open') return await openPreview(bridge, binding, request,
       { launchEngine, signal, idleIntervalMs, heartbeatMs, webSocketFactory });
+    if (name === 'browser_open_site') return await openSite(bridge, binding, request,
+      { launchEngine, signal, idleIntervalMs, heartbeatMs, webSocketFactory, siteAuthorizations,
+        allowLoopback, testOrigins });
     const preview = installed.get(binding.key);
     if (!preview || preview.closed || preview.id !== request.preview_id) throw noPreview();
     preview.bridge = bridge;
     if (name === 'browser_close') return await closePreview(preview, signal);
     const action = name.slice('browser_'.length);
     const scopedSignal = signal ? AbortSignal.any([signal, preview.abort.signal]) : preview.abort.signal;
+    // While the user holds the page, the friend keeps read access but may not type or click.
+    if (preview.control?.controller === 'user' && !['snapshot', 'observe', 'close'].includes(action))
+      throw new BrowserPreviewError('BROWSER_PREVIEW_CONTROL_PAUSED', '用户正在接管该标签页，好友输入已暂停。');
+    if (name === 'browser_observe') {
+      const captured = await withPreviewPage(preview, async () => ({
+        elements: await observeElements(preview),
+        frame: await captureFrame(preview, scopedSignal),
+        viewport: { ...preview.viewport },
+      }));
+      const receipt = await report(preview, 'snapshot', { frame: captured.frame, viewport: captured.viewport, signal: scopedSignal });
+      return { ...receipt, elements: captured.elements, blocked_requests: preview.blockedRequests ?? 0 };
+    }
     try {
       // The action and its confirmation frame are one page-locked unit: a concurrent settings
       // resize can never land between the click and the screenshot.
@@ -830,8 +1250,14 @@ export async function callBrowserPreviewTool(bridge, name, args, { signal, launc
             break;
           }
           case 'browser_reload':
-            await snapshotTree(preview, binding.cfg, scopedSignal);
-            await navigateEntry(preview);
+            if (preview.external) {
+              // Reload the live tab, not a local artifact: an external page has no file tree to rescan.
+              await preview.page.reload({ waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
+              if (!allowedDocument(preview)) await checkDocument(preview);
+            } else {
+              await snapshotTree(preview, binding.cfg, scopedSignal);
+              await navigateEntry(preview);
+            }
             break;
           case 'browser_snapshot': break;
         }
@@ -846,6 +1272,37 @@ export async function callBrowserPreviewTool(bridge, name, args, { signal, launc
       throw new BrowserPreviewError('BROWSER_PREVIEW_ACTION_FAILED', '浏览器操作未完成；请确认本地页面上的目标仍可用。');
     }
   });
+}
+
+/**
+ * Apply a workspace snapshot's browser_sites to live previews. A removed document origin closes
+ * the tab; a removed resource origin only narrows what later requests may load.
+ */
+export async function applyBrowserSitesSnapshot(snapshot) {
+  if (!snapshot || !Array.isArray(snapshot.workspaces)) return;
+  for (const preview of new Set(installed.values())) {
+    if (!preview.external || preview.closed) continue;
+    const identity = preview.binding.identity;
+    // ReceiverWorkspaceIntentView carries project_id/membership_id and nests the branch under
+    // workspace; match the whole binding so a shared membership cannot cross branches.
+    const workspace = snapshot.workspaces.find(item => item
+      && item.membership_id === identity.membership_id
+      && (!item.project_id || item.project_id === preview.binding.cfg.projectId)
+      && (!(item.branch_id ?? item.workspace?.branch_id) || (item.branch_id ?? item.workspace?.branch_id) === identity.branch_id));
+    const view = workspace?.browser_sites;
+    if (!view || !Array.isArray(view.sites)) continue;
+    if (Number.isSafeInteger(view.revision) && preview.sitesRevision != null && view.revision < preview.sitesRevision) continue;
+    const sites = normalizeSiteAuthorizations(view.sites, { allowLoopback: preview.allowLoopback,
+      testOrigins: preview.testOrigins });
+    if (Number.isSafeInteger(view.revision)) preview.sitesRevision = view.revision;
+    preview.authorizations = sites;
+    const current = preview.page?.url() ?? '';
+    if (!sites.length || (/^https?:/i.test(current)
+      && !navigationAllowed(current, sites, { allowLoopback: preview.allowLoopback, testOrigins: preview.testOrigins }))) {
+      preview.revoked = true;
+      await closePreview(preview).catch(() => {});
+    }
+  }
 }
 
 /** Called by the owning MCP server on EOF/shutdown. Never leaves an idle timer or browser alive. */

@@ -2,6 +2,7 @@
 // loading messages, or depending on a native session being ready.
 import { setTimeout as delay } from 'node:timers/promises';
 import { confirmedWorkspaceReceipt, sameReceiptGeneration } from './branch-sessions.mjs';
+import { applyBrowserSitesSnapshot } from './browser-preview.mjs';
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const invalid = () => { throw Object.assign(new Error('Invalid workspace control response.'), { code: 'WORKSPACE_CONTROL_INVALID' }); };
 
@@ -96,6 +97,7 @@ export class WorkspaceIntentSubscription {
           const workspace = JSON.stringify([snapshot.connector_id, snapshot.workspaces]);
           if (workspace !== previousWorkspace) {
             await this.onSnapshot(snapshot);
+            try { await applyBrowserSitesSnapshot?.(snapshot); } catch { /* previews stay usable */ }
             previousWorkspace = workspace;
           }
           const version = snapshot.model_settings_version;

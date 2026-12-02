@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { SitePolicyError, isPrivateHost, navigationAllowed, normalizeSiteAuthorizations, reportEntry,
+  resourceAllowed, validateSiteTarget } from '../browser-sites.mjs';
+
+const SITES = [
+  { origin: 'https://tieba.baidu.com', resource_origins: ['https://static.tieba.baidu.com'] },
+  { origin: 'https://example.com' },
+];
+
+test('the Hub authorization set normalizes and drops malformed entries', () => {
+  const sites = normalizeSiteAuthorizations([
+    { origin: 'https://tieba.baidu.com/', resource_origins: ['https://static.tieba.baidu.com/', 'https://tieba.baidu.com'] },
+    { origin: 'http://plain.example' },
+    { origin: 'https://10.0.0.4' },
+    { origin: 'https://user:pass@example.com' },
+    'not a site',
+  ]);
+  assert.deepEqual(sites, [{ origin: 'https://tieba.baidu.com', resource_origins: ['https://static.tieba.baidu.com'] }]);
+  assert.deepEqual(normalizeSiteAuthorizations(undefined), []);
+  assert.deepEqual(normalizeSiteAuthorizations([]), []);
+});
+
+test('a target must match an approved site and no query leaks into the report entry', () => {
+  const target = validateSiteTarget('https://tieba.baidu.com/f?kw=%E5%90%88%E6%88%90', SITES);
+  assert.equal(target.origin, 'https://tieba.baidu.com');
+  assert.equal(target.entry, 'https://tieba.baidu.com/f');
+  assert.deepEqual(target.resource_origins, ['https://static.tieba.baidu.com']);
+
+  assert.throws(() => validateSiteTarget('https://evil.example/f', SITES), SitePolicyError);
+  assert.throws(() => validateSiteTarget('http://tieba.baidu.com/', SITES), SitePolicyError);
+  assert.throws(() => validateSiteTarget('file:///etc/passwd', SITES), SitePolicyError);
+  assert.throws(() => validateSiteTarget('javascript:alert(1)', SITES), SitePolicyError);
+});
+
+test('private, loopback and metadata hosts stay out of production sites and resources', () => {
+  for (const host of ['127.0.0.1', '10.1.2.3', '192.168.1.9', '169.254.169.254', 'localhost', 'printer.local', '::1'])
+    assert.equal(isPrivateHost(host), true, host);
+  assert.equal(isPrivateHost('tieba.baidu.com'), false);
+  assert.deepEqual(normalizeSiteAuthorizations([{ origin: 'https://169.254.169.254' }]), []);
+  const site = [{ origin: 'https://example.com', resource_origins: [] }];
+  assert.equal(resourceAllowed('http://169.254.169.254/latest/meta-data', site[0]), false);
+  assert.equal(resourceAllowed('https://127.0.0.1/logo.png', site[0]), false);
+});
+
+test('the synthetic loopback test double needs an explicit test origin', () => {
+  const before = [{ origin: 'http://127.0.0.1:9123' }];
+  assert.deepEqual(normalizeSiteAuthorizations(before, { allowLoopback: true }), []);
+  const options = { allowLoopback: true, testOrigins: ['http://127.0.0.1:9123'] };
+  const sites = normalizeSiteAuthorizations(before, options);
+  assert.deepEqual(sites, [{ origin: 'http://127.0.0.1:9123', resource_origins: [] }]);
+  const target = validateSiteTarget('http://127.0.0.1:9123/demo/page.html?x=1', sites, options);
+  assert.equal(target.entry, 'http://127.0.0.1:9123/demo/page.html');
+  assert.throws(() => validateSiteTarget('http://localhost:9123/', sites, options), SitePolicyError);
+});
+
+test('subresources are limited to same origin plus explicitly approved resource origins', () => {
+  const tieba = SITES[0];
+  assert.equal(resourceAllowed('https://tieba.baidu.com/a.js', tieba), true);
+  assert.equal(resourceAllowed('https://static.tieba.baidu.com/a.js', tieba), true);
+  assert.equal(resourceAllowed('https://evil-cdn.example/a.js', tieba), false);
+  assert.equal(resourceAllowed('https://example.com/a.js', tieba), false);
+  assert.equal(resourceAllowed('https://user:pw@static.tieba.baidu.com/a.js', tieba), false);
+  assert.equal(resourceAllowed('file:///etc/passwd', tieba), false);
+  assert.equal(resourceAllowed('data:image/png;base64,AAA', tieba), false);
+});
+
+test('navigation checks apply to every redirect hop, not just the first URL', () => {
+  assert.equal(navigationAllowed('https://tieba.baidu.com/f', SITES), true);
+  assert.equal(navigationAllowed('https://evil.example/login', SITES), false);
+  assert.equal(navigationAllowed('http://tieba.baidu.com/f', SITES), false);
+  assert.equal(navigationAllowed('http://127.0.0.1:9123/x', [{ origin: 'http://127.0.0.1:9123' }],
+    { allowLoopback: true, testOrigins: ['http://127.0.0.1:9123'] }), true);
+  assert.equal(navigationAllowed('http://127.0.0.1:9123/x', [{ origin: 'http://127.0.0.1:9123' }], { allowLoopback: true }), false);
+});
+
+test('report entries never carry query, fragment or credentials', () => {
+  assert.equal(reportEntry('https://example.com/a/b?token=secret#frag'), 'https://example.com/a/b');
+  assert.equal(reportEntry('https://example.com/'), 'https://example.com/');
+  assert.equal(reportEntry('https://example.com'), 'https://example.com/');
+});

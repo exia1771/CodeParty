@@ -19,6 +19,8 @@ export const FRAME_ENCODING_PNG = 2;
 export const FRAME_FLAG_ACTION = 0x01;
 export const FRAME_FLAG_SETTINGS = 0x02;
 export const MAX_FRAME_BYTES = 768 * 1024;
+// Negotiated ceiling for "original" PNG frames (1080p high-entropy PNG fits below 8 MiB).
+export const MAX_FRAME_BYTES_NEGOTIATED = 8 * 1024 * 1024;
 export const MAX_FRAME_MESSAGE_BYTES = FRAME_HEADER_BYTES + MAX_FRAME_BYTES;
 export const MAX_CONTROL_MESSAGE_BYTES = 16 * 1024;
 export const STREAM_PROTOCOL = 'harnesshub.browser-frame.v1';
@@ -38,16 +40,17 @@ export class FrameStreamError extends Error {
 }
 
 /** Clamp a Hub setting message to the values this Receiver can actually honor. */
-export function normalizeStreamSettings(value, previous = DEFAULT_STREAM_SETTINGS) {
+export function normalizeStreamSettings(value, previous = DEFAULT_STREAM_SETTINGS, { original = false } = {}) {
   const source = value && typeof value === 'object' ? value : {};
   const prev = previous && typeof previous === 'object' ? previous : DEFAULT_STREAM_SETTINGS;
+  const qualities = original ? ['auto', 'sharp', 'smooth', 'original'] : STREAM_SETTINGS.quality;
   const fps = Number(source.fps);
   const height = Number(source.height);
   const quality = source.quality;
   return {
     fps: STREAM_SETTINGS.fps.includes(fps) ? fps : STREAM_SETTINGS.fps.includes(Number(prev.fps)) ? Number(prev.fps) : DEFAULT_STREAM_SETTINGS.fps,
     height: STREAM_SETTINGS.height.includes(height) ? height : STREAM_SETTINGS.height.includes(Number(prev.height)) ? Number(prev.height) : DEFAULT_STREAM_SETTINGS.height,
-    quality: STREAM_SETTINGS.quality.includes(quality) ? quality : STREAM_SETTINGS.quality.includes(prev.quality) ? prev.quality : DEFAULT_STREAM_SETTINGS.quality,
+    quality: qualities.includes(quality) ? quality : qualities.includes(prev.quality) ? prev.quality : DEFAULT_STREAM_SETTINGS.quality,
   };
 }
 
@@ -66,15 +69,17 @@ export function qualityLadder(quality) {
   return ladder;
 }
 
-export function encodeFrameHeader({ flags = 0, quality = 0, frameSeq, tsMs, width, height }) {
+export function encodeFrameHeader({ flags = 0, quality = 0, encoding = FRAME_ENCODING_JPEG, frameSeq, tsMs, width, height }) {
   if (!Number.isInteger(frameSeq) || frameSeq < 1 || frameSeq > 0xffffffff) throw new FrameStreamError('FRAME_SEQUENCE_INVALID', 'frame_seq 必须是 1..2^32-1 的整数。');
   if (!Number.isInteger(width) || width < 1 || width > 1920) throw new FrameStreamError('FRAME_SIZE_INVALID', '帧宽度超出限制。');
   if (!Number.isInteger(height) || height < 1 || height > 1080) throw new FrameStreamError('FRAME_SIZE_INVALID', '帧高度超出限制。');
+  if (encoding !== FRAME_ENCODING_JPEG && encoding !== FRAME_ENCODING_PNG) throw new FrameStreamError('FRAME_ENCODING_UNSUPPORTED', '不支持的帧编码。');
   if (!Number.isInteger(quality) || quality < 0 || quality > 100) throw new FrameStreamError('FRAME_QUALITY_INVALID', 'JPEG 质量超出限制。');
+  if (encoding === FRAME_ENCODING_PNG && quality !== 0) throw new FrameStreamError('FRAME_QUALITY_INVALID', 'PNG 帧的质量字段必须为 0。');
   const header = Buffer.alloc(FRAME_HEADER_BYTES);
   header.writeUInt32BE(FRAME_MAGIC, 0);
   header.writeUInt8(FRAME_VERSION, 4);
-  header.writeUInt8(FRAME_ENCODING_JPEG, 5);
+  header.writeUInt8(encoding, 5);
   header.writeUInt8(flags & 0xff, 6);
   header.writeUInt8(quality, 7);
   header.writeUInt32BE(frameSeq, 8);
@@ -112,10 +117,10 @@ export function decodeFrameHeader(buffer) {
 }
 
 /** One WebSocket binary message: 24-byte header followed by the encoded image. */
-export function encodeFrameMessage({ flags, quality, frameSeq, tsMs, width, height, payload }) {
+export function encodeFrameMessage({ flags, quality, encoding, frameSeq, tsMs, width, height, payload, maxFrameBytes = MAX_FRAME_BYTES }) {
   const body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload ?? []);
-  if (body.length < 3 || body.length > MAX_FRAME_BYTES) throw new FrameStreamError('FRAME_PAYLOAD_INVALID', '帧图像大小超出限制。');
-  return Buffer.concat([encodeFrameHeader({ flags, quality, frameSeq, tsMs, width, height }), body]);
+  if (body.length < 3 || body.length > maxFrameBytes) throw new FrameStreamError('FRAME_PAYLOAD_INVALID', '帧图像大小超出限制。');
+  return Buffer.concat([encodeFrameHeader({ flags, quality, encoding, frameSeq, tsMs, width, height }), body]);
 }
 
 export function decodeFrameMessage(message) {
@@ -157,6 +162,11 @@ export class BrowserPreviewStream {
   #windowSent = 0;
   #dropped = 0;
   #jpegQuality = jpegQualityFor(DEFAULT_STREAM_SETTINGS.quality);
+  #maxFrameBytes = MAX_FRAME_BYTES;
+  #negotiatedMaxFrameBytes = MAX_FRAME_BYTES;
+  #original = false;
+  #layoutViewport = false;
+  #lastEncoding = 'image/jpeg';
 
   constructor(options = {}) {
     if (!options.url || !options.previewId) throw new FrameStreamError('STREAM_OPTIONS_INVALID', '缺少流地址或 preview_id。');
@@ -167,6 +177,7 @@ export class BrowserPreviewStream {
       clearTimeout: clearTimeout,
       maxBufferedBytes: 1 << 20,
       maxFrameBytes: MAX_FRAME_BYTES,
+      interactive: false,
       statsIntervalMs: 1000,
       reconnectMs: [1000, 2000, 5000, 10000],
       welcomeTimeoutMs: 10000,
@@ -191,10 +202,10 @@ export class BrowserPreviewStream {
     const { socketFactory, url, token, previewId } = this.#options;
     let socket;
     try {
-      socket = socketFactory(url, {
-        protocols: [STREAM_PROTOCOL],
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      // The gateway only lifts the legacy 768 KiB ceiling for connections that opt in.
+      if (this.#options.interactive) headers['X-HarnessHub-Browser-Interactive'] = '1';
+      socket = socketFactory(url, { protocols: [STREAM_PROTOCOL], headers });
     } catch {
       this.#scheduleReconnect();
       return;
@@ -212,9 +223,14 @@ export class BrowserPreviewStream {
         protocol: 1,
         preview_id: previewId,
         ...this.#options.hello,
-        capabilities: ['frame-stream-v1', 'settings-v1'],
+        capabilities: this.#options.interactive
+          ? ['frame-stream-v1', 'settings-v1', 'control-v1', 'quality-original-v1', 'layout-viewport-v1']
+          : ['frame-stream-v1', 'settings-v1'],
+        // Declare this Receiver's ceiling on every (re)connect; welcome/settings choose what is used.
+        ...(this.#options.interactive ? { max_frame_bytes: this.#options.maxFrameBytesCapability ?? MAX_FRAME_BYTES_NEGOTIATED } : {}),
         last_frame_seq: this.#frameSeq,
-        actual: { fps: this.#measuredFps(), width: this.#options.viewport?.()?.width ?? 1280, height: this.#options.viewport?.()?.height ?? 720, quality: this.#settings.quality },
+        actual: { fps: this.#measuredFps(), width: this.#options.viewport?.()?.width ?? 1280, height: this.#options.viewport?.()?.height ?? 720,
+          quality: this.#settings.quality, ...(this.#options.interactive ? { encoding: this.#lastEncoding } : {}) },
       });
     });
     socket.addEventListener('message', event => {
@@ -250,6 +266,16 @@ export class BrowserPreviewStream {
         this.#welcomed = true;
         this.#reconnectAttempt = 0;
         this.#viewers = Number.isInteger(message.viewer_count) ? message.viewer_count : 0;
+        // The welcome is the single authority for the negotiated frame ceiling and codec support.
+        if (Array.isArray(message.capabilities) && message.capabilities.includes('quality-original-v1')
+          && this.#options.interactive) this.#original = true;
+        // Layout size is only sent after the Hub confirms the capability in welcome.
+        if (Array.isArray(message.capabilities) && message.capabilities.includes('layout-viewport-v1')
+          && this.#options.interactive) this.#layoutViewport = true;
+        if (Number.isSafeInteger(message.max_frame_bytes)) {
+          this.#negotiatedMaxFrameBytes = Math.max(MAX_FRAME_BYTES, Math.min(MAX_FRAME_BYTES_NEGOTIATED, message.max_frame_bytes));
+          this.#maxFrameBytes = this.#negotiatedMaxFrameBytes;
+        }
         await this.#queueApply(message.settings, Number.isInteger(message.settings?.revision) ? message.settings.revision : 1, context,
           { reset: true });
         // The socket may have closed while the viewport change was in flight: a stale welcome
@@ -263,6 +289,9 @@ export class BrowserPreviewStream {
       }
       case 'settings':
         if (Number.isInteger(message.revision) && message.revision < this.#revision) return;
+        // The Hub may lower the effective ceiling per settings; never above the negotiated one.
+        if (Number.isSafeInteger(message.max_frame_bytes))
+          this.#maxFrameBytes = Math.max(MAX_FRAME_BYTES, Math.min(this.#negotiatedMaxFrameBytes, message.max_frame_bytes));
         await this.#queueApply(message, Number.isInteger(message.revision) ? message.revision : this.#revision + 1, context);
         return;
       case 'viewers':
@@ -270,6 +299,31 @@ export class BrowserPreviewStream {
         this.#options.onViewers?.(this.#viewers);
         if (this.#viewers > 0 && this.#welcomed) this.#startPump();
         return;
+      case 'control': {
+        // The Hub is the single control authority; the Receiver applies and echoes what it did.
+        if (typeof this.#options.onControl !== 'function') return;
+        const state = await this.#options.onControl(message);
+        if (state) this.#sendJson(state, socket);
+        return;
+      }
+      case 'input': {
+        if (typeof this.#options.onInput !== 'function') return;
+        const ack = await this.#options.onInput(message);
+        if (ack) this.#sendJson(ack, socket);
+        return;
+      }
+      case 'browser_login_prepare': {
+        if (typeof this.#options.onLoginPrepare !== 'function') return;
+        const prepared = await this.#options.onLoginPrepare(message);
+        if (prepared) this.#sendJson(prepared, socket);
+        return;
+      }
+      case 'login_request': {
+        if (typeof this.#options.onLoginRequest !== 'function') return;
+        const result = await this.#options.onLoginRequest(message);
+        if (result) this.#sendJson(result, socket);
+        return;
+      }
       default:
         return;
     }
@@ -303,13 +357,18 @@ export class BrowserPreviewStream {
     // A welcome is authoritative for its own connection: a Hub restart or a TTL re-created
     // preview may legitimately restart revisions at 1 after this client saw a higher value.
     if (!reset && targetRevision < this.#revision) return;
-    const settings = normalizeStreamSettings(value, this.#settings);
+    const settings = normalizeStreamSettings(value, this.#settings, { original: this.#original });
     let actual = { ...(this.#options.viewport?.() ?? { width: 1280, height: 720 }), quality: this.#settings.quality };
+
+    if (this.#options.interactive) actual.encoding = this.#lastEncoding;
+    if (this.#layoutViewport) actual.viewport = { ...(this.#options.viewport?.() ?? { width: 1280, height: 720 }) };
     let appliedSettings = false;
     try {
       const applied = await this.#withPage(() => this.#options.applySettings({ ...settings, revision: targetRevision }));
       if (applied && Number.isInteger(applied.width) && Number.isInteger(applied.height)) {
-        actual = { width: applied.width, height: applied.height, quality: applied.quality ?? settings.quality };
+        actual = { width: applied.width, height: applied.height, quality: applied.quality ?? settings.quality,
+          ...(this.#options.interactive ? { encoding: applied.encoding ?? this.#lastEncoding } : {}),
+          ...(this.#layoutViewport ? { viewport: { ...(this.#options.viewport?.() ?? { width: 1280, height: 720 }) } } : {}) };
         this.#settings = settings;
         this.#jpegQuality = jpegQualityFor(settings.quality);
         appliedSettings = true;
@@ -322,7 +381,9 @@ export class BrowserPreviewStream {
     this.#sendJson({
       type: 'applied',
       revision: targetRevision,
-      actual: { fps: this.#measuredFps(), width: actual.width, height: actual.height, quality: actual.quality },
+      actual: { fps: this.#measuredFps(), width: actual.width, height: actual.height, quality: actual.quality,
+        ...(this.#options.interactive ? { encoding: actual.encoding } : {}),
+        ...(this.#layoutViewport ? { viewport: actual.viewport ?? { ...(this.#options.viewport?.() ?? { width: 1280, height: 720 }) } } : {}) },
     }, context?.socket);
   }
 
@@ -363,23 +424,27 @@ export class BrowserPreviewStream {
     this.#capturing = true;
     const started = this.#options.now();
     try {
-      const frame = await this.#withPage(() => this.#options.capture());
+      const frame = await this.#withPage(() => this.#options.capture(this.#maxFrameBytes));
       if (!frame?.bytes?.length) { this.#dropped += 1; return; }
-      if (frame.bytes.length > this.#options.maxFrameBytes) { this.#dropped += 1; return; }
+      if (frame.bytes.length > this.#maxFrameBytes) { this.#dropped += 1; return; }
       if (this.#closed || this.#ws !== socket || socket.readyState !== 1) { this.#dropped += 1; return; }
       const width = frame.width ?? this.#options.viewport?.()?.width ?? 1280;
       const height = frame.height ?? this.#options.viewport?.()?.height ?? 720;
       this.#frameSeq += 1;
       const flags = this.#pendingSettingsFrame ? FRAME_FLAG_SETTINGS : 0;
       this.#pendingSettingsFrame = false;
+      const png = frame.encoding === 'png';
+      this.#lastEncoding = png ? 'image/png' : 'image/jpeg';
       const message = encodeFrameMessage({
         flags,
-        quality: frame.quality ?? this.#jpegQuality,
+        encoding: png ? FRAME_ENCODING_PNG : FRAME_ENCODING_JPEG,
+        quality: png ? 0 : frame.quality ?? this.#jpegQuality,
         frameSeq: this.#frameSeq,
         tsMs: this.#options.now() - this.#openedAt,
         width,
         height,
         payload: frame.bytes,
+        maxFrameBytes: this.#maxFrameBytes,
       });
       socket.send(message);
       this.#windowSent += 1;
@@ -412,7 +477,9 @@ export class BrowserPreviewStream {
         width: viewport.width,
         height: viewport.height,
         quality: this.#settings.quality,
-        jpeg_quality: this.#options.jpegQuality?.() ?? this.#jpegQuality,
+        jpeg_quality: this.#lastEncoding === 'image/png' ? 0 : this.#options.jpegQuality?.() ?? this.#jpegQuality,
+        ...(this.#options.interactive ? { encoding: this.#lastEncoding } : {}),
+        ...(this.#layoutViewport ? { viewport: { ...viewport } } : {}),
         dropped: this.#dropped,
         buffered_bytes: this.#ws?.bufferedAmount ?? 0,
       });

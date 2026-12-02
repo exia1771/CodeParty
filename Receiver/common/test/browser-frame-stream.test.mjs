@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { BrowserPreviewStream, DEFAULT_STREAM_SETTINGS, FRAME_HEADER_BYTES, MAX_FRAME_MESSAGE_BYTES,
-  decodeFrameHeader, decodeFrameMessage, encodeFrameHeader, encodeFrameMessage, normalizeStreamSettings,
-  qualityLadder } from '../browser-frame-stream.mjs';
+import { BrowserPreviewStream, DEFAULT_STREAM_SETTINGS, FRAME_ENCODING_JPEG, FRAME_ENCODING_PNG, FRAME_HEADER_BYTES,
+  MAX_FRAME_BYTES, MAX_FRAME_BYTES_NEGOTIATED, MAX_FRAME_MESSAGE_BYTES, decodeFrameHeader, decodeFrameMessage,
+  encodeFrameHeader, encodeFrameMessage, normalizeStreamSettings, qualityLadder } from '../browser-frame-stream.mjs';
 
 const PREVIEW = '66666666-6666-4666-8666-666666666666';
 
@@ -359,4 +359,215 @@ test('a connection that never delivers welcome is dropped and retried', async t 
   await delay(80);
   assert.ok(sockets.length >= 2, 'the stale socket is abandoned and a new one is dialled');
   assert.ok(states.some(event => event.state === 'degraded' && event.code === 4001));
+});
+
+test('PNG frames use encoding 2, quality 0 and the negotiated 8 MiB ceiling', () => {
+  const png = encodeFrameMessage({ encoding: FRAME_ENCODING_PNG, quality: 0, frameSeq: 1, tsMs: 0,
+    width: 1920, height: 1080, payload: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e]), Buffer.alloc(1024 * 1024, 7)]),
+    maxFrameBytes: MAX_FRAME_BYTES_NEGOTIATED });
+  const decoded = decodeFrameMessage(png);
+  assert.equal(decoded.header.encoding, FRAME_ENCODING_PNG);
+  assert.equal(decoded.header.quality, 0);
+  assert.equal(decoded.payload.length, 1024 * 1024 + 3);
+  assert.throws(() => encodeFrameMessage({ encoding: FRAME_ENCODING_PNG, quality: 60, frameSeq: 1, tsMs: 0,
+    width: 1920, height: 1080, payload: Buffer.from([1, 2, 3]) }));
+  // A legacy 768 KiB stream still rejects the same payload.
+  assert.throws(() => encodeFrameMessage({ encoding: FRAME_ENCODING_PNG, quality: 0, frameSeq: 1, tsMs: 0,
+    width: 1920, height: 1080, payload: Buffer.alloc(MAX_FRAME_BYTES + 1, 7) }));
+  assert.equal(decodeFrameHeader(encodeFrameHeader({ encoding: FRAME_ENCODING_JPEG, quality: 70, frameSeq: 1,
+    tsMs: 0, width: 1280, height: 720 })).encoding, FRAME_ENCODING_JPEG);
+});
+
+test('original quality is only negotiated, never invented locally', () => {
+  assert.equal(normalizeStreamSettings({ quality: 'original' }, DEFAULT_STREAM_SETTINGS).quality,
+    DEFAULT_STREAM_SETTINGS.quality);
+  assert.equal(normalizeStreamSettings({ quality: 'original' }, DEFAULT_STREAM_SETTINGS, { original: true }).quality,
+    'original');
+  assert.equal(normalizeStreamSettings({ quality: 'smooth', fps: 30 }, { quality: 'original', fps: 15 },
+    { original: true }).quality, 'smooth');
+});
+
+test('interactive connections opt into the gateway header and echo contract-shaped control messages', async t => {
+  const socket = new FakeSocket();
+  const stream = new BrowserPreviewStream(streamOptions(socket, {
+    interactive: true,
+    onControl: async message => ({ type: 'control_state', controller: message.controller,
+      revision: message.revision, applied: true, reason: message.reason ?? null }),
+    onInput: async message => ({ type: 'input_ack', control_revision: message.control_revision,
+      input_seq: message.input_seq, accepted: true, reason: null }),
+  }));
+  t.after(() => stream.stop());
+  stream.start();
+  assert.equal(socket.options.headers.Authorization, 'Bearer test-token');
+  assert.equal(socket.options.headers['X-HarnessHub-Browser-Interactive'], '1');
+
+  socket.open();
+  socket.message({ type: 'welcome', viewer_count: 1, settings: { fps: 10, height: 720, quality: 'auto' } });
+  await delay(5);
+  socket.message({ type: 'control', controller: 'user', revision: 3 });
+  socket.message({ type: 'input', control_revision: 3, input_seq: 1, event: 'text_input', text: '合成' });
+  await delay(20);
+
+  const messages = socket.control();
+  assert.deepEqual(messages.find(item => item.type === 'control_state'),
+    { type: 'control_state', controller: 'user', revision: 3, applied: true, reason: null });
+  assert.deepEqual(messages.find(item => item.type === 'input_ack'),
+    { type: 'input_ack', control_revision: 3, input_seq: 1, accepted: true, reason: null });
+  assert.equal('preview_id' in messages.find(item => item.type === 'input_ack'), false);
+});
+
+test('legacy connections keep the 768 KiB gateway ceiling and send no interactive header', () => {
+  const socket = new FakeSocket();
+  const stream = new BrowserPreviewStream(streamOptions(socket));
+  stream.start();
+  assert.equal('X-HarnessHub-Browser-Interactive' in socket.options.headers, false);
+  stream.stop();
+});
+
+test('a legacy Hub sees exactly the legacy hello/applied/stats fields', async t => {
+  const socket = new FakeSocket();
+  const stream = new BrowserPreviewStream(streamOptions(socket, { statsIntervalMs: 20 }));
+  t.after(() => stream.stop());
+  stream.start();
+  socket.open();
+  socket.message({ type: 'welcome', viewer_count: 1, settings: { fps: 30, height: 720, quality: 'auto' } });
+  await delay(80);
+  const messages = socket.control();
+  const hello = messages.find(item => item.type === 'hello');
+  assert.equal('max_frame_bytes' in hello, false);
+  assert.equal('encoding' in hello.actual, false);
+  const stats = messages.find(item => item.type === 'stats');
+  for (const key of ['encoding', 'frame_width', 'frame_height', 'max_frame_bytes'])
+    assert.equal(key in stats, false, key);
+});
+
+test('settings lower and restore the effective frame cap used for capture', async t => {
+  const socket = new FakeSocket(), caps = [];
+  const stream = new BrowserPreviewStream(streamOptions(socket, {
+    interactive: true, statsIntervalMs: 60000,
+    capture: async maxBytes => {
+      caps.push(maxBytes);
+      return { bytes: Buffer.from([0xff, 0xd8, 0x01, 0x02, 0xff, 0xd9]), width: 1280, height: 720, quality: 70 };
+    },
+  }));
+  t.after(() => stream.stop());
+  stream.start();
+  socket.open();
+  socket.message({ type: 'welcome', viewer_count: 1, max_frame_bytes: MAX_FRAME_BYTES_NEGOTIATED,
+    settings: { fps: 30, height: 720, quality: 'original' } });
+  await delay(60);
+  socket.message({ type: 'settings', revision: 2, max_frame_bytes: MAX_FRAME_BYTES, fps: 30, height: 720, quality: 'sharp' });
+  await delay(80);
+  socket.message({ type: 'settings', revision: 3, max_frame_bytes: MAX_FRAME_BYTES_NEGOTIATED, fps: 30, height: 720, quality: 'original' });
+  await delay(80);
+  assert.ok(caps.includes(MAX_FRAME_BYTES_NEGOTIATED));
+  assert.ok(caps.includes(MAX_FRAME_BYTES));
+  assert.ok(caps.lastIndexOf(MAX_FRAME_BYTES_NEGOTIATED) > caps.indexOf(MAX_FRAME_BYTES));
+  // stats carries only the legacy set plus encoding; nothing the Hub's strict DTO rejects.
+  const stats = socket.control().filter(item => item.type === 'stats');
+  for (const item of stats) for (const key of ['frame_width', 'frame_height', 'max_frame_bytes'])
+    assert.equal(key in item, false, key);
+});
+
+test('layout viewport is only sent after the Hub confirms layout-viewport-v1', async t => {
+  const socket = new FakeSocket();
+  const stream = new BrowserPreviewStream(streamOptions(socket, { interactive: true, statsIntervalMs: 20 }));
+  t.after(() => stream.stop());
+  stream.start();
+  socket.open();
+  const hello = socket.control().find(item => item.type === 'hello');
+  assert.ok(hello.capabilities.includes('layout-viewport-v1'));
+  socket.message({ type: 'welcome', viewer_count: 1,
+    capabilities: ['frame-stream-v1', 'settings-v1', 'control-v1', 'layout-viewport-v1'],
+    settings: { fps: 30, height: 720, quality: 'auto' } });
+  await delay(60);
+  const messages = socket.control();
+  const applied = messages.find(item => item.type === 'applied');
+  assert.deepEqual(applied.actual.viewport, { width: 1280, height: 720 });
+  const stats = messages.find(item => item.type === 'stats');
+  assert.deepEqual(stats.viewport, { width: 1280, height: 720 });
+  assert.equal('frame_width' in stats, false);
+});
+
+test('a Hub without the viewport capability receives no viewport field', async t => {
+  const socket = new FakeSocket();
+  const stream = new BrowserPreviewStream(streamOptions(socket, { interactive: true, statsIntervalMs: 20 }));
+  t.after(() => stream.stop());
+  stream.start();
+  socket.open();
+  socket.message({ type: 'welcome', viewer_count: 1,
+    capabilities: ['frame-stream-v1', 'settings-v1'],
+    settings: { fps: 30, height: 720, quality: 'auto' } });
+  await delay(60);
+  const stats = socket.control().find(item => item.type === 'stats');
+  assert.equal('viewport' in stats, false);
+});
+
+test('hello always declares the local 8 MiB ceiling, even after a temporary downgrade', async t => {
+  const sockets = [new FakeSocket(), new FakeSocket()];
+  let next = 0;
+  const caps = [];
+  const stream = new BrowserPreviewStream(streamOptions(sockets[0], {
+    interactive: true,
+    reconnectMs: [1],
+    capture: async maxBytes => {
+      caps.push(maxBytes);
+      return { bytes: Buffer.from([0xff, 0xd8, 0x01, 0x02, 0xff, 0xd9]), width: 1280, height: 720, quality: 70 };
+    },
+    socketFactory: (url, options) => {
+      const socket = sockets[next++];
+      socket.url = url; socket.options = options; socket.readyState = 0;
+      return socket;
+    },
+  }));
+  t.after(() => stream.stop());
+  stream.start();
+  const first = sockets[0];
+  first.open();
+  assert.equal(first.control().find(item => item.type === 'hello').max_frame_bytes, MAX_FRAME_BYTES_NEGOTIATED);
+  first.message({ type: 'welcome', viewer_count: 1, max_frame_bytes: MAX_FRAME_BYTES_NEGOTIATED,
+    settings: { fps: 30, height: 720, quality: 'original' } });
+  await delay(40);
+  first.message({ type: 'settings', revision: 2, max_frame_bytes: MAX_FRAME_BYTES, fps: 30, height: 720, quality: 'sharp' });
+  await delay(40);
+  assert.equal(caps.includes(MAX_FRAME_BYTES), true);
+
+  first.close(1006, 'transport');
+  const second = sockets[1];
+  await delay(30);
+  second.open();
+  assert.equal(second.control().find(item => item.type === 'hello').max_frame_bytes, MAX_FRAME_BYTES_NEGOTIATED);
+});
+
+test('browser_login prepare and request dispatch over the same socket', async t => {
+  const socket = new FakeSocket();
+  const stream = new BrowserPreviewStream(streamOptions(socket, {
+    interactive: true,
+    onLoginPrepare: async message => ({ type: 'browser_login_prepared', usage_id: message.usage_id,
+      preview_id: PREVIEW, ready: true, page_generation: 2, control_revision: 3, controller: 'agent',
+      document_origin: 'https://example.com', form_origin: 'https://example.com',
+      has_password_field: true, has_cross_origin_iframe: false, reason: null }),
+    onLoginRequest: async message => ({ type: 'login_result', usage_id: message.usage_id,
+      preview_id: PREVIEW, status: 'succeeded', outcome_code: null, actual_origin: 'https://example.com' }),
+  }));
+  t.after(() => stream.stop());
+  stream.start();
+  socket.open();
+  socket.message({ type: 'welcome', viewer_count: 1, settings: { fps: 15, height: 720, quality: 'auto' } });
+  await delay(5);
+  socket.message({ type: 'browser_login_prepare', usage_id: '11111111-1111-4111-8111-111111111111',
+    preview_id: PREVIEW, site_origin: 'https://example.com', control_revision: 3,
+    expires_at: new Date(Date.now() + 30000).toISOString() });
+  socket.message({ type: 'login_request', usage_id: '11111111-1111-4111-8111-111111111111',
+    preview_id: PREVIEW, site_origin: 'https://example.com', document_origin_expected: 'https://example.com',
+    form_origin_expected: 'https://example.com', page_generation_expected: 2, control_revision_expected: 3,
+    username: '合成账号', secret: 'S3cret!', expires_at: new Date(Date.now() + 30000).toISOString() });
+  await delay(30);
+  const messages = socket.control();
+  const prepared = messages.find(item => item.type === 'browser_login_prepared');
+  assert.equal(prepared.ready, true);
+  assert.equal('secret' in prepared, false);
+  const result = messages.find(item => item.type === 'login_result');
+  assert.equal(result.status, 'succeeded');
+  assert.equal(JSON.stringify(result).includes('S3cret!'), false);
 });
