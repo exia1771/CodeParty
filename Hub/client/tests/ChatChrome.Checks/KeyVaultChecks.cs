@@ -9,8 +9,11 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.KeyVault;
+using HarnessHub.Client.Views.Preview;
 using HarnessHub.Client.Views.Settings;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
@@ -18,6 +21,7 @@ using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.KeyVault;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
 
 internal static class KeyVaultChecks
 {
@@ -32,6 +36,7 @@ internal static class KeyVaultChecks
         CheckSettingsIntegration();
         CheckAllSettingsWindow(screenshots);
         CheckDeviceBindingsAndUi(screenshots);
+        CheckWebsiteShortcutAndDeviceBindingSummary(screenshots);
         CheckUnavailable();
         Console.WriteLine("PASS: Key Vault settings exposes a persistent submenu for website accounts and other credentials in the real AllSettingsWindow, shows only the selected section without an internal tab or duplicate title, keeps the submenu and a single unavailable hint on capability loss, refreshes on capability changes, clears drafts on section/category switch and close, drops late reads/pages across scope, account, connection and capability changes, and paginates usage without crossing tenants");
     }
@@ -2012,6 +2017,610 @@ internal static class KeyVaultChecks
             Thread.Sleep(5);
         }
         Assert(condition(), "timed out waiting for " + description);
+    }
+
+    private static void CheckWebsiteShortcutAndDeviceBindingSummary(string? screenshots)
+    {
+        var originalLanguage = AppLocalization.Current.Choice;
+        try
+        {
+            AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+
+            // 1) Redacted device-binding summary across single/multi/dedup/unbound/no-grant/expired/legacy states + localization updates.
+            var connA = Guid.Parse("11223344-5566-7788-99aa-bbccddeeff01");
+            var connB = Guid.Parse("22334455-6677-8899-aabb-ccddeeff0202");
+            var connC = Guid.Parse("33445566-7788-99aa-bbcc-ddeeff030303");
+            var connExpired = Guid.Parse("44556677-8899-aabb-ccdd-eeff04040404");
+            var connRevoked = Guid.Parse("55667788-99aa-bbcc-ddee-ff0505050505");
+            var friendId = Guid.NewGuid();
+            var entrySingleId = Guid.NewGuid();
+            var entryMultiId = Guid.NewGuid();
+            var entryUnboundId = Guid.NewGuid();
+            var entryNoGrantId = Guid.NewGuid();
+
+            var websiteSource = new FakeWebsiteSource
+            {
+                Groups =
+                [
+                    new KeyVaultWebsiteGroup("example.com", ["https://example.com"],
+                    [
+                        new KeyVaultWebsiteAccount(
+                            entrySingleId,
+                            "单设备",
+                            "u•••@example.com",
+                            "https://example.com",
+                            KeyVaultStatuses.Active,
+                            true,
+                            3,
+                            DateTimeOffset.UtcNow,
+                            Grants:
+                            [
+                                new KeyVaultGrantItem(
+                                    Guid.NewGuid(),
+                                    entrySingleId,
+                                    1,
+                                    friendId,
+                                    "合成好友",
+                                    KeyVaultGrantScopes.AnyAuthorizedSession,
+                                    null,
+                                    null,
+                                    null,
+                                    ["browser_login"],
+                                    "https://example.com",
+                                    null,
+                                    KeyVaultStatuses.Active,
+                                    null,
+                                    DateTimeOffset.UtcNow,
+                                    DeviceBindings: [new KeyVaultGrantDeviceItem(connA, Guid.NewGuid(), "办公本")]),
+                                new KeyVaultGrantItem(
+                                    Guid.NewGuid(),
+                                    entrySingleId,
+                                    1,
+                                    friendId,
+                                    "合成好友",
+                                    KeyVaultGrantScopes.AnyAuthorizedSession,
+                                    null,
+                                    null,
+                                    null,
+                                    ["browser_login"],
+                                    "https://example.com",
+                                    null,
+                                    "expired",
+                                    null,
+                                    DateTimeOffset.UtcNow,
+                                    DeviceBindings: [new KeyVaultGrantDeviceItem(connExpired, Guid.NewGuid(), "过期机")]),
+                                new KeyVaultGrantItem(
+                                    Guid.NewGuid(),
+                                    entrySingleId,
+                                    1,
+                                    friendId,
+                                    "合成好友",
+                                    KeyVaultGrantScopes.AnyAuthorizedSession,
+                                    null,
+                                    null,
+                                    null,
+                                    ["browser_login"],
+                                    "https://example.com",
+                                    null,
+                                    KeyVaultStatuses.Revoked,
+                                    null,
+                                    DateTimeOffset.UtcNow,
+                                    DeviceBindings: [new KeyVaultGrantDeviceItem(connRevoked, Guid.NewGuid(), "撤销机")])
+                            ]),
+                        new KeyVaultWebsiteAccount(
+                            entryMultiId,
+                            "多设备",
+                            null,
+                            "https://example.com",
+                            KeyVaultStatuses.Active,
+                            true,
+                            2,
+                            null,
+                            Grants:
+                            [
+                                new KeyVaultGrantItem(
+                                    Guid.NewGuid(),
+                                    entryMultiId,
+                                    1,
+                                    friendId,
+                                    "合成好友",
+                                    KeyVaultGrantScopes.AnyAuthorizedSession,
+                                    null,
+                                    null,
+                                    null,
+                                    ["browser_login"],
+                                    "https://example.com",
+                                    null,
+                                    KeyVaultStatuses.Active,
+                                    null,
+                                    DateTimeOffset.UtcNow,
+                                    DeviceBindings:
+                                    [
+                                        new KeyVaultGrantDeviceItem(connA, Guid.NewGuid(), "工作台A"),
+                                        new KeyVaultGrantDeviceItem(connB, Guid.NewGuid(), "工作台B")
+                                    ]),
+                                new KeyVaultGrantItem(
+                                    Guid.NewGuid(),
+                                    entryMultiId,
+                                    1,
+                                    friendId,
+                                    "合成好友",
+                                    KeyVaultGrantScopes.AnyAuthorizedSession,
+                                    null,
+                                    null,
+                                    null,
+                                    ["browser_login"],
+                                    "https://example.com",
+                                    null,
+                                    KeyVaultStatuses.Active,
+                                    null,
+                                    DateTimeOffset.UtcNow,
+                                    DeviceBindings:
+                                    [
+                                        new KeyVaultGrantDeviceItem(connA, Guid.NewGuid(), "工作台A"),
+                                        new KeyVaultGrantDeviceItem(connC, Guid.NewGuid(), "工作台C")
+                                    ])
+                            ]),
+                        new KeyVaultWebsiteAccount(
+                            entryUnboundId,
+                            "未选设备",
+                            null,
+                            "https://example.com",
+                            KeyVaultStatuses.Active,
+                            true,
+                            1,
+                            null,
+                            Grants:
+                            [
+                                new KeyVaultGrantItem(
+                                    Guid.NewGuid(),
+                                    entryUnboundId,
+                                    1,
+                                    friendId,
+                                    "合成好友",
+                                    KeyVaultGrantScopes.AnyAuthorizedSession,
+                                    null,
+                                    null,
+                                    null,
+                                    ["browser_login"],
+                                    "https://example.com",
+                                    null,
+                                    KeyVaultStatuses.Active,
+                                    null,
+                                    DateTimeOffset.UtcNow),
+                                new KeyVaultGrantItem(
+                                    Guid.NewGuid(),
+                                    entryUnboundId,
+                                    1,
+                                    friendId,
+                                    "合成好友",
+                                    KeyVaultGrantScopes.AnyAuthorizedSession,
+                                    null,
+                                    null,
+                                    null,
+                                    ["browser_login"],
+                                    "https://example.com",
+                                    null,
+                                    KeyVaultStatuses.Active,
+                                    DateTimeOffset.UtcNow.AddMinutes(-5),
+                                    DateTimeOffset.UtcNow,
+                                    DeviceBindings: [new KeyVaultGrantDeviceItem(connExpired, Guid.NewGuid(), "超时授权设备")])
+                            ]),
+                        new KeyVaultWebsiteAccount(
+                            entryNoGrantId,
+                            "无授权",
+                            null,
+                            "https://example.com",
+                            KeyVaultStatuses.Active,
+                            true,
+                            0,
+                            null)
+                    ])
+                ]
+            };
+
+            var websiteVm = new KeyVaultWebsiteViewModel(websiteSource);
+            Pump(websiteVm.OpenAsync());
+
+            Assert(websiteVm.ShowsDeviceBindingSummary
+                && websiteVm.SelectedDeviceBindingsSummary == "已绑定 1 台设备"
+                && !websiteVm.SelectedDeviceBindingsSummary.Contains("办公本", StringComparison.Ordinal)
+                && !websiteVm.SelectedDeviceBindingsSummary.Contains(connA.ToString("N")[..8], StringComparison.OrdinalIgnoreCase)
+                && !websiteVm.SelectedDeviceBindingsSummary.Contains("过期机", StringComparison.Ordinal)
+                && !websiteVm.SelectedDeviceBindingsSummary.Contains("撤销机", StringComparison.Ordinal)
+                && !websiteVm.SelectedDeviceBindingsSummary.Contains("u•••@example.com", StringComparison.Ordinal),
+                $"unexpected single-device aggregate summary: '{websiteVm.SelectedDeviceBindingsSummary}'");
+
+            websiteVm.SelectedAccount = websiteVm.SelectedGroup!.Accounts[1];
+            Assert(websiteVm.SelectedDeviceBindingsSummary == "已绑定 3 台设备",
+                $"unexpected deduplicated multi-device aggregate summary: '{websiteVm.SelectedDeviceBindingsSummary}'");
+
+            websiteVm.SelectedAccount = websiteVm.SelectedGroup.Accounts[2];
+            Assert(websiteVm.SelectedDeviceBindingsSummary == "未绑设备（1 条有效授权）",
+                $"unexpected unbound summary: '{websiteVm.SelectedDeviceBindingsSummary}'");
+
+            websiteVm.SelectedAccount = websiteVm.SelectedGroup.Accounts[3];
+            Assert(websiteVm.SelectedDeviceBindingsSummary == "无有效授权",
+                $"unexpected no-grants summary: '{websiteVm.SelectedDeviceBindingsSummary}'");
+
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            Assert(websiteVm.SelectedDeviceBindingsSummary == "No active grants",
+                $"expected English device summary after language change, got '{websiteVm.SelectedDeviceBindingsSummary}'");
+            AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+
+            websiteSource.SupportsDeviceBindings = false;
+            websiteVm.OnConnectionChanged();
+            Assert(!websiteVm.ShowsDeviceBindingSummary && websiteVm.ShowsLoginNotConnected,
+                "legacy Hub capability downgrade must hide device-binding summary");
+
+            // 2) Real MainWindowViewModel + ChatWindowViewModel + AllSettingsWindow + WebsiteAccountsView + GatewayBrowserPreviewSource end-to-end flow.
+            var teamId = Guid.NewGuid();
+            var friendAgentId = Guid.NewGuid();
+            var connOnlineId = connA;
+            var connOnlineInst = Guid.NewGuid();
+            var workEntryId = Guid.NewGuid();
+            var portEntryId = Guid.NewGuid();
+            var rootEntryId = Guid.NewGuid();
+
+            var catalogEntries = new List<KeyVaultEntryView>
+            {
+                new()
+                {
+                    EntryId = workEntryId,
+                    Version = 1,
+                    SecretVersion = 1,
+                    DisplayName = "主站账号",
+                    Kind = KeyVaultCredentialKinds.UsernamePassword,
+                    Category = KeyVaultEntryCategories.WebsiteAccount,
+                    SiteDomain = "example.com",
+                    SiteOrigin = "https://example.com",
+                    AccountLabel = "默认站点",
+                    UsernameHint = "secret-user-1@example.com",
+                    OwnerKind = KeyVaultOwnerKinds.User,
+                    AllowedPurposes = ["browser_login"],
+                    Status = KeyVaultEntryStatuses.Active,
+                    SecretHealth = KeyVaultSecretHealthStates.Ok,
+                    HasSecret = true,
+                    HasUsername = true,
+                    HasPassword = true,
+                    SecretHint = "••••",
+                    Consumable = true,
+                    ConsumptionStatus = KeyVaultConsumptionStatuses.Supported,
+                    SupportedConsumers = [KeyVaultConsumerKeys.ReceiverBrowserLogin],
+                    ActiveLeaseCount = 0,
+                    Grants = [],
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    UpdatedAt = DateTimeOffset.UtcNow
+                },
+                new()
+                {
+                    EntryId = portEntryId,
+                    Version = 1,
+                    SecretVersion = 1,
+                    DisplayName = "实验端口账号",
+                    Kind = KeyVaultCredentialKinds.UsernamePassword,
+                    Category = KeyVaultEntryCategories.WebsiteAccount,
+                    SiteDomain = "portal.example.org",
+                    SiteOrigin = "https://portal.example.org:8443",
+                    AccountLabel = "Portal-Port",
+                    UsernameHint = "portal-secret@example.org",
+                    OwnerKind = KeyVaultOwnerKinds.User,
+                    AllowedPurposes = ["browser_login"],
+                    Status = KeyVaultEntryStatuses.Active,
+                    SecretHealth = KeyVaultSecretHealthStates.Ok,
+                    HasSecret = true,
+                    HasUsername = true,
+                    HasPassword = true,
+                    SecretHint = "••••",
+                    Consumable = true,
+                    ConsumptionStatus = KeyVaultConsumptionStatuses.Supported,
+                    SupportedConsumers = [KeyVaultConsumerKeys.ReceiverBrowserLogin],
+                    ActiveLeaseCount = 0,
+                    Grants =
+                    [
+                        new KeyVaultGrantView
+                        {
+                            GrantId = Guid.NewGuid(),
+                            EntryId = portEntryId,
+                            Version = 1,
+                            AgentId = friendAgentId,
+                            AgentDisplayName = "合成好友",
+                            ScopeKind = KeyVaultScopeKinds.AnyAuthorizedSession,
+                            AllowedPurposes = ["browser_login"],
+                            ConsumerKey = KeyVaultConsumerKeys.ReceiverBrowserLogin,
+                            SiteOrigin = "https://portal.example.org:8443",
+                            Status = KeyVaultGrantStatuses.Active,
+                            DeviceBindings =
+                            [
+                                new KeyVaultGrantDeviceView
+                                {
+                                    ConnectorId = connOnlineId,
+                                    InstallationId = connOnlineInst,
+                                    DisplayName = "实验室主机"
+                                }
+                            ],
+                            CreatedAt = DateTimeOffset.UtcNow,
+                            UpdatedAt = DateTimeOffset.UtcNow
+                        }
+                    ],
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    UpdatedAt = DateTimeOffset.UtcNow
+                },
+                new()
+                {
+                    EntryId = rootEntryId,
+                    Version = 1,
+                    SecretVersion = 1,
+                    DisplayName = "门户主站",
+                    Kind = KeyVaultCredentialKinds.UsernamePassword,
+                    Category = KeyVaultEntryCategories.WebsiteAccount,
+                    SiteDomain = "portal.example.org",
+                    SiteOrigin = "https://portal.example.org",
+                    AccountLabel = "Portal-Root",
+                    UsernameHint = "root-secret@example.org",
+                    OwnerKind = KeyVaultOwnerKinds.User,
+                    AllowedPurposes = ["browser_login"],
+                    Status = KeyVaultEntryStatuses.Active,
+                    SecretHealth = KeyVaultSecretHealthStates.Ok,
+                    HasSecret = true,
+                    HasUsername = true,
+                    HasPassword = true,
+                    SecretHint = "••••",
+                    Consumable = true,
+                    ConsumptionStatus = KeyVaultConsumptionStatuses.Supported,
+                    SupportedConsumers = [KeyVaultConsumerKeys.ReceiverBrowserLogin],
+                    ActiveLeaseCount = 0,
+                    Grants =
+                    [
+                        new KeyVaultGrantView
+                        {
+                            GrantId = Guid.NewGuid(),
+                            EntryId = rootEntryId,
+                            Version = 1,
+                            AgentId = friendAgentId,
+                            AgentDisplayName = "合成好友",
+                            ScopeKind = KeyVaultScopeKinds.AnyAuthorizedSession,
+                            AllowedPurposes = ["browser_login"],
+                            ConsumerKey = KeyVaultConsumerKeys.ReceiverBrowserLogin,
+                            SiteOrigin = "https://portal.example.org",
+                            Status = KeyVaultGrantStatuses.Active,
+                            DeviceBindings = [],
+                            CreatedAt = DateTimeOffset.UtcNow,
+                            UpdatedAt = DateTimeOffset.UtcNow
+                        }
+                    ],
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    UpdatedAt = DateTimeOffset.UtcNow
+                }
+            };
+
+            var domainGroups = new List<KeyVaultWebsiteDomainGroupView>
+            {
+                new()
+                {
+                    SiteDomain = "example.com",
+                    Origins = ["https://example.com"],
+                    TotalAccounts = 1,
+                    ActiveAccounts = 1,
+                    PendingApprovalAccounts = 0,
+                    RevokedAccounts = 0,
+                    GrantedFriendsCount = 0,
+                    ActiveLeaseCount = 0,
+                    EntryIds = [workEntryId],
+                    LatestUpdatedAt = DateTimeOffset.UtcNow
+                },
+                new()
+                {
+                    SiteDomain = "portal.example.org",
+                    Origins = ["https://portal.example.org:8443", "https://portal.example.org"],
+                    TotalAccounts = 2,
+                    ActiveAccounts = 2,
+                    PendingApprovalAccounts = 0,
+                    RevokedAccounts = 0,
+                    GrantedFriendsCount = 1,
+                    ActiveLeaseCount = 0,
+                    EntryIds = [portEntryId, rootEntryId],
+                    LatestUpdatedAt = DateTimeOffset.UtcNow
+                }
+            };
+
+            var returnEmptyCatalog = false;
+            var projectId = Guid.NewGuid();
+            var branchId = Guid.NewGuid();
+            var previewRow = new BrowserPreviewView
+            {
+                PreviewId = Guid.NewGuid(),
+                BranchId = branchId,
+                MembershipId = Guid.NewGuid(),
+                AgentId = friendAgentId,
+                AgentName = "合成好友",
+                Sequence = 1,
+                Width = 1280,
+                Height = 720,
+                Action = "open",
+                Title = "Example Site",
+                Entry = "https://example.com/login",
+                SiteOrigin = "https://example.com",
+                UpdatedAt = DateTimeOffset.UtcNow
+            };
+            var pngBitmap = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[] { 32, 128, 224, 255 }, 4);
+            var pngEncoder = new PngBitmapEncoder();
+            pngEncoder.Frames.Add(BitmapFrame.Create(pngBitmap));
+            using var pngStream = new MemoryStream();
+            pngEncoder.Save(pngStream);
+            var previewFrame = new BrowserPreviewFrameView(previewRow, "image/png", Convert.ToBase64String(pngStream.ToArray()));
+            var admin = SearchChecksProxy.Make<IAdminService>((method, _) => method.Name switch
+            {
+                nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult
+                {
+                    Teams = [new TeamView { TeamId = teamId, Name = "合成团队", CreatedAt = DateTimeOffset.UtcNow }]
+                }),
+                nameof(IAdminService.GetTeamAgentsAsync) => Task.FromResult(new AgentsResult
+                {
+                    Agents = [new AgentAdminView { AgentId = friendAgentId, TeamId = teamId, Name = "合成好友", Role = "friend", Responsibilities = "合成职责", Archived = false, Permissions = [], Version = 1 }]
+                }),
+                nameof(IAdminService.GetTeamConnectorsAsync) => Task.FromResult(new ConnectorsResult
+                {
+                    Connectors =
+                    [
+                        new ConnectorView
+                        {
+                            ConnectorId = connOnlineId,
+                            AgentId = friendAgentId,
+                            EntryType = "receiver",
+                            DisplayName = "实验室主机",
+                            ReceiverInstallationId = connOnlineInst,
+                            IsReceiverOnline = true,
+                            ProjectAllowlist = [],
+                            Capabilities = []
+                        }
+                    ]
+                }),
+                nameof(IAdminService.GetTeamRolesAsync) => Task.FromResult(new TeamRolesResult { Roles = [] }),
+                nameof(IAdminService.GetKeyVaultCatalogAsync) => Task.FromResult(new KeyVaultCatalogView
+                {
+                    Consumers = [],
+                    Entries = returnEmptyCatalog ? [] : catalogEntries,
+                    ActiveSessions = [],
+                    WebsiteDomains = returnEmptyCatalog ? [] : domainGroups
+                }),
+                nameof(IAdminService.GetKeyVaultUsageHistoryAsync) => Task.FromResult(new PageResult<KeyVaultUsageRecordView> { Items = [] }),
+                nameof(IAdminService.GetKeyVaultAuditLogsAsync) => Task.FromResult(new PageResult<KeyVaultAccessLogView> { Items = [] }),
+                nameof(IAdminService.ListBrowserPreviewsAsync) => Task.FromResult<IReadOnlyList<BrowserPreviewView>>([previewRow]),
+                nameof(IAdminService.ReadBrowserPreviewAsync) => Task.FromResult<BrowserPreviewFrameView?>(previewFrame),
+                _ => throw new NotSupportedException(method.Name)
+            });
+            var queries = SearchChecksProxy.Make<IQueryService>((method, _) => method.Name switch
+            {
+                nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
+                _ => throw new NotSupportedException(method.Name)
+            });
+
+            var clientDir = Path.Combine(Path.GetTempPath(), "HarnessHub-kv-shortcut-" + Guid.NewGuid().ToString("N"));
+            var shell = new MainWindowViewModel(
+                new KeyVaultSettingsInfo(),
+                queries,
+                SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+                admin,
+                SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+                new AvatarStore(clientDir),
+                entries: new MetaEntriesView { Http = true, Mcp = true, A2a = false, EventStream = true, KeyVault = true, KeyVaultWebsiteAccounts = false, KeyVaultDeviceBindings = false });
+            shell.Settings.IsReducedMotion = true;
+
+            IChatHost mainHost = shell;
+            var popOutGroup = new GroupViewModel("独立会话KeyVault", "PopOut", [Colors.SteelBlue], [], new KeyVaultShortcutTestChannel());
+            IChatHost popOutHost = new ChatWindowViewModel(shell, popOutGroup);
+
+            Assert(!mainHost.CanOpenWebsiteSettings && !popOutHost.CanOpenWebsiteSettings,
+                "CanOpenWebsiteSettings must be false when KeyVaultWebsiteAccounts capability is absent");
+
+            var previewSource = new GatewayBrowserPreviewSource(
+                shell.GatewayForTest,
+                canOpenWebsiteSettings: () => mainHost.CanOpenWebsiteSettings,
+                openWebsiteSettings: origin => mainHost.OpenWebsiteSettings(origin));
+            Assert(!previewSource.SupportsWebsiteSettings,
+                "GatewayBrowserPreviewSource.SupportsWebsiteSettings must stay false when capability is absent");
+
+            SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: true, deviceBindings: true);
+            shell.AllSettings.OnConnectionChanged();
+            Assert(mainHost.CanOpenWebsiteSettings && popOutHost.CanOpenWebsiteSettings && previewSource.SupportsWebsiteSettings,
+                "CanOpenWebsiteSettings and GatewayBrowserPreviewSource must enable when KeyVaultWebsiteAccounts becomes supported");
+
+            popOutHost.OpenWebsiteSettings("https://portal.example.org:8443/dashboard");
+            Assert(shell.AllSettings.Category == SettingsCategory.KeyVaultWebsite && shell.IsAllSettingsOpen,
+                "pop-out IChatHost.OpenWebsiteSettings must target SettingsCategory.KeyVaultWebsite and request AllSettings open");
+
+            var settingsWindow = new AllSettingsWindow(shell, _ => { }) { Width = 860, Height = 680, ShowActivated = false, ShowInTaskbar = false };
+            BrowserPreviewWindow? previewWindow = null;
+            settingsWindow.Show();
+            try
+            {
+                var websites = shell.AllSettings.KeyVault!.Websites;
+                WaitFor(() => websites.Groups.Count == 2 && websites.SelectedAccount?.AccountId == portEntryId,
+                    "AllSettingsWindow focused matching origin account 'https://portal.example.org:8443'");
+
+                var panel = (KeyVaultView)settingsWindow.FindName("KeyVaultPanel");
+                WaitStable(panel);
+                var websiteView = Descendants<WebsiteAccountsView>(panel).First(view => view.IsVisible);
+                Assert(Descendants<Expander>(websiteView).All(expander => !expander.IsExpanded),
+                    "Expander must stay collapsed initially");
+                var summaryBlock = (TextBlock)websiteView.FindName("DeviceBindingSummaryText");
+                Assert(summaryBlock.IsVisible
+                    && summaryBlock.Text == "已绑定 1 台设备"
+                    && !summaryBlock.Text.Contains("实验室主机", StringComparison.Ordinal)
+                    && !summaryBlock.Text.Contains(connOnlineId.ToString("N")[..8], StringComparison.OrdinalIgnoreCase)
+                    && !summaryBlock.Text.Contains("portal-secret@example.org", StringComparison.Ordinal),
+                    $"collapsed detail card must show aggregate device-binding summary without device name or ID; got '{summaryBlock.Text}'");
+
+                settingsWindow.Width = 560;
+                WaitStable(panel);
+                Assert(summaryBlock.TranslatePoint(new Point(summaryBlock.ActualWidth, 0), settingsWindow).X <= settingsWindow.ActualWidth + 0.5,
+                    "DeviceBindingSummaryText overflowed narrow 560px settings window");
+                Save(settingsWindow, screenshots, "key-vault-website-summary-narrow-light.png");
+                WithPalette("Dark", () =>
+                {
+                    WaitStable(panel);
+                    Assert(summaryBlock.IsVisible && summaryBlock.ActualWidth > 0,
+                        "DeviceBindingSummaryText lost visibility in Dark theme");
+                    Save(settingsWindow, screenshots, "key-vault-website-summary-narrow-dark.png");
+                });
+
+                // Click WebsiteAccountsButton inside real BrowserPreviewWindow backed by GatewayBrowserPreviewSource -> switches open AllSettingsWindow focus!
+                previewWindow = BrowserPreviewWindow.OpenWithSource(
+                    previewSource,
+                    projectId,
+                    branchId,
+                    "Gateway Shortcut Preview",
+                    owner: null,
+                    autoPoll: false);
+                previewWindow.Left = -16000;
+                previewWindow.Top = -16000;
+                var previewRefreshButton = (Button)previewWindow.FindName("RefreshButton")!;
+                ((IInvokeProvider)new ButtonAutomationPeer(previewRefreshButton).GetPattern(PatternInterface.Invoke)!).Invoke();
+                WaitFor(() => previewWindow.CurrentPreviewIdForTest is not null
+                    && previewWindow.IsWebsiteAccountsButtonVisibleForTest
+                    && previewWindow.IsWebsiteAccountsButtonEnabledForTest,
+                    "Gateway BrowserPreviewWindow ready with WebsiteAccountsButton");
+
+                previewWindow.OpenWebsiteAccountsForTest();
+                Drain();
+                Assert(websites.SelectedGroup?.SiteDomain == "example.com"
+                    && websites.SelectedAccount?.AccountId == workEntryId
+                    && summaryBlock.Text == "无有效授权",
+                    $"clicking preview WebsiteAccountsButton did not refocus example.com; domain={websites.SelectedGroup?.SiteDomain}, summary='{summaryBlock.Text}'");
+
+                mainHost.OpenWebsiteSettings("https://portal.example.org");
+                Drain();
+                Assert(websites.SelectedGroup?.SiteDomain == "portal.example.org"
+                    && websites.SelectedAccount?.AccountId == rootEntryId
+                    && summaryBlock.Text == "未绑设备（1 条有效授权）",
+                    $"OpenWebsiteSettings for portal root did not switch exact origin/unbound summary; origin={websites.SelectedAccount?.SiteOrigin}, summary='{summaryBlock.Text}'");
+
+                // Empty catalog safety when preview invokes OpenWebsiteSettings(null).
+                returnEmptyCatalog = true;
+                Pump(websites.RefreshAsync());
+                mainHost.OpenWebsiteSettings(null);
+                Drain();
+                Assert(websites.ShowsEmptyState && !websites.HasSelection && !websites.ShowsDeviceBindingSummary,
+                    "OpenWebsiteSettings(null) in empty catalog must cleanly show empty state without device summary");
+            }
+            finally
+            {
+                previewWindow?.Close();
+                settingsWindow.Close();
+                Drain();
+            }
+        }
+        finally
+        {
+            AppLocalization.Current.Apply(originalLanguage);
+        }
+    }
+
+    private sealed class KeyVaultShortcutTestChannel : IMessageChannel
+    {
+        public Task<SendOutcome> SendAsync(HarnessHub.Client.ViewModels.Chat.MessageItemViewModel message) =>
+            Task.FromResult(new SendOutcome(HarnessHub.Client.ViewModels.Chat.SendState.Received));
     }
 
     private static T PumpResult<T>(Task<T> task)

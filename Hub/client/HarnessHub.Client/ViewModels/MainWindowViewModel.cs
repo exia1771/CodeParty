@@ -617,6 +617,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         OpenAllSettingsCommand.Execute(null);
     }
 
+    public bool CanOpenWebsiteSettings => AllSettings.HasKeyVault && AllSettings.KeyVault?.Websites.IsSupported == true;
+
+    public void OpenWebsiteSettings(string? siteOrigin = null)
+    {
+        if (!CanOpenWebsiteSettings) return;
+        AllSettings.KeyVault?.Websites.FocusSiteOrigin(siteOrigin);
+        AllSettings.Category = SettingsCategory.KeyVaultWebsite;
+        OpenAllSettingsCommand.Execute(null);
+    }
+
     public MemberViewModel? DetailMember
     {
         get => detailMember;

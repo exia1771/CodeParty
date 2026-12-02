@@ -117,8 +117,15 @@ public partial class ChatView : UserControl
     {
         if ((DataContext as IChatHost)?.IsBrowserUseEnabled == true
             && ObservedGroup is { ProjectId: { } projectId, Branches: { ViewedBranchId: { } branchId, SupportsBrowserPreviews: true } branches } group)
-            Preview.BrowserPreviewWindow.Open(branches.BrowserPreviewGateway, projectId, branchId,
-                group.HeaderTitle, Window.GetWindow(this), branches.GetBrowserSiteMembers());
+            Preview.BrowserPreviewWindow.Open(
+                branches.BrowserPreviewGateway,
+                projectId,
+                branchId,
+                group.HeaderTitle,
+                Window.GetWindow(this),
+                branches.GetBrowserSiteMembers(),
+                () => (DataContext as IChatHost)?.CanOpenWebsiteSettings == true,
+                siteOrigin => (DataContext as IChatHost)?.OpenWebsiteSettings(siteOrigin));
     }
 
     /// <summary>One persisted common permission policy for the shown branch.</summary>

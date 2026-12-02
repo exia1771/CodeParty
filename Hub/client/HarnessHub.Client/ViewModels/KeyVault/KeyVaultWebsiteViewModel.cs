@@ -214,6 +214,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     private readonly IKeyVaultWebsiteSource? source;
     private KeyVaultWebsiteGroup? selectedGroup;
     private KeyVaultWebsiteAccount? selectedAccount;
+    private string? pendingFocusSiteOrigin;
     private string statusText = string.Empty;
     private bool busy;
     private bool opened;
@@ -277,6 +278,8 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     public bool IsUnavailable => !IsSupported;
     public bool SupportsDeviceBindings => source?.SupportsDeviceBindings == true;
     public bool ShowsLoginNotConnected => IsSupported && !SupportsDeviceBindings;
+    public bool ShowsDeviceBindingSummary => IsSupported && SupportsDeviceBindings && HasSelection;
+    public string SelectedDeviceBindingsSummary => BuildDeviceBindingsSummary(SelectedAccount);
     public string UnavailableText => Loc.T("KeyVault.Website.Unavailable");
     public ObservableCollection<KeyVaultWebsiteGroup> Groups { get; } = [];
 
@@ -299,10 +302,20 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             if (!SetProperty(ref selectedAccount, value)) return;
             OnPropertyChanged(nameof(HasSelection));
             OnPropertyChanged(nameof(HasGrants));
+            OnPropertyChanged(nameof(ShowsDeviceBindingSummary));
+            OnPropertyChanged(nameof(SelectedDeviceBindingsSummary));
             CommandManager.InvalidateRequerySuggested();
             ResetUsage();
             if (value is not null) _ = LoadUsageAsync();
         }
+    }
+
+    public void FocusSiteOrigin(string? siteOrigin)
+    {
+        pendingFocusSiteOrigin = string.IsNullOrWhiteSpace(siteOrigin) ? null : siteOrigin.Trim();
+        if (pendingFocusSiteOrigin is null || Groups.Count == 0) return;
+        _ = ApplyFocusSiteOrigin(pendingFocusSiteOrigin);
+        if (opened && !busy) pendingFocusSiteOrigin = null;
     }
 
     public bool HasGroups => Groups.Count > 0;
@@ -399,19 +412,26 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         {
             var groups = await source.GetAsync(CancellationToken.None);
             if (!IsCurrent(generation, scope)) return;
+            var focusTarget = pendingFocusSiteOrigin;
+            pendingFocusSiteOrigin = null;
             var previousDomain = SelectedGroup?.SiteDomain;
             var previousAccountId = SelectedAccount?.AccountId;
             Groups.Clear();
             foreach (var group in groups) Groups.Add(group);
-            var nextGroup = previousDomain is not null
-                ? Groups.FirstOrDefault(group => string.Equals(group.SiteDomain, previousDomain, StringComparison.Ordinal)) ?? Groups.FirstOrDefault()
-                : Groups.FirstOrDefault();
-            SelectedGroup = nextGroup;
-            if (previousAccountId is { } accountId && nextGroup is not null
-                && nextGroup.Accounts.FirstOrDefault(account => account.AccountId == accountId) is { } matchedAccount)
+            if (!ApplyFocusSiteOrigin(focusTarget))
             {
-                SelectedAccount = matchedAccount;
+                var nextGroup = previousDomain is not null
+                    ? Groups.FirstOrDefault(group => string.Equals(group.SiteDomain, previousDomain, StringComparison.Ordinal)) ?? Groups.FirstOrDefault()
+                    : Groups.FirstOrDefault();
+                SelectedGroup = nextGroup;
+                if (previousAccountId is { } accountId && nextGroup is not null
+                    && nextGroup.Accounts.FirstOrDefault(account => account.AccountId == accountId) is { } matchedAccount)
+                {
+                    SelectedAccount = matchedAccount;
+                }
             }
+            OnPropertyChanged(nameof(ShowsDeviceBindingSummary));
+            OnPropertyChanged(nameof(SelectedDeviceBindingsSummary));
             try
             {
                 friends = await source.GetFriendsAsync(CancellationToken.None);
@@ -468,6 +488,8 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             OnPropertyChanged(nameof(IsUnavailable));
             OnPropertyChanged(nameof(SupportsDeviceBindings));
             OnPropertyChanged(nameof(ShowsLoginNotConnected));
+            OnPropertyChanged(nameof(ShowsDeviceBindingSummary));
+            OnPropertyChanged(nameof(SelectedDeviceBindingsSummary));
             if (opened && Groups.Count == 0) _ = RefreshAsync();
             return;
         }
@@ -493,6 +515,8 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowsEmptyState));
         OnPropertyChanged(nameof(HasAccounts));
         OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(ShowsDeviceBindingSummary));
+        OnPropertyChanged(nameof(SelectedDeviceBindingsSummary));
         if (IsSupported && opened) _ = RefreshAsync();
     }
 
@@ -746,4 +770,83 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
 
     private bool IsCurrent(ConnectionStamp stamp, object? scope) =>
         source is not null && stamp == CurrentStamp() && ReferenceEquals(scope, source.ScopeIdentity);
+
+    private bool ApplyFocusSiteOrigin(string? siteOrigin)
+    {
+        if (!TryParseSiteTarget(siteOrigin, out var targetOrigin, out var targetDomain)) return false;
+
+        foreach (var group in Groups)
+        {
+            if (group.Accounts.FirstOrDefault(account =>
+                    string.Equals(account.SiteOrigin, targetOrigin, StringComparison.OrdinalIgnoreCase)) is { } exactAccount)
+            {
+                SelectedGroup = group;
+                SelectedAccount = exactAccount;
+                return true;
+            }
+        }
+
+        if (Groups.FirstOrDefault(group =>
+                string.Equals(group.SiteDomain, targetDomain, StringComparison.OrdinalIgnoreCase)) is { } matchedGroup)
+        {
+            SelectedGroup = matchedGroup;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryParseSiteTarget(string? siteOrigin, out string origin, out string domain)
+    {
+        if (!string.IsNullOrWhiteSpace(siteOrigin))
+        {
+            if (KeyVaultWebsiteOrigin.TryNormalize(siteOrigin, out origin, out domain)) return true;
+
+            if (Uri.TryCreate(siteOrigin.Trim(), UriKind.Absolute, out var uri)
+                && !string.IsNullOrWhiteSpace(uri.Host))
+            {
+                origin = uri.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
+                domain = uri.Host.ToLowerInvariant();
+                return true;
+            }
+        }
+
+        origin = string.Empty;
+        domain = string.Empty;
+        return false;
+    }
+
+    private static string BuildDeviceBindingsSummary(KeyVaultWebsiteAccount? account)
+    {
+        if (account is null) return string.Empty;
+
+        var activeGrants = (account.Grants ?? [])
+            .Where(static grant =>
+                string.Equals(grant.Status, KeyVaultStatuses.Active, StringComparison.OrdinalIgnoreCase)
+                && (grant.ExpiresAt is null || grant.ExpiresAt > DateTimeOffset.UtcNow))
+            .ToList();
+
+        if (activeGrants.Count == 0)
+            return Loc.T("KeyVault.Website.DevicesSummaryNoGrants");
+
+        var seen = new HashSet<Guid>();
+        var namedWithoutIdCount = 0;
+        foreach (var grant in activeGrants)
+        {
+            foreach (var device in grant.DeviceBindings ?? [])
+            {
+                if (device.ConnectorId == Guid.Empty)
+                {
+                    if (!string.IsNullOrWhiteSpace(device.DisplayName)) namedWithoutIdCount++;
+                    continue;
+                }
+                seen.Add(device.ConnectorId);
+            }
+        }
+
+        var boundCount = seen.Count + namedWithoutIdCount;
+        return boundCount > 0
+            ? Loc.F("KeyVault.Website.DevicesSummaryBound", boundCount)
+            : Loc.F("KeyVault.Website.DevicesSummaryUnbound", activeGrants.Count);
+    }
 }

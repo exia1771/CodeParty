@@ -200,6 +200,10 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
 
     public bool IsBrowserUseEnabled => main.IsBrowserUseEnabled;
 
+    public bool CanOpenWebsiteSettings => main.CanOpenWebsiteSettings;
+
+    public void OpenWebsiteSettings(string? siteOrigin = null) => main.OpenWebsiteSettings(siteOrigin);
+
     /// <summary>The pop-out docks its panel; there is no floating panel to close.</summary>
     public ICommand CloseOverviewCommand { get; }
 

@@ -29,6 +29,12 @@ public interface IChatHost
     /// <summary>True when Browser Use live observation is enabled in Labs and supported by the connected Hub.</summary>
     bool IsBrowserUseEnabled => false;
 
+    /// <summary>True when website account settings can be opened directly from preview or chat surfaces.</summary>
+    bool CanOpenWebsiteSettings => false;
+
+    /// <summary>Opens All Settings positioned on website accounts, optionally focusing the specified site origin.</summary>
+    void OpenWebsiteSettings(string? siteOrigin = null) { }
+
     /// <summary>Hide all when any tile is visible; otherwise show all, without changing chat width.</summary>
     void ToggleTiles() { }
 }

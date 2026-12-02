@@ -204,6 +204,17 @@
                                 </StackPanel>
                             </Button>
 
+                            <Button x:Name="WebsiteAccountsButton" Style="{StaticResource ToolbarButton}" Margin="0,2,6,2"
+                                    Click="OnOpenWebsiteAccounts" Visibility="Collapsed"
+                                    ToolTip="{loc:T Preview.0298}"
+                                    AutomationProperties.Name="{loc:T Preview.0298}">
+                                <StackPanel Orientation="Horizontal">
+                                    <controls:HubIcon Kind="Shield" Width="12" Height="12" Margin="0,0,5,0"
+                                                      Foreground="{DynamicResource Brush.TextMuted}" />
+                                    <TextBlock Text="{loc:T Preview.0297}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
                             <Button x:Name="SitesButton" Style="{StaticResource ToolbarButton}" Margin="0,2,6,2"
                                     Click="OnOpenBrowserSites" Visibility="Collapsed"
                                     ToolTip="{loc:T Preview.0295}"

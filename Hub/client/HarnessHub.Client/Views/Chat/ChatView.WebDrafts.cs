@@ -93,7 +93,10 @@ public partial class ChatView
         if (!ReferenceEquals(webDraftGateway, gateway) || webDraftSource is null)
         {
             webDraftGateway = gateway;
-            webDraftSource = new GatewayBrowserPreviewSource(gateway);
+            webDraftSource = new GatewayBrowserPreviewSource(
+                gateway,
+                openWebsiteSettings: siteOrigin => (DataContext as IChatHost)?.OpenWebsiteSettings(siteOrigin),
+                canOpenWebsiteSettings: () => (DataContext as IChatHost)?.CanOpenWebsiteSettings == true);
         }
 
         if (watchDrafts)

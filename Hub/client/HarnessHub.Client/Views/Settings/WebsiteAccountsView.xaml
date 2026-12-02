@@ -127,6 +127,11 @@
                     <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding SelectedAccount.SiteOrigin}" Margin="0,0,0,4" TextWrapping="Wrap" />
                     <TextBlock Grid.Row="1" Text="{loc:T KeyVault.Website.Secret}" Style="{StaticResource Text.Caption}" Margin="0,0,16,4" />
                     <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SelectedAccount.SecretLabel}" Margin="0,0,0,4" />
+                    <TextBlock Grid.Row="2" Text="{loc:T KeyVault.Website.Devices}" Style="{StaticResource Text.Caption}" Margin="0,0,16,4"
+                               Visibility="{Binding ShowsDeviceBindingSummary, Converter={StaticResource VisibleWhen}}" />
+                    <TextBlock x:Name="DeviceBindingSummaryText" Grid.Row="2" Grid.Column="1"
+                               Text="{Binding SelectedDeviceBindingsSummary}" Margin="0,0,0,4" TextWrapping="Wrap"
+                               Visibility="{Binding ShowsDeviceBindingSummary, Converter={StaticResource VisibleWhen}}" />
                     <TextBlock Grid.Row="3" Text="{loc:T KeyVault.Website.LastUsed}" Style="{StaticResource Text.Caption}" Margin="0,0,16,4" />
                     <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SelectedAccount.LastUsedLabel}" Margin="0,0,0,4" />
                     <TextBlock Grid.Row="4" Text="{loc:T KeyVault.Website.Scope}" Style="{StaticResource Text.Caption}" Margin="0,0,16,0" />

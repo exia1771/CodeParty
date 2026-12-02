@@ -10,6 +10,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
+using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Members;
 using HarnessHub.Contracts.Errors;
@@ -24,10 +25,12 @@ internal interface IBrowserPreviewSource
     long Generation { get; }
     bool SupportsStreaming => false;
     bool SupportsBrowserSites => false;
+    bool SupportsWebsiteSettings => false;
     IBrowserSitesSource? CreateBrowserSitesSource() => null;
     IReadOnlyList<BrowserSiteMemberChoice> GetBrowserSiteMembers() => [];
     Task<IReadOnlyList<BrowserSiteMemberChoice>> LoadBrowserSiteMembersAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken) =>
         Task.FromResult(GetBrowserSiteMembers());
+    void OpenWebsiteSettings(string? siteOrigin) { }
     Task<IReadOnlyList<BrowserPreviewView>> ListAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken);
     Task<BrowserPreviewFrameView?> ReadAsync(Guid projectId, Guid branchId, Guid previewId, long afterSequence, CancellationToken cancellationToken);
     Task<IBrowserPreviewStreamConnection?> ConnectStreamAsync(Guid projectId, Guid branchId, Guid previewId, CancellationToken cancellationToken) =>
@@ -36,16 +39,36 @@ internal interface IBrowserPreviewSource
 
 internal sealed class GatewayBrowserPreviewSource(
     ServiceGateway gateway,
-    IReadOnlyList<BrowserSiteMemberChoice>? fallbackSiteMembers = null) : IBrowserPreviewSource
+    IReadOnlyList<BrowserSiteMemberChoice>? fallbackSiteMembers = null,
+    Window? owner = null,
+    Func<bool>? canOpenWebsiteSettings = null,
+    Action<string?>? openWebsiteSettings = null) : IBrowserPreviewSource
 {
     public object ScopeIdentity => gateway;
     public long Generation => gateway.Generation;
     public bool SupportsStreaming => gateway.SupportsBrowserPreviewStream;
     public bool SupportsBrowserSites => gateway.SupportsBrowserInteractive;
+    public bool SupportsWebsiteSettings =>
+        gateway.SupportsKeyVaultWebsiteAccounts
+        && (canOpenWebsiteSettings?.Invoke() ?? ResolveWebsiteSettingsHost()?.CanOpenWebsiteSettings == true);
     public IBrowserSitesSource? CreateBrowserSitesSource() =>
         gateway.SupportsBrowserInteractive ? new GatewayBrowserSitesSource(gateway) : null;
     public IReadOnlyList<BrowserSiteMemberChoice> GetBrowserSiteMembers() =>
         fallbackSiteMembers ?? [];
+    public void OpenWebsiteSettings(string? siteOrigin)
+    {
+        if (openWebsiteSettings is not null)
+        {
+            openWebsiteSettings(siteOrigin);
+            return;
+        }
+
+        ResolveWebsiteSettingsHost()?.OpenWebsiteSettings(siteOrigin);
+    }
+
+    private IChatHost? ResolveWebsiteSettingsHost() =>
+        owner?.DataContext as IChatHost
+        ?? Application.Current?.MainWindow?.DataContext as IChatHost;
 
     public async Task<IReadOnlyList<BrowserSiteMemberChoice>> LoadBrowserSiteMembersAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken)
     {
@@ -201,6 +224,7 @@ public partial class BrowserPreviewWindow : Window
 
         SyncSettingsRadios(currentPreferences.Fps, currentPreferences.Height, currentPreferences.Quality);
         UpdateSettingsUiAvailability();
+        UpdateWebsiteAccountsButtonAvailability();
         UpdateSitesButtonAvailability();
         InitializeControlHost();
 
@@ -255,6 +279,12 @@ public partial class BrowserPreviewWindow : Window
 
     internal string SettingsStatusTextForTest => SettingsStatusText.Text;
 
+    internal bool IsWebsiteAccountsButtonVisibleForTest => WebsiteAccountsButton.Visibility == Visibility.Visible;
+
+    internal bool IsWebsiteAccountsButtonEnabledForTest => WebsiteAccountsButton.IsEnabled;
+
+    internal void OpenWebsiteAccountsForTest() => OnOpenWebsiteAccounts(WebsiteAccountsButton, new RoutedEventArgs());
+
     internal bool IsSitesButtonVisibleForTest => SitesButton.Visibility == Visibility.Visible;
 
     internal bool IsSitesButtonEnabledForTest => SitesButton.IsEnabled;
@@ -274,10 +304,17 @@ public partial class BrowserPreviewWindow : Window
         Guid branchId,
         string conversation,
         Window? owner,
-        IReadOnlyList<BrowserSiteMemberChoice>? fallbackSiteMembers)
+        IReadOnlyList<BrowserSiteMemberChoice>? fallbackSiteMembers,
+        Func<bool>? canOpenWebsiteSettings = null,
+        Action<string?>? openWebsiteSettings = null)
     {
         ArgumentNullException.ThrowIfNull(gateway);
-        _ = OpenWithSource(new GatewayBrowserPreviewSource(gateway, fallbackSiteMembers), projectId, branchId, conversation, owner);
+        _ = OpenWithSource(
+            new GatewayBrowserPreviewSource(gateway, fallbackSiteMembers, owner, canOpenWebsiteSettings, openWebsiteSettings),
+            projectId,
+            branchId,
+            conversation,
+            owner);
     }
 
     internal static BrowserPreviewWindow OpenAutoPopup(
@@ -289,7 +326,13 @@ public partial class BrowserPreviewWindow : Window
         Window? owner)
     {
         ArgumentNullException.ThrowIfNull(gateway);
-        return OpenAutoPopupWithSource(new GatewayBrowserPreviewSource(gateway), projectId, branchId, conversation, previewId, owner);
+        return OpenAutoPopupWithSource(
+            new GatewayBrowserPreviewSource(gateway, owner: owner),
+            projectId,
+            branchId,
+            conversation,
+            previewId,
+            owner);
     }
 
     internal static BrowserPreviewWindow OpenAutoPopupWithSource(
@@ -869,6 +912,7 @@ public partial class BrowserPreviewWindow : Window
         if (preferredPreviewId is { } consumed && (PreviewPicker.SelectedItem as Option)?.Id == consumed)
             preferredPreviewId = null;
 
+        UpdateWebsiteAccountsButtonAvailability();
         UpdateSitesButtonAvailability();
         EnsureFallbackSiteMembersLoaded();
     }
@@ -932,6 +976,21 @@ public partial class BrowserPreviewWindow : Window
         {
             siteMembersLoadInFlight = false;
         }
+    }
+
+    private void UpdateWebsiteAccountsButtonAvailability()
+    {
+        var supported = source.SupportsWebsiteSettings;
+        WebsiteAccountsButton.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
+        WebsiteAccountsButton.IsEnabled = supported && !isInvalidated;
+    }
+
+    private void OnOpenWebsiteAccounts(object sender, RoutedEventArgs args)
+    {
+        if (closed || isInvalidated || !source.SupportsWebsiteSettings) return;
+
+        var activeSiteOrigin = latestRows.FirstOrDefault(row => row.PreviewId == currentPreview)?.SiteOrigin;
+        source.OpenWebsiteSettings(activeSiteOrigin);
     }
 
     private void UpdateSitesButtonAvailability()
@@ -1662,6 +1721,7 @@ public partial class BrowserPreviewWindow : Window
         PauseToggleButton.IsEnabled = false;
         SettingsButton.IsEnabled = false;
         RefreshButton.IsEnabled = false;
+        UpdateWebsiteAccountsButtonAvailability();
         UpdateSitesButtonAvailability();
         EntryText.Text = string.Empty;
         UpdateModeBadge();

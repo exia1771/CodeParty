@@ -42,7 +42,8 @@ internal static class BrowserSitesChecks
             AppLocalization.Current.Apply(LanguageChoice.ZhCn);
             CheckLayoutViewportDowngradeAndAckLoss(tempRoot);
             CheckBrowserSitesUiGateAndCasWorkflow(screenshots);
-            Console.WriteLine("PASS: BrowserSitesChecks (layout-viewport-v1 Viewport state/stats + click scaling, DowngradeReason=legacy_viewer + EffectiveMaxFrameBytes auto-restore, sequence_gap queue abort, SupportsBrowserInteractive menu/toolbar gates, BrowserSitesWindow validation/CAS conflict/retry/revoke)");
+            CheckWebsiteAccountsShortcut(screenshots);
+            Console.WriteLine("PASS: BrowserSitesChecks (layout-viewport-v1 Viewport state/stats + click scaling, DowngradeReason=legacy_viewer + EffectiveMaxFrameBytes auto-restore, sequence_gap queue abort, SupportsBrowserInteractive menu/toolbar gates, BrowserSitesWindow validation/CAS conflict/retry/revoke, WebsiteAccounts shortcut)");
         }
         finally
         {
@@ -739,16 +740,29 @@ internal static class BrowserSitesChecks
     private sealed class StaticBrowserPreviewSource(
         bool supportsBrowserSites,
         IBrowserSitesSource? sitesSource,
-        IReadOnlyList<BrowserPreviewView> rows) : IBrowserPreviewSource
+        IReadOnlyList<BrowserPreviewView> rows,
+        Func<bool>? supportsWebsiteSettings = null,
+        Action<string?>? onOpenWebsiteSettings = null,
+        Action? onList = null,
+        string? frameBase64 = null) : IBrowserPreviewSource
     {
         public object ScopeIdentity => this;
         public long Generation => 1;
         public bool SupportsBrowserSites => supportsBrowserSites;
+        public bool SupportsWebsiteSettings => supportsWebsiteSettings?.Invoke() == true;
         public IBrowserSitesSource? CreateBrowserSitesSource() => sitesSource;
-        public Task<IReadOnlyList<BrowserPreviewView>> ListAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken) =>
-            Task.FromResult(rows);
-        public Task<BrowserPreviewFrameView?> ReadAsync(Guid projectId, Guid branchId, Guid previewId, long afterSequence, CancellationToken cancellationToken) =>
-            Task.FromResult<BrowserPreviewFrameView?>(null);
+        public void OpenWebsiteSettings(string? siteOrigin) => onOpenWebsiteSettings?.Invoke(siteOrigin);
+        public Task<IReadOnlyList<BrowserPreviewView>> ListAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken)
+        {
+            onList?.Invoke();
+            return Task.FromResult(rows);
+        }
+        public Task<BrowserPreviewFrameView?> ReadAsync(Guid projectId, Guid branchId, Guid previewId, long afterSequence, CancellationToken cancellationToken)
+        {
+            if (frameBase64 is null || rows.FirstOrDefault(r => r.PreviewId == previewId) is not { } row)
+                return Task.FromResult<BrowserPreviewFrameView?>(null);
+            return Task.FromResult<BrowserPreviewFrameView?>(new BrowserPreviewFrameView(row, "image/png", frameBase64));
+        }
     }
 
     private sealed class FakeBrowserSitesSource : IBrowserSitesSource
@@ -998,6 +1012,195 @@ internal static class BrowserSitesChecks
             return null;
         }), null);
         Dispatcher.PushFrame(frame);
+    }
+
+    private static void CheckWebsiteAccountsShortcut(string? screenshots)
+    {
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var memberId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+
+        // 1) Legacy Hub capability gate hides WebsiteAccountsButton cleanly.
+        var unsupportedWindow = BrowserPreviewWindow.OpenWithSource(
+            new StaticBrowserPreviewSource(false, null, [], supportsWebsiteSettings: () => false),
+            projectId,
+            branchId,
+            "Website Shortcut Unsupported",
+            owner: null,
+            autoPoll: false);
+        unsupportedWindow.Left = -16000;
+        unsupportedWindow.Top = -16000;
+        try
+        {
+            Drain();
+            Assert(!unsupportedWindow.IsWebsiteAccountsButtonVisibleForTest,
+                "WebsiteAccountsButton must stay Collapsed when SupportsWebsiteSettings == false");
+        }
+        finally
+        {
+            unsupportedWindow.Close();
+            Drain();
+        }
+
+        // 2) Supported empty state keeps WebsiteAccountsButton visible/enabled and forwards null SiteOrigin across Light/Dark + narrow 460px.
+        var openedOrigins = new List<string?>();
+        var emptySource = new StaticBrowserPreviewSource(
+            false,
+            null,
+            [],
+            supportsWebsiteSettings: () => true,
+            onOpenWebsiteSettings: origin => openedOrigins.Add(origin));
+        var emptyWindow = BrowserPreviewWindow.OpenWithSource(
+            emptySource,
+            projectId,
+            branchId,
+            "Website Shortcut Empty",
+            owner: null,
+            autoPoll: false);
+        emptyWindow.Left = -16000;
+        emptyWindow.Top = -16000;
+        try
+        {
+            InvokeButton((Button)emptyWindow.FindName("RefreshButton")!);
+            WaitFor(() => !string.IsNullOrEmpty(emptyWindow.EmptyTitleTextForTest), 4000, () => "empty state in BrowserPreviewWindow");
+            Assert(emptyWindow.IsWebsiteAccountsButtonVisibleForTest && emptyWindow.IsWebsiteAccountsButtonEnabledForTest,
+                "WebsiteAccountsButton must remain visible and enabled in empty preview state");
+            Assert(!emptyWindow.IsSitesButtonVisibleForTest,
+                "SitesButton must remain independent of WebsiteAccountsButton");
+
+            var button = (Button)emptyWindow.FindName("WebsiteAccountsButton")!;
+            InvokeButton(button);
+            Drain();
+            Assert(openedOrigins.Count == 1 && openedOrigins[0] is null,
+                $"expected WebsiteAccountsButton in empty state to invoke settings with null origin; got count={openedOrigins.Count}");
+
+            emptyWindow.Width = 460;
+            Drain();
+            emptyWindow.UpdateLayout();
+            Assert(button.ActualWidth > 0 && button.ActualHeight > 0
+                && button.TranslatePoint(new Point(button.ActualWidth, 0), emptyWindow).X <= emptyWindow.ActualWidth + 0.5,
+                "WebsiteAccountsButton clipped beyond narrow 460px BrowserPreviewWindow in empty state");
+
+            var darkPalette = new ResourceDictionary
+            {
+                Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.Dark.xaml")
+            };
+            Application.Current.Resources.MergedDictionaries.Add(darkPalette);
+            try
+            {
+                Drain();
+                emptyWindow.UpdateLayout();
+                Assert(emptyWindow.IsWebsiteAccountsButtonVisibleForTest && button.ActualWidth > 0,
+                    "WebsiteAccountsButton lost layout under Dark palette");
+                Save(emptyWindow, screenshots, "browser-preview-website-shortcut-empty-dark.png");
+            }
+            finally
+            {
+                Application.Current.Resources.MergedDictionaries.Remove(darkPalette);
+                Drain();
+            }
+        }
+        finally
+        {
+            emptyWindow.Close();
+            Drain();
+        }
+
+        // 3) Active preview passes SiteOrigin, keeps Takeover path intact, wraps in 460px, hides on capability loss, and disables on auth invalidation.
+        var websiteSupported = true;
+        var throwUnauthorized = false;
+        openedOrigins.Clear();
+        var activeRow = new BrowserPreviewView
+        {
+            PreviewId = Guid.NewGuid(),
+            BranchId = branchId,
+            MembershipId = memberId,
+            AgentId = agentId,
+            AgentName = "Codex",
+            Sequence = 1,
+            Width = 1280,
+            Height = 720,
+            Action = "open",
+            Title = "Portal Login",
+            Entry = "https://portal.example.com:8443/login",
+            SiteOrigin = "https://portal.example.com:8443",
+            UpdatedAt = DateTimeOffset.UtcNow,
+            StreamCapable = true,
+            ControlCapable = true
+        };
+        var tinyPngSource = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[] { 32, 128, 224, 255 }, 4);
+        var tinyPngEncoder = new PngBitmapEncoder();
+        tinyPngEncoder.Frames.Add(BitmapFrame.Create(tinyPngSource));
+        using var tinyPngStream = new MemoryStream();
+        tinyPngEncoder.Save(tinyPngStream);
+        var tinyPngBase64 = Convert.ToBase64String(tinyPngStream.ToArray());
+
+        var activeSource = new StaticBrowserPreviewSource(
+            true,
+            new FakeBrowserSitesSource(),
+            [activeRow],
+            supportsWebsiteSettings: () => websiteSupported,
+            onOpenWebsiteSettings: origin => openedOrigins.Add(origin),
+            onList: () =>
+            {
+                if (throwUnauthorized)
+                    throw new HarnessHubBusinessException(BusinessErrorCodes.DesktopUnauthorized, "synthetic");
+            },
+            frameBase64: tinyPngBase64);
+        var activeWindow = BrowserPreviewWindow.OpenWithSource(
+            activeSource,
+            projectId,
+            branchId,
+            "Website Shortcut Active",
+            owner: null,
+            autoPoll: false);
+        activeWindow.Left = -16000;
+        activeWindow.Top = -16000;
+        try
+        {
+            var refreshButton = (Button)activeWindow.FindName("RefreshButton")!;
+            InvokeButton(refreshButton);
+            WaitFor(() => activeWindow.CurrentPreviewIdForTest == activeRow.PreviewId, 4000, () => "active preview selection");
+            var websiteButton = (Button)activeWindow.FindName("WebsiteAccountsButton")!;
+            var takeoverButton = (Button)activeWindow.FindName("TakeoverToggleButton")!;
+
+            Assert(activeWindow.IsWebsiteAccountsButtonVisibleForTest && activeWindow.IsWebsiteAccountsButtonEnabledForTest,
+                "WebsiteAccountsButton must be enabled for an active preview");
+            Assert(takeoverButton.Visibility == Visibility.Visible,
+                "existing TakeoverToggleButton must remain visible alongside WebsiteAccountsButton");
+
+            activeWindow.Width = 460;
+            Drain();
+            activeWindow.UpdateLayout();
+            Assert(websiteButton.TranslatePoint(new Point(websiteButton.ActualWidth, 0), activeWindow).X <= activeWindow.ActualWidth + 0.5
+                && takeoverButton.TranslatePoint(new Point(takeoverButton.ActualWidth, 0), activeWindow).X <= activeWindow.ActualWidth + 0.5,
+                "BrowserPreviewWindow toolbar overflowed at 460px narrow width");
+            Save(activeWindow, screenshots, "browser-preview-website-shortcut-narrow-light.png");
+
+            InvokeButton(websiteButton);
+            Drain();
+            Assert(openedOrigins.Count == 1 && openedOrigins[0] == "https://portal.example.com:8443",
+                $"expected active preview SiteOrigin 'https://portal.example.com:8443', got '{openedOrigins.FirstOrDefault()}'");
+
+            websiteSupported = false;
+            InvokeButton(refreshButton);
+            WaitFor(() => !activeWindow.IsWebsiteAccountsButtonVisibleForTest, 4000, () => "WebsiteAccountsButton collapsed after capability drop");
+
+            websiteSupported = true;
+            InvokeButton(refreshButton);
+            WaitFor(() => activeWindow.IsWebsiteAccountsButtonVisibleForTest && activeWindow.IsWebsiteAccountsButtonEnabledForTest,
+                4000, () => "WebsiteAccountsButton restored when capability returns");
+
+            throwUnauthorized = true;
+            InvokeButton(refreshButton);
+            WaitFor(() => !activeWindow.IsWebsiteAccountsButtonEnabledForTest, 4000, () => "WebsiteAccountsButton disabled on connection invalidation");
+        }
+        finally
+        {
+            activeWindow.Close();
+            Drain();
+        }
     }
 
     private static void Assert(bool condition, string message)
