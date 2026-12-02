@@ -29,4 +29,6 @@
 
 自动模式在定向投递前核对本租户给该好友登记的目录范围和接收端租约。目录匹配按 Windows 路径分段，子目录匹配根目录，同前缀的相邻目录不匹配。唯一在线匹配时选用该端。`workspace_required`、`no_match`、`offline` 或 `ambiguous` 阻止定向投递，桌面可以查看原因或手动指定。已开启自动的路由不会将新文件夹的路径发给不匹配的旧端。
 
-桌面 API 为 `GetConversationReceiverAsync` 和 `SetConversationReceiverAsync`，由 `conversation_receiver_routing` 能力标识。写入核对成员 ID、会话分支和设置 revision，校验端点归属、当前工作、接入授权及会话状态。更换接入端时撤销原端在此会话的项目授权并关闭该端的原生会话。新端收到新输入时开启新代次并使用新的历史截止序号。Hub 聊天历史由原会话承载。
+桌面 API 为 `GetConversationReceiverAsync` 和 `SetConversationReceiverAsync`，由 `conversation_receiver_routing` 能力标识。写入核对成员 ID、会话分支和设置 revision，校验端点归属、当前工作、接入授权及会话状态。更换接入端时撤销原端在此会话的项目授权、关闭该端的原生会话并重置该成员历史分支会话代次。新端收到新输入时开启新代次并使用新的历史截止序号。Hub 聊天历史由原会话承载。
+
+- 桌面携带 `X-HarnessHub-Conversation-Receiver-Workspaces: 1` 时，Hub 在 `meta.entries.conversation_receiver_workspaces` 中宣告支持，且 `ConversationReceiverView` 额外返回 `branch_workspace_path` 与 `connector_workspaces`（严格按分支隔离，不外泄到其他分支；若分支已有显式路径，不得被隐式 `Guid.Empty` 默认值覆盖）。`SetConversationReceiverCommand` 与 `OpenDirectConversationCommand` 仅在 `meta.entries.conversation_receiver_workspaces` 开启时提交可选 `workspace_path` / `use_default_workspace`（自动模式或与默认目录冲突的组合由 Hub 拒绝）；连接旧版 Hub 时新桌面隐藏选径 UI 并省略这些请求字段以兼容严格反序列化。未携带该协议头的旧桌面不接收 `conversation_receiver_workspaces` 与新增响应字段。私聊切端在无映射时默认使用目标端登记的 `default_workspace`（不可用时拒绝而非无限排队）；非锁定群聊保留群/分支共享目录与其余成员目录，当目标端路径格式、可读根或设备指纹与共享目录不兼容且无既有映射时返回 `workspace_selection_required`，要求为该成员明确选目录。

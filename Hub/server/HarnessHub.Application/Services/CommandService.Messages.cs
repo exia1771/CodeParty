@@ -485,8 +485,9 @@ public sealed partial class CommandService
         // Connector project lists are JSON-backed; evaluate their bounded contents in memory.
         return routes
             .Where(route => route.Connector.CanAccess(project.Id))
-            .Where(route => !route.Member.ReceiverRoutingAutomatic ||
-                ConversationReceivers.Resolve(context, project, route.Member, branch).Connector?.Id == route.Connector.Id)
+            .Where(route => route.Member.ReceiverRoutingAutomatic
+                ? ConversationReceivers.Resolve(context, project, route.Member, branch).Connector?.Id == route.Connector.Id
+                : MemberConnectorWorkspaces.IsBranchWorkspaceReady(context.Session, project, route.Member, branch))
             .Select(route => new AmbientMessageRecipient(route.AgentId, route.Member.MembershipId, route.Connector.Id))
             .OrderBy(recipient => recipient.AgentId)
             .ToArray();

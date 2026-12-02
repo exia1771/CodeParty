@@ -19,7 +19,7 @@ internal static class BranchPermissionProjections
             var selected = overrides.GetValueOrDefault(member.MembershipId);
             var effective = selected ?? branch.DefaultPermissionMode ?? ReceiverPermissionModes.WorkspaceWrite;
             var route = BranchSessions.Find(session, member, project, branch.BranchId);
-            var workspace = route is null ? null : WorkspaceBindings.ToView(member, route, project);
+            var workspace = route is null ? null : WorkspaceBindings.ToView(session, member, route, project);
             var report = BranchPermissionPolicies.Report(session, member);
             var lease = member.ParticipationConnectorId is { } connector ? session.Query<ReceiverLease>().SingleOrDefault(item => item.ConnectorId == connector) : null;
             var online = report is not null && report.StoppedAt is null && lease?.IsHeldBy(report.ReceiverInstanceId, now) == true;

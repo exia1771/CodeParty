@@ -125,6 +125,9 @@ public sealed class ReceiverStatusViewModel
     /// <summary>Live while its Harness session is still starting.</summary>
     public bool IsStarting { get; private init; }
 
+    /// <summary>Live while waiting for the user's explicit confirmation/approval.</summary>
+    public bool IsWaitingUser { get; private init; }
+
     /// <summary>Short line for the member row, e.g. "自动接收 · 待命".</summary>
     public string ShortLine => Loc.F("Member.0410", Headline);
 
@@ -171,7 +174,9 @@ public sealed class ReceiverStatusViewModel
             TurnStop = view.TurnStop,
             ReportedAt = view.ReportedAt,
             IsQueued = tone == ReceiverTone.Active && view.Activity == ReceiverActivities.Queued,
-            IsStarting = tone == ReceiverTone.Active && view.Session == ReceiverSessionStates.Starting
+            IsStarting = tone == ReceiverTone.Active && view.Session == ReceiverSessionStates.Starting,
+            IsWaitingUser = !ReceiverTurnFacts.IsPauseCurrent(view) && !ReceiverTurnFacts.IsConfirmedEnded(view)
+                && view.Activity == ReceiverActivities.WaitingUser
         };
     }
 

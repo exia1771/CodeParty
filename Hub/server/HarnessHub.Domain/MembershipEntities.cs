@@ -108,6 +108,9 @@ public sealed class ProjectMember : IRouteSession
         ReceiverRoutingRevision = checked(ReceiverRoutingRevision + 1);
     }
 
+    public void BumpReceiverRoutingRevision() =>
+        ReceiverRoutingRevision = checked(ReceiverRoutingRevision + 1);
+
     public void SelectParticipationConnector(Guid? connectorId)
     {
         if (ParticipationConnectorId != connectorId)

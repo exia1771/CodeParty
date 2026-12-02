@@ -33,6 +33,7 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
         group.Thinking.EntriesChanged += Refresh;
         group.Work.Changed += onWork;
         group.PropertyChanged += OnGroupChanged;
+        group.WorkspaceFailuresChanged += Refresh;
         Watch(group.TurnControls);
         Work.SetScope(AgentId);
         group.Work.SetWatched(this, true);
@@ -44,6 +45,11 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
 
     public Guid AgentId { get; }
     public MemberViewModel Member { get; }
+    public WorkspaceFailureRow? WorkspaceFailure { get; private set; }
+    public bool HasWorkspaceFailure => WorkspaceFailure is not null;
+    public string? WorkspaceFailureTitle => WorkspaceFailure?.ShortStatusText;
+    public string? WorkspaceFailureDetail => WorkspaceFailure?.Detail;
+    public string WorkspaceRecoveryLabel => WorkspaceFailure?.PrimaryActionLabel ?? Loc.T("Chat.0799");
     public string Name => Member.Name;
     /// <summary>The window title says what the header says: 正在执行 only while the friend is shown as thinking.</summary>
     public string Title => $"{Name} · {TitleState}";
@@ -115,6 +121,9 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
             : Loc.F("Chat.0092", running.KindLabel, running.StatusLabel, running.DurationText)
               + (source!.RunningCount > 1 ? Loc.F("Chat.0093", source.RunningCount - 1) : string.Empty);
         ActivityText = running is null ? null : running.HasCommand ? running.Command : running.ActivityTitle ?? running.Title;
+        WorkspaceFailure = group.WorkspaceFailures.FirstOrDefault(item =>
+            item.Member.AgentId == AgentId
+            || (Member.MembershipId is { } mid && mid != Guid.Empty && item.MembershipId == mid));
         OnPropertyChanged(string.Empty);
         Mirror(now);
     }
@@ -176,6 +185,7 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
         group.Thinking.EntriesChanged -= Refresh;
         group.Work.Changed -= onWork;
         group.PropertyChanged -= OnGroupChanged;
+        group.WorkspaceFailuresChanged -= Refresh;
         if (controls is not null) controls.PropertyChanged -= OnControlsChanged;
         group.Work.SetWatched(this, false);
     }

@@ -52,6 +52,7 @@ public sealed class MemberViewModel : ObservableObject
     private Guid? sourceAgentId;
     private string? cloneStartState;
     private string? cloneStartDetail;
+    private ReceiverWorkspaceView? workspace;
 
     public MemberViewModel(
         string name,
@@ -93,7 +94,11 @@ public sealed class MemberViewModel : ObservableObject
     public string? ConnectionAccessibleText => Connection?.AccessibleText;
 
     /// <summary>Compact direct-chat header: the current route's receiver state, else known connection state.</summary>
-    public string ChatStatusText => AgentId is not null && Receiver.HasReport
+    public ReceiverWorkspaceView? Workspace => workspace;
+
+    public string ChatStatusText => workspace is { State: "failed" }
+        ? WorkspaceMemberViewModel.FailureText(WorkspaceMemberViewModel.Confirmed(workspace)?.ErrorCode ?? workspace.Applied?.ErrorCode)
+        : AgentId is not null && Receiver.HasReport
         ? Receiver.IsPaused || Receiver.IsCurrentTurnEnded ? Receiver.Headline : Receiver.IsResponding ? Loc.T("Usage.0031") : Receiver.IsLive && Receiver.Tone == ReceiverTone.Ready ? Loc.T("Member.0246") : Receiver.Headline
         : ConnectionDot switch
         {
@@ -104,11 +109,15 @@ public sealed class MemberViewModel : ObservableObject
             _ => ConnectionText ?? Loc.T("Usage.0037")
         };
 
-    public string ChatStatusDetail => AgentId is not null && Receiver.HasReport
+    public string ChatStatusDetail => workspace is { State: "failed" }
+        ? WorkspaceMemberViewModel.FailureText(WorkspaceMemberViewModel.Confirmed(workspace)?.ErrorCode ?? workspace.Applied?.ErrorCode)
+        : AgentId is not null && Receiver.HasReport
         ? Receiver.AccessibleText
         : ConnectionAccessibleText ?? Loc.T("Member.0302");
 
-    public ConnectionState? ChatStatusState => AgentId is null || !Receiver.HasReport
+    public ConnectionState? ChatStatusState => workspace is { State: "failed" }
+        ? ConnectionState.Blocked
+        : AgentId is null || !Receiver.HasReport
         ? ConnectionDot
         : Receiver.Tone switch
         {
@@ -119,6 +128,16 @@ public sealed class MemberViewModel : ObservableObject
             ReceiverTone.Lost => ConnectionState.Lost,
             _ => ConnectionState.NotSeen
         };
+
+    internal void UpdateWorkspace(ReceiverWorkspaceView? value)
+    {
+        if (Equals(workspace, value)) return;
+        workspace = value;
+        OnPropertyChanged(nameof(Workspace));
+        OnPropertyChanged(nameof(ChatStatusText));
+        OnPropertyChanged(nameof(ChatStatusDetail));
+        OnPropertyChanged(nameof(ChatStatusState));
+    }
 
     /// <summary>
     /// Sets what the dot is computed from and re-evaluates it. <paramref name="activeRuns"/> is null when

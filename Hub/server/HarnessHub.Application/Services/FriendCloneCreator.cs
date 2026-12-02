@@ -84,7 +84,8 @@ internal static class FriendCloneCreator
         session.Add(member);
 
         var branchRoute = BranchSessions.Find(session, sourceMember, project, branch.BranchId);
-        var launchWorkspace = branch.WorkspacePath ?? branchRoute?.RequestedWorkspace
+        var launchWorkspace = WorkspaceBindings.DesiredMemberPath(session, sourceMember, project, branch.BranchId, branchRoute)
+            ?? branch.WorkspacePath ?? branchRoute?.RequestedWorkspace
             ?? WorkspaceBindings.DesiredPath(sourceMember, project);
         var launchHost = sourceConnector is null ? null : session.Query<ReceiverLease>()
             .SingleOrDefault(lease => lease.ConnectorId == sourceConnector.Id)?.InstallationId.ToString("D");

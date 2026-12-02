@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
@@ -27,29 +28,40 @@ public static class MemberMenu
             Icon = new HubIcon { Kind = "Person", Width = 14, Height = 14 }
         });
 
+        var failure = FindWorkspaceFailure(group, member);
         if (group is not null)
         {
             AddModelPicker(menu, group, member, openModelPicker);
-            AddReceiverPicker(menu, group, member);
+            AddReceiverPicker(menu, group, member, failure);
+            AddWorkspaceFolderPicker(menu, group, failure);
             AddBrowserSitesAction(menu, group, member);
             AddCloneAction(menu, group, member);
         }
 
         var action = MemberSessionAction.For(group, member);
+        var useFailureRetry = !action.CanRetryResume && failure is { HasReceiptFailure: true, CanRetry: true };
         var retryResume = new MenuItem
         {
             Header = MemberSessionAction.RetryResumeTitle,
-            IsEnabled = action.CanRetryResume,
-            ToolTip = action.RetryResumeReason,
+            IsEnabled = action.CanRetryResume || (useFailureRetry && failure!.RetryCommand.CanExecute(null)),
+            ToolTip = useFailureRetry ? failure!.Detail : action.RetryResumeReason,
             Icon = new HubIcon { Kind = "Refresh", Width = 14, Height = 14 }
         };
         ToolTipService.SetShowOnDisabled(retryResume, true);
         AutomationProperties.SetName(retryResume, Loc.F("Member.0565", member.Name));
-        AutomationProperties.SetHelpText(retryResume, action.RetryResumeReason ?? string.Empty);
+        AutomationProperties.SetHelpText(retryResume, (useFailureRetry ? failure!.Detail : action.RetryResumeReason) ?? string.Empty);
         retryResume.Click += (_, _) =>
         {
-            var started = action.RetryResume();
-            restarted?.Invoke(started);
+            if (action.CanRetryResume)
+            {
+                var started = action.RetryResume();
+                restarted?.Invoke(started);
+            }
+            else if (useFailureRetry && failure!.RetryCommand.CanExecute(null))
+            {
+                failure.RetryCommand.Execute(null);
+                restarted?.Invoke(true);
+            }
         };
         menu.Items.Add(retryResume);
 
@@ -68,6 +80,13 @@ public static class MemberMenu
         menu.Items.Add(restart);
         menu.Items.Add(new Separator());
         menu.Items.Add(InfoItem(Loc.T("Member.0566") + action.StatusText));
+        if (failure is not null)
+        {
+            menu.Items.Add(InfoItem(failure.Title));
+            menu.Items.Add(InfoItem(failure.Detail));
+            if (!string.IsNullOrWhiteSpace(failure.Error))
+                menu.Items.Add(InfoItem(failure.Error));
+        }
         if (!action.CanRetryResume && action.RetryResumeReason is { Length: > 0 } retryReason)
             menu.Items.Add(InfoItem(retryReason));
         else if (!action.CanRestart && action.Reason is { Length: > 0 } reason)
@@ -104,7 +123,7 @@ public static class MemberMenu
         menu.Items.Add(entry);
     }
 
-    internal static void AddReceiverPicker(ContextMenu menu, GroupViewModel group, MemberViewModel member)
+    internal static void AddReceiverPicker(ContextMenu menu, GroupViewModel group, MemberViewModel member, WorkspaceFailureRow? failure = null)
     {
         if (group.Branches?.CanConfigureReceiver(member) != true) return;
         var locked = group.ReceiversLocked;
@@ -118,8 +137,10 @@ public static class MemberMenu
             : Loc.F("Member.0571", member.Name));
         entry.Click += (_, _) =>
         {
-            if (menu.PlacementTarget is FrameworkElement target && Window.GetWindow(target) is { } owner
-                && group.Branches?.CreateReceiverPicker(member) is { } model)
+            if (menu.PlacementTarget is not FrameworkElement target || Window.GetWindow(target) is not { } owner) return;
+            var hostScope = CaptureHostScope(target, group);
+            var model = failure?.CreateRecoveryPicker(hostScope) ?? group.Branches?.CreateReceiverPicker(member);
+            if (model is not null)
                 ConversationReceiverWindow.Open(owner, model);
         };
         menu.Items.Add(entry);
@@ -141,6 +162,70 @@ public static class MemberMenu
                 BrowserSitesWindow.Open(owner, model);
         };
         menu.Items.Add(entry);
+    }
+
+    internal static void AddWorkspaceFolderPicker(ContextMenu menu, GroupViewModel group, WorkspaceFailureRow? failure)
+    {
+        if (failure is not { CanChooseFolder: true }) return;
+        var item = new MenuItem
+        {
+            Header = Loc.T("Chat.0791"),
+            IsEnabled = !failure.IsBusy,
+            ToolTip = failure.Detail,
+            Icon = new HubIcon { Kind = "Folder", Width = 14, Height = 14 }
+        };
+        item.Click += async (_, _) =>
+        {
+            if (menu.PlacementTarget is not DependencyObject target || failure.IsBusy) return;
+            var owner = Window.GetWindow(target);
+            await failure.RecoverChooseFolderAsync(
+                (gateway, option, displayTarget, initialPath) =>
+                    ConversationReceiverWindow.PickConnectorDirectory(owner, gateway, option, displayTarget, initialPath),
+                CaptureHostScope(target, group));
+        };
+        menu.Items.Add(item);
+    }
+
+    internal static WorkspaceFailureRow? FindWorkspaceFailure(GroupViewModel? group, MemberViewModel? member)
+    {
+        if (group is null || member is null) return null;
+        return group.WorkspaceFailures.FirstOrDefault(item =>
+            (member.MembershipId is { } mid && mid != Guid.Empty && item.MembershipId == mid)
+            || ReferenceEquals(item.Member, member));
+    }
+
+    internal static Func<bool>? CaptureHostScope(DependencyObject? target, GroupViewModel group)
+    {
+        if (target is null) return null;
+        for (var current = target; current is not null;
+             current = VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current))
+        {
+            if (current is Chat.ActivityOverflowView overflow)
+            {
+                return () =>
+                {
+                    overflow.Dispatcher.VerifyAccess();
+                    return ReferenceEquals(overflow.EffectiveGroup, group);
+                };
+            }
+            if (current is Chat.ActivityDetailWindow detailWindow)
+            {
+                return () =>
+                {
+                    detailWindow.Dispatcher.VerifyAccess();
+                    return detailWindow.IsLoaded;
+                };
+            }
+            if (current is FrameworkElement { DataContext: IChatHost } hostElement)
+            {
+                return () =>
+                {
+                    hostElement.Dispatcher.VerifyAccess();
+                    return hostElement.DataContext is IChatHost host && ReferenceEquals(host.SelectedGroup, group);
+                };
+            }
+        }
+        return null;
     }
 
     /// <summary>A read-only line in the menu; disabled so it is not an action, still read by screen readers.</summary>

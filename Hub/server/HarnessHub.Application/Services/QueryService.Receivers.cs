@@ -121,7 +121,7 @@ public sealed partial class QueryService
             route.ParticipationConnectorId is not null && (principal.IsAdmin || principal.ConnectorId == route.ParticipationConnectorId)
                 ? member with
                 {
-                    Workspace = WorkspaceBindings.ToView(route, scope),
+                    Workspace = WorkspaceBindings.ToView(session, route, scope),
                     HistoricalRuntime = snapshots is null ? null
                         : ReceiverRuntimeSnapshots.Read(route, route, BranchSessions.BaseBranch(route, scope), snapshots)
                 }

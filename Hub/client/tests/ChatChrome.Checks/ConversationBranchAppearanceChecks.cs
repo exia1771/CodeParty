@@ -56,7 +56,7 @@ internal static partial class ConversationBranchChecks
                 Drain();
 
                 menu = chat.BuildBranchMenu(branches);
-                menu.PlacementTarget = (FrameworkElement)chat.FindName("BranchHeaderLine");
+                menu.PlacementTarget = (FrameworkElement)chat.FindName("ConversationHeading");
                 menu.Placement = PlacementMode.Bottom;
                 menu.IsOpen = true;
                 Drain();

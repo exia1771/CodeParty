@@ -25,7 +25,8 @@ public interface IMessageChannel
 
 /// <param name="BranchConflict">The service answered BRANCH_CONFLICT: the conversation moved to another branch before this send.</param>
 public sealed record SendOutcome(SendState State, Guid? MessageId = null, string? Error = null,
-    bool BranchConflict = false, bool RestoreDraft = false);
+    bool BranchConflict = false, bool RestoreDraft = false,
+    Guid? WorkspaceRecoveryMembershipId = null, Guid? WorkspaceRecoveryBranchId = null);
 
 internal delegate void ComposerMessageSent(ThreadViewModel? thread, MessageItemViewModel message, Task? confirmation);
 
@@ -130,6 +131,7 @@ public sealed partial class GroupViewModel : ObservableObject
             self.OnPropertyChanged(nameof(LastTimeText));
             self.OnPropertyChanged(nameof(LastPreview));
             self.OnPropertyChanged(nameof(RailTipSummary));
+            self.RaiseRailBranchTip();
             self.OnPropertyChanged(nameof(FolderDisplayPath));
             self.RaiseFolderLock();
         });
@@ -760,6 +762,7 @@ public sealed partial class GroupViewModel : ObservableObject
                 OnPropertyChanged(nameof(HasModelPicker));
                 SetAvatarMembers(value);
                 RaiseRailTip();
+                RefreshWorkspaceFailures();
             }
         }
     }
@@ -943,15 +946,17 @@ public sealed partial class GroupViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowsWorkspaceTools));
         OnPropertyChanged(nameof(ShowsLegacySessionExtensions));
         RefreshResourceFolder();
+        RefreshWorkspaceFailures();
     }
 
     private void OnWorkspaceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
         if (args.PropertyName is nameof(ConversationWorkspaceViewModel.LocalFolder) or nameof(ConversationWorkspaceViewModel.HasMembers)
             or nameof(ConversationWorkspaceViewModel.RemoteResources) or nameof(ConversationWorkspaceViewModel.StatusText)
-            or nameof(ConversationWorkspaceViewModel.FolderWorkspaceStatusText))
+            or nameof(ConversationWorkspaceViewModel.FolderWorkspaceStatusText) or null or "")
         {
             RefreshResourceFolder();
+            RefreshWorkspaceFailures();
         }
     }
 
@@ -1549,12 +1554,14 @@ public sealed partial class GroupViewModel : ObservableObject
         {
             branches.PropertyChanged -= OnBranchesChanged;
             branches.BranchDeleted -= OnBranchDeleted;
+            branches.SessionStateChanged -= RefreshWorkspaceFailures;
         }
         branches = value;
         if (value is not null)
         {
             value.PropertyChanged += OnBranchesChanged;
             value.BranchDeleted += OnBranchDeleted;
+            value.SessionStateChanged += RefreshWorkspaceFailures;
         }
         deletedBranchReferences.Clear();
         BranchReferences.Clear();
@@ -1563,10 +1570,12 @@ public sealed partial class GroupViewModel : ObservableObject
         OnPropertyChanged(nameof(CanSend));
         OnPropertyChanged(nameof(HeaderTitle));
         ObserveLiveRailBranches(value);
+        ResetRailBranchTipFromLive(value);
         RaiseRailBranches();
         OnPropertyChanged(nameof(ShowsEmptyBranch));
         OnPropertyChanged(nameof(EmptyBranchText));
         TrackFolderLockBranches(value);
+        RefreshWorkspaceFailures();
     }
 
     public event Action<int>? DecisionRulesChanged;
@@ -1588,12 +1597,15 @@ public sealed partial class GroupViewModel : ObservableObject
             RaiseRailBranches();
             RaiseFolderLock();
             RaiseViewedWorkspacePath();
+            RefreshWorkspaceFailures();
             ViewedBranchChanged?.Invoke();
         }
         if (args.PropertyName == nameof(ConversationBranchesViewModel.IsListLoaded))
         {
+            railBranchTipPreferStandalone = false;
             RaiseFolderLock();
             RaiseRailBranches();
+            RefreshWorkspaceFailures();
         }
         if (args.PropertyName is nameof(ConversationBranchesViewModel.ActiveTitle)
             or nameof(ConversationBranchesViewModel.ViewedBranch)
@@ -1607,6 +1619,8 @@ public sealed partial class GroupViewModel : ObservableObject
         if (args.PropertyName is nameof(ConversationBranchesViewModel.ActiveTitle) or nameof(ConversationBranchesViewModel.IsSupported)
             or nameof(ConversationBranchesViewModel.BranchRevision))
         {
+            if (args.PropertyName == nameof(ConversationBranchesViewModel.IsSupported)) ResetRailBranchTipFromLive(branches);
+            RaiseRailBranchTip();
             OnPropertyChanged(nameof(ShowsEmptyBranch));
             OnPropertyChanged(nameof(EmptyBranchText));
         }
@@ -2189,23 +2203,40 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private Task DeliverAsync(MessageItemViewModel message) => DeliverAsync(channel, message, Items, RestoreAfterBranchConflict,
         isAttached: () => Items.Contains(message) || message.IsTimelineBuildAttached, onDetachedFailure: RestoreDetachedSend,
-        onRestoreDraft: item => RestoreAfterCanceledUpload(item, null));
+        onRestoreDraft: item => RestoreAfterCanceledUpload(item, null),
+        onWorkspaceSelectionRequired: RecordPreflightWorkspaceSelection,
+        onWorkspaceDeliverySucceeded: ClearPreflightWorkspaceFailure);
 
     /// <summary>Sends (or re-sends with the same ids) and settles the bubble; shared by the group and its threads.</summary>
     internal static async Task DeliverAsync(IMessageChannel channel, MessageItemViewModel message, IList<ChatItemViewModel> items,
         Action<MessageItemViewModel>? onBranchConflict = null, Func<bool>? isAttached = null,
-        Action<MessageItemViewModel>? onDetachedFailure = null, Action<MessageItemViewModel>? onRestoreDraft = null)
+        Action<MessageItemViewModel>? onDetachedFailure = null, Action<MessageItemViewModel>? onRestoreDraft = null,
+        Action<Guid, Guid?, string?>? onWorkspaceSelectionRequired = null, Action<Guid, Guid?>? onWorkspaceDeliverySucceeded = null)
     {
+        // A successful send only confirms this client message, not every recipient on its branch.
+        // Keep the server-reported membership and branch from a previous preflight rejection of
+        // this same message; neither mentions nor the currently viewed branch prove its destination.
+        var rejectedMembershipId = message.WorkspaceRecoveryMembershipId;
+        var rejectedBranchId = message.WorkspaceRecoveryBranchId;
+        void ConfirmWorkspaceDelivery()
+        {
+            message.SetWorkspaceRecovery(null, null);
+            if (rejectedMembershipId is { } membershipId)
+                onWorkspaceDeliverySucceeded?.Invoke(membershipId, rejectedBranchId);
+        }
+
         // A stream/page may have confirmed this exact client message before a queued retry runs.
         if (message.MessageId is not null)
         {
             message.SendError = null;
             message.SendState = SendState.Received;
             message.Outgoing = [];
+            ConfirmWorkspaceDelivery();
             return;
         }
         message.SendState = SendState.Pending;
         message.SendError = null;
+        message.SetWorkspaceRecovery(null, null);
         var outcome = await channel.SendAsync(message);
 
         // The command result is authoritative; if an event refresh already appended the server copy
@@ -2223,6 +2254,18 @@ public sealed partial class GroupViewModel : ObservableObject
         var confirmed = message.MessageId is not null;
         message.SendError = confirmed ? null : outcome.Error;
         message.SendState = confirmed ? SendState.Received : outcome.State;
+        if (confirmed || outcome.State == SendState.Received)
+        {
+            ConfirmWorkspaceDelivery();
+        }
+        else if (outcome.State == SendState.Failed)
+        {
+            var recoveryBranchId = outcome.WorkspaceRecoveryBranchId ?? message.ExpectedBranchId;
+            message.SetWorkspaceRecovery(outcome.WorkspaceRecoveryMembershipId,
+                outcome.WorkspaceRecoveryMembershipId is not null ? recoveryBranchId : null);
+            if (outcome.WorkspaceRecoveryMembershipId is { } recoveryMembershipId)
+                onWorkspaceSelectionRequired?.Invoke(recoveryMembershipId, recoveryBranchId, outcome.Error);
+        }
         if (outcome.BranchConflict && message.MessageId is null)
         {
             if (onBranchConflict is not null) onBranchConflict(message);

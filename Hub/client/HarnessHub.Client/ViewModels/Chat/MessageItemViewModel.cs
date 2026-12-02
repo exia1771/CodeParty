@@ -20,6 +20,8 @@ public sealed class MessageItemViewModel : ChatItemViewModel
 {
     private SendState sendState;
     private string? sendError;
+    private Guid? workspaceRecoveryMembershipId;
+    private Guid? workspaceRecoveryBranchId;
     private string? attachmentUploadStatus;
     private CancellationTokenSource? attachmentUploadCancellation;
     private LocalCommand? cancelAttachmentUploadCommand;
@@ -392,6 +394,21 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     public bool IsFailed => SendState == SendState.Failed;
 
     public bool IsPending => SendState == SendState.Pending;
+
+    public Guid? WorkspaceRecoveryMembershipId => workspaceRecoveryMembershipId;
+
+    public Guid? WorkspaceRecoveryBranchId => workspaceRecoveryBranchId;
+
+    public bool HasWorkspaceRecovery => workspaceRecoveryMembershipId is not null;
+
+    internal void SetWorkspaceRecovery(Guid? membershipId, Guid? branchId)
+    {
+        var changed = SetProperty(ref workspaceRecoveryMembershipId, membershipId, nameof(WorkspaceRecoveryMembershipId));
+        if (SetProperty(ref workspaceRecoveryBranchId, branchId, nameof(WorkspaceRecoveryBranchId)) || changed)
+        {
+            OnPropertyChanged(nameof(HasWorkspaceRecovery));
+        }
+    }
 
     internal bool IsRecoveredToComposer { get; set; }
     internal bool IsTimelineBuildAttached { get; set; }

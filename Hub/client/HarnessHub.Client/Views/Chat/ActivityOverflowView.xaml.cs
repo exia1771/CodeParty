@@ -870,9 +870,18 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     private void OnRowDetailClick(object sender, RoutedEventArgs args)
     {
         CancelPendingProfile();
-        if (sender is not FrameworkElement { DataContext: ActivityRowViewModel row })
+        if (sender is not FrameworkElement element || element.DataContext is not ActivityRowViewModel row)
         {
             return;
+        }
+
+        if (row is { HasWorkspaceWarning: true, WorkspaceFailure: { } failure } && EffectiveGroup is { } effectiveGroup)
+        {
+            if (failure.OpenPrimaryRecovery(Window.GetWindow(this), Members.MemberMenu.CaptureHostScope(this, effectiveGroup)))
+            {
+                if (!KeepOpenOnNavigation) CloseRequested?.Invoke();
+                return;
+            }
         }
 
         if (DetailRequested is { } handler)

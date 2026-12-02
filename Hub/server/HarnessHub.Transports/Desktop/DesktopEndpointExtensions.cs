@@ -225,6 +225,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { ModelMcpSurface = false } };
         if (context.Request.Headers[DesktopProtocol.ReceiverDirectoryV2Header] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverDirectoryAbsolute = false, ReceiverEndpointWait = false } };
+        if (context.Request.Headers[DesktopProtocol.ConversationReceiverWorkspacesHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ConversationReceiverWorkspaces = false } };
         if (!SupportsConversationFeatures(context))
             meta = meta with { Entries = meta.Entries with
             {
@@ -355,6 +357,18 @@ public static class DesktopEndpointExtensions
                 ConversationBranchesView view => WithoutBranchWorkspace(view),
                 CommandResult<ConversationBranchView> command => command with { Data = WithoutBranchWorkspace(command.Data) },
                 CommandResult<ConversationBranchesView> command => command with { Data = WithoutBranchWorkspace(command.Data) },
+                _ => result
+            };
+        }
+        if (context.Request.Headers[DesktopProtocol.ConversationReceiverWorkspacesHeader] != DesktopProtocol.Version)
+        {
+            result = result switch
+            {
+                ConversationReceiverView view => view with { BranchWorkspacePath = null, ConnectorWorkspaces = null },
+                CommandResult<ConversationReceiverView> command => command with
+                {
+                    Data = command.Data with { BranchWorkspacePath = null, ConnectorWorkspaces = null }
+                },
                 _ => result
             };
         }
