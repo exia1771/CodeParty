@@ -309,8 +309,9 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
 
     /// <summary>
     /// Imports one dropped folder, ZIP / tar.gz / tgz archive, or SKILL.md into a fresh
-    /// "New / Import Skill" draft. The draft is never saved automatically, and an existing
-    /// new-skill draft is never reused, so a drop cannot overwrite what the user is editing.
+    /// "New / Import Skill" draft. A dropped folder imports the full bundle; a dropped SKILL.md
+    /// imports only that file. The draft is never saved automatically, and an existing new-skill
+    /// draft is never reused, so a drop cannot overwrite what the user is editing.
     /// </summary>
     public bool ImportDroppedSkill(IReadOnlyList<string> paths)
     {
@@ -318,7 +319,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
         if (paths.Count == 0) return false;
         if (paths.Count > 1) { SkillImportError = Loc.T("Settings.0587"); return false; }
         var path = paths[0];
-        string? folder = null, archive = null;
+        string? folder = null, file = null, archive = null;
         if (Directory.Exists(path))
         {
             folder = path;
@@ -326,10 +327,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
         else if (File.Exists(path))
         {
             if (string.Equals(Path.GetFileName(path), "SKILL.md", StringComparison.OrdinalIgnoreCase))
-            {
-                folder = Path.GetDirectoryName(path);
-                if (string.IsNullOrEmpty(folder)) { SkillImportError = Loc.T("Settings.0588"); return false; }
-            }
+                file = path;
             else if (IsSkillArchive(path)) archive = path;
             else { SkillImportError = Loc.T("Settings.0588"); return false; }
         }
@@ -347,6 +345,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
 
         var editor = CreateSkillEditor(team, null);
         if (folder is not null) editor.ImportDirectory(folder);
+        else if (file is not null) editor.ImportSkillFile(file);
         else editor.ImportArchive(archive!);
         if (editor.Error is { } message)
         {

@@ -4405,6 +4405,8 @@
   "Settings.0592": "文件夹、ZIP / tar.gz 或 SKILL.md",
   "Settings.0593": "关闭导入错误提示",
   "Settings.0594": "填接收端变量名，不是字面值；整行留空会忽略。",
+  "Settings.0595": "所选 SKILL.md 不存在。",
+  "Settings.0596": "不支持导入符号链接文件。",
   "Member.DefaultBadge": "默认",
   "Member.SetDefaultReceiver": "设为默认",
   "Member.SetDefaultReceiverName": "将 {0} 设为默认接收端",

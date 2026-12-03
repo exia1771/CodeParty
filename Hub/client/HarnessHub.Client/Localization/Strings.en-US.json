@@ -4405,6 +4405,8 @@
   "Settings.0592": "Folder, ZIP / tar.gz, or SKILL.md",
   "Settings.0593": "Dismiss import error",
   "Settings.0594": "Enter a receiver variable name, not a literal value; a blank row is ignored.",
+  "Settings.0595": "The selected SKILL.md no longer exists.",
+  "Settings.0596": "Importing symlink files is not supported.",
   "Member.DefaultBadge": "Default",
   "Member.SetDefaultReceiver": "Set Default",
   "Member.SetDefaultReceiverName": "Set {0} as default receiver",

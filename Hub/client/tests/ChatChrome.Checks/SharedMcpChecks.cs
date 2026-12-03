@@ -80,7 +80,7 @@ internal static class SharedMcpChecks
         CheckSkillArchiveImport();
         CheckSkillDropImport(screenshots);
         CheckSkillPreviewWheel(screenshots);
-        Console.WriteLine("PASS: shared MCP native CRUD/UIA, HTTP/env references, stdio draft retry/CAS, cross-receiver identity, explicit delete, conflict draft retention, empty/form/JSON round-trips, row editing/removal, unified Skill import/edit/enable, archive imports with traversal rejection, dropped folder/archive/SKILL.md drafts without overwriting open drafts, and preview wheel containment");
+        Console.WriteLine("PASS: shared MCP native CRUD/UIA, HTTP/env references, stdio draft retry/CAS, cross-receiver identity, explicit delete, conflict draft retention, empty/form/JSON round-trips, row editing/removal, unified Skill import/edit/enable, archive imports with traversal rejection, dropped folder/archive bundles, file-only SKILL.md drafts without sibling resources or overwriting open drafts, and preview wheel containment");
     }
     private static void CheckUnifiedCatalog(string? screenshots)
     {
@@ -442,13 +442,14 @@ internal static class SharedMcpChecks
         var markdownFolder = Path.Combine(root, "markdown-skill");
         var zipPath = Path.Combine(root, "synthetic-drop.zip");
         Directory.CreateDirectory(Path.Combine(folder, "references"));
-        Directory.CreateDirectory(markdownFolder);
+        Directory.CreateDirectory(Path.Combine(markdownFolder, "references"));
         try
         {
             File.WriteAllText(Path.Combine(folder, "SKILL.md"), "# Dropped skill\n");
             File.WriteAllText(Path.Combine(folder, "references", "note.md"), "resource");
-            File.WriteAllText(Path.Combine(markdownFolder, "SKILL.md"), "# Markdown drop\n");
-            File.WriteAllText(Path.Combine(markdownFolder, "sibling.md"), "sibling");
+            File.WriteAllText(Path.Combine(markdownFolder, "SKILL.md"), "# Markdown drop 合成\n");
+            File.WriteAllText(Path.Combine(markdownFolder, "sibling.md"), "unselected sibling");
+            File.WriteAllText(Path.Combine(markdownFolder, "references", "unused.md"), "unselected resource");
             using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
             {
                 AddZipEntry(archive, "archived-skill/SKILL.md", "# Archived drop\n");
@@ -498,9 +499,21 @@ internal static class SharedMcpChecks
             Assert(window.ImportSkillDrop([Path.Combine(markdownFolder, "SKILL.md")]), "SKILL.md drop did not open the import editor");
             var markdownWindow = window.OwnedWindows.OfType<SharedSkillEditWindow>().Single(candidate => candidate != draftWindow);
             var markdownEditor = (SharedSkillEditorViewModel)markdownWindow.DataContext;
-            Assert(markdownEditor.DisplayName == "markdown-skill" && markdownEditor.SkillMarkdown.Contains("# Markdown drop", StringComparison.Ordinal)
-                && markdownEditor.ExtraFiles.Single().Path == "sibling.md", "SKILL.md drop did not import its containing folder");
+            Assert(markdownEditor.DisplayName == "markdown-skill" && markdownEditor.SkillMarkdown == "# Markdown drop 合成\n",
+                "SKILL.md drop did not prefill the selected file content");
+            Assert(markdownEditor.ExtraFiles.Count == 0 && markdownEditor.Error is null,
+                "SKILL.md drop included unselected sibling files");
             markdownWindow.Close();
+
+            var largeFolder = Path.Combine(root, "large-skill");
+            Directory.CreateDirectory(largeFolder);
+            var largeFile = Path.Combine(largeFolder, "SKILL.md");
+            using (var stream = File.Create(largeFile)) stream.SetLength(SharedSkillEditorViewModel.MaxTotalBytes + 1);
+            var beforeLarge = window.OwnedWindows.OfType<SharedSkillEditWindow>().Count();
+            Assert(!window.ImportSkillDrop([largeFile]) && f.Model.SkillImportError?.Contains('4') == true,
+                "oversized SKILL.md was accepted");
+            Assert(window.OwnedWindows.OfType<SharedSkillEditWindow>().Count() == beforeLarge, "oversized SKILL.md opened an editor");
+            f.Model.DismissSkillImportErrorCommand.Execute(null);
 
             var owned = window.OwnedWindows.OfType<SharedSkillEditWindow>().Count();
             Assert(!window.ImportSkillDrop([unsupported]) && f.Model.HasSkillImportError, "unsupported drop was accepted");

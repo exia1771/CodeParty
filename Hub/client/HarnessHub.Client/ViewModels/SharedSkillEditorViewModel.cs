@@ -252,6 +252,41 @@ public sealed class SharedSkillEditorViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// Explicitly imports one dropped SKILL.md. Only that file's bytes join the draft; sibling
+    /// files are never read unless the user drops the containing folder instead.
+    /// </summary>
+    public void ImportSkillFile(string filePath)
+    {
+        Error = null;
+        Notice = null;
+        try
+        {
+            var full = Path.GetFullPath(filePath);
+            if (!File.Exists(full)) { Error = Loc.T("Settings.0595"); return; }
+            if (!string.Equals(Path.GetFileName(full), "SKILL.md", StringComparison.OrdinalIgnoreCase))
+            {
+                Error = Loc.T("Settings.0039");
+                return;
+            }
+            var info = new FileInfo(full);
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0) { Error = Loc.T("Settings.0596"); return; }
+            if (info.Length > MaxTotalBytes)
+                throw new InvalidOperationException(Loc.F("Settings.0187", MaxTotalBytes / (1024 * 1024)));
+            var bytes = File.ReadAllBytes(full);
+            if (string.IsNullOrWhiteSpace(DisplayName))
+            {
+                var folderName = Path.GetFileName(Path.GetDirectoryName(full));
+                displayName = string.IsNullOrWhiteSpace(folderName) ? "Skill" : folderName;
+            }
+            ApplyImport(Encoding.UTF8.GetString(bytes), [], 1, bytes.Length);
+        }
+        catch (Exception exception)
+        {
+            Error = exception.Message;
+        }
+    }
+
     /// <summary>Explicitly imports a user-selected ZIP / tar.gz archive containing SKILL.md.</summary>
     public void ImportArchive(string archivePath)
     {
