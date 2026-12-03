@@ -64,7 +64,7 @@ const readControl = () => {
     }
   }
 };
-const control = () => existsSync(process.env.SYNTHETIC_CONTROL) ? readControl() : {};
+const control = () => process.env.SYNTHETIC_CONTROL ? readControl() : {};
 const modeAgents = new Map();
 const sessionServers = new Map();
 const nativeEvents = new Map();
@@ -1788,7 +1788,7 @@ test('CB2 rebind during a serialized wait never submits the queued turn with the
   // and assuming that the base route acquires the shared prompt slot first.
   await until(async () => (await f.frames()).some(frame => frame.method === 'session/prompt' && frame.sessionId === 'native-1'));
   send(2, B);
-  await until(() => f.store.event(ids[4])?.state === 'in_flight' && f.store.event(ids[5])?.state === 'in_flight');
+  await until(() => f.store.event(ids[4])?.state === 'in_flight' && f.store.event(ids[5])?.state === 'queued');
   f.hub.routeMembership = ids[14];
   await until(() => f.store.binding(`${projectId}:${B}`)?.membershipId === ids[14]);
   await f.control({ holdFirstPrompt: true, releaseFirstPrompt: true });
