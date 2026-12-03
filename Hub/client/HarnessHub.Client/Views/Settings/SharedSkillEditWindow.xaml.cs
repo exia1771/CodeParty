@@ -45,4 +45,19 @@ public partial class SharedSkillEditWindow : Window
             model.ImportDirectory(dialog.FolderName);
         }
     }
+
+    private void OnImportArchive(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = Loc.T("Settings.0575"),
+            Filter = Loc.T("Settings.0584"),
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(this) == true && !string.IsNullOrWhiteSpace(dialog.FileName))
+        {
+            model.ImportArchive(dialog.FileName);
+        }
+    }
 }

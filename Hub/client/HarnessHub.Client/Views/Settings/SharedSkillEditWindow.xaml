@@ -16,9 +16,15 @@
                     <TextBlock Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}" Margin="0,0,0,8"
                                Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
                     <DockPanel>
-                        <Button DockPanel.Dock="Left" Content="{loc:T Settings.0506}" Click="OnImportFolder" Style="{StaticResource CardSecondaryButton}"
-                                ToolTip="{loc:T Settings.0507}"
-                                AutomationProperties.Name="{loc:T Settings.0508}" />
+                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                            <Button Content="{loc:T Settings.0506}" Click="OnImportFolder" Style="{StaticResource CardSecondaryButton}"
+                                    ToolTip="{loc:T Settings.0507}"
+                                    AutomationProperties.Name="{loc:T Settings.0508}" />
+                            <Button x:Name="ImportArchiveButton" Content="{loc:T Settings.0574}" Click="OnImportArchive"
+                                    Style="{StaticResource CardSecondaryButton}" Margin="8,0,0,0"
+                                    ToolTip="{loc:T Settings.0575}"
+                                    AutomationProperties.Name="{loc:T Settings.0574}" />
+                        </StackPanel>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                             <Button Content="{loc:T Common.Cancel}" Click="OnClose" Style="{StaticResource GhostButton}" Margin="0,0,8,0" AutomationProperties.Name="{loc:T Settings.0509}" />
                             <Button x:Name="SaveSkillButton" Content="{Binding SaveText}" Command="{Binding SaveCommand}" IsEnabled="{Binding CanSave}"
@@ -28,7 +34,7 @@
                 </StackPanel>
             </Border>
 
-            <ScrollViewer Style="{StaticResource DialogScrollViewer}" Padding="22,14,22,18">
+            <ScrollViewer x:Name="SkillPageScroll" Style="{StaticResource DialogScrollViewer}" Padding="22,14,22,18">
                 <StackPanel>
                     <TextBlock Text="{loc:T Settings.0511}" Style="{StaticResource Text.Caption}" Margin="0,0,0,10"
                                Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
@@ -54,6 +60,7 @@
                             <TextBox x:Name="SkillContentBox" Style="{StaticResource FormTextBox}" FontFamily="{StaticResource Font.Code}" FontSize="12.5"
                                      Text="{Binding SkillMarkdown, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" AcceptsTab="True"
                                      TextWrapping="Wrap" MinHeight="220" MaxHeight="360" VerticalScrollBarVisibility="Auto"
+                                     behaviors:InnerWheelLock.IsEnabled="True"
                                      AutomationProperties.Name="{loc:T Settings.0515}" />
                         </StackPanel>
                     </Border>
