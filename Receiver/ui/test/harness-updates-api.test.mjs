@@ -336,7 +336,7 @@ test('a reopened management process resumes a persisted terminal restoration pla
 });
 
 
-test('page polling reuses a version/install snapshot until an explicit refresh', async t => {
+test('install inspection stays cached across polls until an explicit check or a real error', async t => {
   const f = await fixture(t);
   const previous = process.env.HARNESSHUB_UPDATE_STATE_DIR;
   process.env.HARNESSHUB_UPDATE_STATE_DIR = f.stateDir;
@@ -345,26 +345,52 @@ test('page polling reuses a version/install snapshot until an explicit refresh',
     else process.env.HARNESSHUB_UPDATE_STATE_DIR = previous;
     forgetUpdateInspect();
   });
-  const install = {
-    install_id: 'hi_cached', harness: 'codex', installed_version: '1.2.3', candidate_version: '1.2.3',
+  let version = '1.2.3';
+  let failure = null;
+  let terminalJob = null;
+  const install = () => ({
+    install_id: 'hi_cached', harness: 'codex', installed_version: version, candidate_version: version,
     update: { state: 'up_to_date', available: false, supported: true, adapter: 'npm' },
     running: { instances: 0, busy: false },
-  };
+  });
   const manager = {
     stateDir: f.stateDir,
     inspectCalls: 0,
-    async inspect() { this.inspectCalls++; return { ...install, update: { ...install.update } }; },
-    async jobsForInstall() { return []; },
+    async inspect() {
+      this.inspectCalls++;
+      if (failure) throw Object.assign(new Error('synthetic inspect failure'), { code: failure });
+      return install();
+    },
+    async check() { version = '1.2.4'; return { ok: true, install: install() }; },
+    async jobsForInstall() { return terminalJob ? [terminalJob] : []; },
     async instances() { return { confirmed_idle: true, alive: 0, busy: false }; },
     async list() { return { allow_execute: false, state_dir: f.stateDir, jobs: { active: [], recent: [] } }; },
     async managedPrograms() { return []; },
   };
   const env = { ...process.env, HARNESSHUB_UPDATE_STATE_DIR: f.stateDir };
+  const actions = createActions({ env, run: f.run, updateManager: () => manager });
   const collect = () => collectState(env, { run: f.run, platform: 'win32', updatesFor: () => manager });
-  await collect();
-  await collect();
-  assert.equal(manager.inspectCalls, 1, 'a page poll must not take the install lock again');
+  const updatesOf = state => state.integrations.find(item => item.name === 'codex-app-server')?.targets[0]?.updates;
+  assert.equal(updatesOf(await collect()).installed_version, '1.2.3');
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 10 * 60 * 1000;
+    await collect();
+    await collect();
+  } finally { Date.now = realNow; }
+  assert.equal(manager.inspectCalls, 1, 'polls beyond the old TTL must not take the install lock again');
+  assert.equal(updatesOf(await collect()).installed_version, '1.2.3');
+  assert.equal((await actions.harnessUpdateCheck({ target: 'codex-app-server' })).ok, true);
+  assert.equal(updatesOf(await collect()).installed_version, '1.2.4', 'an explicit check refreshes the cached version');
+  assert.equal(manager.inspectCalls, 2);
+  version = '1.2.5';
+  terminalJob = { job_id: 'done', install_id: 'hi_cached', state: 'succeeded', to_version: '1.2.5',
+    updated_at: new Date(Date.now() + 1000).toISOString() };
+  assert.equal(updatesOf(await collect()).installed_version, '1.2.4', 'a completed job keeps the old snapshot for the current response');
+  assert.equal(updatesOf(await collect()).installed_version, '1.2.5', 'the next poll re-inspects after an actual completed update');
+  assert.equal(manager.inspectCalls, 3);
   forgetUpdateInspect();
-  await collect();
-  assert.equal(manager.inspectCalls, 2, 'an explicit check/invalidation refreshes the snapshot');
+  failure = 'ENTRY_MISSING';
+  assert.equal(updatesOf(await collect()).error_code, 'ENTRY_MISSING', 'a real error without a cache remains visible');
+  assert.equal(manager.inspectCalls, 4);
 });

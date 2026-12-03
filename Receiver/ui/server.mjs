@@ -732,12 +732,17 @@ export async function browseRootsOf(config, section, env = process.env, {
 // Asking the Harness whether it is signed in starts it once; cache the answer between refreshes.
 const loginStatusCache = new Map();
 // Version/install inspection is expensive and briefly takes the installation
-// lock. State polling must not repeat it on every page refresh; an explicit
-// check, download, or update invalidates this cache.
-const UPDATE_INSPECT_TTL_MS = 30_000;
+// lock. Once an install identity is known, state polling reuses that snapshot;
+// only explicit checks, path changes, and completed downloads/updates refresh
+// it. Jobs and running state are still appended on every poll.
 const updateInspectCache = new Map();
 function updateInspectKey(env, target, executable) {
   return `${env.HARNESSHUB_UPDATE_STATE_DIR ?? ''}\0${target.target}\0${executable}`;
+}
+function rememberUpdateInspect(env, target, executable, install) {
+  if (!install?.install_id) return;
+  updateInspectCache.set(updateInspectKey(env, { target }, executable),
+    { at: Date.now(), install: structuredClone(install) });
 }
 export function forgetUpdateInspect(target = null) {
   if (target === null) { updateInspectCache.clear(); return; }
@@ -834,30 +839,30 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
     const manager = updatesFor(env, platform);
     const key = updateInspectKey(env, target, executable);
     const cached = updateInspectCache.get(key);
-    if (cached && Date.now() - cached.at < UPDATE_INSPECT_TTL_MS) {
-      updates = structuredClone(cached.value);
+    if (cached) {
+      updates = structuredClone(cached.install);
     } else {
       try {
-        const inspected = await manager.inspect({
+        updates = await manager.inspect({
           harness: provider.harness, executable,
           running: { instances: active === 'active' ? 1 : 0, busy: active === 'active' },
         });
-        if (inspected?.install_id) {
-          updateInspectCache.set(key, { at: Date.now(), value: structuredClone(inspected) });
-          updates = inspected;
-        } else {
-          updates = inspected;
-        }
+        if (updates?.install_id) rememberUpdateInspect(env, target.target, executable, updates);
       } catch (error) {
-        // A concurrent install can hold the lock. Keep the last good install
-        // view instead of replacing it with a transient INSTALL_BUSY error.
-        updates = cached ? structuredClone(cached.value)
-          : { install_id: null, error_code: error?.code ?? 'INSPECT_FAILED' };
+        // A real inspection failure without a cached install stays visible.
+        updates = { install_id: null, error_code: error?.code ?? 'INSPECT_FAILED' };
       }
     }
     if (updates?.install_id) {
       updates.jobs = await manager.jobsForInstall(updates.install_id).catch(() => []);
       updates.instances = await manager.instances({ installId: updates.install_id, serviceStopped: serviceIsStopped(active, mainPid) }).catch(() => null);
+      // A completed update/download changes the installed entry. Drop the
+      // stable snapshot so the next poll recognizes it; never drop it while a
+      // job is still active.
+      if (cached && (updates.jobs ?? []).some(job =>
+        ['succeeded', 'failed', 'blocked', 'cancelled'].includes(job.state)
+        && job.install_id === cached.install.install_id
+        && Date.parse(job.updated_at ?? '') >= cached.at)) updateInspectCache.delete(key);
     }
   }
   return {
@@ -1225,7 +1230,7 @@ export function createActions(options = {}) {
         executable: context.executable,
         running: { instances: context.managed.active === 'active' ? 1 : 0, busy: context.managed.active === 'active' },
       });
-      forgetUpdateInspect(context.target.target);
+      rememberUpdateInspect(env, context.target.target, context.executable, checked.install);
       return checked;
     },
 
@@ -1259,6 +1264,12 @@ export function createActions(options = {}) {
       }));
       const failures = managed.filter(Boolean);
       forgetUpdateInspect();
+      const byTarget = new Map(entries.map(entry => [entry.target, entry]));
+      for (const result of checked.results) {
+        if (!result.ok || !result.install?.install_id) continue;
+        const entry = byTarget.get(result.target);
+        if (entry) rememberUpdateInspect(env, entry.target, entry.executable, result.install);
+      }
       return { ...checked, ok: checked.ok && !failures.length, results: [...checked.results, ...failures] };
     },
 
@@ -1382,7 +1393,6 @@ export function createActions(options = {}) {
         throw error;
       }
       scheduleUpdateRestoration(context.manager, result.job);
-      forgetUpdateInspect(context.target.target);
       return { ok: true, ...result, restore_managed: result.job?.restore_managed === true };
     },
 
