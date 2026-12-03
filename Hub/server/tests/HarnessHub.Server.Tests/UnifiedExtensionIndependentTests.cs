@@ -413,4 +413,124 @@ public sealed class UnifiedExtensionMigrationTests(ServerTestFixture fixture) : 
         Assert.Null(stored.ExtensionMentions);
         Assert.Empty((await admin.GetSharedSkillsAsync(world.Team.TeamId)).Entries);
     }
+
+    [Theory]
+    [InlineData("20261202020000_AddKeyVaultBrowserLoginDevices", false)]
+    [InlineData("20261203120000_AddAgentDefaultConnector", true)]
+    public async Task Author_kind_migration_has_no_pending_model_changes_and_leaves_legacy_rows_unknown(
+        string baselineMigration,
+        bool hasDefaultConnector)
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"hub-author-kind-mig-{Guid.NewGuid():N}.db");
+        try
+        {
+            await using var connection = new SqliteConnection($"Data Source={dbPath};Pooling=False");
+            await connection.OpenAsync();
+            await using var context = new HarnessHubDbContext(new DbContextOptionsBuilder<HarnessHubDbContext>().UseSqlite(connection).Options);
+
+            Assert.False(context.Database.HasPendingModelChanges());
+
+            var migrator = context.GetService<IMigrator>();
+            await migrator.MigrateAsync(baselineMigration);
+
+            var teamId = Guid.NewGuid();
+            var projectId = Guid.NewGuid();
+            var branchId = Guid.NewGuid();
+            var agentId = Guid.NewGuid();
+            var defaultConnectorId = Guid.NewGuid();
+            var introId = Guid.NewGuid();
+            var resumeId = Guid.NewGuid();
+            var requestId = Guid.NewGuid();
+            var userId = Guid.NewGuid();
+            var friendId = Guid.NewGuid();
+            await using (var seed = connection.CreateCommand())
+            {
+                var agentSql = hasDefaultConnector
+                    ? """
+                      INSERT INTO agents (id, team_id, name, role, responsibilities, permissions_json, archived, show_thoughts, default_connector_id, version)
+                          VALUES ($agent, $team, 'Legacy Friend', 'developer', '', '[]', 0, 1, $defaultConnector, 1);
+                      """
+                    : """
+                      INSERT INTO agents (id, team_id, name, role, responsibilities, permissions_json, archived, show_thoughts, version)
+                          VALUES ($agent, $team, 'Legacy Friend', 'developer', '', '[]', 0, 1, 1);
+                      """;
+                seed.CommandText = $"""
+                    PRAGMA foreign_keys = OFF;
+                    INSERT INTO teams (id, name, created_at) VALUES ($team, 'Legacy Team', '2026-12-01T00:00:00.000Z');
+                    {agentSql}
+                    INSERT INTO projects (id, team_id, name, dispatch_paused, version, created_at, execution_approval, review_policy,
+                                          active_branch_id, branch_revision, idle_close_minutes)
+                        VALUES ($project, $team, 'Legacy Task Scope', 0, 1, '2026-12-01T00:00:00.000Z', 'not_required', 'flexible', $branch, 1, 30);
+                    INSERT INTO messages (id, project_id, author_principal_id, author_agent_id, kind, body, mentions_json, client_message_id, created_at, branch_id) VALUES
+                        ($intro, $project, 'admin', NULL, 'text', 'legacy intro', '[]', 'task-introduction:0001', '2026-12-01T00:01:00.000Z', $branch),
+                        ($resume, $project, 'admin', NULL, 'text', 'legacy resume', '[]', 'resume-stop:0002', '2026-12-01T00:02:00.000Z', $branch),
+                        ($request, $project, 'admin', NULL, 'text', 'legacy request', '[]', 'task-request:0003', '2026-12-01T00:03:00.000Z', $branch),
+                        ($user, $project, 'admin', NULL, 'text', 'legacy user', '[]', 'desktop-msg-0004', '2026-12-01T00:04:00.000Z', $branch),
+                        ($friend, $project, 'agent-1', $agent, 'text', 'legacy friend', '[]', 'agent-msg-0005', '2026-12-01T00:05:00.000Z', $branch);
+                    """;
+                seed.Parameters.AddWithValue("$team", teamId.ToString());
+                seed.Parameters.AddWithValue("$project", projectId.ToString());
+                seed.Parameters.AddWithValue("$branch", branchId.ToString());
+                seed.Parameters.AddWithValue("$agent", agentId.ToString());
+                if (hasDefaultConnector) seed.Parameters.AddWithValue("$defaultConnector", defaultConnectorId.ToString());
+                seed.Parameters.AddWithValue("$intro", introId.ToString());
+                seed.Parameters.AddWithValue("$resume", resumeId.ToString());
+                seed.Parameters.AddWithValue("$request", requestId.ToString());
+                seed.Parameters.AddWithValue("$user", userId.ToString());
+                seed.Parameters.AddWithValue("$friend", friendId.ToString());
+                await seed.ExecuteNonQueryAsync();
+            }
+
+            await context.Database.MigrateAsync();
+            Assert.Empty(await context.Database.GetPendingMigrationsAsync());
+
+            var agent = await context.Agents.AsNoTracking().SingleAsync(a => a.Id == agentId);
+            Assert.Equal(hasDefaultConnector ? defaultConnectorId : null, agent.DefaultConnectorId);
+
+            var origins = await context.Messages
+                .AsNoTracking()
+                .Where(m => m.ProjectId == projectId)
+                .ToDictionaryAsync(m => m.Id, m => m.AuthorKind);
+
+            Assert.Null(origins[introId]);
+            Assert.Null(origins[resumeId]);
+            Assert.Null(origins[requestId]);
+            Assert.Null(origins[userId]);
+            Assert.Null(origins[friendId]);
+
+            if (hasDefaultConnector)
+            {
+                // Verify bidirectional downgrade/re-upgrade between 20261203120000_AddAgentDefaultConnector and head.
+                await migrator.MigrateAsync("20261203120000_AddAgentDefaultConnector");
+                await using (var check = connection.CreateCommand())
+                {
+                    check.CommandText = "SELECT name FROM pragma_table_info('messages') WHERE name = 'author_kind';";
+                    Assert.Null(await check.ExecuteScalarAsync());
+                }
+                await using (var checkAgent = connection.CreateCommand())
+                {
+                    checkAgent.CommandText = "SELECT default_connector_id FROM agents WHERE id = $agent;";
+                    checkAgent.Parameters.AddWithValue("$agent", agentId.ToString());
+                    Assert.Equal(defaultConnectorId.ToString(), (string?)await checkAgent.ExecuteScalarAsync());
+                }
+
+                await migrator.MigrateAsync();
+                Assert.Empty(await context.Database.GetPendingMigrationsAsync());
+                var reupgradedOrigins = await context.Messages
+                    .AsNoTracking()
+                    .Where(m => m.ProjectId == projectId)
+                    .ToDictionaryAsync(m => m.Id, m => m.AuthorKind);
+                Assert.Null(reupgradedOrigins[introId]);
+                Assert.Null(reupgradedOrigins[userId]);
+            }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (File.Exists(dbPath))
+            {
+                try { File.Delete(dbPath); } catch (IOException) { }
+            }
+        }
+    }
 }

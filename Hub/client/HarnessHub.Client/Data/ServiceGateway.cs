@@ -123,6 +123,10 @@ public sealed class ServiceGateway
     public bool SupportsMessageExtensionMentions => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { MessageExtensionMentions: true };
 
+    /// <summary>Built-in receiver capability @mentions (e.g. web drafts &amp; artifacts) and verified author_kind supported by Hub.</summary>
+    public bool SupportsBuiltinExtensionMentions => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { BuiltinExtensionMentions: true };
+
     /// <summary>Conversation branches capability; returns false only when capabilities explicitly mark it unsupported.</summary>
     public bool SupportsConversationBranches => (connection?.Meta?.Entries ?? fixedEntries) is not { ConversationBranches: false };
 

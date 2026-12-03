@@ -1,12 +1,21 @@
 using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using HarnessHub.Application.Abstractions;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Attachments;
+using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Serialization;
+using HarnessHub.Domain;
 using Xunit;
 
 namespace HarnessHub.Server.Tests;
@@ -208,5 +217,739 @@ public sealed class UnifiedExtensionsTests(ServerTestFixture fixture) : IClassFi
             Assert.True(entries.GetProperty("unified_extensions").GetBoolean());
             Assert.True(entries.GetProperty("message_extension_mentions").GetBoolean());
         }
+    }
+
+    [Fact]
+    public async Task Builtin_extension_mentions_validate_coexist_with_same_named_skill_and_classify_author_kind()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var teamId = world.Team.TeamId;
+        var projectId = world.Project.ProjectId;
+        await Admin.InviteProjectMembersAsync(projectId, new InviteProjectMembersCommand
+        {
+            Members =
+            [
+                new InviteMemberSelection { AgentId = world.Lead.Agent.AgentId, ConnectorId = world.Lead.Connector.ConnectorId },
+                new InviteMemberSelection { AgentId = world.Developer.Agent.AgentId, ConnectorId = world.Developer.Connector.ConnectorId }
+            ]
+        }, fixture.Options());
+
+        // A team SharedSkill with the same display name keeps its own skill identity distinct from the built-in entry.
+        var sharedSameName = (await Admin.CreateSharedSkillAsync(teamId, new CreateSharedSkillCommand
+        {
+            DisplayName = "网页草稿与作品",
+            Files = [SkillFile("SKILL.md", "# Team Custom Skill")]
+        }, fixture.Options())).Data;
+
+        var sentBuiltin = (await Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "把 ./site 发布为网页作品",
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            ExtensionMentions =
+            [
+                new MessageExtensionMentionInput
+                {
+                    Kind = BuiltinExtensions.Kind,
+                    Id = BuiltinExtensions.WebArtifactsId,
+                    Version = BuiltinExtensions.WebArtifactsVersion,
+                    DefinitionVersion = BuiltinExtensions.WebArtifactsDefinitionVersion
+                },
+                new MessageExtensionMentionInput
+                {
+                    Kind = "skill",
+                    Id = sharedSameName.SkillId,
+                    Version = sharedSameName.Version,
+                    DefinitionVersion = sharedSameName.DefinitionVersion
+                }
+            ]
+        }, fixture.Options())).Data;
+
+        var loaded = await Queries.GetMessageAsync(projectId, sentBuiltin.MessageId);
+        Assert.Equal(MessageAuthorKinds.User, loaded.AuthorKind);
+        Assert.Null(loaded.AuthorAgentId);
+        Assert.Empty(loaded.Mentions);
+        Assert.NotNull(loaded.ExtensionMentions);
+        Assert.Equal(2, loaded.ExtensionMentions!.Count);
+        Assert.Equal(BuiltinExtensions.Kind, loaded.ExtensionMentions[0].Kind);
+        Assert.Equal(BuiltinExtensions.WebArtifactsId, loaded.ExtensionMentions[0].Id);
+        Assert.Equal(BuiltinExtensions.WebArtifactsExtensionId, loaded.ExtensionMentions[0].ExtensionId);
+        Assert.Equal("skill", loaded.ExtensionMentions[1].Kind);
+        Assert.Equal(sharedSameName.SkillId, loaded.ExtensionMentions[1].Id);
+        Assert.Equal(sharedSameName.ExtensionId, loaded.ExtensionMentions[1].ExtensionId);
+
+        // Built-in validation: unknown id fails validation; stale version/digest fails VersionConflict.
+        var unknownBuiltin = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "Unknown builtin",
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            ExtensionMentions = [new() { Kind = BuiltinExtensions.Kind, Id = Guid.NewGuid(), Version = 1 }]
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, unknownBuiltin.Code);
+
+        var staleBuiltin = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "Stale builtin version",
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            ExtensionMentions = [new() { Kind = BuiltinExtensions.Kind, Id = BuiltinExtensions.WebArtifactsId, Version = 99 }]
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.VersionConflict, staleBuiltin.Code);
+
+        const string SharedAcceptanceBody = "把 ./site 发布为网页作品\n\n请把 ./site 发布为网页作品。\n\n验收要求：\n- 生成 .hhweb 网页作品";
+        // Same task conversation, identical body with "验收要求：": Hub synthesis ("system") vs direct user command ("user", even with spoofed prefix) vs friend ("friend").
+        var scopeId = Guid.NewGuid();
+        var rootTaskId = Guid.NewGuid();
+        var introId = Guid.NewGuid();
+        var resumeId = Guid.NewGuid();
+        var unknownId = Guid.NewGuid();
+        var leadScopeMembershipId = Guid.Empty;
+        await using (var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            var group = write.Query<Project>().Single(item => item.Id == projectId);
+            var scope = Project.CreateTaskConversation(scopeId, group, rootTaskId, "把 ./site 发布为网页作品", "Synthetic historical delegation", "/synthetic-task-workspace", fixture.Clock.UtcNow);
+            write.Add(scope);
+            write.Add(TaskItem.Create(rootTaskId, scopeId, null, rootTaskId, "把 ./site 发布为网页作品", "Synthetic description", ["生成 .hhweb 网页作品"], world.Developer.Agent.AgentId, TaskState.Ready, Array.Empty<TaskCheckDefinition>(), "test-admin", fixture.Clock.UtcNow));
+            var devMember = ProjectMember.Create(scopeId, world.Developer.Agent.AgentId, fixture.Clock.UtcNow, "test-admin");
+            devMember.SelectParticipationConnector(world.Developer.Connector.ConnectorId);
+            write.Add(devMember);
+            write.Query<Connector>().Single(item => item.Id == world.Developer.Connector.ConnectorId).AddProject(scopeId);
+            var leadMember = ProjectMember.Create(scopeId, world.Lead.Agent.AgentId, fixture.Clock.UtcNow, "test-admin");
+            leadMember.SelectParticipationConnector(world.Lead.Connector.ConnectorId);
+            leadScopeMembershipId = leadMember.MembershipId;
+            write.Add(leadMember);
+            write.Query<Connector>().Single(item => item.Id == world.Lead.Connector.ConnectorId).AddProject(scopeId);
+            var intro = Message.Create(introId, scopeId, "test-admin", null, null, null, rootTaskId, SharedAcceptanceBody, [world.Developer.Agent.AgentId], $"task-introduction:{rootTaskId:N}", fixture.Clock.UtcNow, authorKind: MessageAuthorKinds.System);
+            intro.PlaceInBranch(scope.ActiveBranchId);
+            write.Add(intro);
+            var resume = Message.Create(resumeId, scopeId, "test-admin", null, null, null, rootTaskId, "继续刚才暂停的工作。", [world.Developer.Agent.AgentId], $"resume-stop:{Guid.NewGuid():N}", fixture.Clock.UtcNow, authorKind: MessageAuthorKinds.System);
+            resume.PlaceInBranch(scope.ActiveBranchId);
+            write.Add(resume);
+            // Historical / unattributed row with no creation-time author_kind keeps unknown (null) even if client_message_id resembles a system prefix.
+            var unknown = Message.Create(unknownId, scopeId, "test-admin", null, null, null, rootTaskId, SharedAcceptanceBody, [world.Developer.Agent.AgentId], "resume-stop:legacy-untracked", fixture.Clock.UtcNow);
+            unknown.PlaceInBranch(scope.ActiveBranchId);
+            write.Add(unknown);
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
+
+        var builtinOnlyInput = new[]
+        {
+            new MessageExtensionMentionInput
+            {
+                Kind = BuiltinExtensions.Kind,
+                Id = BuiltinExtensions.WebArtifactsId,
+                Version = BuiltinExtensions.WebArtifactsVersion,
+                DefinitionVersion = BuiltinExtensions.WebArtifactsDefinitionVersion
+            }
+        };
+
+        var taskUserSend = (await Commands.SendMessageAsync(scopeId, new SendMessageCommand
+        {
+            Body = SharedAcceptanceBody,
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            ExtensionMentions = builtinOnlyInput
+        }, fixture.Options())).Data;
+
+        // Caller-supplied client_message_id prefixes (including legal keys like "client-note-review" vs "resume-stop:client-note-review") never alter creation origin.
+        var ordinaryNoteSend = (await Commands.SendMessageAsync(scopeId, new SendMessageCommand
+        {
+            Body = "Synthetic meeting notes.",
+            ClientMessageId = "client-note-review"
+        }, fixture.Options())).Data;
+        var legalPrefixedNoteSend = (await Commands.SendMessageAsync(scopeId, new SendMessageCommand
+        {
+            Body = "Synthetic meeting notes.",
+            ClientMessageId = "resume-stop:client-note-review"
+        }, fixture.Options())).Data;
+        var spoofedUserIntroPrefixSend = (await Commands.SendMessageAsync(scopeId, new SendMessageCommand
+        {
+            Body = SharedAcceptanceBody,
+            ClientMessageId = $"task-introduction:{Guid.NewGuid():N}",
+            ExtensionMentions = builtinOnlyInput
+        }, fixture.Options())).Data;
+        var spoofedUserResumePrefixSend = (await Commands.SendMessageAsync(scopeId, new SendMessageCommand
+        {
+            Body = SharedAcceptanceBody,
+            ClientMessageId = $"resume-stop:{Guid.NewGuid():N}"
+        }, fixture.Options())).Data;
+        var spoofedUserRequestPrefixSend = (await Commands.SendMessageAsync(scopeId, new SendMessageCommand
+        {
+            Body = SharedAcceptanceBody,
+            ClientMessageId = $"task-request:{Guid.NewGuid():N}"
+        }, fixture.Options())).Data;
+
+        var friendSend = await fixture.SendCommandAsync<SendMessageResult>(
+            world.Lead.Client,
+            scopeId,
+            CommandOperations.MessagesSend,
+            new SendMessageCommand
+            {
+                Body = SharedAcceptanceBody,
+                ClientMessageId = $"task-introduction:{Guid.NewGuid():N}",
+                Mentions = [world.Developer.Agent.AgentId],
+                MembershipId = leadScopeMembershipId
+            });
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            Message.Create(Guid.NewGuid(), scopeId, "test-admin", null, null, null, null, "invalid origin", [], Guid.NewGuid().ToString("N"), fixture.Clock.UtcNow, authorKind: "spoofed"));
+
+        async Task<JsonDocument> GetOptedInApiAsync(string path)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, path);
+            req.Headers.Add(DesktopProtocol.BuiltinExtensionMentionsHeader, DesktopProtocol.Version);
+            using var res = await world.Developer.Client.SendAsync(req);
+            res.EnsureSuccessStatusCode();
+            return JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        }
+
+        // Opted-in Receiver HTTP GET /messages/{id} projects user / system / friend and omits author_kind on unknown rows.
+        foreach (var userMessageId in new[]
+        {
+            taskUserSend.MessageId, ordinaryNoteSend.MessageId, legalPrefixedNoteSend.MessageId,
+            spoofedUserIntroPrefixSend.MessageId, spoofedUserResumePrefixSend.MessageId, spoofedUserRequestPrefixSend.MessageId
+        })
+        {
+            using var doc = await GetOptedInApiAsync($"/api/v1/projects/{scopeId}/messages/{userMessageId}");
+            var data = doc.RootElement.GetProperty("data");
+            Assert.Equal(rootTaskId, data.GetProperty("task_id").GetGuid());
+            Assert.Equal(JsonValueKind.Null, data.GetProperty("author_agent_id").ValueKind);
+            Assert.Equal(MessageAuthorKinds.User, data.GetProperty("author_kind").GetString());
+        }
+        using (var introHttp = await GetOptedInApiAsync($"/api/v1/projects/{scopeId}/messages/{introId}"))
+        {
+            var data = introHttp.RootElement.GetProperty("data");
+            Assert.Equal(rootTaskId, data.GetProperty("task_id").GetGuid());
+            Assert.Equal(JsonValueKind.Null, data.GetProperty("author_agent_id").ValueKind);
+            Assert.Equal(MessageAuthorKinds.System, data.GetProperty("author_kind").GetString());
+        }
+        using (var resumeHttp = await GetOptedInApiAsync($"/api/v1/projects/{scopeId}/messages/{resumeId}"))
+        {
+            var data = resumeHttp.RootElement.GetProperty("data");
+            Assert.Equal(JsonValueKind.Null, data.GetProperty("author_agent_id").ValueKind);
+            Assert.Equal(MessageAuthorKinds.System, data.GetProperty("author_kind").GetString());
+        }
+        using (var friendHttp = await GetOptedInApiAsync($"/api/v1/projects/{scopeId}/messages/{friendSend.Data.MessageId}"))
+        {
+            var data = friendHttp.RootElement.GetProperty("data");
+            Assert.Equal(world.Lead.Agent.AgentId, data.GetProperty("author_agent_id").GetGuid());
+            Assert.Equal(MessageAuthorKinds.Friend, data.GetProperty("author_kind").GetString());
+        }
+        using (var unknownHttp = await GetOptedInApiAsync($"/api/v1/projects/{scopeId}/messages/{unknownId}"))
+        {
+            var data = unknownHttp.RootElement.GetProperty("data");
+            Assert.Equal(JsonValueKind.Null, data.GetProperty("author_agent_id").ValueKind);
+            Assert.False(data.TryGetProperty("author_kind", out _));
+        }
+
+        // Opted-in history list /api/v1/projects/{scopeId}/messages projects all 4 origins consistently.
+        using (var optedInList = await GetOptedInApiAsync($"/api/v1/projects/{scopeId}/messages"))
+        {
+            var byId = optedInList.RootElement.GetProperty("data").GetProperty("items").EnumerateArray()
+                .ToDictionary(item => item.GetProperty("message_id").GetGuid());
+            Assert.Equal(MessageAuthorKinds.User, byId[taskUserSend.MessageId].GetProperty("author_kind").GetString());
+            Assert.Equal(MessageAuthorKinds.User, byId[ordinaryNoteSend.MessageId].GetProperty("author_kind").GetString());
+            Assert.Equal(MessageAuthorKinds.User, byId[legalPrefixedNoteSend.MessageId].GetProperty("author_kind").GetString());
+            Assert.Equal(MessageAuthorKinds.System, byId[introId].GetProperty("author_kind").GetString());
+            Assert.Equal(MessageAuthorKinds.Friend, byId[friendSend.Data.MessageId].GetProperty("author_kind").GetString());
+            Assert.False(byId[unknownId].TryGetProperty("author_kind", out _));
+        }
+
+        // Inbox event payload shares the exact same persisted origin across ordinary, prefixed-user, and friend sends.
+        using (var inboxRes = await world.Developer.Client.GetAsync($"/api/v1/projects/{scopeId}/inbox?after=0"))
+        {
+            inboxRes.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await inboxRes.Content.ReadAsStringAsync());
+            var items = doc.RootElement.GetProperty("data").GetProperty("items").EnumerateArray().ToArray();
+            foreach (var userMessageId in new[] { taskUserSend.MessageId, ordinaryNoteSend.MessageId, legalPrefixedNoteSend.MessageId, spoofedUserIntroPrefixSend.MessageId })
+            {
+                var userEvent = items.Single(item => item.GetProperty("entity_id").GetGuid() == userMessageId);
+                using var userPayload = JsonDocument.Parse(userEvent.GetProperty("payload").GetString()!);
+                Assert.Equal(MessageAuthorKinds.User, userPayload.RootElement.GetProperty("author_kind").GetString());
+            }
+            var friendEvent = items.Single(item => item.GetProperty("entity_id").GetGuid() == friendSend.Data.MessageId);
+            using var friendPayload = JsonDocument.Parse(friendEvent.GetProperty("payload").GetString()!);
+            Assert.Equal(MessageAuthorKinds.Friend, friendPayload.RootElement.GetProperty("author_kind").GetString());
+        }
+
+        // Opt-in compatibility: /api/v1/meta, /api/v1/projects/{id}/messages, /messages/{id}, /snapshot, and /desktop/v1/* omit builtin_extension_mentions and MessageView.author_kind when header is absent.
+        using (var legacyMeta = await fixture.Client.GetAsync("/api/v1/meta"))
+        {
+            legacyMeta.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await legacyMeta.Content.ReadAsStringAsync());
+            Assert.False(doc.RootElement.GetProperty("data").GetProperty("entries").TryGetProperty("builtin_extension_mentions", out _));
+        }
+        using (var optInMeta = new HttpRequestMessage(HttpMethod.Get, "/api/v1/meta"))
+        {
+            optInMeta.Headers.Add(DesktopProtocol.BuiltinExtensionMentionsHeader, DesktopProtocol.Version);
+            using var res = await fixture.Client.SendAsync(optInMeta);
+            res.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.True(doc.RootElement.GetProperty("data").GetProperty("entries").GetProperty("builtin_extension_mentions").GetBoolean());
+        }
+
+        var disallowPreBuiltinOptions = new JsonSerializerOptions(HarnessJson.Options)
+        {
+            TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver
+            {
+                Modifiers =
+                {
+                    info =>
+                    {
+                        if (info.Type == typeof(MessageView))
+                        {
+                            for (var i = info.Properties.Count - 1; i >= 0; i--)
+                                if (info.Properties[i].Name == "author_kind") info.Properties.RemoveAt(i);
+                        }
+                    }
+                }
+            }
+        };
+        using (var legacyApiDetail = await world.Developer.Client.GetAsync($"/api/v1/projects/{scopeId}/messages/{taskUserSend.MessageId}"))
+        {
+            legacyApiDetail.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await legacyApiDetail.Content.ReadAsStringAsync());
+            var data = doc.RootElement.GetProperty("data");
+            Assert.False(data.TryGetProperty("author_kind", out _));
+            var parsed = data.Deserialize<MessageView>(disallowPreBuiltinOptions)!;
+            Assert.Equal(taskUserSend.MessageId, parsed.MessageId);
+        }
+        using (var legacyApiList = await world.Developer.Client.GetAsync($"/api/v1/projects/{scopeId}/messages"))
+        {
+            legacyApiList.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await legacyApiList.Content.ReadAsStringAsync());
+            var data = doc.RootElement.GetProperty("data");
+            Assert.All(data.GetProperty("items").EnumerateArray(), item => Assert.False(item.TryGetProperty("author_kind", out _)));
+            var parsed = data.Deserialize<PageResult<MessageView>>(disallowPreBuiltinOptions)!;
+            Assert.Contains(parsed.Items, item => item.MessageId == taskUserSend.MessageId);
+        }
+        using (var legacyApiSnapshot = await world.Developer.Client.GetAsync($"/api/v1/projects/{scopeId}/snapshot"))
+        {
+            legacyApiSnapshot.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await legacyApiSnapshot.Content.ReadAsStringAsync());
+            var data = doc.RootElement.GetProperty("data");
+            Assert.All(data.GetProperty("recent_messages").EnumerateArray(), item => Assert.False(item.TryGetProperty("author_kind", out _)));
+            var parsed = data.Deserialize<ProjectSnapshotView>(disallowPreBuiltinOptions)!;
+            Assert.Equal(scopeId, parsed.Project.ProjectId);
+        }
+        var getMessageMethod = typeof(IQueryService).GetMethod(nameof(IQueryService.GetMessageAsync))!;
+        foreach (var modern in new[] { false, true })
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, DesktopProtocol.Path + "/rpc/queries");
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
+            req.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+            req.Headers.Add(DesktopProtocol.UnifiedExtensionsHeader, DesktopProtocol.Version);
+            if (modern) req.Headers.Add(DesktopProtocol.BuiltinExtensionMentionsHeader, DesktopProtocol.Version);
+            req.Content = JsonContent.Create(new DesktopCall
+            {
+                Method = DesktopProtocol.MethodKey(getMessageMethod),
+                Arguments = [JsonSerializer.SerializeToElement(scopeId, HarnessJson.Options), JsonSerializer.SerializeToElement(taskUserSend.MessageId, HarnessJson.Options)]
+            }, options: HarnessJson.Options);
+            using var res = await fixture.Client.SendAsync(req);
+            var raw = await res.Content.ReadAsStringAsync();
+            res.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(raw);
+            Assert.Equal(modern, doc.RootElement.TryGetProperty("author_kind", out _));
+            if (!modern)
+            {
+                var parsed = JsonSerializer.Deserialize<MessageView>(raw, disallowPreBuiltinOptions)!;
+                Assert.Equal(taskUserSend.MessageId, parsed.MessageId);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Managed_fenced_staged_web_artifact_publish_enforces_act_keys_branch_routing_and_turn_stop()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var projectId = world.Project.ProjectId;
+        var member = (await Admin.InviteProjectMembersAsync(projectId, new InviteProjectMembersCommand
+        {
+            Members = [new InviteMemberSelection { AgentId = world.Developer.Agent.AgentId, ConnectorId = world.Developer.Connector.ConnectorId }]
+        }, fixture.Options())).Data.Members.Single(item => item.AgentId == world.Developer.Agent.AgentId);
+
+        var requested = (await Admin.RequestReceiverSessionAsync(projectId, new RequestReceiverSessionCommand
+        {
+            MembershipId = member.MembershipId,
+            ChangeWorkspace = true,
+            RequestedPath = fixture.DataDirectory
+        }, fixture.Options())).Data;
+        Assert.True(requested.Generation > 0);
+
+        var installationId = Guid.NewGuid();
+        var instanceId = Guid.NewGuid();
+        var startedAt = fixture.Clock.UtcNow;
+        long reportSeq = 0;
+
+        Dictionary<string, ReceiverCapability> Capabilities() => new()
+        {
+            [ReceiverCapabilityKeys.WorkspaceSessions] = new() { State = ReceiverCapabilityStates.Supported },
+            [ReceiverCapabilityKeys.ConversationBranches] = new() { State = ReceiverCapabilityStates.Supported },
+            [ReceiverCapabilityKeys.BranchSessions] = new() { State = ReceiverCapabilityStates.Supported },
+            [ReceiverCapabilityKeys.TurnControls] = new() { State = ReceiverCapabilityStates.Supported }
+        };
+
+        async Task PostReportAsync(ReceiverWorkspaceView binding, ReceiverActiveTurn? activeTurn = null, IReadOnlyList<ReceiverBranchSessionReport>? branches = null)
+        {
+            var seq = ++reportSeq;
+            var command = new ReceiverReportCommand
+            {
+                MembershipId = member.MembershipId,
+                InstallationId = installationId,
+                ReceiverInstanceId = instanceId,
+                InstanceStartedAt = startedAt,
+                Seq = seq,
+                TtlSeconds = 90,
+                Receiver = new ReceiverIdentity
+                {
+                    Implementation = "explicit-cli-probe",
+                    ImplementationVersion = "1",
+                    ProfileVersion = "1",
+                    Transport = "stdio"
+                },
+                Capabilities = Capabilities(),
+                Session = "ready",
+                Activity = activeTurn is null ? ReceiverActivities.Idle : ReceiverActivities.Responding,
+                ActivitySince = startedAt,
+                WaitingInteractionIds = [],
+                Queue = new ReceiverQueueCounts { Queued = 0, InFlight = activeTurn is null ? 0 : 1, WaitingUser = 0, Failed = 0, Unknown = 0 },
+                ActiveTurn = activeTurn,
+                Workspace = new ReceiverWorkspaceReport
+                {
+                    Generation = binding.Generation,
+                    RequestId = binding.RequestId,
+                    State = "ready",
+                    ActualPath = fixture.DataDirectory,
+                    HostName = Environment.MachineName,
+                    PathKind = "windows"
+                },
+                BranchSessions = branches
+            };
+            using var res = await fixture.PostCommandRawAsync(world.Developer.Client, projectId, CommandOperations.ReceiversReport,
+                JsonSerializer.SerializeToElement(command, HarnessJson.Options), ReceiverKeys.Report(instanceId, seq));
+            var raw = await res.Content.ReadAsStringAsync();
+            Assert.True(res.StatusCode == HttpStatusCode.OK, raw);
+        }
+
+        await PostReportAsync(requested);
+
+        var baseBranchId = (await Queries.GetConversationBranchesAsync(projectId)).ActiveBranchId;
+        var baseTrigger = (await Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "请把 site 发布为网页作品",
+            ClientMessageId = $"user-base-{Guid.NewGuid():N}",
+            Mentions = [world.Developer.Agent.AgentId],
+            ExtensionMentions =
+            [
+                new()
+                {
+                    Kind = BuiltinExtensions.Kind,
+                    Id = BuiltinExtensions.WebArtifactsId,
+                    Version = 1
+                }
+            ]
+        }, fixture.Options())).Data.MessageId;
+
+        async Task<Guid> DeliveredEventIdAsync(Guid messageId)
+        {
+            await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+            return read.QueryNoTracking<EventRecord>()
+                .Single(item => item.ProjectId == projectId && item.Type == "message.created" && item.EntityId == messageId)
+                .EventId;
+        }
+
+        var baseActionId = ReceiverKeys.ActionId(await DeliveredEventIdAsync(baseTrigger));
+
+        var indexHtml = Encoding.UTF8.GetBytes("<h1>hello</h1>");
+        var artifactId = Guid.NewGuid().ToString("D");
+        var hhwebJson = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            format = "harnesshub.web-artifact/1",
+            artifact_id = artifactId,
+            revision = Convert.ToHexStringLower(SHA256.HashData(indexHtml)),
+            parent_revision = (string?)null,
+            title = "Fenced Probe Site",
+            entry = "index.html",
+            files = new[]
+            {
+                new
+                {
+                    path = "index.html",
+                    size = indexHtml.Length,
+                    sha256 = Convert.ToHexStringLower(SHA256.HashData(indexHtml)),
+                    content_base64 = Convert.ToBase64String(indexHtml)
+                }
+            }
+        });
+        var hhwebSha = Convert.ToHexStringLower(SHA256.HashData(hhwebJson));
+        var uploadsUrl = $"/api/v1/projects/{projectId}/attachment-uploads";
+
+        BeginAttachmentUploadRequest MakeBegin(string clientMessageId) => new()
+        {
+            ClientMessageId = clientMessageId,
+            MembershipId = member.MembershipId,
+            Items =
+            [
+                new AttachmentUploadItemRequest
+                {
+                    Name = ".hhweb-publish-probe.hhweb",
+                    MediaType = "application/vnd.harnesshub.web-artifact+json",
+                    ByteSize = hhwebJson.Length,
+                    Sha256 = hhwebSha
+                }
+            ]
+        };
+
+        async Task<HttpResponseMessage> PostJsonAsync(string url, object payload, string? idempotencyKey = null)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = JsonContent.Create(payload, options: HarnessJson.Options)
+            };
+            if (idempotencyKey is not null) req.Headers.Add("Idempotency-Key", idempotencyKey);
+            return await world.Developer.Client.SendAsync(req);
+        }
+
+        async Task AssertStaleAsync(HttpResponseMessage response)
+        {
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.True(response.StatusCode == HttpStatusCode.Conflict, $"Expected 409, got {(int)response.StatusCode}: {body}");
+            using var doc = JsonDocument.Parse(body);
+            Assert.Equal(BusinessErrorCodes.ParticipationStale, doc.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
+
+        // Legacy/non-canonical cli: key and out-of-range/padded act: keys are rejected with PARTICIPATION_STALE.
+        foreach (var badKey in new[] { $"cli:{new string('a', 40)}", $"act:{baseActionId}:0", $"act:{baseActionId}:51", $"act:{baseActionId}:01" })
+        {
+            using var beginRejected = await PostJsonAsync(uploadsUrl, MakeBegin(badKey));
+            await AssertStaleAsync(beginRejected);
+
+            using var sendRejected = await fixture.PostCommandRawAsync(world.Developer.Client, projectId, CommandOperations.MessagesSend,
+                JsonSerializer.SerializeToElement(new SendMessageCommand { Body = "Should fail", ClientMessageId = badKey, MembershipId = member.MembershipId }, HarnessJson.Options),
+                badKey);
+            await AssertStaleAsync(sendRejected);
+        }
+
+        // Canonical act:{actionId}:50 staged upload + commit succeeds, replays idempotently, and leaves :1 free for normal replies.
+        var cliKey50 = ReceiverKeys.Output(baseActionId, 50);
+        var begin50 = MakeBegin(cliKey50);
+        AttachmentUploadView upload50;
+        using (var beginRes = await PostJsonAsync(uploadsUrl, begin50))
+        {
+            var raw = await beginRes.Content.ReadAsStringAsync();
+            Assert.True(beginRes.IsSuccessStatusCode, raw);
+            upload50 = JsonDocument.Parse(raw).RootElement.GetProperty("data").Deserialize<AttachmentUploadView>(HarnessJson.Options)!;
+        }
+        using (var putContent = new ByteArrayContent(hhwebJson))
+        {
+            putContent.Headers.ContentLength = hhwebJson.Length;
+            putContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var putRes = await world.Developer.Client.PutAsync($"{uploadsUrl}/{upload50.UploadId}/items/0", putContent);
+            var raw = await putRes.Content.ReadAsStringAsync();
+            Assert.True(putRes.IsSuccessStatusCode, raw);
+        }
+        var commitReq50 = new AttachmentUploadCommitRequest
+        {
+            Message = new SendMessageCommand { Body = string.Empty, ClientMessageId = cliKey50, MembershipId = member.MembershipId },
+            Items = [new AttachmentUploadCommitItem { Index = 0, Sha256 = hhwebSha }]
+        };
+        Guid artifactMessageId;
+        using (var commitRes = await PostJsonAsync($"{uploadsUrl}/{upload50.UploadId}/commit", commitReq50, cliKey50))
+        {
+            var raw = await commitRes.Content.ReadAsStringAsync();
+            Assert.True(commitRes.IsSuccessStatusCode, raw);
+            artifactMessageId = JsonDocument.Parse(raw).RootElement.GetProperty("data").GetProperty("message_id").GetGuid();
+        }
+        using (var replayRes = await PostJsonAsync($"{uploadsUrl}/{upload50.UploadId}/commit", commitReq50, cliKey50))
+        {
+            var raw = await replayRes.Content.ReadAsStringAsync();
+            Assert.True(replayRes.IsSuccessStatusCode, raw);
+            Assert.Equal(artifactMessageId, JsonDocument.Parse(raw).RootElement.GetProperty("data").GetProperty("message_id").GetGuid());
+        }
+
+        var publishedView = await Queries.GetMessageAsync(projectId, artifactMessageId);
+        Assert.Equal(baseBranchId, publishedView.BranchId);
+        Assert.Single(publishedView.Attachments);
+        Assert.Equal(".hhweb-publish-probe.hhweb", publishedView.Attachments[0].Name);
+
+        var replyKey1 = ReceiverKeys.Output(baseActionId, 1);
+        Guid replyMessageId;
+        using (var replyRes = await fixture.PostCommandRawAsync(world.Developer.Client, projectId, CommandOperations.MessagesSend,
+                   JsonSerializer.SerializeToElement(new SendMessageCommand { Body = "网页作品已发布", ClientMessageId = replyKey1, MembershipId = member.MembershipId }, HarnessJson.Options),
+                   replyKey1))
+        {
+            var raw = await replyRes.Content.ReadAsStringAsync();
+            Assert.True(replyRes.IsSuccessStatusCode, raw);
+            replyMessageId = JsonDocument.Parse(raw).RootElement.GetProperty("data").GetProperty("message_id").GetGuid();
+        }
+        Assert.NotEqual(artifactMessageId, replyMessageId);
+
+        using (var outputsRes = await world.Developer.Client.GetAsync($"/api/v1/projects/{projectId}/actions/{baseActionId}/outputs"))
+        {
+            outputsRes.EnsureSuccessStatusCode();
+            var items = JsonDocument.Parse(await outputsRes.Content.ReadAsStringAsync()).RootElement
+                .GetProperty("data").GetProperty("items").EnumerateArray().ToArray();
+            Assert.Equal(new[] { replyKey1, cliKey50 }, items.Select(item => item.GetProperty("idempotency_key").GetString()).ToArray());
+            Assert.All(items, item => Assert.True(item.GetProperty("counts_as_reply").GetBoolean()));
+        }
+
+        // Turn-stop on baseActionId blocks further CLI commit / normal replies with PARTICIPATION_STALE.
+        var activeTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = baseActionId, StartedAt = startedAt };
+        await PostReportAsync(requested, activeTurn);
+        await Admin.RequestReceiverTurnStopAsync(projectId, new RequestReceiverTurnStopCommand
+        {
+            MembershipId = member.MembershipId,
+            ExpectedConnectorId = world.Developer.Connector.ConnectorId,
+            ExpectedReceiverInstanceId = instanceId,
+            ExpectedGeneration = requested.Generation,
+            ExpectedExecutionId = activeTurn.ExecutionId,
+            ExpectedActionId = baseActionId
+        }, fixture.Options());
+
+        var cliKey49 = ReceiverKeys.Output(baseActionId, 49);
+        using (var stoppedBegin = await PostJsonAsync(uploadsUrl, MakeBegin(cliKey49)))
+        {
+            var raw = await stoppedBegin.Content.ReadAsStringAsync();
+            Assert.True(stoppedBegin.IsSuccessStatusCode, raw);
+            var stoppedUploadId = JsonDocument.Parse(raw).RootElement.GetProperty("data").GetProperty("upload_id").GetGuid();
+            using var putContent = new ByteArrayContent(hhwebJson);
+            putContent.Headers.ContentLength = hhwebJson.Length;
+            putContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var putRes = await world.Developer.Client.PutAsync($"{uploadsUrl}/{stoppedUploadId}/items/0", putContent);
+            putRes.EnsureSuccessStatusCode();
+            using var stoppedCommit = await PostJsonAsync($"{uploadsUrl}/{stoppedUploadId}/commit", new AttachmentUploadCommitRequest
+            {
+                Message = new SendMessageCommand { Body = string.Empty, ClientMessageId = cliKey49, MembershipId = member.MembershipId },
+                Items = [new AttachmentUploadCommitItem { Index = 0, Sha256 = hhwebSha }]
+            }, cliKey49);
+            await AssertStaleAsync(stoppedCommit);
+        }
+
+        // Extra @branch session: omitting branch_id routes staged .hhweb publish to the source event's branch,
+        // keeps ActiveBranchId untouched, and still enforces generation/history cutoffs.
+        var branchesBefore = await Queries.GetConversationBranchesAsync(projectId);
+        var createdBranches = (await Admin.CreateConversationBranchAsync(projectId, new CreateConversationBranchCommand
+        {
+            ExpectedBranchRevision = branchesBefore.BranchRevision,
+            ExpectedActiveBranchId = branchesBefore.ActiveBranchId,
+            CreateOnly = true
+        }, fixture.Options())).Data;
+        var extraBranchId = createdBranches.Branches.Single(item => item.BranchId != baseBranchId).BranchId;
+
+        var extraTrigger = (await Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "在分支里发布网页作品",
+            ClientMessageId = $"user-branch-{Guid.NewGuid():N}",
+            BranchId = extraBranchId,
+            Mentions = [world.Developer.Agent.AgentId],
+            ExtensionMentions =
+            [
+                new()
+                {
+                    Kind = BuiltinExtensions.Kind,
+                    Id = BuiltinExtensions.WebArtifactsId,
+                    Version = 1
+                }
+            ]
+        }, fixture.Options())).Data.MessageId;
+
+        BranchSession extraSession;
+        await using (var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None))
+        {
+            extraSession = read.QueryNoTracking<BranchSession>()
+                .Single(item => item.ProjectId == projectId && item.MembershipId == member.MembershipId && item.BranchId == extraBranchId);
+        }
+        await PostReportAsync(requested, activeTurn: null, branches:
+        [
+            new ReceiverBranchSessionReport
+            {
+                BranchId = extraBranchId,
+                Generation = extraSession.SessionGeneration,
+                RequestId = extraSession.SessionRequestId,
+                Session = "ready",
+                Activity = ReceiverActivities.Idle,
+                ActivitySince = startedAt,
+                WaitingInteractionIds = [],
+                Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 0, WaitingUser = 0, Failed = 0, Unknown = 0 },
+                Workspace = new ReceiverWorkspaceReport
+                {
+                    Generation = extraSession.SessionGeneration,
+                    RequestId = extraSession.SessionRequestId,
+                    State = "ready",
+                    ActualPath = fixture.DataDirectory,
+                    HostName = Environment.MachineName,
+                    PathKind = "windows",
+                    BranchId = extraBranchId,
+                    NativeHistory = BranchNativeHistories.New
+                }
+            }
+        ]);
+
+        var extraActionId = ReceiverKeys.ActionId(await DeliveredEventIdAsync(extraTrigger));
+        using (var extraCliRejected = await PostJsonAsync(uploadsUrl, MakeBegin($"cli:{new string('b', 40)}")))
+            await AssertStaleAsync(extraCliRejected);
+
+        var extraKey50 = ReceiverKeys.Output(extraActionId, 50);
+        AttachmentUploadView extraUpload50;
+        using (var beginRes = await PostJsonAsync(uploadsUrl, MakeBegin(extraKey50)))
+        {
+            var raw = await beginRes.Content.ReadAsStringAsync();
+            Assert.True(beginRes.IsSuccessStatusCode, raw);
+            extraUpload50 = JsonDocument.Parse(raw).RootElement.GetProperty("data").Deserialize<AttachmentUploadView>(HarnessJson.Options)!;
+        }
+        using (var putContent = new ByteArrayContent(hhwebJson))
+        {
+            putContent.Headers.ContentLength = hhwebJson.Length;
+            putContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var putRes = await world.Developer.Client.PutAsync($"{uploadsUrl}/{extraUpload50.UploadId}/items/0", putContent);
+            putRes.EnsureSuccessStatusCode();
+        }
+        using (var commitRes = await PostJsonAsync($"{uploadsUrl}/{extraUpload50.UploadId}/commit", new AttachmentUploadCommitRequest
+        {
+            Message = new SendMessageCommand { Body = string.Empty, ClientMessageId = extraKey50, MembershipId = member.MembershipId },
+            Items = [new AttachmentUploadCommitItem { Index = 0, Sha256 = hhwebSha }]
+        }, extraKey50))
+        {
+            var raw = await commitRes.Content.ReadAsStringAsync();
+            Assert.True(commitRes.IsSuccessStatusCode, raw);
+            var branchMsgId = JsonDocument.Parse(raw).RootElement.GetProperty("data").GetProperty("message_id").GetGuid();
+            var branchMsg = await Queries.GetMessageAsync(projectId, branchMsgId);
+            Assert.Equal(extraBranchId, branchMsg.BranchId);
+            Assert.Equal(baseBranchId, (await Queries.GetConversationBranchesAsync(projectId)).ActiveBranchId);
+        }
+
+        // Bumping extraBranch generation moves HistoryAfterEventSeq past extraTrigger; older action keys fail PARTICIPATION_STALE.
+        var bumped = (await Admin.RequestReceiverSessionAsync(projectId, new RequestReceiverSessionCommand
+        {
+            BranchId = extraBranchId,
+            MembershipId = member.MembershipId,
+            ExpectedGeneration = extraSession.SessionGeneration,
+            ExpectedRequestId = extraSession.SessionRequestId
+        }, fixture.Options())).Data;
+        await PostReportAsync(requested, activeTurn: null, branches:
+        [
+            new ReceiverBranchSessionReport
+            {
+                BranchId = extraBranchId,
+                Generation = bumped.Generation,
+                RequestId = bumped.RequestId,
+                Session = "ready",
+                Activity = ReceiverActivities.Idle,
+                ActivitySince = startedAt,
+                WaitingInteractionIds = [],
+                Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 0, WaitingUser = 0, Failed = 0, Unknown = 0 },
+                Workspace = new ReceiverWorkspaceReport
+                {
+                    Generation = bumped.Generation,
+                    RequestId = bumped.RequestId,
+                    State = "ready",
+                    ActualPath = fixture.DataDirectory,
+                    HostName = Environment.MachineName,
+                    PathKind = "windows",
+                    BranchId = extraBranchId,
+                    NativeHistory = BranchNativeHistories.New
+                }
+            }
+        ]);
+        using var staleAfterBump = await PostJsonAsync(uploadsUrl, MakeBegin(ReceiverKeys.Output(extraActionId, 49)));
+        await AssertStaleAsync(staleAfterBump);
     }
 }

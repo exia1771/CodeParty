@@ -167,6 +167,7 @@ public sealed partial class CommandService
                         task_id = message.TaskId,
                         author_principal_id = message.AuthorPrincipalId,
                         author_agent_id = message.AuthorAgentId,
+                        author_kind = Mapping.MessageOrigins.Of(message),
                         interaction_id = interactionId,
                         branch_id = message.BranchId
                     });

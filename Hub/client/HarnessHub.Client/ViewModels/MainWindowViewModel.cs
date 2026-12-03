@@ -2685,6 +2685,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         group.SetIdleCloseMinutes(project.IdleCloseMinutes);
         group.SetUserCallName(project.UserCallName);
         group.SupportsUnifiedExtensions = gateway.SupportsUnifiedExtensions;
+        group.SupportsBuiltinExtensionMentions = gateway.SupportsBuiltinExtensionMentions;
         group.LoadAvailableExtensions = () => FetchEnabledExtensionsAsync(project.TeamId);
         group.Composer.ApplyLimit(gateway.AttachmentsPerMessageLimit);
         group.UserMentioned += message => UserMentioned?.Invoke(group, message);
@@ -2706,9 +2707,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     private void ApplyUnifiedExtensionsCapability()
     {
         var unified = gateway.SupportsUnifiedExtensions;
+        var builtin = gateway.SupportsBuiltinExtensionMentions;
         foreach (var group in AllTrackedGroups())
         {
             group.SupportsUnifiedExtensions = unified;
+            group.SupportsBuiltinExtensionMentions = builtin;
             group.InvalidateAvailableExtensions(clearItems: !unified);
         }
     }

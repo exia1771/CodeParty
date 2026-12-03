@@ -87,3 +87,15 @@ Receiver 创建/恢复前解析当前本地定义，关闭自动加载的未选 
    - **零提前加载**：创建、切换启用、同步、启动、重连及打开会话不预装或连接用户 MCP，也不提前下载中央 Skill 正文；系统通信工具照常可用。未显式 `@` 时仅向模型提供轻量元数据目录（无秘密与连接定义），并可通过受控本地控制面 `extension_activate` 绑定当前回合及指定定义摘要登记按需激活（允许一次有界继续，不重投原消息、不代执行外部 MCP 工具，存在活跃后台任务时不强杀）。
    - **本机缓存与会话注册分离**：同定义摘要的缓存复用不等于新会话已注册；新原生会话必须真实挂载并校验。无热加载的端（Codex / Claude Code / DSH ACP）在安全回合边界通过 `close/unsubscribe + resume` 保持历史与原权限模式并更新挂载集合，原生进程内临时授权可能需要再次审批。仅明确无历史的空会话允许换成新的原生会话；停用项允许在飞回合安全收尾，并在下一新回合前拦截/卸载。Codex 0.172.0 与 Claude Code 2.1.319（SDK 0.3.319）已通过合成 MCP/Skill 原生挂载与同 ID 历史恢复检查；Codex 的 `extraRoots` 为进程共享清单，动态模式取已挂载 Skill 根的并集，每线程仍配置所选 Skill。
    - **Antigravity 边界**：不修改全局 `mcp_config.json`；Hub 中央 Skill 通过本地校验后以内容加载方式提供（明确标注“非原生注册”并附相对资源路径）。`agy` 1.5.18 的无模型探针证实每会话 stdio MCP 能注册，但没有确认移除后的安全卸载；因此当前适配器对用户动态 MCP（含 HTTP/env）仍返回 `unsupported`。
+
+## 内置能力 `@` 引用与消息来源标识（2026-12-03）
+
+1. **能力协商与旧端兼容**：
+   - `MetaEntries` 新增 `builtin_extension_mentions`（opt-in 请求头 `X-HarnessHub-Builtin-Extensions: 1`），同时约束 `/api/v1/meta`、`/desktop/v1/*` 及 `/api/v1/projects/{projectId}/messages`、`/messages/{messageId}`、`/snapshot`、`/participation/context` 是否序列化 `MessageView.author_kind` 与 `builtin_extension_mentions`；未声明该头的旧桌面与旧严格 `/api/v1` DTO 客户端均不接收新增 JSON 字段，满足 `UnmappedMemberHandling.Disallow`。
+   - 连接不支持 `builtin_extension_mentions` 的旧 Hub 时，桌面 `@` 候选不展示内置能力（若面板已展开，能力降级后立即刷新移除）；若草稿中保留了已选内置标签，发送前保留草稿与标签并提示移除或升级 Hub，移除后降级为普通正文发送。
+2. **保留内置能力 `@` 身份（`kind = "builtin"`）**：
+   - `MessageExtensionMentionInput` / `MessageExtensionMentionView` 在 `"mcp"`、`"skill"` 之外新增保留类型 `"builtin"`（不新增额外 JSON 属性键，旧桌面按既有 `MessageExtensionMentionView` 反序列化并可安全降级展示）。
+   - 首批内置网页草稿与作品能力固定标识：`kind = "builtin"`、`id = b17e0001-7e5b-4a8a-9c00-000000000001`、`version = 1`、`extension_id = "builtin-web-artifacts"`、`definition_version = sha256("harnesshub:builtin-web-artifacts:v1")`（小写 hex）；桌面 `@` 面板将其列入独立“内置能力”分组，与团队同名 `SharedSkill`（`kind = "skill"`）在展示、选中 chip 及服务端校验上严格区分，均不唤醒好友。
+3. **消息来源分类 `author_kind`**：
+   - `MessageView` 与 `message.created` 事件负载新增可空 `author_kind`（`"user"` | `"friend"` | `"system"`；未知或历史未记录行保持 `null` 并省略 JSON 字段），持久化于 `messages.author_kind` 并仅由实际创建消息的入口与认证身份决定：`messages.send` 按已认证主体写入（`author_agent_id` 非空写 `"friend"`，管理员发送写 `"user"`，含任务会话中自动附带 `task_id` 的真实用户消息），调用方填写的合法或特殊前缀 `client_message_id`（如 `resume-stop:...`）不改变来源；服务端合成入口（`ResumeReceiverTurnAsync`、`CommandService.Proposals` 引介消息及 `TaskConversations` 任务通知）显式写入 `"system"`；未由入口明确记录的历史库存行升级后保持 `author_kind = NULL`（未知），绝不按 `client_message_id` 猜测回填。
+   - Receiver 请求 `/api/v1/meta` 与 `/api/v1/projects/{projectId}/messages*` 时须显式携带 `X-HarnessHub-Builtin-Extensions: 1` 才能读取 `author_kind`（未携带该头、对接旧 Hub 或遇历史缺字段行时，Receiver 按普通消息照常投递且不建立网页能力执行授权）。接收端消费 `extension_mentions` 时，仅当存在可信 `author_kind == "user"` 时放行，且内置能力不混入团队 `SharedMcp` / `SharedSkill` 目录校验流程。

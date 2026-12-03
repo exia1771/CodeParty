@@ -82,6 +82,7 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverSharedMcp = true,
                 UnifiedExtensions = true,
                 MessageExtensionMentions = true,
+                BuiltinExtensionMentions = true,
                 InteractionApprovalScopes = true,
                 InteractionOperationApprovals = true,
                 TaskAcceptanceCards = false,

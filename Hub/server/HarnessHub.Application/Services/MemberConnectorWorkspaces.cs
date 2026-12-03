@@ -541,6 +541,7 @@ internal static class MemberConnectorWorkspaces
             using var document = JsonDocument.Parse(payloadJson);
             if (document.RootElement.ValueKind != JsonValueKind.Object) return;
             if (!document.RootElement.TryGetProperty("membership_id", out var memberProp) ||
+                memberProp.ValueKind != JsonValueKind.String ||
                 !memberProp.TryGetGuid(out var eventMembershipId) ||
                 eventMembershipId != membershipId)
             {
@@ -548,6 +549,7 @@ internal static class MemberConnectorWorkspaces
             }
 
             if (document.RootElement.TryGetProperty("connector_id", out var connProp) &&
+                connProp.ValueKind == JsonValueKind.String &&
                 connProp.TryGetGuid(out var connId) &&
                 connId != Guid.Empty &&
                 connId != currentConnectorId)
@@ -556,6 +558,7 @@ internal static class MemberConnectorWorkspaces
             }
 
             if (document.RootElement.TryGetProperty("previous_connector_id", out var prevProp) &&
+                prevProp.ValueKind == JsonValueKind.String &&
                 prevProp.TryGetGuid(out var prevId) &&
                 prevId != Guid.Empty &&
                 prevId != currentConnectorId)

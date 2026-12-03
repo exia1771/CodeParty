@@ -1,4 +1,5 @@
 using System.Collections;
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -110,7 +111,16 @@ public static class MentionPicker
         "BranchSource",
         typeof(ViewModels.GroupViewModel),
         typeof(MentionPicker),
-        new PropertyMetadata(null));
+        new PropertyMetadata(null, OnBranchSourceChanged));
+
+    private static void OnBranchSourceChanged(DependencyObject element, DependencyPropertyChangedEventArgs eventArgs)
+    {
+        if (element.GetValue(StateProperty) is PickerState state)
+        {
+            state.AttachGroup(eventArgs.NewValue as ViewModels.GroupViewModel);
+            state.Refresh();
+        }
+    }
 
     public static ViewModels.GroupViewModel? GetBranchSource(DependencyObject element) => (ViewModels.GroupViewModel?)element.GetValue(BranchSourceProperty);
 
@@ -173,6 +183,7 @@ public static class MentionPicker
         textBox.Loaded += (_, _) =>
         {
             state.AttachHighlight();
+            state.AttachGroup(GetBranchSource(textBox));
             state.Refresh();
         };
         textBox.SizeChanged += (_, _) => state.Highlight();
@@ -200,7 +211,11 @@ public static class MentionPicker
                 state.Close();
             }
         };
-        textBox.Unloaded += (_, _) => state.Close();
+        textBox.Unloaded += (_, _) =>
+        {
+            state.Close();
+            state.AttachGroup(null);
+        };
     }
 
     private sealed class PickerState
@@ -214,10 +229,12 @@ public static class MentionPicker
         private ColorEmojiAdorner? emoji;
         private int refreshVersion;
         private int closeVersion;
+        private ViewModels.GroupViewModel? observedGroup;
 
         public PickerState(TextBox textBox)
         {
             this.textBox = textBox;
+            AttachGroup(GetBranchSource(textBox));
             list = new ListBox
             {
                 ItemTemplate = (DataTemplate)Application.Current.FindResource("MentionItemTemplate"),
@@ -291,6 +308,31 @@ public static class MentionPicker
             popup.Child is { } child && (element == child || element is Visual && child.IsAncestorOf(element));
 
         public void Refresh() => _ = RefreshAsync();
+
+        public void AttachGroup(ViewModels.GroupViewModel? next)
+        {
+            if (ReferenceEquals(observedGroup, next)) return;
+            if (observedGroup is not null) observedGroup.PropertyChanged -= OnGroupPropertyChanged;
+            observedGroup = next;
+            if (observedGroup is not null) observedGroup.PropertyChanged += OnGroupPropertyChanged;
+        }
+
+        private void OnGroupPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is not (nameof(ViewModels.GroupViewModel.SupportsBuiltinExtensionMentions)
+                or nameof(ViewModels.GroupViewModel.SupportsUnifiedExtensions)))
+            {
+                return;
+            }
+
+            void RefreshIfOpen()
+            {
+                if (popup.IsOpen && textBox.IsLoaded) Refresh();
+            }
+
+            if (textBox.Dispatcher.CheckAccess()) RefreshIfOpen();
+            else _ = textBox.Dispatcher.InvokeAsync(RefreshIfOpen);
+        }
 
         public void RefreshForCaret()
         {
@@ -431,7 +473,28 @@ public static class MentionPicker
 
         private void AddExtensions(List<MentionCandidate> matches, string query, int version)
         {
-            if (GetBranchSource(textBox) is not { SupportsUnifiedExtensions: true } group) return;
+            if (GetBranchSource(textBox) is not { } group) return;
+            if (!group.SupportsBuiltinExtensionMentions && !group.SupportsUnifiedExtensions) return;
+
+            bool MatchesQuery(ViewModels.Chat.ExtensionReferenceViewModel ext) =>
+                query.Length == 0
+                || ext.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || ext.ExtensionId.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || (ext.Description is { Length: > 0 } desc && desc.Contains(query, StringComparison.OrdinalIgnoreCase))
+                || ext.KindLabel.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+            if (group.SupportsBuiltinExtensionMentions)
+            {
+                var builtins = ViewModels.Chat.ExtensionReferenceViewModel.BuiltinCandidates()
+                    .Where(MatchesQuery)
+                    .Take(20)
+                    .ToList();
+                for (var index = 0; index < builtins.Count; index++)
+                    matches.Add(MentionCandidate.ForExtension(builtins[index], index == 0));
+            }
+
+            if (!group.SupportsUnifiedExtensions) return;
+
             if (group.NeedsExtensionsRefresh && group.CanLoadExtensions)
             {
                 var previousItems = group.AvailableExtensions;
@@ -444,12 +507,6 @@ public static class MentionPicker
 
             var available = group.AvailableExtensions;
             if (available.Count == 0) return;
-
-            bool MatchesQuery(ViewModels.Chat.ExtensionReferenceViewModel ext) =>
-                query.Length == 0
-                || ext.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || (ext.Description is { Length: > 0 } desc && desc.Contains(query, StringComparison.OrdinalIgnoreCase))
-                || ext.KindLabel.Contains(query, StringComparison.OrdinalIgnoreCase);
 
             var mcps = available.Where(ext => ext.IsMcp && MatchesQuery(ext)).Take(20).ToList();
             var mcpDupes = mcps.GroupBy(ext => ext.DisplayName, StringComparer.OrdinalIgnoreCase)
@@ -762,13 +819,15 @@ public static class MentionPicker
             }
 
             var friends = matches.Count(candidate => candidate.IsFriend);
+            var builtinCount = matches.Count(candidate => candidate.IsBuiltin);
             var mcpCount = matches.Count(candidate => candidate.IsMcp);
             var skillCount = matches.Count(candidate => candidate.IsSkill);
             var branchCount = matches.Count(candidate => candidate.IsBranch);
             var keyVaultCount = matches.Count(candidate => candidate.IsKeyVaultShortcut);
-            var files = matches.Count - friends - mcpCount - skillCount - branchCount - keyVaultCount;
+            var files = matches.Count - friends - builtinCount - mcpCount - skillCount - branchCount - keyVaultCount;
             var parts = new List<string>();
             if (friends > 0) parts.Add(Loc.F("Chat.0014", friends));
+            if (builtinCount > 0) parts.Add(Loc.F("Chat.0814", builtinCount));
             if (mcpCount > 0) parts.Add(Loc.F("Chat.0015", mcpCount));
             if (skillCount > 0) parts.Add(Loc.F("Chat.0016", skillCount));
             if (branchCount > 0) parts.Add(Loc.F("Chat.0017", branchCount));

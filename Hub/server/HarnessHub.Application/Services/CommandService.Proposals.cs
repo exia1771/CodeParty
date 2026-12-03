@@ -78,6 +78,7 @@ public sealed partial class CommandService
                         task_id = message.TaskId,
                         author_principal_id = message.AuthorPrincipalId,
                         author_agent_id = message.AuthorAgentId,
+                        author_kind = Mapping.MessageOrigins.Of(message),
                         proposal_id = proposal.Id,
                         branch_id = message.BranchId
                     });
@@ -282,14 +283,16 @@ public sealed partial class CommandService
                     var body = $"{proposal.Title}\n\n{proposal.Description}\n\n验收要求：\n" +
                         string.Join("\n", proposal.Acceptance.Select(text => $"- {text}"));
                     var seed = Message.Create(Guid.NewGuid(), scope.Id, context.Principal.PrincipalId, null,
-                        null, null, task.Id, body, [recipient], $"task-introduction:{task.Id:N}", context.Now);
+                        null, null, task.Id, body, [recipient], $"task-introduction:{task.Id:N}", context.Now,
+                        authorKind: Contracts.Queries.MessageAuthorKinds.System);
                     // conversation-branches.md §11: the delegation's initial message belongs to its first branch.
                     ConversationBranches.Place(context, scope, seed);
                     context.Session.Add(seed);
                     context.EmitFor(scope.Id, "message.created", seed.Id, null, new
                     {
                         message_id = seed.Id, thread_id = seed.Id, task_id = task.Id,
-                        author_principal_id = seed.AuthorPrincipalId, author_agent_id = seed.AuthorAgentId, branch_id = seed.BranchId
+                        author_principal_id = seed.AuthorPrincipalId, author_agent_id = seed.AuthorAgentId,
+                        author_kind = Mapping.MessageOrigins.Of(seed), branch_id = seed.BranchId
                     }, recipient);
                 }
                 context.EmitFor(

@@ -395,6 +395,7 @@ public sealed class ReceiverTurnControlTests(ServerTestFixture fixture) : IClass
         Assert.Equal(first.Data.MessageId, otherKey.Data.MessageId);
         var message = await Queries.GetMessageAsync(route.ProjectId, first.Data.MessageId);
         Assert.Equal("继续刚才暂停的工作。", message.Body);
+        Assert.Equal(HarnessHub.Contracts.Queries.MessageAuthorKinds.System, message.AuthorKind);
         Assert.Equal(route.World.Developer.Agent.AgentId, Assert.Single(message.Mentions));
         Assert.Null(message.TaskId);
         var current = (await ReceiverAsync(route)).TurnStop!;

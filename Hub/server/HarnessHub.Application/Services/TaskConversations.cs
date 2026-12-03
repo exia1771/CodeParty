@@ -185,12 +185,14 @@ internal static class TaskConversations
             text = text[..end] + "…";
         }
         var message = Message.Create(Guid.NewGuid(), projectId, context.Principal.PrincipalId, context.Principal.AgentId,
-            null, null, input.TaskId, text, [input.Target], $"task-request:{context.CommandId:N}", context.Now);
+            null, null, input.TaskId, text, [input.Target], $"task-request:{context.CommandId:N}", context.Now,
+            authorKind: Contracts.Queries.MessageAuthorKinds.System);
         ConversationBranches.Place(context, context.Session.Query<Project>().Single(project => project.Id == projectId), message);
         context.Session.Add(message);
         context.Emit("message.created", message.Id, null,
             new { message_id = message.Id, thread_id = message.Id, task_id = input.TaskId,
-                author_principal_id = message.AuthorPrincipalId, author_agent_id = message.AuthorAgentId, branch_id = message.BranchId },
+                author_principal_id = message.AuthorPrincipalId, author_agent_id = message.AuthorAgentId,
+                author_kind = Mapping.MessageOrigins.Of(message), branch_id = message.BranchId },
             input.Target == context.Principal.AgentId ? [] : [input.Target]);
     }
 

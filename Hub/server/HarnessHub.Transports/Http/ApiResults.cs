@@ -12,6 +12,7 @@ using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Interactions;
 using HarnessHub.Contracts.KeyVault;
 using HarnessHub.Contracts.Localization;
+using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
 using Microsoft.AspNetCore.Http;
@@ -57,7 +58,12 @@ internal static class ApiResults
         [typeof(ReceiverWorkspaceIntentView)] = ["browser_sites"]
     };
 
-    private static readonly ConcurrentDictionary<(bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings, bool BrowserInteractive), JsonSerializerOptions> ApiJsonOptionsCache = new();
+    internal static readonly IReadOnlyDictionary<Type, string[]> BuiltinExtensionFields = new Dictionary<Type, string[]>
+    {
+        [typeof(MessageView)] = ["author_kind"]
+    };
+
+    private static readonly ConcurrentDictionary<(bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings, bool BrowserInteractive, bool BuiltinExtensions), JsonSerializerOptions> ApiJsonOptionsCache = new();
 
     internal static void OmitFields(JsonTypeInfo info, IReadOnlyDictionary<Type, string[]> fieldsByType)
     {
@@ -80,14 +86,18 @@ internal static class ApiResults
     internal static void OmitBrowserInteractiveFields(JsonTypeInfo info) =>
         OmitFields(info, BrowserInteractiveFields);
 
+    internal static void OmitBuiltinExtensions(JsonTypeInfo info) =>
+        OmitFields(info, BuiltinExtensionFields);
+
     internal static JsonSerializerOptions ApiJsonOptions(HttpContext context)
     {
         var displayMetadata = context.Request.Headers[DesktopProtocol.ReceiverDisplayMetadataHeader] == DesktopProtocol.Version;
         var websiteAccounts = context.Request.Headers[DesktopProtocol.KeyVaultWebsiteAccountsHeader] == DesktopProtocol.Version;
         var deviceBindings = context.Request.Headers[DesktopProtocol.KeyVaultDeviceBindingsHeader] == DesktopProtocol.Version;
         var browserInteractive = context.Request.Headers[DesktopProtocol.BrowserPreviewInteractiveHeader] == DesktopProtocol.Version;
-        if (displayMetadata && websiteAccounts && deviceBindings && browserInteractive) return HarnessJson.Options;
-        return ApiJsonOptionsCache.GetOrAdd((displayMetadata, websiteAccounts, deviceBindings, browserInteractive), static key => new JsonSerializerOptions(HarnessJson.Options)
+        var builtinExtensions = context.Request.Headers[DesktopProtocol.BuiltinExtensionMentionsHeader] == DesktopProtocol.Version;
+        if (displayMetadata && websiteAccounts && deviceBindings && browserInteractive && builtinExtensions) return HarnessJson.Options;
+        return ApiJsonOptionsCache.GetOrAdd((displayMetadata, websiteAccounts, deviceBindings, browserInteractive, builtinExtensions), static key => new JsonSerializerOptions(HarnessJson.Options)
         {
             TypeInfoResolver = new DefaultJsonTypeInfoResolver
             {
@@ -99,6 +109,7 @@ internal static class ApiResults
                         if (!key.WebsiteAccounts) OmitKeyVaultWebsiteAccounts(info);
                         if (!key.DeviceBindings) OmitKeyVaultDeviceBindings(info);
                         if (!key.BrowserInteractive) OmitBrowserInteractiveFields(info);
+                        if (!key.BuiltinExtensions) OmitBuiltinExtensions(info);
                     }
                 }
             }

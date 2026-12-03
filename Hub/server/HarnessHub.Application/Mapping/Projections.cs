@@ -102,6 +102,7 @@ public static class Projections
         TaskId = message.TaskId,
         AuthorPrincipalId = message.AuthorPrincipalId,
         AuthorAgentId = message.AuthorAgentId,
+        AuthorKind = MessageOrigins.Of(message),
         AuthorName = authorName,
         AuthorConnectorName = message.AuthorConnectorName,
         Kind = message.Kind,
