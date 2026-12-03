@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -38,7 +39,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     private readonly Guid teamId;
     private readonly Action<SharedMcpView> saved;
     private SharedMcpView? basis;
-    private string name = "", description = "", transport = "http", url = "", command = "", argsText = "", bearer = "", headersText = "", envText = "";
+    private string name = "", description = "", transport = "http", url = "", command = "", argsText = "", bearer = "";
     private string? error, attempt;
     private string key = Guid.NewGuid().ToString("N"), initial;
     private bool busy, discard, allowClose;
@@ -54,7 +55,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         {
             name = basis.DisplayName; description = basis.Description ?? ""; transport = basis.Mcp.Transport; url = basis.Mcp.Url ?? "";
             command = basis.Mcp.Command ?? ""; argsText = JoinArgs(basis.Mcp.Args); bearer = basis.Mcp.BearerTokenEnv ?? "";
-            headersText = Lines(basis.Mcp.HeadersEnv); envText = Lines(basis.Mcp.Env);
+            LoadRows(HeaderRows, basis.Mcp.HeadersEnv); LoadRows(EnvRows, basis.Mcp.Env);
         }
         initial = Draft();
         SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => CanSave);
@@ -62,6 +63,10 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         KeepEditingCommand = new RelayCommand(() => ConfirmDiscard = false);
         SwitchToFormCommand = new RelayCommand(SwitchToForm, () => !busy);
         SwitchToJsonCommand = new RelayCommand(SwitchToJson, () => !busy);
+        AddHeaderCommand = new RelayCommand(() => AddRow(HeaderRows), () => !busy);
+        RemoveHeaderCommand = new RelayCommand(parameter => RemoveRow(HeaderRows, parameter), _ => !busy);
+        AddEnvCommand = new RelayCommand(() => AddRow(EnvRows), () => !busy);
+        RemoveEnvCommand = new RelayCommand(parameter => RemoveRow(EnvRows, parameter), _ => !busy);
     }
     public Guid? McpId => basis?.McpId;
     public Guid TeamId => teamId;
@@ -72,8 +77,10 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     public string Command { get => command; set { if (SetProperty(ref command, value)) Changed(); } }
     public string ArgsText { get => argsText; set { if (SetProperty(ref argsText, value)) Changed(); } }
     public string BearerTokenEnv { get => bearer; set { if (SetProperty(ref bearer, value)) Changed(); } }
-    public string HeadersText { get => headersText; set { if (SetProperty(ref headersText, value)) Changed(); } }
-    public string EnvText { get => envText; set { if (SetProperty(ref envText, value)) Changed(); } }
+    /// <summary>HTTP header name to receiver variable name; rows never hold credential values.</summary>
+    public ObservableCollection<MappingRow> HeaderRows { get; } = [];
+    /// <summary>Child environment variable name to receiver source variable name.</summary>
+    public ObservableCollection<MappingRow> EnvRows { get; } = [];
     public bool IsHttp { get => transport == "http"; set { if (value && !IsHttp) { transport = "http"; TransportChanged(); } } }
     public bool IsStdio { get => transport == "stdio"; set { if (value && !IsStdio) { transport = "stdio"; TransportChanged(); } } }
     public McpEditorMode EditorMode => mode;
@@ -133,6 +140,10 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     public ICommand KeepEditingCommand { get; }
     public ICommand SwitchToFormCommand { get; }
     public ICommand SwitchToJsonCommand { get; }
+    public ICommand AddHeaderCommand { get; }
+    public ICommand RemoveHeaderCommand { get; }
+    public ICommand AddEnvCommand { get; }
+    public ICommand RemoveEnvCommand { get; }
     public event Action? CloseRequested;
     public event Action? WindowClosed;
     /// <summary>Raised as a save leaves the UI; the page uses it to detect a concurrent refresh.</summary>
@@ -176,11 +187,13 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         DraftState draft;
         try
         {
+            // Switching is a draft operation: required fields are checked on save so an empty form
+            // can round-trip through JSON without being rejected as an unfinished definition.
             draft = ParseJson(JsonText);
-            _ = Validate(draft);
         }
         catch (JsonDraftException exception)
         {
+            JsonNotice = null;
             JsonError = exception.Message;
             JsonErrorLine = exception.Line;
             ReassertMode();
@@ -188,6 +201,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         }
         catch (FormatException exception)
         {
+            JsonNotice = null;
             JsonError = exception.Message;
             JsonErrorLine = GuessLine(exception);
             ReassertMode();
@@ -286,26 +300,32 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
                 throw new FieldFormatException(Loc.T("Settings.0136"), "url");
             var token = string.IsNullOrWhiteSpace(draft.BearerTokenEnv) ? null : draft.BearerTokenEnv.Trim();
             if (token is not null && !Variable(token)) throw new FieldFormatException(Loc.T("Settings.0137"), "bearer_token_env");
-            return new() { Transport = "http", Url = draft.Url.Trim(), BearerTokenEnv = token, HeadersEnv = Mappings(draft.HeadersText) };
+            return new() { Transport = "http", Url = draft.Url.Trim(), BearerTokenEnv = token, HeadersEnv = Mappings(draft.Headers, "headers_env") };
         }
         var program = string.IsNullOrWhiteSpace(draft.Command) ? null : draft.Command.Trim();
         if (program is not null && !(program.StartsWith('/') || program.StartsWith("\\\\", StringComparison.Ordinal) || program.Length >= 3 && char.IsLetter(program[0]) && program[1] == ':' && program[2] is '/' or '\\'))
             throw new FieldFormatException(Loc.F("Settings.0138", program), "command");
-        return new() { Transport = "stdio", Command = program, Args = SplitArgs(draft.ArgsText), Env = Mappings(draft.EnvText) };
+        return new() { Transport = "stdio", Command = program, Args = SplitArgs(draft.ArgsText), Env = Mappings(draft.Environment, "env") };
     }
-    private DraftState CaptureDraft() => new(name, description, transport, url, command, argsText, bearer, headersText, envText);
+    private DraftState CaptureDraft() => new(name, description, transport, url, command, argsText, bearer, Rows(HeaderRows), Rows(EnvRows));
     private void ApplyDraft(DraftState draft)
     {
         name = draft.Name; description = draft.Description; transport = draft.Transport; url = draft.Url; command = draft.Command;
-        argsText = draft.ArgsText; bearer = draft.BearerTokenEnv; headersText = draft.HeadersText; envText = draft.EnvText;
+        argsText = draft.ArgsText; bearer = draft.BearerTokenEnv;
+        ReplaceRows(HeaderRows, draft.Headers); ReplaceRows(EnvRows, draft.Environment);
         foreach (var property in new[]
         {
             nameof(Name), nameof(Description), nameof(Url), nameof(Command), nameof(ArgsText), nameof(BearerTokenEnv),
-            nameof(HeadersText), nameof(EnvText), nameof(IsHttp), nameof(IsStdio)
+            nameof(IsHttp), nameof(IsStdio)
         }) OnPropertyChanged(property);
         Changed();
     }
-    private string Draft() => JsonSerializer.Serialize(new { name, description, transport, url, command, argsText, bearer, headersText, envText });
+    private string Draft() => JsonSerializer.Serialize(new
+    {
+        name, description, transport, url, command, argsText, bearer,
+        headers = Rows(HeaderRows),
+        env = Rows(EnvRows)
+    });
     private DraftState ParseJson(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) throw new JsonDraftException(Loc.T("Settings.0139"), null);
@@ -334,15 +354,15 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         var environment = ReadMap(mcp, "env", "mcp.env", text);
         RejectCrossTransport(transport, url, command, arguments, bearer, headers, environment, text);
         return new DraftState(
-            RequiredString(root, "display_name", "display_name", text),
+            OptionalString(root, "display_name", "display_name", text),
             OptionalString(root, "description", "description", text),
             transport,
             url,
             command,
             JoinArgs(arguments),
             bearer,
-            Lines(headers),
-            Lines(environment));
+            headers,
+            environment);
     }
     private DraftState ParseWrapper(JsonElement root, JsonElement servers, string text)
     {
@@ -398,11 +418,11 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
             command,
             JoinArgs(arguments),
             bearer,
-            Lines(mergedHeaders),
-            Lines(environment));
+            mergedHeaders,
+            environment);
     }
     private static void RejectCrossTransport(string transport, string url, string command, IReadOnlyList<string> arguments,
-        string bearer, IReadOnlyDictionary<string, string> headers, IReadOnlyDictionary<string, string> environment, string text)
+        string bearer, IReadOnlyList<KeyValuePair<string, string>> headers, IReadOnlyList<KeyValuePair<string, string>> environment, string text)
     {
         if (transport == "http")
         {
@@ -440,15 +460,16 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         }
         return result;
     }
-    private static IReadOnlyDictionary<string, string> ReadMap(JsonElement element, string property, string field, string text)
+    private static IReadOnlyList<KeyValuePair<string, string>> ReadMap(JsonElement element, string property, string field, string text)
     {
-        if (!element.TryGetProperty(property, out var value)) return new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!element.TryGetProperty(property, out var value)) return [];
         if (value.ValueKind != JsonValueKind.Object)
             throw new JsonDraftException(Loc.F("Settings.0159", field), FindPropertyLine(text, property));
-        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        var result = new List<KeyValuePair<string, string>>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in value.EnumerateObject())
         {
-            if (item.Name.Length == 0 || item.Name.Contains('=') || item.Name.Any(char.IsControl))
+            if (item.Name.Length is < 1 or > 128 || item.Name.Contains('=') || item.Name.Any(char.IsControl) || !names.Add(item.Name))
                 throw new JsonDraftException(Loc.F("Settings.0160", field), FindPropertyLine(text, property));
             if (item.Value.ValueKind != JsonValueKind.String)
                 throw new JsonDraftException(Loc.F("Settings.0161", field), FindPropertyLine(text, property));
@@ -458,7 +479,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
                     ? Loc.T("Settings.0162")
                     : Loc.F("Settings.0163", field),
                     FindPropertyLine(text, property));
-            result[item.Name] = reference;
+            result.Add(new(item.Name, reference));
         }
         return result;
     }
@@ -558,7 +579,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         {
             mcp["url"] = draft.Url;
             if (!string.IsNullOrWhiteSpace(draft.BearerTokenEnv)) mcp["bearer_token_env"] = draft.BearerTokenEnv.Trim();
-            var headers = Mappings(draft.HeadersText);
+            var headers = Mappings(draft.Headers, "headers_env");
             if (headers.Count > 0) mcp["headers_env"] = ToJsonObject(headers);
         }
         else
@@ -567,7 +588,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
             var arguments = new JsonArray();
             foreach (var argument in SplitArgs(draft.ArgsText)) arguments.Add(argument);
             mcp["args"] = arguments;
-            var environment = Mappings(draft.EnvText);
+            var environment = Mappings(draft.Environment, "env");
             if (environment.Count > 0) mcp["env"] = ToJsonObject(environment);
         }
         root["mcp"] = mcp;
@@ -579,14 +600,21 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         foreach (var (key, value) in values) result[key] = value;
         return result;
     }
-    private static IReadOnlyDictionary<string, string> Mappings(string text)
+    /// <summary>
+    /// A row with both fields blank is a draft placeholder and is ignored. Any partly filled or
+    /// invalid row keeps the previous rule: a unique name plus a receiver variable name, never a
+    /// literal credential value.
+    /// </summary>
+    private static IReadOnlyDictionary<string, string> Mappings(IReadOnlyList<KeyValuePair<string, string>> rows, string field)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var line in text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Where(line => !string.IsNullOrWhiteSpace(line)))
+        foreach (var row in rows)
         {
-            var split = line.IndexOf('=');
-            if (split <= 0 || !Variable(line[(split + 1)..].Trim()) || !result.TryAdd(line[..split].Trim(), line[(split + 1)..].Trim()))
-                throw new FieldFormatException(Loc.T("Settings.0173"), "env");
+            var key = row.Key.Trim();
+            var value = row.Value.Trim();
+            if (key.Length == 0 && value.Length == 0) continue;
+            if (key.Length is < 1 or > 128 || key.Contains('=') || key.Any(char.IsControl) || !Variable(value) || !result.TryAdd(key, value))
+                throw new FieldFormatException(Loc.T("Settings.0173"), field);
         }
         return result;
     }
@@ -609,7 +637,28 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
         return values.Count > 0 && values[^1].Length == 0 ? text + "\n" : text;
     }
     private static bool Variable(string value) => Regex.IsMatch(value, "^[A-Za-z_][A-Za-z0-9_]{0,127}$", RegexOptions.CultureInvariant);
-    private static string Lines(IReadOnlyDictionary<string, string> values) => string.Join(Environment.NewLine, values.Select(item => $"{item.Key}={item.Value}"));
+    private static IReadOnlyList<KeyValuePair<string, string>> Rows(IEnumerable<MappingRow> rows) =>
+        rows.Where(row => row.Key.Length > 0 || row.Value.Length > 0)
+            .Select(row => new KeyValuePair<string, string>(row.Key, row.Value)).ToArray();
+    private void LoadRows(ObservableCollection<MappingRow> target, IReadOnlyDictionary<string, string> values)
+    {
+        foreach (var item in values) target.Add(new MappingRow(item.Key, item.Value, Changed));
+    }
+    private void ReplaceRows(ObservableCollection<MappingRow> target, IReadOnlyList<KeyValuePair<string, string>> rows)
+    {
+        target.Clear();
+        foreach (var item in rows) target.Add(new MappingRow(item.Key, item.Value, Changed));
+    }
+    private void AddRow(ObservableCollection<MappingRow> target)
+    {
+        target.Add(new MappingRow("", "", Changed));
+        Changed();
+    }
+    private void RemoveRow(ObservableCollection<MappingRow> target, object? parameter)
+    {
+        if (parameter is not MappingRow row || !target.Remove(row)) return;
+        Changed();
+    }
     private void ClearJsonMessages()
     {
         jsonError = null;
@@ -632,7 +681,8 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     }
 
     private sealed record DraftState(string Name, string Description, string Transport, string Url, string Command,
-        string ArgsText, string BearerTokenEnv, string HeadersText, string EnvText);
+        string ArgsText, string BearerTokenEnv, IReadOnlyList<KeyValuePair<string, string>> Headers,
+        IReadOnlyList<KeyValuePair<string, string>> Environment);
 
     private sealed class FieldFormatException(string message, string propertyName) : FormatException(message)
     {
@@ -642,5 +692,31 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     private sealed class JsonDraftException(string message, int? line) : Exception(message)
     {
         public int? Line { get; } = line;
+    }
+}
+
+/// <summary>One editable name/receiver-variable row in the shared-MCP form.</summary>
+public sealed class MappingRow : ObservableObject
+{
+    private readonly Action changed;
+    private string key, value;
+
+    public MappingRow(string key, string value, Action changed)
+    {
+        this.key = key;
+        this.value = value;
+        this.changed = changed;
+    }
+
+    public string Key
+    {
+        get => key;
+        set { if (SetProperty(ref key, value ?? string.Empty)) changed(); }
+    }
+
+    public string Value
+    {
+        get => value;
+        set { if (SetProperty(ref this.value, value ?? string.Empty)) changed(); }
     }
 }
