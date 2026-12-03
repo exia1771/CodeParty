@@ -481,9 +481,10 @@ public sealed class BrowserPreviewInteractiveTests(ServerTestFixture fixture) : 
             _ = await ReceiveBinaryWsAsync(desktop);
 
             await SendTextWsAsync(desktop, """{"type":"control","action":"acquire"}""");
-            using var rejected = JsonDocument.Parse(await ReceiveTextWsAsync(desktop));
-            Assert.Equal("control_rejected", rejected.RootElement.GetProperty("type").GetString());
+            using var rejected = await ReceiveControlMatchingAsync(desktop, root => root.GetProperty("type").GetString() == "control_rejected");
             Assert.Equal("unsupported_capability", rejected.RootElement.GetProperty("reason").GetString());
+            await desktop.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
+            await legacyReceiver.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
         }
 
         // Now attach interactive receiver with control-v1.
@@ -492,89 +493,200 @@ public sealed class BrowserPreviewInteractiveTests(ServerTestFixture fixture) : 
             [BrowserPreviewStreamProtocol.CapabilityFrameStreamV1, BrowserPreviewStreamProtocol.CapabilitySettingsV1,
              BrowserPreviewStreamProtocol.CapabilityControlV1, BrowserPreviewStreamProtocol.CapabilityQualityOriginalV1]);
         using var welcome = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+        Assert.Equal("welcome", welcome.RootElement.GetProperty("type").GetString());
+        Assert.Equal(0, welcome.RootElement.GetProperty("viewer_count").GetInt32());
         Assert.Equal("agent", welcome.RootElement.GetProperty("control").GetProperty("controller").GetString());
 
         using var desktop1 = await ConnectDesktopStreamAsync(route, preview.PreviewId, includeInteractive: true);
-        _ = await ReceiveTextWsAsync(receiverWs); // viewers=1
-        using var init1 = JsonDocument.Parse(await ReceiveTextWsAsync(desktop1));
+        using (var rxV1 = await ReceiveControlMatchingAsync(receiverWs, root =>
+            root.GetProperty("type").GetString() == "viewers" &&
+            root.GetProperty("count").GetInt32() == 1))
+        {
+            Assert.Equal(1, rxV1.RootElement.GetProperty("count").GetInt32());
+        }
+        using var init1 = await ReceiveControlMatchingAsync(desktop1, root => root.GetProperty("type").GetString() == "state");
         Assert.Equal("agent", init1.RootElement.GetProperty("stream").GetProperty("control").GetProperty("controller").GetString());
         Assert.False(init1.RootElement.GetProperty("stream").GetProperty("control").GetProperty("owned_by_self").GetBoolean());
-        _ = await ReceiveBinaryWsAsync(desktop1);
+        _ = await ReceiveNextBinaryAsync(desktop1);
 
         using var desktop2 = await ConnectDesktopStreamAsync(route, preview.PreviewId, includeInteractive: true);
-        _ = await ReceiveTextWsAsync(receiverWs); // viewers=2
-        _ = await ReceiveTextWsAsync(desktop2); // state
-        _ = await ReceiveBinaryWsAsync(desktop2);
-        _ = await ReceiveTextWsAsync(desktop1); // viewer_count=2
+        using (var rxV2 = await ReceiveControlMatchingAsync(receiverWs, root =>
+            root.GetProperty("type").GetString() == "viewers" &&
+            root.GetProperty("count").GetInt32() == 2))
+        {
+            Assert.Equal(2, rxV2.RootElement.GetProperty("count").GetInt32());
+        }
+        _ = await ReceiveControlMatchingAsync(desktop2, root => root.GetProperty("type").GetString() == "state");
+        _ = await ReceiveNextBinaryAsync(desktop2);
+        using (var d1V2 = await ReceiveControlMatchingAsync(desktop1, root =>
+            root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("viewer_count").GetInt32() == 2))
+        {
+            Assert.Equal(2, d1V2.RootElement.GetProperty("stream").GetProperty("viewer_count").GetInt32());
+        }
 
         // Desktop 1 acquires control -> revision 1.
         await SendTextWsAsync(desktop1, """{"type":"control","action":"acquire"}""");
-        using var rxCtrl1 = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
-        Assert.Equal("control", rxCtrl1.RootElement.GetProperty("type").GetString());
+        using var rxCtrl1 = await ReceiveControlMatchingAsync(receiverWs, root =>
+            root.GetProperty("type").GetString() == "control" &&
+            root.GetProperty("revision").GetInt32() == 1);
         Assert.Equal("user", rxCtrl1.RootElement.GetProperty("controller").GetString());
-        Assert.Equal(1, rxCtrl1.RootElement.GetProperty("revision").GetInt32());
+        Assert.Equal("user_takeover", rxCtrl1.RootElement.GetProperty("reason").GetString());
 
-        using var d1Acquire = JsonDocument.Parse(await ReceiveTextWsAsync(desktop1));
-        using var d2Acquire = JsonDocument.Parse(await ReceiveTextWsAsync(desktop2));
+        using var d1Acquire = await ReceiveControlMatchingAsync(desktop1, root =>
+            root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("revision").GetInt32() == 1);
+        using var d2Acquire = await ReceiveControlMatchingAsync(desktop2, root =>
+            root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("revision").GetInt32() == 1);
         Assert.True(d1Acquire.RootElement.GetProperty("stream").GetProperty("control").GetProperty("owned_by_self").GetBoolean());
         Assert.False(d2Acquire.RootElement.GetProperty("stream").GetProperty("control").GetProperty("owned_by_self").GetBoolean());
         Assert.Equal("agent", d1Acquire.RootElement.GetProperty("stream").GetProperty("control").GetProperty("applied_controller").GetString());
 
         // Desktop 2 trying to acquire while desktop 1 owns control is rejected.
         await SendTextWsAsync(desktop2, """{"type":"control","action":"acquire"}""");
-        using var d2Conflict = JsonDocument.Parse(await ReceiveTextWsAsync(desktop2));
-        Assert.Equal("control_rejected", d2Conflict.RootElement.GetProperty("type").GetString());
+        using var d2Conflict = await ReceiveControlMatchingAsync(desktop2, root => root.GetProperty("type").GetString() == "control_rejected");
         Assert.Equal("already_controlled", d2Conflict.RootElement.GetProperty("reason").GetString());
 
         // Receiver confirms takeover via control_state.
         await SendTextWsAsync(receiverWs, """{"type":"control_state","controller":"user","revision":1,"applied":true,"reason":"paused_agent"}""");
-        using var d1Applied = JsonDocument.Parse(await ReceiveTextWsAsync(desktop1));
-        using var d2Applied = JsonDocument.Parse(await ReceiveTextWsAsync(desktop2));
+        using var d1Applied = await ReceiveControlMatchingAsync(desktop1, root =>
+            root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("applied_revision").GetInt32() == 1);
+        using var d2Applied = await ReceiveControlMatchingAsync(desktop2, root =>
+            root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("applied_revision").GetInt32() == 1);
         Assert.Equal("user", d1Applied.RootElement.GetProperty("stream").GetProperty("control").GetProperty("applied_controller").GetString());
         Assert.Equal(1, d1Applied.RootElement.GetProperty("stream").GetProperty("control").GetProperty("applied_revision").GetInt32());
         Assert.Equal("user", d2Applied.RootElement.GetProperty("stream").GetProperty("control").GetProperty("applied_controller").GetString());
 
         // Desktop 1 explicitly hands back control -> revision 2.
         await SendTextWsAsync(desktop1, """{"type":"control","action":"release"}""");
-        using var rxCtrl2 = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+        using var rxCtrl2 = await ReceiveControlMatchingAsync(receiverWs, root =>
+            root.GetProperty("type").GetString() == "control" &&
+            root.GetProperty("revision").GetInt32() == 2);
         Assert.Equal("agent", rxCtrl2.RootElement.GetProperty("controller").GetString());
         Assert.Equal(2, rxCtrl2.RootElement.GetProperty("revision").GetInt32());
-        _ = await ReceiveTextWsAsync(desktop1);
-        _ = await ReceiveTextWsAsync(desktop2);
+        using (var d1Rel = await ReceiveControlMatchingAsync(desktop1, root =>
+            root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("revision").GetInt32() == 2))
+        {
+            Assert.False(d1Rel.RootElement.GetProperty("stream").GetProperty("control").GetProperty("owned_by_self").GetBoolean());
+        }
+        _ = await ReceiveControlMatchingAsync(desktop2, root =>
+            root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("revision").GetInt32() == 2);
         await SendTextWsAsync(receiverWs, """{"type":"control_state","controller":"agent","revision":2,"applied":true,"reason":"resumed_agent"}""");
-        _ = await ReceiveTextWsAsync(desktop1);
-        _ = await ReceiveTextWsAsync(desktop2);
+        using (var d1RelApp = await ReceiveControlMatchingAsync(desktop1, root =>
+            root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("applied_revision").GetInt32() == 2))
+        {
+            Assert.Equal("agent", d1RelApp.RootElement.GetProperty("stream").GetProperty("control").GetProperty("applied_controller").GetString());
+        }
+        _ = await ReceiveControlMatchingAsync(desktop2, root =>
+            root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("applied_revision").GetInt32() == 2);
 
-        // Desktop 2 acquires control (revision 3) then abruptly disconnects -> Hub auto-releases to agent (revision 4).
+        // Desktop 2 acquires control (revision 3) then disconnects -> Hub auto-releases to agent (revision 4).
         await SendTextWsAsync(desktop2, """{"type":"control","action":"acquire"}""");
-        using var rxCtrl3 = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+        using var rxCtrl3 = await ReceiveControlMatchingAsync(receiverWs, root =>
+            root.GetProperty("type").GetString() == "control" &&
+            root.GetProperty("revision").GetInt32() == 3);
+        Assert.Equal("user", rxCtrl3.RootElement.GetProperty("controller").GetString());
         Assert.Equal(3, rxCtrl3.RootElement.GetProperty("revision").GetInt32());
-        _ = await ReceiveTextWsAsync(desktop1);
-        _ = await ReceiveTextWsAsync(desktop2);
+        _ = await ReceiveControlMatchingAsync(desktop1, root =>
+            root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("revision").GetInt32() == 3);
+        using (var d2Acq = await ReceiveControlMatchingAsync(desktop2, root =>
+            root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("revision").GetInt32() == 3))
+        {
+            Assert.True(d2Acq.RootElement.GetProperty("stream").GetProperty("control").GetProperty("owned_by_self").GetBoolean());
+        }
 
         await desktop2.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
-        using var rxAutoRelease = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
-        Assert.Equal("control", rxAutoRelease.RootElement.GetProperty("type").GetString());
+        using var rxAutoRelease = await ReceiveControlMatchingAsync(receiverWs, root =>
+            root.GetProperty("type").GetString() == "control" &&
+            root.GetProperty("revision").GetInt32() == 4);
         Assert.Equal("agent", rxAutoRelease.RootElement.GetProperty("controller").GetString());
         Assert.Equal(4, rxAutoRelease.RootElement.GetProperty("revision").GetInt32());
         Assert.Equal("subscriber_disconnected", rxAutoRelease.RootElement.GetProperty("reason").GetString());
-        // Drain viewer count / state updates on desktop1 and receiver.
+        using (var rxViewersDown = await ReceiveControlMatchingAsync(receiverWs, root =>
+            root.GetProperty("type").GetString() == "viewers" &&
+            root.GetProperty("count").GetInt32() == 1))
+        {
+            Assert.Equal(1, rxViewersDown.RootElement.GetProperty("count").GetInt32());
+        }
+        // Verify desktop1 receives the updated control & viewer count state.
         using var d1AfterDisconnect = await ReceiveControlMatchingAsync(desktop1, root =>
             root.GetProperty("type").GetString() == "state" &&
             root.GetProperty("stream").GetProperty("control").GetProperty("controller").GetString() == "agent" &&
             root.GetProperty("stream").GetProperty("control").GetProperty("revision").GetInt32() == 4);
         Assert.Equal("subscriber_disconnected", d1AfterDisconnect.RootElement.GetProperty("stream").GetProperty("control").GetProperty("reason").GetString());
+        Assert.Equal(1, d1AfterDisconnect.RootElement.GetProperty("stream").GetProperty("viewer_count").GetInt32());
 
         // Publisher disconnect also releases user control cleanly.
         await SendTextWsAsync(desktop1, """{"type":"control","action":"acquire"}""");
-        _ = await ReceiveTextWsAsync(receiverWs); // control rev 5
-        _ = await ReceiveTextWsAsync(desktop1); // state rev 5
+        using var rxCtrl5 = await ReceiveControlMatchingAsync(receiverWs, root =>
+            root.GetProperty("type").GetString() == "control" &&
+            root.GetProperty("revision").GetInt32() == 5);
+        Assert.Equal("user", rxCtrl5.RootElement.GetProperty("controller").GetString());
+        using var d1Rev5 = await ReceiveControlMatchingAsync(desktop1, root =>
+            root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("revision").GetInt32() == 5);
+        Assert.True(d1Rev5.RootElement.GetProperty("stream").GetProperty("control").GetProperty("owned_by_self").GetBoolean());
         await receiverWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "gone", CancellationToken.None);
         using var d1PubGone = await ReceiveControlMatchingAsync(desktop1, root =>
             root.GetProperty("type").GetString() == "state" &&
             root.GetProperty("stream").GetProperty("control").GetProperty("controller").GetString() == "agent" &&
             root.GetProperty("stream").GetProperty("control").GetProperty("reason").GetString() == "publisher_disconnected");
         Assert.Equal("agent", d1PubGone.RootElement.GetProperty("stream").GetProperty("control").GetProperty("applied_controller").GetString());
+        Assert.Equal(6, d1PubGone.RootElement.GetProperty("stream").GetProperty("control").GetProperty("revision").GetInt32());
+        Assert.False(d1PubGone.RootElement.GetProperty("stream").GetProperty("connected").GetBoolean());
+        await desktop1.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task Clean_close_settles_control_release_and_detach_before_close_handshake_returns()
+    {
+        using var route = await RouteAsync();
+        var preview = OpenExternal(route, "https://login.example.com/settle");
+        Assert.True((await ReportAsync(route, preview)).Accepted);
+
+        using var receiverWs = await ConnectReceiverStreamAsync(route);
+        await SendHelloAsync(receiverWs, route, preview.PreviewId,
+            [BrowserPreviewStreamProtocol.CapabilityFrameStreamV1, BrowserPreviewStreamProtocol.CapabilitySettingsV1,
+             BrowserPreviewStreamProtocol.CapabilityControlV1, BrowserPreviewStreamProtocol.CapabilityQualityOriginalV1]);
+        _ = await ReceiveControlMatchingAsync(receiverWs, root => root.GetProperty("type").GetString() == "welcome");
+
+        using var desktop1 = await ConnectDesktopStreamAsync(route, preview.PreviewId, includeInteractive: true);
+        _ = await ReceiveControlMatchingAsync(receiverWs, root => root.GetProperty("type").GetString() == "viewers" && root.GetProperty("count").GetInt32() == 1);
+        _ = await ReceiveControlMatchingAsync(desktop1, root => root.GetProperty("type").GetString() == "state");
+
+        await SendTextWsAsync(desktop1, """{"type":"control","action":"acquire"}""");
+        _ = await ReceiveControlMatchingAsync(receiverWs, root => root.GetProperty("type").GetString() == "control" && root.GetProperty("revision").GetInt32() == 1);
+        _ = await ReceiveControlMatchingAsync(desktop1, root => root.GetProperty("type").GetString() == "state" && root.GetProperty("stream").GetProperty("control").GetProperty("revision").GetInt32() == 1);
+
+        // Immediately after desktop1 CloseAsync completes, a new subscriber can acquire control (no already_controlled race).
+        await desktop1.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+
+        using var desktop2 = await ConnectDesktopStreamAsync(route, preview.PreviewId, includeInteractive: true);
+        using var d2Init = await ReceiveControlMatchingAsync(desktop2, root => root.GetProperty("type").GetString() == "state");
+        Assert.Equal("agent", d2Init.RootElement.GetProperty("stream").GetProperty("control").GetProperty("controller").GetString());
+        Assert.Equal(2, d2Init.RootElement.GetProperty("stream").GetProperty("control").GetProperty("revision").GetInt32());
+        Assert.Equal("subscriber_disconnected", d2Init.RootElement.GetProperty("stream").GetProperty("control").GetProperty("reason").GetString());
+
+        await SendTextWsAsync(desktop2, """{"type":"control","action":"acquire"}""");
+        using var rxCtrl3 = await ReceiveControlMatchingAsync(receiverWs, root => root.GetProperty("type").GetString() == "control" && root.GetProperty("revision").GetInt32() == 3);
+        Assert.Equal("user", rxCtrl3.RootElement.GetProperty("controller").GetString());
+        _ = await ReceiveControlMatchingAsync(desktop2, root => root.GetProperty("type").GetString() == "state" && root.GetProperty("stream").GetProperty("control").GetProperty("revision").GetInt32() == 3);
+
+        // Immediately after receiver CloseAsync completes, publisher is detached and control is returned to agent.
+        await receiverWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+        var currentPreview = Assert.Single(await Admin.ListBrowserPreviewsAsync(route.ProjectId, route.BranchId));
+        Assert.False(currentPreview.StreamConnected);
+
+        await desktop2.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
     }
 
     [Fact]

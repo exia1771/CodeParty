@@ -130,6 +130,7 @@ internal static class BrowserPreviewWebSockets
             {
                 sessionCts.Cancel();
                 await Task.WhenAll(IgnoreCancelAsync(sendTask), IgnoreCancelAsync(recheckTask));
+                if (publisher is not null) previews.DetachPublisher(publisher);
             }
 
             if (publisher.ReplacedToken.IsCancellationRequested && socket.State == WebSocketState.Open)
@@ -215,6 +216,7 @@ internal static class BrowserPreviewWebSockets
             {
                 sessionCts.Cancel();
                 await Task.WhenAll(IgnoreCancelAsync(sendTask), IgnoreCancelAsync(recheckTask));
+                previews.UnsubscribeDesktop(subscription);
             }
 
             if (socket.State == WebSocketState.CloseReceived)
