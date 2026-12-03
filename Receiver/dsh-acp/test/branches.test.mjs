@@ -52,7 +52,19 @@ const allocateSession = () => {
     return id;
   } finally { closeSync(fd); unlinkSync(lock); }
 };
-const control = () => existsSync(process.env.SYNTHETIC_CONTROL) ? JSON.parse(readFileSync(process.env.SYNTHETIC_CONTROL, 'utf8')) : {};
+// Windows can briefly deny a reader while the test replaces control.json.
+// Retry only those transient sharing errors; the file itself is replaced atomically.
+const readControl = () => {
+  for (let attempt = 0; ; attempt++) {
+    try { return JSON.parse(readFileSync(process.env.SYNTHETIC_CONTROL, 'utf8')); }
+    catch (error) {
+      if (error?.code === 'ENOENT') return {};
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code) || attempt >= 20) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * (attempt + 1));
+    }
+  }
+};
+const control = () => existsSync(process.env.SYNTHETIC_CONTROL) ? readControl() : {};
 const modeAgents = new Map();
 const sessionServers = new Map();
 const nativeEvents = new Map();
@@ -445,11 +457,31 @@ async function setup(t, { branches = true, routeOverrides = false, models = fals
     poll: { inboxMs: 20, discoveryMs: discoveryMs ?? (fastIntents ? 60000 : 30), backoffMs: [1], promptTimeoutMs: 2000, permissionTimeoutMs: 2000 } };
   let connector = await createConnector({ config, store: await Store.open(config.stateDir), hub, log });
   t.after(async () => { await connector.stop(); await rm(dir, { recursive: true, force: true }); });
+  let controlRevision = 0;
+  // Windows may briefly report a sharing violation when the synthetic agent is
+  // reading control.json while the test replaces it. Keep the target atomic and
+  // retry only those transient replacement errors, bounded as harness-updates
+  // does for its private state files.
+  const writeControl = async value => {
+    const temporary = `${controlFile}.${process.pid}.${++controlRevision}.tmp`;
+    await writeFile(temporary, JSON.stringify(value));
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try { await rename(temporary, controlFile); return; }
+        catch (error) {
+          if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code) || attempt >= 20) throw error;
+          await new Promise(resolve => setTimeout(resolve, 10 * (attempt + 1)));
+        }
+      }
+    } finally {
+      await rm(temporary, { force: true }).catch(() => {});
+    }
+  };
   const f = { dir, work, second, hub, config,
     get connector() { return connector; },
     get store() { return connector.store; },
     frames: async () => (await readFile(trace, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse),
-    control: async value => { await writeFile(controlFile+'.tmp', JSON.stringify(value)); await rename(controlFile+'.tmp',controlFile); },
+    control: writeControl,
     forgetNativeSessions: () => writeFile(sessionsFile, JSON.stringify({ next: 100, known: [] })),
     report: generation => until(() => f.hub.reports.at(-1)?.workspace?.generation === generation).then(() => f.hub.reports.at(-1)),
     async restart(rewriteBinding = null) {
