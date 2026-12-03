@@ -177,7 +177,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
                 _ = RefreshAsync();
                 onApplied?.Invoke();
             },
-            requireBranchWorkspaceConfirmation);
+            requireBranchWorkspaceConfirmation,
+            member.DefaultConnectorId);
     }
 
     internal bool CanConfigureBrowserSites(MemberViewModel? member = null) =>

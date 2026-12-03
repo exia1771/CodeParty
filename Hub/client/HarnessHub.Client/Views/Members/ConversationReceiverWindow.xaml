@@ -55,6 +55,10 @@
                                           ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected}" DisplayMemberPath="Label"
                                           MaxDropDownHeight="300" AutomationProperties.Name="{loc:T Member.0486}"
                                           IsEnabled="{Binding CanEdit}" />
+                                <Button x:Name="UseDefaultReceiverButton" Style="{StaticResource CardSecondaryButton}"
+                                        Content="{loc:T Member.UseDefaultReceiver}" Command="{Binding UseDefaultReceiverCommand}"
+                                        HorizontalAlignment="Left" Padding="10,4" MinHeight="26" FontSize="11.5" Margin="0,8,0,0"
+                                        Visibility="{Binding CanUseDefaultReceiver, Converter={StaticResource VisibleWhen}}" />
 
                                 <StackPanel x:Name="WorkspaceSectionPanel" Margin="0,12,0,0"
                                             Visibility="{Binding ShowsWorkspaceSection, Converter={StaticResource VisibleWhen}}">

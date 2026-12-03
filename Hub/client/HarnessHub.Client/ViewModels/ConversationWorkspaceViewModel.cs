@@ -153,7 +153,11 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
         get => error;
         private set
         {
-            if (SetProperty(ref error, value)) OnPropertyChanged(nameof(FeedbackText));
+            if (SetProperty(ref error, value))
+            {
+                OnPropertyChanged(nameof(FeedbackText));
+                OnPropertyChanged(nameof(ActionableFeedbackText));
+            }
         }
     }
 
@@ -507,6 +511,36 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
             ? row.StateText
             : StatusText);
 
+    /// <summary>
+    /// Transient session-operation progress or actionable failure shown in composer/overflow notices once a restart
+    /// or retry is triggered. Steady-state readiness collapses instead of sticking above the composer, while
+    /// <see cref="FeedbackText"/> and <see cref="StatusText"/> preserve true member/session state.
+    /// </summary>
+    public string? ActionableFeedbackText
+    {
+        get
+        {
+            if (Error is not null) return null;
+            if (IsBusy && busyIsRetryResume)
+                return Loc.F("Work.0022", SelectedMember?.Name ?? Loc.T("Ui.0046"));
+
+            if (SelectedMember is not { } member) return null;
+
+            if (feedbackBranch is { } branch
+                && conversation?.Branches?.Members.FirstOrDefault(item => item.MembershipId == member.MembershipId) is { } row
+                && row.BranchId == branch)
+            {
+                return row.Phase is Branches.BranchMemberPhase.Pending or Branches.BranchMemberPhase.Failed
+                    ? row.StateText
+                    : null;
+            }
+
+            return member.Workspace?.State is "pending" or "failed"
+                ? member.StatusText
+                : null;
+        }
+    }
+
     private Guid? feedbackBranch;
     private ConversationBranchesViewModel? feedbackSource;
 
@@ -521,9 +555,14 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
             if (source is not null) source.SessionStateChanged += OnBranchSessionsChanged;
         }
         OnPropertyChanged(nameof(FeedbackText));
+        OnPropertyChanged(nameof(ActionableFeedbackText));
     }
 
-    private void OnBranchSessionsChanged() => OnPropertyChanged(nameof(FeedbackText));
+    private void OnBranchSessionsChanged()
+    {
+        OnPropertyChanged(nameof(FeedbackText));
+        OnPropertyChanged(nameof(ActionableFeedbackText));
+    }
 
     private async Task RequestAsync(bool change, string? path = null, bool serviceDecides = false, bool resumeBranchSession = false)
     {
@@ -558,6 +597,7 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
         IsBusy = true;
         Error = null;
         OnPropertyChanged(nameof(FeedbackText));
+        OnPropertyChanged(nameof(ActionableFeedbackText));
         var branchRow = target.BranchId is not null
             ? conversation?.Branches?.Members.FirstOrDefault(item => item.MembershipId == member.MembershipId)
             : null;
@@ -601,6 +641,7 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
             busyIsRetryResume = false;
             IsBusy = false;
             OnPropertyChanged(nameof(FeedbackText));
+            OnPropertyChanged(nameof(ActionableFeedbackText));
         }
     }
 
@@ -611,6 +652,7 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
         RefreshFolderSelection();
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(FeedbackText));
+        OnPropertyChanged(nameof(ActionableFeedbackText));
         OnPropertyChanged(nameof(ActionHint));
         OnPropertyChanged(nameof(CanChangeFolder));
         CommandManager.InvalidateRequerySuggested();

@@ -194,6 +194,17 @@ public partial class OverviewPanel : UserControl
         // Preserve TextBox selection and Ctrl+C; an ordinary drag never opens the folder.
     }
 
+    private void OnFolderStatusBadgeClick(object sender, MouseButtonEventArgs args)
+    {
+        if (args.ChangedButton == MouseButton.Left
+            && sender is FrameworkElement { Tag: GroupViewModel { Resources: { TreeError: not null, RefreshTreeCommand: var refresh } } }
+            && refresh.CanExecute(null))
+        {
+            refresh.Execute(null);
+            args.Handled = true;
+        }
+    }
+
     private async void OnChooseFolder(object sender, RoutedEventArgs args)
     {
         // Main window or pop-out (2026-11-06): both hosts expose the shown group.

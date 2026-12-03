@@ -37,6 +37,7 @@ public sealed class MemberViewModel : ObservableObject
     private bool? hasActiveRuns;
     private ConnectionStatus? connection;
     private bool showThoughts = true;
+    private Guid? defaultConnectorId;
     private ReceiverStatusViewModel? chatRuntimeSource;
     private ChatRuntimeViewModel? chatRuntime;
     private ReceiverHistoricalRuntime? historicalRuntime;
@@ -477,6 +478,22 @@ public sealed class MemberViewModel : ObservableObject
         {
             showThoughts = value;
             OnPropertyChanged(nameof(ShowThoughts));
+        }
+    }
+
+    /// <summary>The friend's default receiver connector id, when configured.</summary>
+    public Guid? DefaultConnectorId
+    {
+        get => defaultConnectorId;
+        init => defaultConnectorId = value;
+    }
+
+    public void SetDefaultConnectorId(Guid? value)
+    {
+        if (defaultConnectorId != value)
+        {
+            defaultConnectorId = value;
+            OnPropertyChanged(nameof(DefaultConnectorId));
         }
     }
 

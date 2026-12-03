@@ -35,6 +35,12 @@ public interface IChatHost
     /// <summary>Opens All Settings positioned on website accounts, optionally focusing a site origin or account display label.</summary>
     void OpenWebsiteSettings(string? siteOrigin = null, string? accountLabel = null) { }
 
+    /// <summary>True when the host can delete the global friend represented by <paramref name="member"/>.</summary>
+    bool CanDeleteFriend(Members.MemberViewModel? member) => false;
+
+    /// <summary>Starts the existing global friend delete confirmation flow for <paramref name="member"/>.</summary>
+    void RequestDeleteFriend(Members.MemberViewModel member) { }
+
     /// <summary>Hide all when any tile is visible; otherwise show all, without changing chat width.</summary>
     void ToggleTiles() { }
 }

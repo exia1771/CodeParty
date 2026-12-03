@@ -11,6 +11,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
@@ -47,6 +48,7 @@ internal static class FriendReceiversChecks
         CheckWorkspaceFailureRecoveryScopeGuards();
         CheckUnifiedWorkspaceRecoveryPillMemberListAndFallback();
         CheckEditFriendDialogIntegration();
+        CheckDefaultReceiverAndDeleteReceiver();
         Console.WriteLine("PASS: pairing token window, receiver profiles, resizable dialogs, rail preservation, create-group per-row directories, remote directory picker and locked receiver read-only view");
     }
 
@@ -2741,6 +2743,123 @@ internal static class FriendReceiversChecks
         }
     }
 
+    private static void CheckDefaultReceiverAndDeleteReceiver()
+    {
+        using var f = new Fixture();
+        var c1 = f.AddExisting(f.Agent, "日常接收端", @"D:\Work\C1", isOnline: true, harnessName: "Codex");
+        var c2 = f.AddExisting(f.Agent, "备用高速端", @"D:\Work\C2", isOnline: true, harnessName: "Claude");
+        var pendingId = f.AddExisting(f.Agent, null, null, isOnline: false, receiverPending: true);
+        f.AgentVersion = 3;
+        f.AgentDefaultConnectorId = c1;
+
+        var modelSettings = new FriendModelSettingsViewModel(f.Gateway);
+        f.Model.OnAgentUpdated = updated =>
+        {
+            modelSettings.SetDefaultConnectorId(updated.DefaultConnectorId, selectIfPresent: updated.DefaultConnectorId is not null);
+            return Task.CompletedTask;
+        };
+
+        Wait(f.Model.OpenAsync(f.Agent, f.Team, "配置好友", c1));
+        Wait(modelSettings.OpenAsync(f.Agent, f.Team, c1));
+        Until(() => modelSettings.SelectedConnector?.ConnectorId == c1 && !modelSettings.IsLoading);
+
+        var originalChoice = AppLocalization.Current.Choice;
+        var previousPresent = ConfirmWindow.Present;
+        try
+        {
+            AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+            var panel = new FriendReceiversPanel { DataContext = f.Model };
+            var window = new Window { Content = panel, Width = 420, Height = 560, ShowActivated = false, ShowInTaskbar = false };
+            window.Show();
+            try
+            {
+                Drain();
+                var list = (ItemsControl)panel.FindName("ReceiversList");
+                Assert(f.Model.Receivers[0].ConnectorId == c1 && f.Model.Receivers[0].IsDefault
+                    && !f.Model.Receivers.Single(r => r.ConnectorId == pendingId).CanSetDefault,
+                    "default receiver was not sorted first or pending receiver was marked SetDefault-able");
+
+                // Apply c2 as default receiver -> updates Agent, FriendReceivers, and FriendModelSettings immediately.
+                var row2 = f.Model.Receivers.Single(r => r.ConnectorId == c2);
+                Assert(f.Model.SetDefaultCommand.CanExecute(row2), "SetDefaultCommand disabled on eligible receiver");
+                f.Model.SetDefaultCommand.Execute(row2);
+                Until(() => !f.Model.IsBusy && f.AgentDefaultConnectorId == c2 && modelSettings.SelectedConnector?.ConnectorId == c2);
+                Drain();
+                Assert(f.Model.Receivers[0].ConnectorId == c2 && f.Model.Receivers[0].IsDefault
+                    && f.Model.Status.Contains("已将「备用高速端」设为默认接收端", StringComparison.Ordinal),
+                    $"applying default receiver did not sync UI/status: {f.Model.Status}");
+
+                // Delete receiver: Cancel keeps c2; Confirm revokes c2, clears default, removes row, and syncs EN wording cleanly.
+                ConfirmWindow.Present = confirm =>
+                {
+                    Assert(confirm.Model.Title.Contains("备用高速端", StringComparison.Ordinal)
+                        && confirm.Model.Message.Contains("默认接收端", StringComparison.Ordinal),
+                        "delete receiver confirmation did not warn about default receiver");
+                    return false;
+                };
+                f.Model.DeleteReceiverCommand.Execute(f.Model.Receivers[0]);
+                Drain();
+                Assert(f.RevokeCalls.Count == 0 && f.Model.Receivers.Any(r => r.ConnectorId == c2),
+                    "cancelling delete receiver revoked the connector anyway");
+
+                ConfirmWindow.Present = confirm =>
+                {
+                    confirm.Model.SubmitCommand.Execute(null);
+                    Until(() => !confirm.Model.IsBusy);
+                    return true;
+                };
+                f.Model.DeleteReceiverCommand.Execute(f.Model.Receivers[0]);
+                Until(() => !f.Model.IsBusy && f.RevokeCalls.Count == 1 && !f.Model.Receivers.Any(r => r.ConnectorId == c2));
+                Drain();
+                Assert(f.AgentDefaultConnectorId is null && f.Model.DefaultConnectorId is null
+                    && !f.Model.Receivers.Any(r => r.ConnectorId == c2),
+                    "confirming delete receiver did not revoke connector or clear default setting");
+
+                AppLocalization.Current.Apply(LanguageChoice.EnUs);
+                Drain();
+                Assert(list.IsVisible, "ReceiversList hidden after switching to English");
+            }
+            finally
+            {
+                window.Close();
+                Drain();
+            }
+
+            // ConversationReceiverWindow marks default receiver and provides "使用默认接收端" one-click pick.
+            AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+            var projectId = Guid.NewGuid();
+            var membershipId = Guid.NewGuid();
+            var c3 = f.AddExisting(f.Agent, "会话端一", @"D:\Work\C3", isOnline: true);
+            var c4 = f.AddExisting(f.Agent, "会话默认端", @"D:\Work\C4", isOnline: true);
+            f.GetConversationReceiverHandler = (_, mId, _) => new ConversationReceiverView
+            {
+                MembershipId = mId, Revision = 1, Automatic = false, ConnectorId = c3, Connectors = f.Connectors.Where(x => x.AgentId == f.Agent).ToArray()
+            };
+            using var picker = new ConversationReceiverPickerViewModel(f.Gateway, projectId, membershipId, null, "群 · 好友",
+                () => true, defaultConnectorId: c4);
+            var pickerWin = new ConversationReceiverWindow(null, picker) { ShowActivated = false };
+            pickerWin.Show();
+            try
+            {
+                Until(() => !picker.IsBusy && picker.Choices.Count > 1);
+                var useDefaultBtn = (Button)pickerWin.FindName("UseDefaultReceiverButton");
+                Assert(useDefaultBtn.IsVisible && picker.Choices.Any(ch => ch.ConnectorId == c4 && ch.Label.Contains("默认", StringComparison.Ordinal)),
+                    "ConversationReceiverWindow did not show default badge or UseDefaultReceiver button");
+                useDefaultBtn.Command!.Execute(null);
+                Drain();
+                Assert(picker.Selected?.ConnectorId == c4 && !useDefaultBtn.IsVisible,
+                    "UseDefaultReceiverButton did not select the friend's default receiver");
+            }
+            finally { pickerWin.Close(); }
+        }
+        finally
+        {
+            ConfirmWindow.Present = previousPresent;
+            AppLocalization.Current.Apply(originalChoice);
+            modelSettings.Close();
+        }
+    }
+
     private static T? FindVisualChild<T>(DependencyObject root, Func<T, bool>? predicate = null) where T : DependencyObject
     {
         var count = VisualTreeHelper.GetChildrenCount(root);
@@ -2854,6 +2973,9 @@ internal static class FriendReceiversChecks
         public List<Guid> CreatedProjectTeams { get; } = [];
         public List<InviteProjectMembersCommand> InvitedMembers { get; } = [];
         public List<Guid> InvitedProjectIds { get; } = [];
+        public List<Guid> RevokeCalls { get; } = [];
+        public int AgentVersion = 1;
+        public Guid? AgentDefaultConnectorId;
         public string? LastCopiedText;
         public int ConnectorsChangedCount;
         public int OpenDirectCalls;
@@ -2879,7 +3001,44 @@ internal static class FriendReceiversChecks
 
                 if (method.Name == nameof(IAdminService.GetTeamAgentsAsync))
                 {
+                    if (Connectors.Any(c => c.AgentId == Agent))
+                    {
+                        return Task.FromResult(new AgentsResult
+                        {
+                            Agents =
+                            [
+                                new AgentAdminView
+                                {
+                                    AgentId = Agent, TeamId = Team, Name = "配置好友", Role = "developer", Responsibilities = "",
+                                    Permissions = [], Archived = false, DefaultConnectorId = AgentDefaultConnectorId, Version = AgentVersion
+                                }
+                            ]
+                        });
+                    }
                     return Task.FromResult(new AgentsResult { Agents = [] });
+                }
+
+                if (method.Name == nameof(IAdminService.UpdateAgentAsync))
+                {
+                    var command = (UpdateAgentCommand)args![1]!;
+                    if (command.DefaultConnectorId is { } def)
+                        AgentDefaultConnectorId = def == Guid.Empty ? null : def;
+                    AgentVersion++;
+                    return Task.FromResult(Result(new AgentAdminView
+                    {
+                        AgentId = (Guid)args[0]!, TeamId = Team, Name = "配置好友", Role = "developer", Responsibilities = "",
+                        Permissions = [], Archived = false, DefaultConnectorId = AgentDefaultConnectorId, Version = AgentVersion
+                    }));
+                }
+
+                if (method.Name == nameof(IAdminService.RevokeConnectorAsync))
+                {
+                    var id = (Guid)args![0]!;
+                    RevokeCalls.Add(id);
+                    var index = Connectors.FindIndex(c => c.ConnectorId == id);
+                    if (index >= 0) Connectors[index] = Connectors[index] with { RevokedAt = DateTimeOffset.UtcNow };
+                    if (AgentDefaultConnectorId == id) { AgentDefaultConnectorId = null; AgentVersion++; }
+                    return Task.FromResult(Result(new OkResult { Ok = true }));
                 }
 
                 if (method.Name == nameof(IAdminService.GetTeamConnectorsAsync))

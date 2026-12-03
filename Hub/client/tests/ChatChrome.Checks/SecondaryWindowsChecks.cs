@@ -245,17 +245,17 @@ internal static class SecondaryWindowsChecks
     {
         var codex = new MemberViewModel("Codex", "developer", Color.FromRgb(0x3B, 0x82, 0xA6), Color.FromRgb(0x28, 0x66, 0x53), Presence.Working, "正在复核", [])
         {
-            AgentId = Guid.NewGuid()
+            AgentId = Guid.NewGuid(), Version = 1
         };
         codex.UpdateConnection(1, DateTimeOffset.Now.AddSeconds(-12), true);
         var gemini = new MemberViewModel("哈基米", "developer", Color.FromRgb(0x52, 0x8B, 0x7A), Color.FromRgb(0x2B, 0x64, 0x55), Presence.Idle, "", [])
         {
-            AgentId = Guid.NewGuid()
+            AgentId = Guid.NewGuid(), Version = 1
         };
         gemini.UpdateConnection(1, DateTimeOffset.Now.AddMinutes(-2), true);
         var fish = new MemberViewModel("大肥鱼", "developer", Color.FromRgb(0x6D, 0x7A, 0x9C), Color.FromRgb(0x43, 0x53, 0x77), Presence.Idle, "", [])
         {
-            AgentId = Guid.NewGuid()
+            AgentId = Guid.NewGuid(), Version = 1
         };
         fish.UpdateConnection(0, null, false);
 
@@ -276,6 +276,12 @@ internal static class SecondaryWindowsChecks
             var body = (StackPanel)view.FindName("Body");
             Assert(list.IsVisible && list.Items.Count == 3 && body.IsVisible,
                 "FriendsDialog existing friends list or discovery body missing");
+            list.UpdateLayout();
+            var deleteButtons = FindDescendants<Button>(list)
+                .Where(b => b.IsVisible && Equals(b.Command, shell.DeleteFriendCommand))
+                .ToArray();
+            Assert(deleteButtons.Length == 3 && deleteButtons.All(b => b.CanExecuteDeleteReady()),
+                $"FriendsDialog existing friends list missing Delete buttons (found {deleteButtons.Length})");
             Save(host, screenshots, "friends-light.png");
 
             WithPalette("Dark", () =>
@@ -289,12 +295,138 @@ internal static class SecondaryWindowsChecks
             Drain();
             AssertCaption(host, "好友与发现", "People");
             Save(host, screenshots, "friends-narrow.png");
+
+            CheckFriendsDialogDeleteCrossTeamAndDiscoverRefresh();
         }
         finally
         {
             host.ForceClose();
             Drain();
         }
+    }
+
+    private static bool CanExecuteDeleteReady(this Button button) =>
+        button.Command?.CanExecute(button.CommandParameter) == true;
+
+    private static IEnumerable<T> FindDescendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T typed) yield return typed;
+            foreach (var nested in FindDescendants<T>(child)) yield return nested;
+        }
+    }
+
+    private static void CheckFriendsDialogDeleteCrossTeamAndDiscoverRefresh()
+    {
+        var activeTeam = Guid.NewGuid();
+        var otherTeam = Guid.NewGuid();
+        var deletedAgentId = Guid.NewGuid();
+        var agents = new List<AgentAdminView>
+        {
+            new() { AgentId = deletedAgentId, TeamId = otherTeam, Name = "跨团队好友", Role = "developer", Responsibilities = "", Permissions = [], Archived = false, Version = 2 }
+        };
+        var archivedRequests = new List<(Guid AgentId, bool? Archived)>();
+        var discoverReads = 0;
+
+        var admin = ContextMenuServiceProxy.Make<IAdminService>((method, args) => method.Name switch
+        {
+            nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult
+            {
+                Teams =
+                [
+                    new TeamView { TeamId = activeTeam, Name = "Active", CreatedAt = DateTimeOffset.UtcNow },
+                    new TeamView { TeamId = otherTeam, Name = "Other", CreatedAt = DateTimeOffset.UtcNow }
+                ]
+            }),
+            nameof(IAdminService.GetTeamAgentsAsync) => Task.FromResult(new AgentsResult
+            {
+                Agents = (Guid)args![0]! == otherTeam ? agents.Where(a => !a.Archived).ToArray() : []
+            }),
+            nameof(IAdminService.GetTeamConnectorsAsync) => Task.FromResult(new ConnectorsResult { Connectors = [] }),
+            nameof(IAdminService.GetTeamRolesAsync) => Task.FromResult(new TeamRolesResult { Roles = [] }),
+            nameof(IAdminService.GetDiscoveredReceiversAsync) => Task.FromResult(new DiscoveredReceiversResult
+            {
+                Receivers = (++discoverReads) >= 0 ? [] : []
+            }),
+            nameof(IAdminService.GetReceiverCredentialsAsync) => Task.FromResult(new ReceiverCredentialsResult { Credentials = [] }),
+            nameof(IAdminService.UpdateAgentAsync) => Task.FromResult(new CommandResult<AgentAdminView>
+            {
+                RequestId = "delete", CommandId = Guid.NewGuid(),
+                Data = ((Func<AgentAdminView>)(() =>
+                {
+                    var id = (Guid)args![0]!;
+                    var cmd = (UpdateAgentCommand)args[1]!;
+                    archivedRequests.Add((id, cmd.Archived));
+                    var idx = agents.FindIndex(a => a.AgentId == id);
+                    if (idx >= 0) agents[idx] = agents[idx] with { Archived = cmd.Archived == true, Version = agents[idx].Version + 1 };
+                    return agents[Math.Max(0, idx)];
+                }))()
+            }),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var queries = ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name switch
+        {
+            nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var shell = new MainWindowViewModel(
+            new Info(), queries,
+            ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            admin,
+            ContextMenuServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            new AvatarStore(Path.GetTempPath()));
+        try
+        {
+            // Seed teamFriendsTeamId to activeTeam while FriendsDialog points at otherTeam.
+            typeof(MainWindowViewModel).GetField("teamFriendsTeamId", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(shell, activeTeam);
+            var crossFriend = new MemberViewModel("跨团队好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+            { AgentId = deletedAgentId, Version = 2 };
+
+            shell.IsFriendsOpen = true;
+            Drain();
+            var scopeField = typeof(MainWindowViewModel).GetField("friendsScope", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var scope = scopeField.GetValue(shell)!;
+            var scopeType = scope.GetType();
+            scopeType.GetProperty("TeamId")!.SetValue(scope, otherTeam);
+            scopeType.GetProperty("FriendsTeamId")!.SetValue(scope, otherTeam);
+            scopeType.GetProperty("Friends")!.SetValue(scope, new[] { crossFriend });
+
+            // Set acceptedAgentId after Open() so ClearAcceptedIf proves deletion clears the banner and refreshes Discover.
+            shell.Discover.Open();
+            typeof(DiscoverFriendsViewModel).GetField("acceptedAgentId", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(shell.Discover, deletedAgentId);
+            Drain();
+
+            shell.DeleteFriendCommand.Execute(crossFriend);
+            Assert(shell.IsDeleteConfirmOpen, "FriendsDialog delete did not open DeleteConfirm for cross-team friend");
+            var beforeReads = discoverReads;
+            WaitTask(shell.DeleteConfirm.Submit!());
+            Drain();
+            Assert(archivedRequests.SequenceEqual([(deletedAgentId, (bool?)true)]),
+                "cross-team delete friend did not archive the target agent");
+            Assert(shell.FriendsDialogFriends.Count == 0
+                && !shell.Discover.OpenAcceptedCommand.CanExecute(null)
+                && discoverReads > beforeReads,
+                "deleting a friend in FriendsDialog did not refresh FriendsDialogFriends, clear accepted banner, or refresh Discover");
+        }
+        finally
+        {
+            shell.Shutdown();
+        }
+    }
+
+    private static void WaitTask(Task task)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!task.IsCompleted)
+        {
+            if (clock.Elapsed > TimeSpan.FromSeconds(10)) throw new TimeoutException("SecondaryWindows check task timed out.");
+            Drain();
+            Thread.Sleep(1);
+        }
+        task.GetAwaiter().GetResult();
     }
 
     private static void CheckMemberDetailDialog(string? screenshots)

@@ -49,9 +49,15 @@ public static class DesktopEndpointExtensions
         [typeof(MessageView)] = ["extension_mentions"]
     };
 
+    private static readonly IReadOnlyDictionary<Type, string[]> FriendDefaultConnectorFields = new Dictionary<Type, string[]>
+    {
+        [typeof(AgentAdminView)] = ["default_connector_id"],
+        [typeof(MetaEntriesView)] = ["friend_default_connector"]
+    };
+
     // Desktop responses can nest these DTOs inside snapshots, search results, threads, command results and message receipts.
     // Suppress optional capability fields by DTO type so every nested envelope uses the same compatibility rules.
-    private static readonly ConcurrentDictionary<(bool Workflows, bool Unified, bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings), JsonSerializerOptions>
+    private static readonly ConcurrentDictionary<(bool Workflows, bool Unified, bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings, bool FriendDefaultConnector), JsonSerializerOptions>
         DesktopJsonOptionsCache = new();
 
     private static JsonSerializerOptions CreateSuppressedOptions(
@@ -59,7 +65,8 @@ public static class DesktopEndpointExtensions
         bool omitUnifiedExtensions,
         bool omitReceiverDisplayMetadata,
         bool omitKeyVaultWebsiteAccounts,
-        bool omitKeyVaultDeviceBindings) =>
+        bool omitKeyVaultDeviceBindings,
+        bool omitFriendDefaultConnector) =>
         new(HarnessJson.Options)
         {
             TypeInfoResolver = new DefaultJsonTypeInfoResolver
@@ -73,6 +80,7 @@ public static class DesktopEndpointExtensions
                         if (omitReceiverDisplayMetadata) ApiResults.OmitReceiverDisplayMetadata(info);
                         if (omitKeyVaultWebsiteAccounts) ApiResults.OmitKeyVaultWebsiteAccounts(info);
                         if (omitKeyVaultDeviceBindings) ApiResults.OmitKeyVaultDeviceBindings(info);
+                        if (omitFriendDefaultConnector) ApiResults.OmitFields(info, FriendDefaultConnectorFields);
                     }
                 }
             }
@@ -90,6 +98,9 @@ public static class DesktopEndpointExtensions
     private static bool SupportsKeyVaultDeviceBindings(HttpContext context) =>
         context.Request.Headers[DesktopProtocol.KeyVaultDeviceBindingsHeader] == DesktopProtocol.Version;
 
+    private static bool SupportsFriendDefaultConnector(HttpContext context) =>
+        context.Request.Headers[DesktopProtocol.FriendDefaultConnectorHeader] == DesktopProtocol.Version;
+
     private static JsonSerializerOptions ResponseOptions(HttpContext context)
     {
         var workflows = context.Request.Headers[DesktopProtocol.ReceiverGroupWorkflowsHeader] == DesktopProtocol.Version;
@@ -97,16 +108,18 @@ public static class DesktopEndpointExtensions
         var displayMetadata = SupportsReceiverDisplayMetadata(context);
         var websiteAccounts = SupportsKeyVaultWebsiteAccounts(context);
         var deviceBindings = SupportsKeyVaultDeviceBindings(context);
-        if (workflows && unified && displayMetadata && websiteAccounts && deviceBindings)
+        var friendDefaultConnector = SupportsFriendDefaultConnector(context);
+        if (workflows && unified && displayMetadata && websiteAccounts && deviceBindings && friendDefaultConnector)
             return HarnessJson.Options;
 
-        return DesktopJsonOptionsCache.GetOrAdd((workflows, unified, displayMetadata, websiteAccounts, deviceBindings),
+        return DesktopJsonOptionsCache.GetOrAdd((workflows, unified, displayMetadata, websiteAccounts, deviceBindings, friendDefaultConnector),
             static key => CreateSuppressedOptions(
                 omitReceiverGroupWorkflows: !key.Workflows,
                 omitUnifiedExtensions: !key.Unified,
                 omitReceiverDisplayMetadata: !key.DisplayMetadata,
                 omitKeyVaultWebsiteAccounts: !key.WebsiteAccounts,
-                omitKeyVaultDeviceBindings: !key.DeviceBindings));
+                omitKeyVaultDeviceBindings: !key.DeviceBindings,
+                omitFriendDefaultConnector: !key.FriendDefaultConnector));
     }
 
     public static IServiceCollection AddHarnessHubDesktopServer(this IServiceCollection services, string accessToken)
@@ -232,6 +245,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { KeyVaultWebsiteAccounts = false } };
         if (!SupportsKeyVaultDeviceBindings(context))
             meta = meta with { Entries = meta.Entries with { KeyVaultDeviceBindings = false } };
+        if (!SupportsFriendDefaultConnector(context))
+            meta = meta with { Entries = meta.Entries with { FriendDefaultConnector = false } };
         if (context.Request.Headers[DesktopProtocol.ModelMcpSurfaceHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ModelMcpSurface = false } };
         if (context.Request.Headers[DesktopProtocol.ReceiverDirectoryV2Header] != DesktopProtocol.Version)

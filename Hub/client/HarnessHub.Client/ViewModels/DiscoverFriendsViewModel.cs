@@ -331,7 +331,7 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         }
     }
 
-    private Task RefreshNowAsync() => session is { } current ? RefreshAsync(current.Token) : Task.CompletedTask;
+    internal Task RefreshNowAsync() => session is { } current ? RefreshAsync(current.Token) : Task.CompletedTask;
 
     private async Task RefreshOnceAsync(CancellationToken cancellationToken)
     {
@@ -586,6 +586,14 @@ public sealed class DiscoverFriendsViewModel : ObservableObject
         {
             return UiError.From(exception).Message;
         }
+    }
+
+    internal void ClearAcceptedIf(Guid agentId)
+    {
+        if (acceptedAgentId != agentId) return;
+        acceptedAgentId = null;
+        SuccessText = null;
+        CommandManager.InvalidateRequerySuggested();
     }
 
     internal void RaiseBusy()

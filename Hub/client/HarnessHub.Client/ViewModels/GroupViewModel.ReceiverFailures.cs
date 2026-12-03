@@ -366,7 +366,8 @@ public sealed class WorkspaceFailureRow : ObservableObject
             group.ReceiversLocked,
             group.IsDirect,
             onApplied: () => group.OnWorkspaceRecoveryApplied(targetMembershipId, targetBranchId),
-            requireWorkspaceConfirmation: RequiresDirectorySelection);
+            requireWorkspaceConfirmation: RequiresDirectorySelection,
+            defaultConnectorId: Member?.DefaultConnectorId);
     }
 
     internal bool OpenPrimaryRecovery(System.Windows.Window? owner, Func<bool>? hostScopeIsCurrent = null)
@@ -506,7 +507,8 @@ public sealed class WorkspaceFailureRow : ObservableObject
                 IsRecoveryTargetValid,
                 group.ReceiversLocked,
                 group.IsDirect,
-                requireWorkspaceConfirmation: true);
+                requireWorkspaceConfirmation: true,
+                defaultConnectorId: Member?.DefaultConnectorId);
             using var cancelRegistration = attemptCts.Token.Register(picker.Dispose);
 
             var loaded = await picker.LoadAsync();

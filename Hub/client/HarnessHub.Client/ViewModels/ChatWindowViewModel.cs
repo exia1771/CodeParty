@@ -205,6 +205,15 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
     public void OpenWebsiteSettings(string? siteOrigin = null, string? accountLabel = null) =>
         main.OpenWebsiteSettings(siteOrigin, accountLabel);
 
+    public bool CanDeleteFriend(Members.MemberViewModel? member) => main.CanDeleteFriend(member);
+
+    public void RequestDeleteFriend(Members.MemberViewModel member)
+    {
+        if (!CanDeleteFriend(member)) return;
+        DetailMember = null;
+        InMain(main.DeleteFriendCommand, member);
+    }
+
     /// <summary>The pop-out docks its panel; there is no floating panel to close.</summary>
     public ICommand CloseOverviewCommand { get; }
 

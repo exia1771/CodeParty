@@ -181,6 +181,75 @@ public sealed class DesktopReceiverGroupCompatibilityTests(ServerTestFixture fix
         Assert.Equal(c2, strictLegacyOpen.ConnectorId);
     }
 
+    [Fact]
+    public async Task Agent_default_connector_persists_validates_clears_on_revoke_and_is_desktop_gated()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        using var desktop = fixture.App.GetTestClient();
+        await using var remote = RemoteFactory(desktop);
+        var admin = remote.Create<IAdminService>();
+
+        Assert.True((await remote.ProbeAsync()).Meta.Entries.FriendDefaultConnector);
+
+        var agentId = world.Developer.Agent.AgentId;
+        var c2 = (await admin.CreateConnectorAsync(agentId,
+            new CreateConnectorCommand { EntryType = "acp", ProjectAllowlist = [], DisplayName = "Second Default" },
+            fixture.Options())).Data.ConnectorId;
+        var current = Assert.Single((await admin.GetTeamAgentsAsync(world.Team.TeamId)).Agents, item => item.AgentId == agentId);
+        Assert.Null(current.DefaultConnectorId);
+
+        // Pending or foreign connector cannot become this friend's default connector.
+        var foreignRejected = await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.UpdateAgentAsync(agentId,
+            new UpdateAgentCommand { ExpectedVersion = current.Version, DefaultConnectorId = world.Lead.Connector.ConnectorId },
+            fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, foreignRejected.Code);
+
+        var paired = (await admin.IssueReceiverPairingAsync(agentId, fixture.Options())).Data;
+        var pendingConnectors = (await admin.GetTeamConnectorsAsync(world.Team.TeamId)).Connectors;
+        var pendingConn = Assert.Single(pendingConnectors, c => c.AgentId == agentId && c.ReceiverPending);
+        var pendingRejected = await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.UpdateAgentAsync(agentId,
+            new UpdateAgentCommand { ExpectedVersion = current.Version, DefaultConnectorId = pendingConn.ConnectorId },
+            fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.InvalidTransition, pendingRejected.Code);
+        Assert.NotEqual(Guid.Empty, paired.AccessTokenId);
+
+        // Set default connector, then verify unrelated name edit keeps DefaultConnectorId intact.
+        var setResult = (await admin.UpdateAgentAsync(agentId,
+            new UpdateAgentCommand { ExpectedVersion = current.Version, DefaultConnectorId = c2 },
+            fixture.Options())).Data;
+        Assert.Equal(c2, setResult.DefaultConnectorId);
+
+        var renamed = (await admin.UpdateAgentAsync(agentId,
+            new UpdateAgentCommand { ExpectedVersion = setResult.Version, Name = "Developer Renamed" },
+            fixture.Options())).Data;
+        Assert.Equal(c2, renamed.DefaultConnectorId);
+
+        // Opted-in desktop queries include default_connector_id, while legacy desktop requests omit it cleanly.
+        using var legacyProbe = DesktopRequest(HttpMethod.Get, "/connection");
+        Assert.False((await ReadAsync(desktop, legacyProbe)).GetProperty("meta").GetProperty("entries")
+            .TryGetProperty("friend_default_connector", out _));
+        using var legacyAgents = RpcRequest("admin", nameof(IAdminService.GetTeamAgentsAsync), world.Team.TeamId);
+        var legacyAgent = Assert.Single((await ReadAsync(desktop, legacyAgents)).GetProperty("agents").EnumerateArray(),
+            item => item.GetProperty("agent_id").GetGuid() == agentId);
+        Assert.False(legacyAgent.TryGetProperty("default_connector_id", out _));
+
+        // Explicit Guid.Empty clears DefaultConnectorId.
+        var cleared = (await admin.UpdateAgentAsync(agentId,
+            new UpdateAgentCommand { ExpectedVersion = renamed.Version, DefaultConnectorId = Guid.Empty },
+            fixture.Options())).Data;
+        Assert.Null(cleared.DefaultConnectorId);
+
+        // Re-set default connector, then revoking that connector automatically clears Agent.DefaultConnectorId.
+        var reApplied = (await admin.UpdateAgentAsync(agentId,
+            new UpdateAgentCommand { ExpectedVersion = cleared.Version, DefaultConnectorId = c2 },
+            fixture.Options())).Data;
+        Assert.Equal(c2, reApplied.DefaultConnectorId);
+
+        await admin.RevokeConnectorAsync(c2, fixture.Options());
+        var afterRevoke = Assert.Single((await admin.GetTeamAgentsAsync(world.Team.TeamId)).Agents, item => item.AgentId == agentId);
+        Assert.Null(afterRevoke.DefaultConnectorId);
+    }
+
     private sealed record LegacySetConversationReceiverCommand
     {
         [System.Text.Json.Serialization.JsonPropertyName("membership_id")] public Guid MembershipId { get; init; }

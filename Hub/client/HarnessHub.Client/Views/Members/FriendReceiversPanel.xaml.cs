@@ -7,7 +7,20 @@ namespace HarnessHub.Client.Views.Members;
 public partial class FriendReceiversPanel : UserControl
 {
     private ReceiverPairingWindow? pairingWindow;
-    public FriendReceiversPanel() => InitializeComponent();
+    public FriendReceiversPanel()
+    {
+        InitializeComponent();
+        DataContextChanged += (_, _) => AttachConfirm();
+        Loaded += (_, _) => AttachConfirm();
+    }
+
+    private void AttachConfirm()
+    {
+        if (DataContext is FriendReceiversViewModel viewModel && viewModel.ConfirmDelete is null)
+        {
+            viewModel.ConfirmDelete = request => Shell.ConfirmWindow.AskAsync(Window.GetWindow(this), request);
+        }
+    }
 
     private void OnOpenPairingClick(object sender, RoutedEventArgs eventArgs)
     {
