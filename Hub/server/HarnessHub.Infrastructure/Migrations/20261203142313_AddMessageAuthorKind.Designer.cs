@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace HarnessHub.Infrastructure.Migrations
 {
     [DbContext(typeof(HarnessHubDbContext))]
-    [Migration("20261202180838_AddMessageAuthorKind")]
+    [Migration("20261203142313_AddMessageAuthorKind")]
     partial class AddMessageAuthorKind
     {
         /// <inheritdoc />
@@ -70,6 +70,10 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("TEXT")
                         .HasColumnName("avatar_ref");
+
+                    b.Property<string>("DefaultConnectorId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("default_connector_id");
 
                     b.Property<string>("Name")
                         .IsRequired()
