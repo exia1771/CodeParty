@@ -33,9 +33,15 @@ test('one compact row per physical install; no second download-only card for an 
   ]);
   assert.deepEqual(rows.map(row => [row.name, row.path, row.action]), [
     ['Codex', '/opt/codex', 'update'], ['Codex', '/home/demo/bin/codex', null], ['Claude Code', null, 'download'],
+    ['Claude Agent SDK', null, 'download'],
   ]);
   assert.equal(rows[0].card.targets.length, 2);
   assert.equal(rows[1].version, '1.0.0');
+  const sdk = rows[3];
+  assert.equal(sdk.optional, true);
+  assert.equal(sdk.version, '0.3.319');
+  assert.equal(sdk.source.id, 'agent-sdk');
+  assert.equal(sdk.latestJob, null);
 });
 
 test('managed files supply installed rows without an instance or a recent download receipt', () => {
@@ -56,9 +62,10 @@ test('unknown or unconfigured installation never gains update authority', () => 
     { name: codex.integration, targets: [target('codex', missing), target('codex@same', missing)] },
     { name: claude.integration, targets: [target('claude', null, '/configured/claude')] },
   ]);
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 3);
   assert.deepEqual(rows.map(row => [row.path, row.version, row.action]), [
     ['/configured/missing', null, 'download'], ['/configured/claude', null, 'download'],
+    [null, '0.3.319', 'download'],
   ]);
 });
 

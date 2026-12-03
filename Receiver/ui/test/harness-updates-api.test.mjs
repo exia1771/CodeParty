@@ -7,7 +7,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createActions, createServer } from '../server.mjs';
+import { collectState, createActions, createServer, forgetUpdateInspect } from '../server.mjs';
 
 async function fixture(t, { harness = 'codex' } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'harness-updates-api-'));
@@ -333,4 +333,38 @@ test('a reopened management process resumes a persisted terminal restoration pla
   await actions.resumeUpdateRestorations();
   await eventually(() => fake.job().restoration.state === 'succeeded');
   assert.deepEqual(fake.starts, [f.target]);
+});
+
+
+test('page polling reuses a version/install snapshot until an explicit refresh', async t => {
+  const f = await fixture(t);
+  const previous = process.env.HARNESSHUB_UPDATE_STATE_DIR;
+  process.env.HARNESSHUB_UPDATE_STATE_DIR = f.stateDir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.HARNESSHUB_UPDATE_STATE_DIR;
+    else process.env.HARNESSHUB_UPDATE_STATE_DIR = previous;
+    forgetUpdateInspect();
+  });
+  const install = {
+    install_id: 'hi_cached', harness: 'codex', installed_version: '1.2.3', candidate_version: '1.2.3',
+    update: { state: 'up_to_date', available: false, supported: true, adapter: 'npm' },
+    running: { instances: 0, busy: false },
+  };
+  const manager = {
+    stateDir: f.stateDir,
+    inspectCalls: 0,
+    async inspect() { this.inspectCalls++; return { ...install, update: { ...install.update } }; },
+    async jobsForInstall() { return []; },
+    async instances() { return { confirmed_idle: true, alive: 0, busy: false }; },
+    async list() { return { allow_execute: false, state_dir: f.stateDir, jobs: { active: [], recent: [] } }; },
+    async managedPrograms() { return []; },
+  };
+  const env = { ...process.env, HARNESSHUB_UPDATE_STATE_DIR: f.stateDir };
+  const collect = () => collectState(env, { run: f.run, platform: 'win32', updatesFor: () => manager });
+  await collect();
+  await collect();
+  assert.equal(manager.inspectCalls, 1, 'a page poll must not take the install lock again');
+  forgetUpdateInspect();
+  await collect();
+  assert.equal(manager.inspectCalls, 2, 'an explicit check/invalidation refreshes the snapshot');
 });

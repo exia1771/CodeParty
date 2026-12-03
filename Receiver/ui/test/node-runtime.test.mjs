@@ -208,6 +208,6 @@ test('frontend build suppresses systemd warning and sudo dialog in Node manager 
   const bundle = await readFile(new URL(`../dist${scriptPath}`, import.meta.url), 'utf8');
   assert.match(bundle, /codeparty-receiver up/);
   assert.match(bundle, /随总控自启/);
-  assert.match(bundle, /可选依赖状态|Optional capabilities/);
+  assert.match(bundle, /可选依赖|Optional dependencies/);
   assert.match(bundle, /外部托管（只读）|External \(Read-Only\)/);
 });

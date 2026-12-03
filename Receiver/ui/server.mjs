@@ -266,9 +266,9 @@ function createNodeRuntimeBridge({ shared = null, supervisor = null, env = proce
   return { run, start };
 }
 const updateManagers = new Map();
-function harnessUpdates(env = process.env) {
-  const key = env.HARNESSHUB_UPDATE_STATE_DIR ?? '';
-  if (!updateManagers.has(key)) updateManagers.set(key, new HarnessUpdateManager({ env, enforcePlatform: true }));
+function harnessUpdates(env = process.env, platform = process.platform) {
+  const key = `${env.HARNESSHUB_UPDATE_STATE_DIR ?? ''}\0${platform}`;
+  if (!updateManagers.has(key)) updateManagers.set(key, new HarnessUpdateManager({ env, enforcePlatform: true, platform }));
   return updateManagers.get(key);
 }
 
@@ -301,8 +301,8 @@ export function findProgramDownload(providers, integration, sourceId) {
   return provider && source ? { provider, source } : null;
 }
 
-async function loadProgramProviders(integrationNames) {
-  return normalizeProgramProviders(listProgramProviders(integrationNames, { lang: currentLang() }), integrationNames);
+async function loadProgramProviders(integrationNames, platform = process.platform) {
+  return normalizeProgramProviders(listProgramProviders(integrationNames, { platform, lang: currentLang() }), integrationNames);
 }
 const INSTANCE = /^[a-z0-9][a-z0-9-]*$/;
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -731,6 +731,20 @@ export async function browseRootsOf(config, section, env = process.env, {
 
 // Asking the Harness whether it is signed in starts it once; cache the answer between refreshes.
 const loginStatusCache = new Map();
+// Version/install inspection is expensive and briefly takes the installation
+// lock. State polling must not repeat it on every page refresh; an explicit
+// check, download, or update invalidates this cache.
+const UPDATE_INSPECT_TTL_MS = 30_000;
+const updateInspectCache = new Map();
+function updateInspectKey(env, target, executable) {
+  return `${env.HARNESSHUB_UPDATE_STATE_DIR ?? ''}\0${target.target}\0${executable}`;
+}
+export function forgetUpdateInspect(target = null) {
+  if (target === null) { updateInspectCache.clear(); return; }
+  for (const key of updateInspectCache.keys()) {
+    if (key.includes(`\0${target}\0`)) updateInspectCache.delete(key);
+  }
+}
 export function forgetLoginStatus(target) {
   loginStatusCache.delete(target);
   for (const key of loginStatusCache.keys()) {
@@ -784,7 +798,7 @@ async function managerStatus(target, manager, env, serviceRunner = runService) {
   return { active: props.ActiveState, sub: props.SubState, exitStatus: props.ExecMainStatus, mainPid, unit, journalText, managedBy: 'systemd', legacyService: null };
 }
 
-async function inspectTarget(target, integration, credentialSaved, env, manager, serviceRunner = runService) {
+async function inspectTarget(target, integration, credentialSaved, env, manager, serviceRunner = runService, platform = process.platform, updatesFor = harnessUpdates) {
   const [managed, hasToken, secretsText, configText, proxyText] = await Promise.all([
     managerStatus(target, manager, env, serviceRunner),
     exists(path.join(target.configDir, 'token.env')),
@@ -817,11 +831,30 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
   const executable = await resolveProgramExecutable(integration.name, config);
   let updates = null;
   if (provider && executable) {
-    const manager = harnessUpdates(env);
-    updates = await manager.inspect({
-      harness: provider.harness, executable,
-      running: { instances: active === 'active' ? 1 : 0, busy: active === 'active' },
-    }).catch(error => ({ install_id: null, error_code: error?.code ?? 'INSPECT_FAILED' }));
+    const manager = updatesFor(env, platform);
+    const key = updateInspectKey(env, target, executable);
+    const cached = updateInspectCache.get(key);
+    if (cached && Date.now() - cached.at < UPDATE_INSPECT_TTL_MS) {
+      updates = structuredClone(cached.value);
+    } else {
+      try {
+        const inspected = await manager.inspect({
+          harness: provider.harness, executable,
+          running: { instances: active === 'active' ? 1 : 0, busy: active === 'active' },
+        });
+        if (inspected?.install_id) {
+          updateInspectCache.set(key, { at: Date.now(), value: structuredClone(inspected) });
+          updates = inspected;
+        } else {
+          updates = inspected;
+        }
+      } catch (error) {
+        // A concurrent install can hold the lock. Keep the last good install
+        // view instead of replacing it with a transient INSTALL_BUSY error.
+        updates = cached ? structuredClone(cached.value)
+          : { install_id: null, error_code: error?.code ?? 'INSPECT_FAILED' };
+      }
+    }
     if (updates?.install_id) {
       updates.jobs = await manager.jobsForInstall(updates.install_id).catch(() => []);
       updates.instances = await manager.instances({ installId: updates.install_id, serviceStopped: serviceIsStopped(active, mainPid) }).catch(() => null);
@@ -876,11 +909,12 @@ async function hubStatus(url) {
   }
 }
 
-export async function collectState(env = process.env, { supervisor = null, run = null, platform = process.platform } = {}) {
+export async function collectState(env = process.env, { supervisor = null, run = null, platform = process.platform, updatesFor = harnessUpdates } = {}) {
   return runWithLang(currentLang(null, env), async () => {
     const serviceRunner = run ?? (useLegacyManager(env) ? runService : createNodeRuntimeBridge({ supervisor, env, platform }).run);
     const described = parseDescribe((await serviceRunner(['describe'], '', { env, timeoutMs: 20000 })).output);
     const credentialSaved = described.credentialFile ? await exists(described.credentialFile) : false;
+    const effectivePlatform = described.platform ?? platform;
     const [hub, integrations] = await Promise.all([
       hubStatus(described.hubUrl),
       Promise.all(described.integrations.map(async integration => ({
@@ -891,15 +925,14 @@ export async function collectState(env = process.env, { supervisor = null, run =
         binVar: integration.binVar,
         experimental: integration.experimental,
         native: integration.native,
-        targets: await Promise.all(integration.targets.map(target => inspectTarget(target, integration, credentialSaved, env, described.manager, serviceRunner))),
+        targets: await Promise.all(integration.targets.map(target => inspectTarget(target, integration, credentialSaved, env, described.manager, serviceRunner, effectivePlatform, updatesFor))),
       }))),
     ]);
-    const updateListing = await harnessUpdates(env).list({ entries: [] }).catch(() => null);
-    const catalog = await loadProgramProviders(described.integrations.map(item => item.name));
+    const updateListing = await updatesFor(env, effectivePlatform).list({ entries: [] }).catch(() => null);
+    const catalog = await loadProgramProviders(described.integrations.map(item => item.name), effectivePlatform);
     const programs = await Promise.all(catalog.map(async provider => ({
-      ...provider, managed_installs: await harnessUpdates(env).managedPrograms(provider.integration),
+      ...provider, managed_installs: await updatesFor(env, effectivePlatform).managedPrograms(provider.integration),
     })));
-    const effectivePlatform = described.platform ?? platform;
     const capabilities = described.manager === 'node'
       ? await inspectOptionalCapabilities({ env, platform: effectivePlatform })
       : null;
@@ -983,7 +1016,7 @@ export function createActions(options = {}) {
     const text = (await exec([name, 'candidates'], '')).output;
     const found = text.split('\n').map(line => line.split('\t')).filter(([file]) => file &&
       (path.win32.isAbsolute(file) || path.posix.isAbsolute(file))).map(([file, label]) => ({ path: file, label: label ?? file }));
-    const managed = programProviderForIntegration(name) ? await installedPrograms(updateManager(env).stateDir, name) : [];
+    const managed = programProviderForIntegration(name) ? await installedPrograms(updateManager(env, platform).stateDir, name) : [];
     const choices = new Map();
     for (const item of [...managed, ...found]) {
       if (!choices.has(item.path) && !await programPathMismatch(SETTINGS_SECTION[name], item.path)) choices.set(item.path, item);
@@ -1064,7 +1097,7 @@ export function createActions(options = {}) {
     if (!provider) throw badRequest(msg('当前接入没有可用的程序更新实现。', 'No program updater is available for this integration.'));
     const executable = await resolveProgramExecutable(integration.name, config);
     if (!executable) throw badRequest(msg('这个实例还没有选择 Harness 程序。', 'No Harness executable is configured for this instance.'));
-    const manager = updateManager(env);
+    const manager = updateManager(env, platform);
     const managed = await managerStatus(target, state.manager, env, exec);
     const install = await manager.inspect({
       harness: provider.harness, executable,
@@ -1084,7 +1117,7 @@ export function createActions(options = {}) {
     try { config = JSON.parse(text); } catch { return false; }
     const executable = await resolveProgramExecutable(integration.name, config);
     if (!executable) return false;
-    const manager = updateManager(env);
+    const manager = updateManager(env, platform);
     const maintenance = await manager.maintenanceStateFor({ harness: provider.harness, executable });
     if (maintenance.active && String(maintenance.reason ?? '').startsWith('update:')) return true;
     if (!maintenance.install_id) return false;
@@ -1166,7 +1199,7 @@ export function createActions(options = {}) {
   let restorationScannedAt = 0;
   function resumeUpdateRestorations() {
     if (restorationScan || Date.now() - restorationScannedAt < 3000) return restorationScan;
-    const manager = updateManager(env);
+    const manager = updateManager(env, platform);
     restorationScan = (async () => {
       // Reconcile only abandoned workers. A persisted/live npm process or an
       // owned install lock must remain active; never resume an install merely
@@ -1186,12 +1219,14 @@ export function createActions(options = {}) {
     resumeUpdateRestorations,
     harnessUpdateCheck: async body => {
       const context = await updateContext(body.target);
-      return context.manager.check({
+      const checked = await context.manager.check({
         installId: context.install.install_id,
         harness: context.harness,
         executable: context.executable,
         running: { instances: context.managed.active === 'active' ? 1 : 0, busy: context.managed.active === 'active' },
       });
+      forgetUpdateInspect(context.target.target);
+      return checked;
     },
 
     harnessUpdateCheckAll: async () => {
@@ -1212,9 +1247,8 @@ export function createActions(options = {}) {
           });
         }
       }
-      const manager = updateManager(env);
+      const manager = updateManager(env, platform);
       const checked = await manager.checkAll({ entries });
-      if (platform === 'win32') return checked;
       const managed = await Promise.all(described.integrations.filter(item => programProviderForIntegration(item.name)).map(async item => {
         try {
           await manager.managedPrograms(item.name, { check: true });
@@ -1224,12 +1258,13 @@ export function createActions(options = {}) {
         }
       }));
       const failures = managed.filter(Boolean);
+      forgetUpdateInspect();
       return { ...checked, ok: checked.ok && !failures.length, results: [...checked.results, ...failures] };
     },
 
     harnessUpdateAllow: async body => {
       if (typeof body.allow !== 'boolean') throw badRequest(msg('allow 必须是布尔值。', 'allow must be a boolean.'));
-      return updateManager(env).setAllowExecute(body.allow, { actor: 'ui' });
+      return updateManager(env, platform).setAllowExecute(body.allow, { actor: 'ui' });
     },
 
     harnessUpdateMaintenance: async body => {
@@ -1347,17 +1382,18 @@ export function createActions(options = {}) {
         throw error;
       }
       scheduleUpdateRestoration(context.manager, result.job);
+      forgetUpdateInspect(context.target.target);
       return { ok: true, ...result, restore_managed: result.job?.restore_managed === true };
     },
 
     harnessUpdateCancel: async body => {
       const jobId = oneLine(body.jobId, msg('任务 ID', 'Job ID'));
-      return updateManager(env).cancel({ jobId });
+      return updateManager(env, platform).cancel({ jobId });
     },
 
-    programProxy: async () => ({ ok: true, ...await readProgramProxy(updateManager(env).stateDir, env) }),
+    programProxy: async () => ({ ok: true, ...await readProgramProxy(updateManager(env, platform).stateDir, env) }),
 
-    setProgramProxy: async body => ({ ok: true, ...await setProgramProxy(updateManager(env).stateDir, body, env) }),
+    setProgramProxy: async body => ({ ok: true, ...await setProgramProxy(updateManager(env, platform).stateDir, body, env) }),
 
     programDownloads: () => [...programDownloads.values()].map(({ result, ...download }) => ({ ...download })),
 
@@ -1370,7 +1406,8 @@ export function createActions(options = {}) {
 
     harnessProgramDownload: async body => {
       const activeLang = currentLang(null, env);
-      if (platform === 'win32') return { ok: false, code: 'DOWNLOAD_DISABLED', output: msg('管理页一键下载安装仅在 Linux / WSL 提供。请在 Windows 安装 CLI 后选择其程序位置，或在 WSL 启动管理页。', 'One-click download & install is only supported on Linux / WSL. On Windows, install the CLI separately and select its path, or run the console in WSL.', activeLang) };
+      // Windows uses the same fixed official sources and verified install
+      // pipeline as Linux/WSL (npm tarball or the Antigravity Windows release).
       const integration = oneLine(body.integration, msg('接入', 'Integration', activeLang));
       const sourceId = oneLine(body.sourceId, msg('下载来源', 'Download source', activeLang));
       const autoInstall = body.autoInstall === true;
@@ -1381,12 +1418,12 @@ export function createActions(options = {}) {
       if (!described.integrations.some(item => item.name === integration)) {
         throw badRequest(msg('当前环境没有接入这个应用。', 'This integration is not available in the current environment.', activeLang));
       }
-      const available = await providers(described.integrations.map(item => item.name));
+      const available = await providers(described.integrations.map(item => item.name), platform);
       const match = findProgramDownload(available, integration, sourceId);
       if (!match) {
         return { ok: false, code: 'PROGRAM_SOURCE_NOT_FOUND', output: msg('这个下载来源不在当前接入的固定来源里。', 'This download source is not in the fixed catalog for this integration.', activeLang) };
       }
-      const manager = updateManager(env);
+      const manager = updateManager(env, platform);
       const nativeCli = integration === 'antigravity' && sourceId === 'cli';
       if (autoInstall && (!body.requestId || !(nativeCli || (match.source.kind === 'npm-package' && match.source.component_id === 'program'))))
         throw badRequest(msg('自动安装需要下载请求 ID 和当前接入的 CLI 来源。', 'Auto-install requires a request ID and the integration CLI source.', activeLang));
@@ -1432,6 +1469,7 @@ export function createActions(options = {}) {
         }
         entry.result = result;
         entry.state = result?.ok === true ? 'succeeded' : 'failed';
+        if (entry.state === 'succeeded') forgetUpdateInspect();
         if (entry.state === 'succeeded') {
           for (const key of ['kind','file_path','version','size_bytes','url']) if (result[key] !== undefined) entry[key] = result[key];
         } else entry.error = { code: result?.code ?? 'DOWNLOAD_FAILED', message: msg('下载没有完成。', 'Download did not finish.', activeLang) };
@@ -1477,7 +1515,7 @@ export function createActions(options = {}) {
       if (customHub && !body.token) throw badRequest(msg('请填写这个 Hub 签发的接入 Token。', 'Enter the access token issued by this Hub.'));
       const extra = { HUB_URL: hubUrl };
       if (!body.bin && integration.binVar && programProviderForIntegration(integration.name)) {
-        const managed = await installedPrograms(updateManager(env).stateDir, integration.name);
+        const managed = await installedPrograms(updateManager(env, platform).stateDir, integration.name);
         if (managed.length === 1) extra[integration.binVar] = managed[0].path;
       }
       if (body.bin) {

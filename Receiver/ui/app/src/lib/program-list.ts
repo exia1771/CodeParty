@@ -12,6 +12,9 @@ export interface ProgramRow {
   managed?: ManagedProgram;
   activeJob: HarnessActiveJob | null;
   latestJob: HarnessUpdateJob | null;
+  /** A separately downloaded component such as the Claude Agent SDK. */
+  source?: ProgramDownload;
+  optional?: boolean;
 }
 
 function sameEntry(left: string, right: string): boolean {
@@ -88,6 +91,22 @@ export function programRows(providers: ProgramProvider[], integrations: Integrat
       action: provider.downloads.length ? 'download' : null,
       activeJob: null, latestJob: null,
     }, jobs));
+    // Optional components are distinct download items, not a second action on
+    // the main program row. They never claim an installed version or update
+    // authority; a pinned source version is shown as what can be fetched.
+    const components = new Set<string>();
+    for (const source of provider.downloads) {
+      if (!source.component_optional) continue;
+      const component = source.component_id ?? source.id;
+      if (components.has(component)) continue;
+      components.add(component);
+      rows.push(observeJobs({
+        key: `${provider.integration}:optional:${component}`, provider, card: null,
+        name: source.component_label ?? source.id, path: null, version: source.version ?? null,
+        action: source.kind === 'npm-package' ? 'download' : null,
+        activeJob: null, latestJob: null, source, optional: true,
+      }, jobs));
+    }
   }
   return rows;
 }

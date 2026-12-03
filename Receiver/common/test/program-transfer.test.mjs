@@ -210,3 +210,28 @@ test('observer failures are harmless, sampling does not overlap, and no observer
   assert.equal(await trackTransferProgress(f.cache, options, async () => 'success'), 'success');
   assert.equal(active, 0);
 });
+
+test('a first custom proxy persists loopback bypass defaults while existing custom lists and old files are kept', async t => {
+  const f = await fixture(t);
+  const url = 'https://proxy.example:8443';
+  const first = await setProgramProxy(f.state, { mode: 'proxy', url }, {});
+  assert.equal(first.no_proxy, '127.0.0.1,localhost,::1');
+  const file = path.join(f.state, 'program-proxy.env');
+  assert.match(await readFile(file, 'utf8'), /^PROGRAM_NO_PROXY=127\.0\.0\.1,localhost,::1$/m);
+  // Case variants in the parent environment are replaced for this child only.
+  const child = await programTransferEnv(f.state, { NO_PROXY: 'old.example', no_proxy: 'old.example', PATH: 'unchanged' });
+  assert.equal(child.NO_PROXY, '127.0.0.1,localhost,::1');
+  assert.equal(child.no_proxy, '127.0.0.1,localhost,::1');
+  assert.equal(child.npm_config_noproxy, '127.0.0.1,localhost,::1');
+
+  const custom = await setProgramProxy(f.state, { mode: 'proxy', url, no_proxy: 'corp.internal,10.0.0.0' }, {});
+  assert.equal(custom.no_proxy, 'corp.internal,10.0.0.0');
+  const kept = await setProgramProxy(f.state, { mode: 'proxy', no_proxy: '' }, {});
+  assert.equal(kept.no_proxy, 'corp.internal,10.0.0.0', 'an empty edit must not overwrite the stored list');
+
+  // A file written before the default existed is not rewritten by reading it,
+  // but the child environment still bypasses loopback.
+  await writeFile(file, `PROGRAM_PROXY_MODE=proxy\nPROGRAM_PROXY_URL=${url}\nPROGRAM_NO_PROXY=\n`, { mode: 0o600 });
+  assert.equal((await readProgramProxy(f.state, {})).no_proxy, '');
+  assert.equal((await programTransferEnv(f.state, {})).NO_PROXY, '127.0.0.1,localhost,::1');
+});

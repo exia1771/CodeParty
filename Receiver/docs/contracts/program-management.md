@@ -6,7 +6,7 @@
 
 - 每个接入在其目录提供 `program-management.mjs` 的 v1 provider，并在 `common/program-providers.mjs` 注册；公共层不按商店、某个工具或第三方列表推断新增应用。未实现/未注册的接收端不应出现下载、更新按钮。
 - Provider 标识与实际 `service.conf` / 原生 Windows integration 一致：`version: 1`、`integration`、`harness`、`display_name`、支持的平台、`update_sources`、`downloads`。更新来源声明 `{source, adapter, package_name}`（当前真正执行的 adapter 为经验证 `npm-global` 的 `npm`，将来的来源需实现自己的探测/执行/复核能力）。下载声明固定的 `{id,label,kind,package_name?,url?}`，现支持 `npm-package` 和 `official-page`，不会因描述里出现任意命令就执行。
-- 多组件下载使用每一来源可选的 `component_id`（默认 `program`）、`component_label`（默认程序展示名）、`component_optional`（默认 `false`）。同组件的多个来源是互斥选择，不同组件是不同获取项；同组名称/可选性必须一致、来源 ID 不重复。一键下载使用主程序的固定 CLI 来源。npm 来源可声明精确 SemVer `version`，用于接收端固定依赖；不指定则查询官方最新。下载专用依赖不因此获得主程序更新权限，更新仍只认 `update_sources`。
+- 多组件下载使用每一来源可选的 `component_id`（默认 `program`）、`component_label`（默认程序展示名）、`component_optional`（默认 `false`）。同组件的多个来源是互斥选择，不同组件是不同获取项；同组名称/可选性必须一致、来源 ID 不重复。管理页把可选组件显示为独立程序行并说明其不参与主程序更新；主程序一键下载仍只使用固定 CLI 来源。npm 来源可声明精确 SemVer `version`，用于接收端固定依赖；不指定则查询官方最新。下载专用依赖不因此获得主程序更新权限，更新仍只认 `update_sources`。
 - 通用 `resolveProgramExecutable(integration,config)` 从注册 provider 对应的 `config[harness].executable` 取得显式入口；如 SDK 捆绑默认入口、Codex 桌面版已替换旧版本目录等特殊情况，由该 provider 可选的 `resolve_executable(section)` 优先负责本机只读解析，返回空值时仍保留显式入口。Codex 复用原生启动时的桌面程序定位函数，不另猜安装目录、不改配置、不赋予桌面安装自动更新权限。公共管理页不再维护另一份 Harness 程序名字表。解析不到、来源未知时不伪造已安装状态。
 - `listProgramProviders(integrationNames)` 按当前 Receiver manager 实际支持的 integration 及平台过滤；已实现但没有配置任何实例的程序可以有下载行，不因此伪造已安装版本。Windows 原生仅显示 Codex / DSH / Antigravity，Claude 当前有 WSL/Linux 实现。新增接收端要实现/注册自己的来源声明和对应适配器，补实际支持的平台与测试，不能只添加一个 UI 按钮或冒用已有包名。
 
@@ -29,7 +29,7 @@ npm 更新先在独立 prefix 和 cache 中准备确切目标版本，核实 man
 
 ## 3. 下载
 
-全局 UI 通过 `updates.programs` 获得当前 manager 的来源。Linux / WSL 的「下载」按固定主程序来源提交 `execute: true`、`autoInstall: true` 和请求 ID。npm 包按注册版本校验完整性后安装到管理目录，Antigravity 校验官方二进制。只有安装完成才返回 `kind: installed`。原生 Windows 管理页和该 HTTP 下载入口均禁用下载。命令行及未请求自动安装的 Linux API 调用沿用以下获取方式。
+全局 UI 通过 `updates.programs` 获得当前 manager 的来源。Linux / WSL 与 Windows 的「下载」按固定主程序来源提交 `execute: true`、`autoInstall: true` 和请求 ID；Windows 只显示 `platforms` 声明支持的接入，Claude 仍不在 Windows 列出。npm 包按注册版本校验完整性后安装到管理目录，Antigravity 校验官方 Windows / Linux 清单与二进制。只有安装完成才返回 `kind: installed`。可选组件只下载官方程序包，返回 `kind: npm-package`，不自动安装或获得更新权限。命令行及未请求自动安装的 API 调用沿用以下获取方式。
 
 - `npm-package`：通过所选真实 npm 入口获取固定官方包的确切候选或声明版本，以 `npm pack --ignore-scripts` 下载到 Receiver `<updateStateDir>/downloads/<uuid>/`。这是官方 npm tarball，不是含平台可选依赖的完整离线安装器。下载不启动程序、不变更 npm 全局安装、不停止正在运行的接收端。反馈核实的实际文件路径和版本，失败报告真实原因。
 - `official-page`：返回该 Provider 已核实的 HTTPS 官方入口，用户点击后在浏览器获取原厂安装器或阅读官方下载说明；不声称已经把程序安装到机器。此模式不在 Receiver 内运行未经验证的安装脚本。
@@ -39,6 +39,6 @@ npm 更新先在独立 prefix 和 cache 中准备确切目标版本，核实 man
 
 ## 4. 程序传输代理
 
-按照 Exia 2026-11-26 补充要求，程序更新页工具栏提供 Proxy 设置弹窗：默认沿用程序执行环境，可选择直连或显式 HTTP(S)/SOCKS5 代理与绕过地址。代理地址使用普通可见文本输入，不把整个地址作为密码隐藏；已保存的认证地址仍只显示脱敏摘要，不将认证信息回填到输入框。`common/program-transfer.mjs` 将设置作用于本地 npm 查询、打包下载和更新的子进程，不修改系统环境、用户 npmrc、浏览器或各接收端模型代理。设置保存在本地更新状态目录的独立私有环境文件，已保存认证信息不回显、不进入任务日志。程序下载页面返回的官方网址仍由用户的浏览器处理。
+按照 Exia 2026-11-26 补充要求，程序更新页工具栏提供 Proxy 设置弹窗：默认沿用程序执行环境，可选择直连或显式 HTTP(S)/SOCKS5 代理与绕过地址。代理地址使用普通可见文本输入，不把整个地址作为密码隐藏；已保存的认证地址仍只显示脱敏摘要，不将认证信息回填到输入框。`common/program-transfer.mjs` 将设置作用于本地 npm 查询、打包下载和更新的子进程，不修改系统环境、用户 npmrc、浏览器或各接收端模型代理。设置保存在本地更新状态目录的独立私有环境文件，已保存认证信息不回显、不进入任务日志。首次保存自定义代理时默认持久化 `no_proxy=127.0.0.1,localhost,::1`；已有自定义列表和旧配置不被空输入覆盖，旧文件在运行时仍补上回环直连默认值。程序下载页面返回的官方网址仍由用户的浏览器处理。
 
 下载、安装版本、更新任务和状态均不上传到 Hub；程序维护相关本地状态与旧 Session、项目工作区或用户凭据区隔离。
