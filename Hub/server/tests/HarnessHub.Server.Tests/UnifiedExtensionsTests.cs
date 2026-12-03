@@ -1,11 +1,14 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using HarnessHub.Application.Abstractions;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Attachments;
+using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Errors;
@@ -551,5 +554,402 @@ public sealed class UnifiedExtensionsTests(ServerTestFixture fixture) : IClassFi
                 Assert.Equal(taskUserSend.MessageId, parsed.MessageId);
             }
         }
+    }
+
+    [Fact]
+    public async Task Managed_fenced_staged_web_artifact_publish_enforces_act_keys_branch_routing_and_turn_stop()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var projectId = world.Project.ProjectId;
+        var member = (await Admin.InviteProjectMembersAsync(projectId, new InviteProjectMembersCommand
+        {
+            Members = [new InviteMemberSelection { AgentId = world.Developer.Agent.AgentId, ConnectorId = world.Developer.Connector.ConnectorId }]
+        }, fixture.Options())).Data.Members.Single(item => item.AgentId == world.Developer.Agent.AgentId);
+
+        var requested = (await Admin.RequestReceiverSessionAsync(projectId, new RequestReceiverSessionCommand
+        {
+            MembershipId = member.MembershipId,
+            ChangeWorkspace = true,
+            RequestedPath = fixture.DataDirectory
+        }, fixture.Options())).Data;
+        Assert.True(requested.Generation > 0);
+
+        var installationId = Guid.NewGuid();
+        var instanceId = Guid.NewGuid();
+        var startedAt = fixture.Clock.UtcNow;
+        long reportSeq = 0;
+
+        Dictionary<string, ReceiverCapability> Capabilities() => new()
+        {
+            [ReceiverCapabilityKeys.WorkspaceSessions] = new() { State = ReceiverCapabilityStates.Supported },
+            [ReceiverCapabilityKeys.ConversationBranches] = new() { State = ReceiverCapabilityStates.Supported },
+            [ReceiverCapabilityKeys.BranchSessions] = new() { State = ReceiverCapabilityStates.Supported },
+            [ReceiverCapabilityKeys.TurnControls] = new() { State = ReceiverCapabilityStates.Supported }
+        };
+
+        async Task PostReportAsync(ReceiverWorkspaceView binding, ReceiverActiveTurn? activeTurn = null, IReadOnlyList<ReceiverBranchSessionReport>? branches = null)
+        {
+            var seq = ++reportSeq;
+            var command = new ReceiverReportCommand
+            {
+                MembershipId = member.MembershipId,
+                InstallationId = installationId,
+                ReceiverInstanceId = instanceId,
+                InstanceStartedAt = startedAt,
+                Seq = seq,
+                TtlSeconds = 90,
+                Receiver = new ReceiverIdentity
+                {
+                    Implementation = "explicit-cli-probe",
+                    ImplementationVersion = "1",
+                    ProfileVersion = "1",
+                    Transport = "stdio"
+                },
+                Capabilities = Capabilities(),
+                Session = "ready",
+                Activity = activeTurn is null ? ReceiverActivities.Idle : ReceiverActivities.Responding,
+                ActivitySince = startedAt,
+                WaitingInteractionIds = [],
+                Queue = new ReceiverQueueCounts { Queued = 0, InFlight = activeTurn is null ? 0 : 1, WaitingUser = 0, Failed = 0, Unknown = 0 },
+                ActiveTurn = activeTurn,
+                Workspace = new ReceiverWorkspaceReport
+                {
+                    Generation = binding.Generation,
+                    RequestId = binding.RequestId,
+                    State = "ready",
+                    ActualPath = fixture.DataDirectory,
+                    HostName = Environment.MachineName,
+                    PathKind = "windows"
+                },
+                BranchSessions = branches
+            };
+            using var res = await fixture.PostCommandRawAsync(world.Developer.Client, projectId, CommandOperations.ReceiversReport,
+                JsonSerializer.SerializeToElement(command, HarnessJson.Options), ReceiverKeys.Report(instanceId, seq));
+            var raw = await res.Content.ReadAsStringAsync();
+            Assert.True(res.StatusCode == HttpStatusCode.OK, raw);
+        }
+
+        await PostReportAsync(requested);
+
+        var baseBranchId = (await Queries.GetConversationBranchesAsync(projectId)).ActiveBranchId;
+        var baseTrigger = (await Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "请把 site 发布为网页作品",
+            ClientMessageId = $"user-base-{Guid.NewGuid():N}",
+            Mentions = [world.Developer.Agent.AgentId],
+            ExtensionMentions =
+            [
+                new()
+                {
+                    Kind = BuiltinExtensions.Kind,
+                    Id = BuiltinExtensions.WebArtifactsId,
+                    Version = 1
+                }
+            ]
+        }, fixture.Options())).Data.MessageId;
+
+        async Task<Guid> DeliveredEventIdAsync(Guid messageId)
+        {
+            await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+            return read.QueryNoTracking<EventRecord>()
+                .Single(item => item.ProjectId == projectId && item.Type == "message.created" && item.EntityId == messageId)
+                .EventId;
+        }
+
+        var baseActionId = ReceiverKeys.ActionId(await DeliveredEventIdAsync(baseTrigger));
+
+        var indexHtml = Encoding.UTF8.GetBytes("<h1>hello</h1>");
+        var artifactId = Guid.NewGuid().ToString("D");
+        var hhwebJson = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            format = "harnesshub.web-artifact/1",
+            artifact_id = artifactId,
+            revision = Convert.ToHexStringLower(SHA256.HashData(indexHtml)),
+            parent_revision = (string?)null,
+            title = "Fenced Probe Site",
+            entry = "index.html",
+            files = new[]
+            {
+                new
+                {
+                    path = "index.html",
+                    size = indexHtml.Length,
+                    sha256 = Convert.ToHexStringLower(SHA256.HashData(indexHtml)),
+                    content_base64 = Convert.ToBase64String(indexHtml)
+                }
+            }
+        });
+        var hhwebSha = Convert.ToHexStringLower(SHA256.HashData(hhwebJson));
+        var uploadsUrl = $"/api/v1/projects/{projectId}/attachment-uploads";
+
+        BeginAttachmentUploadRequest MakeBegin(string clientMessageId) => new()
+        {
+            ClientMessageId = clientMessageId,
+            MembershipId = member.MembershipId,
+            Items =
+            [
+                new AttachmentUploadItemRequest
+                {
+                    Name = ".hhweb-publish-probe.hhweb",
+                    MediaType = "application/vnd.harnesshub.web-artifact+json",
+                    ByteSize = hhwebJson.Length,
+                    Sha256 = hhwebSha
+                }
+            ]
+        };
+
+        async Task<HttpResponseMessage> PostJsonAsync(string url, object payload, string? idempotencyKey = null)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = JsonContent.Create(payload, options: HarnessJson.Options)
+            };
+            if (idempotencyKey is not null) req.Headers.Add("Idempotency-Key", idempotencyKey);
+            return await world.Developer.Client.SendAsync(req);
+        }
+
+        async Task AssertStaleAsync(HttpResponseMessage response)
+        {
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.True(response.StatusCode == HttpStatusCode.Conflict, $"Expected 409, got {(int)response.StatusCode}: {body}");
+            using var doc = JsonDocument.Parse(body);
+            Assert.Equal(BusinessErrorCodes.ParticipationStale, doc.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
+
+        // Legacy/non-canonical cli: key and out-of-range/padded act: keys are rejected with PARTICIPATION_STALE.
+        foreach (var badKey in new[] { $"cli:{new string('a', 40)}", $"act:{baseActionId}:0", $"act:{baseActionId}:51", $"act:{baseActionId}:01" })
+        {
+            using var beginRejected = await PostJsonAsync(uploadsUrl, MakeBegin(badKey));
+            await AssertStaleAsync(beginRejected);
+
+            using var sendRejected = await fixture.PostCommandRawAsync(world.Developer.Client, projectId, CommandOperations.MessagesSend,
+                JsonSerializer.SerializeToElement(new SendMessageCommand { Body = "Should fail", ClientMessageId = badKey, MembershipId = member.MembershipId }, HarnessJson.Options),
+                badKey);
+            await AssertStaleAsync(sendRejected);
+        }
+
+        // Canonical act:{actionId}:50 staged upload + commit succeeds, replays idempotently, and leaves :1 free for normal replies.
+        var cliKey50 = ReceiverKeys.Output(baseActionId, 50);
+        var begin50 = MakeBegin(cliKey50);
+        AttachmentUploadView upload50;
+        using (var beginRes = await PostJsonAsync(uploadsUrl, begin50))
+        {
+            var raw = await beginRes.Content.ReadAsStringAsync();
+            Assert.True(beginRes.IsSuccessStatusCode, raw);
+            upload50 = JsonDocument.Parse(raw).RootElement.GetProperty("data").Deserialize<AttachmentUploadView>(HarnessJson.Options)!;
+        }
+        using (var putContent = new ByteArrayContent(hhwebJson))
+        {
+            putContent.Headers.ContentLength = hhwebJson.Length;
+            putContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var putRes = await world.Developer.Client.PutAsync($"{uploadsUrl}/{upload50.UploadId}/items/0", putContent);
+            var raw = await putRes.Content.ReadAsStringAsync();
+            Assert.True(putRes.IsSuccessStatusCode, raw);
+        }
+        var commitReq50 = new AttachmentUploadCommitRequest
+        {
+            Message = new SendMessageCommand { Body = string.Empty, ClientMessageId = cliKey50, MembershipId = member.MembershipId },
+            Items = [new AttachmentUploadCommitItem { Index = 0, Sha256 = hhwebSha }]
+        };
+        Guid artifactMessageId;
+        using (var commitRes = await PostJsonAsync($"{uploadsUrl}/{upload50.UploadId}/commit", commitReq50, cliKey50))
+        {
+            var raw = await commitRes.Content.ReadAsStringAsync();
+            Assert.True(commitRes.IsSuccessStatusCode, raw);
+            artifactMessageId = JsonDocument.Parse(raw).RootElement.GetProperty("data").GetProperty("message_id").GetGuid();
+        }
+        using (var replayRes = await PostJsonAsync($"{uploadsUrl}/{upload50.UploadId}/commit", commitReq50, cliKey50))
+        {
+            var raw = await replayRes.Content.ReadAsStringAsync();
+            Assert.True(replayRes.IsSuccessStatusCode, raw);
+            Assert.Equal(artifactMessageId, JsonDocument.Parse(raw).RootElement.GetProperty("data").GetProperty("message_id").GetGuid());
+        }
+
+        var publishedView = await Queries.GetMessageAsync(projectId, artifactMessageId);
+        Assert.Equal(baseBranchId, publishedView.BranchId);
+        Assert.Single(publishedView.Attachments);
+        Assert.Equal(".hhweb-publish-probe.hhweb", publishedView.Attachments[0].Name);
+
+        var replyKey1 = ReceiverKeys.Output(baseActionId, 1);
+        Guid replyMessageId;
+        using (var replyRes = await fixture.PostCommandRawAsync(world.Developer.Client, projectId, CommandOperations.MessagesSend,
+                   JsonSerializer.SerializeToElement(new SendMessageCommand { Body = "网页作品已发布", ClientMessageId = replyKey1, MembershipId = member.MembershipId }, HarnessJson.Options),
+                   replyKey1))
+        {
+            var raw = await replyRes.Content.ReadAsStringAsync();
+            Assert.True(replyRes.IsSuccessStatusCode, raw);
+            replyMessageId = JsonDocument.Parse(raw).RootElement.GetProperty("data").GetProperty("message_id").GetGuid();
+        }
+        Assert.NotEqual(artifactMessageId, replyMessageId);
+
+        using (var outputsRes = await world.Developer.Client.GetAsync($"/api/v1/projects/{projectId}/actions/{baseActionId}/outputs"))
+        {
+            outputsRes.EnsureSuccessStatusCode();
+            var items = JsonDocument.Parse(await outputsRes.Content.ReadAsStringAsync()).RootElement
+                .GetProperty("data").GetProperty("items").EnumerateArray().ToArray();
+            Assert.Equal(new[] { replyKey1, cliKey50 }, items.Select(item => item.GetProperty("idempotency_key").GetString()).ToArray());
+            Assert.All(items, item => Assert.True(item.GetProperty("counts_as_reply").GetBoolean()));
+        }
+
+        // Turn-stop on baseActionId blocks further CLI commit / normal replies with PARTICIPATION_STALE.
+        var activeTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = baseActionId, StartedAt = startedAt };
+        await PostReportAsync(requested, activeTurn);
+        await Admin.RequestReceiverTurnStopAsync(projectId, new RequestReceiverTurnStopCommand
+        {
+            MembershipId = member.MembershipId,
+            ExpectedConnectorId = world.Developer.Connector.ConnectorId,
+            ExpectedReceiverInstanceId = instanceId,
+            ExpectedGeneration = requested.Generation,
+            ExpectedExecutionId = activeTurn.ExecutionId,
+            ExpectedActionId = baseActionId
+        }, fixture.Options());
+
+        var cliKey49 = ReceiverKeys.Output(baseActionId, 49);
+        using (var stoppedBegin = await PostJsonAsync(uploadsUrl, MakeBegin(cliKey49)))
+        {
+            var raw = await stoppedBegin.Content.ReadAsStringAsync();
+            Assert.True(stoppedBegin.IsSuccessStatusCode, raw);
+            var stoppedUploadId = JsonDocument.Parse(raw).RootElement.GetProperty("data").GetProperty("upload_id").GetGuid();
+            using var putContent = new ByteArrayContent(hhwebJson);
+            putContent.Headers.ContentLength = hhwebJson.Length;
+            putContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var putRes = await world.Developer.Client.PutAsync($"{uploadsUrl}/{stoppedUploadId}/items/0", putContent);
+            putRes.EnsureSuccessStatusCode();
+            using var stoppedCommit = await PostJsonAsync($"{uploadsUrl}/{stoppedUploadId}/commit", new AttachmentUploadCommitRequest
+            {
+                Message = new SendMessageCommand { Body = string.Empty, ClientMessageId = cliKey49, MembershipId = member.MembershipId },
+                Items = [new AttachmentUploadCommitItem { Index = 0, Sha256 = hhwebSha }]
+            }, cliKey49);
+            await AssertStaleAsync(stoppedCommit);
+        }
+
+        // Extra @branch session: omitting branch_id routes staged .hhweb publish to the source event's branch,
+        // keeps ActiveBranchId untouched, and still enforces generation/history cutoffs.
+        var branchesBefore = await Queries.GetConversationBranchesAsync(projectId);
+        var createdBranches = (await Admin.CreateConversationBranchAsync(projectId, new CreateConversationBranchCommand
+        {
+            ExpectedBranchRevision = branchesBefore.BranchRevision,
+            ExpectedActiveBranchId = branchesBefore.ActiveBranchId,
+            CreateOnly = true
+        }, fixture.Options())).Data;
+        var extraBranchId = createdBranches.Branches.Single(item => item.BranchId != baseBranchId).BranchId;
+
+        var extraTrigger = (await Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "在分支里发布网页作品",
+            ClientMessageId = $"user-branch-{Guid.NewGuid():N}",
+            BranchId = extraBranchId,
+            Mentions = [world.Developer.Agent.AgentId],
+            ExtensionMentions =
+            [
+                new()
+                {
+                    Kind = BuiltinExtensions.Kind,
+                    Id = BuiltinExtensions.WebArtifactsId,
+                    Version = 1
+                }
+            ]
+        }, fixture.Options())).Data.MessageId;
+
+        BranchSession extraSession;
+        await using (var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None))
+        {
+            extraSession = read.QueryNoTracking<BranchSession>()
+                .Single(item => item.ProjectId == projectId && item.MembershipId == member.MembershipId && item.BranchId == extraBranchId);
+        }
+        await PostReportAsync(requested, activeTurn: null, branches:
+        [
+            new ReceiverBranchSessionReport
+            {
+                BranchId = extraBranchId,
+                Generation = extraSession.SessionGeneration,
+                RequestId = extraSession.SessionRequestId,
+                Session = "ready",
+                Activity = ReceiverActivities.Idle,
+                ActivitySince = startedAt,
+                WaitingInteractionIds = [],
+                Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 0, WaitingUser = 0, Failed = 0, Unknown = 0 },
+                Workspace = new ReceiverWorkspaceReport
+                {
+                    Generation = extraSession.SessionGeneration,
+                    RequestId = extraSession.SessionRequestId,
+                    State = "ready",
+                    ActualPath = fixture.DataDirectory,
+                    HostName = Environment.MachineName,
+                    PathKind = "windows",
+                    BranchId = extraBranchId,
+                    NativeHistory = BranchNativeHistories.New
+                }
+            }
+        ]);
+
+        var extraActionId = ReceiverKeys.ActionId(await DeliveredEventIdAsync(extraTrigger));
+        using (var extraCliRejected = await PostJsonAsync(uploadsUrl, MakeBegin($"cli:{new string('b', 40)}")))
+            await AssertStaleAsync(extraCliRejected);
+
+        var extraKey50 = ReceiverKeys.Output(extraActionId, 50);
+        AttachmentUploadView extraUpload50;
+        using (var beginRes = await PostJsonAsync(uploadsUrl, MakeBegin(extraKey50)))
+        {
+            var raw = await beginRes.Content.ReadAsStringAsync();
+            Assert.True(beginRes.IsSuccessStatusCode, raw);
+            extraUpload50 = JsonDocument.Parse(raw).RootElement.GetProperty("data").Deserialize<AttachmentUploadView>(HarnessJson.Options)!;
+        }
+        using (var putContent = new ByteArrayContent(hhwebJson))
+        {
+            putContent.Headers.ContentLength = hhwebJson.Length;
+            putContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var putRes = await world.Developer.Client.PutAsync($"{uploadsUrl}/{extraUpload50.UploadId}/items/0", putContent);
+            putRes.EnsureSuccessStatusCode();
+        }
+        using (var commitRes = await PostJsonAsync($"{uploadsUrl}/{extraUpload50.UploadId}/commit", new AttachmentUploadCommitRequest
+        {
+            Message = new SendMessageCommand { Body = string.Empty, ClientMessageId = extraKey50, MembershipId = member.MembershipId },
+            Items = [new AttachmentUploadCommitItem { Index = 0, Sha256 = hhwebSha }]
+        }, extraKey50))
+        {
+            var raw = await commitRes.Content.ReadAsStringAsync();
+            Assert.True(commitRes.IsSuccessStatusCode, raw);
+            var branchMsgId = JsonDocument.Parse(raw).RootElement.GetProperty("data").GetProperty("message_id").GetGuid();
+            var branchMsg = await Queries.GetMessageAsync(projectId, branchMsgId);
+            Assert.Equal(extraBranchId, branchMsg.BranchId);
+            Assert.Equal(baseBranchId, (await Queries.GetConversationBranchesAsync(projectId)).ActiveBranchId);
+        }
+
+        // Bumping extraBranch generation moves HistoryAfterEventSeq past extraTrigger; older action keys fail PARTICIPATION_STALE.
+        var bumped = (await Admin.RequestReceiverSessionAsync(projectId, new RequestReceiverSessionCommand
+        {
+            BranchId = extraBranchId,
+            MembershipId = member.MembershipId,
+            ExpectedGeneration = extraSession.SessionGeneration,
+            ExpectedRequestId = extraSession.SessionRequestId
+        }, fixture.Options())).Data;
+        await PostReportAsync(requested, activeTurn: null, branches:
+        [
+            new ReceiverBranchSessionReport
+            {
+                BranchId = extraBranchId,
+                Generation = bumped.Generation,
+                RequestId = bumped.RequestId,
+                Session = "ready",
+                Activity = ReceiverActivities.Idle,
+                ActivitySince = startedAt,
+                WaitingInteractionIds = [],
+                Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 0, WaitingUser = 0, Failed = 0, Unknown = 0 },
+                Workspace = new ReceiverWorkspaceReport
+                {
+                    Generation = bumped.Generation,
+                    RequestId = bumped.RequestId,
+                    State = "ready",
+                    ActualPath = fixture.DataDirectory,
+                    HostName = Environment.MachineName,
+                    PathKind = "windows",
+                    BranchId = extraBranchId,
+                    NativeHistory = BranchNativeHistories.New
+                }
+            }
+        ]);
+        using var staleAfterBump = await PostJsonAsync(uploadsUrl, MakeBegin(ReceiverKeys.Output(extraActionId, 49)));
+        await AssertStaleAsync(staleAfterBump);
     }
 }
