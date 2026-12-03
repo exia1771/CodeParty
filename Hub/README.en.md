@@ -60,7 +60,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Start-Client.ps1
 ```
 
 > [!NOTE]
-> - **Enrolling a Separately Launched Client**: `Start-DevServer.ps1` and `Start-Server.ps1` build and start only the server project and do not automatically pass the bootstrap token to the client the way `Start-Dev.ps1` does. On your first standalone `Start-Client.ps1` launch, open **All Settings → Server** as shown in Step 3 below and paste the `desktop-access-token` generated in the server's data directory.
+> - **Enrolling a Separately Launched Client**: `Start-DevServer.ps1` and `Start-Server.ps1` build and start only the server project and do not automatically pass the bootstrap token to the client the way `Start-Dev.ps1` does. On first start, `Start-Server.ps1` prints the actual `desktop-access-token` file path (path only, never the token). On your first standalone `Start-Client.ps1` launch, open **All Settings → Server** as shown in Step 3 below and paste the contents of that file.
 > - **Privilege Boundary**: `Start-Dev.ps1`, `Start-DevServer.ps1`, `Start-Server.ps1`, `Stop-Server.ps1`, and `Update-Server.ps1` (without `-SystemService`) run as a standard user without administrator elevation; installing, starting/stopping, or updating the `HarnessHub` Windows system service (`Install-ServerService.ps1`, `Update-Server.ps1 -SystemService`) still requires an Administrator PowerShell.
 
 ### 3. Connecting to a Remote or Linux / WSL2 Server
