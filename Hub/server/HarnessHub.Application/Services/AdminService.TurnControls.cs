@@ -23,7 +23,8 @@ public sealed partial class AdminService
             var eligibility = ReceiverTurnResumes.Check(context.Session, stop, context.Now);
             if (!eligibility.Allowed) throw new BusinessException(eligibility.Code, eligibility.Message);
             var message = Message.Create(Guid.NewGuid(), projectId, context.Principal.PrincipalId, null, null, null,
-                eligibility.TaskId, "继续刚才暂停的工作。", [member.AgentId], ReceiverTurnResumes.MessageKey(stop.RequestId), context.Now);
+                eligibility.TaskId, "继续刚才暂停的工作。", [member.AgentId], ReceiverTurnResumes.MessageKey(stop.RequestId), context.Now,
+                authorKind: Contracts.Queries.MessageAuthorKinds.System);
             // branch-sessions.md §8: the continuation goes to the branch of the stopped turn's session.
             var project = context.Session.Query<Project>().Single(item => item.Id == projectId);
             context.Branch = stopBranch;
@@ -32,7 +33,8 @@ public sealed partial class AdminService
             var created = context.Emit("message.created", message.Id, null, new
             {
                 message_id = message.Id, thread_id = message.Id, task_id = message.TaskId,
-                author_principal_id = message.AuthorPrincipalId, author_agent_id = message.AuthorAgentId, branch_id = message.BranchId
+                author_principal_id = message.AuthorPrincipalId, author_agent_id = message.AuthorAgentId,
+                author_kind = Mapping.MessageOrigins.Of(message), branch_id = message.BranchId
             });
             // Pin this direct input to the original route, without any ambient group recipients.
             context.NotifyAmbient(created, member.AgentId, member.MembershipId, stop.ConnectorId);

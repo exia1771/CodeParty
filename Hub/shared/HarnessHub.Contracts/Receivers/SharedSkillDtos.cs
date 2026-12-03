@@ -80,9 +80,9 @@ public sealed record DeleteSharedSkillCommand
 /// <summary>Structured @extension reference sent on a chat message; never wakes friends.</summary>
 public sealed record MessageExtensionMentionInput
 {
-    /// <summary>"mcp" or "skill".</summary>
+    /// <summary>"mcp", "skill", or "builtin".</summary>
     [JsonPropertyName("kind")] public required string Kind { get; init; }
-    /// <summary>Stable mcp_id or skill_id.</summary>
+    /// <summary>Stable mcp_id, skill_id, or built-in capability id.</summary>
     [JsonPropertyName("id")] public required Guid Id { get; init; }
     [JsonPropertyName("version")] public required int Version { get; init; }
     [JsonPropertyName("definition_version")]
@@ -93,9 +93,9 @@ public sealed record MessageExtensionMentionInput
 /// <summary>Server-normalized immutable snapshot of one @extension reference stored on a message.</summary>
 public sealed record MessageExtensionMentionView
 {
-    /// <summary>"mcp" or "skill".</summary>
+    /// <summary>"mcp", "skill", or "builtin".</summary>
     [JsonPropertyName("kind")] public required string Kind { get; init; }
-    /// <summary>Stable mcp_id or skill_id.</summary>
+    /// <summary>Stable mcp_id, skill_id, or built-in capability id.</summary>
     [JsonPropertyName("id")] public required Guid Id { get; init; }
     [JsonPropertyName("version")] public required int Version { get; init; }
     [JsonPropertyName("definition_version")] public required string DefinitionVersion { get; init; }

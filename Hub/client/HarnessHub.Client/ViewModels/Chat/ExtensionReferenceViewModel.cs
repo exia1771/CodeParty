@@ -23,8 +23,9 @@ public sealed class ExtensionReferenceViewModel(
 
     public bool IsMcp => string.Equals(Kind, "mcp", StringComparison.Ordinal);
     public bool IsSkill => string.Equals(Kind, "skill", StringComparison.Ordinal);
-    public string KindLabel => IsMcp ? "MCP" : "Skill";
-    public string Glyph => IsMcp ? "\uE943" : "\uE8A5";
+    public bool IsBuiltin => string.Equals(Kind, BuiltinExtensions.Kind, StringComparison.Ordinal);
+    public string KindLabel => IsMcp ? "MCP" : IsBuiltin ? Loc.T("Chat.0811") : "Skill";
+    public string Glyph => IsMcp ? "\uE943" : IsBuiltin ? "\uE774" : "\uE8A5";
     public string ShortTag => $"{KindLabel} · v{Version}";
     public string AccessibleName => Loc.F("Settings.0245", KindLabel, DisplayName, Version);
 
@@ -44,4 +45,16 @@ public sealed class ExtensionReferenceViewModel(
 
     public static ExtensionReferenceViewModel FromSkill(SharedSkillView view) =>
         new("skill", view.SkillId, view.Version, view.DefinitionVersion, view.ExtensionId, view.DisplayName, view.Description);
+
+    public static ExtensionReferenceViewModel BuiltinWebArtifacts() => new(
+        BuiltinExtensions.Kind,
+        BuiltinExtensions.WebArtifactsId,
+        BuiltinExtensions.WebArtifactsVersion,
+        BuiltinExtensions.WebArtifactsDefinitionVersion,
+        BuiltinExtensions.WebArtifactsExtensionId,
+        Loc.T("Chat.0812"),
+        Loc.T("Chat.0813"));
+
+    public static IReadOnlyList<ExtensionReferenceViewModel> BuiltinCandidates() =>
+        [BuiltinWebArtifacts()];
 }

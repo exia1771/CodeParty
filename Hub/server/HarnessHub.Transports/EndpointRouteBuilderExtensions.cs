@@ -82,6 +82,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { ReceiverBrowserInteractive = false } };
                 if (context.Request.Headers[DesktopProtocol.UnifiedExtensionsHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { UnifiedExtensions = false, MessageExtensionMentions = false } };
+                if (context.Request.Headers[DesktopProtocol.BuiltinExtensionMentionsHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { BuiltinExtensionMentions = false } };
                 if (context.Request.Headers[DesktopProtocol.ToolHelpHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { ToolHelp = false } };
                 if (context.Request.Headers[DesktopProtocol.ReceiverDisplayMetadataHeader] != DesktopProtocol.Version)

@@ -103,6 +103,7 @@ internal static partial class ConversationBranchChecks
             Console.WriteLine("PASS: mention discovery survives text/caret ordering and closed-state caret moves without ordinary candidate matching");
             Console.WriteLine("PASS: simulated IME composition preserves open mention candidates and refreshes on commit or empty cancellation update");
             CheckUnifiedExtensionMentions(composer, group, hub);
+            CheckBuiltinWebArtifactsMention(composer, group, hub);
             CheckRemoteMentionPicker(composer, group, hub.ProjectId);
             CheckKeyVaultLocalShortcut(view, composer, (ChatFixture)view.DataContext, group, hub, members);
         }
@@ -214,6 +215,145 @@ internal static partial class ConversationBranchChecks
         composer.Clear();
         Drain();
         Console.WriteLine("PASS: real @ picker MCP/Skill groups, exact sends, stale/versioned chip recovery and legacy Hub draft preservation");
+    }
+
+    private static void CheckBuiltinWebArtifactsMention(TextBox composer, GroupViewModel group, BranchHub hub)
+    {
+        group.SupportsBuiltinExtensionMentions = true;
+        group.SupportsUnifiedExtensions = false;
+        group.SetAvailableExtensions([]);
+        group.ExtensionReferences.Clear();
+        composer.Clear();
+        Drain();
+
+        // 1) Built-in capability appears even with zero team MCP/Skill uploaded and when UnifiedExtensions is off.
+        composer.Text = "@网页";
+        composer.CaretIndex = composer.Text.Length;
+        WaitFor(() => MentionPicker.GetIsOpen(composer)
+            && PickerItems(composer).Any(item => item.IsBuiltin && item.Extension!.Id == BuiltinExtensions.WebArtifactsId),
+            "built-in web-artifacts candidate discovery with @网页");
+        var builtinItem = PickerItems(composer).Single(item => item.IsBuiltin);
+        Assert(builtinItem.StartsBuiltinGroup && builtinItem.Extension!.ExtensionId == BuiltinExtensions.WebArtifactsExtensionId,
+            "built-in web-artifacts candidate metadata mismatch");
+
+        void PickMatch(Func<MentionCandidate, bool> predicate)
+        {
+            var stateProperty = (DependencyProperty)typeof(MentionPicker).GetField("StateProperty", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+            var state = composer.GetValue(stateProperty)!;
+            var list = (ListBox)state.GetType().GetField("list", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(state)!;
+            list.SelectedItem = PickerItems(composer).Single(predicate);
+            composer.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(composer), 0, Key.Tab)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Drain();
+        }
+
+        // 2) Picking built-in web-artifacts with action text sends exact built-in identity and empty mentions.
+        composer.Text = "把 ./site 发布为网页作品 @web";
+        composer.CaretIndex = composer.Text.Length;
+        WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.IsBuiltin),
+            "built-in web-artifacts candidate discovery with @web");
+        PickMatch(item => item.IsBuiltin);
+        Assert(group.ExtensionReferences.Count == 1
+            && group.ExtensionReferences[0].IsBuiltin
+            && group.ExtensionReferences[0].Id == BuiltinExtensions.WebArtifactsId
+            && group.ExtensionReferences[0].ExtensionId == BuiltinExtensions.WebArtifactsExtensionId
+            && !composer.Text.Contains('@'),
+            "picking built-in web-artifacts did not create structured chip or strip @web");
+        var previousSends = hub.Sends.Count;
+        group.SendCommand.Execute(null);
+        WaitFor(() => hub.Sends.Count == previousSends + 1, "send built-in web-artifacts action");
+        var sentAction = hub.Sends.Last();
+        Assert(sentAction.Body == "把 ./site 发布为网页作品"
+            && sentAction.ExtensionMentions is [{ Kind: BuiltinExtensions.Kind, Version: BuiltinExtensions.WebArtifactsVersion }]
+            && sentAction.ExtensionMentions[0].Id == BuiltinExtensions.WebArtifactsId
+            && sentAction.ExtensionMentions[0].DefinitionVersion == BuiltinExtensions.WebArtifactsDefinitionVersion
+            && sentAction.SteerActiveTurn is null
+            && (sentAction.Mentions?.Count ?? 0) == 0,
+            "built-in action message payload mismatch");
+
+        // 3) Same-name team SharedSkill coexists in a separate Skill group and retains its own Skill identity.
+        group.SupportsUnifiedExtensions = true;
+        var sameNameSkillId = Guid.NewGuid();
+        var sameNameSkill = new ExtensionReferenceViewModel("skill", sameNameSkillId, 1, new string('e', 64),
+            $"shared-skill-{sameNameSkillId:N}-v1", "网页草稿与作品", "Team custom skill");
+        group.SetAvailableExtensions([sameNameSkill]);
+        composer.Text = "先看看 @网页";
+        composer.CaretIndex = composer.Text.Length;
+        WaitFor(() => MentionPicker.GetIsOpen(composer)
+            && PickerItems(composer).Any(item => item.IsBuiltin)
+            && PickerItems(composer).Any(item => item.IsSkill && item.Extension!.Id == sameNameSkillId),
+            "coexisting built-in and same-named SharedSkill");
+        var pickerRows = PickerItems(composer);
+        Assert(pickerRows.Count(item => item.StartsBuiltinGroup) == 1 && pickerRows.Count(item => item.StartsSkillGroup) == 1,
+            "built-in and same-named SharedSkill did not occupy independent groups");
+
+        // Pick built-in without action text -> sends non-action body + built-in chip cleanly.
+        PickMatch(item => item.IsBuiltin);
+        group.SendCommand.Execute(null);
+        WaitFor(() => hub.Sends.Count == previousSends + 2, "send built-in without action text");
+        var sentNoAction = hub.Sends.Last();
+        Assert(sentNoAction.Body == "先看看"
+            && sentNoAction.ExtensionMentions is [{ Kind: BuiltinExtensions.Kind }]
+            && sentNoAction.ExtensionMentions[0].Id == BuiltinExtensions.WebArtifactsId,
+            "built-in mention-only message mismatch");
+
+        // Pick same-named team SharedSkill -> preserves SharedSkill identity, not built-in.
+        composer.Text = "用共享技能处理 @网页";
+        composer.CaretIndex = composer.Text.Length;
+        WaitFor(() => MentionPicker.GetIsOpen(composer)
+            && PickerItems(composer).Any(item => item.IsSkill && item.Extension!.Id == sameNameSkillId),
+            "same-named SharedSkill rediscovery");
+        PickMatch(item => item.IsSkill && item.Extension!.Id == sameNameSkillId);
+        group.SendCommand.Execute(null);
+        WaitFor(() => hub.Sends.Count == previousSends + 3, "send same-named SharedSkill");
+        var sentSharedSkill = hub.Sends.Last();
+        Assert(sentSharedSkill.Body == "用共享技能处理"
+            && sentSharedSkill.ExtensionMentions is [{ Kind: "skill", Version: 1 }]
+            && sentSharedSkill.ExtensionMentions[0].Id == sameNameSkillId,
+            "same-named SharedSkill did not preserve its own skill identity");
+
+        // 4) Older Hub without builtin_extension_mentions refreshes an already-open picker immediately, hides built-in candidate, blocks sending stale built-in chip, and preserves draft.
+        composer.Text = "@网页";
+        composer.CaretIndex = composer.Text.Length;
+        WaitFor(() => MentionPicker.GetIsOpen(composer)
+            && PickerItems(composer).Any(item => item.IsBuiltin)
+            && PickerItems(composer).Any(item => item.IsSkill && item.Extension!.Id == sameNameSkillId),
+            "re-open built-in and same-name SharedSkill before downgrade");
+        group.SupportsBuiltinExtensionMentions = false;
+        WaitFor(() => MentionPicker.GetIsOpen(composer)
+            && PickerItems(composer).All(item => !item.IsBuiltin)
+            && PickerItems(composer).Any(item => item.IsSkill && item.Extension!.Id == sameNameSkillId),
+            "open picker refreshes immediately on capability downgrade while preserving SharedSkill");
+        group.SupportsBuiltinExtensionMentions = true;
+        WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.IsBuiltin),
+            "open picker restores built-in candidate when capability is restored");
+        PickMatch(item => item.IsBuiltin);
+        group.Draft = "旧 Hub 保留正文";
+        group.SupportsBuiltinExtensionMentions = false;
+        var sendsBeforeBlock = hub.Sends.Count;
+        Assert(!string.IsNullOrWhiteSpace(group.Composer.Notice), "unsupported built-in chip did not raise warning");
+        group.SendCommand.Execute(null);
+        Drain();
+        Assert(hub.Sends.Count == sendsBeforeBlock && group.Draft == "旧 Hub 保留正文" && group.ExtensionReferences.Count == 1,
+            "unsupported built-in chip was sent or lost draft on older Hub");
+        composer.Text = "@网页";
+        composer.CaretIndex = composer.Text.Length;
+        WaitFor(() => MentionPicker.GetIsOpen(composer)
+            && PickerItems(composer).All(item => !item.IsBuiltin)
+            && PickerItems(composer).Any(item => item.IsSkill && item.Extension!.Id == sameNameSkillId),
+            "older Hub still shows SharedSkill while hiding built-in capability");
+        group.RemoveExtensionReference(group.ExtensionReferences[0]);
+        group.Draft = "旧 Hub 纯正文发送";
+        group.SendCommand.Execute(null);
+        WaitFor(() => hub.Sends.Count == sendsBeforeBlock + 1, "ordinary send after removing unsupported built-in chip");
+        Assert((hub.Sends.Last().ExtensionMentions?.Count ?? 0) == 0, "ordinary send retained built-in chip");
+
+        group.SupportsBuiltinExtensionMentions = false;
+        group.SupportsUnifiedExtensions = false;
+        group.SetAvailableExtensions([]);
+        composer.Clear();
+        Drain();
+        Console.WriteLine("PASS: real @ picker built-in web-artifacts selection, same-name SharedSkill separation, non-action send and older Hub downgrade");
     }
 
     private static void CheckRemoteMentionPicker(TextBox composer, GroupViewModel group, Guid projectId)

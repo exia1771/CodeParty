@@ -36,10 +36,11 @@ public sealed class MentionCandidate
     public static MentionCandidate ForBranch(Branches.ConversationBranchItemViewModel branch, bool firstOfGroup) =>
         new(null, null, branch) { StartsBranchGroup = firstOfGroup };
 
-    /// <summary>An enabled Hub-managed MCP or Skill: picked as a structured chip (id + version), never waking friends.</summary>
+    /// <summary>An enabled Hub-managed MCP, Skill, or built-in capability: picked as a structured chip (id + version), never waking friends.</summary>
     public static MentionCandidate ForExtension(ExtensionReferenceViewModel extension, bool firstOfGroup, bool duplicateName = false) =>
         new(null, null, null, extension, duplicateName)
         {
+            StartsBuiltinGroup = firstOfGroup && extension.IsBuiltin,
             StartsMcpGroup = firstOfGroup && extension.IsMcp,
             StartsSkillGroup = firstOfGroup && extension.IsSkill
         };
@@ -60,10 +61,12 @@ public sealed class MentionCandidate
     public bool IsExtension => Extension is not null;
     public bool IsMcp => Extension?.IsMcp == true;
     public bool IsSkill => Extension?.IsSkill == true;
+    public bool IsBuiltin => Extension?.IsBuiltin == true;
     public bool IsKeyVaultShortcut { get; }
 
     /// <summary>The first branch row carries the "会话分支" group label.</summary>
     public bool StartsBranchGroup { get; private init; }
+    public bool StartsBuiltinGroup { get; private init; }
     public bool StartsMcpGroup { get; private init; }
     public bool StartsSkillGroup { get; private init; }
     public bool StartsKeyVaultShortcutGroup { get; private init; }
@@ -96,6 +99,11 @@ public sealed class MentionCandidate
             if (Member is not null) return Member.ConnectionText;
             if (Extension is { } ext)
             {
+                if (ext.IsBuiltin)
+                {
+                    return string.IsNullOrWhiteSpace(ext.Description) ? ext.ExtensionId : $"{ext.Description} · {ext.ExtensionId}";
+                }
+
                 var shortId = ext.Id.ToString("N")[..6];
                 var disambiguator = DuplicateExtensionName ? $"v{ext.Version} · #{shortId}" : $"v{ext.Version}";
                 return string.IsNullOrWhiteSpace(ext.Description) ? disambiguator : $"{ext.Description} · {disambiguator}";

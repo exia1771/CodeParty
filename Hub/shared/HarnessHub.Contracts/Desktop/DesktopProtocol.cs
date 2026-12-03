@@ -29,6 +29,7 @@ public static class DesktopProtocol
     public const string BrowserPreviewInteractiveHeader = "X-HarnessHub-Browser-Interactive";
     public const string BrowserPreviewStreamSubprotocol = "harnesshub.browser-frame.v1";
     public const string UnifiedExtensionsHeader = "X-HarnessHub-Unified-Extensions";
+    public const string BuiltinExtensionMentionsHeader = "X-HarnessHub-Builtin-Extensions";
     public const string ToolHelpHeader = "X-HarnessHub-Tool-Help";
     public const string ModelMcpSurfaceHeader = "X-HarnessHub-Model-Mcp";
     public const string UpdatesHeader = "X-HarnessHub-Updates";

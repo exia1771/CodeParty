@@ -222,12 +222,12 @@ internal static class SharedSkillRules
         for (var index = 0; index < inputs.Count; index++)
         {
             var item = inputs[index];
-            if (item is null || item.Kind is not ("mcp" or "skill") || item.Id == Guid.Empty || item.Version < 1)
-                throw Fail.Validation("Each extension mention requires kind (mcp|skill), id, and positive version.", $"extension_mentions[{index}]");
+            if (item is null || item.Kind is not ("mcp" or "skill" or BuiltinExtensions.Kind) || item.Id == Guid.Empty || item.Version < 1)
+                throw Fail.Validation("Each extension mention requires kind (mcp|skill|builtin), id, and positive version.", $"extension_mentions[{index}]");
             if (!seen.Add((item.Kind, item.Id)))
                 throw Fail.Validation("Duplicate extension mentions are not allowed in one message.", $"extension_mentions[{index}]");
             if (item.Kind == "mcp") mcpIds.Add(item.Id);
-            else skillIds.Add(item.Id);
+            else if (item.Kind == "skill") skillIds.Add(item.Id);
         }
 
         var mcps = mcpIds.Count == 0
@@ -264,6 +264,24 @@ internal static class SharedSkillRules
                     DefinitionVersion = defVersion,
                     ExtensionId = SharedMcpRules.ExtensionId(row),
                     DisplayName = row.DisplayName
+                });
+            }
+            else if (item.Kind == BuiltinExtensions.Kind)
+            {
+                if (!BuiltinExtensions.TryFind(item.Id, out var builtin))
+                    throw Fail.Validation("Referenced built-in extension is unavailable.", $"extension_mentions[{index}]");
+                if (item.Version != builtin.Version || (item.DefinitionVersion is not null && !string.Equals(item.DefinitionVersion, builtin.DefinitionVersion, StringComparison.Ordinal)))
+                    throw new BusinessException(BusinessErrorCodes.VersionConflict,
+                        "Referenced built-in extension changed; refresh before sending.",
+                        new Dictionary<string, object?> { ["field"] = $"extension_mentions[{index}]" });
+                resolved.Add(new MessageExtensionMentionView
+                {
+                    Kind = BuiltinExtensions.Kind,
+                    Id = builtin.Id,
+                    Version = builtin.Version,
+                    DefinitionVersion = builtin.DefinitionVersion,
+                    ExtensionId = builtin.ExtensionId,
+                    DisplayName = builtin.DisplayNameFor(Localization.RequestLanguageContext.Current)
                 });
             }
             else

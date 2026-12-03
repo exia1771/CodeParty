@@ -28,6 +28,9 @@ public sealed class Message
 
     public Guid? AuthorAgentId { get; private set; }
 
+    /// <summary>Persisted origin classified at message creation time ("user", "friend", or "system"); null only on unmigrated rows.</summary>
+    public string? AuthorKind { get; private set; }
+
     /// <summary>The authenticated receiver's display name at send time.</summary>
     public string? AuthorConnectorName { get; private set; }
 
@@ -91,14 +94,21 @@ public sealed class Message
         IEnumerable<Guid> mentions,
         string clientMessageId,
         DateTimeOffset createdAt,
-        string? authorConnectorName = null)
+        string? authorConnectorName = null,
+        string? authorKind = null)
     {
+        if (authorKind is not null and not ("user" or "friend" or "system"))
+        {
+            throw new ArgumentOutOfRangeException(nameof(authorKind), authorKind, "Author kind must be user, friend, or system.");
+        }
+
         return new Message
         {
             Id = id,
             ProjectId = projectId,
             AuthorPrincipalId = authorPrincipalId,
             AuthorAgentId = authorAgentId,
+            AuthorKind = authorKind,
             AuthorConnectorName = authorConnectorName,
             ParentMessageId = parentMessageId,
             ReplyToMessageId = replyToMessageId,
@@ -128,6 +138,7 @@ public sealed class Message
             ProjectId = projectId,
             AuthorPrincipalId = authorPrincipalId,
             AuthorAgentId = authorAgentId,
+            AuthorKind = "friend",
             TaskId = taskId,
             Kind = "interaction",
             Body = body,
@@ -154,6 +165,7 @@ public sealed class Message
             ProjectId = projectId,
             AuthorPrincipalId = authorPrincipalId,
             AuthorAgentId = authorAgentId,
+            AuthorKind = "friend",
             Kind = "proposal",
             Body = body,
             ProposalId = proposalId,
@@ -180,6 +192,7 @@ public sealed class Message
             ProjectId = projectId,
             AuthorPrincipalId = authorPrincipalId,
             AuthorAgentId = authorAgentId,
+            AuthorKind = "friend",
             TaskId = taskId,
             Kind = "execution_approval",
             Body = body,

@@ -226,6 +226,12 @@ public sealed partial class CommandService
                 MessageAddressing.Validate(context, project, targetBranch, body, mentions, replyTarget);
                 var resolvedExtensionMentions = SharedSkillRules.ResolveMessageMentions(context.Session, project.TeamId, command.ExtensionMentions);
 
+                var authorKind = context.Principal.AgentId is not null
+                    ? Contracts.Queries.MessageAuthorKinds.Friend
+                    : context.Principal.IsAdmin
+                        ? Contracts.Queries.MessageAuthorKinds.User
+                        : throw Fail.Forbidden("Only an authenticated user or member agent may send messages.");
+
                 var authorConnector = !context.Principal.IsAdmin && context.Principal.ConnectorId is { } connectorId
                     ? context.Session.QueryNoTracking<Connector>().SingleOrDefault(connector =>
                         connector.Id == connectorId && connector.AgentId == context.Principal.AgentId)
@@ -242,7 +248,8 @@ public sealed partial class CommandService
                     mentions,
                     clientMessageId,
                     context.Now,
-                    authorConnector is null ? null : ReceiverEndpointProfiles.DisplayName(context.Session, authorConnector));
+                    authorConnector is null ? null : ReceiverEndpointProfiles.DisplayName(context.Session, authorConnector),
+                    authorKind);
                 var branch = ConversationBranches.Place(context, project, message);
                 if (contextBranchIds is not null) message.ReferenceBranches(contextBranchIds);
                 if (resolvedExtensionMentions is { Count: > 0 })
@@ -289,6 +296,7 @@ public sealed partial class CommandService
                     ["task_id"] = message.TaskId,
                     ["author_principal_id"] = message.AuthorPrincipalId,
                     ["author_agent_id"] = message.AuthorAgentId,
+                    ["author_kind"] = Mapping.MessageOrigins.Of(message),
                     ["attachment_count"] = attachments.Length,
                     ["branch_id"] = message.BranchId,
                     ["ambient_recipients"] = ambientRecipients.Select(recipient => new

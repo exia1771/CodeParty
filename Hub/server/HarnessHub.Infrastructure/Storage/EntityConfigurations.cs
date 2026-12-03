@@ -459,6 +459,7 @@ internal sealed class MessageConfiguration : IEntityTypeConfiguration<Message>
         builder.Property(x => x.ProjectId).HasColumnName("project_id").IsRequired();
         builder.Property(x => x.AuthorPrincipalId).HasColumnName("author_principal_id").HasMaxLength(128).IsRequired();
         builder.Property(x => x.AuthorAgentId).HasColumnName("author_agent_id");
+        builder.Property(x => x.AuthorKind).HasColumnName("author_kind").HasMaxLength(20);
         builder.Property(x => x.AuthorConnectorName).HasColumnName("author_connector_name").HasMaxLength(200);
         builder.Property(x => x.ParentMessageId).HasColumnName("parent_message_id");
         builder.Property(x => x.ReplyToMessageId).HasColumnName("reply_to_message_id");

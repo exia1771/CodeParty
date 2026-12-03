@@ -51,12 +51,13 @@ public static class DesktopEndpointExtensions
 
     // Desktop responses can nest these DTOs inside snapshots, search results, threads, command results and message receipts.
     // Suppress optional capability fields by DTO type so every nested envelope uses the same compatibility rules.
-    private static readonly ConcurrentDictionary<(bool Workflows, bool Unified, bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings), JsonSerializerOptions>
+    private static readonly ConcurrentDictionary<(bool Workflows, bool Unified, bool BuiltinExtensions, bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings), JsonSerializerOptions>
         DesktopJsonOptionsCache = new();
 
     private static JsonSerializerOptions CreateSuppressedOptions(
         bool omitReceiverGroupWorkflows,
         bool omitUnifiedExtensions,
+        bool omitBuiltinExtensions,
         bool omitReceiverDisplayMetadata,
         bool omitKeyVaultWebsiteAccounts,
         bool omitKeyVaultDeviceBindings) =>
@@ -70,6 +71,7 @@ public static class DesktopEndpointExtensions
                     {
                         if (omitReceiverGroupWorkflows) ApiResults.OmitFields(info, ReceiverGroupWorkflowFields);
                         if (omitUnifiedExtensions) ApiResults.OmitFields(info, UnifiedExtensionFields);
+                        if (omitBuiltinExtensions) ApiResults.OmitBuiltinExtensions(info);
                         if (omitReceiverDisplayMetadata) ApiResults.OmitReceiverDisplayMetadata(info);
                         if (omitKeyVaultWebsiteAccounts) ApiResults.OmitKeyVaultWebsiteAccounts(info);
                         if (omitKeyVaultDeviceBindings) ApiResults.OmitKeyVaultDeviceBindings(info);
@@ -80,6 +82,9 @@ public static class DesktopEndpointExtensions
 
     private static bool SupportsUnifiedExtensions(HttpContext context) =>
         context.Request.Headers[DesktopProtocol.UnifiedExtensionsHeader] == DesktopProtocol.Version;
+
+    private static bool SupportsBuiltinExtensions(HttpContext context) =>
+        context.Request.Headers[DesktopProtocol.BuiltinExtensionMentionsHeader] == DesktopProtocol.Version;
 
     private static bool SupportsReceiverDisplayMetadata(HttpContext context) =>
         context.Request.Headers[DesktopProtocol.ReceiverDisplayMetadataHeader] == DesktopProtocol.Version;
@@ -94,16 +99,18 @@ public static class DesktopEndpointExtensions
     {
         var workflows = context.Request.Headers[DesktopProtocol.ReceiverGroupWorkflowsHeader] == DesktopProtocol.Version;
         var unified = SupportsUnifiedExtensions(context);
+        var builtinExtensions = SupportsBuiltinExtensions(context);
         var displayMetadata = SupportsReceiverDisplayMetadata(context);
         var websiteAccounts = SupportsKeyVaultWebsiteAccounts(context);
         var deviceBindings = SupportsKeyVaultDeviceBindings(context);
-        if (workflows && unified && displayMetadata && websiteAccounts && deviceBindings)
+        if (workflows && unified && builtinExtensions && displayMetadata && websiteAccounts && deviceBindings)
             return HarnessJson.Options;
 
-        return DesktopJsonOptionsCache.GetOrAdd((workflows, unified, displayMetadata, websiteAccounts, deviceBindings),
+        return DesktopJsonOptionsCache.GetOrAdd((workflows, unified, builtinExtensions, displayMetadata, websiteAccounts, deviceBindings),
             static key => CreateSuppressedOptions(
                 omitReceiverGroupWorkflows: !key.Workflows,
                 omitUnifiedExtensions: !key.Unified,
+                omitBuiltinExtensions: !key.BuiltinExtensions,
                 omitReceiverDisplayMetadata: !key.DisplayMetadata,
                 omitKeyVaultWebsiteAccounts: !key.WebsiteAccounts,
                 omitKeyVaultDeviceBindings: !key.DeviceBindings));
@@ -222,6 +229,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { ReceiverBrowserInteractive = false } };
         if (!SupportsUnifiedExtensions(context))
             meta = meta with { Entries = meta.Entries with { UnifiedExtensions = false, MessageExtensionMentions = false } };
+        if (!SupportsBuiltinExtensions(context))
+            meta = meta with { Entries = meta.Entries with { BuiltinExtensionMentions = false } };
         if (context.Request.Headers[DesktopProtocol.ToolHelpHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ToolHelp = false } };
         if (!SupportsReceiverDisplayMetadata(context))

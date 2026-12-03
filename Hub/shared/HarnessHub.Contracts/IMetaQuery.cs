@@ -104,6 +104,10 @@ public sealed record MetaEntriesView
     [JsonPropertyName("message_extension_mentions")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool MessageExtensionMentions { get; init; }
+    /// <summary>Messages accept built-in capability @mentions and project verified author_kind.</summary>
+    [JsonPropertyName("builtin_extension_mentions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BuiltinExtensionMentions { get; init; }
     /// <summary>Hub MCP serves the static read-only <c>tool_help</c> guidance tool. Opt-in via <c>X-HarnessHub-Tool-Help: 1</c>.</summary>
     [JsonPropertyName("tool_help")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

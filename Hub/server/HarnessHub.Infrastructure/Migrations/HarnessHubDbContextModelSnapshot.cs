@@ -2239,6 +2239,11 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("author_connector_name");
 
+                    b.Property<string>("AuthorKind")
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("author_kind");
+
                     b.Property<string>("AuthorPrincipalId")
                         .IsRequired()
                         .HasMaxLength(128)

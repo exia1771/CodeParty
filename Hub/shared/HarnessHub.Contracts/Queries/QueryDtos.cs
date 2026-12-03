@@ -246,6 +246,13 @@ public sealed record MemberView
     public bool ShowThoughts { get; init; } = true;
 }
 
+public static class MessageAuthorKinds
+{
+    public const string User = "user";
+    public const string Friend = "friend";
+    public const string System = "system";
+}
+
 public sealed record MessageView
 {
     /// <summary>Desktop receipt identity, populated in-process or by the opt-in desktop envelope; never added to business JSON.</summary>
@@ -280,6 +287,11 @@ public sealed record MessageView
 
     [JsonPropertyName("author_agent_id")]
     public Guid? AuthorAgentId { get; init; }
+
+    /// <summary>Server-classified message origin: "user", "friend", or "system" (omitted on older Desktop connections).</summary>
+    [JsonPropertyName("author_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AuthorKind { get; init; }
 
     [JsonPropertyName("author_connector_name")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

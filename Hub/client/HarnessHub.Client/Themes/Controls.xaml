@@ -1509,6 +1509,7 @@
         <StackPanel>
         <!-- “会话分支”与“扩展（MCP / Skill）”分组标题：只在各自第一条上出现 -->
         <TextBlock x:Name="BranchGroupLabel" Text="{loc:T Ui.0127}" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
+        <TextBlock x:Name="BuiltinGroupLabel" Text="{loc:T Ui.0271}" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
         <TextBlock x:Name="McpGroupLabel" Text="{loc:T Ui.0128}" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
         <TextBlock x:Name="SkillGroupLabel" Text="{loc:T Ui.0129}" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
         <TextBlock x:Name="KeyVaultGroupLabel" Text="{loc:T Ui.0270}" FontSize="11" Margin="0,2,0,6" Foreground="{DynamicResource Brush.TextSubtle}" Visibility="Collapsed" />
@@ -1549,6 +1550,9 @@
             <DataTrigger Binding="{Binding IsExtension}" Value="True">
                 <Setter TargetName="FriendAvatar" Property="Visibility" Value="Collapsed" />
                 <Setter TargetName="ExtensionIcon" Property="Visibility" Value="Visible" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StartsBuiltinGroup}" Value="True">
+                <Setter TargetName="BuiltinGroupLabel" Property="Visibility" Value="Visible" />
             </DataTrigger>
             <DataTrigger Binding="{Binding StartsMcpGroup}" Value="True">
                 <Setter TargetName="McpGroupLabel" Property="Visibility" Value="Visible" />

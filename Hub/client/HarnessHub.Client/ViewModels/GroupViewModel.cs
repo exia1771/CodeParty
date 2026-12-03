@@ -1937,6 +1937,7 @@ public sealed partial class GroupViewModel : ObservableObject
     private bool extensionsLoaded;
     private DateTimeOffset extensionsLoadedAt;
     private bool supportsUnifiedExtensions;
+    private bool supportsBuiltinExtensionMentions;
     private string? activeExtensionNotice;
     private string? activeLocalShortcutNotice;
     private long extensionsGeneration;
@@ -1972,12 +1973,20 @@ public sealed partial class GroupViewModel : ObservableObject
             if (SetProperty(ref supportsUnifiedExtensions, value))
             {
                 OnPropertyChanged(nameof(ShowsLegacySessionExtensions));
-                if (!value)
-                {
-                    InvalidateAvailableExtensions(clearItems: true);
-                    UpdateExtensionSelectionNotice();
-                }
+                if (!value) InvalidateAvailableExtensions(clearItems: true);
+                UpdateExtensionSelectionNotice();
             }
+        }
+    }
+
+    /// <summary>True when connected to a Hub supporting built-in capability @mentions (e.g. web drafts &amp; artifacts).</summary>
+    public bool SupportsBuiltinExtensionMentions
+    {
+        get => supportsBuiltinExtensionMentions;
+        set
+        {
+            if (SetProperty(ref supportsBuiltinExtensionMentions, value))
+                UpdateExtensionSelectionNotice();
         }
     }
 
@@ -2129,7 +2138,7 @@ public sealed partial class GroupViewModel : ObservableObject
     private IReadOnlyList<ExtensionReferenceViewModel> FindStaleExtensionReferences()
     {
         if (ExtensionReferences.Count == 0 || !extensionsLoaded) return [];
-        return ExtensionReferences.Where(chip => !availableExtensions.Any(candidate =>
+        return ExtensionReferences.Where(chip => !chip.IsBuiltin && !availableExtensions.Any(candidate =>
             candidate.Kind == chip.Kind && candidate.Id == chip.Id && candidate.Version == chip.Version
             && (string.IsNullOrEmpty(chip.DefinitionVersion) || string.Equals(candidate.DefinitionVersion, chip.DefinitionVersion, StringComparison.Ordinal)))).ToList();
     }
@@ -2137,7 +2146,9 @@ public sealed partial class GroupViewModel : ObservableObject
     private string? EvaluateExtensionSelectionWarning()
     {
         if (ExtensionReferences.Count == 0) return null;
-        if (!SupportsUnifiedExtensions)
+        if (ExtensionReferences.Any(item => item.IsBuiltin) && !SupportsBuiltinExtensionMentions)
+            return Loc.T("Conn.0050");
+        if (ExtensionReferences.Any(item => !item.IsBuiltin) && !SupportsUnifiedExtensions)
             return Loc.T("Conn.0008");
         var stale = FindStaleExtensionReferences();
         if (stale.Count == 0) return null;

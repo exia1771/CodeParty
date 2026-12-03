@@ -271,6 +271,7 @@
   "Conn.0047": "Hub server proxy connection failed. Check All Settings → Proxy → Server.",
   "Conn.0048": "Unrecognized response from Decision Provider",
   "Conn.0049": "Folder is locked once messages exist. Only a new chat with no messages can change folders.",
+  "Conn.0050": "The connected Hub doesn't support @ built-in capability mentions in chat. Remove the built-in tag or upgrade Hub before sending.",
   "Preview.0001": "Artifact file path cannot be empty",
   "Preview.0002": "Artifact path too long (exceeds {0} characters)",
   "Preview.0003": "Artifact path contains invalid Unicode characters",
@@ -2744,6 +2745,7 @@
   "Ui.0268": "File or directory no longer exists or is inaccessible.",
   "Ui.0269": "Receiver is offline or read timed out. Refresh to try again.",
   "Ui.0270": "Local shortcut · Opens website account settings only (never sent)",
+  "Ui.0271": "Built-in · Explicit capability, never wakes friends",
   "Shell.0107": "Resize group list",
   "Shell.0108": "Resize Overview",
   "Shell.0109": "Settings",
@@ -4379,5 +4381,9 @@
   "Chat.0807": "{0} local shortcut",
   "Chat.0808": "Confirm or remove the local @key_vault shortcut before sending; it cannot be sent to friends or models.",
   "Chat.0809": "Quote",
-  "Chat.0810": "{0}:"
+  "Chat.0810": "{0}:",
+  "Chat.0811": "Built-in",
+  "Chat.0812": "Web Drafts & Artifacts",
+  "Chat.0813": "Open/close web drafts; publish/receive .hhweb web artifacts",
+  "Chat.0814": "{0} built-in"
 }
