@@ -32,3 +32,20 @@
 桌面 API 为 `GetConversationReceiverAsync` 和 `SetConversationReceiverAsync`，由 `conversation_receiver_routing` 能力标识。写入核对成员 ID、会话分支和设置 revision，校验端点归属、当前工作、接入授权及会话状态。更换接入端时撤销原端在此会话的项目授权、关闭该端的原生会话并重置该成员历史分支会话代次。新端收到新输入时开启新代次并使用新的历史截止序号。Hub 聊天历史由原会话承载。
 
 - 桌面携带 `X-HarnessHub-Conversation-Receiver-Workspaces: 1` 时，Hub 在 `meta.entries.conversation_receiver_workspaces` 中宣告支持，且 `ConversationReceiverView` 额外返回 `branch_workspace_path` 与 `connector_workspaces`（严格按分支隔离，不外泄到其他分支；若分支已有显式路径，不得被隐式 `Guid.Empty` 默认值覆盖）。`SetConversationReceiverCommand` 与 `OpenDirectConversationCommand` 仅在 `meta.entries.conversation_receiver_workspaces` 开启时提交可选 `workspace_path` / `use_default_workspace`（自动模式或与默认目录冲突的组合由 Hub 拒绝）；连接旧版 Hub 时新桌面隐藏选径 UI 并省略这些请求字段以兼容严格反序列化。未携带该协议头的旧桌面不接收 `conversation_receiver_workspaces` 与新增响应字段。私聊切端在无映射时默认使用目标端登记的 `default_workspace`（不可用时拒绝而非无限排队）；非锁定群聊保留群/分支共享目录与其余成员目录，当目标端路径格式、可读根或设备指纹与共享目录不兼容且无既有映射时返回 `workspace_selection_required`，要求为该成员明确选目录。
+
+## 好友默认接收端（2026-12-03）
+
+- **能力协商与兼容**：
+  - 请求头 `X-HarnessHub-Friend-Default-Connector: 1`（`DesktopProtocol.FriendDefaultConnectorHeader`）；新版桌面在 `RemoteServiceFactory` 请求头中统一携带。
+  - `/desktop/v1/connection` 与 `/api/v1/meta` 仅在请求携带该头时返回 `meta.entries.friend_default_connector: true`（`MetaEntriesView.FriendDefaultConnector`，`WhenWritingDefault`）。
+  - 未携带该头的旧桌面或旧 HTTP 调用方不收到 `friend_default_connector`；所有 `/desktop/v1/rpc/{service}` 响应（含嵌套 `AgentAdminView`）对未携带该头的连接自动剥离 `AgentAdminView.default_connector_id`，确保严格反序列化的旧客户端不受影响。普通好友 Connector HTTP / MCP 不暴露该字段。
+  - 新桌面连接未宣告 `meta.entries.friend_default_connector` 的旧版 Hub 时，编辑好友其余字段仍照常可用并省略 `UpdateAgentCommand.default_connector_id`；尝试设置或清除默认接收端会在桌面端拦截并提示升级 Hub，不向旧服务发送未识别字段。
+- **字段与持久化（迁移 `AddAgentDefaultConnector`）**：
+  - `AgentAdminView.default_connector_id`（`Guid?`，`WhenWritingNull`）：返回当前好友已配置的默认接收端 ID，未设置时省略或为 null。
+  - `UpdateAgentCommand.default_connector_id`（`Guid?`，`WhenWritingNull`）：省略时保持原默认接收端不变（改名、改角色/权限或开关思考等操作不覆盖默认值）；传入非空 `Guid` 为设置目标默认接入端；传入 `Guid.Empty`（`00000000-0000-0000-0000-000000000000`）为显式清除默认设置。
+- **校验与撤销联动（`AdminService`）**：
+  - 目标接入端必须归属该好友（否则 `422 VALIDATION_ERROR`，`field=default_connector_id`）。
+  - 已归档好友（含同命令置 `archived=true`）、已撤销接入端，以及尚未完成配对绑定 `installation_id` 的待配对接入端，均拒绝设为默认接收端并返回 `422 INVALID_TRANSITION`。
+  - `RevokeConnectorAsync` 删除/撤销某接入端时，若它正被所属好友设为默认接收端，在同一写事务内自动清空 `Agent.DefaultConnectorId`。
+- **客户端默认值消费**：
+  - 好友编辑（接收端与模型设置）、建群选端、打开私聊选端及“会话接收端”弹窗优先预选好友 `default_connector_id`；模型设置页切换或应用默认接收端时按该端实时上报的 `NativeDefault` 加载默认模型与思考级别，未上报时留空等待，不伪造默认值。

@@ -224,7 +224,14 @@ public sealed class DesktopReceiverGroupCompatibilityTests(ServerTestFixture fix
             fixture.Options())).Data;
         Assert.Equal(c2, renamed.DefaultConnectorId);
 
-        // Opted-in desktop queries include default_connector_id, while legacy desktop requests omit it cleanly.
+        // Opted-in /api/v1/meta and desktop queries include friend_default_connector / default_connector_id,
+        // while legacy callers without the opt-in header omit both cleanly.
+        Assert.False((await ReadAsync(desktop, new HttpRequestMessage(HttpMethod.Get, "/api/v1/meta")))
+            .GetProperty("data").GetProperty("entries").TryGetProperty("friend_default_connector", out _));
+        using var optInMeta = new HttpRequestMessage(HttpMethod.Get, "/api/v1/meta");
+        optInMeta.Headers.Add(DesktopProtocol.FriendDefaultConnectorHeader, DesktopProtocol.Version);
+        Assert.True((await ReadAsync(desktop, optInMeta))
+            .GetProperty("data").GetProperty("entries").GetProperty("friend_default_connector").GetBoolean());
         using var legacyProbe = DesktopRequest(HttpMethod.Get, "/connection");
         Assert.False((await ReadAsync(desktop, legacyProbe)).GetProperty("meta").GetProperty("entries")
             .TryGetProperty("friend_default_connector", out _));
