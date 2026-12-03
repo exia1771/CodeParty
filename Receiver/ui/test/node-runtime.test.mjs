@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { collectState, createActions, createServer } from '../server.mjs';
-import { acquireInstanceLock, resolveSharedPaths, targetInstance } from '../../scripts/runtime-config.mjs';
+import { DEFAULT_INSTANCE_NO_PROXY, acquireInstanceLock, normalizeProxyInput, resolveSharedPaths, targetInstance } from '../../scripts/runtime-config.mjs';
 import { createRuntimeController } from '../../scripts/runtime-control.mjs';
 
 async function isolatedEnv(t) {
@@ -210,4 +210,38 @@ test('frontend build suppresses systemd warning and sudo dialog in Node manager 
   assert.match(bundle, /随总控自启/);
   assert.match(bundle, /可选依赖|Optional dependencies/);
   assert.match(bundle, /外部托管（只读）|External \(Read-Only\)/);
+});
+
+
+test('instance proxy persists loopback and Hub bypass defaults, keeps custom entries and clears cleanly', async t => {
+  assert.equal(DEFAULT_INSTANCE_NO_PROXY, '127.0.0.1,localhost,::1');
+  assert.equal(normalizeProxyInput({ https: 'http://proxy.example:8443' }, null,
+    { hubUrl: 'http://hub.internal:5617' }).entries.NO_PROXY,
+  '127.0.0.1,localhost,::1,hub.internal');
+  assert.equal(normalizeProxyInput({ https: 'http://proxy.example:8443', noProxy: 'corp.internal, 10.0.0.0' }, null,
+    { hubUrl: 'http://127.0.0.1:5617' }).entries.NO_PROXY,
+  '127.0.0.1,localhost,::1,corp.internal,10.0.0.0');
+  assert.deepEqual(normalizeProxyInput({ clear: true }, null, { hubUrl: 'http://hub.internal:5617' }).entries, {});
+  assert.deepEqual(normalizeProxyInput({ noProxy: 'corp.internal' }, null, { hubUrl: 'http://hub.internal:5617' }).entries, {});
+
+  const { dir, env } = await isolatedEnv(t);
+  const fakeDsh = path.join(dir, 'dsh.mjs');
+  await writeFile(fakeDsh, 'if (process.argv.includes("--version")) console.log("1.0.0");\n');
+  const shared = resolveSharedPaths(env);
+  const ctrl = createRuntimeController({ shared, env });
+  const token = 'hhc.66666666-6666-4666-8666-666666666666.uiproxy';
+  await ctrl.install('dsh-acp@ui', {
+    hubUrl: 'http://hub.internal:5617', bin: fakeDsh, token, acceptExperimental: true, enable: false, startNow: false,
+  });
+  const instance = targetInstance(shared, 'dsh-acp@ui');
+  const saved = await ctrl.setProxy('dsh-acp@ui', { https: 'http://proxy.example:8443', noProxy: 'corp.internal' });
+  assert.equal(saved.ok, true);
+  const text = await readFile(instance.proxyFile, 'utf8');
+  assert.match(text, /^NO_PROXY=127\.0\.0\.1,localhost,::1,hub\.internal,corp\.internal$/m);
+  assert.match(text, /^NODE_USE_ENV_PROXY=1$/m);
+  const shown = await ctrl.showProxy('dsh-acp@ui');
+  assert.match(shown.noProxy, /^127\.0\.0\.1,localhost,::1,hub\.internal,corp\.internal$/);
+  const cleared = await ctrl.setProxy('dsh-acp@ui', { clear: true });
+  assert.equal(cleared.empty, true);
+  assert.deepEqual(cleared.proxy, { http: null, https: null, all: null, noProxy: null });
 });

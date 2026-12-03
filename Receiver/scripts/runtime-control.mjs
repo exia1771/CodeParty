@@ -1233,7 +1233,8 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
 
     async setProxy(rawTarget, input, { lang = null } = {}) {
       const instance = targetInstance(shared, rawTarget);
-      const normalized = normalizeProxyInput(input, lang);
+      const config = await readJsonSafe(instance.configFile, null).catch(() => null);
+      const normalized = normalizeProxyInput(input, lang, { hubUrl: config?.hub?.base_url ?? null });
       await writeEnvFile(instance.proxyFile, normalized.entries, 0o600);
       return { ok: true, target: instance.target, empty: normalized.empty, proxy: redactProxyEntries(normalized.entries) };
     },
