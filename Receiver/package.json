@@ -30,6 +30,7 @@
     "common/browser-preview/package-lock.json",
     "common/browser-preview/README.md",
     "common/browser-preview/README.en.md",
+    "skills/web-artifacts/SKILL.md",
     "ui/*.mjs",
     "ui/dist/index.html",
     "ui/dist/third-party-licenses.txt",

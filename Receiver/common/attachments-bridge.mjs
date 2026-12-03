@@ -12,6 +12,7 @@ import { HubClient, HubError } from './hub/http.mjs';
 import { readAttachmentPermissionMode } from './attachment-permission-state.mjs';
 import { isSingleLinkFile } from './public-file.mjs';
 import { callMemoryTool, EXTENSION_ACTIVATION_TOOLS, isExtensionActivationTool, isMemoryTool, MEMORY_TOOLS, memoryToolsFor, readLocalContext, recordExtensionActivationRequest, WEB_ARTIFACT_TOOLS } from './local-collaboration-tools.mjs';
+import { startCliSession } from './cli-session.mjs';
 import { WebArtifactError, webArtifactPublish, webArtifactReceive } from './web-artifacts.mjs';
 import { BROWSER_PREVIEW_TOOLS, WEB_DRAFT_TOOLS, isBrowserPreviewTool, isWebDraftTool, callBrowserPreviewTool, closeBrowserPreviews, closeWebDraftForArtifact } from './browser-preview.mjs';
 
@@ -1056,13 +1057,18 @@ const ATTACHMENT_TOOLS = [
 ];
 
 export const TOOLS = [...ATTACHMENT_TOOLS, ...WEB_ARTIFACT_TOOLS, ...MEMORY_TOOLS, ...BROWSER_PREVIEW_TOOLS, ...WEB_DRAFT_TOOLS];
+const EXPLICIT_WEB_CLI_TOOLS = new Set([...WEB_ARTIFACT_TOOLS, ...WEB_DRAFT_TOOLS].map(tool => tool.name));
 
-function toolsForBinding(env) {
+function toolsForBinding(env, { cliAvailable = false } = {}) {
   const bound = readLocalContext(env, String(env.HARNESSHUB_PROJECT_ID ?? '').trim(), String(env.HARNESSHUB_MEMBERSHIP_ID ?? '').trim());
-  return bound ? [...ATTACHMENT_TOOLS, ...WEB_ARTIFACT_TOOLS, ...memoryToolsFor(bound),
+  const tools = bound ? [...ATTACHMENT_TOOLS, ...WEB_ARTIFACT_TOOLS, ...memoryToolsFor(bound),
     ...(bound.receiverInstanceId && bound.requestId && bound.branchId ? [...BROWSER_PREVIEW_TOOLS, ...WEB_DRAFT_TOOLS] : []),
     ...(bound.unifiedExtensions ? EXTENSION_ACTIVATION_TOOLS : [])]
     : [...ATTACHMENT_TOOLS, ...WEB_ARTIFACT_TOOLS];
+  // Withdraw the four migrated definitions only when this explicit-mode session has a
+  // working CLI endpoint. Old bindings and failed endpoint setup keep all 21 tools.
+  return bound?.explicitWebCli === true && cliAvailable
+    ? tools.filter(tool => !EXPLICIT_WEB_CLI_TOOLS.has(tool.name)) : tools;
 }
 
 export async function callTool(bridge, name, args = {}, options = {}) {
@@ -1131,10 +1137,18 @@ export async function startMcpServer({ env = process.env, input = process.stdin,
       return;
     }
     if (method === 'ping') { reply(id, {}); return; }
-    if (method === 'tools/list') { reply(id, { tools: toolsForBinding(env) }); return; }
+    if (method === 'tools/list') { reply(id, { tools: toolsForBinding(env, { cliAvailable }) }); return; }
     if (method === 'tools/call') {
       const name = params?.name;
       const args = params?.arguments ?? {};
+      // Same availability gate as tools/list: a hidden migrated name must not reach
+      // bridge creation or business dispatch just because the caller knows it.
+      const callBinding = readLocalContext(env, String(env.HARNESSHUB_PROJECT_ID ?? '').trim(), String(env.HARNESSHUB_MEMBERSHIP_ID ?? '').trim());
+      if (callBinding?.explicitWebCli === true && cliAvailable && EXPLICIT_WEB_CLI_TOOLS.has(name)) {
+        reply(id, mcpResult({ ok: false, code: 'TOOL_NOT_AVAILABLE',
+          message: '该网页工具已改为显式 CLI；当前会话没有预列此定义。' }, true));
+        return;
+      }
       if (calls.has(id)) { fail(id, -32600, 'Request id is already in use.'); return; }
       const controller = new AbortController();
       const { signal } = controller;
@@ -1174,6 +1188,20 @@ export async function startMcpServer({ env = process.env, input = process.stdin,
     if (id !== undefined) fail(id, -32601, `Method not found: ${method}`);
   };
 
+  // A per-session local endpoint lets the model's shell reach this process's live draft
+  // state and the already-bound publish/receive bridge. Old mode does not initialize it;
+  // explicit mode withdraws the four tools only after this endpoint is really available.
+  const cliBinding = readLocalContext(env, String(env.HARNESSHUB_PROJECT_ID ?? '').trim(), String(env.HARNESSHUB_MEMBERSHIP_ID ?? '').trim());
+  let cliSession = null;
+  if (cliBinding?.explicitWebCli === true) {
+    cliSession = await startCliSession({ env, callTool,
+      createBridge: () => createAttachmentBridge(env) }).catch(() => null);
+    if (!cliSession) {
+      try { error.write('web-cli-unavailable: session endpoint was not created; keeping the full tool surface.\n'); } catch { /* parent closed */ }
+    }
+  }
+  const cliAvailable = Boolean(cliSession);
+
   const lines = createInterface({ input, crlfDelay: Infinity });
   lines.on('line', line => {
     const trimmed = line.trim();
@@ -1187,6 +1215,7 @@ export async function startMcpServer({ env = process.env, input = process.stdin,
     closed = true;
     for (const controller of calls.values()) controller.abort();
     calls.clear();
+    void cliSession?.close().catch(() => {});
     void closeBrowserPreviews().catch(() => {});
   });
   return { close: () => lines.close() };

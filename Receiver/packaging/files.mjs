@@ -12,6 +12,7 @@ export const ROOT_FILES = Object.freeze(['package.json', 'README.md']);
 export const RUNTIME_DIRECTORIES = Object.freeze([
   'scripts',
   'common',
+  'skills',
   'ui',
   'antigravity',
   'codex-app-server',
@@ -29,6 +30,9 @@ export const REQUIRED_FILES = Object.freeze([
   'ui/dist/index.html',
   'common/connector.mjs',
   'common/browser-preview.mjs',
+  'common/web-skill.mjs',
+  'common/cli-session.mjs',
+  'skills/web-artifacts/SKILL.md',
   'common/program-install.mjs',
   'scripts/receiver-package-guard.mjs',
   'antigravity/managed-install.mjs',
@@ -62,6 +66,10 @@ function isCommon(relative) {
   return /^common\/browser-preview\/(?:package\.json|package-lock\.json|README(?:\.en)?\.md)$/.test(relative);
 }
 
+function isSkill(relative) {
+  return relative === 'skills/web-artifacts/SKILL.md';
+}
+
 function isUi(relative) {
   return /^ui\/[^/]+\.mjs$/.test(relative)
     || relative === 'ui/dist/index.html'
@@ -85,6 +93,7 @@ export function isRuntimeFile(relative) {
   if (ROOT_FILES.includes(relative)) return true;
   if (isScript(relative)) return true;
   if (isCommon(relative)) return true;
+  if (isSkill(relative)) return true;
   if (isUi(relative)) return true;
   return isAdapter(relative);
 }

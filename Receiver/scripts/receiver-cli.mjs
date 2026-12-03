@@ -40,11 +40,14 @@ import {
   runSingleInstanceForeground,
 } from './runtime-control.mjs';
 import { consolePort, defaultConsolePort } from './windows-console.mjs';
+import { requestCliSession, webCliUsage } from '../common/cli-session.mjs';
 
 const CLI_PATH = fileURLToPath(import.meta.url);
 
 const VALUE_FLAGS = new Set([
   'root', 'port', 'hub-url', 'bin', 'lines', 'http', 'https', 'all', 'no-proxy', 'key',
+  'session', 'dir', 'entry', 'title', 'artifact-id', 'parent-revision', 'client-message-id',
+  'message-id', 'attachment-id', 'destination', 'preview-id',
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -117,6 +120,68 @@ async function readJsonFromStdin(lang) {
   }
 }
 
+function webCliError(code, message, exit = 6) {
+  return { ok: false, code, message, exit };
+}
+
+/** Explicit, model-facing web-artifact commands. They only talk to the current
+ * Receiver session endpoint and never read a Hub token from argv. */
+async function handleWebCommand(rest, parsed, lang) {
+  const sub = rest[0] ?? 'help';
+  const asJson = parsed.flags.has('json');
+  if (sub === 'help' || sub === '--help') {
+    if (asJson) process.stdout.write(`${JSON.stringify({ ok: true, usage: webCliUsage() }, null, 2)}\n`);
+    else process.stdout.write(`${webCliUsage()}\n`);
+    return 0;
+  }
+  const sessionFile = parsed.options.session ?? process.env.HARNESSHUB_CLI_SESSION_FILE;
+  const arg = name => parsed.options[name];
+  const requireArgs = names => names.find(name => typeof arg(name) !== 'string' || !arg(name).trim());
+  let action, args, missing;
+  if (sub === 'publish') {
+    missing = requireArgs(['dir', 'entry', 'title']);
+    action = 'publish';
+    args = { root: arg('dir'), entry: arg('entry'), title: arg('title'),
+      ...(arg('artifact-id') ? { artifact_id: arg('artifact-id') } : {}),
+      ...(arg('parent-revision') ? { parent_revision: arg('parent-revision') } : {}),
+      ...(arg('client-message-id') ? { client_message_id: arg('client-message-id') } : {}) };
+  } else if (sub === 'receive') {
+    missing = requireArgs(['message-id', 'attachment-id']);
+    action = 'receive';
+    args = { message_id: arg('message-id'), attachment_id: arg('attachment-id'),
+      ...(arg('destination') ? { destination: arg('destination') } : {}) };
+  } else if (sub === 'draft') {
+    const draft = rest[1];
+    if (!['open', 'close'].includes(draft)) {
+      process.stdout.write(`${JSON.stringify(webCliError('CLI_INVALID_ACTION', 'web draft 只支持 open 或 close。', 2))}\n`);
+      return 2;
+    }
+    if (draft === 'open') {
+      missing = requireArgs(['dir', 'entry', 'title']);
+      action = 'draft.open';
+      args = { root: arg('dir'), entry: arg('entry'), title: arg('title') };
+    } else {
+      missing = requireArgs(['preview-id']);
+      action = 'draft.close';
+      args = { preview_id: arg('preview-id') };
+    }
+  } else {
+    process.stdout.write(`${JSON.stringify(webCliError('CLI_INVALID_ACTION', `未知 web 子命令：${sub}`, 2))}\n`);
+    return 2;
+  }
+  if (!sessionFile) {
+    process.stdout.write(`${JSON.stringify(webCliError('CLI_SESSION_NOT_FOUND', '缺少 --session 或 HARNESSHUB_CLI_SESSION_FILE。', 5))}\n`);
+    return 5;
+  }
+  if (missing) {
+    process.stdout.write(`${JSON.stringify(webCliError('CLI_INVALID_ARGUMENT', `缺少 --${missing}。`, 2))}\n`);
+    return 2;
+  }
+  const response = await requestCliSession({ sessionFile, action, args, cwd: process.cwd() });
+  process.stdout.write(`${JSON.stringify(response)}\n`);
+  return response.ok ? 0 : (Number.isInteger(response.exit) ? response.exit : 6);
+}
+
 function helpText(lang = null) {
   return msg(
     `Code Party Receiver — 跨平台接收端总控 CLI
@@ -134,6 +199,7 @@ function helpText(lang = null) {
   codeparty-receiver all <status|start|stop|restart|enable|disable|logs|upgrade>
   codeparty-receiver <目标> <子命令> [参数...]
   codeparty-receiver program <参数...>
+  codeparty-receiver web <help|publish|receive|draft> [参数...]
 
 常用实例子命令（<目标> 格式：<类型>[@<实例名>]）：
   install | add [--hub-url <URL>] [--bin <路径>] [--accept-experimental] [--no-start] [--disable]
@@ -167,6 +233,7 @@ Usage:
   codeparty-receiver all <status|start|stop|restart|enable|disable|logs|upgrade>
   codeparty-receiver <target> <subcommand> [args...]
   codeparty-receiver program <args...>
+  codeparty-receiver web <help|publish|receive|draft> [args...]
 
 Target subcommands (<target> = <integration>[@<instance>]):
   install | add [--hub-url <url>] [--bin <path>] [--accept-experimental] [--no-start] [--disable]
@@ -780,6 +847,8 @@ async function main() {
       process.stdout.write(helpText(lang));
       return 0;
     }
+
+    if (cmd === 'web') return await handleWebCommand(rest, parsed, lang);
 
     const shared = resolveSharedPaths(process.env, { root: parsed.options.root ?? null });
     const ctrl = createRuntimeController({ shared, env: process.env });

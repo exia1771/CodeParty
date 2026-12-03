@@ -1,6 +1,7 @@
 // Shared receiver orchestration. Native answers are never copied to the Hub:
 // each Harness publishes through its own authenticated Hub MCP connection.
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile, writeFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -40,6 +41,7 @@ import { GitWorktreeProbe, prepareWorkspaceSession, resolveWorkspace, sameWorksp
 import { ReceiverEndpointProfileSync } from './endpoint-profile.mjs';
 import { createMemoryStore } from './memory-store.mjs';
 import { clearExtensionTurnStamp, consumeExtensionActivationRequests, normalizeMemoryRoot, resolveMemoryRoot, writeExtensionTurnStamp } from './local-collaboration-tools.mjs';
+import { builtinExtensionsEnabled, clearWebSkillGrant, detectWebSkill, explicitWebCliForSession, webCliPaths, webSkillDoneActions, webSkillPromptBlock, writeWebSkillGrant } from './web-skill.mjs';
 import { HarnessUpdateManager } from './harness-updates.mjs';
 
 const TTL = 90;
@@ -195,6 +197,10 @@ export class Connector {
       throw Object.assign(new Error('Invalid managed clone instance ID.'), { code: 'CONFIG_INVALID' });
     }
     this.instanceId = cloneInstanceId ?? randomUUID();
+    // Prototype request for the explicit CLI/Skill mode. It is enabled only after
+    // the Hub declares the builtin/author_kind negotiation; old Hubs keep all tools.
+    this.explicitWebCliRequested = config.explicitWebCli === true || process.env.HARNESSHUB_EXPLICIT_WEB_CLI === '1';
+    this.explicitWebCli = false;
     this.turnControls = new TurnControls();
     this.startedAt = new Date().toISOString();
     this.seq = 0;
@@ -420,6 +426,7 @@ export class Connector {
     await this.hub.loadContractVersion();
     const meta = await this.hub.meta();
     if (this.harness.requiredHubEntries?.some(entry => meta.entries?.[entry] !== true)) throw fault('HUB_INCOMPATIBLE');
+    this.explicitWebCli = this.explicitWebCliRequested && builtinExtensionsEnabled(meta.entries);
     // A receiver may run against a Hub without optional report features; each
     // capability below is enabled only when its entry is declared.
     this.upstreamErrors = meta.entries?.receiver_upstream_errors === true;
@@ -1246,6 +1253,7 @@ export class Connector {
         ...(effectiveExtensions ? { extensions: effectiveExtensions } : {}),
         ...this.openSettings(route) };
       let threadId, resumed = false;
+      this.setSessionMode(route, Boolean(resume));
       try {
         threadId = await this.runtime.open({ savedThreadId: resume, ...openOptions, ...this.nativeRouteOptions(route) });
         resumed = Boolean(resume && threadId === resume) && (this.runtime.wasResumed?.(threadId) ?? true);
@@ -1257,6 +1265,7 @@ export class Connector {
         resumeError = codexResumeError(error);
         this.log.warn('branch-resume-failed', { projectId: id, code: resumeError });
         if (!currentIntent()) return;
+        this.setSessionMode(route, false);
         threadId = await this.runtime.open({ savedThreadId: null, ...openOptions, ...this.nativeRouteOptions(route) });
       }
       if (!currentIntent()) { await this.runtime.close(threadId); return; }
@@ -1301,6 +1310,7 @@ export class Connector {
       if (!currentIntent() || route.threadId !== threadId) return;
       await this.store.setBinding(this.routeKey(route), { membershipId: route.binding.membershipId, agentId: route.binding.agentId,
         connectorId: route.binding.connectorId, contextVersion: route.binding.contextVersion, sessionId: threadId,
+        explicitWebCli: route.sessionExplicitWebCli === true,
         ...workspaceFields(intent, receipt),
         // Identifiers and the directory only; a new thread has no rollout until its first input.
         ...(branch ? { sessionBranchId: branch.branchId, branchSessions: withBranchSession(branchSessionsOf(this.store.binding(this.routeKey(route)), route.binding),
@@ -1441,6 +1451,22 @@ export class Connector {
     await this.reconcileInterrupted(id);
     this.log.info('membership-replaced', { projectId: id });
     this.later(() => this.discover(), 0);
+  }
+
+  /** Freeze the tool surface on the mode stored when this native session was created. */
+  setSessionMode(route, resume, stored = null) {
+    const record = stored ?? this.store.binding(this.routeKey(route));
+    route.sessionExplicitWebCli = resume
+      ? record?.explicitWebCli === true
+      : this.explicitWebCli === true;
+    route.legacyToolSurface = !route.sessionExplicitWebCli;
+    return route.sessionExplicitWebCli;
+  }
+
+  sessionUsesExplicitWebCli(route) {
+    if (route?.sessionExplicitWebCli !== undefined) return route.sessionExplicitWebCli === true;
+    // Unit fixtures that predate per-session records still exercise the requested mode.
+    return this.explicitWebCli === true;
   }
 
   routeKey(route) { return route.extraBranch ? `${route.binding.project.project_id}:${route.binding.workspace.branch_id}` : route.binding.project.project_id; }
@@ -2500,6 +2526,7 @@ export class Connector {
       if (!settings) throw fault('RUNTIME_SETTINGS_UNCONFIRMED');
       const cwd = route.workspaceResolved?.nativePath ?? null;
       if (workspace?.permissionMode && !cwd) throw fault('WORKSPACE_UNAVAILABLE');
+      this.setSessionMode(route, Boolean(previous));
       if (previous && this.runtime.reconfigure) threadId = this.harness.routeContext === true
         ? workspace?.permissionMode
           ? await this.runtime.reconfigure(previous, settings, cwd, workspace.permissionMode, this.nativeRoute(route))
@@ -2549,7 +2576,8 @@ export class Connector {
     route.insights.setMetadata(this.runtime.getMetadata?.(threadId));
     await this.ensureCostSession(route, threadId !== previous && !hasHistory);
     await this.store.setBinding(this.routeKey(route), { ...this.store.binding(this.routeKey(route)), membershipId: route.binding.membershipId,
-      agentId: route.binding.agentId, connectorId: route.binding.connectorId, contextVersion: route.binding.contextVersion, sessionId: threadId });
+      agentId: route.binding.agentId, connectorId: route.binding.connectorId, contextVersion: route.binding.contextVersion,
+      sessionId: threadId, explicitWebCli: route.sessionExplicitWebCli === true });
     // An empty thread is replaced rather than resumed (still without history); a resumed one keeps its marks.
     await this.rememberBranchThread(route, threadId, threadId !== previous ? { noHistory: !hasHistory } : {});
     if (!route.extraBranch && route.workspaceResolved && workspace) await writeWorkspaceSession(route.workspaceResolved.directory,
@@ -2631,7 +2659,8 @@ export class Connector {
       ? { ...this.workspaceIds(route), branchId, generation,
           ...(agentId ? { agentId, memoryRoot } : {}),
           receiverInstanceId: this.instanceId, requestId: route.binding.workspace?.request_id ?? null,
-          ...(this.extensions?.unifiedEnabled ? { unifiedExtensions: true } : {}) }
+          ...(this.extensions?.unifiedEnabled ? { unifiedExtensions: true } : {}),
+          ...(this.sessionUsesExplicitWebCli(route) ? { explicitWebCli: true } : {}) }
       : null;
     return { projectId: route.binding.project.project_id, membershipId: route.binding.membershipId,
       agentId: route.binding.agentId, connectorId: route.binding.connectorId,
@@ -2748,6 +2777,7 @@ export class Connector {
       branchSessions: withBranchSession(branchSessionsOf(saved, route.binding), branch.branchId,
         { sessionId: threadId, actualPath: route.workspaceResolved.nativePath, ...(noHistory !== undefined ? { noHistory } : {}),
           permissionMode: route.workspace?.receipt?.permission_mode ?? undefined,
+          explicitWebCli: route.sessionExplicitWebCli === true,
           ...(saved.sessionApproval ? { sessionApproval: true } : {}) }) });
   }
 
@@ -3325,6 +3355,14 @@ export class Connector {
       state.rejected.add(item.eventId);
       return;
     }
+    const webSkill = await this.prepareWebSkill(route, message, { steer: true, writeGrant: false, mutateGrant: false });
+    if (webSkill.blocked) {
+      // Unsafe to bind this steer; keep the source message for the normal queue and
+      // do not retry the same steer on every inbox tick.
+      state.rejected.add(item.eventId);
+      await this.store.updateEvent(item.eventId, { state: 'queued', attempts: item.attempts, reason: null });
+      return;
+    }
     const body = [
       'HarnessHub 转来一条新的定向消息。根据这条消息调整当前回合的工作。',
       ...(isPeerHandoff(route.binding.project, message) ? [peerHandoffRule(message)] : []),
@@ -3338,6 +3376,7 @@ export class Connector {
       ...(['deepseek', 'antigravity'].includes(this.harness.kind) ? [
         `若需回应，下一次工具调用先用 messages_send 公开答复（优先于 ${this.harness.kind === 'antigravity' ? 'task.md' : 'todo_write'} 或原任务后续工具）；能直接答就答，否则说明已知进展、调整或阻塞后继续，不等整项任务结束。无需回应则静默，不发占位确认。`,
       ] : []),
+      ...(webSkill.promptBlock ? [webSkill.promptBlock] : []),
     ].join('\n');
     const acceptsImages = this.runtime.acceptsSteeringImages === true;
     const signal = hasAttachments && acceptsImages ? AbortSignal.timeout(STEER_IMAGE_TIMEOUT_MS) : undefined;
@@ -3350,13 +3389,13 @@ export class Connector {
     }
     if (!canSubmit()) return;
     state.deliveries ??= new Set();
-    const delivery = this.deliverSteer(route, state, item, turnId, input, canSubmit, current);
+    const delivery = this.deliverSteer(route, state, item, turnId, input, canSubmit, current, webSkill);
     state.deliveries.add(delivery);
     state.delivery = Promise.allSettled([...state.deliveries]);
     this.track(delivery.catch(error => this.handleFailure(error)).finally(() => state.deliveries.delete(delivery)));
   }
 
-  async deliverSteer(route, state, item, turnId, { prompt, images }, canSubmit, current) {
+  async deliverSteer(route, state, item, turnId, { prompt, images }, canSubmit, current, webSkill = null) {
     await this.store.updateEvent(item.eventId, { state: 'in_flight', attempts: item.attempts + 1 });
     const defer = async () => {
       state.rejected.add(item.eventId);
@@ -3401,6 +3440,14 @@ export class Connector {
       await finishing?.catch(error => this.handleFailure(error));
       return defer();
     }
+    // Native acceptance is the switch point. Until here the previous turn's grant
+    // remains untouched; a rejected/unconfirmed steer never replaces or clears it.
+    const bindingValid = this.current(route) && route.threadId === state.threadId
+      && route.binding.workspace?.generation === state.workspace?.generation
+      && route.binding.workspace?.branch_id === state.workspace?.branchId
+      && route.binding.workspace?.request_id === state.workspace?.requestId;
+    await this.settleSteerWebSkill(webSkill, { accepted: true, valid: bindingValid })
+      .catch(error => this.log.warn('web-skill-steer-grant-failed', { eventId: item.eventId, code: safeCode(error) }));
     this.recordPersonaSeen(route, personaInput.receipt);
     // The supplement is admitted into this turn. It gets a fresh operation_id with
     // the same delivered source action; the closed grant is never restored. Build it
@@ -3600,6 +3647,9 @@ export class Connector {
     const stored = this.store.binding(this.routeKey(route));
     const savedThreadId = stored && !stored.sessionApproval && this.sameBinding(stored, route.binding)
       && (this.permissionModesEnabled() || stored.workspacePermissionMode !== 'full_access') ? stored.sessionId : null;
+    // The stored record controls the surface across restarts; a pre-upgrade record
+    // without it remains the 21-tool session.
+    this.setSessionMode(route, Boolean(savedThreadId), stored);
     let threadId;
     route.programOpening = true;
     try {
@@ -3621,7 +3671,8 @@ export class Connector {
     await this.ensureCostSession(route, !savedThreadId);
     await this.store.setBinding(this.routeKey(route), { ...this.store.binding(this.routeKey(route)),
       membershipId: route.binding.membershipId, agentId: route.binding.agentId,
-      connectorId: route.binding.connectorId, contextVersion: route.binding.contextVersion, sessionId: threadId });
+      connectorId: route.binding.connectorId, contextVersion: route.binding.contextVersion, sessionId: threadId,
+      explicitWebCli: route.sessionExplicitWebCli === true });
     await this.rememberBranchThread(route, threadId, threadId !== savedThreadId
           ? { noHistory: this.harness.newThreadsHaveHistory !== true } : {});
   }
@@ -3649,7 +3700,10 @@ export class Connector {
 
   async prepareUnifiedExtensionsForTurn(route, threadId, sourceMessage, { isFollowup = false } = {}) {
     if (!this.extensions.unifiedEnabled || !threadId) return { promptPrefix: null, threadId };
-    const mentions = !isFollowup && Array.isArray(sourceMessage?.extension_mentions) ? sourceMessage.extension_mentions : [];
+    // A builtin chip is consumed by the explicit web-artifact path, never by the
+    // external MCP/Skill resolver (which only understands 'mcp'/'skill').
+    const mentions = !isFollowup && Array.isArray(sourceMessage?.extension_mentions)
+      ? sourceMessage.extension_mentions.filter(mention => mention?.kind !== 'builtin') : [];
     const nativeSupported = this.nativeReady && this.runtime.extensionsSupported?.() === true;
     const supportsContentLoadedSkill = this.harness.kind === 'antigravity';
     let currentThreadId = threadId;
@@ -3870,15 +3924,70 @@ export class Connector {
     return { prompt: `${text}\n${lines.join('\n')}`, images, attachmentStatus: { attachments, statuses, included: images.length } };
   }
 
+  /**
+   * Explicit web-artifact capability is scoped to one null-author user message.
+   * The grant is written before the native prompt, cleared by the next normal message,
+   * and never inherited from quotes, history, peers, or task-introduction seeds.
+   */
+  async prepareWebSkill(route, message, { steer = false, writeGrant = true, mutateGrant = true } = {}) {
+    const workspace = this.nativeRoute(route).cwd;
+    const paths = webCliPaths({ stateDir: this.store.dir, workspace,
+      projectId: route.binding.project.project_id, membershipId: route.binding.membershipId,
+      branchId: this.branchId(route) ?? route.binding.workspace?.branch_id ?? null });
+    const clear = () => mutateGrant ? clearWebSkillGrant(paths) : Promise.resolve();
+    if (!this.sessionUsesExplicitWebCli(route) || !paths || !existsSync(paths.sessionFile)) {
+      // No session endpoint means no CLI skill: fall back to the ordinary delivery
+      // surface rather than handing the model a --session path that cannot exist.
+      await clear();
+      return { intent: null, blocked: false, promptBlock: '', grant: null, paths };
+    }
+    const detected = detectWebSkill(message);
+    if (!detected) {
+      await clear();
+      return { intent: null, blocked: false, promptBlock: '', grant: null, paths };
+    }
+    const done = await webSkillDoneActions(paths, message?.message_id ?? null);
+    const remaining = detected.actions.filter(action => !done.has(action));
+    if (detected.actions.length > 0 && remaining.length === 0) {
+      await clear();
+      return { intent: { ...detected, completed: true }, blocked: false, promptBlock: '', grant: null, paths };
+    }
+    const intent = { ...detected, actions: remaining };
+    const requestId = route.binding.workspace?.request_id ?? null;
+    if (intent.actions.length > 0 && (!requestId || !workspace || !paths)) {
+      await clear();
+      // A running turn must not borrow an unsafe binding; leave the message for the
+      // normal queue so the next turn can deliver it (and report the gap honestly).
+      return { intent, blocked: steer, promptBlock: webSkillPromptBlock({ intent, paths: null, requestId, workspace }), grant: null, paths };
+    }
+    const grant = intent.actions.length > 0
+      ? { paths, requestId, workspace, actions: intent.actions, sourceMessageId: message?.message_id ?? null } : null;
+    if (grant && writeGrant) {
+      await writeWebSkillGrant({ ...grant, eventId: route.binding.workspace?.request_id ?? null });
+    } else if (!grant) {
+      await clear();
+    }
+    return { intent, blocked: false, grant, paths,
+      promptBlock: webSkillPromptBlock({ intent, paths, requestId, workspace, sourceMessageId: message?.message_id ?? null }) };
+  }
+
+  /** Switch or clear the grant only after native acceptance, while this turn is still current. */
+  async settleSteerWebSkill(webSkill, { accepted, valid }) {
+    if (!webSkill || !accepted || !valid) return;
+    if (webSkill.grant) await writeWebSkillGrant(webSkill.grant);
+    else if (webSkill.paths) await clearWebSkillGrant(webSkill.paths);
+  }
+
   async input(route, item) {
     const binding = route.binding;
     const project = binding.project;
     const id = project.project_id;
     const args = { binding, project, eventId: item.eventId, entries: this.interactionEntries, harnessKind: this.harness.kind,
       protocolSupport: this.protocolSupport ?? [], queued: this.queueCounts(route).queued,
-      toolHelp: false,
+      toolHelp: false, explicitWebCli: this.sessionUsesExplicitWebCli(route),
       includeTaskHistory: taskHistoryPending(project, route.threadId, this.store.binding(this.routeKey(route))) };
     route.pendingToolHelp = null;
+    route.pendingWebSkill = null;
     route.sourceTaskId = null;
     route.sourcePeerHandoff = false;
     route.sourceMessage = null;
@@ -3895,14 +4004,16 @@ export class Connector {
       // @branch references are read at prompt time; a failed read fails (or retries) this item (branches §7.4).
       const branchContext = this.branchesOn() ? await loadBranchContext(this.hub, id, message) : null;
       route.sourceMessage = message;
+      route.pendingWebSkill = ambient ? null : await this.prepareWebSkill(route, message);
       route.sourceAttachments = Array.isArray(message.attachments) ? message.attachments : [];
       const queued = ambient ? 0 : this.store.snapshot().queue.filter(other => other.eventId !== item.eventId && other.state === 'queued'
         && other.type === 'message.created' && this.ownsItem(route, other)
         && messageDelivery({ binding, project, recipients: other.payload?.ambient_recipients }) === 'directed').length;
-      const full = directedMessagePrompt({ ...args, message, branchContext, ambient, queued });
+      const suffix = route.pendingWebSkill?.promptBlock ?? '';
+      const full = directedMessagePrompt({ ...args, message, branchContext, ambient, queued }) + suffix;
       if (this.toolHelpProtocol === true) {
         route.pendingToolHelp = { eventId: item.eventId,
-          text: directedMessagePrompt({ ...args, message, branchContext, ambient, queued, toolHelp: true }) };
+          text: directedMessagePrompt({ ...args, message, branchContext, ambient, queued, toolHelp: true }) + suffix };
       }
       return full;
     }
@@ -4285,7 +4396,8 @@ export class Connector {
           ? this.savedBranchEntry(route, route.binding.workspace.branch_id) : null;
         const saved = branchEntry?.sessionId
           ? { ...(stored ?? {}), sessionId: branchEntry.sessionId,
-              workspacePermissionMode: branchEntry.permissionMode ?? stored?.workspacePermissionMode }
+              workspacePermissionMode: branchEntry.permissionMode ?? stored?.workspacePermissionMode,
+              explicitWebCli: branchEntry.explicitWebCli ?? stored?.explicitWebCli }
           : stored;
         const savedThreadId = saved && !saved.sessionApproval && this.sameBinding(saved, route.binding)
           && (this.permissionModesEnabled() || saved.workspacePermissionMode !== 'full_access') ? saved.sessionId : null;
@@ -4295,6 +4407,7 @@ export class Connector {
         if (permissionMode && !cwd) throw fault('WORKSPACE_UNAVAILABLE');
         const openTick = tracePrompt ? performance.now() : null;
         if (tracePrompt) this.log.info('prompt-session-opening', { ...promptLogFields, mode: savedThreadId ? 'resume' : 'start' });
+        this.setSessionMode(route, Boolean(savedThreadId), saved);
         const threadId = await this.runtime.open({ savedThreadId, ...this.nativeRouteOptions(route), ...this.openSettings(route),
           ...(permissionMode ? { permissionMode, cwd } : {}) });
         if (tracePrompt) {

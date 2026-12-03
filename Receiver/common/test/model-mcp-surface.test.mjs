@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { createConnector } from '../connector.mjs';
 import { Store } from '../store.mjs';
 import { HubClient } from '../hub/http.mjs';
+import { loadMessage } from '../hub/messages.mjs';
 import { CODEX_HARNESS } from '../../codex-app-server/src/connector.mjs';
 import {
   HUB_MCP_LEGACY_PATH,
@@ -48,10 +49,23 @@ test('HubClient.meta opts into model_mcp_surface with X-HarnessHub-Model-Mcp: 1'
     assert.equal(captured.url, 'http://synthetic.invalid/api/v1/meta');
     assert.equal(captured.init.headers[HUB_MCP_MODEL_HEADER], '1');
     assert.equal(captured.init.headers['X-HarnessHub-Tool-Help'], '1');
+    assert.equal(captured.init.headers['X-HarnessHub-Builtin-Extensions'], '1');
     assert.equal(meta.entries.model_mcp_surface, true);
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test('message detail opts into builtin extension metadata without dropping caller options', async () => {
+  let captured = null;
+  const message = await loadMessage({ get: async (path, query, options) => {
+    captured = { path, query, options }; return { message_id: 'm', author_kind: 'user' };
+  } }, 'project', 'message', { signal: 'synthetic-signal' });
+  assert.equal(message.author_kind, 'user');
+  assert.equal(captured.path, '/api/v1/projects/project/messages/message');
+  assert.equal(captured.query, undefined);
+  assert.equal(captured.options.signal, 'synthetic-signal');
+  assert.equal(captured.options.headers['X-HarnessHub-Builtin-Extensions'], '1');
 });
 
 test('fixed MCP path resolution separates HTTP base from /mcp and /mcp/model', () => {
