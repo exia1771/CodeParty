@@ -16,7 +16,7 @@ Connects your local [DeepSeek Harness (`@deepseek-ai/dsh`)](https://github.com/d
 
 ## Installation & Credential Setup
 
-On Linux / WSL2, open **Program Updates → DeepSeek Harness** (**「程序更新」**) in the web console and click **Download**. Once it shows **Installed**, select it directly under **Add Receiver → dsh-acp**. On native Windows, install the Windows DSH CLI first and select its executable path when adding the receiver.
+On Linux / WSL2 or native Windows, open **Program Updates → DeepSeek Harness** (**「程序更新」**) in the web console and click **Download**. Once it shows **Installed**, select it directly under **Add Receiver → dsh-acp**. You can also install the platform CLI first and select its executable path when adding the receiver.
 
 If you also want `dsh` available directly in your shell, install the `.tgz` package globally with `npm`:
 

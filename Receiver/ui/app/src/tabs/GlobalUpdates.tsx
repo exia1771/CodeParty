@@ -2,7 +2,6 @@ import { signal } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, Offline } from '../api.ts';
 import { isRunning } from '../actions.tsx';
-import { Icon } from '../components/icons.tsx';
 import { Button, IconButton, Modal } from '../components/ui.tsx';
 import { langMsg, resolvedLang, t, type Lang } from '../i18n.ts';
 import { intlLocale } from '../lib/i18n.ts';
@@ -14,8 +13,8 @@ import {
 } from '../lib/maintenance.ts';
 import { installSource, jobsForProgram, programRows, type ProgramRow } from '../lib/program-list.ts';
 import { waitForFresh } from '../lib/refresh.ts';
-import { mergeDownloads, proxyRequest, transferProgressView } from '../lib/program-transfer.ts';
-import type { HarnessUpdateJob, ProgramDownloadReceipt, ProgramProxyMode, ProgramProxySettings,
+import { DEFAULT_PROGRAM_NO_PROXY, mergeDownloads, proxyRequest, transferProgressView } from '../lib/program-transfer.ts';
+import type { HarnessUpdateJob, OptionalCapabilities, ProgramDownloadReceipt, ProgramProxyMode, ProgramProxySettings,
   ProgramTransferProgress, Target } from '../types.ts';
 
 function sourceLabel(source: string, lang: Lang): string {
@@ -106,8 +105,9 @@ function rememberDownload(record: ProgramDownloadReceipt) {
 }
 
 function downloadsForRow(row: ProgramRow) {
+  const source = row.source ?? installSource(row.provider);
   return allDownloads().filter(record => record.integration === row.provider.integration
-    && row.provider.downloads.some(source => source.id === record.source_id));
+    && record.source_id === source?.id);
 }
 
 function activeDownloadForRow(row: ProgramRow) {
@@ -501,7 +501,8 @@ async function updateAll(rows: ProgramRow[]) {
 }
 
 async function downloadProgram(row: ProgramRow) {
-  const source = installSource(row.provider);
+  const source = row.source ?? installSource(row.provider);
+  const optional = row.optional === true;
   const lang = resolvedLang.value;
   if (!source) return notify(false, row.name, langMsg('没有可安装的下载源。', 'No installable download source available.', lang));
   await withOperation(row, 'download', false, async control => {
@@ -531,21 +532,36 @@ async function downloadProgram(row: ProgramRow) {
     };
     const pending = api<{ ok: boolean; download?: ProgramDownloadReceipt; kind?: string; output?: string }>(
       '/api/harness-program-download', { integration: row.provider.integration, sourceId: source.id,
-        requestId, execute: true, autoInstall: true }, 3_600_000);
+        requestId, execute: true, autoInstall: !optional }, 3_600_000);
     void poll();
     try {
       const response = await pending;
       if (response.download) rememberDownload(response.download);
-      if (!response.ok || response.kind !== 'installed') throw new Error(response.output || langMsg('尚未确认安装完成。', 'Installation completion unconfirmed.', lang));
-      log(response.output || langMsg('已安装', 'Installed', lang), 'ok');
-      notify(true, row.name, langMsg('已安装，可在「添加接收端」中选择。', 'Installed; available under Add Receiver.', lang));
+      const expectedKind = optional ? 'npm-package' : 'installed';
+      if (!response.ok || response.kind !== expectedKind)
+        throw new Error(response.output || (optional
+          ? langMsg('尚未确认下载完成。', 'Download completion unconfirmed.', lang)
+          : langMsg('尚未确认安装完成。', 'Installation completion unconfirmed.', lang)));
+      if (optional) {
+        const file = response.download?.file_path;
+        const message = langMsg('已下载可选依赖；不会自动安装或参与主程序更新。', 'Optional dependency downloaded; it is not installed automatically and does not participate in main-program updates.', lang)
+          + (file ? langMsg(' 文件：', ' File: ', lang) + file : '');
+        log(message, 'ok');
+        notify(true, row.name, message);
+      } else {
+        log(response.output || langMsg('已安装', 'Installed', lang), 'ok');
+        notify(true, row.name, langMsg('已安装，可在「添加接收端」中选择。', 'Installed; available under Add Receiver.', lang));
+      }
     } catch (error) {
       const receipt = await observe();
-      const installed = receipt?.state === 'succeeded' && receipt.kind === 'installed';
-      const message = installed ? langMsg('已安装，可在「添加接收端」中选择。', 'Installed; available under Add Receiver.', lang) : receipt?.error?.message
+      const installed = !optional && receipt?.state === 'succeeded' && receipt.kind === 'installed';
+      const downloaded = optional && receipt?.state === 'succeeded' && receipt.kind === 'npm-package';
+      const message = installed ? langMsg('已安装，可在「添加接收端」中选择。', 'Installed; available under Add Receiver.', lang)
+        : downloaded ? langMsg('已下载可选依赖，但未自动安装。', 'Optional dependency downloaded but not installed.', lang)
+        : receipt?.error?.message
         || (receipt?.state === 'downloading' ? langMsg('后台仍在处理，请查看日志。', 'Still processing in background; check logs.', lang) : error instanceof Error ? error.message : String(error));
-      log(message, installed ? 'ok' : 'error');
-      notify(installed, row.name, message);
+      log(message, installed || downloaded ? 'ok' : 'error');
+      notify(installed || downloaded, row.name, message);
     } finally {
       observing = false;
     }
@@ -571,7 +587,9 @@ function ProgramProxyDialog({ onClose }: { onClose: () => void }) {
         setMode(result.mode);
         // Authentication is never echoed into the edit field.
         setUrl(result.mode === 'proxy' ? result.editable_url ?? '' : '');
-        setNoProxy(result.mode === 'direct' ? '' : result.no_proxy ?? '');
+        // Persist the loopback defaults for a first proxy; an existing custom
+        // list (including one saved by an older build) is shown unchanged.
+        setNoProxy(result.mode === 'direct' ? '' : result.no_proxy || DEFAULT_PROGRAM_NO_PROXY);
       }).catch(failure => { if (current) setError(failure instanceof Error ? failure.message : String(failure)); });
     return () => { current = false; };
   }, []);
@@ -617,9 +635,10 @@ function ProgramProxyDialog({ onClose }: { onClose: () => void }) {
             <span class="field-hint">{t('支持 HTTP(S) 和 SOCKS5(H)；认证地址不回填，更换时须重新输入。', 'Supports HTTP(S) and SOCKS5(H); URLs with credentials are not echoed and must be re-entered when changed.')}</span>
           </label>
           <label class="field">
-            <span class="field-label">{t('no_proxy（可选）', 'no_proxy (optional)')}</span>
+            <span class="field-label">{t('no_proxy', 'no_proxy')}</span>
             <input class="input mono" value={noProxy} disabled={saving} onInput={event => setNoProxy(event.currentTarget.value)}
-              placeholder="localhost,127.0.0.1" spellcheck={false} />
+              placeholder={DEFAULT_PROGRAM_NO_PROXY} spellcheck={false} />
+            <span class="field-hint">{t('默认 127.0.0.1,localhost,::1；留空保留已保存的列表。', 'Defaults to 127.0.0.1,localhost,::1; leave blank to keep the saved list.')}</span>
           </label>
         </>}
       </>}
@@ -703,9 +722,45 @@ function LogDialog({ row, onClose }: { row: ProgramRow; onClose: () => void }) {
   );
 }
 
+function OptionalDependencyRows({ capabilities, lang }: { capabilities: OptionalCapabilities; lang: Lang }) {
+  const browser = capabilities.browserPreview;
+  if (!browser) return null;
+  const status = browser.available
+    ? langMsg('已就绪', 'Ready', lang) + (browser.version ? ' · ' + browser.version : '')
+    : browser.reason === 'UNSUPPORTED_PLATFORM' ? langMsg('当前平台不支持', 'Unsupported on this platform', lang)
+      : langMsg('未就绪', 'Not ready', lang);
+  const note = browser.available
+    ? langMsg('隔离浏览器预览可用。', 'Isolated browser preview is available.', lang)
+    : browser.hint || browser.reason || langMsg('缺少 playwright-core。', 'playwright-core is missing.', lang);
+  return (
+    <div class="program-optional">
+      <p class="program-optional-title">{t('可选依赖', 'Optional dependencies')}</p>
+      <ul class="program-list" aria-label={t('可选依赖', 'Optional dependencies')}>
+        <li class="program-row" data-program="optional:browser-preview">
+          <div class="program-identity">
+            <div class="program-name-line">
+              <strong>{t('浏览器预览', 'Browser Preview')}</strong>
+              <span class="program-source">playwright-core</span>
+              <span class="program-version-note">{status}</span>
+            </div>
+            <div class="program-note" title={note}>{note}</div>
+          </div>
+          <div class="program-row-actions" />
+        </li>
+      </ul>
+    </div>
+  );
+}
+
 function rowStatus(row: ProgramRow, lang: Lang, download = activeDownloadForRow(row)): string | null {
   const colon = langMsg('：', ': ', lang);
   if (download) return download.phase === 'installing' ? langMsg('安装中', 'Installing', lang) : langMsg('下载中', 'Downloading', lang);
+  if (row.optional) {
+    const previous = downloadsForRow(row)[0];
+    return [row.version ? langMsg('可下载 ', 'Downloadable ', lang) + row.version : langMsg('可选依赖', 'Optional dependency', lang),
+      previous?.state === 'failed' ? langMsg('上次下载失败', 'Last download failed', lang) + (previous.error?.code ? colon + previous.error.code : '') : '']
+      .filter(Boolean).join(' · ');
+  }
   if (row.activeJob) {
     const job = row.activeJob;
     const restoration = job.restoration?.state;
@@ -740,7 +795,6 @@ export function GlobalUpdates() {
   const [logRow, setLogRow] = useState<ProgramRow | null>(null);
   const [showProxy, setShowProxy] = useState(false);
   const rows = programRows(state.value?.updates?.programs ?? [], state.value?.integrations ?? [], allJobs());
-  const windows = state.value?.manager === 'windows' || state.value?.platform === 'win32';
   const capabilities = state.value?.capabilities;
   const updateable = rows.filter(row => row.action === 'update');
   const disabled = locked();
@@ -748,7 +802,10 @@ export function GlobalUpdates() {
   return (
     <section class="program-page" aria-label={t('程序更新', 'Program Updates')}>
       <header class="program-toolbar">
-        <h1>{t('程序更新', 'Program Updates')}</h1>
+        <div class="program-heading">
+          <h1>{t('程序更新', 'Program Updates')}</h1>
+          <p class="program-hint muted">{t('首次使用可直接下载官方程序；安装到管理页独立目录，不改写系统 PATH。', 'Download official programs here on first use; they install into the console\'s private directory without changing the system PATH.')}</p>
+        </div>
         <div class="program-toolbar-actions">
           <Button size="sm" onClick={() => setShowProxy(true)}>Proxy</Button>
           <Button icon="restart" size="sm" onClick={() => void checkAll()} busy={checking.value} disabled={checkLocked()}>{t('检查更新', 'Check Updates')}</Button>
@@ -758,18 +815,6 @@ export function GlobalUpdates() {
           </Button>
         </div>
       </header>
-      {windows && <p class="muted" id="download-platform">{t('一键下载安装仅支持 Linux / WSL。在 Windows 上请先安装官方 CLI，再到「添加接收端」选择程序。', 'One-click download & install is only available on Linux / WSL. On Windows, install the official CLI separately and select it under Add Receiver.')}</p>}
-      {capabilities && (!capabilities.browserPreview.available || (!windows && !capabilities.claudeCode.available)) && (
-        <div class="banner banner-warn" role="status">
-          <Icon name="info" />
-          <span>
-            {t('可选依赖状态：', 'Optional capabilities: ')}
-            {!capabilities.browserPreview.available && t('浏览器预览未就绪（缺少 playwright-core）', 'Browser Preview unavailable (missing playwright-core)')}
-            {!capabilities.browserPreview.available && !windows && !capabilities.claudeCode.available && t('；', '; ')}
-            {!windows && !capabilities.claudeCode.available && t('Claude Code 不可用（缺少 @anthropic-ai/claude-agent-sdk）', 'Claude Code unavailable (missing @anthropic-ai/claude-agent-sdk)')}
-          </span>
-        </div>
-      )}
       {!rows.length && <p class="program-empty muted">{t('当前环境没有已接入的程序。', 'No integrated programs found in this environment.')}</p>}
       <ul class="program-list" aria-label={t('程序列表', 'Program list')}>
         {rows.map(row => {
@@ -779,8 +824,8 @@ export function GlobalUpdates() {
           const running = operation.value?.key === row.key || Boolean(row.activeJob) || Boolean(download);
           const progress = progressForRow(row, download);
           const downloading = Boolean(download) || (operation.value?.key === row.key && operation.value.kind === 'download');
-          const source = row.managed ? t('管理页安装', 'Console-installed') : install?.source ? sourceLabel(install.source, lang) : null;
-          const blockedDownload = windows && (row.action === 'download' || row.action === 'install-newer');
+          const source = row.managed ? t('管理页安装', 'Console-installed')
+            : row.optional ? row.source?.label ?? null : install?.source ? sourceLabel(install.source, lang) : null;
           return (
             <li class="program-row" key={row.key} data-program={row.provider.integration}>
               <div class="program-identity">
@@ -792,13 +837,13 @@ export function GlobalUpdates() {
                     title={[install ? installStatus(install, lang).text : status, row.latestJob ? jobStateMessage(row.latestJob, lang) : ''].filter(Boolean).join(t('；', '; '))}>{status}</span>}
                 </div>
                 {row.path && <div class="program-path mono" title={row.path}>{row.path}</div>}
+                {row.optional && <div class="program-note">{t('可选依赖，不参与主程序更新；这里只下载官方程序包，不自动安装。', 'Optional dependency, not part of main-program updates; this only downloads the official package and does not install it.')}</div>}
                 {progress.active && <ProgramProgress progress={progress.progress} lang={lang} />}
               </div>
               <div class="program-row-actions">
                 {(row.action || running) && <Button size="sm" variant="soft" class="program-action"
                   icon={row.action === 'download' || downloading ? 'download' : 'restart'}
-                  busy={running} disabled={disabled || running || blockedDownload}
-                  aria-describedby={blockedDownload ? 'download-platform' : undefined}
+                  busy={running} disabled={disabled || running}
                   aria-label={(row.action === 'download' || downloading ? t('下载 ', 'Download ') : t('更新 ', 'Update ')) + row.name}
                   onClick={() => row.action === 'update' ? void updateOne(row) : void downloadProgram(row)}>
                   {running
@@ -813,6 +858,7 @@ export function GlobalUpdates() {
           );
         })}
       </ul>
+      {capabilities && <OptionalDependencyRows capabilities={capabilities} lang={lang} />}
       {logRow && <LogDialog key={logRow.key} row={rows.find(row => row.key === logRow.key) ?? logRow} onClose={() => setLogRow(null)} />}
       {showProxy && <ProgramProxyDialog onClose={() => setShowProxy(false)} />}
     </section>

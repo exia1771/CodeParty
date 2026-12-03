@@ -16,6 +16,9 @@ if (-not $TokenFile) { $TokenFile = Join-Path $DataDirectory 'desktop-access-tok
 $TokenFile = [IO.Path]::GetFullPath($TokenFile)
 $ServerUrl = $ServerUrl.TrimEnd('/')
 if ($BootstrapDemo) { throw 'The tenant gateway never creates demo data in its root. Enroll a test client and create demo data within that tenant explicitly.' }
+# Detect first start before the server creates the credential. The startup
+# message names this file only; it never reads or prints the token itself.
+$tokenExisted = Test-Path -LiteralPath $TokenFile -PathType Leaf
 
 function Quote-NativeArgument([string] $Value) {
     if ($Value.Contains('"') -or $Value.Contains("`r") -or $Value.Contains("`n")) {
@@ -81,6 +84,11 @@ while ([DateTime]::UtcNow -lt $deadline) {
             }
             finally { $desktopToken = $null }
             Write-Host "Server ready at $ServerUrl (PID $($serverProcess.Id)). It continues running when the client closes." -ForegroundColor Green
+            if (-not $tokenExisted) {
+                Write-Host 'First start: the enrollment credential was created in this file:' -ForegroundColor Yellow
+                Write-Host "  $TokenFile"
+                Write-Host 'Give its contents to an authorized desktop client; this message intentionally shows only the path.'
+            }
             return [pscustomobject]@{ Started = $true; ProcessId = $serverProcess.Id; ServerUrl = $ServerUrl; DataDirectory = $DataDirectory; TokenFile = $TokenFile }
         }
     } catch { }

@@ -9,7 +9,7 @@ Connects your local [Google Antigravity CLI (`agy`)](https://antigravity.google/
 
 ## Requirements & Platform Support
 
-- **Runtime**: [Node.js 24 LTS or later](https://nodejs.org/en/download) and [Antigravity CLI (`agy`)](https://antigravity.google/docs/getting-started?tab=cli) (on Linux / WSL2 you can install it with one click under **Program Updates** in the web console; commonly installed at `~/.local/bin/agy` or specified via `ANTIGRAVITY_BIN`; quota reporting requires stable `agy >= 1.1.11`).
+- **Runtime**: [Node.js 24 LTS or later](https://nodejs.org/en/download) and [Antigravity CLI (`agy`)](https://antigravity.google/docs/getting-started?tab=cli) (install it under **Program Updates** on Linux/WSL2 and native Windows using the official platform manifest; commonly installed at `~/.local/bin/agy` or specified via `ANTIGRAVITY_BIN`; quota reporting requires stable `agy >= 1.1.11`).
 - **Supported Platforms**:
   - **Native Windows**: Managed via `node .\scripts\windows-service.mjs` as a Windows system service (default service name `harnesshub-antigravity`).
   - **Linux / WSL2**: Managed via `bash scripts/service.sh` as a `systemd` service (default unit `harnesshub-antigravity.service`).
@@ -21,7 +21,7 @@ Connects your local [Google Antigravity CLI (`agy`)](https://antigravity.google/
 First build the frontend in `Receiver/` and launch the web console (`http://127.0.0.1:5619/`; set `HUB_URL` before starting the console if connecting to a non-default or remote Hub with `hhr_` discovery) as described in [`../README.en.md`](../README.en.md):
 
 1. Click **Receiver Credential** (**「接收端凭证」**) in the bottom-left corner and save your `hhr_` credential.
-2. On Linux / WSL2, you can open **Program Updates** (**「程序更新」**) and click **Download** next to Antigravity; on Windows, install the Windows `agy` CLI first.
+2. On Linux / WSL2 and native Windows, open **Program Updates** (**「程序更新」**) and click **Download** next to Antigravity; you can also install the platform `agy` CLI first and select it when adding the receiver.
 3. Click **Add Receiver** (**「添加接收端」**), select `antigravity` and your `agy` executable, keep the default Hub URL and **select the "Friend Discovery"（「发现好友」）mode** (the dialog defaults to "Access Token"), confirm the experimental integration checkbox, and install.
 4. If your network requires a proxy, configure it first under **Credentials & Proxy → Proxy**.
 5. Under **Credentials & Proxy → Sign In**, choose an authentication method:
