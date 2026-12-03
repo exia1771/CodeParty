@@ -399,7 +399,9 @@ internal static class Program
             }
             if (args.Contains("--live-update-manifest-only"))
             {
-                ClientUpdateChecks.RunLiveOfficialManifest();
+                var expectedIndex = Array.IndexOf(args, "--expected-update-version");
+                var expectedVersion = expectedIndex >= 0 && expectedIndex + 1 < args.Length ? args[expectedIndex + 1] : null;
+                ClientUpdateChecks.RunLiveOfficialManifest(expectedVersion);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }

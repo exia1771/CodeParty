@@ -57,7 +57,7 @@ internal static class ClientUpdateChecks
         Console.WriteLine("PASS: client update channels, GitHub Releases isolation/redirects, manifest security, Range download, PowerShell helper and WPF bindings");
     }
 
-    public static void RunLiveOfficialManifest()
+    public static void RunLiveOfficialManifest(string? expectedVersion = null)
     {
         var root = CreateTempDirectory("live-official-manifest");
         try
@@ -67,11 +67,17 @@ internal static class ClientUpdateChecks
                 IsInstalledBuild: false, IsDevelopmentBuild: true);
             var service = new ClientUpdateService(root, snapshot, defaultSource: UpdateSourceMode.GitHubReleases);
             var outcome = RunAsync<UpdateCheckOutcome>(() => service.CheckAsync(null));
+            var manifest = outcome.Manifest;
             Assert(outcome.Kind == UpdateCheckKind.Available &&
-                   outcome.Manifest is { IsPortable: true } manifest &&
-                   manifest.Version.CoreAndPreRelease == "0.1.1",
+                   manifest is { IsPortable: true } &&
+                   manifest.Version.CoreAndPreRelease != "0.0.0",
                 $"live official portable manifest mismatch: {outcome.Kind} {outcome.Manifest?.Version}");
-            Console.WriteLine($"PASS: live official portable manifest {outcome.Manifest!.Version.CoreAndPreRelease} (no download)");
+            if (!string.IsNullOrWhiteSpace(expectedVersion))
+            {
+                Assert(manifest!.Version.CoreAndPreRelease == expectedVersion,
+                    $"live official portable version {manifest.Version.CoreAndPreRelease} != expected {expectedVersion}");
+            }
+            Console.WriteLine($"PASS: live official portable manifest {manifest!.Version.CoreAndPreRelease} (no download)");
         }
         finally
         {
@@ -173,6 +179,31 @@ internal static class ClientUpdateChecks
             Assert(!installedDevSnap.IsDevelopmentBuild && installedDevSnap.IsInstalledBuild &&
                    !installedDevSnap.UsesPortableUpdates && installedDevSnap.Version.CoreAndPreRelease == "1.0.0",
                 "installed build must keep its assembly version and installer channel");
+
+            // Existing but damaged build-info must not be treated as a missing
+            // metadata development build; keep the conservative 1.0.0 so the
+            // published 0.1.1 cannot silently downgrade a real build.
+            var corruptDir = Path.Combine(root, "corrupt-build-info");
+            Directory.CreateDirectory(corruptDir);
+            File.WriteAllText(Path.Combine(corruptDir, "HarnessHub.Host.exe"), "stub");
+            File.WriteAllText(Path.Combine(corruptDir, "coreclr.dll"), "stub");
+            File.WriteAllText(Path.Combine(corruptDir, "build-info.json"), "{ not valid json");
+            var corruptSnap = ClientVersionInfo.ResolveForTest(corruptDir, typeof(ClientVersionInfo).Assembly,
+                installedExe, "1.0.0");
+            Assert(!corruptSnap.IsDevelopmentBuild && corruptSnap.Version.CoreAndPreRelease == "1.0.0" &&
+                   corruptSnap.IsPackagedBuild && corruptSnap.UsesPortableUpdates,
+                "damaged build-info must keep the conservative packaged version");
+            var installedCorruptDir = Path.Combine(root, "installed-corrupt-build-info");
+            Directory.CreateDirectory(installedCorruptDir);
+            var installedCorruptExe = Path.Combine(installedCorruptDir, "HarnessHub.Host.exe");
+            File.WriteAllText(installedCorruptExe, "stub");
+            File.WriteAllText(Path.Combine(installedCorruptDir, "coreclr.dll"), "stub");
+            File.WriteAllText(Path.Combine(installedCorruptDir, "build-info.json"), "{ not valid json");
+            var installedCorruptSnap = ClientVersionInfo.ResolveForTest(installedCorruptDir,
+                typeof(ClientVersionInfo).Assembly, installedCorruptExe, "1.0.0");
+            Assert(!installedCorruptSnap.IsDevelopmentBuild && installedCorruptSnap.IsInstalledBuild &&
+                   !installedCorruptSnap.UsesPortableUpdates && installedCorruptSnap.Version.CoreAndPreRelease == "1.0.0",
+                "damaged installed build-info must keep the installer channel and real version");
 
             // Commit-only portable ZIP (no SemVer version) resolves below 1.0.0/1.0.1 and flags HasUnversionedCommit.
             var commitZipDir = Path.Combine(root, "commit-zip");

@@ -24,6 +24,7 @@ public sealed record ClientVersionSnapshot(
 public static class ClientVersionInfo
 {
     private const string BuildInfoFileName = "build-info.json";
+    private enum BuildInfoState { Missing, Invalid, Valid }
     private const string UninstallSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{9ED045E4-1505-49D8-8DFD-416F08AEB3BA}_is1";
     private const string Wow64UninstallSubKey = @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{9ED045E4-1505-49D8-8DFD-416F08AEB3BA}_is1";
 
@@ -54,8 +55,12 @@ public static class ClientVersionInfo
         var isInstalledProcess = IsRunningFromInstalledDirectory(directory, installedLocation);
 
         var buildInfoPath = Path.Combine(directory, BuildInfoFileName);
-        var usableBuildInfo = false;
-        if (File.Exists(buildInfoPath))
+        // Missing metadata is a source/green development build. Metadata that
+        // exists but cannot be parsed is not evidence of a development build;
+        // keep the conservative assembly version so a real build cannot be
+        // silently downgraded because its metadata was damaged.
+        var buildInfoState = File.Exists(buildInfoPath) ? BuildInfoState.Invalid : BuildInfoState.Missing;
+        if (buildInfoState == BuildInfoState.Invalid)
         {
             try
             {
@@ -68,7 +73,7 @@ public static class ClientVersionInfo
                     var commit = NormalizeCommit(info.Commit);
                     if (SemVer.TryParse(info.Version, out var packagedVersion))
                     {
-                        usableBuildInfo = true;
+                        buildInfoState = BuildInfoState.Valid;
                         var flavor = BuildSourceLabel(isInstalledProcess, info.SelfContained == true);
                         return new ClientVersionSnapshot(packagedVersion, true, flavor, installedLocation, isInstalledProcess, commit ?? NormalizeCommit(packagedVersion.BuildMetadata));
                     }
@@ -77,7 +82,7 @@ public static class ClientVersionInfo
                     var fallbackCommit = commit ?? NormalizeCommit(info.Version);
                     if (!string.IsNullOrWhiteSpace(fallbackCommit))
                     {
-                        usableBuildInfo = true;
+                        buildInfoState = BuildInfoState.Valid;
                         var unversioned = new SemVer(0, 0, 0, null, fallbackCommit);
                         var label = isInstalledProcess
                             ? Loc.F("Update.0025", ShortCommit(fallbackCommit))
@@ -102,7 +107,7 @@ public static class ClientVersionInfo
             // Without build-info that is not evidence of a published 1.0.0
             // release. Keep it unversioned so a real published 0.1.1 can update
             // it, while build-info-backed 1.0.0 still blocks that downgrade.
-            if (!usableBuildInfo && !isInstalledProcess && IsUnversionedSdkVersion(infoVersion))
+            if (buildInfoState == BuildInfoState.Missing && !isInstalledProcess && IsUnversionedSdkVersion(infoVersion))
             {
                 var unversioned = new SemVer(0, 0, 0, null, commit);
                 var label = isInstalledProcess ? Loc.T("Update.0027") : Loc.T("Update.0030");
@@ -126,7 +131,7 @@ public static class ClientVersionInfo
                 ? Loc.F("Update.0025", ShortCommit(rawCommit))
                 : Loc.F("Update.0026", ShortCommit(rawCommit));
             return new ClientVersionSnapshot(new SemVer(0, 0, 0, null, rawCommit), isSelfContainedPublish, label,
-                installedLocation, isInstalledProcess, rawCommit, IsDevelopmentBuild: !usableBuildInfo);
+                installedLocation, isInstalledProcess, rawCommit, IsDevelopmentBuild: buildInfoState == BuildInfoState.Missing);
         }
 
         SemVer.TryParse(ContractInfo.ApplicationVersion, out var fallback);
