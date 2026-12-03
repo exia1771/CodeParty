@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { antigravityQuotaSnapshot, readAntigravityQuotaSnapshot, supportsQuotaCommand } from '../src/quotas.mjs';
 import { NativeRuntime } from '../src/native/runtime.mjs';
+import { hasAntigravityWindowsSignIn } from '../src/native/sign-in.mjs';
 import { FakeAcpPeer } from './fake-peer.mjs';
 import { normalizeQuotaSnapshot, QuotaSync } from '../../common/quota-sync.mjs';
 import { msg, runWithLang } from '../../common/locale.mjs';
@@ -92,6 +93,20 @@ async function profile(t) {
   await writeFile(path.join(authDir, 'antigravity-oauth-token'), 'synthetic-not-a-real-token', { mode: 0o600 });
   return home;
 }
+
+test('Windows Antigravity sign-in requires the credential target in the result, not in the command heading', async () => {
+  const run = stdout => async (executable, args) => {
+    assert.equal(path.win32.basename(executable).toLowerCase(), 'cmdkey.exe');
+    assert.deepEqual(args, ['/list:gemini:antigravity']);
+    return { stdout };
+  };
+  const heading = 'Currently stored credentials for gemini:antigravity:\r\n\r\n';
+  assert.equal(await hasAntigravityWindowsSignIn({ platform: 'win32', run: run(heading + '* NONE *\r\n') }), false);
+  assert.equal(await hasAntigravityWindowsSignIn({ platform: 'win32', run: run(heading + '    Target: gemini:antigravity-old\r\n') }), false);
+  assert.equal(await hasAntigravityWindowsSignIn({ platform: 'win32', run: run(heading + '    Target: gemini:antigravity\r\n') }), true);
+  assert.equal(await hasAntigravityWindowsSignIn({ platform: 'win32', run: run('    目标：gemini:antigravity\r\n') }), true);
+  assert.equal(await hasAntigravityWindowsSignIn({ platform: 'linux', run: () => assert.fail('Windows only') }), false);
+});
 
 test('quota command is gated before execution for old versions, missing login, and API keys', async t => {
   for (const version of ['1.1.10', '1.0.99', '0.99.99', '', undefined, '1.5.5-preview', 'invalid']) assert.equal(supportsQuotaCommand(version), false);
