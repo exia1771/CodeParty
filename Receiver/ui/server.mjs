@@ -739,8 +739,11 @@ const updateInspectCache = new Map();
 const TERMINAL_JOB_STATES = new Set(['succeeded', 'failed', 'blocked', 'cancelled']);
 function updateJobInProgress(job) {
   if (!job) return false;
-  if (['pending', 'restoring'].includes(job.restoration?.state)) return true;
-  return !TERMINAL_JOB_STATES.has(job.state);
+  if (!TERMINAL_JOB_STATES.has(job.state)) return true;
+  const restoration = job.restoration?.state;
+  return restoration === 'pending' || restoration === 'restoring'
+    || (job.restore_managed === true && Array.isArray(job.restore_targets) && job.restore_targets.length > 0
+      && !['succeeded', 'failed', 'skipped'].includes(restoration ?? ''));
 }
 function updateInspectKey(env, target, executable) {
   return `${env.HARNESSHUB_UPDATE_STATE_DIR ?? ''}\0${target.target}\0${executable}`;
@@ -882,7 +885,10 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
         maintenance: maintenance?.active === true,
         maintenance_reason: maintenance?.reason ?? null,
       };
-      if (instances?.running_version) updates.running.version = instances.running_version;
+      if (instances) {
+        updates.running_version = instances.running_version ?? null;
+        updates.running.version = instances.running_version ?? null;
+      }
       if (activeJob) {
         const restoring = ['pending', 'restoring'].includes(activeJob.restoration?.state);
         updates.update = { ...(updates.update ?? {}), state: restoring ? 'restoring' : 'updating' };
@@ -897,7 +903,7 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
       // stable snapshot so the next poll recognizes it; never drop it while a
       // job is still active.
       if (cached && (jobs ?? []).some(job =>
-        TERMINAL_JOB_STATES.has(job.state)
+        !updateJobInProgress(job)
         && job.install_id === cached.install.install_id
         && Date.parse(job.updated_at ?? '') >= cached.at)) updateInspectCache.delete(key);
     }

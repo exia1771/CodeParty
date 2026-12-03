@@ -454,3 +454,62 @@ test('cached install refreshes maintenance and active-job state without re-probi
   assert.equal(updatesOf(await collect()).installed_version, '1.2.4');
   assert.equal(manager.inspectCalls, 2, 'the next poll verifies the completed install');
 });
+
+test('terminal install with unconfirmed restoration stays active until restoration finishes', async t => {
+  const f = await fixture(t);
+  const previous = process.env.HARNESSHUB_UPDATE_STATE_DIR;
+  process.env.HARNESSHUB_UPDATE_STATE_DIR = f.stateDir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.HARNESSHUB_UPDATE_STATE_DIR;
+    else process.env.HARNESSHUB_UPDATE_STATE_DIR = previous;
+    forgetUpdateInspect();
+  });
+  let version = '1.2.3';
+  let runningVersion = '1.2.3';
+  let jobs = [];
+  const install = () => ({
+    install_id: 'hi_restore', harness: 'codex', installed_version: version, candidate_version: version,
+    running_version: runningVersion,
+    update: { state: 'up_to_date', available: false, supported: true, adapter: 'npm' },
+    running: { instances: 0, busy: false, version: runningVersion, maintenance: false, maintenance_reason: null },
+  });
+  const manager = {
+    stateDir: f.stateDir,
+    inspectCalls: 0,
+    async inspect() { this.inspectCalls++; return install(); },
+    async jobsForInstall() { return jobs; },
+    async maintenanceState() { return { active: false, reason: null }; },
+    async instances() {
+      return { alive: 1, busy: false, queued: 0, background: 0, waiting: 0, confirmed_idle: false, running_version: runningVersion };
+    },
+    async list() { return { allow_execute: false, state_dir: f.stateDir, jobs: { active: [], recent: [] } }; },
+    async managedPrograms() { return []; },
+  };
+  const env = { ...process.env, HARNESSHUB_UPDATE_STATE_DIR: f.stateDir };
+  const collect = () => collectState(env, { run: f.run, platform: 'win32', updatesFor: () => manager });
+  const updatesOf = state => state.integrations.find(item => item.name === 'codex-app-server')?.targets[0]?.updates;
+  await collect();
+  runningVersion = '1.2.4';
+  jobs = [{ job_id: 'restore-job', install_id: 'hi_restore', state: 'installing', updated_at: new Date().toISOString() }];
+  const dynamicVersion = updatesOf(await collect());
+  assert.equal(dynamicVersion.running_version, '1.2.4');
+  assert.equal(dynamicVersion.running.version, '1.2.4');
+  const updatedAt = new Date(Date.now() + 1000).toISOString();
+  jobs = [{ job_id: 'restore-job', install_id: 'hi_restore', state: 'succeeded', restore_managed: true,
+    restore_targets: ['codex-app-server'], updated_at: updatedAt }];
+  const unconfirmed = updatesOf(await collect());
+  assert.equal(unconfirmed.active_job?.job_id, 'restore-job', 'a terminal install without a restoration receipt is still active');
+  assert.equal(installWriteBlocked(unconfirmed), true);
+  assert.equal(manager.inspectCalls, 1, 'unconfirmed restoration must not invalidate the stable cache');
+  jobs = [{ ...jobs[0], restoration: { state: 'pending' } }];
+  assert.equal(updatesOf(await collect()).active_job?.job_id, 'restore-job');
+  jobs = [{ ...jobs[0], restoration: { state: 'restoring' } }];
+  assert.equal(updatesOf(await collect()).active_job?.job_id, 'restore-job');
+  version = '1.2.5';
+  jobs = [{ ...jobs[0], restoration: { state: 'succeeded' } }];
+  const restored = updatesOf(await collect());
+  assert.equal(restored.active_job, null, 'a final restoration receipt releases the active marker');
+  assert.equal(installWriteBlocked(restored), false);
+  assert.equal(updatesOf(await collect()).installed_version, '1.2.5', 'the next poll verifies the completed install');
+  assert.equal(manager.inspectCalls, 2);
+});
