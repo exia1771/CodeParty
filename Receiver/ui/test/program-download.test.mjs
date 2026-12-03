@@ -224,3 +224,27 @@ test('download progress is readable while the original POST is still running and
   assert.deepEqual((await api('/api/harness-program-download', body)).result, result.result);
   assert.equal(calls.length, 1);
 });
+
+test('Windows offers the same verified sources and never invents an unsupported Claude CLI', async t => {
+  const env = await testEnvironment(t);
+  const providers = normalizeProgramProviders(listProgramProviders(
+    ['codex-app-server', 'dsh-acp', 'antigravity', 'claude-code'], { platform: 'win32' }), null);
+  assert.deepEqual(providers.map(item => item.integration), ['codex-app-server', 'dsh-acp', 'antigravity']);
+  const run = async args => args[0] === 'describe' ? { ok: true, output: describe() } : { ok: true, output: '' };
+  const calls = [];
+  const actions = createActions({ platform: 'win32', env, run, providers: async () => providers,
+    programDownloader: async (_manager, request) => {
+      calls.push(request);
+      return request.sourceId === 'official'
+        ? { ok: true, kind: 'official-page', url: 'https://github.com/openai/codex' }
+        : { ok: true, kind: 'npm-package', version: '1.2.3', file_path: 'synthetic/package.tgz' };
+    } });
+  const page = await actions.harnessProgramDownload({ integration: 'codex-app-server', sourceId: 'official', execute: true });
+  assert.equal(page.ok, true);
+  assert.equal(page.kind, 'official-page');
+  const npm = await actions.harnessProgramDownload({ integration: 'codex-app-server', sourceId: 'npm', execute: true });
+  assert.equal(npm.ok, true);
+  assert.equal(npm.kind, 'npm-package');
+  await assert.rejects(actions.harnessProgramDownload({ integration: 'claude-code', sourceId: 'npm', execute: true }), { status: 400 });
+  assert.deepEqual(calls.map(item => item.sourceId), ['official', 'npm']);
+});

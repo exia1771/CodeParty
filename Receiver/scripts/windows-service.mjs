@@ -15,6 +15,7 @@ import { readCustomEnvState, saveCustomEnv } from '../common/custom-env.mjs';
 import { configuredBrowseRootsState } from '../common/endpoint-profile.mjs';
 import { followOf, followVersion, normalizeNativeModels, normalizeSources, saveFollow } from '../common/native-harness.mjs';
 import { antigravityEnvironment } from '../antigravity/src/native/environment.mjs';
+import { antigravityGoogleSignInSource, antigravityLoginFiles, hasAntigravityWindowsSignIn } from '../antigravity/src/native/sign-in.mjs';
 import { desktopExecutable } from '../codex-app-server/src/config.mjs';
 import {
   candidates, changeConfig, credentialFile, credentialName, defaultHubUrl, environmentValue, exists, failure, hubUrl,
@@ -345,16 +346,6 @@ function authenticate(executable, args, env, input = null) {
   });
 }
 
-async function nonempty(file) {
-  const info = await stat(file).catch(() => null);
-  return info?.isFile() && info.size > 0;
-}
-
-function agyLoginFiles(home) {
-  return [path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
-    path.join(home, '.config', 'antigravity', 'plugin-secrets.json')];
-}
-
 async function removeFile(file) {
   await unlink(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
 }
@@ -387,11 +378,20 @@ async function loginAction(instance, config, action, method) {
     const input = method === 'api_key' ? await secretInput() : null;
     if (!await authenticate(file, args, env, input)) throw failure('AUTH_REQUIRED', msg('Codex 登录操作未完成。', 'Codex sign-in did not complete.'));
   } else {
-    const files = agyLoginFiles(home);
-    const oauth = () => Promise.all(files.map(nonempty)).then(result => result.some(Boolean));
+    const files = antigravityLoginFiles(home);
     if (action === 'login-status') {
       if (env.GEMINI_API_KEY) return write('signed_in\tGemini API Key');
-      return write(await oauth() ? msg('signed_in\tGoogle 账号', 'signed_in\tGoogle account') : 'signed_out\t');
+      const source = await antigravityGoogleSignInSource(home);
+      if (source === 'windows_credential_manager') {
+        return write(msg('signed_in\tGoogle 账号（Windows 凭据管理器）', 'signed_in\tGoogle account (Windows Credential Manager)'));
+      }
+      return write(source === 'profile' ? msg('signed_in\tGoogle 账号', 'signed_in\tGoogle account') : 'signed_out\t');
+    }
+    if (action === 'logout' && !env.GEMINI_API_KEY && await hasAntigravityWindowsSignIn()) {
+      throw failure('SHARED_SIGN_IN', msg(
+        '此 Google 登录由 Windows 凭据管理器共享。请在 Antigravity CLI 内运行 /logout。',
+        'This Google sign-in is shared through Windows Credential Manager. Run /logout in the Antigravity CLI.',
+      ));
     }
     if (action === 'login' && method === 'api_key') {
       await setSecret(instance, 'GEMINI_API_KEY', await secretInput());
@@ -399,7 +399,7 @@ async function loginAction(instance, config, action, method) {
       if (action !== 'logout') {
         delete env.GEMINI_API_KEY;
         const args = ['acp', '--disable-telemetry', '--gemini-dir', path.join(home, '.gemini'), '--app-data-dir', 'antigravity-cli', '--login'];
-        if (!await authenticate(executable, args, antigravityEnvironment(home, env)) || !await oauth()) {
+        if (!await authenticate(executable, args, antigravityEnvironment(home, env)) || !await antigravityGoogleSignInSource(home)) {
           throw failure('AUTH_REQUIRED', msg('Antigravity 登录操作未完成。', 'Antigravity sign-in did not complete.'));
         }
       }

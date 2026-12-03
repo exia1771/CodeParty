@@ -8,6 +8,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Members;
 using HarnessHub.Contracts;
@@ -25,6 +26,7 @@ internal static class FriendModelSettingsChecks
         CheckRealReceiptsAndStaleReads();
         CheckConnectorAndFriendFences();
         CheckRetryAndOffline();
+        CheckDefaultConnectorAndNativeDefaultLoaded();
         Console.WriteLine("PASS: friend model selectors, explicit connector identity, receipt states, deferred application and late-result fences");
     }
 
@@ -216,6 +218,110 @@ internal static class FriendModelSettingsChecks
         f.View = f.View with { Online = true, Catalog = new ReceiverModelCatalog { Version = "changed", Models = [] } };
         Wait(f.Model.RefreshAsync());
         Assert(f.Model.Models.Count == 0 && f.Model.SelectedModel is null && !f.Model.CanApply, "removed model stayed selectable after catalog refresh");
+    }
+
+    private static void CheckDefaultConnectorAndNativeDefaultLoaded()
+    {
+        var team = Guid.NewGuid();
+        var agent = Guid.NewGuid();
+        var c1 = new ConnectorView { ConnectorId = Guid.NewGuid(), AgentId = agent, EntryType = "http", HarnessName = "Codex", DisplayName = "备选端", ProjectAllowlist = [], Capabilities = [], ActiveTokenCount = 1 };
+        var c2 = new ConnectorView { ConnectorId = Guid.NewGuid(), AgentId = agent, EntryType = "http", HarnessName = "Claude", DisplayName = "主力工作机", ProjectAllowlist = [], Capabilities = [], ActiveTokenCount = 1 };
+        var catalog1 = new ReceiverModelCatalog
+        {
+            Version = "c1-v1",
+            NativeDefault = new ReceiverNativeModelDefault { ModelId = "claude-sonnet", ReasoningEffort = "default" },
+            Models =
+            [
+                new() { Provider = "anthropic", ModelId = "claude-sonnet", ReasoningEfforts = ["", "low", "high"] },
+                new() { Provider = "anthropic", ModelId = "claude-opus", ReasoningEfforts = ["high"] }
+            ]
+        };
+        var catalog2NoNative = new ReceiverModelCatalog
+        {
+            Version = "c2-v1",
+            NativeDefault = null,
+            Models =
+            [
+                new() { Provider = "openai", ModelId = "gpt-5", ReasoningEfforts = ["low", "medium", "high"] },
+                new() { Provider = "openai", ModelId = "gpt-5-mini", ReasoningEfforts = [] }
+            ]
+        };
+        var catalog2WithNative = catalog2NoNative with
+        {
+            NativeDefault = new ReceiverNativeModelDefault { Provider = "openai", ModelId = "gpt-5", ReasoningEffort = "medium" }
+        };
+        var c2ReturnsNative = false;
+
+        var admin = ModelSettingsServiceProxy.Make<IAdminService>((method, args) =>
+        {
+            if (method.Name == nameof(IAdminService.GetTeamConnectorsAsync))
+                return Task.FromResult(new ConnectorsResult { Connectors = [c1, c2] });
+            if (method.Name == nameof(IAdminService.GetReceiverModelSettingsAsync))
+            {
+                var id = (Guid)args![0]!;
+                return Task.FromResult(id == c1.ConnectorId
+                    ? new ReceiverModelSettingsView { ConnectorId = c1.ConnectorId, ReceiverInstanceId = Guid.NewGuid(), Online = true, Catalog = catalog1 }
+                    : new ReceiverModelSettingsView { ConnectorId = c2.ConnectorId, ReceiverInstanceId = Guid.NewGuid(), Online = true, Catalog = c2ReturnsNative ? catalog2WithNative : catalog2NoNative });
+            }
+            throw new NotSupportedException(method.Name);
+        });
+        var gateway = new ServiceGateway(
+            ModelSettingsServiceProxy.Make<IQueryService>((m, _) => throw new NotSupportedException(m.Name)),
+            ModelSettingsServiceProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name)),
+            admin,
+            ModelSettingsServiceProxy.Make<IEventStreamService>((m, _) => throw new NotSupportedException(m.Name)));
+        var model = new FriendModelSettingsViewModel(gateway);
+        var originalChoice = AppLocalization.Current.Choice;
+        try
+        {
+            AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+            Wait(model.OpenAsync(agent, team, c2.ConnectorId));
+            Until(() => model.SelectedConnector?.ConnectorId == c2.ConnectorId && !model.IsLoading && model.Models.Count == 2);
+            Assert(model.Connectors[0].ConnectorId == c2.ConnectorId && model.Connectors[0].IsDefault
+                && model.Connectors[0].DisplayName.Contains("默认", StringComparison.Ordinal),
+                "default connector was not prioritized/labeled in FriendModelSettings");
+            Assert(model.SelectedModel is null, "missing NativeDefault should keep model unselected until reported");
+
+            // Same Catalog.Version later arrives with NativeDefault -> populates model & effort immediately.
+            c2ReturnsNative = true;
+            Wait(model.RefreshAsync());
+            Assert(model.SelectedModel?.ModelId == "gpt-5" && model.SelectedEffort?.Value == "medium"
+                && model.RequestedText.Contains("openai · gpt-5", StringComparison.Ordinal)
+                && model.RequestedText.Contains("medium", StringComparison.Ordinal),
+                $"same-version NativeDefault update was not loaded (model={model.SelectedModel?.ModelId}, effort={model.SelectedEffort?.Value}, requested={model.RequestedText})");
+
+            // Switching default connector immediately switches SelectedConnector and matches null-provider + "default" effort.
+            model.SetDefaultConnectorId(c1.ConnectorId, selectIfPresent: true);
+            Until(() => model.SelectedConnector?.ConnectorId == c1.ConnectorId && !model.IsLoading && model.Models.Count == 2);
+            Assert(model.SelectedModel?.ModelId == "claude-sonnet" && model.SelectedModel.Provider == "anthropic"
+                && model.SelectedEffort?.Value == "",
+                $"switching default connector failed null-provider unique match or default effort normalization (model={model.SelectedModel?.ModelId}, effort='{model.SelectedEffort?.Value}')");
+
+            var panel = new FriendModelSettingsPanel { DataContext = model };
+            var window = new Window { Content = panel, Width = 360, Height = 560, ShowActivated = false, ShowInTaskbar = false };
+            window.Show();
+            try
+            {
+                Drain();
+                var modelCombo = (ComboBox)panel.FindName("ModelPicker");
+                var effortCombo = (ComboBox)panel.FindName("EffortPicker");
+                Assert(modelCombo.SelectedItem is FriendModelChoice { ModelId: "claude-sonnet" }
+                    && effortCombo.SelectedItem is FriendEffortChoice { Value: "" },
+                    "FriendModelSettingsPanel ComboBoxes did not bind default receiver's loaded model and effort");
+
+                AppLocalization.Current.Apply(LanguageChoice.EnUs);
+                Drain();
+                Assert(model.Connectors.First(c => c.ConnectorId == c1.ConnectorId).DisplayName.Contains("(Default)", StringComparison.Ordinal)
+                    && model.RequestedText.StartsWith("Receiver default:", StringComparison.Ordinal),
+                    $"English localization broken for default connector / native default text: '{model.RequestedText}'");
+            }
+            finally { window.Close(); }
+        }
+        finally
+        {
+            model.Close();
+            AppLocalization.Current.Apply(originalChoice);
+        }
     }
 
     private static void Open(Fixture f)

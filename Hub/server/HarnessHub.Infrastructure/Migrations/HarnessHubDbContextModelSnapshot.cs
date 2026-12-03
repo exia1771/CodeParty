@@ -68,6 +68,10 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("avatar_ref");
 
+                    b.Property<string>("DefaultConnectorId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("default_connector_id");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(80)

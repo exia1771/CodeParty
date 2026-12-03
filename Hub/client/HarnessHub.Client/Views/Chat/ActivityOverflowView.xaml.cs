@@ -645,6 +645,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         ObserveHost(host as INotifyPropertyChanged);
         ObserveLayout(layout);
         ObserveGroup(group);
+        ObserveWorkspaceSessions(group?.WorkspaceSessions);
 
         if (!ReferenceEquals(EffectiveHost, host))
         {
@@ -734,6 +735,47 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         if (observedGroup is not null) PropertyChangedEventManager.AddHandler(observedGroup, OnGroupPropertyChanged, string.Empty);
     }
 
+    private ConversationWorkspaceViewModel? observedWorkspaceSessions;
+    private bool trackingSessionFeedback;
+
+    private void ObserveWorkspaceSessions(ConversationWorkspaceViewModel? next)
+    {
+        if (!ReferenceEquals(observedWorkspaceSessions, next))
+        {
+            trackingSessionFeedback = false;
+            if (observedWorkspaceSessions is not null)
+                PropertyChangedEventManager.RemoveHandler(observedWorkspaceSessions, OnWorkspaceSessionsChanged, nameof(ConversationWorkspaceViewModel.ActionableFeedbackText));
+            observedWorkspaceSessions = next;
+            if (observedWorkspaceSessions is not null)
+                PropertyChangedEventManager.AddHandler(observedWorkspaceSessions, OnWorkspaceSessionsChanged, nameof(ConversationWorkspaceViewModel.ActionableFeedbackText));
+        }
+
+        UpdateSessionFeedbackVisibility();
+    }
+
+    private void OnWorkspaceSessionsChanged(object? sender, PropertyChangedEventArgs args) =>
+        UpdateSessionFeedbackVisibility();
+
+    private void UpdateSessionFeedbackVisibility()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(UpdateSessionFeedbackVisibility);
+            return;
+        }
+        if (SessionFeedback is null) return;
+        if (!string.IsNullOrEmpty(EffectiveGroup?.WorkspaceSessions?.ActionableFeedbackText))
+        {
+            if (trackingSessionFeedback)
+                SessionFeedback.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            trackingSessionFeedback = false;
+            SessionFeedback.Visibility = Visibility.Collapsed;
+        }
+    }
+
     private void ObserveRows(INotifyCollectionChanged? next)
     {
         if (ReferenceEquals(observedRows, next)) return;
@@ -747,6 +789,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         ObserveHost(null);
         ObserveLayout(null);
         ObserveGroup(null);
+        ObserveWorkspaceSessions(null);
         ObserveRows(null);
     }
 
@@ -770,6 +813,15 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     private void OnGroupPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(() => OnGroupPropertyChanged(sender, args));
+            return;
+        }
+        if (args.PropertyName is null or "" or nameof(GroupViewModel.WorkspaceSessions))
+        {
+            ObserveWorkspaceSessions(EffectiveGroup?.WorkspaceSessions);
+        }
         if (args.PropertyName is null or "" or nameof(GroupViewModel.Members) or nameof(GroupViewModel.MemberSummary)
             or nameof(GroupViewModel.DirectFriend))
         {
@@ -944,11 +996,12 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             : ResolveOpenMemberCommand();
         Members.MemberMenu.Build(menu, EffectiveGroup, member, openDetail, restarted =>
         {
-            if (restarted && SessionFeedback is not null)
-            {
-                SessionFeedback.Visibility = Visibility.Visible;
-            }
-        });
+            trackingSessionFeedback = restarted;
+            if (SessionFeedback is null) return;
+            SessionFeedback.Visibility = restarted && !string.IsNullOrEmpty(EffectiveGroup?.WorkspaceSessions?.ActionableFeedbackText)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }, host: EffectiveHost as IChatHost);
     }
 
     private void OnKeyDown(object sender, KeyEventArgs args)

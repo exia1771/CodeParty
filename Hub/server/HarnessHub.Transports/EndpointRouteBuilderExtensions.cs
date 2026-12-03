@@ -96,6 +96,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { KeyVaultWebsiteAccounts = false } };
                 if (context.Request.Headers[DesktopProtocol.KeyVaultDeviceBindingsHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { KeyVaultDeviceBindings = false } };
+                if (context.Request.Headers[DesktopProtocol.FriendDefaultConnectorHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { FriendDefaultConnector = false } };
                 return ApiResults.Data(context, view);
             });
 

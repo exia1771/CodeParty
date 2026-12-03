@@ -597,6 +597,34 @@ public sealed partial class AdminService : IAdminService
                     responsibilities,
                     avatar,
                     command.ShowThoughts);
+                if (command.DefaultConnectorId is { } requestedDefault)
+                {
+                    if (requestedDefault == Guid.Empty)
+                    {
+                        agent.SetDefaultConnector(null);
+                    }
+                    else
+                    {
+                        if (agent.Archived || command.Archived == true)
+                        {
+                            throw Fail.InvalidTransition("An archived friend cannot have a default receiver.");
+                        }
+
+                        var targetConnector = context.Session.Query<Connector>()
+                            .SingleOrDefault(c => c.Id == requestedDefault && c.AgentId == agent.Id)
+                            ?? throw Fail.Validation("Select a receiver belonging to this friend.", "default_connector_id");
+                        if (!targetConnector.IsActive)
+                        {
+                            throw Fail.InvalidTransition("A revoked receiver cannot be set as the default receiver.");
+                        }
+                        if (context.Session.Query<ReceiverEndpoint>().Any(e => e.ConnectorId == requestedDefault && e.InstallationId == null))
+                        {
+                            throw Fail.InvalidTransition("Finish pairing this receiver before setting it as default.");
+                        }
+
+                        agent.SetDefaultConnector(requestedDefault);
+                    }
+                }
                 if (command.Archived is not null)
                 {
                     agent.SetArchived(command.Archived.Value);
@@ -781,6 +809,11 @@ public sealed partial class AdminService : IAdminService
                     ?? throw Fail.NotFound("Connector");
 
                 connector.Revoke(context.Now);
+                var agent = context.Session.Query<Agent>().SingleOrDefault(a => a.Id == connector.AgentId);
+                if (agent?.DefaultConnectorId == connectorId)
+                {
+                    agent.SetDefaultConnector(null);
+                }
                 KeyVaultService.RevokeConnectorLeases(context.Session, connectorId, context.Now);
                 var tokens = context.Session.Query<AccessToken>()
                     .Where(t => t.ConnectorId == connectorId && t.RevokedAt == null)
@@ -2325,6 +2358,7 @@ public sealed partial class AdminService : IAdminService
         Permissions = agent.Permissions.ToArray(),
         Archived = agent.Archived,
         ShowThoughts = agent.ShowThoughts,
+        DefaultConnectorId = agent.DefaultConnectorId,
         Version = agent.Version,
         ActiveConnectorCount = presence.ActiveCount,
         ConnectorLastSeenAt = presence.LastSeenAt,

@@ -2,12 +2,12 @@
 // The JSON schema is not versioned by upstream: reject drift, never scrape response prose.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { stat } from 'node:fs/promises';
 import { devNull } from 'node:os';
 import path from 'node:path';
 import { nativeCommand } from '../../common/native-command.mjs';
 import { msg } from '../../common/locale.mjs';
 import { antigravityEnvironment } from './native/environment.mjs';
+import { antigravityGoogleSignInSource } from './native/sign-in.mjs';
 
 const fault = (code = 'unavailable') => Object.assign(new Error('QUOTA_REFRESH_FAILED'), { code });
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -103,11 +103,7 @@ export async function readAntigravityQuotaSnapshot({ executable = 'agy', home, v
   if (!supportsQuotaCommand(version)) throw fault('unsupported');
   if (typeof home !== 'string' || !path.isAbsolute(home)) throw fault();
   // Avoid starting an interactive OAuth flow when the dedicated sign-in has been removed.
-  const signedIn = await Promise.all([
-    path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
-    path.join(home, '.config', 'antigravity', 'plugin-secrets.json'),
-  ].map(file => stat(file).then(info => info.isFile() && info.size > 0).catch(() => false)));
-  if (!signedIn.some(Boolean)) throw fault('unauthorized');
+  if (!await antigravityGoogleSignInSource(home)) throw fault('unauthorized');
   const env = antigravityEnvironment(home);
   for (const name of scrubEnv) delete env[name];
   // These native overrides can otherwise redirect the query to another profile/account.

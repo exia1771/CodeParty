@@ -200,7 +200,12 @@ internal static partial class WorkPanelChecks
                 var marginY = height > 2 * tiles.EdgeMargin + 80 ? tiles.EdgeMargin : Math.Min(tiles.EdgeMargin, Math.Max(0, height / 10));
                 var usable = Math.Max(0, height - 2 * marginY);
                 var top = Box(combinedTile).Bottom - marginY;
-                Assert(card.ActualHeight < 56 && panel.FindName("FolderNameMarquee") is MarqueeText, $"{label}: the workspace row is not a single row");
+                Assert(card.ActualHeight < 56
+                    && panel.FindName("FolderNameMarquee") is null
+                    && panel.FindName("FolderNameText") is TextBox { TextWrapping: TextWrapping.Wrap }
+                    && panel.FindName("FolderWorkspaceStatusText") is null
+                    && panel.FindName("FolderReadError") is null,
+                    $"{label}: the workspace row did not preserve complete wrapped name without second status row");
                 Assert(top <= usable * tiles.TopShare + 1.5, $"{label}: combined workspace+files tile took more than half ({top:0} of {usable:0})");
                 var friendsMax = usable * Math.Max(tiles.FriendsShare, tiles.FriendsMaxShare);
                 var friendsTarget = Math.Min(friendsMax, Math.Max(tiles.FriendsMinHeight, usable * tiles.FriendsShare));

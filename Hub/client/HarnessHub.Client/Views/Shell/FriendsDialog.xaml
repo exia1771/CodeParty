@@ -153,6 +153,11 @@
                                                             Command="{Binding DataContext.OpenContextFriendEditorCommand, ElementName=Root}"
                                                             CommandParameter="{Binding}"
                                                             AutomationProperties.Name="{loc:F Member.0620, Path=Name}" />
+                                                    <Button Style="{StaticResource DangerGhostButton}" Content="{loc:T Common.Delete}" FontSize="12" Padding="8,5" MinHeight="28" Margin="0,0,4,0"
+                                                            Command="{Binding DataContext.DeleteFriendCommand, ElementName=Root}"
+                                                            CommandParameter="{Binding}"
+                                                            ToolTip="{loc:F Member.0516, Path=Name}"
+                                                            AutomationProperties.Name="{loc:F Member.0516, Path=Name}" />
                                                     <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Shell.0120}" FontSize="12" Padding="10,5" MinHeight="28"
                                                             Command="{Binding DataContext.OpenCreateGroupForFriendCommand, ElementName=Root}"
                                                             CommandParameter="{Binding}"

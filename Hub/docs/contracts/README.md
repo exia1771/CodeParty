@@ -19,6 +19,7 @@
 | harness-interactions.md | Harness 主动提问 / 选项 / 确认 / 一次工具批准的卡片、状态机、回传与应用确认；人工契约 |
 | acp-participation.md | 定稿（2026-10-23）：自动接收端的交付边界（C0）、接收报告与租约、`MemberView.receiver` 投影、消息按 ID 读取、输出关联查询、Hub 实例标识；人工契约 |
 | receiver-discovery.md | 接收端发现与凭证（RD-C1，2026-10-24）：团队接收端凭证、`POST /api/v1/receivers/announce` 报到、桌面“发现好友”一键加为好友并绑定接收端自报的 Token、`DISCOVERY_CONFLICT`；人工契约 |
+| conversation-receivers.md | 好友接收端与会话路由：好友配对与端点档案同步、建群选端与目录浏览（`X-HarnessHub-Receiver-Directory-V2: 1`）、既有会话切端与选径（`X-HarnessHub-Conversation-Receiver-Workspaces: 1`）、好友默认接收端 `default_connector_id`（`X-HarnessHub-Friend-Default-Connector: 1`）及旧客户端兼容；人工契约 |
 | conversation-archive.md | 删除群聊 / 隐藏会话 / 置顶（CA-C1，2026-10-24）：`archived_at` / `pinned_at` / `hidden_at`、桌面归档 / 恢复 / 置顶 / 隐藏方法、删除好友连带归档私聊、归档后 404；人工契约 |
 | team-roles.md | 团队角色（TR-C1，2026-10-24）：`team_roles` 与内置种子、四个权限预设、桌面角色管理方法、`ROLE_IN_USE`、参与上下文的 `role` 与扩充提示词顺序；人工契约 |
 | connector-secrets.md | **已废止（2026-10-24）**，仅存历史。接入端密钥（S-C1，2026-10-23）：桌面按接入端保存模型 Key（DPAPI）、接收端经 `GET /api/v1/connector/secrets/{name}` 按名字读取、`SECRET_UNREADABLE`、同一信任域限制；人工契约 |

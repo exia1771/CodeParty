@@ -9,7 +9,7 @@ Connects your local [OpenAI Codex](https://github.com/openai/codex) to Hub via `
 
 ## Requirements & Platform Support
 
-- **Runtime**: [Node.js 24 LTS or later](https://nodejs.org/en/download) and [Codex CLI (`@openai/codex`)](https://github.com/openai/codex) (on Linux / WSL2 you can download it with one click under **Program Updates** in the web console; on Windows install it via `npm.cmd install -g @openai/codex` or the official Windows distribution). This adapter directory requires no separate `npm install`.
+- **Runtime**: [Node.js 24 LTS or later](https://nodejs.org/en/download) and [Codex CLI (`@openai/codex`)](https://github.com/openai/codex) (download it under **Program Updates** on Linux/WSL2 and native Windows, or install it via `npm.cmd install -g @openai/codex` / the official Windows distribution). This adapter directory requires no separate `npm install`.
 - **Supported Platforms**:
   - **Native Windows**: Managed via `node .\scripts\windows-service.mjs` as a Windows system service (default service name `harnesshub-codex-app-server`), driving a native Windows `codex` installation.
   - **Linux / WSL2**: Managed via `bash scripts/service.sh` as a `systemd` service (default unit `harnesshub-codex-app-server.service`). Supports both **Linux / WSL2 `codex` binaries** and cross-boundary execution of **Windows desktop `codex.exe`** from WSL2 (automatically resolving `%LOCALAPPDATA%\OpenAI\Codex\bin\<latest>\codex.exe` and placing its isolated home directory on the Windows drive under `%LOCALAPPDATA%\HarnessHub\...`).
@@ -21,7 +21,7 @@ Connects your local [OpenAI Codex](https://github.com/openai/codex) to Hub via `
 First build the web console frontend and launch the console (`http://127.0.0.1:5619/`) from `Receiver/` as described in [`../README.en.md`](../README.en.md) (set `HUB_URL` before starting the console if connecting to a non-default or remote Hub with `hhr_` discovery):
 
 1. Click **Receiver Credential** (**「接收端凭证」**) in the bottom-left corner and save your `hhr_` credential.
-2. On Linux / WSL2, you can open **Program Updates** (**「程序更新」**) and click **Download** next to Codex; on Windows, install Codex CLI beforehand.
+2. On Linux / WSL2 and native Windows, open **Program Updates** (**「程序更新」**) and click **Download** next to Codex; you can also install the official CLI first and select it when adding the receiver.
 3. Click **Add Receiver** (**「添加接收端」**), select `codex-app-server` and the detected Codex executable, keep the default Hub URL and **select the "Friend Discovery"（「发现好友」）mode** (the dialog defaults to "Access Token"), confirm the experimental integration checkbox, and install.
 4. If your network requires a proxy, save it first under **Credentials & Proxy → Proxy**.
 5. Under **Credentials & Proxy → Sign In**, choose an authentication method:

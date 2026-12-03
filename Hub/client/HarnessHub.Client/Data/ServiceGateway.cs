@@ -85,6 +85,10 @@ public sealed class ServiceGateway
     /// <summary>Receiver device bindings on website-account grants and usage/audit metadata advertised in Hub meta.</summary>
     public bool SupportsKeyVaultDeviceBindings => (connection?.Meta?.Entries ?? fixedEntries) is { KeyVaultDeviceBindings: true };
 
+    /// <summary>Friend default receiver persisted on AgentAdminView / UpdateAgentCommand.</summary>
+    public bool SupportsFriendDefaultConnector => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { FriendDefaultConnector: true };
+
     public bool SupportsBrowserPreviewStream => (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBrowserPreviewStream: true };
 
     public bool SupportsBrowserInteractive => (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBrowserInteractive: true };

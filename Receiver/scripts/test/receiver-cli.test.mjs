@@ -452,7 +452,7 @@ test('CLI supports credential discovery mode, masked proxy, settings/extensions 
     input: JSON.stringify({ https: 'http://user:proxy-secret@127.0.0.1:8888', noProxy: 'localhost' }),
   })).code, 0);
   const proxyShown = JSON.parse((await runCli(['--root', root, 'antigravity@cfg', 'proxy', 'show'])).stdout);
-  assert.equal(proxyShown.noProxy, 'localhost');
+  assert.equal(proxyShown.noProxy, '127.0.0.1,localhost,::1,hub-cred.invalid');
   assert.match(proxyShown.https, /\*\*\*/);
   assert.doesNotMatch(JSON.stringify(proxyShown), /proxy-secret/);
   assert.equal((await runCli(['--root', root, 'antigravity@cfg', 'proxy', 'clear'])).code, 0);

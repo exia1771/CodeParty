@@ -122,7 +122,8 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverDisplayMetadata = true,
                 KeyVault = true,
                 KeyVaultWebsiteAccounts = true,
-                KeyVaultDeviceBindings = true
+                KeyVaultDeviceBindings = true,
+                FriendDefaultConnector = true
             },
             Limits = new MetaLimits
             {

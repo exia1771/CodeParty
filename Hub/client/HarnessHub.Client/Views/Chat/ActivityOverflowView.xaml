@@ -317,8 +317,8 @@
                             <TextBlock Text="{Binding WorkspaceSessions.Error}" FontSize="11.5" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
                                        AutomationProperties.Name="{Binding WorkspaceSessions.Error}" behaviors:LiveRegion.IsLive="True" />
                         </DockPanel>
-                        <TextBlock x:Name="SessionFeedback" Text="{Binding WorkspaceSessions.FeedbackText}" TextWrapping="Wrap" FontSize="11.5" Margin="0,0,0,4"
-                                   ToolTip="{Binding WorkspaceSessions.FeedbackText}" AutomationProperties.Name="{Binding WorkspaceSessions.FeedbackText}"
+                        <TextBlock x:Name="SessionFeedback" Text="{Binding WorkspaceSessions.ActionableFeedbackText}" TextWrapping="Wrap" FontSize="11.5" Margin="0,0,0,4"
+                                   ToolTip="{Binding WorkspaceSessions.ActionableFeedbackText}" AutomationProperties.Name="{Binding WorkspaceSessions.ActionableFeedbackText}"
                                    Foreground="{DynamicResource Brush.TextMuted}" Visibility="Collapsed" behaviors:LiveRegion.IsLive="True" />
                     </StackPanel>
                     <ScrollViewer x:Name="OverflowScroll" Style="{StaticResource DialogScrollViewer}" MaxHeight="360" Margin="6,4,4,8">

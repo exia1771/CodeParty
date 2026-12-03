@@ -250,7 +250,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         });
         EditFriend = new EditFriendViewModel(editFriendRoles) { Submit = SubmitEditFriendAsync, Avatars = avatars };
         FriendModelSettings = new FriendModelSettingsViewModel(gateway);
-        FriendReceivers = new FriendReceiversViewModel(gateway, RefreshAfterReceiverChangeAsync);
+        FriendReceivers = new FriendReceiversViewModel(gateway, RefreshAfterReceiverChangeAsync)
+        {
+            ResolveAgentVersion = agentId =>
+                (teamFriends.FirstOrDefault(friend => friend.AgentId == agentId)
+                 ?? friendsScope?.Friends.FirstOrDefault(friend => friend.AgentId == agentId)) is { Version: > 0 } known
+                    ? known.Version
+                    : null,
+            OnAgentUpdated = OnFriendAgentUpdatedAsync
+        };
         FriendThoughts = new FriendThoughtsViewModel(
             gateway,
             async () =>
@@ -630,6 +638,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         OpenAllSettingsCommand.Execute(null);
     }
 
+    public bool CanDeleteFriend(MemberViewModel? member) =>
+        member is { AgentId: { } agentId, IsClone: false }
+        && agentId != Guid.Empty
+        && teamFriends.Concat(friendsScope?.Friends ?? [])
+            .Any(friend => friend.AgentId == agentId && friend.Version > 0);
+
+    public void RequestDeleteFriend(MemberViewModel member)
+    {
+        if (!CanDeleteFriend(member) || member.AgentId is not { } agentId) return;
+        var target = teamFriends.Concat(friendsScope?.Friends ?? [])
+            .FirstOrDefault(friend => friend.AgentId == agentId && friend.Version > 0)
+            ?? member;
+        ConfirmDeleteFriend(target);
+    }
+
     public MemberViewModel? DetailMember
     {
         get => detailMember;
@@ -769,11 +792,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         RequireDialogScope(scope);
         connectors ??= (await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team))).Connectors;
         RequireDialogScope(scope);
-        var harnessByAgent = connectors.Where(connector => connector.RevokedAt is null && connector.HarnessName is not null)
-            .GroupBy(connector => connector.AgentId)
-            .ToDictionary(group => group.Key, group => group.OrderByDescending(connector => connector.LastSeenAt).First());
+        var byAgent = connectors.ToLookup(connector => connector.AgentId);
         scope.Friends = agents.Agents.Where(agent => !agent.Archived)
-            .Select(agent => ContractMapping.ToFriend(agent, harnessByAgent.GetValueOrDefault(agent.AgentId), avatars)).ToArray();
+            .Select(agent => ContractMapping.ToFriend(agent, ResolvePreferredHarnessConnector(agent, byAgent), avatars)).ToArray();
         scope.FriendsTeamId = team;
         return scope.Friends;
     }
@@ -1644,11 +1665,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 var agents = await gateway.AdminAsync(admin => admin.GetTeamAgentsAsync(team));
                 if (generation != gateway.Generation) return;
                 var connectors = await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team));
-                // Per friend, the active connector that declared a harness, most recently seen first.
-                var harnessByAgent = connectors.Connectors
-                    .Where(connector => connector.RevokedAt is null && connector.HarnessName is not null)
-                    .GroupBy(connector => connector.AgentId)
-                    .ToDictionary(group => group.Key, group => group.OrderByDescending(connector => connector.LastSeenAt).First());
+                // Per friend, prefer the saved default receiver when active; otherwise the most recently seen harness connector.
+                var byAgent = connectors.Connectors.ToLookup(connector => connector.AgentId);
                 var known = teamFriends.Where(friend => friend.AgentId is not null).ToDictionary(friend => friend.AgentId!.Value);
                 if (sequence != friendsLoadSequence || generation != gateway.Generation)
                 {
@@ -1660,7 +1678,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                     .Where(agent => !agent.Archived)
                     .Select(agent =>
                     {
-                        var connector = harnessByAgent.GetValueOrDefault(agent.AgentId);
+                        var connector = ResolvePreferredHarnessConnector(agent, byAgent);
                         if (known.TryGetValue(agent.AgentId, out var existing))
                         {
                             ContractMapping.UpdateFriend(existing, agent, connector, avatars);
@@ -1686,18 +1704,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 scope.FriendsTeamId = teamId;
                 OnPropertyChanged(nameof(FriendsDialogFriends));
             }
-            // The friends list may display a group's live member instance. Lifetime costs are
-            // independent of that route and also refresh when no group event/runtime changed.
-            var lifetimeByAgent = next.Where(friend => friend.AgentId is not null)
-                .ToDictionary(friend => friend.AgentId!.Value, friend => (friend.LifetimeCost, friend.QuotaView));
+            // The friends list may display a group's live member instance. Lifetime costs and default receiver links
+            // are independent of that route and also refresh when no group event/runtime changed.
+            var friendByAgent = next.Where(friend => friend.AgentId is not null)
+                .ToDictionary(friend => friend.AgentId!.Value);
             foreach (var member in serviceGroups.SelectMany(group => group.Members)
                          .Concat(new[] { SelectedFriend, DetailMember }.OfType<MemberViewModel>()))
             {
-                if (member.AgentId is { } id && lifetimeByAgent.TryGetValue(id, out var friendData))
+                if (member.AgentId is { } id && friendByAgent.TryGetValue(id, out var friendData))
                 {
                     member.UpdateLifetimeCost(friendData.LifetimeCost);
                     // Quota is account-level too: refresh group members even when no group event arrived (receiver-quotas.md §4).
                     member.UpdateQuota(friendData.QuotaView);
+                    member.SetDefaultConnectorId(friendData.DefaultConnectorId);
                 }
             }
             LinkDirectPeers();
@@ -1955,15 +1974,61 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         editFriendRoles.Set([]);
         EditFriend.Load(friend);
         IsEditFriendOpen = true;
-        _ = FriendReceivers.OpenAsync(friend.AgentId!.Value, teamId, friend.Name);
-        _ = FriendModelSettings.OpenAsync(friend.AgentId!.Value, teamId);
+        _ = FriendReceivers.OpenAsync(friend.AgentId!.Value, teamId, friend.Name, friend.DefaultConnectorId);
+        _ = FriendModelSettings.OpenAsync(friend.AgentId!.Value, teamId, friend.DefaultConnectorId);
         _ = editFriendRoles.RefreshAsync(teamId);
+    }
+
+    private async Task OnFriendAgentUpdatedAsync(AgentAdminView updated)
+    {
+        if (IsEditFriendOpen && EditFriend.AgentId == updated.AgentId)
+        {
+            EditFriend.SyncExpectedVersion(updated.Version);
+        }
+
+        foreach (var member in teamFriends
+                     .Concat(friendsScope?.Friends ?? [])
+                     .Concat(serviceGroups.SelectMany(group => group.Members))
+                     .Concat(new[] { SelectedFriend, DetailMember }.OfType<MemberViewModel>()))
+        {
+            if (member.AgentId == updated.AgentId)
+            {
+                member.SetDefaultConnectorId(updated.DefaultConnectorId);
+            }
+        }
+
+        FriendModelSettings.SetDefaultConnectorId(updated.DefaultConnectorId, selectIfPresent: updated.DefaultConnectorId is not null);
+        await LoadFriendsAsync();
+        if (friendsScope is { } scope && IsDialogScopeCurrent(scope))
+        {
+            await RefreshFriendsDialogAsync(scope, forceRefresh: true);
+        }
+        if (SelectedGroup is { IsDirect: true } group && group.DirectAgentId == updated.AgentId)
+        {
+            await RefreshDirectSetupAsync(group);
+        }
+    }
+
+    private static ConnectorView? ResolvePreferredHarnessConnector(AgentAdminView agent, ILookup<Guid, ConnectorView> byAgent)
+    {
+        ConnectorView? fallback = null;
+        foreach (var connector in byAgent[agent.AgentId])
+        {
+            if (connector.RevokedAt is not null || connector.HarnessName is null) continue;
+            if (agent.DefaultConnectorId == connector.ConnectorId) return connector;
+            if (fallback is null || connector.LastSeenAt > fallback.LastSeenAt) fallback = connector;
+        }
+        return fallback;
     }
 
     private async Task RefreshAfterReceiverChangeAsync()
     {
         await FriendModelSettings.ReloadConnectorsAsync();
         await LoadFriendsAsync();
+        if (friendsScope is { } scope && IsDialogScopeCurrent(scope))
+        {
+            await RefreshFriendsDialogAsync(scope, forceRefresh: true);
+        }
     }
 
     private async Task<string?> SubmitEditFriendAsync()
@@ -2166,7 +2231,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     private async Task<string?> DeleteFriendAsync(Guid agentId)
     {
         // Always the latest version read, so a retry after a conflict uses the refreshed one.
-        if (teamFriends.FirstOrDefault(friend => friend.AgentId == agentId) is not { Version: int version and > 0 })
+        var target = teamFriends.FirstOrDefault(friend => friend.AgentId == agentId)
+            ?? friendsScope?.Friends.FirstOrDefault(friend => friend.AgentId == agentId);
+        if (target is not { Version: int version and > 0 })
         {
             IsDeleteConfirmOpen = false;
             return null;
@@ -2182,7 +2249,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.VersionConflict)
         {
             await LoadFriendsAsync();
+            if (friendsScope is { } conflictScope && IsDialogScopeCurrent(conflictScope))
+            {
+                await RefreshFriendsDialogAsync(conflictScope, forceRefresh: true);
+            }
             return Loc.T("Shell.0093");
+        }
+        catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.NotFound)
+        {
+            // Already removed elsewhere; catch local friend/discovery lists up cleanly.
         }
         catch (Exception exception)
         {
@@ -2190,7 +2265,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         }
 
         IsDeleteConfirmOpen = false;
+        Discover.ClearAcceptedIf(agentId);
         await LoadFriendsAsync();
+        if (friendsScope is { } scope && IsDialogScopeCurrent(scope))
+        {
+            await RefreshFriendsDialogAsync(scope, forceRefresh: true);
+            if (IsFriendsOpen && IsDialogScopeCurrent(scope))
+            {
+                _ = Discover.RefreshNowAsync();
+            }
+        }
         // The service archived their direct chat too; the reload takes it out of the lists.
         await LoadProjectsAsync(select: null);
         if (connection is not null)
@@ -2975,7 +3059,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             }
 
             DirectConnectors.Clear();
-            foreach (var connector in live)
+            var defaultConnectorId = group.DirectPeer?.DefaultConnectorId
+                ?? teamFriends.FirstOrDefault(friend => friend.AgentId == agentId)?.DefaultConnectorId;
+            foreach (var connector in live.OrderByDescending(item => item.ConnectorId == defaultConnectorId))
             {
                 DirectConnectors.Add(new ConnectorOption(connector));
             }

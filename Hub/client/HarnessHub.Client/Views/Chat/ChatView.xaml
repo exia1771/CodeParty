@@ -1720,8 +1720,8 @@
                                 <TextBlock Text="{Binding SelectedGroup.WorkspaceSessions.Error}" FontSize="11.5" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
                                            AutomationProperties.Name="{Binding SelectedGroup.WorkspaceSessions.Error}" behaviors:LiveRegion.IsLive="True" />
                             </DockPanel>
-                            <TextBlock x:Name="BarSessionFeedback" Text="{Binding SelectedGroup.WorkspaceSessions.FeedbackText}" TextWrapping="Wrap" FontSize="11.5"
-                                       ToolTip="{Binding SelectedGroup.WorkspaceSessions.FeedbackText}" AutomationProperties.Name="{Binding SelectedGroup.WorkspaceSessions.FeedbackText}"
+                            <TextBlock x:Name="BarSessionFeedback" Text="{Binding SelectedGroup.WorkspaceSessions.ActionableFeedbackText}" TextWrapping="Wrap" FontSize="11.5"
+                                       ToolTip="{Binding SelectedGroup.WorkspaceSessions.ActionableFeedbackText}" AutomationProperties.Name="{Binding SelectedGroup.WorkspaceSessions.ActionableFeedbackText}"
                                        Foreground="{DynamicResource Brush.TextMuted}" Visibility="Collapsed" behaviors:LiveRegion.IsLive="True" />
                             <TextBlock x:Name="ModelChangeNotice" Text="{Binding SelectedGroup.ModelChangeNotice}" TextWrapping="Wrap" FontSize="11.5"
                                        Visibility="{Binding SelectedGroup.ModelChangeNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"

@@ -20,6 +20,7 @@ import { followOf, followVersion, normalizeFollow, normalizeNativeModels, normal
 import { configuredSettings, saveSettings, settingsVersion, validateSettings } from '../common/runtime-settings.mjs';
 import { secretRedactor } from '../common/secret-redaction.mjs';
 import { combinedSecretNames, normalizeSharedBindings, readSharedMcpCache, saveSharedBindings, sharedBindingsVersion, stateDirOf } from '../common/shared-mcp.mjs';
+import { antigravityGoogleSignInSource, antigravityLoginFiles, hasAntigravityWindowsSignIn } from '../antigravity/src/native/sign-in.mjs';
 import {
   CREDENTIAL_ENV_NAME,
   NON_RESTART_EXIT_CODES,
@@ -1233,7 +1234,8 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
 
     async setProxy(rawTarget, input, { lang = null } = {}) {
       const instance = targetInstance(shared, rawTarget);
-      const normalized = normalizeProxyInput(input, lang);
+      const config = await readJsonSafe(instance.configFile, null).catch(() => null);
+      const normalized = normalizeProxyInput(input, lang, { hubUrl: config?.hub?.base_url ?? null });
       await writeEnvFile(instance.proxyFile, normalized.entries, 0o600);
       return { ok: true, target: instance.target, empty: normalized.empty, proxy: redactProxyEntries(normalized.entries) };
     },
@@ -1442,9 +1444,11 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       if (instance.integration.name === 'antigravity') {
         const secretsMap = await readEnvFile(instance.secretsFile);
         if (secretsMap.GEMINI_API_KEY) return { state: 'signed_in', label: 'Gemini API Key' };
-        const oauthToken = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
-        const pluginSecrets = path.join(home, '.config', 'antigravity', 'plugin-secrets.json');
-        if (existsSync(oauthToken) || existsSync(pluginSecrets)) {
+        const source = await antigravityGoogleSignInSource(home);
+        if (source === 'windows_credential_manager') {
+          return { state: 'signed_in', label: msg('Google 账号（Windows 凭据管理器）', 'Google account (Windows Credential Manager)', lang) };
+        }
+        if (source === 'profile') {
           return { state: 'signed_in', label: msg('Google 账号', 'Google account', lang) };
         }
         return { state: 'signed_out', label: msg('未登录', 'Not signed in', lang) };
@@ -1490,8 +1494,14 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
         return { ok: true };
       }
       if (instance.integration.name === 'antigravity') {
-        await rm(path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), { force: true });
-        await rm(path.join(home, '.config', 'antigravity', 'plugin-secrets.json'), { force: true });
+        const secretsMap = await readEnvFile(instance.secretsFile);
+        if (!secretsMap.GEMINI_API_KEY && await hasAntigravityWindowsSignIn()) {
+          throw runtimeFault('SHARED_SIGN_IN', msg(
+            '此 Google 登录由 Windows 凭据管理器共享。请在 Antigravity CLI 内运行 /logout。',
+            'This Google sign-in is shared through Windows Credential Manager. Run /logout in the Antigravity CLI.', lang,
+          ), 409);
+        }
+        await Promise.all(antigravityLoginFiles(home).map(file => rm(file, { force: true })));
         await ctrl.setSecret(rawTarget, 'GEMINI_API_KEY', '', { lang });
         return { ok: true };
       }
@@ -1529,8 +1539,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
           const cleanKey = String(stdinText ?? '').replace(/\s+/g, '');
           if (!cleanKey) throw runtimeFault('INVALID_ARGUMENT', msg('没有读到 GEMINI_API_KEY。', 'No GEMINI_API_KEY received.', lang));
           await ctrl.setSecret(rawTarget, 'GEMINI_API_KEY', cleanKey, { lang });
-          await rm(path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), { force: true });
-          await rm(path.join(home, '.config', 'antigravity', 'plugin-secrets.json'), { force: true });
+          await Promise.all(antigravityLoginFiles(home).map(file => rm(file, { force: true })));
           return { ok: true, output: msg('已保存 GEMINI_API_KEY。', 'Saved GEMINI_API_KEY.', lang) };
         }
         const args = ['acp', '--disable-telemetry', '--gemini-dir', path.join(home, '.gemini'), '--app-data-dir', 'antigravity-cli', '--login'];
@@ -1540,9 +1549,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
           const res = await runNativeCliSync(executable, args, { env: nativeEnv, stdinText, timeout: 120000 });
           if (res.code !== 0) throw runtimeFault('LOGIN_FAILED', (res.stderr || res.stdout || 'Google login failed').trim());
         }
-        const oauthToken = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
-        const pluginSecrets = path.join(home, '.config', 'antigravity', 'plugin-secrets.json');
-        if (!existsSync(oauthToken) && !existsSync(pluginSecrets)) {
+        if (!await antigravityGoogleSignInSource(home)) {
           throw runtimeFault('LOGIN_FAILED', msg('没有检测到 Google 登录凭据。', 'No Google sign-in credentials detected.', lang));
         }
         await ctrl.setSecret(rawTarget, 'GEMINI_API_KEY', '', { lang });

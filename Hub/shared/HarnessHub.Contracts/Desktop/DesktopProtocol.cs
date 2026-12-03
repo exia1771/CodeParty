@@ -38,6 +38,7 @@ public static class DesktopProtocol
     public const string KeyVaultHeader = "X-HarnessHub-Key-Vault";
     public const string KeyVaultWebsiteAccountsHeader = "X-HarnessHub-Key-Vault-Website-Accounts";
     public const string KeyVaultDeviceBindingsHeader = "X-HarnessHub-Key-Vault-Device-Bindings";
+    public const string FriendDefaultConnectorHeader = "X-HarnessHub-Friend-Default-Connector";
     public const string UpdatesVersion = "1";
     public const string ModelServiceTiersVersion = "1";
 

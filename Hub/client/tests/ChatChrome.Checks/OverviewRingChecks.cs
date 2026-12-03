@@ -459,12 +459,32 @@ public static class OverviewRingChecks
             WaitFor(() => !workspace.IsBusy && requests.Count == 1);
             Assert(requests.Count == 1 && requests[0].MembershipId == ready.MembershipId && !requests[0].ChangeWorkspace,
                 "reset did not target that friend's native session through the existing request");
-            Assert(workspace.SelectedMember?.MembershipId == ready.MembershipId && workspace.Error is null, "reset did not select the friend whose avatar was used");
+            Assert(workspace.SelectedMember?.MembershipId == ready.MembershipId && workspace.Error is null,
+                $"reset did not select the friend whose avatar was used (selected={workspace.SelectedMember?.MembershipId}, expected={ready.MembershipId}, error='{workspace.Error}')");
             var feedback = (TextBlock)MemberProgress(panel).FindName("SessionFeedback");
             Assert(feedback.IsVisible && new TextRange(feedback).Contains("等待接入端确认"), "reset gave no honest status feedback");
             Save(MemberProgress(panel), screenshots, "overview-session-feedback.png");
             var again = MemberSessionAction.For(group, ready);
             Assert(!again.CanRestart && !again.Restart() && requests.Count == 1, "a pending reset could be sent twice");
+
+            var readyWorkspace = new ReceiverWorkspaceView
+            {
+                Generation = 3,
+                RequestId = workspace.SelectedMember!.Workspace!.RequestId,
+                HistoryAfterEventSeq = 0,
+                State = "ready",
+                Applied = new ReceiverWorkspaceReport
+                {
+                    Generation = 3,
+                    RequestId = workspace.SelectedMember.Workspace.RequestId,
+                    State = "ready"
+                }
+            };
+            workspace.ApplyMembers([SessionMember(busy, ReceiverActivities.Responding), SessionMember(ready, ReceiverActivities.Idle) with { Workspace = readyWorkspace }]);
+            Drain();
+            Assert(!feedback.IsVisible, "session feedback stayed visible after the restarted session became ready");
+            Assert(workspace.StatusText == "会话已就绪" && workspace.FeedbackText == "会话已就绪",
+                $"real workspace status changed unexpectedly: status='{workspace.StatusText}', feedback='{workspace.FeedbackText}'");
         }
         finally { window.Close(); }
     }
@@ -563,11 +583,28 @@ public static class OverviewRingChecks
         var (window, _, panel) = Show(fixture, 360, 700, "Item 8 workspace status");
         try
         {
-            var statusBox = (TextBox)panel.FindName("FolderWorkspaceStatusText");
-            Assert(statusBox.IsVisible && workspace.FolderWorkspaceStatusTone == "pending"
-                && statusBox.Text.Contains("已请求，等待接入端确认", StringComparison.Ordinal)
+            var statusBadge = (FrameworkElement)panel.FindName("FolderStatusBadge");
+            var loadingIcon = (FrameworkElement)panel.FindName("FolderLoadingIcon");
+            var warningIcon = (FrameworkElement)panel.FindName("FolderWarningIcon");
+            var statusTipText = (TextBlock)panel.FindName("FolderStatusTipWorkspaceText");
+            var folderTipText = (TextBlock)panel.FindName("FolderTipStatusText");
+            var folderNameBox = (TextBox)panel.FindName("FolderNameText");
+            void OpenTips()
+            {
+                if (statusBadge.ToolTip is ToolTip sTip) { sTip.PlacementTarget = statusBadge; sTip.IsOpen = true; Drain(); sTip.IsOpen = false; }
+                if (folderNameBox.ToolTip is ToolTip fTip) { fTip.PlacementTarget = folderNameBox; fTip.IsOpen = true; Drain(); fTip.IsOpen = false; }
+            }
+            Assert(panel.FindName("FolderWorkspaceStatusText") is null
+                && panel.FindName("FolderReadError") is null
+                && folderNameBox.TextWrapping == TextWrapping.Wrap,
+                "OverviewPanel retained removed second row or disabled full wrapping on FolderNameText");
+            OpenTips();
+            Assert(statusBadge.IsVisible && loadingIcon.IsVisible && !warningIcon.IsVisible
+                && workspace.FolderWorkspaceStatusTone == "pending"
+                && statusTipText.Text.Contains("已请求，等待接入端确认", StringComparison.Ordinal)
+                && folderTipText.Text.Contains("已请求，等待接入端确认", StringComparison.Ordinal)
                 && workspace.Members[0].StatusText.Contains("已请求工作区", StringComparison.Ordinal),
-                $"pending workspace was misrepresented as switched: visible={statusBox.IsVisible}, text='{statusBox.Text}'");
+                $"pending workspace was misrepresented as switched: badgeVisible={statusBadge.IsVisible}, text='{statusTipText.Text}'");
 
             // Receiver 2 erroneously stayed in default directory instead of targetWsl -> mismatch must surface!
             workspace.ApplyMembers([
@@ -584,11 +621,14 @@ public static class OverviewRingChecks
             ]);
             workspace.SelectedMember = workspace.Members.Single(m => m.MembershipId == wslFriend.MembershipId);
             Drain();
-            Assert(statusBox.IsVisible && workspace.FolderWorkspaceStatusTone == "fail"
-                && statusBox.Text.Contains("实际目录与所选不一致", StringComparison.Ordinal)
+            OpenTips();
+            Assert(statusBadge.IsVisible && warningIcon.IsVisible && !loadingIcon.IsVisible
+                && workspace.FolderWorkspaceStatusTone == "fail"
+                && statusTipText.Text.Contains("实际目录与所选不一致", StringComparison.Ordinal)
+                && folderTipText.Text.Contains("实际目录与所选不一致", StringComparison.Ordinal)
                 && workspace.SelectedMember!.StatusText.Contains(defaultWsl, StringComparison.Ordinal)
                 && group.FolderDisplayPath == defaultWsl,
-                $"default-directory fallback was hidden by Repository or marked ready: text='{statusBox.Text}', path='{group.FolderDisplayPath}'");
+                $"default-directory fallback was hidden by Repository or marked ready: text='{statusTipText.Text}', path='{group.FolderDisplayPath}'");
 
             // Explicit failure surfaces cleanly.
             workspace.ApplyMembers([
@@ -604,9 +644,11 @@ public static class OverviewRingChecks
                 })
             ]);
             Drain();
-            Assert(statusBox.IsVisible && workspace.FolderWorkspaceStatusTone == "fail"
-                && statusBox.Text.Contains("工作区切换失败", StringComparison.Ordinal),
-                $"failed workspace switch did not surface error: text='{statusBox.Text}'");
+            OpenTips();
+            Assert(statusBadge.IsVisible && warningIcon.IsVisible && !loadingIcon.IsVisible
+                && workspace.FolderWorkspaceStatusTone == "fail"
+                && statusTipText.Text.Contains("工作区切换失败", StringComparison.Ordinal),
+                $"failed workspace switch did not surface error: text='{statusTipText.Text}'");
 
             // Both confirm equivalent paths (Windows D:\Develop\Item8Target + WSL /mnt/d/Develop/Item8Target) -> confirmed & clean!
             workspace.ApplyMembers([
@@ -622,9 +664,12 @@ public static class OverviewRingChecks
                 })
             ]);
             Drain();
-            Assert(!statusBox.IsVisible && workspace.FolderWorkspaceStatusText is null && workspace.FolderWorkspaceStatusTone == "idle"
+            OpenTips();
+            Assert(!loadingIcon.IsVisible && !statusTipText.IsVisible && string.IsNullOrEmpty(statusTipText.Text)
+                && !folderTipText.IsVisible && string.IsNullOrEmpty(folderTipText.Text)
+                && workspace.FolderWorkspaceStatusText is null && workspace.FolderWorkspaceStatusTone == "idle"
                 && workspace.Members.All(m => m.StatusText == "会话已就绪"),
-                $"confirmed equivalent Windows/WSL workspaces did not clear pending/mismatch state: text='{statusBox.Text}'");
+                $"confirmed equivalent Windows/WSL workspaces did not clear pending/mismatch state: text='{statusTipText.Text}'");
 
             // Path comparison edge cases: Windows<->WSL drive equivalence is case-insensitive, while ordinary POSIX paths
             // preserve case sensitivity and literal backslashes (valid POSIX filename characters).
@@ -670,9 +715,19 @@ public static class OverviewRingChecks
                 MakeMember(wslFriend, new ReceiverWorkspaceView { Generation = 1, RequestId = req2, HistoryAfterEventSeq = 0, State = "ready", RequestedPath = targetWsl, BranchId = Guid.NewGuid() })
             ]);
             Drain();
-            Assert(statusBox.IsVisible && workspace.FolderWorkspaceStatusTone == "pending"
-                && statusBox.Text.Contains("等待接入端确认", StringComparison.Ordinal),
-                $"unconfirmed viewed branch workspace with null ResolveMemberWorkspace hid pending status: text='{statusBox.Text}', tone='{workspace.FolderWorkspaceStatusTone}'");
+            OpenTips();
+            Assert(statusBadge.IsVisible && loadingIcon.IsVisible && workspace.FolderWorkspaceStatusTone == "pending"
+                && statusTipText.Text.Contains("等待接入端确认", StringComparison.Ordinal),
+                $"unconfirmed viewed branch workspace with null ResolveMemberWorkspace hid pending status: text='{statusTipText.Text}', tone='{workspace.FolderWorkspaceStatusTone}'");
+
+            // Narrow panel with a long workspace name keeps complete wrapped text without second status row.
+            group.ApplyDetails(group.Name, @"D:\Develop\Extremely\Long\Workspace\ProjectName\SubmoduleDirectory", null, 1);
+            window.Width = 230;
+            Drain();
+            Assert(folderNameBox.Text == @"D:\Develop\Extremely\Long\Workspace\ProjectName\SubmoduleDirectory"
+                && folderNameBox.ActualHeight > 22
+                && Bounds(folderNameBox, panel).Right <= Bounds((FrameworkElement)panel.FindName("FolderBindingCard"), panel).Right,
+                $"narrow tile clipped or truncated wrapped workspace name (text='{folderNameBox.Text}', h={folderNameBox.ActualHeight})");
         }
         finally { window.Close(); }
         Console.WriteLine("PASS: create-group folder DTO pass-through and honest post-create workspace status (pending vs mismatch vs failed vs confirmed)");

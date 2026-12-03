@@ -19,7 +19,7 @@ namespace HarnessHub.Client.Views.Members;
 public static class MemberMenu
 {
     public static void Build(ContextMenu menu, GroupViewModel? group, MemberViewModel member, ICommand? openDetail,
-        Action<bool>? restarted = null, Action? openModelPicker = null)
+        Action<bool>? restarted = null, Action? openModelPicker = null, IChatHost? host = null)
     {
         menu.Items.Clear();
         menu.Items.Add(new MenuItem
@@ -78,6 +78,67 @@ public static class MemberMenu
             restarted?.Invoke(started);
         };
         menu.Items.Add(restart);
+
+        var resolvedHost = host ?? ResolveChatHost(menu.PlacementTarget);
+        var canRemoveFromGroup = group is not null && group.CanRemoveMember(member);
+        var isLiveParticipant = group is not null
+            && (group.Members.Contains(member)
+                || ReferenceEquals(group.DirectFriend, member)
+                || (group.IsDirect && member.AgentId is { } directId && group.DirectAgentId == directId));
+        var canDeleteFriend = (group is null || (!group.IsTaskConversation && isLiveParticipant))
+            && !member.IsClone
+            && member.AgentId is not null
+            && resolvedHost?.CanDeleteFriend(member) == true;
+        if (canRemoveFromGroup || canDeleteFriend)
+        {
+            menu.Items.Add(new Separator());
+            if (canRemoveFromGroup)
+            {
+                var removeItem = new MenuItem
+                {
+                    Header = Loc.T("Chat.MenuRemoveFromGroup"),
+                    Icon = new HubIcon { Kind = "Close", Width = 14, Height = 14 },
+                    ToolTip = member.IsClone
+                        ? Loc.F("Chat.MenuRemoveFromGroupCloneTip", member.Name)
+                        : Loc.F("Chat.MenuRemoveFromGroupTip", member.Name, group!.Name)
+                };
+                AutomationProperties.SetName(removeItem, Loc.F("Chat.0520", member.Name));
+                removeItem.Click += async (_, _) =>
+                {
+                    if (!group!.CanRemoveMember(member)) return;
+                    var owner = menu.PlacementTarget is DependencyObject target ? Window.GetWindow(target) : null;
+                    var effect = member.IsClone ? Loc.T("Chat.0528") : Loc.T("Chat.MenuRemoveFromGroupConfirmBody");
+                    await Shell.ConfirmWindow.AskAsync(owner, new ConfirmRequest(
+                        Loc.T("Chat.MenuRemoveFromGroup"),
+                        Loc.F("Chat.0530", member.Name, group.Name, effect),
+                        Loc.T("Chat.0531"),
+                        () => group.RemoveMemberAsync(member),
+                        Loc.T("Chat.0532")));
+                };
+                menu.Items.Add(removeItem);
+            }
+
+            if (canDeleteFriend)
+            {
+                var deleteItem = new MenuItem
+                {
+                    Header = Loc.T("Member.MenuDeleteFriendGlobal"),
+                    Icon = new HubIcon { Kind = "Trash", Width = 14, Height = 14 },
+                    ToolTip = Loc.T("Shell.0090") + Loc.T("Shell.0091")
+                };
+                deleteItem.SetResourceReference(Control.ForegroundProperty, "Brush.Danger");
+                AutomationProperties.SetName(deleteItem, Loc.F("Member.0516", member.Name));
+                deleteItem.Click += (_, _) =>
+                {
+                    if (resolvedHost!.CanDeleteFriend(member))
+                    {
+                        resolvedHost.RequestDeleteFriend(member);
+                    }
+                };
+                menu.Items.Add(deleteItem);
+            }
+        }
+
         menu.Items.Add(new Separator());
         menu.Items.Add(InfoItem(Loc.T("Member.0566") + action.StatusText));
         if (failure is not null)
@@ -224,6 +285,17 @@ public static class MemberMenu
                     return hostElement.DataContext is IChatHost host && ReferenceEquals(host.SelectedGroup, group);
                 };
             }
+        }
+        return null;
+    }
+
+    private static IChatHost? ResolveChatHost(DependencyObject? target)
+    {
+        for (var current = target; current is not null;
+             current = VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current))
+        {
+            if (current is FrameworkElement { DataContext: IChatHost host }) return host;
+            if (current is Chat.ActivityOverflowView { EffectiveHost: IChatHost overflowHost }) return overflowHost;
         }
         return null;
     }

@@ -414,7 +414,7 @@ public sealed class OverviewTileLayout : Panel
 
             if (combined is not null)
             {
-                var combinedRect = ResolveCombinedRect(defaultCombinedRect, folderRowHeight, hostSize);
+                var combinedRect = ResolveCombinedRect(combined, defaultCombinedRect, folderRowHeight, hostSize);
                 arrangedRects[OverviewTileRole.WorkspaceFiles] = combinedRect;
                 if (!HasFiles)
                 {
@@ -478,25 +478,38 @@ public sealed class OverviewTileLayout : Panel
         return lastFolderRowHeight;
     }
 
-    private Rect ResolveCombinedRect(Rect defaultRect, double folderRowHeight, Size hostSize)
+    private Rect ResolveCombinedRect(UIElement combined, Rect defaultRect, double folderRowHeight, Size hostSize)
     {
-        var minSize = MinSizeFor(OverviewTileRole.WorkspaceFiles, HasFiles, folderRowHeight);
+        var baseMinWidth = MinSizeFor(OverviewTileRole.WorkspaceFiles, HasFiles).Width;
+        var maxTileWidth = Math.Max(1, hostSize.Width - 2 * ClampMargin);
+        var minTileWidth = Math.Min(baseMinWidth, maxTileWidth);
+        double EffectiveFolderHeight(double width)
+        {
+            var clampedWidth = Math.Clamp(width, minTileWidth, maxTileWidth);
+            var measured = MeasureFolderRowHeight(combined, clampedWidth);
+            return measured > 0 ? measured : folderRowHeight;
+        }
 
         if (activeOverrides.TryGetValue(OverviewTileRole.WorkspaceFiles, out var active))
         {
-            var candidate = HasFiles ? active : new Rect(active.X, active.Y, active.Width, folderRowHeight);
+            var targetHeight = EffectiveFolderHeight(active.Width);
+            var minSize = MinSizeFor(OverviewTileRole.WorkspaceFiles, HasFiles, targetHeight);
+            var candidate = HasFiles ? active : new Rect(active.X, active.Y, active.Width, targetHeight);
             return ClampRect(candidate, hostSize, minSize, ClampMargin);
         }
 
         if (savedPlacements.TryGetValue(OverviewTileRole.WorkspaceFiles, out var saved))
         {
+            var targetRowHeight = EffectiveFolderHeight(saved.Width);
+            var minSize = MinSizeFor(OverviewTileRole.WorkspaceFiles, HasFiles, targetRowHeight);
             var targetHeight = HasFiles
                 ? (saved.Height is > 0 and var remembered ? remembered : defaultRect.Height)
-                : folderRowHeight;
+                : targetRowHeight;
             return ClampRect(new Rect(saved.X, saved.Y, saved.Width, targetHeight), hostSize, minSize, ClampMargin);
         }
 
-        return ClampRect(defaultRect, hostSize, minSize, ClampMargin);
+        var defaultMin = MinSizeFor(OverviewTileRole.WorkspaceFiles, HasFiles, folderRowHeight);
+        return ClampRect(defaultRect, hostSize, defaultMin, ClampMargin);
     }
 
     private Rect ResolveFriendsRect(Rect defaultRect, Size hostSize)

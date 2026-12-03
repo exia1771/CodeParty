@@ -82,9 +82,18 @@ test('install a verified previous download, rediscover it after restart and pass
   assert.match(await readFile(chosen, 'utf8'), /1\.2\.3/);
 });
 
-test('native Windows disables downloads before acquiring packages', async () => {
-  const actions = createActions({ platform: 'win32', programDownloader: () => assert.fail() });
-  assert.equal((await actions.harnessProgramDownload({ execute: true, autoInstall: true })).code, 'DOWNLOAD_DISABLED');
+test('native Windows uses the same fixed official source instead of disabling downloads', async () => {
+  const run = async args => args[0] === 'describe'
+    ? { ok: true, output: 'hub\thttp://127.0.0.1:5617\nintegration\tcodex-app-server\tCodex\t\t\tCODEX_BIN\t\t\n' }
+    : { ok: true, output: '' };
+  const actions = createActions({ platform: 'win32', run,
+    providers: async () => [{ integration: 'codex-app-server', harness: 'codex', display_name: 'Codex',
+      downloads: [{ id: 'official', label: 'Official', kind: 'official-page', url: 'https://github.com/openai/codex' }] }],
+    programDownloader: async () => ({ ok: true, kind: 'official-page', url: 'https://github.com/openai/codex' }),
+  });
+  const result = await actions.harnessProgramDownload({ integration: 'codex-app-server', sourceId: 'official', execute: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.kind, 'official-page');
 });
 
 test('Linux Antigravity download publishes file growth before the CLI is installed', { skip: process.platform !== 'linux' }, async t => {

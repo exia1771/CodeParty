@@ -622,9 +622,14 @@ internal static class Program
                 Assert(elements.OfType<TextBox>().Count(item => item.IsVisible && item.Text == path) == 1
                         && AutomationProperties.GetHelpText(elements.OfType<TextBox>().Single(item => item.Name == "FolderNameText")) == path,
                     $"{label}: confirmed folder's full path must be displayed exactly once and as help text");
-                Assert(elements.OfType<Border>().Single(item => item.Name == "FolderBindingCard").ActualHeight < 56,
-                    $"{label}: the workspace tile is no longer a single row");
                 var folderCard = elements.OfType<Border>().Single(item => item.Name == "FolderBindingCard");
+                var wrappedNameBox = elements.OfType<TextBox>().Single(item => item.Name == "FolderNameText");
+                Assert(folderCard.ActualHeight > 0 && folderCard.ActualHeight >= wrappedNameBox.ActualHeight
+                    && wrappedNameBox.TextWrapping == TextWrapping.Wrap
+                    && panel.FindName("FolderNameMarquee") is null
+                    && panel.FindName("FolderWorkspaceStatusText") is null
+                    && panel.FindName("FolderReadError") is null,
+                    $"{label}: the workspace tile must show wrapped name without marquee or second status row (cardH={folderCard.ActualHeight:0.#}, nameH={wrappedNameBox.ActualHeight:0.#})");
                 var cardElements = Descendants(folderCard).OfType<FrameworkElement>().ToList();
                 Assert(cardElements.OfType<Button>().Count(item => item.IsVisible) == 2
                         && cardElements.OfType<Button>().Any(item => item.IsVisible && item.Name == "HideWorkspaceTileButton") && !cardElements.OfType<Button>().Any(item =>
@@ -715,22 +720,57 @@ internal static class Program
             AssertFilesVisible(true, "refreshed empty folder");
             AssertEmptyHint(true, "refreshed empty folder");
 
+            async Task InspectTipAsync(FrameworkElement target)
+            {
+                if (target.ToolTip is ToolTip tip)
+                {
+                    tip.PlacementTarget = target;
+                    tip.IsOpen = true;
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                    tip.UpdateLayout();
+                    tip.IsOpen = false;
+                }
+            }
+
             var missing = Path.Combine(folder, "missing-workspace-fixture");
             ApplyPath(missing);
             await WaitForTreeAsync(group.Resources);
             AssertFilesVisible(true, "missing folder");
             AssertEmptyHint(false, "missing folder");
+            var statusBadge = (Border)panel.FindName("FolderStatusBadge");
+            var folderNameBox = (TextBox)panel.FindName("FolderNameText");
+            var warningIcon = (FrameworkElement)panel.FindName("FolderWarningIcon");
+            var tipTreeError = (TextBlock)panel.FindName("FolderStatusTipTreeErrorText");
+            var folderTipTreeError = (TextBlock)panel.FindName("FolderTipTreeErrorText");
+            await InspectTipAsync(statusBadge);
+            await InspectTipAsync(folderNameBox);
             Assert(group.Resources.TreeError is not null && group.Resources.RefreshTreeCommand.CanExecute(null)
-                && Descendants(panel).OfType<TextBlock>().Any(item => item.IsVisible && item.Text == group.Resources.TreeError),
-                "missing folder hid its read error or retry action");
+                && statusBadge.IsVisible && warningIcon.IsVisible
+                && tipTreeError.Text == group.Resources.TreeError
+                && folderTipTreeError.Text == group.Resources.TreeError,
+                $"missing folder hid its read error badge/tooltip or retry action (visible={statusBadge.IsVisible}, warn={warningIcon.IsVisible}, tip='{tipTreeError.Text}', folderTip='{folderTipTreeError.Text}', err='{group.Resources.TreeError}')");
             SaveWorkspacePanel(panel, args, "workspace-unavailable.png");
+            Directory.CreateDirectory(missing);
+            statusBadge.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent
+            });
+            await WaitForTreeAsync(group.Resources);
+            Assert(group.Resources.TreeError is null && !statusBadge.IsVisible,
+                $"clicking the warning badge did not retry and clear TreeError (err='{group.Resources.TreeError}', visible={statusBadge.IsVisible})");
+            Directory.Delete(missing);
             ApplyPath(path, "fixed-remote-fixture-host");
             await WaitForTreeAsync(group.Resources);
             Assert(group.Resources.Folder is null && !group.Resources.IsTreeEmpty, "remote workspace was treated as a local empty directory");
             AssertFilesVisible(false, "remote folder");
+            var tipBrowseNotice = (TextBlock)panel.FindName("FolderStatusTipBrowseNoticeText");
+            var folderTipBrowseNotice = (TextBlock)panel.FindName("FolderTipBrowseNoticeText");
+            await InspectTipAsync(statusBadge);
+            await InspectTipAsync(folderNameBox);
             Assert(workspace.RemoteResources is null && workspace.BrowseNotice is { Length: > 0 } limitation
-                && Descendants(panel).OfType<TextBox>().Any(item => item.IsVisible && item.Text == limitation),
-                "remote folder without a current receiver identity lost its explicit connection limitation");
+                && statusBadge.IsVisible && warningIcon.IsVisible
+                && tipBrowseNotice.Text == limitation && folderTipBrowseNotice.Text == limitation,
+                $"remote folder without a current receiver identity lost its warning icon or tooltip limitation (visible={statusBadge.IsVisible}, tip='{tipBrowseNotice.Text}')");
             Assert(errors.Messages.Count == 0, "Workspace panel binding errors: " + string.Join(" | ", errors.Messages));
             Console.WriteLine("PASS: actual WPF empty/private-only hints, enabled refresh UIA discovers new files, visible read errors and remote browse notice");
         }

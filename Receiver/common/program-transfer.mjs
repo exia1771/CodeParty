@@ -14,6 +14,9 @@ const PROXY_ENV_NAMES = [
 ];
 const PROXY_ENV_SET = new Set(PROXY_ENV_NAMES);
 const PROXY_FILE = 'program-proxy.env';
+// Loopback traffic must not be sent through a program proxy even when an old
+// settings file predates the default. New settings persist this list.
+export const DEFAULT_PROGRAM_NO_PROXY = '127.0.0.1,localhost,::1';
 
 function invalidProxy(message) {
   return Object.assign(new Error(message), { code: 'INVALID_ARGUMENT', status: 400 });
@@ -143,10 +146,14 @@ export async function setProgramProxy(stateDir, input, baseEnv = process.env) {
       previous = await loadPrivateProxy(stateDir).catch(() => previous);
     }
     const retained = previous.mode === 'proxy' ? previous : {};
+    // Keep an existing bypass list when the field is omitted or left blank.
+    // A first custom proxy gets the loopback defaults so they are persisted,
+    // not merely assumed by the child-process environment.
+    const requestedNoProxy = input.no_proxy === undefined ? '' : normalizeNoProxy(input.no_proxy);
     settings = {
       mode: 'proxy',
       url: normalizeProxyUrl(input.url === undefined ? retained.url : input.url),
-      no_proxy: normalizeNoProxy(input.no_proxy === undefined ? retained.no_proxy ?? '' : input.no_proxy),
+      no_proxy: requestedNoProxy || retained.no_proxy || DEFAULT_PROGRAM_NO_PROXY,
     };
   }
   const file = path.join(stateDir, PROXY_FILE);
@@ -188,7 +195,8 @@ export async function programTransferEnv(stateDir, baseEnv = process.env) {
     return { ...env, NO_PROXY: '*', no_proxy: '*', npm_config_noproxy: '*', npm_config_proxy: '', npm_config_https_proxy: '' };
   }
   const proxy = settings.url;
-  const noProxy = settings.no_proxy;
+  // An old file without a bypass list still must not proxy loopback traffic.
+  const noProxy = settings.no_proxy || DEFAULT_PROGRAM_NO_PROXY;
   return {
     ...env, HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy,
     http_proxy: proxy, https_proxy: proxy, all_proxy: proxy,
