@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { collectState, createActions, createServer, forgetUpdateInspect } from '../server.mjs';
+import { installStatus, installWriteBlocked } from '../app/src/lib/maintenance.ts';
 
 async function fixture(t, { harness = 'codex' } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'harness-updates-api-'));
@@ -363,6 +364,7 @@ test('install inspection stays cached across polls until an explicit check or a 
     },
     async check() { version = '1.2.4'; return { ok: true, install: install() }; },
     async jobsForInstall() { return terminalJob ? [terminalJob] : []; },
+    async maintenanceState() { return { active: false, reason: null }; },
     async instances() { return { confirmed_idle: true, alive: 0, busy: false }; },
     async list() { return { allow_execute: false, state_dir: f.stateDir, jobs: { active: [], recent: [] } }; },
     async managedPrograms() { return []; },
@@ -393,4 +395,62 @@ test('install inspection stays cached across polls until an explicit check or a 
   failure = 'ENTRY_MISSING';
   assert.equal(updatesOf(await collect()).error_code, 'ENTRY_MISSING', 'a real error without a cache remains visible');
   assert.equal(manager.inspectCalls, 4);
+});
+
+test('cached install refreshes maintenance and active-job state without re-probing versions', async t => {
+  const f = await fixture(t);
+  const previous = process.env.HARNESSHUB_UPDATE_STATE_DIR;
+  process.env.HARNESSHUB_UPDATE_STATE_DIR = f.stateDir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.HARNESSHUB_UPDATE_STATE_DIR;
+    else process.env.HARNESSHUB_UPDATE_STATE_DIR = previous;
+    forgetUpdateInspect();
+  });
+  let version = '1.2.3';
+  let maintenance = { active: false, reason: null };
+  let jobs = [];
+  const install = () => ({
+    install_id: 'hi_dynamic', harness: 'codex', installed_version: version, candidate_version: version,
+    update: { state: 'up_to_date', available: false, supported: true, adapter: 'npm' },
+    running: { instances: 0, busy: false, maintenance: false, maintenance_reason: null },
+  });
+  const manager = {
+    stateDir: f.stateDir,
+    inspectCalls: 0,
+    async inspect() { this.inspectCalls++; return install(); },
+    async jobsForInstall() { return jobs; },
+    async maintenanceState() { return maintenance; },
+    async instances() { return { alive: 0, busy: false, queued: 0, background: 0, waiting: 0, confirmed_idle: true }; },
+    async list() { return { allow_execute: false, state_dir: f.stateDir, jobs: { active: [], recent: [] } }; },
+    async managedPrograms() { return []; },
+  };
+  const env = { ...process.env, HARNESSHUB_UPDATE_STATE_DIR: f.stateDir };
+  const collect = () => collectState(env, { run: f.run, platform: 'win32', updatesFor: () => manager });
+  const updatesOf = state => state.integrations.find(item => item.name === 'codex-app-server')?.targets[0]?.updates;
+  assert.equal(updatesOf(await collect()).running.maintenance, false);
+  maintenance = { active: true, reason: 'ui:test' };
+  const maintained = updatesOf(await collect());
+  assert.equal(maintained.running.maintenance, true);
+  assert.equal(installWriteBlocked(maintained), true);
+  maintenance = { active: false, reason: null };
+  const released = updatesOf(await collect());
+  assert.equal(released.running.maintenance, false, 'releasing maintenance must not stay blocked');
+  assert.equal(released.running.maintenance_reason, null);
+  assert.equal(installWriteBlocked(released), false, 'UI write blocking must release with maintenance');
+  jobs = [{ job_id: 'active-job', install_id: 'hi_dynamic', state: 'installing', updated_at: new Date().toISOString() }];
+  const active = updatesOf(await collect());
+  assert.equal(active.active_job?.job_id, 'active-job');
+  assert.equal(active.update.state, 'updating');
+  assert.equal(installWriteBlocked(active), true);
+  version = '1.2.4';
+  jobs = [{ job_id: 'active-job', install_id: 'hi_dynamic', state: 'succeeded', updated_at: new Date(Date.now() + 1000).toISOString(),
+    recovery: { installed_version: '1.2.4', safe_to_restore: true } }];
+  const completed = updatesOf(await collect());
+  assert.equal(completed.active_job, null, 'a terminal job must not remain active');
+  assert.notEqual(completed.update.state, 'updating');
+  assert.equal(installWriteBlocked(completed), false, 'a completed job must not keep the UI blocked');
+  assert.notEqual(installStatus(completed).kind, 'updating');
+  assert.equal(manager.inspectCalls, 1, 'the current poll must not re-probe');
+  assert.equal(updatesOf(await collect()).installed_version, '1.2.4');
+  assert.equal(manager.inspectCalls, 2, 'the next poll verifies the completed install');
 });

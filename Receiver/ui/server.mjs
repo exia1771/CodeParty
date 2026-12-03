@@ -736,6 +736,12 @@ const loginStatusCache = new Map();
 // only explicit checks, path changes, and completed downloads/updates refresh
 // it. Jobs and running state are still appended on every poll.
 const updateInspectCache = new Map();
+const TERMINAL_JOB_STATES = new Set(['succeeded', 'failed', 'blocked', 'cancelled']);
+function updateJobInProgress(job) {
+  if (!job) return false;
+  if (['pending', 'restoring'].includes(job.restoration?.state)) return true;
+  return !TERMINAL_JOB_STATES.has(job.state);
+}
 function updateInspectKey(env, target, executable) {
   return `${env.HARNESSHUB_UPDATE_STATE_DIR ?? ''}\0${target.target}\0${executable}`;
 }
@@ -854,13 +860,44 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
       }
     }
     if (updates?.install_id) {
-      updates.jobs = await manager.jobsForInstall(updates.install_id).catch(() => []);
-      updates.instances = await manager.instances({ installId: updates.install_id, serviceStopped: serviceIsStopped(active, mainPid) }).catch(() => null);
+      const [jobs, instances, maintenance] = await Promise.all([
+        manager.jobsForInstall(updates.install_id).catch(() => []),
+        manager.instances({ installId: updates.install_id, serviceStopped: serviceIsStopped(active, mainPid) }).catch(() => null),
+        manager.maintenanceState(updates.install_id).catch(() => ({ active: false, reason: null })),
+      ]);
+      updates.jobs = jobs;
+      updates.instances = instances;
+      // Version/install identity is cached, but maintenance, active-job and
+      // running fields are dynamic. Refresh them from the lightweight local
+      // records on every poll so releasing maintenance or finishing a job does
+      // not leave the page permanently blocked.
+      const activeJob = (jobs ?? []).find(updateJobInProgress) ?? null;
+      updates.active_job = activeJob;
+      updates.running = {
+        ...(updates.running ?? {}),
+        instances: active === 'active'
+          ? Math.max(1, Number.isSafeInteger(instances?.alive) ? instances.alive : 0)
+          : (Number.isSafeInteger(instances?.alive) ? instances.alive : 0),
+        busy: active === 'active' || Boolean(instances?.busy || instances?.queued || instances?.background || instances?.waiting),
+        maintenance: maintenance?.active === true,
+        maintenance_reason: maintenance?.reason ?? null,
+      };
+      if (instances?.running_version) updates.running.version = instances.running_version;
+      if (activeJob) {
+        const restoring = ['pending', 'restoring'].includes(activeJob.restoration?.state);
+        updates.update = { ...(updates.update ?? {}), state: restoring ? 'restoring' : 'updating' };
+      } else if (updates.update && ['updating', 'restoring', 'maintenance'].includes(updates.update.state)) {
+        updates.update = {
+          ...updates.update,
+          state: updates.update.available ? 'available'
+            : updates.installed_version && updates.candidate_version ? 'up_to_date' : 'unknown',
+        };
+      }
       // A completed update/download changes the installed entry. Drop the
       // stable snapshot so the next poll recognizes it; never drop it while a
       // job is still active.
-      if (cached && (updates.jobs ?? []).some(job =>
-        ['succeeded', 'failed', 'blocked', 'cancelled'].includes(job.state)
+      if (cached && (jobs ?? []).some(job =>
+        TERMINAL_JOB_STATES.has(job.state)
         && job.install_id === cached.install.install_id
         && Date.parse(job.updated_at ?? '') >= cached.at)) updateInspectCache.delete(key);
     }
