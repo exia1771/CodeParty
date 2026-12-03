@@ -104,10 +104,13 @@ public sealed partial class ServerTestFixture : IAsyncLifetime
         });
         App.MapHarnessHubEndpoints();
         App.MapHarnessHubDesktopEndpoints();
-        await App.StartAsync();
 
+        // Initialize storage (WAL + migrations) before starting hosted sweep services,
+        // matching StorageStartupService ordering in HarnessHub.Service/Program.cs.
         var initializer = App.Services.GetRequiredService<IStorageInitializer>();
         await initializer.InitializeAsync(CancellationToken.None);
+
+        await App.StartAsync();
 
         Client = App.GetTestClient();
     }
