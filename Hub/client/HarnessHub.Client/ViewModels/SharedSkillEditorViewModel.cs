@@ -159,7 +159,7 @@ public sealed class SharedSkillEditorViewModel : ObservableObject
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
     };
 
-    private static void ValidatePortableSegment(string segment, string relative)
+    internal static void ValidatePortableSegment(string segment, string relative)
     {
         if (segment.Length == 0 || segment is "." or ".." || segment.EndsWith(' ') || segment.EndsWith('.')
             || segment.IndexOfAny(InvalidWindowsSegmentChars) >= 0 || segment.Any(char.IsControl))
@@ -244,21 +244,43 @@ public sealed class SharedSkillEditorViewModel : ObservableObject
 
             if (string.IsNullOrWhiteSpace(DisplayName))
                 displayName = rootInfo.Name;
-            skillMarkdown = importedMd;
-            ExtraFiles.Clear();
-            foreach (var item in resources) ExtraFiles.Add(item);
-            ResetIdempotency();
-            Notice = Loc.F("Settings.0189", fileCount, FormatBytes(totalBytes));
-            OnPropertyChanged(nameof(DisplayName));
-            OnPropertyChanged(nameof(SkillMarkdown));
-            OnPropertyChanged(nameof(HasExtraFiles));
-            OnPropertyChanged(nameof(FilesSummary));
-            Changed();
+            ApplyImport(importedMd, resources, fileCount, totalBytes);
         }
         catch (Exception exception)
         {
             Error = exception.Message;
         }
+    }
+
+    /// <summary>Explicitly imports a user-selected ZIP / tar.gz archive containing SKILL.md.</summary>
+    public void ImportArchive(string archivePath)
+    {
+        Error = null;
+        Notice = null;
+        try
+        {
+            var bundle = SkillArchiveReader.Read(archivePath);
+            if (string.IsNullOrWhiteSpace(DisplayName)) displayName = bundle.SuggestedName;
+            ApplyImport(bundle.Markdown, bundle.Resources, bundle.FileCount, bundle.TotalBytes);
+        }
+        catch (Exception exception)
+        {
+            Error = exception.Message;
+        }
+    }
+
+    private void ApplyImport(string markdown, IReadOnlyList<SharedSkillResourceItem> resources, int fileCount, int totalBytes)
+    {
+        skillMarkdown = markdown;
+        ExtraFiles.Clear();
+        foreach (var item in resources) ExtraFiles.Add(item);
+        ResetIdempotency();
+        Notice = Loc.F("Settings.0189", fileCount, FormatBytes(totalBytes));
+        OnPropertyChanged(nameof(DisplayName));
+        OnPropertyChanged(nameof(SkillMarkdown));
+        OnPropertyChanged(nameof(HasExtraFiles));
+        OnPropertyChanged(nameof(FilesSummary));
+        Changed();
     }
 
     private async Task SaveAsync()

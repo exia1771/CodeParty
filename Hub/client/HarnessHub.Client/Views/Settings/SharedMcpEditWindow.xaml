@@ -22,7 +22,7 @@
                                          IsChecked="{Binding IsFormMode, Mode=OneWay}" AutomationProperties.Name="{loc:T Settings.0479}">
                                 <AccessText Text="{loc:T Settings.0480}" />
                             </RadioButton>
-                            <RadioButton GroupName="McpEditorMode" Style="{StaticResource Segment}" Command="{Binding SwitchToJsonCommand}"
+                            <RadioButton x:Name="JsonModeButton" GroupName="McpEditorMode" Style="{StaticResource Segment}" Command="{Binding SwitchToJsonCommand}"
                                          IsChecked="{Binding IsJsonMode, Mode=OneWay}" AutomationProperties.Name="{loc:T Settings.0481}">
                                 <AccessText Text="JSON (_J)" />
                             </RadioButton>
@@ -53,7 +53,7 @@
             </Border>
 
             <Grid Margin="22,14,22,16">
-                <ScrollViewer Style="{StaticResource DialogScrollViewer}" HorizontalScrollBarVisibility="Disabled"
+                <ScrollViewer x:Name="McpFormScroll" Style="{StaticResource DialogScrollViewer}" HorizontalScrollBarVisibility="Disabled"
                               Visibility="{Binding IsFormMode, Converter={StaticResource VisibleWhen}}">
                     <StackPanel IsEnabled="{Binding CanEdit}">
                         <Border Style="{StaticResource Secondary.SectionPanel}" Margin="0,0,0,12">
@@ -92,9 +92,44 @@
                                             Visibility="{Binding IsChecked, ElementName=HttpHeadersToggle, Converter={StaticResource VisibleWhen}}">
                                         <StackPanel>
                                             <TextBlock Text="{loc:T Settings.0494}" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,6" />
-                                            <TextBox Style="{StaticResource FormTextBox}" Text="{Binding HeadersText, UpdateSourceTrigger=PropertyChanged}"
-                                                     AcceptsReturn="True" TextWrapping="Wrap" MinHeight="74" VerticalScrollBarVisibility="Auto"
-                                                     AutomationProperties.Name="{loc:T Settings.0495}" />
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="8" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{loc:T Settings.0570}" Style="{StaticResource Text.Caption}" />
+                                                <TextBlock Grid.Column="2" Text="{loc:T Settings.0571}" Style="{StaticResource Text.Caption}" />
+                                            </Grid>
+                                            <ItemsControl x:Name="HeaderRowsList" ItemsSource="{Binding HeaderRows}" Focusable="False">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid Margin="0,0,0,6">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="8" />
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBox Grid.Column="0" Style="{StaticResource FormTextBox}"
+                                                                     Text="{Binding Key, UpdateSourceTrigger=PropertyChanged}"
+                                                                     MaxLength="128" AutomationProperties.Name="{loc:T Settings.0570}" />
+                                                            <TextBox Grid.Column="2" Style="{StaticResource FormTextBox}"
+                                                                     Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                                                     MaxLength="128" AutomationProperties.Name="{loc:T Settings.0571}" />
+                                                            <Button Grid.Column="3" Content="{loc:T Common.Delete}" Style="{StaticResource GhostButton}"
+                                                                    FontSize="11.5" Padding="6,2" Margin="6,0,0,0"
+                                                                    Command="{Binding DataContext.RemoveHeaderCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                    CommandParameter="{Binding}"
+                                                                    AutomationProperties.Name="{loc:T Settings.0582}" />
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <Button x:Name="AddHeaderButton" Content="{loc:T Settings.0572}" Command="{Binding AddHeaderCommand}"
+                                                    Style="{StaticResource GhostButton}" FontSize="12" Padding="8,3" HorizontalAlignment="Left"
+                                                    AutomationProperties.Name="{loc:T Settings.0572}" />
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
@@ -119,9 +154,44 @@
                                             Visibility="{Binding IsChecked, ElementName=StdioEnvToggle, Converter={StaticResource VisibleWhen}}">
                                         <StackPanel>
                                             <TextBlock Text="{loc:T Settings.0503}" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,6" />
-                                            <TextBox Style="{StaticResource FormTextBox}" Text="{Binding EnvText, UpdateSourceTrigger=PropertyChanged}"
-                                                     AcceptsReturn="True" TextWrapping="Wrap" MinHeight="74" VerticalScrollBarVisibility="Auto"
-                                                     AutomationProperties.Name="{loc:T Settings.0504}" />
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="8" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{loc:T Settings.0585}" Style="{StaticResource Text.Caption}" />
+                                                <TextBlock Grid.Column="2" Text="{loc:T Settings.0571}" Style="{StaticResource Text.Caption}" />
+                                            </Grid>
+                                            <ItemsControl x:Name="EnvRowsList" ItemsSource="{Binding EnvRows}" Focusable="False">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid Margin="0,0,0,6">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="8" />
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBox Grid.Column="0" Style="{StaticResource FormTextBox}"
+                                                                     Text="{Binding Key, UpdateSourceTrigger=PropertyChanged}"
+                                                                     MaxLength="128" AutomationProperties.Name="{loc:T Settings.0585}" />
+                                                            <TextBox Grid.Column="2" Style="{StaticResource FormTextBox}"
+                                                                     Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                                                     MaxLength="128" AutomationProperties.Name="{loc:T Settings.0571}" />
+                                                            <Button Grid.Column="3" Content="{loc:T Common.Delete}" Style="{StaticResource GhostButton}"
+                                                                    FontSize="11.5" Padding="6,2" Margin="6,0,0,0"
+                                                                    Command="{Binding DataContext.RemoveEnvCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                    CommandParameter="{Binding}"
+                                                                    AutomationProperties.Name="{loc:T Settings.0582}" />
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <Button x:Name="AddEnvButton" Content="{loc:T Settings.0573}" Command="{Binding AddEnvCommand}"
+                                                    Style="{StaticResource GhostButton}" FontSize="12" Padding="8,3" HorizontalAlignment="Left"
+                                                    AutomationProperties.Name="{loc:T Settings.0573}" />
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
@@ -130,7 +200,7 @@
                     </StackPanel>
                 </ScrollViewer>
 
-                <DockPanel Visibility="{Binding IsJsonMode, Converter={StaticResource VisibleWhen}}">
+                <DockPanel x:Name="McpJsonPanel" Visibility="{Binding IsJsonMode, Converter={StaticResource VisibleWhen}}">
                     <Border DockPanel.Dock="Top" Style="{StaticResource Secondary.InsetPanel}" Margin="0,0,0,10">
                         <ScrollViewer MaxHeight="150" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                             <TextBlock Text="{Binding JsonHint}" Style="{StaticResource Secondary.Hint}" />
@@ -139,7 +209,7 @@
                     <TextBlock DockPanel.Dock="Top" Text="{Binding JsonNotice}" Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Brush.Work.Done}"
                                TextWrapping="Wrap" Margin="0,0,0,8"
                                Visibility="{Binding HasJsonNotice, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
-                    <TextBlock DockPanel.Dock="Bottom" Text="{Binding JsonErrorText}" Style="{StaticResource Secondary.FieldError}" Margin="0,8,0,0"
+                    <TextBlock x:Name="JsonErrorBlock" DockPanel.Dock="Bottom" Text="{Binding JsonErrorText}" Style="{StaticResource Secondary.FieldError}" Margin="0,8,0,0"
                                Visibility="{Binding HasJsonError, Converter={StaticResource VisibleWhen}}" behaviors:LiveRegion.IsLive="True" />
                     <TextBox x:Name="JsonBox" Style="{StaticResource Secondary.CodeEditorBox}"
                              Text="{Binding JsonText, UpdateSourceTrigger=PropertyChanged}"

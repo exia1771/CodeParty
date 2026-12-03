@@ -443,6 +443,8 @@ public sealed class Agent
     /// <summary>The friend's 显示思考过程 switch: when false, receivers.thoughts is refused (stored ones stay).</summary>
     public bool ShowThoughts { get; private set; } = true;
 
+    public Guid? DefaultConnectorId { get; private set; }
+
     public int Version { get; private set; }
 
     public static Agent Create(Guid id, Guid teamId, string name, string role, string responsibilities, string? avatarRef, IEnumerable<string> permissions)
@@ -523,6 +525,18 @@ public sealed class Agent
     {
         Archived = archived;
         Version++;
+    }
+
+    public bool SetDefaultConnector(Guid? connectorId)
+    {
+        if (DefaultConnectorId == connectorId)
+        {
+            return false;
+        }
+
+        DefaultConnectorId = connectorId;
+        Version++;
+        return true;
     }
 }
 

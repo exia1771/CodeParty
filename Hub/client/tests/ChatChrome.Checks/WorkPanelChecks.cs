@@ -1250,6 +1250,60 @@ internal static partial class WorkPanelChecks
             feedback.Visibility = Visibility.Collapsed;
             Drain();
             Assert(!notices.IsVisible, "the session-notice panel kept space after its last notice cleared");
+
+            // Steady-state "会话已就绪" must collapse BarSessionFeedback instead of sticking above the composer,
+            // while true WorkspaceSessions state ("会话已就绪") remains intact. (Fresh ChatView keeps XAML binding intact.)
+            var reqId = Guid.NewGuid();
+            var mId = a.MembershipId ?? Guid.NewGuid();
+            var agentId = a.AgentId ?? Guid.NewGuid();
+            var connId = Guid.NewGuid();
+            var workspace = new ConversationWorkspaceViewModel(
+                new ServiceGateway(
+                    ContextMenuServiceProxy.Make<IQueryService>((m, _) => throw new NotSupportedException(m.Name)),
+                    ContextMenuServiceProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name)),
+                    ContextMenuServiceProxy.Make<IAdminService>((m, _) => throw new NotSupportedException(m.Name)),
+                    ContextMenuServiceProxy.Make<IEventStreamService>((m, _) => throw new NotSupportedException(m.Name))),
+                group.ProjectId ?? Guid.NewGuid());
+            group.SetWorkspaceSessions(workspace);
+            var pendingMember = new HarnessHub.Contracts.Queries.MemberView
+            {
+                MembershipId = mId, AgentId = agentId, Name = a.Name, Role = "developer",
+                Responsibilities = "", Permissions = [], Archived = false, Version = 1, ActiveRunCount = 0,
+                ParticipationConnectorId = connId,
+                Workspace = new ReceiverWorkspaceView { Generation = 1, RequestId = reqId, HistoryAfterEventSeq = 0, State = "pending", RequestedPath = "/tmp/ws" },
+                Receiver = new ReceiverStatusView { Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5) }
+            };
+            workspace.ApplyMembers([pendingMember]);
+            var cleanChat = new ChatView { DataContext = fixture };
+            var cleanWindow = new Window { Content = cleanChat, Width = 960, Height = 560, ShowActivated = false, ShowInTaskbar = false };
+            cleanWindow.Show();
+            try
+            {
+                Drain();
+                var cleanFeedback = (TextBlock)cleanChat.FindName("BarSessionFeedback");
+                var cleanNotices = (StackPanel)cleanChat.FindName("BarSessionNotice");
+                cleanFeedback.Visibility = Visibility.Visible;
+                Drain();
+                Assert(cleanFeedback.IsVisible && cleanFeedback.Text.Contains("等待接入端确认", StringComparison.Ordinal),
+                    $"pending session feedback did not display while starting (text='{cleanFeedback.Text}')");
+
+                var readyMember = pendingMember with
+                {
+                    Workspace = new ReceiverWorkspaceView
+                    {
+                        Generation = 1, RequestId = reqId, HistoryAfterEventSeq = 0, State = "ready", RequestedPath = "/tmp/ws",
+                        Applied = new ReceiverWorkspaceReport { Generation = 1, RequestId = reqId, State = "ready", ActualPath = "/tmp/ws" }
+                    }
+                };
+                workspace.ApplyMembers([readyMember]);
+                Drain();
+                Assert(!cleanFeedback.IsVisible && !cleanNotices.IsVisible
+                    && workspace.StatusText == "会话已就绪"
+                    && workspace.Members[0].StatusText == "会话已就绪",
+                    $"ready state stayed pinned above composer or altered true status (visible={cleanFeedback.IsVisible}, status='{workspace.StatusText}')");
+            }
+            finally { cleanWindow.Close(); }
+
             Assert(chat.ActivityMembersWindow is null, "the retired all-member window was opened by the pill bar");
             if (screenshots is not null) Save(window, screenshots, "activity-bar-without-plus-n.png");
         }

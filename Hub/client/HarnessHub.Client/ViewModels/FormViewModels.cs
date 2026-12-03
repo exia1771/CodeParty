@@ -420,7 +420,9 @@ public sealed class FriendChoice(MemberViewModel friend) : ObservableObject
             Connectors.Add(new ConnectorOption(connector, localDeviceFingerprint, supportsAbsoluteDirectoryBrowse));
         }
 
-        SelectedConnector = Connectors.FirstOrDefault();
+        SelectedConnector = (Friend.DefaultConnectorId is { } defaultConnectorId
+            ? Connectors.FirstOrDefault(option => option.ConnectorId == defaultConnectorId)
+            : null) ?? Connectors.FirstOrDefault();
         OnPropertyChanged(nameof(CanInvite));
         OnPropertyChanged(nameof(ParticipationHint));
         if (!CanInvite)
@@ -834,6 +836,11 @@ public sealed class GroupSettingsViewModel : FormViewModel
     /// otherwise turns an old draft into a write against the new version and silently overwrites it.
     /// </summary>
     public int ExpectedVersion => expectedVersion;
+
+    internal void SyncExpectedVersion(int version)
+    {
+        if (version > expectedVersion) expectedVersion = version;
+    }
 
     /// <summary>The group's saved picture, or the draft picture / montage when the dialog changed it.</summary>
     public ImageSource? AvatarPreview
@@ -1500,6 +1507,11 @@ public sealed class EditFriendViewModel : FormViewModel
     public Guid AgentId => agentId;
 
     public int ExpectedVersion => expectedVersion;
+
+    internal void SyncExpectedVersion(int version)
+    {
+        if (version > expectedVersion) expectedVersion = version;
+    }
 
     protected override bool IsValid => !string.IsNullOrWhiteSpace(Name) && agentId != Guid.Empty && expectedVersion > 0 && !IsImporting
         && ExtraPrompt.Length <= ExtraPromptLimit;

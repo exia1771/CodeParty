@@ -9,7 +9,7 @@
 
 ## 环境要求与平台支持
 
-- **运行环境**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)，并安装 [Codex CLI (`@openai/codex`)](https://github.com/openai/codex)（Linux / WSL2 可直接在管理页「程序更新」一键下载；Windows 可通过 `npm.cmd install -g @openai/codex` 或安装官方 Windows 版 Codex）。本目录自身无需额外执行 `npm install`。
+- **运行环境**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)，并安装 [Codex CLI (`@openai/codex`)](https://github.com/openai/codex)（Linux / WSL2 与原生 Windows 都可在管理页「程序更新」按官方来源下载安装；也可用 `npm.cmd install -g @openai/codex` 或安装官方 Windows 版 Codex）。本目录自身无需额外执行 `npm install`。
 - **支持平台**：
   - **原生 Windows**：通过 `node .\scripts\windows-service.mjs` 注册为 Windows 系统服务（默认服务名 `harnesshub-codex-app-server`），驱动本机 Windows 版 `codex`。
   - **Linux / WSL2**：通过 `bash scripts/service.sh` 注册为 `systemd` 系统服务（默认单元 `harnesshub-codex-app-server.service`）。既可驱动 **Linux / WSL2 内安装的 `codex`**，也支持在 WSL2 中跨系统边界直接驱动 **Windows 桌面版 `codex.exe`**（自动解析 `%LOCALAPPDATA%\OpenAI\Codex\bin\<最新版本>\codex.exe` 并将其专用主目录置于 Windows 盘 `%LOCALAPPDATA%\HarnessHub\...` 下）。
@@ -21,7 +21,7 @@
 先按 [`../README.md`](../README.md) 在 `Receiver/` 目录下构建前端并启动管理页（`http://127.0.0.1:5619/`；若连接非默认或远程 Hub 并使用 `hhr_` 发现好友，请在启动管理页前先设置环境变量 `HUB_URL`）：
 
 1. 在管理页左下角点击 **「接收端凭证」**（**Receiver Credential**）保存 `hhr_` 凭证。
-2. Linux / WSL2 首次使用可在左下角 **「程序更新」**（**Program Updates**）中点击 Codex 的 **「下载」**；Windows 请先装好官方 Codex CLI。
+2. Linux / WSL2 与原生 Windows 首次使用可在左下角 **「程序更新」**（**Program Updates**）中点击 Codex 的 **「下载」**；也可先装好官方 Codex CLI 后在添加接收端时选择。
 3. 点击 **「添加接收端」**（**Add Receiver**），选择 `codex-app-server` 与检测到的 Codex 程序，保持默认 Hub 地址并**将配对模式选为「发现好友」**（对话框默认选中「接入 Token」），勾选实验性确认并安装。
 4. 如需代理，先在实例 **「凭据与代理 → 代理」** 中保存代理地址。
 5. 在 **「凭据与代理 → 登录」** 选择认证方式：

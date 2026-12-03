@@ -25,6 +25,10 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
     private bool loadingConnectors;
     private bool loadingSettings;
     private bool submitting;
+    private bool updatingSelection;
+    private bool userEditedSelection;
+    private bool rebuildingConnectors;
+    private Guid? defaultConnectorId;
     private ReceiverModelSettingsView? snapshot;
     private FriendConnectorChoice? selectedConnector;
     private FriendModelChoice? selectedModel;
@@ -54,13 +58,20 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         get => selectedConnector;
         set
         {
+            if (rebuildingConnectors) return;
             if (value is not null && !Connectors.Contains(value)) return;
+            if (selectedConnector?.ConnectorId == value?.ConnectorId && selectedConnector?.IsDefault == value?.IsDefault
+                && ReferenceEquals(selectedConnector, value))
+                return;
             if (!SetProperty(ref selectedConnector, value)) return;
             epoch++;
             readSequence++;
             snapshot = null;
+            updatingSelection = true;
+            userEditedSelection = false;
             selectedModel = null;
             selectedEffort = null;
+            updatingSelection = false;
             submitting = false;
             loadingSettings = value is not null;
             Error = null;
@@ -82,6 +93,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         {
             if (value is not null && !Models.Contains(value)) return;
             if (!SetProperty(ref selectedModel, value)) return;
+            if (!updatingSelection) userEditedSelection = true;
             var previous = selectedEffort?.Value;
             ReplaceEfforts(previous, chooseFirst: true);
             Changed();
@@ -94,7 +106,9 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         set
         {
             if (value is not null && !Efforts.Contains(value)) return;
-            if (SetProperty(ref selectedEffort, value)) Changed();
+            if (!SetProperty(ref selectedEffort, value)) return;
+            if (!updatingSelection) userEditedSelection = true;
+            Changed();
         }
     }
 
@@ -111,17 +125,26 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         && desired.ModelId == SelectedModel?.ModelId && desired.Provider == SelectedModel?.Provider && desired.ReasoningEffort == SelectedEffort?.Value
         && !(snapshot.Receipt is { State: "failed" } receipt && receipt.Revision == desired.Revision
             && receipt.ModelId == desired.ModelId && receipt.Provider == desired.Provider && receipt.ReasoningEffort == desired.ReasoningEffort);
+    public Guid? DefaultConnectorId => defaultConnectorId;
     public string Status { get => status; private set => SetProperty(ref status, value); }
     public string? Error { get => error; private set => SetProperty(ref error, value); }
     public string RequestedText => snapshot?.Desired is { } desired
-        ? Loc.F("Settings.0249", ModelLabel.Of(desired.Provider, desired.ModelId), EffortName(desired.ReasoningEffort)) : Loc.T("Settings.0250");
+        ? Loc.F("Settings.0249", ModelLabel.Of(desired.Provider, desired.ModelId), EffortName(desired.ReasoningEffort))
+        : snapshot?.Catalog?.NativeDefault is { ModelId.Length: > 0 } native
+            ? native.ReasoningEffort is not null
+                ? Loc.F("Settings.FriendModelNativeDefaultFormat", ModelLabel.Of(native.Provider, native.ModelId), EffortName(native.ReasoningEffort))
+                : Loc.F("Settings.FriendModelNativeDefaultOnlyFormat", ModelLabel.Of(native.Provider, native.ModelId))
+            : Loc.T("Settings.0250");
 
-    public async Task OpenAsync(Guid agentId, Guid? teamId)
+    public Task OpenAsync(Guid agentId, Guid? teamId) => OpenAsync(agentId, teamId, null);
+
+    public async Task OpenAsync(Guid agentId, Guid? teamId, Guid? defaultConnectorId)
     {
         Close();
         opened = true;
         currentAgentId = agentId;
         currentTeamId = teamId;
+        this.defaultConnectorId = defaultConnectorId;
         loadingConnectors = true;
         Status = Loc.T("Settings.0251");
         Changed();
@@ -138,11 +161,19 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
                 ? (await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team))).Connectors
                 : [];
             if (!Current(owner)) return;
-            foreach (var connector in connectors.Where(item => item.AgentId == agentId && item.RevokedAt is null && !item.ReceiverPending))
-                Connectors.Add(new FriendConnectorChoice(connector));
+            foreach (var connector in connectors
+                .Where(item => item.AgentId == agentId && item.RevokedAt is null && !item.ReceiverPending)
+                .OrderByDescending(item => item.ConnectorId == this.defaultConnectorId))
+            {
+                Connectors.Add(new FriendConnectorChoice(connector, connector.ConnectorId == this.defaultConnectorId));
+            }
             loadingConnectors = false;
-            // Never choose the most recently seen connector when there are multiple instances.
-            if (Connectors.Count == 1) SelectedConnector = Connectors[0];
+            var preferred = this.defaultConnectorId is { } defId
+                ? Connectors.FirstOrDefault(item => item.ConnectorId == defId)
+                : null;
+            // Choose the friend's saved default receiver if present; never pick arbitrarily among multiple receivers without a default.
+            if (preferred is not null) SelectedConnector = preferred;
+            else if (Connectors.Count == 1) SelectedConnector = Connectors[0];
             else Status = Connectors.Count == 0 ? Loc.T("Settings.0252") : Loc.T("Settings.0247");
             timer.Start();
             Changed();
@@ -154,6 +185,51 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
             Status = Loc.T("Settings.0253");
             Error = UiError.From(exception).Message;
             Changed();
+        }
+    }
+
+    public void SetDefaultConnectorId(Guid? connectorId, bool selectIfPresent = false)
+    {
+        defaultConnectorId = connectorId;
+        OnPropertyChanged(nameof(DefaultConnectorId));
+        if (!opened) return;
+
+        var selectedId = selectedConnector?.ConnectorId;
+        var reordered = Connectors
+            .Select(item => new FriendConnectorChoice(item.Connector, item.ConnectorId == connectorId))
+            .OrderByDescending(item => item.IsDefault)
+            .ToList();
+        rebuildingConnectors = true;
+        try
+        {
+            Connectors.Clear();
+            foreach (var choice in reordered) Connectors.Add(choice);
+        }
+        finally
+        {
+            rebuildingConnectors = false;
+        }
+
+        if (selectIfPresent && connectorId is { } targetId
+            && Connectors.FirstOrDefault(item => item.ConnectorId == targetId) is { } target)
+        {
+            if (selectedId != targetId)
+            {
+                SelectedConnector = target;
+            }
+            else
+            {
+                selectedConnector = target;
+                OnPropertyChanged(nameof(SelectedConnector));
+                if (snapshot is null && !IsLoading) _ = RefreshAsync();
+            }
+            return;
+        }
+
+        if (selectedId is { } currentId && Connectors.FirstOrDefault(item => item.ConnectorId == currentId) is { } preserved)
+        {
+            selectedConnector = preserved;
+            OnPropertyChanged(nameof(SelectedConnector));
         }
     }
 
@@ -175,17 +251,36 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
                 ? (await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team))).Connectors
                 : [];
             if (!Current(owner)) return;
-            var active = connectors.Where(item => item.AgentId == agentId && item.RevokedAt is null && !item.ReceiverPending)
-                .Select(item => new FriendConnectorChoice(item)).ToList();
+            var active = connectors
+                .Where(item => item.AgentId == agentId && item.RevokedAt is null && !item.ReceiverPending)
+                .OrderByDescending(item => item.ConnectorId == defaultConnectorId)
+                .Select(item => new FriendConnectorChoice(item, item.ConnectorId == defaultConnectorId))
+                .ToList();
             void ApplyReload()
             {
                 if (!Current(owner)) return;
-                Connectors.Clear();
-                foreach (var choice in active) Connectors.Add(choice);
+                rebuildingConnectors = true;
+                try
+                {
+                    Connectors.Clear();
+                    foreach (var choice in active) Connectors.Add(choice);
+                }
+                finally
+                {
+                    rebuildingConnectors = false;
+                }
+
+                var preferred = defaultConnectorId is { } defId
+                    ? active.FirstOrDefault(item => item.ConnectorId == defId)
+                    : null;
                 if (selectedId is { } id && active.FirstOrDefault(item => item.ConnectorId == id) is { } preserved)
                 {
                     selectedConnector = preserved;
                     OnPropertyChanged(nameof(SelectedConnector));
+                }
+                else if (preferred is not null)
+                {
+                    SelectedConnector = preferred;
                 }
                 else if (selectedId is not null)
                 {
@@ -215,9 +310,13 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         opened = false;
         currentAgentId = null;
         currentTeamId = null;
+        defaultConnectorId = null;
         epoch++;
         readSequence++;
         timer.Stop();
+        rebuildingConnectors = false;
+        updatingSelection = false;
+        userEditedSelection = false;
         selectedConnector = null;
         selectedModel = null;
         selectedEffort = null;
@@ -283,6 +382,7 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
             var result = await gateway.AdminAsync(admin => admin.RequestReceiverModelSettingsAsync(connector.ConnectorId,
                 command, new CommandOptions { IdempotencyKey = $"friend-model-{key}" }));
             if (!Current(owner)) return;
+            userEditedSelection = false;
             Accept(result.Data, connector.ConnectorId);
             requestSignature = null;
         }
@@ -307,31 +407,118 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
         if (view.ConnectorId != connectorId || (snapshot is not null && view.Revision < snapshot.Revision)) return;
         var previous = snapshot;
         snapshot = view;
-        if (previous?.Catalog?.Version != view.Catalog?.Version || previous is null)
+        var catalogChanged = previous is null || previous.Catalog?.Version != view.Catalog?.Version;
+        var nativeChanged = !Equals(previous?.Catalog?.NativeDefault, view.Catalog?.NativeDefault);
+        var desiredChanged = !Equals(previous?.Desired, view.Desired);
+        if (catalogChanged || (!userEditedSelection && (nativeChanged || desiredChanged || selectedModel is null)))
         {
-            var modelId = selectedModel?.ModelId ?? (previous is null ? view.Desired?.ModelId : null);
-            var provider = selectedModel is not null ? selectedModel.Provider : previous is null ? view.Desired?.Provider : null;
-            var effort = selectedEffort?.Value ?? (previous is null ? view.Desired?.ReasoningEffort : null);
-            Models.Clear();
-            foreach (var item in view.Catalog?.Models ?? []) Models.Add(new FriendModelChoice(item));
-            selectedModel = Models.FirstOrDefault(item => item.ModelId == modelId && item.Provider == provider);
-            OnPropertyChanged(nameof(SelectedModel));
-            ReplaceEfforts(effort, chooseFirst: false);
+            string? modelId;
+            string? provider;
+            string? effort;
+            var fromCatalogTarget = false;
+            if (userEditedSelection)
+            {
+                modelId = selectedModel?.ModelId;
+                provider = selectedModel?.Provider;
+                effort = selectedEffort?.Value;
+            }
+            else if (view.Desired is { } desired)
+            {
+                modelId = desired.ModelId;
+                provider = desired.Provider;
+                effort = desired.ReasoningEffort;
+                fromCatalogTarget = true;
+            }
+            else if (view.Catalog?.NativeDefault is { ModelId.Length: > 0 } native)
+            {
+                modelId = native.ModelId;
+                provider = native.Provider;
+                effort = native.ReasoningEffort;
+                fromCatalogTarget = true;
+            }
+            else
+            {
+                modelId = selectedModel?.ModelId;
+                provider = selectedModel?.Provider;
+                effort = selectedEffort?.Value;
+            }
+
+            if (catalogChanged)
+            {
+                Models.Clear();
+                foreach (var item in view.Catalog?.Models ?? []) Models.Add(new FriendModelChoice(item));
+            }
+
+            updatingSelection = true;
+            try
+            {
+                selectedModel = FindModel(modelId, provider);
+                OnPropertyChanged(nameof(SelectedModel));
+                ReplaceEfforts(effort, chooseFirst: false, fallbackNativeDefault: fromCatalogTarget && view.Desired is null);
+            }
+            finally
+            {
+                updatingSelection = false;
+            }
         }
         OnPropertyChanged(nameof(RequestedText));
         Status = StatusOf(view);
         Changed();
     }
 
-    private void ReplaceEfforts(string? value, bool chooseFirst)
+    private FriendModelChoice? FindModel(string? modelId, string? provider)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return null;
+        if (Models.FirstOrDefault(item => item.ModelId == modelId && item.Provider == provider) is { } exact)
+            return exact;
+        if (string.IsNullOrWhiteSpace(provider))
+        {
+            var byId = Models.Where(item => item.ModelId == modelId).Take(2).ToList();
+            if (byId.Count == 1) return byId[0];
+        }
+        else
+        {
+            var providerless = Models.Where(item => item.ModelId == modelId && string.IsNullOrWhiteSpace(item.Provider)).Take(2).ToList();
+            if (providerless.Count == 1 && !Models.Any(item => item.ModelId == modelId && !string.IsNullOrWhiteSpace(item.Provider)))
+                return providerless[0];
+        }
+        return null;
+    }
+
+    private void ReplaceEfforts(string? value, bool chooseFirst, bool fallbackNativeDefault = false)
     {
         Efforts.Clear();
         foreach (var effort in selectedModel?.ReasoningEfforts ?? []) Efforts.Add(new FriendEffortChoice(effort));
-        selectedEffort = Efforts.FirstOrDefault(item => item.Value == value) ?? (chooseFirst ? Efforts.FirstOrDefault() : null);
+        selectedEffort = MatchEffort(value, fallbackNativeDefault) ?? (chooseFirst ? Efforts.FirstOrDefault() : null);
         OnPropertyChanged(nameof(SelectedEffort));
         OnPropertyChanged(nameof(HasEfforts));
         OnPropertyChanged(nameof(HasNoAdjustableEffort));
     }
+
+    private FriendEffortChoice? MatchEffort(string? value, bool fallbackNativeDefault)
+    {
+        if (Efforts.Count == 0) return null;
+        if (value is not null)
+        {
+            if (Efforts.FirstOrDefault(item => string.Equals(item.Value, value, StringComparison.Ordinal)) is { } exact)
+                return exact;
+            if (string.Equals(value, "default", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "provider default", StringComparison.OrdinalIgnoreCase)
+                || value.Length == 0)
+            {
+                if (FindDefaultEffort() is { } fallback) return fallback;
+            }
+            if (Efforts.FirstOrDefault(item => string.Equals(item.Value, value, StringComparison.OrdinalIgnoreCase)) is { } ignoreCase)
+                return ignoreCase;
+            return null;
+        }
+        return fallbackNativeDefault ? FindDefaultEffort() : null;
+    }
+
+    private FriendEffortChoice? FindDefaultEffort() =>
+        Efforts.FirstOrDefault(item => item.Value.Length == 0)
+        ?? Efforts.FirstOrDefault(item => string.Equals(item.Value, "default", StringComparison.OrdinalIgnoreCase))
+        ?? Efforts.FirstOrDefault(item => string.Equals(item.Value, "provider default", StringComparison.OrdinalIgnoreCase));
 
     private static string StatusOf(ReceiverModelSettingsView view)
     {
@@ -371,10 +558,12 @@ public sealed class FriendModelSettingsViewModel : ObservableObject
     }
 }
 
-public sealed record FriendConnectorChoice(ConnectorView Connector)
+public sealed record FriendConnectorChoice(ConnectorView Connector, bool IsDefault = false)
 {
     public Guid ConnectorId => Connector.ConnectorId;
-    public string DisplayName => ConnectorContractFields.ShortLabel(Connector);
+    public string DisplayName => IsDefault
+        ? Loc.F("Settings.FriendModelConnectorDefaultFormat", ConnectorContractFields.ShortLabel(Connector))
+        : ConnectorContractFields.ShortLabel(Connector);
 }
 
 public sealed record FriendModelChoice(ReceiverModelOption Option)

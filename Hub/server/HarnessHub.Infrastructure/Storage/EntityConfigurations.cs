@@ -377,6 +377,7 @@ internal sealed class AgentConfiguration : IEntityTypeConfiguration<Agent>
         builder.Property(x => x.Archived).HasColumnName("archived").IsRequired();
         // Existing rows get 1 from the migration's column default; new rows always write the entity value.
         builder.Property(x => x.ShowThoughts).HasColumnName("show_thoughts").IsRequired();
+        builder.Property(x => x.DefaultConnectorId).HasColumnName("default_connector_id");
         builder.Property(x => x.Version).HasColumnName("version").IsRequired();
         builder.HasOne<Team>().WithMany().HasForeignKey(x => x.TeamId).OnDelete(DeleteBehavior.Restrict);
         builder.HasIndex(x => x.TeamId);

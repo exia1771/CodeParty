@@ -56,11 +56,9 @@ public partial class ChatView : UserControl
         if (sender is not ContextMenu menu) return;
         if (menu.PlacementTarget is Button { Tag: GroupViewModel group, CommandParameter: ViewModels.Members.MemberViewModel member } button)
         {
-            Members.MemberMenu.Build(menu, group, member, button.Command ?? ResolveOpenMemberCommand(), restarted =>
-            {
-                if (restarted && BarSessionFeedback is not null)
-                    BarSessionFeedback.Visibility = Visibility.Visible;
-            }, openModelPicker: ReferenceEquals(group, ObservedGroup) ? () => OpenModelPickerPopup(member) : null);
+            Members.MemberMenu.Build(menu, group, member, button.Command ?? ResolveOpenMemberCommand(), SetSessionFeedbackVisible,
+                openModelPicker: ReferenceEquals(group, ObservedGroup) ? () => OpenModelPickerPopup(member) : null,
+                host: DataContext as IChatHost);
             return;
         }
         menu.Items.Clear();
@@ -73,11 +71,8 @@ public partial class ChatView : UserControl
         menu.Items.Clear();
         if (ObservedGroup is { IsDirect: true, DirectFriend: { } friend })
         {
-            Members.MemberMenu.Build(menu, ObservedGroup, friend, ResolveOpenMemberCommand(), restarted =>
-            {
-                if (restarted && BarSessionFeedback is not null)
-                    BarSessionFeedback.Visibility = Visibility.Visible;
-            });
+            Members.MemberMenu.Build(menu, ObservedGroup, friend, ResolveOpenMemberCommand(), SetSessionFeedbackVisible,
+                host: DataContext as IChatHost);
             if (menu.Items.Count > 0) return;
         }
         menu.IsOpen = false;
@@ -98,11 +93,9 @@ public partial class ChatView : UserControl
     private void OnFallbackRecoveryMenuOpened(object sender, RoutedEventArgs args)
     {
         if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: WorkspaceFailureRow row } } menu) return;
-        Members.MemberMenu.Build(menu, ObservedGroup, row.Member, ResolveOpenMemberCommand(), restarted =>
-        {
-            if (restarted && BarSessionFeedback is not null)
-                BarSessionFeedback.Visibility = Visibility.Visible;
-        }, openModelPicker: () => OpenModelPickerPopup(row.Member));
+        Members.MemberMenu.Build(menu, ObservedGroup, row.Member, ResolveOpenMemberCommand(), SetSessionFeedbackVisible,
+            openModelPicker: () => OpenModelPickerPopup(row.Member),
+            host: DataContext as IChatHost);
     }
 
     private void RecoverWorkspaceFromFailure(WorkspaceFailureRow row)
@@ -522,6 +515,7 @@ public partial class ChatView : UserControl
             CanExecuteChangedEventManager.RemoveHandler(previous.SendCommand, OnSendAvailabilityChanged);
             PropertyChangedEventManager.RemoveHandler(previous, OnObservedThreadChanged, nameof(GroupViewModel.Thread));
             PropertyChangedEventManager.RemoveHandler(previous, OnObservedBranchesChanged, nameof(GroupViewModel.Branches));
+            PropertyChangedEventManager.RemoveHandler(previous, OnObservedWorkspaceSessionsChanged, nameof(GroupViewModel.WorkspaceSessions));
             ConversationBranchesWindow.CloseFor(previous.Branches, Window.GetWindow(this));
         }
         if (next is not null)
@@ -532,9 +526,11 @@ public partial class ChatView : UserControl
             CanExecuteChangedEventManager.AddHandler(next.SendCommand, OnSendAvailabilityChanged);
             PropertyChangedEventManager.AddHandler(next, OnObservedThreadChanged, nameof(GroupViewModel.Thread));
             PropertyChangedEventManager.AddHandler(next, OnObservedBranchesChanged, nameof(GroupViewModel.Branches));
+            PropertyChangedEventManager.AddHandler(next, OnObservedWorkspaceSessionsChanged, nameof(GroupViewModel.WorkspaceSessions));
         }
         composerSendCommand.RaiseCanExecuteChanged();
         ObserveBranches(next);
+        ObserveWorkspaceSessions(next?.WorkspaceSessions);
         RefreshWebDraftScope();
         UpdateBrowserPreviewButton();
         ObserveAttachmentItems(next?.Composer.Items);
@@ -1385,11 +1381,69 @@ public partial class ChatView : UserControl
     private void OnPillMemberMenuOpened(object sender, RoutedEventArgs eventArgs)
     {
         if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: ActivityRowViewModel { Member: { } member } } } menu) return;
-        Members.MemberMenu.Build(menu, ObservedGroup, member, ResolveOpenMemberCommand(), restarted =>
+        Members.MemberMenu.Build(menu, ObservedGroup, member, ResolveOpenMemberCommand(), SetSessionFeedbackVisible,
+            openModelPicker: () => OpenModelPickerPopup(member),
+            host: DataContext as IChatHost);
+    }
+
+    private ConversationWorkspaceViewModel? observedWorkspaceSessions;
+    private bool trackingSessionFeedback;
+
+    private void SetSessionFeedbackVisible(bool restarted)
+    {
+        if (BarSessionFeedback is null) return;
+        trackingSessionFeedback = restarted;
+        BarSessionFeedback.Visibility = restarted && !string.IsNullOrEmpty(ObservedGroup?.WorkspaceSessions?.ActionableFeedbackText)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void OnObservedWorkspaceSessionsChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (!Dispatcher.CheckAccess())
         {
-            if (restarted && BarSessionFeedback is not null)
+            _ = Dispatcher.BeginInvoke(() => ObserveWorkspaceSessions(ObservedGroup?.WorkspaceSessions));
+            return;
+        }
+        ObserveWorkspaceSessions(ObservedGroup?.WorkspaceSessions);
+    }
+
+    private void ObserveWorkspaceSessions(ConversationWorkspaceViewModel? next)
+    {
+        if (!ReferenceEquals(observedWorkspaceSessions, next))
+        {
+            trackingSessionFeedback = false;
+            if (observedWorkspaceSessions is not null)
+                PropertyChangedEventManager.RemoveHandler(observedWorkspaceSessions, OnWorkspaceSessionsChanged, nameof(ConversationWorkspaceViewModel.ActionableFeedbackText));
+            observedWorkspaceSessions = next;
+            if (observedWorkspaceSessions is not null)
+                PropertyChangedEventManager.AddHandler(observedWorkspaceSessions, OnWorkspaceSessionsChanged, nameof(ConversationWorkspaceViewModel.ActionableFeedbackText));
+        }
+
+        UpdateSessionFeedbackVisibility();
+    }
+
+    private void OnWorkspaceSessionsChanged(object? sender, PropertyChangedEventArgs args) =>
+        UpdateSessionFeedbackVisibility();
+
+    private void UpdateSessionFeedbackVisibility()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(UpdateSessionFeedbackVisibility);
+            return;
+        }
+        if (BarSessionFeedback is null) return;
+        if (!string.IsNullOrEmpty(ObservedGroup?.WorkspaceSessions?.ActionableFeedbackText))
+        {
+            if (trackingSessionFeedback)
                 BarSessionFeedback.Visibility = Visibility.Visible;
-        }, openModelPicker: () => OpenModelPickerPopup(member));
+        }
+        else
+        {
+            trackingSessionFeedback = false;
+            BarSessionFeedback.Visibility = Visibility.Collapsed;
+        }
     }
 
     /// <summary>The pill's stop / continue toggle (2026-11-07 user: “改成在药丸上加一个停止/继续这个切换按钮”).</summary>

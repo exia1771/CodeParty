@@ -357,6 +357,11 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool KeyVaultDeviceBindings { get; init; }
 
+    /// <summary>Friend default receiver connector persisted on <see cref="Admin.AgentAdminView"/> / <see cref="Admin.UpdateAgentCommand"/>. Opt-in via <c>X-HarnessHub-Friend-Default-Connector: 1</c>.</summary>
+    [JsonPropertyName("friend_default_connector")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FriendDefaultConnector { get; init; }
+
 }
 
 public sealed record MetaView

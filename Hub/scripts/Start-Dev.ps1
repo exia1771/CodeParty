@@ -31,6 +31,7 @@ try {
         $env:HARNESSHUB_DESKTOP_TOKEN_FILE = $oldTokenFile
     }
     Write-Host "Client launched (PID $($client.Id)). Server: $($server.ServerUrl)" -ForegroundColor Green
+    Write-Host "Enrollment credential file: $($server.TokenFile)" -ForegroundColor DarkGray
     Write-Host 'Closing the client or this console leaves the server running. Stop it explicitly with scripts\Stop-Server.ps1.'
     if ($Pause) { Read-Host 'Press Enter to close this console' | Out-Null }
 }

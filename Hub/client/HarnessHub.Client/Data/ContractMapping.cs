@@ -94,7 +94,8 @@ public static class ContractMapping
             PermissionKeys = agent.Permissions.ToList(),
             HarnessName = connector?.HarnessName,
             HarnessVersion = connector?.HarnessName is null ? null : connector.HarnessVersion,
-            ShowThoughts = agent.ShowThoughts
+            ShowThoughts = agent.ShowThoughts,
+            DefaultConnectorId = agent.DefaultConnectorId
         };
         friend.SetAvatar(agent.AvatarRef, avatars);
         friend.UpdateLifetimeCost(agent.LifetimeCost);
@@ -118,6 +119,7 @@ public static class ContractMapping
             agent.Version);
         friend.UpdateHarness(connector?.HarnessName, connector?.HarnessName is null ? null : connector.HarnessVersion);
         friend.SetShowThoughts(agent.ShowThoughts);
+        friend.SetDefaultConnectorId(agent.DefaultConnectorId);
         friend.SetAvatar(agent.AvatarRef, avatars);
         friend.UpdateLifetimeCost(agent.LifetimeCost);
         friend.UpdateQuota(agent.Quota);

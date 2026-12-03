@@ -7,6 +7,8 @@ using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels.Members;
@@ -31,6 +33,14 @@ public sealed class FriendReceiversViewModel : ObservableObject
     private Guid? currentTeamId;
     private string currentFriendName = string.Empty;
     private bool loading;
+    private bool updatingDefault;
+    private bool deletingReceiver;
+    private Guid? defaultConnectorId;
+    private int? agentVersion;
+    private Guid? deleteKeyConnectorId;
+    private string deleteKey = string.Empty;
+    private string? defaultSignature;
+    private string defaultKey = string.Empty;
     private string status = Loc.T("Member.0250");
     private string? error;
     private ReceiverPairingViewModel? activePairing;
@@ -47,15 +57,32 @@ public sealed class FriendReceiversViewModel : ObservableObject
         this.readMetadata = readMetadata ?? ConnectorContractFields.Read;
 
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => opened && !loading);
+        SetDefaultCommand = new RelayCommand(
+            parameter => _ = SetDefaultAsync(parameter as FriendReceiverItemViewModel, clear: false),
+            parameter => !IsBusy && parameter is FriendReceiverItemViewModel { CanSetDefault: true });
+        ClearDefaultCommand = new RelayCommand(
+            parameter => _ = SetDefaultAsync(parameter as FriendReceiverItemViewModel, clear: true),
+            parameter => !IsBusy && parameter is FriendReceiverItemViewModel { IsDefault: true });
+        DeleteReceiverCommand = new RelayCommand(
+            parameter => _ = DeleteReceiverAsync(parameter as FriendReceiverItemViewModel),
+            parameter => !IsBusy && parameter is FriendReceiverItemViewModel);
     }
 
     public ObservableCollection<FriendReceiverItemViewModel> Receivers { get; } = [];
 
     public ICommand RefreshCommand { get; }
+    public ICommand SetDefaultCommand { get; }
+    public ICommand ClearDefaultCommand { get; }
+    public ICommand DeleteReceiverCommand { get; }
 
+    public Func<ConfirmRequest, Task<bool>>? ConfirmDelete { get; set; }
+    public Func<Guid, int?>? ResolveAgentVersion { get; set; }
+    public Func<AgentAdminView, Task>? OnAgentUpdated { get; set; }
+
+    public Guid? DefaultConnectorId => defaultConnectorId;
     public bool HasReceivers => Receivers.Count > 0;
     public bool IsLoading => loading;
-    public bool IsSubmitting => activePairing is { IsBusy: true, IsDisposed: false };
+    public bool IsSubmitting => updatingDefault || deletingReceiver || activePairing is { IsBusy: true, IsDisposed: false };
     public bool IsBusy => loading || IsSubmitting;
     public bool CanOpenPairing => opened && generation == gateway.Generation && currentAgentId is not null;
 
@@ -113,13 +140,17 @@ public sealed class FriendReceiversViewModel : ObservableObject
         return Current(epoch) ? RefreshAsync() : Task.CompletedTask;
     }
 
-    public async Task OpenAsync(Guid agentId, Guid? teamId, string? friendName = null)
+    public Task OpenAsync(Guid agentId, Guid? teamId, string? friendName = null) =>
+        OpenAsync(agentId, teamId, friendName, defaultConnectorId: null);
+
+    public async Task OpenAsync(Guid agentId, Guid? teamId, string? friendName, Guid? defaultConnectorId)
     {
         Close();
         opened = true;
         generation = gateway.Generation;
         currentAgentId = agentId;
         currentTeamId = teamId;
+        this.defaultConnectorId = defaultConnectorId;
         currentFriendName = string.IsNullOrWhiteSpace(friendName) ? string.Empty : friendName.Trim();
         loading = true;
         Status = Loc.T("Member.0251");
@@ -138,6 +169,12 @@ public sealed class FriendReceiversViewModel : ObservableObject
             var connectors = resolvedTeam is { } team
                 ? (await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team))).Connectors
                 : [];
+            if (!Current(owner) || sequence != readSequence)
+            {
+                return;
+            }
+
+            await TrySyncAgentMetadataAsync(owner, sequence, resolvedTeam, agentId);
             if (!Current(owner) || sequence != readSequence)
             {
                 return;
@@ -195,6 +232,12 @@ public sealed class FriendReceiversViewModel : ObservableObject
                 return;
             }
 
+            await TrySyncAgentMetadataAsync(owner, sequence, resolvedTeam, agentId);
+            if (!Current(owner) || sequence != readSequence)
+            {
+                return;
+            }
+
             ApplyConnectors(connectors, agentId);
             Status = DescribeSummary();
             if (onConnectorsChanged is not null && Current(owner))
@@ -229,6 +272,218 @@ public sealed class FriendReceiversViewModel : ObservableObject
         }
     }
 
+    public void SetDefaultConnectorId(Guid? connectorId)
+    {
+        if (defaultConnectorId == connectorId) return;
+        defaultConnectorId = connectorId;
+        OnPropertyChanged(nameof(DefaultConnectorId));
+        ApplyDefaultIndicator();
+    }
+
+    public async Task SetDefaultAsync(FriendReceiverItemViewModel? item, bool clear)
+    {
+        if (!opened || currentAgentId is not { } agentId || IsBusy || item is null)
+        {
+            return;
+        }
+
+        if (!clear && !item.CanSetDefault)
+        {
+            return;
+        }
+
+        if (!gateway.SupportsFriendDefaultConnector)
+        {
+            Error = Loc.T("Member.DefaultReceiverUnsupported");
+            Status = Error;
+            return;
+        }
+
+        var owner = epoch;
+        Guid? nextDefaultId = clear ? Guid.Empty : item.ConnectorId;
+        var expectedVersion = await ResolveExpectedAgentVersionAsync(owner, agentId);
+        if (!Current(owner) || expectedVersion is not { } version)
+        {
+            return;
+        }
+
+        var signature = $"{agentId:D}:{nextDefaultId:D}:{version}";
+        if (defaultSignature != signature)
+        {
+            defaultSignature = signature;
+            defaultKey = Guid.NewGuid().ToString("N");
+        }
+        var key = defaultKey;
+
+        updatingDefault = true;
+        Error = null;
+        Status = Loc.T("Member.SavingDefaultReceiver");
+        Changed();
+        try
+        {
+            var result = await gateway.AdminAsync(admin => admin.UpdateAgentAsync(
+                agentId,
+                new UpdateAgentCommand { ExpectedVersion = version, DefaultConnectorId = nextDefaultId },
+                new CommandOptions { IdempotencyKey = $"friend-default-connector-{key}" }));
+            if (!Current(owner))
+            {
+                return;
+            }
+
+            defaultSignature = null;
+            agentVersion = result.Data.Version;
+            defaultConnectorId = result.Data.DefaultConnectorId;
+            OnPropertyChanged(nameof(DefaultConnectorId));
+            ApplyDefaultIndicator();
+            Status = result.Data.DefaultConnectorId is null
+                ? Loc.T("Member.DefaultReceiverCleared")
+                : Loc.F("Member.DefaultReceiverApplied", item.Title);
+
+            await NotifyAfterMutationAsync(owner, result.Data);
+        }
+        catch (Exception exception)
+        {
+            if (!Current(owner))
+            {
+                return;
+            }
+
+            var failure = UiError.From(exception);
+            if (failure.IsVersionConflict)
+            {
+                defaultSignature = null;
+                await RefreshAgentAfterConflictAsync(owner, agentId);
+                Error = Loc.T("Member.DefaultReceiverConflict");
+            }
+            else
+            {
+                Error = failure.Message;
+            }
+            Status = Error;
+        }
+        finally
+        {
+            if (Current(owner))
+            {
+                updatingDefault = false;
+                Changed();
+            }
+        }
+    }
+
+    public async Task DeleteReceiverAsync(FriendReceiverItemViewModel? item)
+    {
+        if (!opened || currentAgentId is not { } agentId || IsBusy || item is null)
+        {
+            return;
+        }
+
+        var owner = epoch;
+        var message = Loc.T("Member.DeleteReceiverConfirmBody")
+            + (item.IsDefault ? Loc.T("Member.DeleteReceiverDefaultNote") : string.Empty);
+        var request = new ConfirmRequest(
+            Loc.F("Member.DeleteReceiverConfirmTitle", item.Title),
+            message,
+            Loc.T("Common.Delete"),
+            () => ExecuteDeleteReceiverAsync(item, owner),
+            Loc.T("Member.DeletingReceiver"));
+
+        if (ConfirmDelete is not null)
+        {
+            await ConfirmDelete(request);
+            return;
+        }
+
+        var errorText = await ExecuteDeleteReceiverAsync(item, owner);
+        if (errorText is not null && Current(owner))
+        {
+            Error = errorText;
+        }
+    }
+
+    private async Task<string?> ExecuteDeleteReceiverAsync(FriendReceiverItemViewModel item, long owner)
+    {
+        if (!Current(owner) || currentAgentId is not { } agentId)
+        {
+            return null;
+        }
+
+        if (deleteKeyConnectorId != item.ConnectorId || string.IsNullOrEmpty(deleteKey))
+        {
+            deleteKeyConnectorId = item.ConnectorId;
+            deleteKey = Guid.NewGuid().ToString("N");
+        }
+        var key = deleteKey;
+
+        deletingReceiver = true;
+        Error = null;
+        Status = Loc.T("Member.DeletingReceiver");
+        Changed();
+        try
+        {
+            await gateway.AdminAsync(admin => admin.RevokeConnectorAsync(
+                item.ConnectorId,
+                new CommandOptions { IdempotencyKey = $"revoke-connector-{key}" }));
+            if (!Current(owner))
+            {
+                return null;
+            }
+
+            deleteKeyConnectorId = null;
+            deleteKey = string.Empty;
+            if (defaultConnectorId == item.ConnectorId)
+            {
+                defaultConnectorId = null;
+                OnPropertyChanged(nameof(DefaultConnectorId));
+            }
+
+            var updatedAgent = await ReloadStateAfterDeleteAsync(owner, agentId);
+            if (!Current(owner))
+            {
+                return null;
+            }
+
+            Status = Loc.F("Member.ReceiverDeleted", item.Title);
+            await NotifyAfterMutationAsync(owner, updatedAgent);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            if (!Current(owner))
+            {
+                return null;
+            }
+
+            var failure = UiError.From(exception);
+            if (failure.Code == BusinessErrorCodes.NotFound)
+            {
+                deleteKeyConnectorId = null;
+                deleteKey = string.Empty;
+                var updatedAgent = await ReloadStateAfterDeleteAsync(owner, agentId);
+                if (!Current(owner))
+                {
+                    return null;
+                }
+
+                Status = Loc.T("Member.ReceiverAlreadyGone");
+                await NotifyAfterMutationAsync(owner, updatedAgent);
+                return null;
+            }
+
+            Error = failure.Message;
+            Status = failure.Message;
+            return failure.Message;
+        }
+        finally
+        {
+            if (Current(owner))
+            {
+                deletingReceiver = false;
+                Changed();
+            }
+        }
+    }
+
     public void Close()
     {
         if (!dispatcher.CheckAccess())
@@ -244,9 +499,18 @@ public sealed class FriendReceiversViewModel : ObservableObject
         currentAgentId = null;
         currentTeamId = null;
         currentFriendName = string.Empty;
+        defaultConnectorId = null;
+        agentVersion = null;
         loading = false;
+        updatingDefault = false;
+        deletingReceiver = false;
+        deleteKeyConnectorId = null;
+        deleteKey = string.Empty;
+        defaultSignature = null;
+        defaultKey = string.Empty;
         error = null;
         Receivers.Clear();
+        OnPropertyChanged(nameof(DefaultConnectorId));
         OnPropertyChanged(nameof(Error));
         Changed();
     }
@@ -282,6 +546,156 @@ public sealed class FriendReceiversViewModel : ObservableObject
         return currentTeamId;
     }
 
+    private async Task<AgentAdminView?> TrySyncAgentMetadataAsync(long owner, long sequence, Guid? teamId, Guid agentId)
+    {
+        if (teamId is not { } team) return null;
+        try
+        {
+            var result = await gateway.AdminAsync(admin => admin.GetTeamAgentsAsync(team));
+            if (!Current(owner) || sequence != readSequence) return null;
+            if (result.Agents.FirstOrDefault(agent => agent.AgentId == agentId) is { } match)
+            {
+                agentVersion = match.Version;
+                if (gateway.SupportsFriendDefaultConnector)
+                {
+                    defaultConnectorId = match.DefaultConnectorId;
+                    OnPropertyChanged(nameof(DefaultConnectorId));
+                }
+                return match;
+            }
+        }
+        catch
+        {
+            // Keep receiver listing usable if the agent summary query fails or is unavailable.
+        }
+        return null;
+    }
+
+    private async Task<int?> ResolveExpectedAgentVersionAsync(long owner, Guid agentId)
+    {
+        if (agentVersion is { } cached) return cached;
+        if (ResolveAgentVersion?.Invoke(agentId) is { } resolved)
+        {
+            agentVersion = resolved;
+            return resolved;
+        }
+
+        try
+        {
+            var resolvedTeam = await EnsureTeamIdAsync(owner);
+            if (!Current(owner) || resolvedTeam is not { } team) return null;
+            var result = await gateway.AdminAsync(admin => admin.GetTeamAgentsAsync(team));
+            if (!Current(owner)) return null;
+            if (result.Agents.FirstOrDefault(agent => agent.AgentId == agentId) is { } match)
+            {
+                agentVersion = match.Version;
+                if (gateway.SupportsFriendDefaultConnector)
+                {
+                    defaultConnectorId = match.DefaultConnectorId;
+                    OnPropertyChanged(nameof(DefaultConnectorId));
+                }
+                return match.Version;
+            }
+        }
+        catch (Exception exception)
+        {
+            if (Current(owner)) Error = UiError.From(exception).Message;
+        }
+        return null;
+    }
+
+    private async Task RefreshAgentAfterConflictAsync(long owner, Guid agentId)
+    {
+        try
+        {
+            var resolvedTeam = await EnsureTeamIdAsync(owner);
+            if (!Current(owner) || resolvedTeam is not { } team) return;
+            var result = await gateway.AdminAsync(admin => admin.GetTeamAgentsAsync(team));
+            if (!Current(owner)) return;
+            if (result.Agents.FirstOrDefault(agent => agent.AgentId == agentId) is { } match)
+            {
+                agentVersion = match.Version;
+                if (gateway.SupportsFriendDefaultConnector)
+                {
+                    defaultConnectorId = match.DefaultConnectorId;
+                    OnPropertyChanged(nameof(DefaultConnectorId));
+                    ApplyDefaultIndicator();
+                }
+                await NotifyAfterMutationAsync(owner, match, invokeConnectorsChanged: false);
+            }
+        }
+        catch
+        {
+            // Preserve the conflict message if re-reading the agent fails.
+        }
+    }
+
+    private async Task<AgentAdminView?> ReloadStateAfterDeleteAsync(long owner, Guid agentId)
+    {
+        var sequence = ++readSequence;
+        var resolvedTeam = await EnsureTeamIdAsync(owner);
+        if (!Current(owner) || sequence != readSequence) return null;
+        var connectors = resolvedTeam is { } team
+            ? (await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(team))).Connectors
+            : [];
+        if (!Current(owner) || sequence != readSequence) return null;
+        var agent = await TrySyncAgentMetadataAsync(owner, sequence, resolvedTeam, agentId);
+        if (!Current(owner) || sequence != readSequence) return null;
+        ApplyConnectors(connectors, agentId);
+        return agent;
+    }
+
+    private async Task NotifyAfterMutationAsync(long owner, AgentAdminView? updatedAgent, bool invokeConnectorsChanged = true)
+    {
+        if (updatedAgent is not null && OnAgentUpdated is not null && Current(owner))
+        {
+            try
+            {
+                await OnAgentUpdated(updatedAgent);
+            }
+            catch
+            {
+                // Keep receiver view consistent even if downstream agent refresh fails.
+            }
+        }
+
+        if (invokeConnectorsChanged && onConnectorsChanged is not null && Current(owner))
+        {
+            try
+            {
+                await onConnectorsChanged();
+            }
+            catch
+            {
+                // Keep receiver view consistent even if downstream connector refresh fails.
+            }
+        }
+    }
+
+    private void ApplyDefaultIndicator()
+    {
+        if (!dispatcher.CheckAccess())
+        {
+            dispatcher.Invoke(ApplyDefaultIndicator);
+            return;
+        }
+
+        var updated = Receivers
+            .Select(item => item with { IsDefault = defaultConnectorId == item.ConnectorId })
+            .OrderByDescending(item => item.IsDefault)
+            .ThenByDescending(item => item.IsOnline)
+            .ThenBy(item => item.IsPending ? 1 : 0)
+            .ThenByDescending(item => item.LastSeenAt ?? DateTimeOffset.MinValue)
+            .ThenBy(item => item.Title, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(item => item.ConnectorId)
+            .ToList();
+        Receivers.Clear();
+        foreach (var item in updated)
+        {
+            Receivers.Add(item);
+        }
+    }
+
     private void ApplyConnectors(IReadOnlyList<ConnectorView> connectors, Guid agentId)
     {
         if (!dispatcher.CheckAccess())
@@ -292,8 +706,9 @@ public sealed class FriendReceiversViewModel : ObservableObject
 
         var items = connectors
             .Where(item => item.AgentId == agentId && item.RevokedAt is null)
-            .Select(item => FriendReceiverItemViewModel.From(item, readMetadata(item)))
-            .OrderByDescending(item => item.IsOnline)
+            .Select(item => FriendReceiverItemViewModel.From(item, readMetadata(item), defaultConnectorId))
+            .OrderByDescending(item => item.IsDefault)
+            .ThenByDescending(item => item.IsOnline)
             .ThenBy(item => item.IsPending ? 1 : 0)
             .ThenByDescending(item => item.LastSeenAt ?? DateTimeOffset.MinValue)
             .ThenBy(item => item.Title, StringComparer.CurrentCultureIgnoreCase)
@@ -325,6 +740,8 @@ public sealed class FriendReceiversViewModel : ObservableObject
             OnPropertyChanged(property);
         }
 
+        OnPropertyChanged(nameof(HasReceivers));
+        OnPropertyChanged(nameof(DefaultConnectorId));
         CommandManager.InvalidateRequerySuggested();
     }
 }
@@ -341,13 +758,15 @@ public sealed record FriendReceiverItemViewModel(
     string OnlineStatusText,
     string MetaLine,
     DateTimeOffset? LastSeenAt,
-    int ActiveTokenCount)
+    int ActiveTokenCount,
+    bool IsDefault = false)
 {
     public bool HasDefaultWorkspace => !string.IsNullOrWhiteSpace(DefaultWorkspace);
     public bool HasPathKind => !string.IsNullOrWhiteSpace(PathKindLabel);
     public bool HasBrowseRoots => BrowseRoots.Count > 0;
     public bool IsOnline => !IsPending && IsReceiverOnline == true;
     public bool IsOffline => !IsPending && IsReceiverOnline == false;
+    public bool CanSetDefault => !IsPending && !IsDefault;
 
     public string WorkspaceLine => HasDefaultWorkspace ? Loc.F("Member.0257", DefaultWorkspace) : string.Empty;
     public string BrowseRootsLine => BrowseRoots.Count switch
@@ -362,7 +781,7 @@ public sealed record FriendReceiverItemViewModel(
         ? $"{Title}，{OnlineStatusText}，{WorkspaceLine}，{MetaLine}"
         : $"{Title}，{OnlineStatusText}，{MetaLine}";
 
-    public static FriendReceiverItemViewModel From(ConnectorView connector, ConnectorMetadata metadata)
+    public static FriendReceiverItemViewModel From(ConnectorView connector, ConnectorMetadata metadata, Guid? defaultConnectorId = null)
     {
         var shortId = ConnectorContractFields.ShortId(connector.ConnectorId);
         var title = metadata.ReceiverPending && metadata.DisplayName is null
@@ -404,7 +823,8 @@ public sealed record FriendReceiverItemViewModel(
             onlineText,
             string.Join(" · ", parts),
             connector.LastSeenAt,
-            connector.ActiveTokenCount);
+            connector.ActiveTokenCount,
+            defaultConnectorId == connector.ConnectorId);
     }
 
     private static string FormatLastSeen(DateTimeOffset? lastSeenAt, int activeTokenCount, bool pending)

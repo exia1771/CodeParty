@@ -99,109 +99,233 @@
                         <controls:LiquidBorder CornerRadius="16" Background="{DynamicResource Brush.Liquid.Panel}"
                                                BorderBrush="{DynamicResource Brush.Liquid.Rim}" BorderThickness="1">
                             <DockPanel>
-                                <!-- 上部：工作区文件夹单行（拖柄 · 图标 · 目录名 marquee · 更换文件夹按钮） -->
+                                <!-- 上部：工作区文件夹单行（拖柄 · 图标 · 状态徽标 · 完整目录名 · 更换文件夹按钮；完整提示收进 tooltip） -->
                                 <Grid x:Name="FolderSection" DockPanel.Dock="Top" DataContext="{Binding Resources}">
                                     <Border CornerRadius="15,15,0,0" Background="{DynamicResource Brush.Aurora}" IsHitTestVisible="False" />
                                     <Border CornerRadius="15,15,0,0" Background="{DynamicResource Brush.Card.Sheen}" IsHitTestVisible="False" />
                                     <Border x:Name="FolderBindingCard" CornerRadius="15" Background="Transparent" Padding="6,7,6,7"
                                             local:FloatingTile.IsDragHandle="True"
                                             ToolTip="{loc:T Work.0174}">
-                                        <StackPanel VerticalAlignment="Center">
-                                            <DockPanel x:Name="FolderRow" Background="Transparent" Cursor="SizeAll" local:FloatingTile.IsDragSurface="True">
-                                                <!-- 拖动抓手：单指拖动移动磁贴，双击恢复默认位置 -->
-                                                <Border x:Name="WorkspaceDragGrip" DockPanel.Dock="Left" Width="12" Margin="0,0,4,0"
-                                                        Background="Transparent" Cursor="SizeAll" VerticalAlignment="Stretch"
-                                                        local:FloatingTile.IsDragHandle="True"
-                                                        ToolTip="{loc:T Work.0175}" AutomationProperties.Name="{loc:T Work.0176}">
-                                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False" Opacity="0.45">
-                                                        <Ellipse Width="3" Height="3" Margin="0,1.5" Fill="{DynamicResource Brush.TextMuted}" />
-                                                        <Ellipse Width="3" Height="3" Margin="0,1.5" Fill="{DynamicResource Brush.TextMuted}" />
-                                                        <Ellipse Width="3" Height="3" Margin="0,1.5" Fill="{DynamicResource Brush.TextMuted}" />
-                                                    </StackPanel>
-                                                </Border>
-                                                <!-- 双击图标打开文件夹；拖动图标区域同样移动整张磁贴 -->
-                                                <Border x:Name="FolderIcon" DockPanel.Dock="Left" Width="28" Height="28" CornerRadius="8" VerticalAlignment="Center"
-                                                        local:FloatingTile.BlocksHeaderReset="True"
-                                                        Background="{DynamicResource Brush.Hero.Accent}" PreviewMouseLeftButtonDown="OnOpenFolder"
-                                                        ToolTip="{Binding FolderHint}" AutomationProperties.Name="{loc:T Work.0177}" AutomationProperties.HelpText="{Binding FolderHint}">
-                                                    <controls:HubIcon Kind="Folder" Width="15" Height="15" Foreground="{DynamicResource Brush.OnHero}" />
-                                                </Border>
-                                                <!-- 更换文件夹：只留图标；可用时悬停说明更换的后果，锁定时说明原因（禁用也显示提示） -->
-                                                <Button x:Name="HideWorkspaceTileButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="30"
-                                                        VerticalAlignment="Center" Click="OnHideWorkspaceTile" ToolTip="{loc:T Work.0178}" AutomationProperties.Name="{loc:T Work.0178}">
-                                                    <controls:HubIcon Kind="Close" Width="12" Height="12" />
-                                                </Button>
-                                                <Button x:Name="ChooseFolderButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30"
-                                                        Margin="6,0,0,0" VerticalAlignment="Center" Click="OnChooseFolder"
-                                                        DataContext="{Binding DataContext.SelectedGroup.WorkspaceSessions, ElementName=Root}"
-                                                        ToolTip="{loc:Fallback Path=ChangeFolderHint, FallbackKey=Work.0179}" ToolTipService.ShowOnDisabled="True"
-                                                        AutomationProperties.Name="{loc:T Work.0180}"
-                                                        AutomationProperties.HelpText="{Binding ChangeFolderHint}"
-                                                        IsEnabled="{Binding CanChangeFolder, FallbackValue=False}">
-                                                    <controls:HubIcon Kind="Edit" Width="14" Height="14" />
-                                                </Button>
-                                                <!-- 目录名：平时单行、右端淡出；确实溢出时鼠标悬停或键盘聚焦才横向滚动，离开复位；拖动可直接移动整张磁贴，双击或回车打开文件夹 -->
-                                                <controls:MarqueeText x:Name="FolderNameMarquee" Margin="10,0,0,0" VerticalAlignment="Center">
-                                                    <TextBox x:Name="FolderNameText" Text="{loc:Fallback Value={Binding DataContext.SelectedGroup.FolderDisplayPath, ElementName=Root, Mode=OneWay}, NullKey=Shell.0041, FallbackKey=Shell.0041}"
-                                                             Style="{StaticResource FolderCardText}" Cursor="SizeAll" FontSize="13.5" FontWeight="SemiBold" TextWrapping="NoWrap"
-                                                             Foreground="{DynamicResource Brush.Text}" PreviewMouseDoubleClick="OnOpenFolder" AutomationProperties.Name="{loc:T Work.0181}"
-                                                             AutomationProperties.HelpText="{Binding DataContext.SelectedGroup.FolderDisplayPath, ElementName=Root}"
-                                                             Tag="{Binding DataContext.SelectedGroup, ElementName=Root}" ToolTipService.InitialShowDelay="400">
-                                                        <!-- 提示不在视觉树里：经 PlacementTarget.Tag 取当前会话，显示完整路径 -->
-                                                        <TextBox.ToolTip>
-                                                            <ToolTip x:Name="FolderTip" MaxWidth="420" DataContext="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource Self}}">
-                                                                <StackPanel>
-                                                                    <TextBlock x:Name="FolderPathText" Text="{loc:Fallback Path=FolderDisplayPath, NullKey=Shell.0041}"
-                                                                               FontFamily="{StaticResource Font.Code}" FontSize="11.5" TextWrapping="Wrap" />
-                                                                    <TextBlock x:Name="FolderTipStatusText" Text="{Binding WorkspaceSessions.FolderWorkspaceStatusText}"
-                                                                               FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}"
-                                                                               Visibility="{Binding WorkspaceSessions.FolderWorkspaceStatusText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                                                                    <TextBlock Text="{loc:T Work.0182}" FontSize="11" Margin="0,6,0,0" Opacity="0.75" />
-                                                                </StackPanel>
-                                                            </ToolTip>
-                                                        </TextBox.ToolTip>
-                                                        <TextBox.InputBindings>
-                                                            <KeyBinding Key="Enter" Command="{Binding OpenFolderCommand}" />
-                                                        </TextBox.InputBindings>
-                                                    </TextBox>
-                                                </controls:MarqueeText>
-                                            </DockPanel>
-                                            <!-- 只在需要处理时出现的行：待确认/切换失败/不一致 / 远端浏览受限 / 提交中 / 错误 -->
-                                            <StackPanel DataContext="{Binding DataContext.SelectedGroup.WorkspaceSessions, ElementName=Root}"
-                                                        Visibility="{Binding DataContext.SelectedGroup.WorkspaceSessions, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-                                                <TextBox x:Name="FolderWorkspaceStatusText" Text="{Binding FolderWorkspaceStatusText, Mode=OneWay}" TextWrapping="Wrap" Margin="2,6,0,0"
-                                                         ToolTip="{Binding FolderWorkspaceStatusDetail}" behaviors:LiveRegion.IsLive="True"
-                                                         Visibility="{Binding FolderWorkspaceStatusText, Converter={StaticResource VisibleWhen}}">
-                                                    <TextBox.Style>
-                                                        <Style TargetType="TextBox" BasedOn="{StaticResource FolderCardText}">
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding FolderWorkspaceStatusTone}" Value="pending">
-                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                                                </DataTrigger>
-                                                                <DataTrigger Binding="{Binding FolderWorkspaceStatusTone}" Value="fail">
-                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBox.Style>
-                                                </TextBox>
-                                                <TextBox Text="{Binding BrowseNotice, Mode=OneWay}" TextWrapping="Wrap" Margin="2,6,0,0" Style="{StaticResource FolderCardText}"
-                                                         Visibility="{Binding BrowseNotice, Converter={StaticResource VisibleWhen}}" />
-                                                <TextBox Text="{loc:T Work.0183}" Style="{StaticResource FolderCardText}" Margin="2,6,0,0"
-                                                         Visibility="{Binding IsBusy, Converter={StaticResource VisibleWhen}}" />
-                                                <TextBox Text="{Binding Error, Mode=OneWay}" Style="{StaticResource FolderCardText}" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="2,6,0,0"
-                                                         behaviors:LiveRegion.IsLive="True" Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
-                                            </StackPanel>
-                                            <!-- 文件夹读不出来的原因仍写在卡里，并给“重新读取” -->
-                                            <DockPanel x:Name="FolderReadError" Margin="2,6,0,0" Visibility="{Binding TreeError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="6,-4,0,-4"
-                                                        ToolTip="{loc:T Work.0184}" AutomationProperties.Name="{loc:T Work.0184}" Command="{Binding RefreshTreeCommand}">
-                                                    <controls:HubIcon Kind="Refresh" Width="14" Height="14" />
-                                                </Button>
-                                                <TextBlock Text="{Binding TreeError}" FontSize="12.5" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
-                                                           behaviors:LiveRegion.IsLive="True" />
-                                            </DockPanel>
-                                        </StackPanel>
+                                        <DockPanel x:Name="FolderRow" Background="Transparent" Cursor="SizeAll" local:FloatingTile.IsDragSurface="True" VerticalAlignment="Center">
+                                            <!-- 拖动抓手：单指拖动移动磁贴，双击恢复默认位置 -->
+                                            <Border x:Name="WorkspaceDragGrip" DockPanel.Dock="Left" Width="12" Margin="0,0,4,0"
+                                                    Background="Transparent" Cursor="SizeAll" VerticalAlignment="Stretch"
+                                                    local:FloatingTile.IsDragHandle="True"
+                                                    ToolTip="{loc:T Work.0175}" AutomationProperties.Name="{loc:T Work.0176}">
+                                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False" Opacity="0.45">
+                                                    <Ellipse Width="3" Height="3" Margin="0,1.5" Fill="{DynamicResource Brush.TextMuted}" />
+                                                    <Ellipse Width="3" Height="3" Margin="0,1.5" Fill="{DynamicResource Brush.TextMuted}" />
+                                                    <Ellipse Width="3" Height="3" Margin="0,1.5" Fill="{DynamicResource Brush.TextMuted}" />
+                                                </StackPanel>
+                                            </Border>
+                                            <!-- 双击图标打开文件夹；拖动图标区域同样移动整张磁贴 -->
+                                            <Border x:Name="FolderIcon" DockPanel.Dock="Left" Width="28" Height="28" CornerRadius="8" VerticalAlignment="Center"
+                                                    local:FloatingTile.BlocksHeaderReset="True"
+                                                    Background="{DynamicResource Brush.Hero.Accent}" PreviewMouseLeftButtonDown="OnOpenFolder"
+                                                    ToolTip="{Binding FolderHint}" AutomationProperties.Name="{loc:T Work.0177}" AutomationProperties.HelpText="{Binding FolderHint}">
+                                                <controls:HubIcon Kind="Folder" Width="15" Height="15" Foreground="{DynamicResource Brush.OnHero}" />
+                                            </Border>
+                                            <!-- 紧跟文件夹图标后的加载/异常状态图标，完整状态、明细及重试说明收进 Tooltip，不再占第二行 -->
+                                            <Border x:Name="FolderStatusBadge" DockPanel.Dock="Left" Width="20" Height="20" CornerRadius="6" Margin="5,0,0,0"
+                                                    VerticalAlignment="Center" Background="Transparent" local:FloatingTile.BlocksHeaderReset="True"
+                                                    Tag="{Binding DataContext.SelectedGroup, ElementName=Root}"
+                                                    PreviewMouseLeftButtonDown="OnFolderStatusBadgeClick"
+                                                    AutomationProperties.Name="{loc:T Work.0177}"
+                                                    ToolTipService.InitialShowDelay="200">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Setter Property="Cursor" Value="Arrow" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.FolderWorkspaceStatusTone, ElementName=Root, FallbackValue=idle}" Value="pending">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.BrowseNotice, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding TreeError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                                <Setter Property="Cursor" Value="Hand" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.Error, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.FolderWorkspaceStatusTone, ElementName=Root, FallbackValue=idle}" Value="fail">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.IsBusy, ElementName=Root, FallbackValue=False}" Value="True">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding IsTreeLoading, FallbackValue=False}" Value="True">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <Border.ToolTip>
+                                                    <ToolTip x:Name="FolderStatusTip" MaxWidth="420" DataContext="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource Self}}">
+                                                        <StackPanel>
+                                                            <TextBlock x:Name="FolderStatusTipLoadingText" Text="{loc:T Work.WorkspaceLoadingTree}" FontSize="11.5"
+                                                                       Foreground="{DynamicResource Brush.AccentStrong}"
+                                                                       Visibility="{Binding Resources.IsTreeLoading, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock Text="{loc:T Work.0183}" FontSize="11.5"
+                                                                       Foreground="{DynamicResource Brush.AccentStrong}"
+                                                                       Visibility="{Binding WorkspaceSessions.IsBusy, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock x:Name="FolderStatusTipWorkspaceText" Text="{Binding WorkspaceSessions.FolderWorkspaceStatusText}"
+                                                                       FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                                       Visibility="{Binding WorkspaceSessions.FolderWorkspaceStatusText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding WorkspaceSessions.FolderWorkspaceStatusTone}" Value="fail">
+                                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                            <TextBlock x:Name="FolderStatusTipDetailText" Text="{Binding WorkspaceSessions.FolderWorkspaceStatusDetail}"
+                                                                       FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0" Opacity="0.85"
+                                                                       Visibility="{Binding WorkspaceSessions.FolderWorkspaceStatusDetail, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock x:Name="FolderStatusTipErrorText" Text="{Binding WorkspaceSessions.Error}" FontSize="11.5"
+                                                                       Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="0,3,0,0"
+                                                                       Visibility="{Binding WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock x:Name="FolderStatusTipBrowseNoticeText" Text="{Binding WorkspaceSessions.BrowseNotice}" FontSize="11"
+                                                                       TextWrapping="Wrap" Margin="0,3,0,0" Opacity="0.85"
+                                                                       Visibility="{Binding WorkspaceSessions.BrowseNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock x:Name="FolderStatusTipTreeErrorText" Text="{Binding Resources.TreeError}" FontSize="11.5"
+                                                                       Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="0,3,0,0"
+                                                                       Visibility="{Binding Resources.TreeError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock x:Name="FolderStatusTipRetryText" Text="{loc:T Work.WorkspaceErrorRetryHint}" FontSize="11"
+                                                                       Margin="0,4,0,0" Opacity="0.75"
+                                                                       Visibility="{Binding Resources.TreeError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                        </StackPanel>
+                                                    </ToolTip>
+                                                </Border.ToolTip>
+                                                <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <controls:HubIcon x:Name="FolderLoadingIcon" Kind="Refresh" Width="13" Height="13" behaviors:WorkMotion.Spin="True">
+                                                        <controls:HubIcon.Style>
+                                                            <Style TargetType="controls:HubIcon">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.FolderWorkspaceStatusTone, ElementName=Root, FallbackValue=idle}" Value="pending">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.BrowseNotice, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
+                                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding TreeError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
+                                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.Error, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
+                                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.FolderWorkspaceStatusTone, ElementName=Root, FallbackValue=idle}" Value="fail">
+                                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.IsBusy, ElementName=Root, FallbackValue=False}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsTreeLoading, FallbackValue=False}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </controls:HubIcon.Style>
+                                                    </controls:HubIcon>
+                                                    <controls:HubIcon x:Name="FolderWarningIcon" Kind="Warning" Width="13" Height="13">
+                                                        <controls:HubIcon.Style>
+                                                            <Style TargetType="controls:HubIcon">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.BrowseNotice, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding TreeError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.Error, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.FolderWorkspaceStatusTone, ElementName=Root, FallbackValue=idle}" Value="fail">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding DataContext.SelectedGroup.WorkspaceSessions.IsBusy, ElementName=Root, FallbackValue=False}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsTreeLoading, FallbackValue=False}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </controls:HubIcon.Style>
+                                                    </controls:HubIcon>
+                                                </Grid>
+                                            </Border>
+                                            <!-- 更换文件夹：只留图标；可用时悬停说明更换的后果，锁定时说明原因（禁用也显示提示） -->
+                                            <Button x:Name="HideWorkspaceTileButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="30"
+                                                    VerticalAlignment="Center" Click="OnHideWorkspaceTile" ToolTip="{loc:T Work.0178}" AutomationProperties.Name="{loc:T Work.0178}">
+                                                <controls:HubIcon Kind="Close" Width="12" Height="12" />
+                                            </Button>
+                                            <Button x:Name="ChooseFolderButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30"
+                                                    Margin="6,0,0,0" VerticalAlignment="Center" Click="OnChooseFolder"
+                                                    DataContext="{Binding DataContext.SelectedGroup.WorkspaceSessions, ElementName=Root}"
+                                                    ToolTip="{loc:Fallback Path=ChangeFolderHint, FallbackKey=Work.0179}" ToolTipService.ShowOnDisabled="True"
+                                                    AutomationProperties.Name="{loc:T Work.0180}"
+                                                    AutomationProperties.HelpText="{Binding ChangeFolderHint}"
+                                                    IsEnabled="{Binding CanChangeFolder, FallbackValue=False}">
+                                                <controls:HubIcon Kind="Edit" Width="14" Height="14" />
+                                            </Button>
+                                            <!-- 完整目录名：允许换行展示完整路径，不裁剪/跑马灯；拖动可移动整张磁贴，双击或回车打开文件夹 -->
+                                            <TextBox x:Name="FolderNameText" Text="{loc:Fallback Value={Binding DataContext.SelectedGroup.FolderDisplayPath, ElementName=Root, Mode=OneWay}, NullKey=Shell.0041, FallbackKey=Shell.0041}"
+                                                     Style="{StaticResource FolderCardText}" Cursor="SizeAll" FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap"
+                                                     Margin="8,0,4,0" VerticalAlignment="Center"
+                                                     Foreground="{DynamicResource Brush.Text}" PreviewMouseDoubleClick="OnOpenFolder" AutomationProperties.Name="{loc:T Work.0181}"
+                                                     AutomationProperties.HelpText="{Binding DataContext.SelectedGroup.FolderDisplayPath, ElementName=Root}"
+                                                     Tag="{Binding DataContext.SelectedGroup, ElementName=Root}" ToolTipService.InitialShowDelay="400">
+                                                <!-- 提示不在视觉树里：经 PlacementTarget.Tag 取当前会话，显示完整路径与原状态提示 -->
+                                                <TextBox.ToolTip>
+                                                    <ToolTip x:Name="FolderTip" MaxWidth="420" DataContext="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource Self}}">
+                                                        <StackPanel>
+                                                            <TextBlock x:Name="FolderPathText" Text="{loc:Fallback Path=FolderDisplayPath, NullKey=Shell.0041}"
+                                                                       FontFamily="{StaticResource Font.Code}" FontSize="11.5" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{loc:T Work.WorkspaceLoadingTree}" FontSize="11" Margin="0,4,0,0"
+                                                                       Foreground="{DynamicResource Brush.AccentStrong}"
+                                                                       Visibility="{Binding Resources.IsTreeLoading, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock Text="{loc:T Work.0183}" FontSize="11" Margin="0,4,0,0"
+                                                                       Foreground="{DynamicResource Brush.AccentStrong}"
+                                                                       Visibility="{Binding WorkspaceSessions.IsBusy, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock x:Name="FolderTipStatusText" Text="{Binding WorkspaceSessions.FolderWorkspaceStatusText}"
+                                                                       FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}"
+                                                                       Visibility="{Binding WorkspaceSessions.FolderWorkspaceStatusText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock x:Name="FolderTipDetailText" Text="{Binding WorkspaceSessions.FolderWorkspaceStatusDetail}"
+                                                                       FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" Opacity="0.85"
+                                                                       Visibility="{Binding WorkspaceSessions.FolderWorkspaceStatusDetail, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock x:Name="FolderTipErrorText" Text="{Binding WorkspaceSessions.Error}"
+                                                                       FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}"
+                                                                       Visibility="{Binding WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock x:Name="FolderTipBrowseNoticeText" Text="{Binding WorkspaceSessions.BrowseNotice}"
+                                                                       FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" Opacity="0.85"
+                                                                       Visibility="{Binding WorkspaceSessions.BrowseNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock x:Name="FolderTipTreeErrorText" Text="{Binding Resources.TreeError}"
+                                                                       FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}"
+                                                                       Visibility="{Binding Resources.TreeError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                                            <TextBlock Text="{loc:T Work.0182}" FontSize="11" Margin="0,6,0,0" Opacity="0.75" />
+                                                        </StackPanel>
+                                                    </ToolTip>
+                                                </TextBox.ToolTip>
+                                                <TextBox.InputBindings>
+                                                    <KeyBinding Key="Enter" Command="{Binding OpenFolderCommand}" />
+                                                </TextBox.InputBindings>
+                                            </TextBox>
+                                        </DockPanel>
                                     </Border>
                                 </Grid>
 

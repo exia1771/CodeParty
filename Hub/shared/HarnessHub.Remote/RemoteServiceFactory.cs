@@ -378,6 +378,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         request.Headers.Add(DesktopProtocol.KeyVaultHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.KeyVaultWebsiteAccountsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.KeyVaultDeviceBindingsHeader, DesktopProtocol.Version);
+        request.Headers.Add(DesktopProtocol.FriendDefaultConnectorHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.UpdatesHeader, DesktopProtocol.UpdatesVersion);
         request.Headers.Add(DesktopProtocol.SessionHeader, sessionId.ToString());
         if (current.ClientId is { } clientId) request.Headers.Add(DesktopProtocol.ClientIdHeader, clientId.ToString());

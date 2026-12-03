@@ -198,6 +198,11 @@ public sealed record UpdateAgentCommand
     /// <summary>Omit to keep; false stops accepting receivers.thoughts for this friend (stored ones stay until cleared).</summary>
     [JsonPropertyName("show_thoughts")]
     public bool? ShowThoughts { get; init; }
+
+    /// <summary>Omit to keep the friend's default receiver; <see cref="Guid.Empty"/> clears it.</summary>
+    [JsonPropertyName("default_connector_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? DefaultConnectorId { get; init; }
 }
 
 public sealed record CreateConnectorCommand
@@ -350,6 +355,11 @@ public sealed record AgentAdminView
     /// <summary>The friend's 显示思考过程 switch (default on).</summary>
     [JsonPropertyName("show_thoughts")]
     public bool ShowThoughts { get; init; } = true;
+
+    /// <summary>The friend's default receiver connector id, when configured.</summary>
+    [JsonPropertyName("default_connector_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? DefaultConnectorId { get; init; }
 }
 
 public sealed record ConnectorView
