@@ -16,6 +16,7 @@ namespace HarnessHub.Client.Views.Settings;
 public partial class AllSettingsWindow : Window
 {
     private readonly Action<Window> applyTitleBar;
+    private readonly MainWindowViewModel viewModel;
     private readonly Dictionary<RoleEditorViewModel, RoleEditWindow> roleWindows = [];
     private readonly Dictionary<SharedMcpEditorViewModel, SharedMcpEditWindow> mcpWindows = [];
     private readonly Dictionary<SharedSkillEditorViewModel, SharedSkillEditWindow> sharedSkillWindows = [];
@@ -29,6 +30,7 @@ public partial class AllSettingsWindow : Window
         InitializeComponent();
         AppLocalization.Current.SyncWindowLanguage(this);
         this.applyTitleBar = applyTitleBar;
+        this.viewModel = viewModel;
         DataContext = viewModel;
         SizeChanged += (_, _) => ApplyResponsiveLayout();
         PreviewKeyDown += (_, e) =>
@@ -303,5 +305,43 @@ public partial class AllSettingsWindow : Window
         NavColumn.Width = new GridLength(narrow ? 156 : 206);
         NavRail.Padding = narrow ? new Thickness(8, 8, 8, 12) : new Thickness(12, 10, 12, 14);
         ContentScroll.Padding = narrow ? new Thickness(18, 8, 18, 16) : new Thickness(28, 10, 28, 22);
+    }
+
+    /// <summary>File drops are only meaningful on the unified Skill page; other pages keep normal drag behavior.</summary>
+    private bool IsSkillDropPage => viewModel.AllSettings.IsSkillsCategory &&
+        viewModel.AllSettings.Extensions.SupportsUnifiedExtensions;
+
+    private bool AcceptsSkillDrop(DragEventArgs args) =>
+        IsSkillDropPage && args.Data.GetDataPresent(DataFormats.FileDrop);
+
+    internal bool ImportSkillDrop(IReadOnlyList<string> paths) =>
+        IsSkillDropPage && viewModel.AllSettings.Extensions.ImportDroppedSkill(paths);
+
+    private void OnContentDragEnterOrOver(object sender, DragEventArgs args)
+    {
+        if (AcceptsSkillDrop(args))
+        {
+            args.Effects = DragDropEffects.Copy;
+            SkillDropHint.Visibility = Visibility.Visible;
+            args.Handled = true;
+            return;
+        }
+
+        SkillDropHint.Visibility = Visibility.Collapsed;
+        // Reject file drops outside the Skill page, but leave text drags inside settings fields alone.
+        if (!args.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        args.Effects = DragDropEffects.None;
+        args.Handled = true;
+    }
+
+    private void OnContentDragLeave(object sender, DragEventArgs args) =>
+        SkillDropHint.Visibility = Visibility.Collapsed;
+
+    private void OnContentDrop(object sender, DragEventArgs args)
+    {
+        SkillDropHint.Visibility = Visibility.Collapsed;
+        if (!AcceptsSkillDrop(args)) return;
+        args.Handled = true;
+        if (args.Data.GetData(DataFormats.FileDrop) is string[] paths) ImportSkillDrop(paths);
     }
 }

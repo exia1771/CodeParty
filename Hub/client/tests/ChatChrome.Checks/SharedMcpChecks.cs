@@ -78,8 +78,9 @@ internal static class SharedMcpChecks
         CheckEditorRoundTrips();
         CheckMappingRowsUi(screenshots);
         CheckSkillArchiveImport();
+        CheckSkillDropImport(screenshots);
         CheckSkillPreviewWheel(screenshots);
-        Console.WriteLine("PASS: shared MCP native CRUD/UIA, HTTP/env references, stdio draft retry/CAS, cross-receiver identity, explicit delete, conflict draft retention, empty/form/JSON round-trips, row editing/removal, unified Skill import/edit/enable, archive imports with traversal rejection and preview wheel containment");
+        Console.WriteLine("PASS: shared MCP native CRUD/UIA, HTTP/env references, stdio draft retry/CAS, cross-receiver identity, explicit delete, conflict draft retention, empty/form/JSON round-trips, row editing/removal, unified Skill import/edit/enable, archive imports with traversal rejection, dropped folder/archive bundles, file-only SKILL.md drafts without sibling resources or overwriting open drafts, and preview wheel containment");
     }
     private static void CheckUnifiedCatalog(string? screenshots)
     {
@@ -171,13 +172,16 @@ internal static class SharedMcpChecks
     {
         using var f = new Fixture();
         var editor = new SharedMcpEditorViewModel(f.Gateway, f.Team, null, _ => { });
-        Assert(editor.IsFormMode && editor.HeaderRows.Count == 0 && editor.EnvRows.Count == 0, "new shared MCP form is not empty");
+        Assert(editor.IsFormMode && editor.HeaderRows.Count == 1 && editor.EnvRows.Count == 1
+            && editor.HeaderRows[0] is { Key: "", Value: "" } && editor.EnvRows[0] is { Key: "", Value: "" },
+            "new shared MCP form does not start with one editable mapping row per section");
         editor.SwitchToJsonCommand.Execute(null);
         Assert(editor.IsJsonMode && !editor.HasJsonError, "blank shared MCP form did not switch to JSON");
         var blankJson = editor.JsonText;
         editor.SwitchToFormCommand.Execute(null);
-        Assert(editor.IsFormMode && editor.Error is null && editor.Name.Length == 0 && editor.HeaderRows.Count == 0,
-            "blank shared MCP JSON did not return to the empty form");
+        Assert(editor.IsFormMode && editor.Error is null && editor.Name.Length == 0
+            && editor.HeaderRows.Count == 1 && editor.HeaderRows[0] is { Key: "", Value: "" },
+            "blank shared MCP JSON did not return to one placeholder row");
         editor.SwitchToJsonCommand.Execute(null);
         Assert(editor.JsonText == blankJson, "blank shared MCP form changed after a JSON round-trip");
         editor.SwitchToFormCommand.Execute(null);
@@ -199,7 +203,8 @@ internal static class SharedMcpChecks
         Assert(editor.IsFormMode && editor.HeaderRows.Count == 1 && editor.HeaderRows[0].Key == "X-Workspace",
             "a populated header row was lost on the way back");
         editor.RemoveHeaderCommand.Execute(editor.HeaderRows[0]);
-        Assert(editor.HeaderRows.Count == 0, "header row delete did not update the draft");
+        Assert(editor.HeaderRows.Count == 1 && editor.HeaderRows[0] is { Key: "", Value: "" },
+            "deleting the last header row did not leave a placeholder row");
         editor.SwitchToJsonCommand.Execute(null);
         Assert(!editor.JsonText.Contains("headers_env", StringComparison.Ordinal), "deleted header row remained in JSON");
         editor.SwitchToFormCommand.Execute(null);
@@ -228,14 +233,14 @@ internal static class SharedMcpChecks
         editor.AddHeaderCommand.Execute(null);
         editor.HeaderRows[^1].Key = "X-Only";
         editor.SwitchToJsonCommand.Execute(null);
-        Assert(editor.IsFormMode && editor.Error is not null && editor.HeaderRows.Count == 1,
+        Assert(editor.IsFormMode && editor.Error is not null && editor.HeaderRows.Count == 2,
             "partly filled header row was silently accepted");
 
         var blankStdio = new SharedMcpEditorViewModel(f.Gateway, f.Team, null, _ => { }) { IsStdio = true };
         blankStdio.SwitchToJsonCommand.Execute(null);
         blankStdio.SwitchToFormCommand.Execute(null);
-        Assert(blankStdio.IsFormMode && blankStdio.Error is null && blankStdio.EnvRows.Count == 0,
-            "blank stdio form did not round-trip through JSON");
+        Assert(blankStdio.IsFormMode && blankStdio.Error is null && blankStdio.EnvRows.Count == 1
+            && blankStdio.EnvRows[0] is { Key: "", Value: "" }, "blank stdio form did not round-trip through JSON");
 
         var stdio = new SharedMcpEditorViewModel(f.Gateway, f.Team, null, _ => { }) { Name = "合成 stdio", IsStdio = true };
         stdio.AddEnvCommand.Execute(null);
@@ -258,21 +263,27 @@ internal static class SharedMcpChecks
         { Name = "合成 UI MCP", Url = "https://synthetic.example.test/mcp" };
         var window = new SharedMcpEditWindow(editor) { ShowActivated = false, ShowInTaskbar = false };
         window.Show(); Drain(); window.UpdateLayout();
-        ((ToggleButton)window.FindName("HttpHeadersToggle")).IsChecked = true;
-        Drain(); window.UpdateLayout();
-        var addHeader = (Button)window.FindName("AddHeaderButton");
-        Click(addHeader);
-        Click(addHeader);
-        Assert(editor.HeaderRows.Count == 2, "add-header button did not add both rows");
         var list = (ItemsControl)window.FindName("HeaderRowsList");
-        window.UpdateLayout();
+        Assert(list.IsVisible && editor.HeaderRows.Count == 1, "header mapping row is not directly visible");
         var boxes = Descendants<TextBox>(list).ToArray();
+        Assert(boxes.Length == 2, "default header row did not expose key and value fields");
+        Assert(Descendants<TextBlock>(list).Any(text => text.Text == "请求头名" && text.IsVisible)
+            && Descendants<TextBlock>(list).Any(text => text.Text == "接收端变量名" && text.IsVisible),
+            "header placeholders are not shown inside the empty fields");
+        var addHeader = (Button)window.FindName("AddHeaderButton");
+        Assert(new ButtonAutomationPeer(addHeader).GetName() == "添加请求头" && addHeader.ToolTip is string,
+            "add-header icon lost its tooltip or accessible name");
+        Click(addHeader);
+        Assert(editor.HeaderRows.Count == 2, "add-header icon did not add a row");
+        window.UpdateLayout();
+        boxes = Descendants<TextBox>(list).ToArray();
         Assert(boxes.Length == 4, "header rows did not expose two key/value pairs");
-        boxes[0].Text = "X-First"; boxes[1].Text = "SYNTHETIC_FIRST";
-        boxes[2].Text = "X-Second"; boxes[3].Text = "SYNTHETIC_SECOND"; Drain();
-        Assert(editor.HeaderRows[0] is { Key: "X-First", Value: "SYNTHETIC_FIRST" }
-            && editor.HeaderRows[1] is { Key: "X-Second", Value: "SYNTHETIC_SECOND" },
+        boxes[2].Text = "X-First"; boxes[3].Text = "SYNTHETIC_FIRST"; Drain();
+        Assert(editor.HeaderRows[1] is { Key: "X-First", Value: "SYNTHETIC_FIRST" },
             "row text boxes are not bound to the draft");
+        var removeButton = Descendants<Button>(list).Last();
+        Assert(new ButtonAutomationPeer(removeButton).GetName() == "删除这一项" && removeButton.ToolTip is string,
+            "delete-row icon lost its tooltip or accessible name");
         var form = (ScrollViewer)window.FindName("McpFormScroll");
         form.ScrollToVerticalOffset(form.ScrollableHeight);
         Drain(); window.UpdateLayout();
@@ -280,6 +291,9 @@ internal static class SharedMcpChecks
 
         editor.SwitchToJsonCommand.Execute(null); Drain(); window.UpdateLayout();
         Assert(((TextBox)window.FindName("JsonBox")).IsVisible && !form.IsVisible, "JSON mode did not replace the form");
+        using (var document = JsonDocument.Parse(editor.JsonText))
+            Assert(document.RootElement.GetProperty("mcp").GetProperty("headers_env").EnumerateObject().Count() == 1,
+                "placeholder row was written into JSON");
         editor.JsonText = "{";
         editor.SwitchToFormCommand.Execute(null); Drain(); window.UpdateLayout();
         var errorBlock = (TextBlock)window.FindName("JsonErrorBlock");
@@ -288,21 +302,27 @@ internal static class SharedMcpChecks
         editor.JsonText = "{\"display_name\":\"x\",\"mcp\":{\"transport\":\"http\",\"url\":\"https://synthetic.example.test/mcp\",\"headers_env\":{\"X-First\":\"SYNTHETIC_FIRST\",\"X-Second\":\"SYNTHETIC_SECOND\"}}}";
         editor.SwitchToFormCommand.Execute(null); Drain(); window.UpdateLayout();
         Assert(form.IsVisible && editor.HeaderRows.Count == 2, "form mode did not return with both rows");
-        var remove = Descendants<Button>((ItemsControl)window.FindName("HeaderRowsList")).First();
-        Click(remove);
+        removeButton = Descendants<Button>((ItemsControl)window.FindName("HeaderRowsList")).First();
+        Click(removeButton);
         Assert(editor.HeaderRows.Count == 1 && editor.HeaderRows[0].Key == "X-Second",
             "row delete button removed the wrong row");
+        window.UpdateLayout();
+        Click(Descendants<Button>((ItemsControl)window.FindName("HeaderRowsList")).First());
+        Assert(editor.HeaderRows.Count == 1 && editor.HeaderRows[0] is { Key: "", Value: "" },
+            "deleting the last row did not restore the default editable row");
 
         editor.IsStdio = true;
-        ((ToggleButton)window.FindName("StdioEnvToggle")).IsChecked = true;
         Drain(); window.UpdateLayout();
-        Click((Button)window.FindName("AddEnvButton"));
         var envList = (ItemsControl)window.FindName("EnvRowsList");
-        window.UpdateLayout();
+        Assert(envList.IsVisible && editor.EnvRows.Count == 1, "environment mapping row is not directly visible");
         var envBoxes = Descendants<TextBox>(envList).ToArray();
-        Assert(envBoxes.Length == 2, "environment row did not expose key and value fields");
-        envBoxes[0].Text = "MCP_UI"; envBoxes[1].Text = "SYNTHETIC_MCP"; Drain();
-        Assert(editor.EnvRows[0] is { Key: "MCP_UI", Value: "SYNTHETIC_MCP" },
+        Assert(envBoxes.Length == 2, "default environment row did not expose key and value fields");
+        Click((Button)window.FindName("AddEnvButton"));
+        window.UpdateLayout();
+        envBoxes = Descendants<TextBox>(envList).ToArray();
+        Assert(envBoxes.Length == 4, "add-environment icon did not add a row");
+        envBoxes[2].Text = "MCP_UI"; envBoxes[3].Text = "SYNTHETIC_MCP"; Drain();
+        Assert(editor.EnvRows[1] is { Key: "MCP_UI", Value: "SYNTHETIC_MCP" },
             "environment row text boxes are not bound to the draft");
         form.ScrollToVerticalOffset(form.ScrollableHeight);
         Drain(); window.UpdateLayout();
@@ -409,6 +429,113 @@ internal static class SharedMcpChecks
         finally
         {
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static void CheckSkillDropImport(string? screenshots)
+    {
+        using var f = new Fixture();
+        f.Main.AllSettings.Category = SettingsCategory.Skills;
+        var window = new AllSettingsWindow(f.Main, _ => { }) { ShowActivated = false, ShowInTaskbar = false };
+        var root = Path.Combine(Path.GetTempPath(), "HarnessHub-skill-drop-" + Guid.NewGuid().ToString("N"));
+        var folder = Path.Combine(root, "dropped-skill");
+        var markdownFolder = Path.Combine(root, "markdown-skill");
+        var zipPath = Path.Combine(root, "synthetic-drop.zip");
+        Directory.CreateDirectory(Path.Combine(folder, "references"));
+        Directory.CreateDirectory(Path.Combine(markdownFolder, "references"));
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, "SKILL.md"), "# Dropped skill\n");
+            File.WriteAllText(Path.Combine(folder, "references", "note.md"), "resource");
+            File.WriteAllText(Path.Combine(markdownFolder, "SKILL.md"), "# Markdown drop 合成\n");
+            File.WriteAllText(Path.Combine(markdownFolder, "sibling.md"), "unselected sibling");
+            File.WriteAllText(Path.Combine(markdownFolder, "references", "unused.md"), "unselected resource");
+            using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                AddZipEntry(archive, "archived-skill/SKILL.md", "# Archived drop\n");
+                AddZipEntry(archive, "archived-skill/data.txt", "archive resource");
+            }
+            var unsupported = Path.Combine(root, "notes.txt");
+            File.WriteAllText(unsupported, "not a skill");
+
+            window.Show();
+            Until(() => f.Model.TeamId == f.Team && !f.Model.IsLoading);
+            Save(window, screenshots, "skill-drop-empty.png");
+            var dropHint = (Border)window.FindName("SkillDropHint");
+            dropHint.Visibility = Visibility.Visible;
+            window.UpdateLayout();
+            Save(window, screenshots, "skill-drop-overlay.png");
+            dropHint.Visibility = Visibility.Collapsed;
+
+            // An open "new skill" draft must survive a drop; the drop opens its own prefilled draft.
+            f.Model.NewSkillCommand.Execute(null);
+            var draftWindow = window.OwnedWindows.OfType<SharedSkillEditWindow>().Single();
+            var draft = (SharedSkillEditorViewModel)draftWindow.DataContext;
+            draft.DisplayName = "正在编辑的草稿";
+            draft.SkillMarkdown = "draft body";
+
+            Assert(window.ImportSkillDrop([folder]), "folder drop did not open the import editor");
+            var folderWindow = window.OwnedWindows.OfType<SharedSkillEditWindow>().Single(candidate => candidate != draftWindow);
+            var folderEditor = (SharedSkillEditorViewModel)folderWindow.DataContext;
+            Assert(folderEditor.DisplayName == "dropped-skill" && folderEditor.SkillMarkdown.Contains("# Dropped skill", StringComparison.Ordinal)
+                && folderEditor.ExtraFiles.Single().Path == "references/note.md", "folder drop did not prefill content/resources");
+            Assert(folderEditor.Error is null && f.SkillRows.Count == 0, "folder drop saved or reported a false error");
+            Assert(draft.DisplayName == "正在编辑的草稿" && draft.SkillMarkdown == "draft body",
+                "folder drop overwrote the open draft");
+            Save(folderWindow, screenshots, "skill-drop-folder.png");
+            Click((Button)folderWindow.FindName("SaveSkillButton"));
+            Until(() => f.SkillRows.Count == 1 && !folderWindow.IsVisible && f.Model.SharedSkills.Count == 1);
+
+            // The list is no longer empty: the whole content region must still accept a drop.
+            var savedSkills = f.SkillRows.Count;
+            Assert(window.ImportSkillDrop([zipPath]), "archive drop did not open the import editor");
+            var zipWindow = window.OwnedWindows.OfType<SharedSkillEditWindow>().Single(candidate => candidate != draftWindow);
+            var zipEditor = (SharedSkillEditorViewModel)zipWindow.DataContext;
+            Assert(zipEditor.DisplayName == "archived-skill" && zipEditor.SkillMarkdown.Contains("# Archived drop", StringComparison.Ordinal)
+                && zipEditor.ExtraFiles.Single().Path == "data.txt", "archive drop did not prefill content/resources");
+            Assert(zipEditor.Error is null && f.SkillRows.Count == savedSkills, "archive drop saved or reported a false error");
+            zipWindow.Close();
+
+            Assert(window.ImportSkillDrop([Path.Combine(markdownFolder, "SKILL.md")]), "SKILL.md drop did not open the import editor");
+            var markdownWindow = window.OwnedWindows.OfType<SharedSkillEditWindow>().Single(candidate => candidate != draftWindow);
+            var markdownEditor = (SharedSkillEditorViewModel)markdownWindow.DataContext;
+            Assert(markdownEditor.DisplayName == "markdown-skill" && markdownEditor.SkillMarkdown == "# Markdown drop 合成\n",
+                "SKILL.md drop did not prefill the selected file content");
+            Assert(markdownEditor.ExtraFiles.Count == 0 && markdownEditor.Error is null,
+                "SKILL.md drop included unselected sibling files");
+            markdownWindow.Close();
+
+            var largeFolder = Path.Combine(root, "large-skill");
+            Directory.CreateDirectory(largeFolder);
+            var largeFile = Path.Combine(largeFolder, "SKILL.md");
+            using (var stream = File.Create(largeFile)) stream.SetLength(SharedSkillEditorViewModel.MaxTotalBytes + 1);
+            var beforeLarge = window.OwnedWindows.OfType<SharedSkillEditWindow>().Count();
+            Assert(!window.ImportSkillDrop([largeFile]) && f.Model.SkillImportError?.Contains('4') == true,
+                "oversized SKILL.md was accepted");
+            Assert(window.OwnedWindows.OfType<SharedSkillEditWindow>().Count() == beforeLarge, "oversized SKILL.md opened an editor");
+            f.Model.DismissSkillImportErrorCommand.Execute(null);
+
+            var owned = window.OwnedWindows.OfType<SharedSkillEditWindow>().Count();
+            Assert(!window.ImportSkillDrop([unsupported]) && f.Model.HasSkillImportError, "unsupported drop was accepted");
+            Assert(window.OwnedWindows.OfType<SharedSkillEditWindow>().Count() == owned, "failed drop opened an editor");
+            window.UpdateLayout();
+            Assert(Descendants<TextBlock>(window).Any(text => text.Text == f.Model.SkillImportError && text.IsVisible),
+                "drop error is not visible in the Skill page");
+            f.Model.DismissSkillImportErrorCommand.Execute(null);
+            Assert(!f.Model.HasSkillImportError, "dismiss import error did not clear it");
+
+            Assert(!window.ImportSkillDrop([folder, zipPath]) && f.Model.SkillImportError?.Contains("一次") == true,
+                "multiple dropped items were accepted without a clear error");
+            Assert(draft.DisplayName == "正在编辑的草稿" && draft.SkillMarkdown == "draft body",
+                "a failed drop changed the open draft");
+            f.Model.DismissSkillImportErrorCommand.Execute(null);
+            draftWindow.Close();
+        }
+        finally
+        {
+            foreach (var owned in window.OwnedWindows.Cast<Window>().ToArray()) owned.Close();
+            window.Close();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
 

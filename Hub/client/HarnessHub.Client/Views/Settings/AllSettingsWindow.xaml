@@ -268,6 +268,9 @@
 
             <!-- 右侧内容区：白底为主（与主聊天阅读区对齐，无多余外层叠卡）；不显示页面大标题 -->
             <Border Grid.Column="1" Background="{DynamicResource Brush.Surface.ReadingSolid}">
+                <Grid x:Name="ContentHost" AllowDrop="True"
+                      PreviewDragEnter="OnContentDragEnterOrOver" PreviewDragOver="OnContentDragEnterOrOver"
+                      PreviewDragLeave="OnContentDragLeave" PreviewDrop="OnContentDrop">
                 <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="28,10,28,22">
                     <Grid MaxWidth="640" HorizontalAlignment="Stretch">
                         <!-- 扩展 → MCP：团队共享 MCP 目录 -->
@@ -431,6 +434,16 @@
                                 </StackPanel>
                             </DockPanel>
                             <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
+                                    Visibility="{Binding HasSkillImportError, Converter={StaticResource VisibleWhen}}">
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="24" Height="24" FontSize="10"
+                                            Content="&#xE711;" Command="{Binding DismissSkillImportErrorCommand}" ToolTip="{loc:T Common.Close}"
+                                            ToolTipService.ShowsToolTipOnKeyboardFocus="True" AutomationProperties.Name="{loc:T Settings.0593}" />
+                                    <TextBlock Text="{Binding SkillImportError}" Style="{StaticResource FieldError}" Margin="2,0,10,0"
+                                               VerticalAlignment="Center" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True" />
+                                </DockPanel>
+                            </Border>
+                            <Border Style="{StaticResource Secondary.CalloutWarning}" Margin="0,0,0,12"
                                     Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}">
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right" Content="{loc:T Common.Close}" Command="{Binding DismissErrorCommand}" Style="{StaticResource GhostButton}" FontSize="12"
@@ -443,6 +456,8 @@
                                 <StackPanel>
                                     <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE8A5;" />
                                     <TextBlock Text="{loc:T Settings.0341}" Style="{StaticResource EmptyText}" />
+                                    <TextBlock Text="{loc:T Settings.0586}" Style="{StaticResource Text.Caption}" Margin="0,6,0,0"
+                                               TextWrapping="Wrap" HorizontalAlignment="Center" />
                                 </StackPanel>
                             </Border>
                             <Border Style="{StaticResource Secondary.SectionFlushPanel}" Visibility="{Binding SharedSkills.Count, Converter={StaticResource VisibleWhen}}">
@@ -1628,6 +1643,20 @@
 
                     </Grid>
                 </ScrollViewer>
+                <!-- 拖入文件时覆盖整个右侧内容区（含列表下方的空白），不改变未拖拽时的低密度布局。 -->
+                <Border x:Name="SkillDropHint" CornerRadius="0" IsHitTestVisible="False" Visibility="Collapsed"
+                        Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="2"
+                        AutomationProperties.Name="{loc:T Settings.0591}" behaviors:LiveRegion.IsLive="True">
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE8A5;" FontSize="26"
+                                   Foreground="{DynamicResource Brush.AccentStrong}" HorizontalAlignment="Center" />
+                        <TextBlock Text="{loc:T Settings.0591}" FontSize="14" FontWeight="SemiBold"
+                                   Margin="0,10,0,0" HorizontalAlignment="Center" />
+                        <TextBlock Text="{loc:T Settings.0592}" Style="{StaticResource Text.Caption}"
+                                   Margin="0,4,0,0" HorizontalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+                </Grid>
             </Border>
         </Grid>
     </Border>

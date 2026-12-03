@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
@@ -20,6 +21,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
     private long epoch;
     private long dataRevision;
     private string? error;
+    private string? skillImportError;
     private Guid? teamId;
     private DateTimeOffset? lastRefreshed;
     private bool hasRefreshed;
@@ -39,6 +41,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
         }, () => teamId is not null && !loading);
         AddSkillCommand = new RelayCommand(OpenSkillEditor, () => teamId is not null && !loading);
         DismissErrorCommand = new RelayCommand(() => Error = null);
+        DismissSkillImportErrorCommand = new RelayCommand(() => SkillImportError = null);
         ObserveLanguage(nameof(SkillPrimaryActionText), nameof(RefreshText), nameof(LastRefreshedText));
     }
 
@@ -53,6 +56,7 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
     public ICommand NewSkillCommand { get; }
     public ICommand AddSkillCommand { get; }
     public ICommand DismissErrorCommand { get; }
+    public ICommand DismissSkillImportErrorCommand { get; }
 
     public event Action<SharedMcpEditorViewModel>? EditorRequested;
     public event Action<SharedSkillEditorViewModel>? SharedSkillEditorRequested;
@@ -91,6 +95,20 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
         }
     }
     public bool HasError => Error is not null;
+
+    /// <summary>
+    /// A rejected file drop. Kept apart from catalog load errors so the list, empty state and
+    /// retry affordances stay available while the user corrects the dropped item.
+    /// </summary>
+    public string? SkillImportError
+    {
+        get => skillImportError;
+        private set
+        {
+            if (SetProperty(ref skillImportError, value)) OnPropertyChanged(nameof(HasSkillImportError));
+        }
+    }
+    public bool HasSkillImportError => SkillImportError is not null;
 
     public IReadOnlyList<ExtensionReferenceViewModel> EnabledReferences()
     {
@@ -279,31 +297,98 @@ public sealed class ExtensionCatalogViewModel : ObservableObject
     public void OpenSharedSkillEditor(SharedSkillItem? item)
     {
         if (teamId is not { } team) return;
+        SkillImportError = null;
         var editor = skillEditors.FirstOrDefault(candidate => candidate.TeamId == team && candidate.SkillId == item?.View.SkillId);
         if (editor is null)
         {
-            var saveStartedAt = 0L;
-            editor = new SharedSkillEditorViewModel(gateway, team, item?.View, value =>
-            {
-                if (teamId != value.TeamId) return;
-                var superseded = dataRevision != saveStartedAt;
-                if (loading) { epoch++; loading = false; }
-                if (!superseded)
-                {
-                    dataRevision++;
-                    var row = SharedSkills.FirstOrDefault(existing => existing.View.SkillId == value.SkillId);
-                    if (row is null) SharedSkills.Add(new SharedSkillItem(this, value)); else row.Update(value);
-                    CatalogChanged?.Invoke();
-                }
-                Changed();
-                if (superseded) _ = RefreshAsync();
-            });
-            editor.SaveStarted += () => saveStartedAt = dataRevision;
-            skillEditors.Add(editor);
-            var current = editor;
-            editor.WindowClosed += () => skillEditors.Remove(current);
+            editor = CreateSkillEditor(team, item?.View);
+            TrackSkillEditor(editor);
         }
         SharedSkillEditorRequested?.Invoke(editor);
+    }
+
+    /// <summary>
+    /// Imports one dropped folder, ZIP / tar.gz / tgz archive, or SKILL.md into a fresh
+    /// "New / Import Skill" draft. A dropped folder imports the full bundle; a dropped SKILL.md
+    /// imports only that file. The draft is never saved automatically, and an existing new-skill
+    /// draft is never reused, so a drop cannot overwrite what the user is editing.
+    /// </summary>
+    public bool ImportDroppedSkill(IReadOnlyList<string> paths)
+    {
+        SkillImportError = null;
+        if (paths.Count == 0) return false;
+        if (paths.Count > 1) { SkillImportError = Loc.T("Settings.0587"); return false; }
+        var path = paths[0];
+        string? folder = null, file = null, archive = null;
+        if (Directory.Exists(path))
+        {
+            folder = path;
+        }
+        else if (File.Exists(path))
+        {
+            if (string.Equals(Path.GetFileName(path), "SKILL.md", StringComparison.OrdinalIgnoreCase))
+                file = path;
+            else if (IsSkillArchive(path)) archive = path;
+            else { SkillImportError = Loc.T("Settings.0588"); return false; }
+        }
+        else
+        {
+            SkillImportError = Loc.T("Settings.0590");
+            return false;
+        }
+
+        if (teamId is not { } team)
+        {
+            SkillImportError = Loc.T("Settings.0589");
+            return false;
+        }
+
+        var editor = CreateSkillEditor(team, null);
+        if (folder is not null) editor.ImportDirectory(folder);
+        else if (file is not null) editor.ImportSkillFile(file);
+        else editor.ImportArchive(archive!);
+        if (editor.Error is { } message)
+        {
+            SkillImportError = message;
+            return false;
+        }
+
+        TrackSkillEditor(editor);
+        SharedSkillEditorRequested?.Invoke(editor);
+        return true;
+    }
+
+    private static bool IsSkillArchive(string path) =>
+        path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase);
+
+    private SharedSkillEditorViewModel CreateSkillEditor(Guid team, SharedSkillView? view)
+    {
+        var saveStartedAt = 0L;
+        var editor = new SharedSkillEditorViewModel(gateway, team, view, value =>
+        {
+            if (teamId != value.TeamId) return;
+            var superseded = dataRevision != saveStartedAt;
+            if (loading) { epoch++; loading = false; }
+            if (!superseded)
+            {
+                dataRevision++;
+                var row = SharedSkills.FirstOrDefault(existing => existing.View.SkillId == value.SkillId);
+                if (row is null) SharedSkills.Add(new SharedSkillItem(this, value)); else row.Update(value);
+                CatalogChanged?.Invoke();
+            }
+            Changed();
+            if (superseded) _ = RefreshAsync();
+        });
+        editor.SaveStarted += () => saveStartedAt = dataRevision;
+        return editor;
+    }
+
+    private void TrackSkillEditor(SharedSkillEditorViewModel editor)
+    {
+        skillEditors.Add(editor);
+        editor.WindowClosed += () => skillEditors.Remove(editor);
     }
 
     private void OpenSkillEditor()
