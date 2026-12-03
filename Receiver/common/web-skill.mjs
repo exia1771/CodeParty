@@ -15,6 +15,15 @@ export function builtinExtensionsEnabled(entries) {
   return entries?.builtin_extension_mentions === true || entries?.message_author_kind === true;
 }
 
+// Managed sessions fence every public output to the source event's action id
+// (`act:e<event-guid>:1..50`). Reserve the last index for the CLI publish so the
+// model's own replies in the same turn keep 1..49 and a retry reuses one key.
+export const CLI_PUBLISH_OUTPUT_INDEX = 50;
+const ACTION_ID = /^e[0-9a-f]{32}$/;
+export function cliPublishClientMessageId(actionId) {
+  return ACTION_ID.test(String(actionId ?? '')) ? `act:${actionId}:${CLI_PUBLISH_OUTPUT_INDEX}` : null;
+}
+
 export const WEB_CLI_ACTIONS = Object.freeze({
   publish: 'web.publish', receive: 'web.receive', draftOpen: 'web.draft.open', draftClose: 'web.draft.close',
 });
@@ -162,12 +171,12 @@ export function detectWebSkill(message) {
 }
 
 /** Write the per-request grant the local MCP process checks before executing a CLI action. */
-export async function writeWebSkillGrant({ paths, requestId, workspace, actions, eventId = null, sourceMessageId = null, ttlMs = GRANT_TTL_MS }) {
+export async function writeWebSkillGrant({ paths, requestId, workspace, actions, actionId = null, sourceMessageId = null, ttlMs = GRANT_TTL_MS }) {
   if (!paths || !requestId || !workspace || !Array.isArray(actions) || actions.length === 0) return null;
   await mkdir(paths.dir, { recursive: true, mode: 0o700 });
   const now = Date.now();
   const grant = { version: 1, request_id: requestId, workspace, actions: [...new Set(actions)],
-    event_id: eventId, source_message_id: sourceMessageId, created_at: new Date(now).toISOString(),
+    action_id: actionId, source_message_id: sourceMessageId, created_at: new Date(now).toISOString(),
     expires_at: now + Math.max(60_000, ttlMs) };
   await writeFile(paths.grantFile, JSON.stringify(grant), { mode: 0o600 });
   await chmod(paths.grantFile, 0o600).catch(() => {});
@@ -207,7 +216,8 @@ export async function webSkillDoneActions(paths, messageId) {
 }
 
 /** Short, per-turn prompt suffix. Normal chat never receives this block. */
-export function webSkillPromptBlock({ intent, paths, requestId, workspace, sourceMessageId = null }) {
+export function webSkillPromptBlock({ intent, paths, requestId, workspace, sourceMessageId = null,
+  actionId = null, replyActionId = actionId }) {
   if (!intent) return '';
   const lines = ['', '[本轮显式网页作品能力]'];
   if (intent.help) {
@@ -219,10 +229,20 @@ export function webSkillPromptBlock({ intent, paths, requestId, workspace, sourc
     lines.push(`用户明确要求：${labels}。先读取 ${WEB_SKILL_PATH}，只执行所需动作。`);
     if (!requestId || !workspace || !paths) {
       lines.push('本会话缺少当前请求或工作区绑定，CLI 不可用；保留原受控入口并如实说明，不要自行补造绑定。');
+    } else if (intent.actions.includes('web.publish') && !cliPublishClientMessageId(actionId)) {
+      lines.push('本会话缺少当前投递事件，无法派生发布输出键；保留原受控入口并如实说明，不要编造 act:/cli: 键。');
     } else {
       lines.push(`来源消息：${sourceMessageId ?? '(未提供)'}`);
       lines.push(`CLI 会话文件：${paths.sessionFile}`);
       lines.push(`命令形态：codeparty-receiver web <publish|receive|draft> --session "${paths.sessionFile}" ...`);
+      if (intent.actions.includes('web.publish')) {
+        lines.push(`发布输出键：act:${actionId}:${CLI_PUBLISH_OUTPUT_INDEX}（重试沿用）。`);
+        if (replyActionId === actionId) {
+          lines.push(`你的 messages_send 请用 act:${replyActionId}:1…${CLI_PUBLISH_OUTPUT_INDEX - 1}，不要占用 :${CLI_PUBLISH_OUTPUT_INDEX}。`);
+        } else {
+          lines.push(`你的 messages_send 仍沿用上文动作 act:${replyActionId} 的序号；CLI 使用另一个投递动作，不会撞号。`);
+        }
+      }
       lines.push('执行端会核对当前用户消息、请求、工作区和原生审批；不要自行声称已授权，不要把凭据写入命令或正文。');
     }
   }

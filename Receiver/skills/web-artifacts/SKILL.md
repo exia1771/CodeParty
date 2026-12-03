@@ -24,7 +24,7 @@ codeparty-receiver web publish \
 
 - `--dir` 是工作区内相对目录，`--entry` 是相对该目录的 HTML 入口。
 - 修订已有作品时加 `--artifact-id <UUID> --parent-revision <上一 revision>`。
-- 命令会生成稳定的 `client_message_id`；同一请求重试沿用同一键，只产生一份作品。
+- 命令由当前投递动作派生稳定的 `client_message_id`；同一请求重试沿用同一键，只产生一份作品。
 - 成功输出紧凑 JSON：`message_id`、`artifact_id`、`revision`、`parent_revision`、`file_count`、`total_bytes`、`client_message_id`。
 
 ## 接收网页作品
@@ -64,6 +64,7 @@ codeparty-receiver web draft close \
 ## 失败时
 
 - `CLI_NOT_AUTHORIZED` / `CLI_GRANT_EXPIRED`：本轮没有有效用户授权，不要重试或改走其他工具；说明需要用户明确请求。
+- `CLI_OUTPUT_IDENTITY_MISSING`：当前会话没有可用的投递动作，不能派生合法输出键；不要编造 `act:`/`cli:` 键，说明需要重新发起请求。
 - `CLI_WORKSPACE_MISMATCH` / `CLI_WORKSPACE_ROOT_REQUIRED`：切到当前会话工作区根目录后重试。
 - `CLI_SESSION_UNAVAILABLE`：当前 Receiver 会话未运行或已恢复；不要伪造会话文件。
 - `WEB_ARTIFACT_*` / `BROWSER_*`：按错误信息补齐参数或说明不可用；不要声称未完成的操作已完成。

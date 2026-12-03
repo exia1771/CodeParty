@@ -7,6 +7,7 @@ import { Connector } from '../connector.mjs';
 import { recordWebSkillDone, readWebSkillGrant, webCliPaths, writeWebSkillGrant } from '../web-skill.mjs';
 
 const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+const actionId = 'e00000000000040008000000000000008';
 const message = (body, extra = {}) => ({ message_id: id(10), thread_id: id(10), author_agent_id: null,
   author_principal_id: 'local-user', kind: 'text', body, task_id: null, attachments: [], author_kind: 'user', ...extra });
 
@@ -14,7 +15,8 @@ async function fixture(t) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'hh-web-skill-connector-'));
   const workspace = path.join(stateDir, 'work');
   t.after(() => rm(stateDir, { recursive: true, force: true }));
-  const route = { binding: { project: { project_id: id(1) }, membershipId: id(2), workspace: { request_id: id(7) } } };
+  const route = { binding: { project: { project_id: id(1) }, membershipId: id(2), workspace: { request_id: id(7) } },
+    sourceEventId: id(8) };
   const fake = { store: { dir: stateDir }, explicitWebCli: true, branchId: () => id(6),
     nativeRoute: () => ({ cwd: workspace }),
     sessionUsesExplicitWebCli(route) {
@@ -36,8 +38,20 @@ test('an explicit user message writes a grant and a short prompt block', async t
   assert.match(result.promptBlock, new RegExp(f.paths.sessionFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   const grant = await readWebSkillGrant(f.paths);
   assert.equal(grant.request_id, id(7));
+  assert.equal(grant.action_id, actionId);
   assert.equal(grant.source_message_id, id(10));
   assert.deepEqual(grant.actions, ['web.publish']);
+  assert.match(result.promptBlock, new RegExp(`act:${actionId}:50`));
+});
+
+test('a publish without a delivered event keeps the message but writes no grant', async t => {
+  const f = await fixture(t);
+  f.route.sourceEventId = null;
+  const steer = await Connector.prototype.prepareWebSkill.call(f.fake, f.route,
+    message('请把 ./site 发布为网页作品'), { steer: true });
+  assert.equal(steer.blocked, true);
+  assert.match(steer.promptBlock, /缺少当前投递事件/);
+  assert.equal(await readWebSkillGrant(f.paths), null);
 });
 
 test('Hub DTO author_kind user is sufficient; system, friend and missing are not', async t => {
@@ -72,7 +86,7 @@ test('the same task-session body with acceptance text is split only by author_ki
 test('steer grant switches only after acceptance and preserves the original on rejection', async t => {
   const f = await fixture(t);
   const original = await writeWebSkillGrant({ paths: f.paths, requestId: id(7), workspace: f.workspace,
-    actions: ['web.publish'], sourceMessageId: id(50) });
+    actions: ['web.publish'], actionId, sourceMessageId: id(50) });
   assert.equal(original.source_message_id, id(50));
   const candidate = await Connector.prototype.prepareWebSkill.call(f.fake, f.route,
     message('请把 ./site 发布为网页作品'), { steer: true, writeGrant: false, mutateGrant: false });
@@ -86,7 +100,7 @@ test('steer grant switches only after acceptance and preserves the original on r
   assert.equal((await readWebSkillGrant(f.paths)).source_message_id, id(10), 'acceptance switches to the new message');
 
   await writeWebSkillGrant({ paths: f.paths, requestId: id(7), workspace: f.workspace,
-    actions: ['web.publish'], sourceMessageId: id(50) });
+    actions: ['web.publish'], actionId, sourceMessageId: id(50) });
   const normal = await Connector.prototype.prepareWebSkill.call(f.fake, f.route, message('今天天气不错'),
     { steer: true, writeGrant: false, mutateGrant: false });
   assert.equal(normal.grant, null);

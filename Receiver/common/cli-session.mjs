@@ -5,7 +5,7 @@ import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { recordWebSkillDone, webCliPaths } from './web-skill.mjs';
+import { cliPublishClientMessageId, recordWebSkillDone, webCliPaths } from './web-skill.mjs';
 
 export const WEB_CLI_USAGE = `Code Party Receiver — 显式网页作品命令
 
@@ -93,12 +93,6 @@ function compact(action, value) {
     render_error: value.render_error ?? null, title: value.title ?? null, entry: value.entry ?? null };
 }
 
-function derivedKey({ projectId, membershipId, requestId, sourceMessageId, args }) {
-  return 'cli:' + createHash('sha256')
-    .update(JSON.stringify([projectId, membershipId, requestId, sourceMessageId, args.root, args.entry, args.title]))
-    .digest('hex').slice(0, 40);
-}
-
 async function authorize({ descriptor, action, grantFile }) {
   const grant = JSON.parse(await readFile(grantFile, 'utf8').catch(() => 'null'));
   if (!grant || grant.version !== 1) return { ok: false, code: 'CLI_NOT_AUTHORIZED', exit: EXIT.DENIED };
@@ -118,9 +112,13 @@ async function dispatch({ action, args, descriptor, paths, callTool, createBridg
   const auth = await authorize({ descriptor, action, grantFile: paths.grantFile });
   if (!auth.ok) return auth;
   const next = { ...args };
-  if (action === 'publish' && !next.client_message_id) {
-    next.client_message_id = derivedKey({ projectId: descriptor.project_id, membershipId: descriptor.membership_id,
-      requestId: descriptor.request_id, sourceMessageId: auth.grant.source_message_id ?? null, args: next });
+  if (action === 'publish') {
+    // Managed sessions reject synthetic `cli:` keys. The grant carries the source
+    // event's action id; reserve the last output index so same-turn replies keep 1..49.
+    const key = cliPublishClientMessageId(auth.grant.action_id);
+    if (!key) return { ok: false, code: 'CLI_OUTPUT_IDENTITY_MISSING', exit: EXIT.DENIED,
+      message: '当前会话缺少可用的投递动作，无法发布网页作品。' };
+    next.client_message_id = key;
   }
   let bridge;
   try { bridge = await createBridge(); }

@@ -3355,7 +3355,8 @@ export class Connector {
       state.rejected.add(item.eventId);
       return;
     }
-    const webSkill = await this.prepareWebSkill(route, message, { steer: true, writeGrant: false, mutateGrant: false });
+    const webSkill = await this.prepareWebSkill(route, message, { steer: true, writeGrant: false, mutateGrant: false,
+      eventId: item.eventId, replyActionId: actionIdOf(source.eventId) });
     if (webSkill.blocked) {
       // Unsafe to bind this steer; keep the source message for the normal queue and
       // do not retry the same steer on every inbox tick.
@@ -3929,7 +3930,8 @@ export class Connector {
    * The grant is written before the native prompt, cleared by the next normal message,
    * and never inherited from quotes, history, peers, or task-introduction seeds.
    */
-  async prepareWebSkill(route, message, { steer = false, writeGrant = true, mutateGrant = true } = {}) {
+  async prepareWebSkill(route, message, { steer = false, writeGrant = true, mutateGrant = true,
+    eventId = route?.sourceEventId ?? null, replyActionId = null } = {}) {
     const workspace = this.nativeRoute(route).cwd;
     const paths = webCliPaths({ stateDir: this.store.dir, workspace,
       projectId: route.binding.project.project_id, membershipId: route.binding.membershipId,
@@ -3954,21 +3956,26 @@ export class Connector {
     }
     const intent = { ...detected, actions: remaining };
     const requestId = route.binding.workspace?.request_id ?? null;
-    if (intent.actions.length > 0 && (!requestId || !workspace || !paths)) {
+    // The Hub fences public writes to the source event's action id. A managed session
+    // has no legal `cli:` key; derive the reserved output index from the real delivery.
+    const actionId = eventId ? actionIdOf(eventId) : null;
+    const replyAction = replyActionId ?? actionId;
+    const needsOutput = intent.actions.includes('web.publish');
+    if (intent.actions.length > 0 && (!requestId || !workspace || !paths || (needsOutput && !actionId))) {
       await clear();
       // A running turn must not borrow an unsafe binding; leave the message for the
       // normal queue so the next turn can deliver it (and report the gap honestly).
-      return { intent, blocked: steer, promptBlock: webSkillPromptBlock({ intent, paths: null, requestId, workspace }), grant: null, paths };
+      return { intent, blocked: steer, promptBlock: webSkillPromptBlock({ intent, paths, requestId, workspace, actionId, replyActionId: replyAction }), grant: null, paths };
     }
     const grant = intent.actions.length > 0
-      ? { paths, requestId, workspace, actions: intent.actions, sourceMessageId: message?.message_id ?? null } : null;
+      ? { paths, requestId, workspace, actions: intent.actions, sourceMessageId: message?.message_id ?? null, actionId } : null;
     if (grant && writeGrant) {
-      await writeWebSkillGrant({ ...grant, eventId: route.binding.workspace?.request_id ?? null });
+      await writeWebSkillGrant(grant);
     } else if (!grant) {
       await clear();
     }
     return { intent, blocked: false, grant, paths,
-      promptBlock: webSkillPromptBlock({ intent, paths, requestId, workspace, sourceMessageId: message?.message_id ?? null }) };
+      promptBlock: webSkillPromptBlock({ intent, paths, requestId, workspace, sourceMessageId: message?.message_id ?? null, actionId, replyActionId: replyAction }) };
   }
 
   /** Switch or clear the grant only after native acceptance, while this turn is still current. */
@@ -4004,7 +4011,7 @@ export class Connector {
       // @branch references are read at prompt time; a failed read fails (or retries) this item (branches §7.4).
       const branchContext = this.branchesOn() ? await loadBranchContext(this.hub, id, message) : null;
       route.sourceMessage = message;
-      route.pendingWebSkill = ambient ? null : await this.prepareWebSkill(route, message);
+      route.pendingWebSkill = ambient ? null : await this.prepareWebSkill(route, message, { eventId: item.eventId });
       route.sourceAttachments = Array.isArray(message.attachments) ? message.attachments : [];
       const queued = ambient ? 0 : this.store.snapshot().queue.filter(other => other.eventId !== item.eventId && other.state === 'queued'
         && other.type === 'message.created' && this.ownsItem(route, other)

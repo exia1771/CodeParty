@@ -14,6 +14,8 @@ const CLI = fileURLToPath(new URL('../../scripts/receiver-cli.mjs', import.meta.
 const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const MESSAGE = '22222222-2222-4222-8222-222222222222';
 const ATTACHMENT = '33333333-3333-4333-8333-333333333333';
+const ACTION_ID = 'e00000000000040008000000000000008';
+const OUTPUT_KEY = `act:${ACTION_ID}:50`;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function fakeHub() {
@@ -63,7 +65,7 @@ test('the real publish and receive path runs through the CLI session', async t =
   t.after(() => server.close());
   const paths = webCliPaths({ stateDir: state, projectId: id(1), membershipId: id(2), branchId: id(6) });
   await writeWebSkillGrant({ paths, requestId: id(7), workspace: work,
-    actions: ['web.publish', 'web.receive'], sourceMessageId: id(30) });
+    actions: ['web.publish', 'web.receive'], actionId: ACTION_ID, sourceMessageId: id(30) });
 
   const published = await runCli(['web', 'publish', '--session', server.sessionFile, '--dir', 'site',
     '--entry', 'index.html', '--title', 'Synthetic'], work);
@@ -71,7 +73,8 @@ test('the real publish and receive path runs through the CLI session', async t =
   const receipt = JSON.parse(published.stdout).result;
   assert.equal(receipt.message_id, MESSAGE);
   assert.equal(hub.calls.length, 1);
-  assert.match(hub.calls[0].key, /^cli:/);
+  assert.equal(hub.calls[0].key, OUTPUT_KEY);
+  assert.equal(receipt.client_message_id, OUTPUT_KEY);
   assert.equal(receipt.file_count, 1);
 
   const received = await runCli(['web', 'receive', '--session', server.sessionFile,

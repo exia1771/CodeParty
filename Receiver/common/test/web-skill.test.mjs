@@ -3,10 +3,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { detectWebSkill, explicitWebCliForSession, recordWebSkillDone, webCliPaths, webSkillDoneActions,
+import { cliPublishClientMessageId, detectWebSkill, explicitWebCliForSession, recordWebSkillDone, webCliPaths, webSkillDoneActions,
   webSkillPromptBlock, writeWebSkillGrant, clearWebSkillGrant } from '../web-skill.mjs';
 
 const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+const actionId = 'e00000000000040008000000000000008';
 const message = (body, extra = {}) => ({ message_id: id(10), thread_id: id(10), author_agent_id: null,
   author_principal_id: 'local-user', kind: 'text', body, task_id: null, attachments: [], author_kind: 'user', ...extra });
 const actions = value => value?.actions ?? null;
@@ -90,8 +91,9 @@ test('grant is per request and completion records suppress a replay', async t =>
   t.after(() => rm(root, { recursive: true, force: true }));
   const paths = webCliPaths({ stateDir: root, projectId: id(1), membershipId: id(2), branchId: id(3) });
   const grant = await writeWebSkillGrant({ paths, requestId: id(4), workspace: root,
-    actions: ['web.publish'], sourceMessageId: id(10) });
+    actions: ['web.publish'], actionId, sourceMessageId: id(10) });
   assert.equal(grant.request_id, id(4));
+  assert.equal(grant.action_id, actionId);
   assert.equal(grant.source_message_id, id(10));
   assert.deepEqual([...await webSkillDoneActions(paths, id(10))], []);
   await recordWebSkillDone(paths, { messageId: id(10), action: 'web.publish' });
@@ -104,10 +106,28 @@ test('prompt block exposes the session file only for an action', () => {
   const root = path.join(os.tmpdir(), 'hh-web-skill-prompt');
   const paths = webCliPaths({ stateDir: root, projectId: id(1), membershipId: id(2), branchId: id(3) });
   const action = webSkillPromptBlock({ intent: { help: false, ask: false, actions: ['web.publish'] },
-    paths, requestId: id(4), workspace: root, sourceMessageId: id(10) });
+    paths, requestId: id(4), workspace: root, sourceMessageId: id(10), actionId });
   assert.match(action, /来源消息：00000000/);
   assert.match(action, new RegExp(paths.sessionFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(action, new RegExp(`act:${actionId}:50`));
+  assert.match(action, /messages_send 请用 act:.*:1…49/);
   const help = webSkillPromptBlock({ intent: { help: true, ask: false, actions: [] }, paths, requestId: id(4), workspace: root });
   assert.match(help, /只问用法/);
   assert.doesNotMatch(help, /web publish --session/);
+});
+
+test('publish output key is derived from the delivered action id only', () => {
+  assert.equal(cliPublishClientMessageId(actionId), `act:${actionId}:50`);
+  for (const invalid of [null, '', 'cli:abc', 'e123', 'x00000000000040008000000000000008',
+    'e0000000000004000800000000000000G']) assert.equal(cliPublishClientMessageId(invalid), null, String(invalid));
+  const missing = webSkillPromptBlock({ intent: { help: false, ask: false, actions: ['web.publish'] },
+    paths: { sessionFile: '/tmp/session.json' }, requestId: id(4), workspace: '/tmp', actionId: null });
+  assert.match(missing, /缺少当前投递事件/);
+  assert.doesNotMatch(missing, /发布输出键：act:/);
+  const steer = webSkillPromptBlock({ intent: { help: false, ask: false, actions: ['web.publish'] },
+    paths: { sessionFile: '/tmp/session.json' }, requestId: id(4), workspace: '/tmp', actionId,
+    replyActionId: 'e00000000000040009000000000000009' });
+  assert.match(steer, /发布输出键：act:e00000000000040008000000000000008:50/);
+  assert.match(steer, /仍沿用上文动作 act:e00000000000040009000000000000009/);
+  assert.doesNotMatch(steer, /1…49/);
 });

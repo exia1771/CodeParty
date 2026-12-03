@@ -20,6 +20,8 @@ test('endpoint names include the random session id on every platform', () => {
   }
 });
 const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+const actionId = 'e00000000000040008000000000000008';
+const outputKey = `act:${actionId}:50`;
 const previewId = '11111111-1111-4111-8111-111111111111';
 
 async function fixture(t) {
@@ -62,13 +64,13 @@ function runCli(args, cwd) {
 test('publish and draft commands use one session and the same draft', async t => {
   const f = await fixture(t);
   await writeWebSkillGrant({ paths: f.paths, requestId: id(7), workspace: f.workspace,
-    actions: ['web.publish', 'web.draft.open', 'web.draft.close'], sourceMessageId: id(30) });
+    actions: ['web.publish', 'web.draft.open', 'web.draft.close'], actionId, sourceMessageId: id(30) });
   const publish = await runCli(['web', 'publish', '--session', f.server.sessionFile, '--dir', 'site',
     '--entry', 'index.html', '--title', 'Synthetic'], f.workspace);
   assert.equal(publish.code, 0);
   const published = JSON.parse(publish.stdout);
   assert.equal(published.ok, true);
-  assert.match(published.result.client_message_id, /^cli:/);
+  assert.equal(published.result.client_message_id, outputKey);
   assert.deepEqual([...await webSkillDoneActions(f.paths, id(30))], ['web.publish']);
 
   const open = await runCli(['web', 'draft', 'open', '--session', f.server.sessionFile, '--dir', 'site',
@@ -92,7 +94,7 @@ test('publish and draft commands use one session and the same draft', async t =>
 test('a narrowed or missing grant denies the command without calling the tool', async t => {
   const f = await fixture(t);
   await writeWebSkillGrant({ paths: f.paths, requestId: id(7), workspace: f.workspace,
-    actions: ['web.receive'], sourceMessageId: id(30) });
+    actions: ['web.receive'], actionId, sourceMessageId: id(30) });
   const denied = await runCli(['web', 'publish', '--session', f.server.sessionFile, '--dir', 'site',
     '--entry', 'index.html', '--title', 'Synthetic'], f.workspace);
   assert.equal(denied.code, 3);
@@ -107,9 +109,31 @@ test('a narrowed or missing grant denies the command without calling the tool', 
 test('a command outside the workspace root is refused', async t => {
   const f = await fixture(t);
   await writeWebSkillGrant({ paths: f.paths, requestId: id(7), workspace: f.workspace,
-    actions: ['web.publish'], sourceMessageId: id(30) });
+    actions: ['web.publish'], actionId, sourceMessageId: id(30) });
   const outside = await runCli(['web', 'publish', '--session', f.server.sessionFile, '--dir', 'site',
     '--entry', 'index.html', '--title', 'Synthetic'], f.root);
   assert.equal(outside.code, 3);
   assert.equal(JSON.parse(outside.stdout).code, 'CLI_WORKSPACE_MISMATCH');
+});
+
+test('publish ignores a caller key and keeps the reserved fenced output key', async t => {
+  const f = await fixture(t);
+  await writeWebSkillGrant({ paths: f.paths, requestId: id(7), workspace: f.workspace,
+    actions: ['web.publish'], actionId, sourceMessageId: id(30) });
+  const result = await runCli(['web', 'publish', '--session', f.server.sessionFile, '--dir', 'site',
+    '--entry', 'index.html', '--title', 'Synthetic', '--client-message-id', 'cli:forged'], f.workspace);
+  assert.equal(result.code, 0);
+  assert.equal(JSON.parse(result.stdout).result.client_message_id, outputKey);
+  assert.equal(f.calls[0].args.client_message_id, outputKey);
+});
+
+test('publish without a delivered action id is denied before any tool call', async t => {
+  const f = await fixture(t);
+  await writeWebSkillGrant({ paths: f.paths, requestId: id(7), workspace: f.workspace,
+    actions: ['web.publish'], sourceMessageId: id(30) });
+  const denied = await runCli(['web', 'publish', '--session', f.server.sessionFile, '--dir', 'site',
+    '--entry', 'index.html', '--title', 'Synthetic'], f.workspace);
+  assert.equal(denied.code, 3);
+  assert.equal(JSON.parse(denied.stdout).code, 'CLI_OUTPUT_IDENTITY_MISSING');
+  assert.equal(f.calls.length, 0);
 });
