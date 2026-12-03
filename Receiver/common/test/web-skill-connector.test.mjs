@@ -185,3 +185,62 @@ test('an unsafe steer is blocked while a normal delivery keeps the message', asy
   assert.equal(idle.blocked, false);
   assert.match(idle.promptBlock, /CLI 不可用/);
 });
+
+async function steerHarness(t, body) {
+  const f = await fixture(t);
+  const item = { seq: 2, eventId: id(9), projectId: id(1), type: 'message.created', state: 'queued', attempts: 0,
+    payload: { steer_active_turn: true, message_id: id(10), ambient_recipients: [] } };
+  f.route.binding.project.conversation_kind = 'group';
+  f.route.binding.agentId = id(11);
+  f.route.binding.workspace.history_after_event_seq = 0;
+  f.route.waiting = new Set();
+  const updates = [], deliveries = [];
+  f.fake.store.snapshot = () => ({ queue: [item] });
+  f.fake.store.updateEvent = async (eventId, change) => { updates.push({ eventId, change }); };
+  f.fake.ownsItem = () => true;
+  f.fake.leaseValid = () => true;
+  f.fake.runtime = { steerTarget: () => 'turn' };
+  f.fake.harness = { kind: 'dsh-acp' };
+  f.fake.interactionEntries = {};
+  f.fake.protocolSupport = [];
+  f.fake.hub = { get: async () => ({ message_id: id(10), thread_id: id(10), kind: 'text', author_kind: 'user',
+    author_agent_id: null, body, attachments: [], context_branch_ids: [], branch_id: id(6), parent_message_id: null }) };
+  f.fake.prepareWebSkill = Connector.prototype.prepareWebSkill;
+  f.fake.withMessageImages = async (_projectId, _message, prompt) => ({ prompt, images: [] });
+  f.fake.deliverSteer = async (...args) => { deliveries.push(args); };
+  f.fake.track = () => {};
+  f.fake.handleFailure = () => {};
+  const state = { threadId: 'thread', source: { seq: 1, eventId: f.route.sourceEventId }, rejected: new Set() };
+  return { ...f, item, updates, deliveries, state };
+}
+
+test('a busy explicit publish is queued for its own turn without touching the old grant', async t => {
+  const f = await steerHarness(t, '请把 ./site 发布为网页作品');
+  await writeWebSkillGrant({ paths: f.paths, requestId: id(7), workspace: f.workspace,
+    actions: ['web.publish'], actionId, sourceMessageId: id(50) });
+  await Connector.prototype.trySteer.call(f.fake, f.route, f.state, () => true);
+  assert.equal(f.deliveries.length, 0, 'publish must not be admitted as a steer');
+  assert.equal(f.updates.at(-1).eventId, f.item.eventId);
+  assert.equal(f.updates.at(-1).change.state, 'queued');
+  assert.equal(f.state.rejected.has(f.item.eventId), true);
+  const grant = await readWebSkillGrant(f.paths);
+  assert.equal(grant.source_message_id, id(50), 'the active turn grant is untouched');
+
+  const nextAction = 'e' + f.item.eventId.replaceAll('-', '');
+  const next = await Connector.prototype.prepareWebSkill.call(f.fake, f.route,
+    message('请把 ./site 发布为网页作品'), { eventId: f.item.eventId });
+  assert.equal(next.grant.actionId, nextAction, 'the next turn binds its own delivered event');
+  assert.match(next.promptBlock, new RegExp(`act:${nextAction}:50`));
+});
+
+test('busy normal and receive messages still steer', async t => {
+  const normal = await steerHarness(t, '今天进展如何？');
+  await Connector.prototype.trySteer.call(normal.fake, normal.route, normal.state, () => true);
+  assert.equal(normal.deliveries.length, 1);
+  assert.equal(normal.updates.length, 0);
+
+  const receive = await steerHarness(t, '请接收这个网页作品');
+  await Connector.prototype.trySteer.call(receive.fake, receive.route, receive.state, () => true);
+  assert.equal(receive.deliveries.length, 1);
+  assert.equal(receive.updates.length, 0);
+});

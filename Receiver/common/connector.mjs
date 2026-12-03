@@ -3364,6 +3364,15 @@ export class Connector {
       await this.store.updateEvent(item.eventId, { state: 'queued', attempts: item.attempts, reason: null });
       return;
     }
+    if (webSkill.intent?.actions?.includes('web.publish')) {
+      // A busy explicit publish must run in its own native turn. The active turn's
+      // turn-stop binds to its source action, so a publish keyed to this steer event
+      // would escape that fence. Keep the message queued; the next turn binds its own
+      // delivered event id and keeps the fixed :50 retry key.
+      state.rejected.add(item.eventId);
+      await this.store.updateEvent(item.eventId, { state: 'queued', attempts: item.attempts, reason: null });
+      return;
+    }
     const body = [
       'HarnessHub 转来一条新的定向消息。根据这条消息调整当前回合的工作。',
       ...(isPeerHandoff(route.binding.project, message) ? [peerHandoffRule(message)] : []),
