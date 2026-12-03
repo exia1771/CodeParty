@@ -9,7 +9,7 @@
 
 ## 环境要求与平台支持
 
-- **运行环境**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)，并安装 [Antigravity CLI (`agy`)](https://antigravity.google/docs/getting-started?tab=cli)（Linux / WSL2 可直接在管理页「程序更新」一键下载；常见路径为 `~/.local/bin/agy` 或通过 `ANTIGRAVITY_BIN` 指定；额度查询要求稳定版 `agy >= 1.1.11`）。
+- **运行环境**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)，并安装 [Antigravity CLI (`agy`)](https://antigravity.google/docs/getting-started?tab=cli)（Linux / WSL2 与原生 Windows 都可在管理页「程序更新」按官方平台清单下载；常见路径为 `~/.local/bin/agy` 或通过 `ANTIGRAVITY_BIN` 指定；额度查询要求稳定版 `agy >= 1.1.11`）。
 - **支持平台**：
   - **原生 Windows**：通过 `node .\scripts\windows-service.mjs` 注册为 Windows 系统服务（默认服务名 `harnesshub-antigravity`）。
   - **Linux / WSL2**：通过 `bash scripts/service.sh` 注册为 `systemd` 系统服务（默认单元 `harnesshub-antigravity.service`）。
@@ -21,7 +21,7 @@
 先按 [`../README.md`](../README.md) 在 `Receiver/` 目录下构建前端并启动管理页（`http://127.0.0.1:5619/`；若连接非默认或远程 Hub 且使用 `hhr_` 发现好友，须在启动管理页前先设置环境变量 `HUB_URL`）：
 
 1. 在管理页左下角点击 **「接收端凭证」**（**Receiver Credential**）保存 `hhr_` 凭证。
-2. Linux / WSL2 首次使用可在左下角 **「程序更新」**（**Program Updates**）中点击 Antigravity 的 **「下载」**；Windows 请先装好 Windows 版 `agy`。
+2. Linux / WSL2 与原生 Windows 首次使用可在左下角 **「程序更新」**（**Program Updates**）中点击 Antigravity 的 **「下载」**；也可先装好对应平台的 `agy` 后在添加接收端时选择。
 3. 点击 **「添加接收端」**（**Add Receiver**），选择 `antigravity` 及本机 `agy` 可执行文件，保持默认 Hub 地址并**将配对模式选为「发现好友」**（对话框默认选中「接入 Token」），勾选实验性确认并安装。
 4. 如需代理，先在实例 **「凭据与代理 → 代理」** 中配置。
 5. 在 **「凭据与代理 → 登录」** 选择认证方式：

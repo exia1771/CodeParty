@@ -14,7 +14,7 @@ Once installed, `codeparty-receiver` runs from any directory. Only packaging, so
 - **Node.js**: [Node.js 24 LTS or later](https://nodejs.org/en/download) and `npm` (use `npm.cmd` in Windows PowerShell to avoid `npm.ps1` execution policy blocks).
 - **UI & CLI Language**: Full **English** and **简体中文** support across the web management console and CLI. The web console (**Code Party · Receiver Station**) follows your browser's preferred language by default (`zh*` locales display Simplified Chinese; all other locales display English) and lets you switch and persist your choice anytime in `localStorage['receiver-ui-lang']` via the **Language** selector at the bottom-left of the sidebar (`Follow system` / `简体中文` / `English`) or the Command Palette (`Ctrl+K` → **Switch Language**); appending `?lang=en` or `?lang=zh-CN` previews a language without overwriting your saved preference. All CLI entry points (`scripts/service.sh`, `scripts/windows-service.mjs`, `ui/server.mjs`, `scripts/harness-updates-cli.mjs`) accept `--lang auto|zh-CN|en` and `HARNESSHUB_LANG`. Otherwise, they check `LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, and `LANG` in order; Node.js entry points then consult `Intl`, while the Bash script defaults to English when no locale is set.
 - **Platform & Adapter Matrix**:
-  - **Native Windows**: Supports **Codex**, **Antigravity**, and **DeepSeek Harness** (**Claude Code is not supported on native Windows**). Install the official Windows CLI first, then select its executable path when adding the receiver.
+  - **Native Windows**: Supports **Codex**, **Antigravity**, and **DeepSeek Harness** (**Claude Code is not supported on native Windows**). Use **Program Updates** with the official Windows sources, or select an existing local CLI when adding the receiver.
   - **Linux / WSL2**: Supports all 4 adapters and can download/install CLIs directly from the web console's **Program Updates** dialog. The npm foreground supervisor does not require systemd.
 
 | Adapter Directory | Upstream Harness | Native Windows | Linux / WSL2 | Sign-In / Credentials | Follow Local Config |
@@ -91,10 +91,10 @@ For source development, run `npm --prefix ui/app ci` and `npm --prefix ui/app ru
 
 ### Install or Locate Harness Binaries
 
-- **Linux / WSL2 (One-Click Console Download)**: Open **Program Updates** (**「程序更新」**) in the bottom-left corner of the web console and click **Download** (**「下载」**) next to the harness you want. The console downloads, verifies, and installs Codex, DSH, Claude Code, or Antigravity CLI under its own managed `programs/<integration>/<version>/` directory without altering your shell `PATH`. Once marked **Installed**, select it directly in **Add Receiver**, or check for and install newer versions later.
-- **Native Windows**: Automatic CLI downloading in **Program Updates** is disabled on Windows with an explanation. Install the Windows CLI following its upstream instructions, then pick the detected executable path (or enter a full path) in **Add Receiver**.
+- **One-Click Console Download (Linux / WSL2, plus Codex, Antigravity, and DSH on Windows)**: Open **Program Updates** (**「程序更新」**) in the bottom-left corner of the web console and click **Download** (**「下载」**) next to the harness you want. The console downloads and verifies the adapter's fixed official source, then installs it under its own managed `programs/<integration>/<version>/` directory without altering the system `PATH`. Once marked **Installed**, select it directly in **Add Receiver**, or check for and install newer versions later. Claude Code remains Linux/WSL2-only and is not offered as a Windows download.
+- **Use a Local Program**: Install the CLI following its upstream instructions, then pick the detected executable path (or enter a full path) in **Add Receiver**.
 
-The proxy configured inside **Program Updates** is used only for downloading and updating CLI packages; sign-in and model requests use each instance's own proxy under **Credentials & Proxy → Proxy**.
+The proxy configured inside **Program Updates** is used only for downloading and updating CLI packages and persists `no_proxy=127.0.0.1,localhost,::1` by default; sign-in and model requests use each instance's own proxy under **Credentials & Proxy → Proxy**. Optional dependencies such as the Claude Agent SDK and playwright-core are shown as separate rows and do not participate in main-program updates.
 
 ### Add a Receiver & Add as Friend in Hub
 

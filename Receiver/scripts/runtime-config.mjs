@@ -1336,7 +1336,9 @@ export function hashObject(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-export function normalizeProxyInput(rawInput, lang = null) {
+export const DEFAULT_INSTANCE_NO_PROXY = '127.0.0.1,localhost,::1';
+
+export function normalizeProxyInput(rawInput, lang = null, { hubUrl = null } = {}) {
   const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
   const clear = Boolean(input.clear);
   if (clear) return { entries: {}, empty: true };
@@ -1355,15 +1357,29 @@ export function normalizeProxyInput(rawInput, lang = null) {
     }
     entries[envKeys[k]] = val;
   }
-  const noProxy = String(input.noProxy ?? input.no_proxy ?? '').trim();
-  if (noProxy) {
-    if (!SAFE_ENV_VALUE.test(noProxy)) {
-      throw runtimeFault('INVALID_ARGUMENT', msg('NO_PROXY 含有非法字符。', 'NO_PROXY contains invalid characters.', lang));
-    }
-    entries.NO_PROXY = noProxy;
+  const customNoProxy = String(input.noProxy ?? input.no_proxy ?? '').trim();
+  if (customNoProxy && !SAFE_ENV_VALUE.test(customNoProxy)) {
+    throw runtimeFault('INVALID_ARGUMENT', msg('NO_PROXY 含有非法字符。', 'NO_PROXY contains invalid characters.', lang));
   }
   const empty = !entries.HTTP_PROXY && !entries.HTTPS_PROXY && !entries.ALL_PROXY;
-  if (!empty) entries.NODE_USE_ENV_PROXY = '1';
+  if (!empty) {
+    // Match the service scripts: a configured instance proxy always bypasses
+    // loopback and the Hub host, while keeping a user-supplied list intact.
+    const bypass = DEFAULT_INSTANCE_NO_PROXY.split(',');
+    try {
+      const host = hubUrl ? new URL(hubUrl).hostname : '';
+      if (host) bypass.push(host);
+    } catch { /* an invalid configured Hub URL is reported elsewhere */ }
+    if (customNoProxy) bypass.push(...customNoProxy.split(',').map(item => item.trim()).filter(Boolean));
+    const seen = new Set();
+    entries.NO_PROXY = bypass.filter(item => {
+      const key = item.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).join(',');
+    entries.NODE_USE_ENV_PROXY = '1';
+  }
   return { entries: empty ? {} : entries, empty };
 }
 

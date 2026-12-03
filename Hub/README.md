@@ -60,7 +60,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Start-Client.ps1
 ```
 
 > [!NOTE]
-> - **首次单独启动客户端的连接方式**：`Start-DevServer.ps1` 与 `Start-Server.ps1` 仅编译并启动服务端，不会像 `Start-Dev.ps1` 那样自动把初始化令牌传给客户端。首次通过 `Start-Client.ps1` 单独启动客户端时，请按下方第 3 步打开 **「全部设置 → 连接服务」**，填入服务端输出的 `desktop-access-token` 完成注册。
+> - **首次单独启动客户端的连接方式**：`Start-DevServer.ps1` 与 `Start-Server.ps1` 仅编译并启动服务端，不会像 `Start-Dev.ps1` 那样自动把初始化令牌传给客户端。`Start-Server.ps1` 首次启动会输出 `desktop-access-token` 的实际文件路径（仅路径，不输出令牌内容）；首次通过 `Start-Client.ps1` 单独启动客户端时，请按下方第 3 步打开 **「全部设置 → 连接服务」**，填入该文件的内容完成注册。
 > - **权限边界**：`Start-Dev.ps1`、`Start-DevServer.ps1`、`Start-Server.ps1`、`Stop-Server.ps1` 以及不带 `-SystemService` 的 `Update-Server.ps1` 均由普通用户运行，无需管理员提权；注册、启停或更新 Windows 系统服务 `HarnessHub`（如 `Install-ServerService.ps1`、`Update-Server.ps1 -SystemService`）仍需管理员 PowerShell。
 
 ### 3. 连接远程服务或 Linux / WSL2 服务端

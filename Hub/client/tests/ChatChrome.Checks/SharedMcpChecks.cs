@@ -1,11 +1,16 @@
 using System.Diagnostics;
+using System.Formats.Tar;
 using System.IO;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -34,7 +39,8 @@ internal static class SharedMcpChecks
         var editor = (SharedMcpEditorViewModel)editorWindow.DataContext;
         editor.Name = "共享资料检索"; editor.Description = "配置一次，在各个 Harness 会话按需导入。";
         editor.Url = "https://synthetic.example.test/mcp"; editor.BearerTokenEnv = "SYNTHETIC_MCP_TOKEN";
-        editor.HeadersText = "X-Workspace=SYNTHETIC_WORKSPACE";
+        editor.AddHeaderCommand.Execute(null);
+        editor.HeaderRows[^1].Key = "X-Workspace"; editor.HeaderRows[^1].Value = "SYNTHETIC_WORKSPACE";
         Save(editorWindow, screenshots, "shared-mcp-create-http.png");
         Invoke((Button)editorWindow.FindName("SaveMcpButton"));
         Until(() => f.Rows.Count == 1 && !editorWindow.IsVisible);
@@ -47,7 +53,9 @@ internal static class SharedMcpChecks
         Save(window, screenshots, "shared-mcp-settings.png");
         var row = f.Model.SharedMcps.Single(); row.EditCommand.Execute(null);
         editorWindow = window.OwnedWindows.OfType<SharedMcpEditWindow>().Single(); editor = (SharedMcpEditorViewModel)editorWindow.DataContext;
-        editor.IsStdio = true; editor.Name = "共享资料程序"; editor.ArgsText = "--workspace\nsynthetic workspace"; editor.EnvText = "MCP_KEY=SYNTHETIC_MCP_TOKEN";
+        editor.IsStdio = true; editor.Name = "共享资料程序"; editor.ArgsText = "--workspace\nsynthetic workspace";
+        editor.AddEnvCommand.Execute(null);
+        editor.EnvRows[^1].Key = "MCP_KEY"; editor.EnvRows[^1].Value = "SYNTHETIC_MCP_TOKEN";
         f.FailUpdate = true; Wait(editor.SaveAsync());
         Assert(editor.Error is not null && editor.Name == "共享资料程序" && editor.CanSave && editorWindow.IsVisible, "failed save closed or discarded shared MCP draft");
         Save(editorWindow, screenshots, "shared-mcp-edit-stdio.png");
@@ -67,7 +75,11 @@ internal static class SharedMcpChecks
         window.Close();
         CheckConflict();
         CheckUnifiedCatalog(screenshots);
-        Console.WriteLine("PASS: shared MCP native CRUD/UIA, HTTP/env references, stdio draft retry/CAS, cross-receiver identity, explicit delete, conflict draft retention, unified Skill import/edit/enable and catalog references");
+        CheckEditorRoundTrips();
+        CheckMappingRowsUi(screenshots);
+        CheckSkillArchiveImport();
+        CheckSkillPreviewWheel(screenshots);
+        Console.WriteLine("PASS: shared MCP native CRUD/UIA, HTTP/env references, stdio draft retry/CAS, cross-receiver identity, explicit delete, conflict draft retention, empty/form/JSON round-trips, row editing/removal, unified Skill import/edit/enable, archive imports with traversal rejection and preview wheel containment");
     }
     private static void CheckUnifiedCatalog(string? screenshots)
     {
@@ -99,6 +111,9 @@ internal static class SharedMcpChecks
             Click((Button)window.FindName("AddSkillButton"));
             var editorWindow = window.OwnedWindows.OfType<SharedSkillEditWindow>().Single();
             var editor = (SharedSkillEditorViewModel)editorWindow.DataContext;
+            var importArchiveButton = (Button)editorWindow.FindName("ImportArchiveButton");
+            Assert(importArchiveButton.IsEnabled && new ButtonAutomationPeer(importArchiveButton).GetName() == "导入压缩包…",
+                "archive import entry is missing or lacks an accessible name");
             Directory.CreateDirectory(Path.Combine(directory, "references"));
             File.WriteAllText(Path.Combine(directory, "SKILL.md"), "---\nname: fixture\ndescription: Synthetic\n---\n# Shared skill");
             File.WriteAllText(Path.Combine(directory, "references", "说明.md"), "Synthetic relative resource");
@@ -151,6 +166,335 @@ internal static class SharedMcpChecks
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
     }
+
+    private static void CheckEditorRoundTrips()
+    {
+        using var f = new Fixture();
+        var editor = new SharedMcpEditorViewModel(f.Gateway, f.Team, null, _ => { });
+        Assert(editor.IsFormMode && editor.HeaderRows.Count == 0 && editor.EnvRows.Count == 0, "new shared MCP form is not empty");
+        editor.SwitchToJsonCommand.Execute(null);
+        Assert(editor.IsJsonMode && !editor.HasJsonError, "blank shared MCP form did not switch to JSON");
+        var blankJson = editor.JsonText;
+        editor.SwitchToFormCommand.Execute(null);
+        Assert(editor.IsFormMode && editor.Error is null && editor.Name.Length == 0 && editor.HeaderRows.Count == 0,
+            "blank shared MCP JSON did not return to the empty form");
+        editor.SwitchToJsonCommand.Execute(null);
+        Assert(editor.JsonText == blankJson, "blank shared MCP form changed after a JSON round-trip");
+        editor.SwitchToFormCommand.Execute(null);
+
+        editor.Name = "合成 MCP"; editor.Description = "合成说明"; editor.Url = "https://synthetic.example.test/mcp";
+        editor.BearerTokenEnv = "SYNTHETIC_MCP_TOKEN";
+        editor.AddHeaderCommand.Execute(null);
+        editor.HeaderRows[^1].Key = "X-Workspace"; editor.HeaderRows[^1].Value = "SYNTHETIC_WORKSPACE";
+        editor.AddHeaderCommand.Execute(null);
+        editor.SwitchToJsonCommand.Execute(null);
+        Assert(editor.IsJsonMode && editor.JsonText.Contains("\"headers_env\"", StringComparison.Ordinal), "header rows were not serialized");
+        using (var document = JsonDocument.Parse(editor.JsonText))
+        {
+            var headers = document.RootElement.GetProperty("mcp").GetProperty("headers_env");
+            Assert(headers.EnumerateObject().Count() == 1
+                && headers.GetProperty("X-Workspace").GetString() == "SYNTHETIC_WORKSPACE", "header row serialization changed");
+        }
+        editor.SwitchToFormCommand.Execute(null);
+        Assert(editor.IsFormMode && editor.HeaderRows.Count == 1 && editor.HeaderRows[0].Key == "X-Workspace",
+            "a populated header row was lost on the way back");
+        editor.RemoveHeaderCommand.Execute(editor.HeaderRows[0]);
+        Assert(editor.HeaderRows.Count == 0, "header row delete did not update the draft");
+        editor.SwitchToJsonCommand.Execute(null);
+        Assert(!editor.JsonText.Contains("headers_env", StringComparison.Ordinal), "deleted header row remained in JSON");
+        editor.SwitchToFormCommand.Execute(null);
+
+        editor.SwitchToJsonCommand.Execute(null);
+        editor.JsonText = "{\n  \"display_name\": \"x\",\n  \"mcp\": {\n    \"transport\": \"http\"\n";
+        editor.SwitchToFormCommand.Execute(null);
+        Assert(editor.IsJsonMode && editor.HasJsonError && editor.JsonErrorLine is not null,
+            "invalid JSON left the JSON pane or lost its clear feedback");
+
+        editor.JsonText = "{\"mcpServers\":{\"synthetic\":{\"type\":\"streamable-http\",\"url\":\"https://synthetic.example.test/mcp\",\"headers\":{\"X-One\":\"SYNTHETIC_ONE\"}}}}";
+        editor.SwitchToFormCommand.Execute(null);
+        Assert(editor.IsFormMode && editor.Name == "synthetic" && editor.HeaderRows.Count == 1
+            && editor.HeaderRows[0].Value == "SYNTHETIC_ONE", "mcpServers/headers wrapper compatibility changed");
+
+        editor.SwitchToJsonCommand.Execute(null);
+        editor.JsonText = "{\"display_name\":\"x\",\"mcp\":{\"transport\":\"http\",\"url\":\"https://synthetic.example.test/mcp\",\"headers_env\":{\"X-One\":\"\"}}}";
+        editor.SwitchToFormCommand.Execute(null);
+        Assert(editor.IsJsonMode && editor.HasJsonError, "empty receiver variable name was accepted from JSON");
+        editor.JsonText = "{\"display_name\":\"x\",\"mcp\":{\"transport\":\"http\",\"url\":\"https://synthetic.example.test/mcp\",\"headers_env\":{\"X-One\":\"ONE\",\"X-One\":\"TWO\"}}}";
+        editor.SwitchToFormCommand.Execute(null);
+        Assert(editor.IsJsonMode && editor.HasJsonError, "duplicate header name was accepted from JSON");
+
+        editor.JsonText = "{\"display_name\":\"x\",\"mcp\":{\"transport\":\"http\",\"url\":\"https://synthetic.example.test/mcp\"}}";
+        editor.SwitchToFormCommand.Execute(null);
+        editor.AddHeaderCommand.Execute(null);
+        editor.HeaderRows[^1].Key = "X-Only";
+        editor.SwitchToJsonCommand.Execute(null);
+        Assert(editor.IsFormMode && editor.Error is not null && editor.HeaderRows.Count == 1,
+            "partly filled header row was silently accepted");
+
+        var blankStdio = new SharedMcpEditorViewModel(f.Gateway, f.Team, null, _ => { }) { IsStdio = true };
+        blankStdio.SwitchToJsonCommand.Execute(null);
+        blankStdio.SwitchToFormCommand.Execute(null);
+        Assert(blankStdio.IsFormMode && blankStdio.Error is null && blankStdio.EnvRows.Count == 0,
+            "blank stdio form did not round-trip through JSON");
+
+        var stdio = new SharedMcpEditorViewModel(f.Gateway, f.Team, null, _ => { }) { Name = "合成 stdio", IsStdio = true };
+        stdio.AddEnvCommand.Execute(null);
+        stdio.EnvRows[^1].Key = "MCP_KEY"; stdio.EnvRows[^1].Value = "SYNTHETIC_MCP_TOKEN";
+        stdio.SwitchToJsonCommand.Execute(null);
+        using (var document = JsonDocument.Parse(stdio.JsonText))
+        {
+            var environment = document.RootElement.GetProperty("mcp").GetProperty("env");
+            Assert(environment.GetProperty("MCP_KEY").GetString() == "SYNTHETIC_MCP_TOKEN", "environment row was not serialized");
+        }
+        stdio.SwitchToFormCommand.Execute(null);
+        Assert(stdio.IsFormMode && stdio.EnvRows.Count == 1 && stdio.EnvRows[0].Key == "MCP_KEY",
+            "environment row was lost on the way back");
+    }
+
+    private static void CheckMappingRowsUi(string? screenshots)
+    {
+        using var f = new Fixture();
+        var editor = new SharedMcpEditorViewModel(f.Gateway, f.Team, null, _ => { })
+        { Name = "合成 UI MCP", Url = "https://synthetic.example.test/mcp" };
+        var window = new SharedMcpEditWindow(editor) { ShowActivated = false, ShowInTaskbar = false };
+        window.Show(); Drain(); window.UpdateLayout();
+        ((ToggleButton)window.FindName("HttpHeadersToggle")).IsChecked = true;
+        Drain(); window.UpdateLayout();
+        var addHeader = (Button)window.FindName("AddHeaderButton");
+        Click(addHeader);
+        Click(addHeader);
+        Assert(editor.HeaderRows.Count == 2, "add-header button did not add both rows");
+        var list = (ItemsControl)window.FindName("HeaderRowsList");
+        window.UpdateLayout();
+        var boxes = Descendants<TextBox>(list).ToArray();
+        Assert(boxes.Length == 4, "header rows did not expose two key/value pairs");
+        boxes[0].Text = "X-First"; boxes[1].Text = "SYNTHETIC_FIRST";
+        boxes[2].Text = "X-Second"; boxes[3].Text = "SYNTHETIC_SECOND"; Drain();
+        Assert(editor.HeaderRows[0] is { Key: "X-First", Value: "SYNTHETIC_FIRST" }
+            && editor.HeaderRows[1] is { Key: "X-Second", Value: "SYNTHETIC_SECOND" },
+            "row text boxes are not bound to the draft");
+        var form = (ScrollViewer)window.FindName("McpFormScroll");
+        form.ScrollToVerticalOffset(form.ScrollableHeight);
+        Drain(); window.UpdateLayout();
+        Save(window, screenshots, "shared-mcp-rows.png");
+
+        editor.SwitchToJsonCommand.Execute(null); Drain(); window.UpdateLayout();
+        Assert(((TextBox)window.FindName("JsonBox")).IsVisible && !form.IsVisible, "JSON mode did not replace the form");
+        editor.JsonText = "{";
+        editor.SwitchToFormCommand.Execute(null); Drain(); window.UpdateLayout();
+        var errorBlock = (TextBlock)window.FindName("JsonErrorBlock");
+        Assert(editor.IsJsonMode && errorBlock.IsVisible && errorBlock.Text.Length > 0,
+            "invalid JSON feedback is not visible in the JSON pane");
+        editor.JsonText = "{\"display_name\":\"x\",\"mcp\":{\"transport\":\"http\",\"url\":\"https://synthetic.example.test/mcp\",\"headers_env\":{\"X-First\":\"SYNTHETIC_FIRST\",\"X-Second\":\"SYNTHETIC_SECOND\"}}}";
+        editor.SwitchToFormCommand.Execute(null); Drain(); window.UpdateLayout();
+        Assert(form.IsVisible && editor.HeaderRows.Count == 2, "form mode did not return with both rows");
+        var remove = Descendants<Button>((ItemsControl)window.FindName("HeaderRowsList")).First();
+        Click(remove);
+        Assert(editor.HeaderRows.Count == 1 && editor.HeaderRows[0].Key == "X-Second",
+            "row delete button removed the wrong row");
+
+        editor.IsStdio = true;
+        ((ToggleButton)window.FindName("StdioEnvToggle")).IsChecked = true;
+        Drain(); window.UpdateLayout();
+        Click((Button)window.FindName("AddEnvButton"));
+        var envList = (ItemsControl)window.FindName("EnvRowsList");
+        window.UpdateLayout();
+        var envBoxes = Descendants<TextBox>(envList).ToArray();
+        Assert(envBoxes.Length == 2, "environment row did not expose key and value fields");
+        envBoxes[0].Text = "MCP_UI"; envBoxes[1].Text = "SYNTHETIC_MCP"; Drain();
+        Assert(editor.EnvRows[0] is { Key: "MCP_UI", Value: "SYNTHETIC_MCP" },
+            "environment row text boxes are not bound to the draft");
+        form.ScrollToVerticalOffset(form.ScrollableHeight);
+        Drain(); window.UpdateLayout();
+        Save(window, screenshots, "shared-mcp-env-rows.png");
+
+        window.Width = 420; window.UpdateLayout();
+        var saveButton = (Button)window.FindName("SaveMcpButton");
+        var savePoint = saveButton.TransformToAncestor(window).Transform(new Point(0, 0));
+        Assert(savePoint.X + saveButton.ActualWidth <= window.ActualWidth + 0.5 && form.ScrollableWidth <= 0.5,
+            "narrow MCP window clips the footer or row editor");
+        window.Close();
+    }
+
+    private static void CheckSkillArchiveImport()
+    {
+        using var f = new Fixture();
+        var editor = new SharedSkillEditorViewModel(f.Gateway, f.Team, null, _ => { });
+        var directory = Path.Combine(Path.GetTempPath(), "HarnessHub-skill-archive-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var zipPath = Path.Combine(directory, "synthetic-skill.zip");
+            using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                AddZipEntry(archive, "synthetic-skill/SKILL.md", "# Synthetic archive\n");
+                AddZipEntry(archive, "synthetic-skill/references/说明.md", "resource");
+                AddZipEntry(archive, "synthetic-skill/scripts/run.ps1", "Write-Output 'synthetic'");
+                AddZipEntry(archive, "__MACOSX/._SKILL.md", "junk");
+                archive.CreateEntry("synthetic-skill/empty/");
+            }
+            editor.ImportArchive(zipPath);
+            Assert(editor.Error is null, "ZIP Skill import failed: " + editor.Error);
+            Assert(editor.DisplayName == "synthetic-skill", "ZIP name suggestion changed");
+            Assert(editor.SkillMarkdown.Contains("# Synthetic archive", StringComparison.Ordinal), "ZIP SKILL.md was not decoded");
+            Assert(editor.ExtraFiles.Select(file => file.Path).Order(StringComparer.Ordinal)
+                .SequenceEqual(new[] { "references/说明.md", "scripts/run.ps1" }), "ZIP wrapper path or resources were not normalized");
+            var script = editor.ExtraFiles.Single(file => file.Path == "scripts/run.ps1");
+            Assert(Encoding.UTF8.GetString(Convert.FromBase64String(script.ContentBase64)) == "Write-Output 'synthetic'",
+                "archive resource bytes changed during import");
+            Assert(editor.Notice is not null, "ZIP import did not report a notice");
+
+            var tgzPath = Path.Combine(directory, "tarball.tgz");
+            using (var file = File.Create(tgzPath))
+            using (var gzip = new GZipStream(file, CompressionLevel.Fastest))
+            using (var tar = new TarWriter(gzip, TarEntryFormat.Pax))
+            {
+                AddTarEntry(tar, "bundle/SKILL.md", "# Tar skill\n");
+                AddTarEntry(tar, "bundle/resources/data.txt", "tar resource");
+            }
+            editor.DisplayName = "";
+            editor.ImportArchive(tgzPath);
+            Assert(editor.Error is null, "tar.gz Skill import failed: " + editor.Error);
+            Assert(editor.DisplayName == "bundle" && editor.SkillMarkdown.Contains("# Tar skill", StringComparison.Ordinal),
+                "tar.gz wrapper/name handling failed");
+            Assert(editor.ExtraFiles.Single().Path == "resources/data.txt", "tar.gz resource path was not normalized");
+
+            var previousMarkdown = editor.SkillMarkdown;
+            foreach (var badName in new[] { "../escape.md", "/outside.md", "bundle/../../escape.md" })
+            {
+                var path = Path.Combine(directory, "bad-" + Guid.NewGuid().ToString("N") + ".zip");
+                using (var archive = ZipFile.Open(path, ZipArchiveMode.Create))
+                {
+                    AddZipEntry(archive, "SKILL.md", "# untouched\n");
+                    AddZipEntry(archive, badName, "escape");
+                }
+                editor.ImportArchive(path);
+                Assert(editor.Error is not null && editor.SkillMarkdown == previousMarkdown,
+                    "path traversal was not rejected: " + badName);
+            }
+            Assert(!File.Exists(Path.Combine(directory, "escape.md"))
+                && !File.Exists(Path.Combine(Path.GetDirectoryName(directory)!, "escape.md")), "archive entry escaped to disk");
+
+            var unsupported = Path.Combine(directory, "not-an-archive.txt");
+            File.WriteAllText(unsupported, "synthetic");
+            editor.ImportArchive(unsupported);
+            Assert(editor.Error is not null, "unsupported archive format was accepted");
+
+            var linkPath = Path.Combine(directory, "link.tgz");
+            using (var file = File.Create(linkPath))
+            using (var gzip = new GZipStream(file, CompressionLevel.Fastest))
+            using (var tar = new TarWriter(gzip, TarEntryFormat.Pax))
+            {
+                AddTarEntry(tar, "bundle/SKILL.md", "# Link\n");
+                tar.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "bundle/link") { LinkName = "/etc/passwd" });
+            }
+            editor.ImportArchive(linkPath);
+            Assert(editor.Error is not null, "tar symlink was accepted");
+
+            var multiPath = Path.Combine(directory, "multi.zip");
+            using (var archive = ZipFile.Open(multiPath, ZipArchiveMode.Create))
+            {
+                AddZipEntry(archive, "a/SKILL.md", "a");
+                AddZipEntry(archive, "b/SKILL.md", "b");
+            }
+            editor.ImportArchive(multiPath);
+            Assert(editor.Error is not null, "ambiguous SKILL.md was accepted");
+
+            var largePath = Path.Combine(directory, "large.zip");
+            using (var archive = ZipFile.Open(largePath, ZipArchiveMode.Create))
+                AddZipEntry(archive, "SKILL.md", new byte[SharedSkillEditorViewModel.MaxTotalBytes + 1]);
+            editor.ImportArchive(largePath);
+            Assert(editor.Error is not null && editor.Error.Contains('4'), "oversized archive was accepted");
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static void CheckSkillPreviewWheel(string? screenshots)
+    {
+        using var f = new Fixture();
+        var editor = new SharedSkillEditorViewModel(f.Gateway, f.Team, null, _ => { });
+        var directory = Path.Combine(Path.GetTempPath(), "HarnessHub-skill-scroll-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(directory, "references"));
+            File.WriteAllText(Path.Combine(directory, "SKILL.md"),
+                string.Join("\n", Enumerable.Range(1, 220).Select(index => $"第 {index} 行合成内容")));
+            for (var index = 0; index < 12; index++)
+                File.WriteAllText(Path.Combine(directory, "references", $"synthetic-{index}.md"), "resource");
+            editor.ImportDirectory(directory);
+            Assert(editor.Error is null && editor.ExtraFiles.Count == 12, "skill scroll fixture import failed: " + editor.Error);
+
+            var window = new SharedSkillEditWindow(editor) { ShowActivated = false, ShowInTaskbar = false, Width = 460, Height = 500 };
+            window.Show(); Drain(); window.UpdateLayout();
+            var archiveButton = (Button)window.FindName("ImportArchiveButton");
+            var saveButton = (Button)window.FindName("SaveSkillButton");
+            var archivePoint = archiveButton.TransformToAncestor(window).Transform(new Point(0, 0));
+            var savePoint = saveButton.TransformToAncestor(window).Transform(new Point(0, 0));
+            Assert(archivePoint.X >= 0 && archivePoint.X + archiveButton.ActualWidth <= window.ActualWidth
+                && savePoint.X + saveButton.ActualWidth <= window.ActualWidth + 0.5
+                && archivePoint.X + archiveButton.ActualWidth <= savePoint.X,
+                "narrow Skill footer clips or overlaps the import and save buttons");
+            var page = (ScrollViewer)window.FindName("SkillPageScroll");
+            var content = (TextBox)window.FindName("SkillContentBox");
+            var inner = Descendants<ScrollViewer>(content).First();
+            Assert(page.ScrollableHeight > 0 && inner.ScrollableHeight > 0, "skill preview fixture is not scrollable");
+            var pageOffset = page.VerticalOffset;
+            for (var index = 0; index < 8; index++) RaisePreviewWheel(content, -120);
+            Drain(); window.UpdateLayout();
+            Assert(inner.VerticalOffset > 0, "skill preview ignored wheel scrolling");
+            Assert(Math.Abs(page.VerticalOffset - pageOffset) < 0.5, "skill preview wheel propagated before the boundary");
+            var travel = (int)Math.Ceiling(inner.ScrollableHeight * 10 + 120);
+            RaisePreviewWheel(content, -travel);
+            Drain(); window.UpdateLayout();
+            Assert(inner.VerticalOffset >= inner.ScrollableHeight - 0.5, "skill preview did not reach its bottom boundary");
+            Assert(Math.Abs(page.VerticalOffset - pageOffset) < 0.5, "skill preview wheel propagated at the bottom boundary");
+            RaisePreviewWheel(content, travel);
+            Drain(); window.UpdateLayout();
+            Assert(inner.VerticalOffset <= 0.5, "skill preview did not return to its top boundary");
+            Assert(Math.Abs(page.VerticalOffset - pageOffset) < 0.5, "skill preview wheel propagated at the top boundary");
+            Save(window, screenshots, "shared-skill-preview-scroll.png");
+
+            editor.SkillMarkdown = "short";
+            Drain(); window.UpdateLayout();
+            inner = Descendants<ScrollViewer>(content).First();
+            Assert(inner.ScrollableHeight <= 0.5, "short skill preview still scrolls");
+            var outside = page.VerticalOffset;
+            var preview = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120) { RoutedEvent = UIElement.PreviewMouseWheelEvent };
+            content.RaiseEvent(preview);
+            Assert(!preview.Handled, "short skill preview swallowed the page wheel");
+            content.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120) { RoutedEvent = UIElement.MouseWheelEvent });
+            Drain(); window.UpdateLayout();
+            Assert(page.VerticalOffset > outside + 0.5, "short skill preview blocked the page wheel");
+            window.Close();
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static void AddZipEntry(ZipArchive archive, string name, string content) =>
+        AddZipEntry(archive, name, Encoding.UTF8.GetBytes(content));
+
+    private static void AddZipEntry(ZipArchive archive, string name, byte[] content)
+    {
+        var entry = archive.CreateEntry(name, CompressionLevel.Fastest);
+        using var stream = entry.Open();
+        stream.Write(content, 0, content.Length);
+    }
+
+    private static void AddTarEntry(TarWriter writer, string name, string content)
+    {
+        using var data = new MemoryStream(Encoding.UTF8.GetBytes(content));
+        writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, name) { DataStream = data });
+    }
+
+    private static void RaisePreviewWheel(UIElement target, int delta) =>
+        target.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, delta) { RoutedEvent = UIElement.PreviewMouseWheelEvent });
 
     private static IEnumerable<T> Descendants<T>(DependencyObject obj) where T : DependencyObject
     {

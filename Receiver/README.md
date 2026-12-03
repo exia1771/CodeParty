@@ -14,7 +14,7 @@
 - **Node.js**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download) 及 `npm`（Windows PowerShell 下建议使用 `npm.cmd`，避免被 PowerShell 执行策略拦截 `npm.ps1`）。
 - **界面与 CLI 语言**：管理页与命令行完整支持**简体中文**与 **English**。管理页（**Code Party · 接收端驿站** / **Receiver Station**）默认根据浏览器首选语言自动选择（`zh*` 使用中文，其余使用英文），也可在侧边栏左下角的 **「显示语言」**（**Language**：`跟随系统` / `简体中文` / `English`）或命令面板（`Ctrl+K` → 切换语言）中随时切换并持久化至 `localStorage['receiver-ui-lang']`（支持通过 `?lang=en` 或 `?lang=zh-CN` 临时预览而不改写已存偏好）。各 CLI 脚本（`scripts/service.sh`、`scripts/windows-service.mjs`、`ui/server.mjs`、`scripts/harness-updates-cli.mjs`）均支持 `--lang auto|zh-CN|en` 与环境变量 `HARNESSHUB_LANG`。未指定时依次检查 `LC_ALL`、`LC_MESSAGES`、`LANGUAGE` 和 `LANG`；Node.js 入口随后参考系统 `Intl`，Bash 脚本无可用 locale 时回退英文。
 - **平台与适配器范围**：
-  - **原生 Windows**：支持 **Codex**、**Antigravity**、**DeepSeek Harness**（**不支持 Claude Code**）。请先按上游文档在 Windows 安装所需 CLI，再在添加接收端时选择其路径。
+  - **原生 Windows**：支持 **Codex**、**Antigravity**、**DeepSeek Harness**（**不支持 Claude Code**）。可在管理页「程序更新」按官方 Windows 来源下载并安装，也可沿用本机已安装的 CLI。
   - **Linux / WSL2**：支持全部 4 种接收端，可在管理页「程序更新」一键下载安装 CLI。npm 前台总控无需 systemd。
 
 | 接收端目录 | 上游 Harness | 原生 Windows | Linux / WSL2 | 登录 / 凭据方式 | 跟随本机已有配置 |
@@ -91,10 +91,10 @@ Windows PowerShell 使用 `codeparty-receiver.cmd up` 和相同参数。Windows 
 
 ### 安装或选择 Harness 程序
 
-- **Linux / WSL2（管理页一键下载）**：在管理页左下角打开 **「程序更新」**（**Program Updates**），在目标程序行点击 **「下载」**（**Download**）。管理页会自动下载、校验并安装到管理服务专用的 `programs/<接入名>/<版本>/` 目录下，不改写 shell 的 `PATH`。当状态显示「已安装」后，即可在「添加接收端」中直接选用，日后也可在此处检查更新并切换新版本。
-- **原生 Windows**：管理页「程序更新」在 Windows 上会禁用自动下载并说明原因。请先按上游文档在 Windows 安装对应的 CLI（Codex、Antigravity 或 DSH），再在「添加接收端」的「程序位置」中选择检测到的路径或手动填入绝对路径。
+- **管理页一键下载（Linux / WSL2，以及 Windows 的 Codex、Antigravity、DSH）**：在管理页左下角打开 **「程序更新」**（**Program Updates**），在目标程序行点击 **「下载」**（**Download**）。管理页按该接入声明的官方来源下载、校验并安装到管理服务专用的 `programs/<接入名>/<版本>/` 目录下，不改写系统 `PATH`。当状态显示「已安装」后，即可在「添加接收端」中直接选用，日后也可在此处检查更新并切换新版本。Claude Code 仍仅支持 Linux / WSL2，不会在 Windows 显示为可下载。
+- **沿用本机程序**：不使用管理页下载时，可先按上游文档安装 CLI，再在「添加接收端」的「程序位置」中选择检测到的路径或手动填入绝对路径。
 
-「程序更新」中的代理仅用于下载和更新 CLI；各好友日常登录与调用模型使用实例自身 **「凭据与代理 → 代理」** 中保存的独立代理。
+「程序更新」中的代理仅用于下载和更新 CLI，默认持久保存 `no_proxy=127.0.0.1,localhost,::1`；各好友日常登录与调用模型使用实例自身 **「凭据与代理 → 代理」** 中保存的独立代理。可选依赖（如 Claude Agent SDK、playwright-core）在程序页作为独立行说明，不参与主程序更新。
 
 ### 添加接收端并加为好友
 

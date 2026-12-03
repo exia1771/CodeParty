@@ -975,7 +975,12 @@ body:has(.savebar) .toasts { bottom: 104px; }
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   flex-wrap: wrap; padding: 14px 18px; border-bottom: 1px solid var(--line);
 }
+.program-heading { min-width: 0; }
 .program-toolbar h1 { font-size: 20px; font-weight: 650; letter-spacing: -.015em; }
+.program-hint { margin-top: 2px; font-size: 12px; }
+.program-optional { border-top: 1px solid var(--line); }
+.program-optional-title { padding: 12px 18px 0; color: var(--muted); font-size: 12px; font-weight: 600; }
+.program-note { color: var(--muted); margin-top: 3px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .program-toolbar-actions, .program-row-actions { display: flex; align-items: center; gap: 8px; }
 .program-toolbar-actions { flex-wrap: wrap; }
 .program-list { list-style: none; padding: 0; margin: 0; }

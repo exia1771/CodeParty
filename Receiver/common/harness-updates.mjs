@@ -47,7 +47,9 @@ const TERMINAL_STATES = new Set(['succeeded', 'failed', 'blocked', 'cancelled'])
 const ACTIVE_STATES = new Set(UPDATE_JOB_STATES.filter(state => !TERMINAL_STATES.has(state)));
 const RESTORATION_STATES = new Set(['pending', 'restoring', 'succeeded', 'failed', 'skipped']);
 const restorationPending = job => job?.restore_managed === true && TERMINAL_STATES.has(job.state)
-  && ['pending', 'restoring'].includes(job.restoration?.state);
+  && (['pending', 'restoring'].includes(job.restoration?.state)
+    || (Array.isArray(job.restore_targets) && job.restore_targets.length > 0
+      && !['succeeded', 'failed', 'skipped'].includes(job.restoration?.state ?? '')));
 const workInProgress = job => ACTIVE_STATES.has(job?.state) || restorationPending(job);
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;

@@ -1,6 +1,9 @@
 import type { ProgramDownloadReceipt, ProgramProxyMode, ProgramProxySettings, ProgramTransferProgress } from '../types.ts';
 import { langMsg, type Lang } from './i18n.ts';
 
+/** Persist the loopback bypass defaults for a first custom program proxy. */
+export const DEFAULT_PROGRAM_NO_PROXY = '127.0.0.1,localhost,::1';
+
 export function formatBytes(bytes: number): string {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   let value = bytes, unit = 0;
