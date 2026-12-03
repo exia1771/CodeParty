@@ -14,10 +14,11 @@ public sealed record ClientVersionSnapshot(
     string SourceLabel,
     string? InstalledLocation,
     bool IsInstalledBuild = false,
-    string? CommitSha = null)
+    string? CommitSha = null,
+    bool IsDevelopmentBuild = false)
 {
     public bool HasUnversionedCommit => Version.Major == 0 && Version.Minor == 0 && Version.Patch == 0 && Version.PreRelease is null;
-    public bool UsesPortableUpdates => IsPackagedBuild && !IsInstalledBuild;
+    public bool UsesPortableUpdates => !IsInstalledBuild && (IsPackagedBuild || IsDevelopmentBuild);
 }
 
 public static class ClientVersionInfo
@@ -38,19 +39,22 @@ public static class ClientVersionInfo
     internal static ClientVersionSnapshot ResolveForTest(
         string? baseDirectory,
         Assembly? entryAssembly,
-        string? installedLocationOverride) =>
-        ResolveCore(baseDirectory, entryAssembly, installedLocationOverride);
+        string? installedLocationOverride,
+        string? informationalVersionOverride = null) =>
+        ResolveCore(baseDirectory, entryAssembly, installedLocationOverride, informationalVersionOverride);
 
     private static ClientVersionSnapshot ResolveCore(
         string? baseDirectory,
         Assembly? entryAssembly,
-        string? installedLocation)
+        string? installedLocation,
+        string? informationalVersionOverride = null)
     {
         var directory = baseDirectory ?? AppContext.BaseDirectory;
         var assembly = entryAssembly ?? Assembly.GetEntryAssembly() ?? typeof(ClientVersionInfo).Assembly;
         var isInstalledProcess = IsRunningFromInstalledDirectory(directory, installedLocation);
 
         var buildInfoPath = Path.Combine(directory, BuildInfoFileName);
+        var usableBuildInfo = false;
         if (File.Exists(buildInfoPath))
         {
             try
@@ -64,6 +68,7 @@ public static class ClientVersionInfo
                     var commit = NormalizeCommit(info.Commit);
                     if (SemVer.TryParse(info.Version, out var packagedVersion))
                     {
+                        usableBuildInfo = true;
                         var flavor = BuildSourceLabel(isInstalledProcess, info.SelfContained == true);
                         return new ClientVersionSnapshot(packagedVersion, true, flavor, installedLocation, isInstalledProcess, commit ?? NormalizeCommit(packagedVersion.BuildMetadata));
                     }
@@ -72,6 +77,7 @@ public static class ClientVersionInfo
                     var fallbackCommit = commit ?? NormalizeCommit(info.Version);
                     if (!string.IsNullOrWhiteSpace(fallbackCommit))
                     {
+                        usableBuildInfo = true;
                         var unversioned = new SemVer(0, 0, 0, null, fallbackCommit);
                         var label = isInstalledProcess
                             ? Loc.F("Update.0025", ShortCommit(fallbackCommit))
@@ -86,17 +92,28 @@ public static class ClientVersionInfo
             }
         }
 
-        var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        var informational = informationalVersionOverride ?? assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         var isSelfContainedPublish = File.Exists(Path.Combine(directory, "HarnessHub.Host.exe"))
             && File.Exists(Path.Combine(directory, "coreclr.dll"));
         if (SemVer.TryParse(informational, out var infoVersion))
         {
             var commit = NormalizeCommit(infoVersion.BuildMetadata);
-            var label = BuildSourceLabel(isInstalledProcess, isSelfContainedPublish, File.Exists(Path.Combine(directory, "HarnessHub.Host.exe")));
+            // The SDK defaults an unversioned source build to 1.0.0 (or 0.0.0).
+            // Without build-info that is not evidence of a published 1.0.0
+            // release. Keep it unversioned so a real published 0.1.1 can update
+            // it, while build-info-backed 1.0.0 still blocks that downgrade.
+            if (!usableBuildInfo && !isInstalledProcess && IsUnversionedSdkVersion(infoVersion))
+            {
+                var unversioned = new SemVer(0, 0, 0, null, commit);
+                var label = isInstalledProcess ? Loc.T("Update.0027") : Loc.T("Update.0030");
+                return new ClientVersionSnapshot(unversioned, false, label, installedLocation, isInstalledProcess, commit, true);
+            }
+
+            var sourceLabel = BuildSourceLabel(isInstalledProcess, isSelfContainedPublish, File.Exists(Path.Combine(directory, "HarnessHub.Host.exe")));
             return new ClientVersionSnapshot(
                 new SemVer(infoVersion.Major, infoVersion.Minor, infoVersion.Patch, infoVersion.PreRelease, infoVersion.BuildMetadata),
                 isSelfContainedPublish,
-                label,
+                sourceLabel,
                 installedLocation,
                 isInstalledProcess,
                 commit);
@@ -108,7 +125,8 @@ public static class ClientVersionInfo
             var label = isInstalledProcess
                 ? Loc.F("Update.0025", ShortCommit(rawCommit))
                 : Loc.F("Update.0026", ShortCommit(rawCommit));
-            return new ClientVersionSnapshot(new SemVer(0, 0, 0, null, rawCommit), isSelfContainedPublish, label, installedLocation, isInstalledProcess, rawCommit);
+            return new ClientVersionSnapshot(new SemVer(0, 0, 0, null, rawCommit), isSelfContainedPublish, label,
+                installedLocation, isInstalledProcess, rawCommit, IsDevelopmentBuild: !usableBuildInfo);
         }
 
         SemVer.TryParse(ContractInfo.ApplicationVersion, out var fallback);
@@ -124,6 +142,11 @@ public static class ClientVersionInfo
         var normalizedInstalled = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installedDir));
         return string.Equals(normalizedCurrent, normalizedInstalled, StringComparison.OrdinalIgnoreCase);
     }
+
+    private static bool IsUnversionedSdkVersion(SemVer version) =>
+        version.PreRelease is null &&
+        (version.Major == 1 && version.Minor == 0 && version.Patch == 0
+         || version.Major == 0 && version.Minor == 0 && version.Patch == 0);
 
     private static string BuildSourceLabel(bool isInstalledProcess, bool selfContained, bool hasHostExe = true)
     {

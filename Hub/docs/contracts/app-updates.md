@@ -89,3 +89,11 @@
 - Tag `vX.Y.Z` 发布工作流生成独立 Windows x64 Server ZIP（`HarnessHub-Server-<version>-win-x64.zip`）、Linux x64 Server tar.gz（`HarnessHub-Server-<version>-linux-x64.tar.gz`）、便携桌面 ZIP（`HarnessHub-Portable-<version>-win-x64.zip`）、`portable-latest.json`（仅稳定版）和 `SHA256SUMS.txt`。不再生成安装器或安装版 `latest.json`；安装版更新契约保留兼容。预发布版仍分发三个包。
 - 客户端硬编码官方仓库地址 `https://github.com/exia1771/CodeParty/releases/latest/download/{latest.json|portable-latest.json}` 与版本化资源 `.../download/v<version>/<file_name>`，不读取、不接受任意清单 URL 或外部仓库。
 - GitHub 请求使用独立 HTTP 客户端（禁用 Cookie、禁用自动重定向、绝不发送 Hub 令牌/ClientId/Hub 请求头），仅允许 HTTPS 且经固定 GitHub 发布域名白名单（`github.com/exia1771/CodeParty/releases/...`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`、`github-releases.githubusercontent.com`）校验后的有限次跳转；下载后仍执行完整的大小、SHA-256、安装参数常量与便携 ZIP 白名单校验，并始终提供安全的官方 Release 页面浏览器跳转作为兜底入口。
+
+
+## 8. 客户端版本识别（2026-12-03 增补）
+
+- `build-info.json` 中的 SemVer 是打包版本的权威值；带 build-info 的 `1.0.0` 仍是真实 `1.0.0`，不会因为官方最新为 `0.1.1` 而被当作开发版或静默降级。
+- 未从安装目录运行且缺少可用 build-info 时，SDK 默认的 `1.0.0` / `0.0.0` 不是已发布版本的证据。客户端将其识别为未标定开发/绿色构建（内部比较版本 `0.0.0`，可带提交号），显示真实的开发构建来源，并使用绿色版/便携更新通道，因此可更新到已发布的 `0.1.1`。
+- 已安装目录与绿色目录仍通过现有卸载注册表路径和 build-info 区分：已安装的无 build-info 构建保留安装版通道，不会被误判为绿色版。
+- 该识别不改变官方 GitHub Releases 地址、HTTP 主机/重定向白名单、代理设置或 SHA-256/大小校验；开发构建也只请求清单，不会自动下载或覆盖正在运行的客户端。

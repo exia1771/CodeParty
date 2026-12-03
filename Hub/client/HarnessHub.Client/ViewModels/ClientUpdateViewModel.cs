@@ -98,7 +98,11 @@ public sealed class ClientUpdateViewModel : ObservableObject
     private readonly UpdateCommand dismissErrorCommand;
     private readonly UpdateCommand dismissOutcomeCommand;
 
-    public string CurrentVersionText => service.VersionSnapshot.HasUnversionedCommit
+    public string CurrentVersionText => service.VersionSnapshot.IsDevelopmentBuild
+        ? (service.VersionSnapshot.CommitSha is { } commit
+            ? Loc.F("Update.0061", commit.Length > 7 ? commit[..7] : commit)
+            : Loc.T("Update.0028"))
+        : service.VersionSnapshot.HasUnversionedCommit
         ? Loc.F("Update.0061", (service.VersionSnapshot.CommitSha is { Length: > 7 } sha ? sha[..7] : service.VersionSnapshot.CommitSha ?? "unknown"))
         : service.CurrentVersion.CoreAndPreRelease;
 

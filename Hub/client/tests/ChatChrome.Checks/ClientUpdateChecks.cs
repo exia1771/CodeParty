@@ -57,6 +57,28 @@ internal static class ClientUpdateChecks
         Console.WriteLine("PASS: client update channels, GitHub Releases isolation/redirects, manifest security, Range download, PowerShell helper and WPF bindings");
     }
 
+    public static void RunLiveOfficialManifest()
+    {
+        var root = CreateTempDirectory("live-official-manifest");
+        try
+        {
+            // Isolated update state; never downloads or launches an installer.
+            var snapshot = new ClientVersionSnapshot(new SemVer(0, 0, 0), false, "开发构建", null,
+                IsInstalledBuild: false, IsDevelopmentBuild: true);
+            var service = new ClientUpdateService(root, snapshot, defaultSource: UpdateSourceMode.GitHubReleases);
+            var outcome = RunAsync<UpdateCheckOutcome>(() => service.CheckAsync(null));
+            Assert(outcome.Kind == UpdateCheckKind.Available &&
+                   outcome.Manifest is { IsPortable: true } manifest &&
+                   manifest.Version.CoreAndPreRelease == "0.1.1",
+                $"live official portable manifest mismatch: {outcome.Kind} {outcome.Manifest?.Version}");
+            Console.WriteLine($"PASS: live official portable manifest {outcome.Manifest!.Version.CoreAndPreRelease} (no download)");
+        }
+        finally
+        {
+            TryDeleteDirectory(root);
+        }
+    }
+
     private static void CheckSemVer()
     {
         Assert(SemVer.TryParse("1.0.0", out var v100), "failed to parse 1.0.0");
@@ -125,6 +147,32 @@ internal static class ClientUpdateChecks
             var installedSnap = ClientVersionInfo.ResolveForTest(installedDir, typeof(ClientVersionInfo).Assembly, installedExe);
             Assert(installedSnap.Version.CoreAndPreRelease == "1.0.1" && installedSnap.IsInstalledBuild && installedSnap.IsPackagedBuild,
                 "installed build-info mismatch");
+
+            // A source or green build without build-info falls back to the SDK's
+            // default 1.0.0. It is a development build, not a published 1.0.0,
+            // so it must use the portable channel and see 0.1.1 as newer.
+            var devDir = Path.Combine(root, "dev-no-build-info");
+            Directory.CreateDirectory(devDir);
+            var devExe = Path.Combine(devDir, "HarnessHub.Host.exe");
+            File.WriteAllText(devExe, "stub");
+            File.WriteAllText(Path.Combine(devDir, "coreclr.dll"), "stub");
+            var devSnap = ClientVersionInfo.ResolveForTest(devDir, typeof(ClientVersionInfo).Assembly, installedExe, "1.0.0");
+            Assert(devSnap.IsDevelopmentBuild && !devSnap.IsPackagedBuild && devSnap.HasUnversionedCommit &&
+                   devSnap.Version.CoreAndPreRelease == "0.0.0" && devSnap.UsesPortableUpdates,
+                "unversioned source build must be treated as a portable development build");
+            var devCommitSnap = ClientVersionInfo.ResolveForTest(devDir, typeof(ClientVersionInfo).Assembly, installedExe,
+                "1.0.0+a1b2c3d4e5f67890");
+            Assert(devCommitSnap.IsDevelopmentBuild && devCommitSnap.CommitSha == "a1b2c3d4e5f67890",
+                "development build commit was not retained");
+            var installedDevDir = Path.Combine(root, "installed-dev-no-build-info");
+            Directory.CreateDirectory(installedDevDir);
+            var installedDevExe = Path.Combine(installedDevDir, "HarnessHub.Host.exe");
+            File.WriteAllText(installedDevExe, "stub");
+            var installedDevSnap = ClientVersionInfo.ResolveForTest(installedDevDir, typeof(ClientVersionInfo).Assembly,
+                installedDevExe, "1.0.0");
+            Assert(!installedDevSnap.IsDevelopmentBuild && installedDevSnap.IsInstalledBuild &&
+                   !installedDevSnap.UsesPortableUpdates && installedDevSnap.Version.CoreAndPreRelease == "1.0.0",
+                "installed build must keep its assembly version and installer channel");
 
             // Commit-only portable ZIP (no SemVer version) resolves below 1.0.0/1.0.1 and flags HasUnversionedCommit.
             var commitZipDir = Path.Combine(root, "commit-zip");
@@ -632,6 +680,28 @@ internal static class ClientUpdateChecks
             await green.InstallAsync(update.Manifest!, package, () => launcher.ExitRequested = true, CancellationToken.None);
             Assert(launcher.Called && launcher.ExitRequested, "the portable ZIP did not reach the update helper");
 
+            var dev = new ClientUpdateService(Path.Combine(root, "client-dev"), new ClientVersionSnapshot(
+                new SemVer(0, 0, 0), false, "开发构建", null, IsInstalledBuild: false, IsDevelopmentBuild: true),
+                defaultSource: UpdateSourceMode.HubServer);
+            var devUpdate = await dev.CheckAsync(endpoint);
+            Assert(devUpdate.Kind == UpdateCheckKind.Available && devUpdate.Manifest is { IsPortable: true },
+                "unversioned development build did not use the portable channel");
+
+            portableResponse = portable with
+            {
+                Version = "0.1.1",
+                Package = portable.Package! with
+                {
+                    FileName = "HarnessHub-Portable-0.1.1-win-x64.zip",
+                    DownloadPath = UpdatePackage.RoutePrefix + "HarnessHub-Portable-0.1.1-win-x64.zip"
+                }
+            };
+            var packaged100 = new ClientUpdateService(Path.Combine(root, "client-packaged-100"),
+                new ClientVersionSnapshot(new SemVer(1, 0, 0), true, "绿色版", null), defaultSource: UpdateSourceMode.HubServer);
+            Assert((await packaged100.CheckAsync(endpoint)).Kind == UpdateCheckKind.UpToDate,
+                "a real build-info-backed 1.0.0 must not be downgraded to 0.1.1");
+            Assert(installerChecks == 0, "portable checks queried the installer feed");
+
             var installed = new ClientUpdateService(root, snapshot with { IsInstalledBuild = true }, defaultSource: UpdateSourceMode.HubServer);
             Assert((await installed.CheckAsync(endpoint)).Manifest is { IsPortable: false, RequiresElevation: true }
                 && installerChecks == 1, "installed desktop did not retain the installer feed");
@@ -846,9 +916,21 @@ internal static class ClientUpdateChecks
         try
         {
             AppLocalization.Current.SetSystemCultureForTesting(CultureInfo.GetCultureInfo("en-US"));
-            var payload = Encoding.UTF8.GetBytes("wpf-check-installer-binary");
+            var payload = Encoding.UTF8.GetBytes("wpf-check-portable-binary");
             var payloadSha = Convert.ToHexStringLower(SHA256.HashData(payload));
             var uiTenantId = Guid.NewGuid();
+            var installer = CreateManifest("1.0.1", "HarnessHub-Setup-1.0.1.exe",
+                "/updates/packages/HarnessHub-Setup-1.0.1.exe", payloadSha, payload.Length, minSupported: "1.0.0");
+            var portable = installer with
+            {
+                Package = installer.Package! with
+                {
+                    FileName = "HarnessHub-Portable-1.0.1-win-x64.zip",
+                    DownloadPath = UpdatePackage.RoutePrefix + "HarnessHub-Portable-1.0.1-win-x64.zip",
+                    ContentType = "application/zip",
+                    Install = new UpdateInstall { Kind = UpdateInstall.PortableKind, RestartApplication = true }
+                }
+            };
             var server = LoopbackServer.StartAsync(async ctx =>
             {
                 if (ctx.Path == "/desktop/v1/connection")
@@ -858,9 +940,21 @@ internal static class ClientUpdateChecks
                     return;
                 }
 
+                if (ctx.Path == UpdateManifest.PortablePath)
+                {
+                    await ctx.WriteJsonAsync(200, portable);
+                    return;
+                }
+
                 if (ctx.Path == "/updates/latest.json")
                 {
-                    await ctx.WriteJsonAsync(200, CreateManifest("1.0.1", "HarnessHub-Setup-1.0.1.exe", "/updates/packages/HarnessHub-Setup-1.0.1.exe", payloadSha, payload.Length, minSupported: "1.0.0"));
+                    await ctx.WriteJsonAsync(200, installer);
+                    return;
+                }
+
+                if (ctx.Path == UpdatePackage.RoutePrefix + "HarnessHub-Portable-1.0.1-win-x64.zip")
+                {
+                    await ctx.WriteBytesAsync(200, "application/zip", payload);
                     return;
                 }
 
@@ -938,8 +1032,8 @@ internal static class ClientUpdateChecks
                     Assert(model.Update.HasAvailableUpdate && model.Update.ShowUpdateCard, "available update card did not render");
                     Assert(model.Update.IsPortableBuild, "test process should resolve as non-installed portable/dev build");
                     var portableBanner = (TextBlock)allSettings.FindName("PortableMigrationBanner");
-                    Assert(portableBanner.IsVisible && portableBanner.Text.Contains("安装版", StringComparison.Ordinal),
-                        "portable migration banner missing");
+                    Assert(portableBanner.IsVisible && portableBanner.Text.Contains("当前目录", StringComparison.Ordinal),
+                        "portable in-place update banner missing");
                     var quickUpdateButton = Descendants<Button>(quickSettings)
                         .FirstOrDefault(b => string.Equals(b.GetValue(System.Windows.Automation.AutomationProperties.NameProperty) as string, "发现新版本，打开应用更新", StringComparison.Ordinal));
                     Assert(quickUpdateButton is not null && quickUpdateButton.IsVisible, "SettingsView update shortcut button not visible");
@@ -953,7 +1047,7 @@ internal static class ClientUpdateChecks
                     Drain();
                     Assert(model.Update.IsReadyToInstall && model.Update.CanInstall, "downloaded package did not enter ReadyToInstall");
                     var installBtn = (Button)allSettings.FindName("InstallUpdateButton");
-                    Assert(installBtn.IsVisible && Equals(installBtn.Content, "安装并转为安装版"), "portable install button caption mismatch");
+                    Assert(installBtn.IsVisible && Equals(installBtn.Content, "更新并重启"), "portable install button caption mismatch");
 
                     model.Settings.Theme = ThemeChoice.Dark;
                     appearance.Apply(ThemeChoice.Dark, false, false);
