@@ -57,6 +57,10 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
             command = basis.Mcp.Command ?? ""; argsText = JoinArgs(basis.Mcp.Args); bearer = basis.Mcp.BearerTokenEnv ?? "";
             LoadRows(HeaderRows, basis.Mcp.HeadersEnv); LoadRows(EnvRows, basis.Mcp.Env);
         }
+        // Both mapping panels start with one editable row, so adding a mapping never needs a
+        // separate "add" click first; blank rows stay out of the draft/JSON.
+        EnsureRow(HeaderRows);
+        EnsureRow(EnvRows);
         initial = Draft();
         SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => CanSave);
         DiscardCommand = new RelayCommand(() => { allowClose = true; CloseRequested?.Invoke(); }, () => !busy);
@@ -648,6 +652,7 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     {
         target.Clear();
         foreach (var item in rows) target.Add(new MappingRow(item.Key, item.Value, Changed));
+        EnsureRow(target);
     }
     private void AddRow(ObservableCollection<MappingRow> target)
     {
@@ -657,7 +662,13 @@ public sealed class SharedMcpEditorViewModel : ObservableObject
     private void RemoveRow(ObservableCollection<MappingRow> target, object? parameter)
     {
         if (parameter is not MappingRow row || !target.Remove(row)) return;
+        EnsureRow(target);
         Changed();
+    }
+    /// <summary>A blank row is a draft placeholder, never serialized; keep one visible for direct editing.</summary>
+    private void EnsureRow(ObservableCollection<MappingRow> target)
+    {
+        if (target.Count == 0) target.Add(new MappingRow("", "", Changed));
     }
     private void ClearJsonMessages()
     {

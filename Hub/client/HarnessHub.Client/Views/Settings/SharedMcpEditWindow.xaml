@@ -85,53 +85,83 @@
                                     <TextBlock Text="{loc:T Settings.0490}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
                                     <TextBox Style="{StaticResource FormTextBox}" Text="{Binding BearerTokenEnv, UpdateSourceTrigger=PropertyChanged}"
                                              MaxLength="128" AutomationProperties.Name="{loc:T Settings.0491}" />
-                                    <ToggleButton x:Name="HttpHeadersToggle" Style="{StaticResource Secondary.DisclosureToggle}" HorizontalAlignment="Left"
-                                                  Margin="0,12,0,0" FontSize="12.5" FontWeight="SemiBold" Content="{loc:T Settings.0492}"
-                                                  AutomationProperties.Name="{loc:T Settings.0493}" />
-                                    <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,6,0,0"
-                                            Visibility="{Binding IsChecked, ElementName=HttpHeadersToggle, Converter={StaticResource VisibleWhen}}">
-                                        <StackPanel>
-                                            <TextBlock Text="{loc:T Settings.0494}" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,6" />
-                                            <Grid Margin="0,0,0,4">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="8" />
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock Grid.Column="0" Text="{loc:T Settings.0570}" Style="{StaticResource Text.Caption}" />
-                                                <TextBlock Grid.Column="2" Text="{loc:T Settings.0571}" Style="{StaticResource Text.Caption}" />
-                                            </Grid>
-                                            <ItemsControl x:Name="HeaderRowsList" ItemsSource="{Binding HeaderRows}" Focusable="False">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <Grid Margin="0,0,0,6">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="*" />
-                                                                <ColumnDefinition Width="8" />
-                                                                <ColumnDefinition Width="*" />
-                                                                <ColumnDefinition Width="Auto" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <TextBox Grid.Column="0" Style="{StaticResource FormTextBox}"
-                                                                     Text="{Binding Key, UpdateSourceTrigger=PropertyChanged}"
-                                                                     MaxLength="128" AutomationProperties.Name="{loc:T Settings.0570}" />
-                                                            <TextBox Grid.Column="2" Style="{StaticResource FormTextBox}"
-                                                                     Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
-                                                                     MaxLength="128" AutomationProperties.Name="{loc:T Settings.0571}" />
-                                                            <Button Grid.Column="3" Content="{loc:T Common.Delete}" Style="{StaticResource GhostButton}"
-                                                                    FontSize="11.5" Padding="6,2" Margin="6,0,0,0"
-                                                                    Command="{Binding DataContext.RemoveHeaderCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                                    CommandParameter="{Binding}"
-                                                                    AutomationProperties.Name="{loc:T Settings.0582}" />
-                                                        </Grid>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                            <Button x:Name="AddHeaderButton" Content="{loc:T Settings.0572}" Command="{Binding AddHeaderCommand}"
-                                                    Style="{StaticResource GhostButton}" FontSize="12" Padding="8,3" HorizontalAlignment="Left"
-                                                    AutomationProperties.Name="{loc:T Settings.0572}" />
-                                        </StackPanel>
-                                    </Border>
+                                    <DockPanel Margin="0,14,0,6">
+                                        <Button x:Name="AddHeaderButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}"
+                                                Width="26" Height="26" FontSize="12" Content="&#xE710;" Margin="8,0,0,0"
+                                                Command="{Binding AddHeaderCommand}" ToolTip="{loc:T Settings.0572}"
+                                                ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                AutomationProperties.Name="{loc:T Settings.0572}" />
+                                        <TextBlock Text="{loc:T Settings.0492}" Style="{StaticResource Secondary.FieldLabel}"
+                                                   Margin="0" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                    <ItemsControl x:Name="HeaderRowsList" ItemsSource="{Binding HeaderRows}" Focusable="False">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="0,0,0,6">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="8" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Grid Grid.Column="0">
+                                                        <TextBox x:Name="HeaderKeyBox" Style="{StaticResource FormTextBox}"
+                                                                 Text="{Binding Key, UpdateSourceTrigger=PropertyChanged}"
+                                                                 MaxLength="128" AutomationProperties.Name="{loc:T Settings.0570}" />
+                                                        <TextBlock Text="{loc:T Settings.0570}" Margin="13,0" FontSize="14"
+                                                                   VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}"
+                                                                   Opacity="0.75" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                    <Style.Triggers>
+                                                                        <MultiDataTrigger>
+                                                                            <MultiDataTrigger.Conditions>
+                                                                                <Condition Binding="{Binding Key}" Value="" />
+                                                                                <Condition Binding="{Binding IsKeyboardFocusWithin, ElementName=HeaderKeyBox}" Value="False" />
+                                                                            </MultiDataTrigger.Conditions>
+                                                                            <Setter Property="Visibility" Value="Visible" />
+                                                                        </MultiDataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </Grid>
+                                                    <Grid Grid.Column="2">
+                                                        <TextBox x:Name="HeaderValueBox" Style="{StaticResource FormTextBox}"
+                                                                 Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                                                 MaxLength="128" AutomationProperties.Name="{loc:T Settings.0571}"
+                                                                 AutomationProperties.HelpText="{loc:T Settings.0594}"
+                                                                 ToolTip="{loc:T Settings.0594}" ToolTipService.ShowsToolTipOnKeyboardFocus="True" />
+                                                        <TextBlock Text="{loc:T Settings.0571}" Margin="13,0" FontSize="14"
+                                                                   VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}"
+                                                                   Opacity="0.75" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                    <Style.Triggers>
+                                                                        <MultiDataTrigger>
+                                                                            <MultiDataTrigger.Conditions>
+                                                                                <Condition Binding="{Binding Value}" Value="" />
+                                                                                <Condition Binding="{Binding IsKeyboardFocusWithin, ElementName=HeaderValueBox}" Value="False" />
+                                                                            </MultiDataTrigger.Conditions>
+                                                                            <Setter Property="Visibility" Value="Visible" />
+                                                                        </MultiDataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </Grid>
+                                                    <Button Grid.Column="3" Style="{StaticResource IconButton}" Width="26" Height="26" FontSize="12"
+                                                            Content="&#xE74D;" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                            Command="{Binding DataContext.RemoveHeaderCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                            CommandParameter="{Binding}" ToolTip="{loc:T Settings.0582}"
+                                                            ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                            AutomationProperties.Name="{loc:T Settings.0582}" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
                                 </StackPanel>
 
                                 <StackPanel Visibility="{Binding IsStdio, Converter={StaticResource VisibleWhen}}">
@@ -147,53 +177,83 @@
                                              AcceptsReturn="True" TextWrapping="NoWrap" MinHeight="82" MaxHeight="150"
                                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                                              AutomationProperties.Name="{loc:T Settings.0500}" />
-                                    <ToggleButton x:Name="StdioEnvToggle" Style="{StaticResource Secondary.DisclosureToggle}" HorizontalAlignment="Left"
-                                                  Margin="0,12,0,0" FontSize="12.5" FontWeight="SemiBold" Content="{loc:T Settings.0501}"
-                                                  AutomationProperties.Name="{loc:T Settings.0502}" />
-                                    <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,6,0,0"
-                                            Visibility="{Binding IsChecked, ElementName=StdioEnvToggle, Converter={StaticResource VisibleWhen}}">
-                                        <StackPanel>
-                                            <TextBlock Text="{loc:T Settings.0503}" Style="{StaticResource Secondary.Hint}" Margin="0,0,0,6" />
-                                            <Grid Margin="0,0,0,4">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="8" />
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock Grid.Column="0" Text="{loc:T Settings.0585}" Style="{StaticResource Text.Caption}" />
-                                                <TextBlock Grid.Column="2" Text="{loc:T Settings.0571}" Style="{StaticResource Text.Caption}" />
-                                            </Grid>
-                                            <ItemsControl x:Name="EnvRowsList" ItemsSource="{Binding EnvRows}" Focusable="False">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <Grid Margin="0,0,0,6">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="*" />
-                                                                <ColumnDefinition Width="8" />
-                                                                <ColumnDefinition Width="*" />
-                                                                <ColumnDefinition Width="Auto" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <TextBox Grid.Column="0" Style="{StaticResource FormTextBox}"
-                                                                     Text="{Binding Key, UpdateSourceTrigger=PropertyChanged}"
-                                                                     MaxLength="128" AutomationProperties.Name="{loc:T Settings.0585}" />
-                                                            <TextBox Grid.Column="2" Style="{StaticResource FormTextBox}"
-                                                                     Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
-                                                                     MaxLength="128" AutomationProperties.Name="{loc:T Settings.0571}" />
-                                                            <Button Grid.Column="3" Content="{loc:T Common.Delete}" Style="{StaticResource GhostButton}"
-                                                                    FontSize="11.5" Padding="6,2" Margin="6,0,0,0"
-                                                                    Command="{Binding DataContext.RemoveEnvCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                                    CommandParameter="{Binding}"
-                                                                    AutomationProperties.Name="{loc:T Settings.0582}" />
-                                                        </Grid>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                            <Button x:Name="AddEnvButton" Content="{loc:T Settings.0573}" Command="{Binding AddEnvCommand}"
-                                                    Style="{StaticResource GhostButton}" FontSize="12" Padding="8,3" HorizontalAlignment="Left"
-                                                    AutomationProperties.Name="{loc:T Settings.0573}" />
-                                        </StackPanel>
-                                    </Border>
+                                    <DockPanel Margin="0,14,0,6">
+                                        <Button x:Name="AddEnvButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}"
+                                                Width="26" Height="26" FontSize="12" Content="&#xE710;" Margin="8,0,0,0"
+                                                Command="{Binding AddEnvCommand}" ToolTip="{loc:T Settings.0573}"
+                                                ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                AutomationProperties.Name="{loc:T Settings.0573}" />
+                                        <TextBlock Text="{loc:T Settings.0501}" Style="{StaticResource Secondary.FieldLabel}"
+                                                   Margin="0" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                    <ItemsControl x:Name="EnvRowsList" ItemsSource="{Binding EnvRows}" Focusable="False">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="0,0,0,6">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="8" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Grid Grid.Column="0">
+                                                        <TextBox x:Name="EnvKeyBox" Style="{StaticResource FormTextBox}"
+                                                                 Text="{Binding Key, UpdateSourceTrigger=PropertyChanged}"
+                                                                 MaxLength="128" AutomationProperties.Name="{loc:T Settings.0585}" />
+                                                        <TextBlock Text="{loc:T Settings.0585}" Margin="13,0" FontSize="14"
+                                                                   VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}"
+                                                                   Opacity="0.75" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                    <Style.Triggers>
+                                                                        <MultiDataTrigger>
+                                                                            <MultiDataTrigger.Conditions>
+                                                                                <Condition Binding="{Binding Key}" Value="" />
+                                                                                <Condition Binding="{Binding IsKeyboardFocusWithin, ElementName=EnvKeyBox}" Value="False" />
+                                                                            </MultiDataTrigger.Conditions>
+                                                                            <Setter Property="Visibility" Value="Visible" />
+                                                                        </MultiDataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </Grid>
+                                                    <Grid Grid.Column="2">
+                                                        <TextBox x:Name="EnvValueBox" Style="{StaticResource FormTextBox}"
+                                                                 Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                                                 MaxLength="128" AutomationProperties.Name="{loc:T Settings.0571}"
+                                                                 AutomationProperties.HelpText="{loc:T Settings.0594}"
+                                                                 ToolTip="{loc:T Settings.0594}" ToolTipService.ShowsToolTipOnKeyboardFocus="True" />
+                                                        <TextBlock Text="{loc:T Settings.0571}" Margin="13,0" FontSize="14"
+                                                                   VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}"
+                                                                   Opacity="0.75" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                    <Style.Triggers>
+                                                                        <MultiDataTrigger>
+                                                                            <MultiDataTrigger.Conditions>
+                                                                                <Condition Binding="{Binding Value}" Value="" />
+                                                                                <Condition Binding="{Binding IsKeyboardFocusWithin, ElementName=EnvValueBox}" Value="False" />
+                                                                            </MultiDataTrigger.Conditions>
+                                                                            <Setter Property="Visibility" Value="Visible" />
+                                                                        </MultiDataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </Grid>
+                                                    <Button Grid.Column="3" Style="{StaticResource IconButton}" Width="26" Height="26" FontSize="12"
+                                                            Content="&#xE74D;" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                            Command="{Binding DataContext.RemoveEnvCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                            CommandParameter="{Binding}" ToolTip="{loc:T Settings.0582}"
+                                                            ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                            AutomationProperties.Name="{loc:T Settings.0582}" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
                                 </StackPanel>
                             </StackPanel>
                         </Border>
