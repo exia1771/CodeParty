@@ -1,9 +1,10 @@
 // Read-side helpers. The Hub now exposes message-by-id and per-action outputs, so the
 // old cursor paging fallback is gone.
 import { setTimeout as delay } from 'node:timers/promises';
-export async function loadMessage(hub, projectId, messageId, options) {
+export async function loadMessage(hub, projectId, messageId, options = {}) {
+  const headers = { 'X-HarnessHub-Builtin-Extensions': '1', ...(options.headers ?? {}) };
   try {
-    return await hub.get(`/api/v1/projects/${projectId}/messages/${messageId}`, undefined, options);
+    return await hub.get(`/api/v1/projects/${projectId}/messages/${messageId}`, undefined, { ...options, headers });
   } catch (error) {
     if (error.status === 404) return null;
     throw error;

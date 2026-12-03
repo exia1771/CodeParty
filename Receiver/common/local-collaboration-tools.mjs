@@ -77,6 +77,7 @@ export function readLocalContext(env, projectId, membershipId, { platform = proc
       receiverInstanceId: typeof value.receiverInstanceId === 'string' && UUID.test(value.receiverInstanceId) ? value.receiverInstanceId : null,
       requestId: typeof value.requestId === 'string' && UUID.test(value.requestId) ? value.requestId : null,
       ...(value.unifiedExtensions === true ? { unifiedExtensions: true } : {}),
+      ...(value.explicitWebCli === true ? { explicitWebCli: true } : {}),
     };
   } catch { return null; }
 }

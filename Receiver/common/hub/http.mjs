@@ -92,12 +92,13 @@ export class HubClient {
     return { bytes, mediaType: (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase() || null };
   }
 
-  async get(path, query, { signal } = {}) {
+  async get(path, query, { signal, headers } = {}) {
     const url = new URL(`${this.#baseUrl}${path}`);
     for (const [key, value] of Object.entries(query ?? {})) {
       if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
     }
-    const response = await this.#fetch(url.pathname + url.search, { method: 'GET' }, { signal });
+    const response = await this.#fetch(url.pathname + url.search,
+      { method: 'GET', ...(headers ? { headers } : {}) }, { signal });
     const body = await response.json();
     return body.data;
   }
@@ -195,6 +196,7 @@ export class HubClient {
         'X-HarnessHub-Tool-Help': '1',
         'X-HarnessHub-Receiver-Display-Metadata': '1',
         'X-HarnessHub-Model-Mcp': '1',
+        'X-HarnessHub-Builtin-Extensions': '1',
       },
     }, { signal });
     const body = await response.json();

@@ -4,7 +4,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runNpm } from '../run.mjs';
 import { isRuntimeFile, selectRuntimeFiles } from '../files.mjs';
 
@@ -156,6 +156,8 @@ test('the positive allowlist rejects local secrets and extra files by constructi
     'common/config.backup.json',
     'scripts/service.sh',
     'scripts/secrets.env',
+    'skills/web-artifacts/SKILL.md',
+    'skills/other/SKILL.md',
     'claude-code/src/harness.mjs',
     'claude-code/config.json',
     'claude-code/test/fixture.mjs',
@@ -167,10 +169,12 @@ test('the positive allowlist rejects local secrets and extra files by constructi
     'claude-code/src/harness.mjs',
     'common/connector.mjs',
     'scripts/service.sh',
+    'skills/web-artifacts/SKILL.md',
     'ui/server.mjs',
   ]);
   assert.equal(isRuntimeFile('common/token.env'), false);
   assert.equal(isRuntimeFile('common/config.backup.json'), false);
+  assert.equal(isRuntimeFile('skills/other/SKILL.md'), false);
   assert.deepEqual(
     selectRuntimeFiles([], ['ui/dist/index.html', 'ui/dist/assets/app.js', 'ui/dist/assets/app.js.map', 'ui/dist/token.env']),
     ['ui/dist/assets/app.js', 'ui/dist/index.html'],
@@ -208,9 +212,14 @@ test('--release requires a fresh build in the same run', () => {
 test('installing the tarball produces a standalone Receiver tree', () => {
   assert.equal(JSON.parse(readFileSync(path.join(installed, 'package.json'), 'utf8')).name, '@codeparty/receiver');
   assert.equal(JSON.parse(readFileSync(path.join(installed, 'package.json'), 'utf8')).bin['codeparty-receiver'], ENTRY);
-  for (const file of ['common/connector.mjs', 'ui/server.mjs', 'ui/dist/index.html', 'claude-code/service.conf']) {
+  for (const file of ['common/connector.mjs', 'common/web-skill.mjs', 'skills/web-artifacts/SKILL.md',
+    'ui/server.mjs', 'ui/dist/index.html', 'claude-code/service.conf']) {
     assert.ok(existsSync(path.join(installed, file)), `installed package is missing ${file}`);
   }
+  const skillPath = execFileSync(process.execPath, ['--input-type=module', '-e',
+    `import { WEB_SKILL_PATH } from ${JSON.stringify(pathToFileURL(path.join(installed, 'common', 'web-skill.mjs')).href)}; console.log(WEB_SKILL_PATH)`],
+  { cwd: temporary, encoding: 'utf8', env: cleanEnv });
+  assert.equal(path.resolve(skillPath.trim()), path.resolve(installed, 'skills', 'web-artifacts', 'SKILL.md'));
   assert.ok(!existsSync(path.join(installed, 'ui', 'app')), 'frontend source must not be installed');
   // Every installed file must be a real copy inside the prefix, not a link back to the checkout.
   const stat = lstatSync(path.join(installed, 'common', 'connector.mjs'));
