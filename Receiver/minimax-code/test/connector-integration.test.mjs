@@ -50,9 +50,9 @@ function createFakeHub({ autoApprove = true, workspace = null } = {}) {
           receiver_work: true,
           receiver_thoughts: true,
           receiver_turn_controls: true,
+          session_permission_modes: true,
           ...(this.workspace ? {
             receiver_workspaces: true,
-            session_permission_modes: true,
             live_permission_modes: true,
             conversation_branches: true,
             branch_sessions: true,
@@ -204,6 +204,8 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
   assert.equal(initialReport.receiver.agent_name, 'minimax-code');
   assert.equal(initialReport.receiver.agent_version, '0.8.2');
   assert.equal(initialReport.capabilities.structured_question.state, 'unsupported');
+  assert.deepEqual(initialReport.capabilities.session_permission_modes, { state: 'unsupported', reason: 'not_declared' });
+  assert.equal(initialReport.capabilities.live_permission_modes, undefined);
 
   hub.pushMessage('Please inspect directory', 1);
   await until(() => hub.commands.some(c => c.operation === 'interactions.create'));
@@ -299,6 +301,10 @@ test('Connector enforces approval card decline and cancels active turn on stop r
   });
   t.after(() => connector.stop());
 
+  await until(() => hub.reports.some(r => r.workspace?.state === 'ready'));
+  const wsReady = hub.reports.findLast(r => r.workspace?.state === 'ready');
+  assert.equal(wsReady.workspace.permission_mode, undefined);
+
   hub.pushMessage('Try risky command then wait', 1);
   await until(() => hub.commands.some(c => c.operation === 'interactions.create'));
   hub.cards.set(cardId, { state: 'answered', version: 2, response: { decision: 'decline' } });
@@ -307,8 +313,8 @@ test('Connector enforces approval card decline and cancels active turn on stop r
   assert.ok(peer.notifications.some(n => n.method === 'session/cancel'));
 });
 
-test('Connector switches permission_revision live per session without reopening or mutating process mode', async t => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-liveperm-'));
+test('Connector rejects explicit permission_mode_explicit with unsupported instead of faking confirmation', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-explicit-perm-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
   const wsDir = path.join(dir, 'ws');
@@ -318,7 +324,8 @@ test('Connector switches permission_revision live per session without reopening 
       generation: 1,
       request_id: ids[12],
       requested_path: wsDir,
-      permission_mode: 'workspace_write',
+      permission_mode: 'full_access',
+      permission_mode_explicit: true,
       permission_revision: 1,
       history_after_event_seq: 0,
       state: 'pending',
@@ -354,16 +361,12 @@ test('Connector switches permission_revision live per session without reopening 
   });
   t.after(() => connector.stop());
 
-  await until(() => connector.routes.get(projectId)?.threadId && connector.routes.get(projectId)?.workspace?.receipt?.state === 'ready');
-  const threadId = connector.routes.get(projectId).threadId;
-  assert.equal(runtime.getPermissionMode(threadId), 'workspace_write');
+  await until(() => hub.reports.some(r => r.workspace?.request_id === ids[12] && r.workspace?.state === 'failed'));
+  const failedReport = hub.reports.findLast(r => r.workspace?.request_id === ids[12]);
+  assert.equal(failedReport.workspace.state, 'failed');
+  assert.equal(failedReport.workspace.error_code, 'unsupported');
+  assert.equal(failedReport.workspace.permission_mode, undefined);
+  assert.deepEqual(failedReport.capabilities.session_permission_modes, { state: 'unsupported', reason: 'not_declared' });
+  assert.equal(failedReport.capabilities.live_permission_modes, undefined);
   assert.equal(peer.processMode, 'default');
-
-  hub.workspace.permission_mode = 'full_access';
-  hub.workspace.permission_revision = 2;
-  await connector.discover();
-  await until(() => runtime.getPermissionMode(threadId) === 'full_access');
-  assert.equal(connector.routes.get(projectId).threadId, threadId);
-  assert.equal(peer.processMode, 'default');
-  await until(() => hub.reports.some(r => r.workspace?.permission_change?.revision === 2 && r.workspace?.permission_change?.state === 'applied'));
 });

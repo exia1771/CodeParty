@@ -233,7 +233,10 @@ export class NativeRuntime extends EventEmitter {
   steeringUnsupported = true;
   inputSubmissionNotifications = true;
   promptTiming = true;
-  sessionPermissionModes = true;
+  // @minimax-ai/code@0.8.2 scopes permissionMode to the whole process (`permissionModeScope: 'process'`),
+  // auto-allows fast/read/unregistered tools without ACP callbacks, and runs bash without an OS sandbox
+  // by default. Never claim native session_permission_modes or live_permission_modes until verified.
+  sessionPermissionModes = false;
 
   #peer = null;
   #injectedPeer = null;
@@ -342,6 +345,7 @@ export class NativeRuntime extends EventEmitter {
       cwd: spawnCwd,
       env,
       log: this.log,
+      redactor: this.redactor,
     });
     peer.onRequest = (method, params) => this.#handlePeerRequest(method, params);
     peer.on('notification', evt => this.#handleNotification(evt));
@@ -392,7 +396,7 @@ export class NativeRuntime extends EventEmitter {
       try {
         probe = await peer.request('session/new', { cwd: probeCwd, mcpServers: [] }, { timeoutMs: SESSION_TIMEOUT_MS });
       } catch (error) {
-        if (isAuthRpcError(error)) throw coded('MINIMAX_AUTH_REQUIRED', 'MiniMax Code authentication required.');
+        if (isAuthRpcError(error)) throw coded('AUTH_REQUIRED', 'MiniMax Code authentication required.');
         throw error;
       }
 
@@ -604,11 +608,14 @@ export class NativeRuntime extends EventEmitter {
   }
 
   async open({ savedThreadId = null, cwd = null, settings = null, permissionMode = null, extensions = [], attachment = null, route = null } = {}) {
-    if (!this.#peer) throw coded('MINIMAX_REQUEST_FAILED', 'Runtime has not been started.');
+    if (!this.#peer) throw coded('ACP_REQUEST_FAILED', 'Runtime has not been started.');
+    if (permissionMode != null && !this.sessionPermissionModes) {
+      throw coded('WORKSPACE_UNSUPPORTED', `MiniMax Code does not expose verified per-session permission modes (${permissionMode}).`);
+    }
     const targetCwd = path.resolve(cwd || this.workspace || this.home || process.cwd());
     if (!this.#injectedPeer) await mkdir(targetCwd, { recursive: true, mode: 0o700 });
 
-    const modeNormalized = PERMISSION_MODES.has(permissionMode) ? permissionMode : null;
+    const modeNormalized = this.sessionPermissionModes && PERMISSION_MODES.has(permissionMode) ? permissionMode : null;
     const mcp = await this.#buildMcpServers({ cwd: targetCwd, attachment, route, extensions, permissionMode: modeNormalized });
 
     let sessionId = null;
@@ -626,7 +633,7 @@ export class NativeRuntime extends EventEmitter {
         sessionId = opened?.sessionId ?? savedThreadId;
         resumed = true;
       } catch (error) {
-        if (isAuthRpcError(error)) throw coded('MINIMAX_AUTH_REQUIRED', 'MiniMax Code authentication required.');
+        if (isAuthRpcError(error)) throw coded('AUTH_REQUIRED', 'MiniMax Code authentication required.');
         resumeError = acpResumeError(error) ?? 'session_unavailable';
       }
     }
@@ -639,12 +646,14 @@ export class NativeRuntime extends EventEmitter {
         }, { timeoutMs: SESSION_TIMEOUT_MS });
         sessionId = opened?.sessionId;
       } catch (error) {
-        if (isAuthRpcError(error)) throw coded('MINIMAX_AUTH_REQUIRED', 'MiniMax Code authentication required.');
-        throw coded('MINIMAX_REQUEST_FAILED', error.message, { nativeStage: 'open', nativeMethod: 'session/new', nativeCode: error.rpcCode });
+        if (isAuthRpcError(error)) throw coded('AUTH_REQUIRED', 'MiniMax Code authentication required.');
+        throw coded('ACP_REQUEST_FAILED', this.redactor(error.message ?? 'Failed to create ACP session.'), {
+          nativeStage: 'open', nativeMethod: 'session/new', nativeCode: error.rpcCode,
+        });
       }
     }
 
-    if (!sessionId) throw coded('MINIMAX_REQUEST_FAILED', 'ACP session creation returned no sessionId.');
+    if (!sessionId) throw coded('ACP_REQUEST_FAILED', 'ACP session creation returned no sessionId.');
 
     await this.#ensureProcessDefaultPermissionMode(sessionId, opened.modes);
     const localServerName = [...mcp.mcpNames].find(n => n !== 'harnesshub') ?? null;
@@ -707,7 +716,7 @@ export class NativeRuntime extends EventEmitter {
     if (requestedModel) {
       const rawValue = this.#resolveModelRaw(requestedModel, requestedProvider, thread.configOptions);
       if (!rawValue) {
-        throw coded('MINIMAX_REQUEST_FAILED', `Unsupported model ${requestedModel}.`, {
+        throw coded('ACP_REQUEST_FAILED', `Unsupported model ${requestedModel}.`, {
           nativeStage: 'model_apply', nativeMethod: 'session/set_config_option', nativeCode: -32602,
         });
       }
@@ -724,7 +733,7 @@ export class NativeRuntime extends EventEmitter {
             this.#refreshCatalog(thread.configOptions);
           }
         } catch (error) {
-          throw coded('MINIMAX_REQUEST_FAILED', error.message, {
+          throw coded('ACP_REQUEST_FAILED', this.redactor(error.message ?? 'Model update failed.'), {
             nativeStage: 'model_apply', nativeMethod: 'session/set_config_option', nativeCode: error.rpcCode,
           });
         }
@@ -735,7 +744,7 @@ export class NativeRuntime extends EventEmitter {
       const effortOpt = findConfigOption(thread.configOptions, ['thinkingEffort', 'thought_level', 'reasoning_effort']);
       const validEfforts = optionList(effortOpt).map(item => item.value);
       if (!effortOpt || !validEfforts.includes(requestedEffort)) {
-        throw coded('MINIMAX_REQUEST_FAILED', `Unsupported reasoning effort ${requestedEffort}.`, {
+        throw coded('ACP_REQUEST_FAILED', `Unsupported reasoning effort ${requestedEffort}.`, {
           nativeStage: 'model_apply', nativeMethod: 'session/set_config_option', nativeCode: -32602,
         });
       }
@@ -751,7 +760,7 @@ export class NativeRuntime extends EventEmitter {
             this.#refreshCatalog(thread.configOptions);
           }
         } catch (error) {
-          throw coded('MINIMAX_REQUEST_FAILED', error.message, {
+          throw coded('ACP_REQUEST_FAILED', this.redactor(error.message ?? 'Effort update failed.'), {
             nativeStage: 'model_apply', nativeMethod: 'session/set_config_option', nativeCode: error.rpcCode,
           });
         }
@@ -761,9 +770,11 @@ export class NativeRuntime extends EventEmitter {
 
   async reconfigure(threadId, settings = null, cwd = null, permissionMode = undefined) {
     const thread = this.#threads.get(threadId);
-    if (!thread || thread.closed) throw coded('MINIMAX_REQUEST_FAILED', 'Session not found.');
+    if (!thread || thread.closed) throw coded('ACP_REQUEST_FAILED', 'Session not found.');
     if (cwd && path.resolve(cwd) !== thread.cwd) throw coded('REOPEN_REQUIRED', 'Workspace path changed.');
-    if (permissionMode !== undefined) await this.setPermissionMode(threadId, permissionMode);
+    if (permissionMode !== undefined && permissionMode !== null) {
+      await this.setPermissionMode(threadId, permissionMode);
+    }
     await this.#applyThreadSettings(thread, settings);
     this.emit('metadata', { threadId, ...this.getMetadata(threadId) });
     return threadId;
@@ -771,9 +782,9 @@ export class NativeRuntime extends EventEmitter {
 
   async setPermissionMode(threadId, permissionMode) {
     const thread = this.#threads.get(threadId);
-    if (!thread || thread.closed) throw coded('MINIMAX_REQUEST_FAILED', 'Session not found.');
-    if (!PERMISSION_MODES.has(permissionMode)) {
-      throw coded('WORKSPACE_UNSUPPORTED', `Unsupported permission mode: ${permissionMode}`, {
+    if (!thread || thread.closed) throw coded('ACP_REQUEST_FAILED', 'Session not found.');
+    if (!this.sessionPermissionModes || !PERMISSION_MODES.has(permissionMode)) {
+      throw coded('WORKSPACE_UNSUPPORTED', `Session permission mode cannot be confirmed natively: ${permissionMode}`, {
         actualPermissionMode: thread.permissionMode,
       });
     }
@@ -787,9 +798,9 @@ export class NativeRuntime extends EventEmitter {
 
   async prompt(threadId, promptText, { onInputSubmitted = null, onTiming = null, beforeInput = null, images = [] } = {}) {
     const thread = this.#threads.get(threadId);
-    if (!thread || thread.closed) throw coded('MINIMAX_REQUEST_FAILED', 'Session not available.');
-    if (thread.activeTurn) throw coded('MINIMAX_REQUEST_FAILED', 'Session already has an active turn.');
-    if (!this.#peer) throw coded('MINIMAX_REQUEST_FAILED', 'ACP peer is closed.');
+    if (!thread || thread.closed) throw coded('ACP_REQUEST_FAILED', 'Session not available.');
+    if (thread.activeTurn) throw coded('ACP_REQUEST_FAILED', 'Session already has an active turn.');
+    if (!this.#peer) throw coded('ACP_REQUEST_FAILED', 'ACP peer is closed.');
 
     const blocks = [{ type: 'text', text: String(promptText ?? '') }];
     for (const img of Array.isArray(images) ? images : []) {
@@ -853,13 +864,14 @@ export class NativeRuntime extends EventEmitter {
       timing?.finish('failed');
       this.emit('native-turn-completed', { threadId, turnId, status: 'failed' });
       if (isAuthRpcError(error)) {
-        throw coded('MINIMAX_AUTH_REQUIRED', 'MiniMax Code authentication required.');
+        throw coded('AUTH_REQUIRED', 'MiniMax Code authentication required.');
       }
-      throw coded('MINIMAX_REQUEST_FAILED', this.redactor(error.message ?? 'Prompt failed'), {
+      throw coded('ACP_REQUEST_FAILED', this.redactor(error.message ?? 'Prompt failed'), {
         rpcCode: error.rpcCode,
       });
     } finally {
       timing?.close();
+      for (const cancelPending of thread.pendingApprovals) cancelPending('turn_ended');
       if (thread.activeTurn === turn) thread.activeTurn = null;
       resolveDone?.(status === 'interrupted' ? 'interrupted' : status);
     }
@@ -1109,17 +1121,22 @@ export class NativeRuntime extends EventEmitter {
     const rejectOutcome = rejectOnceId ? { outcome: { outcome: 'selected', optionId: rejectOnceId } } : cancelOutcome;
 
     if (!allowOnceId || this.#shuttingDown) return cancelOutcome;
+    const originPeer = this.#peer;
     const thread = this.#threads.get(params.sessionId);
-    if (!thread || thread.closed) return rejectOutcome;
+    if (!originPeer || !thread || thread.closed) return rejectOutcome;
 
     const toolCall = params.toolCall ?? {};
+    // Require an active owned turn before deciding or forwarding any permission request.
+    const activeTurn = thread.activeTurn;
+    if (!activeTurn) return rejectOutcome;
+
     if (isChannelToolCall(toolCall, thread.mcpNames)) {
       return { outcome: { outcome: 'selected', optionId: allowOnceId } };
     }
-    if (thread.permissionMode === 'full_access') {
+    if (this.sessionPermissionModes && thread.permissionMode === 'full_access') {
       return { outcome: { outcome: 'selected', optionId: allowOnceId } };
     }
-    if (thread.permissionMode === 'workspace_write' && isSafeWorkspaceEdit(toolCall, thread.cwd)) {
+    if (this.sessionPermissionModes && thread.permissionMode === 'workspace_write' && isSafeWorkspaceEdit(toolCall, thread.cwd)) {
       return { outcome: { outcome: 'selected', optionId: allowOnceId } };
     }
 
@@ -1133,17 +1150,32 @@ export class NativeRuntime extends EventEmitter {
     const summary = cleanSingleLine(summaryRaw, 290) || 'MiniMax Code tool request';
     const scope = cleanSingleLine(paths.slice(0, 3).join(', ') || thread.cwd || '', 190) || null;
     const nativeRef = cleanSingleLine(String(toolCall.toolCallId ?? randomUUID()), 120);
-    const turnId = thread.activeTurn?.turnId ?? null;
+    const turnId = activeTurn.turnId;
     const fingerprint = createHash('sha256').update(JSON.stringify({
       threadId: thread.sessionId, turnId, nativeRef, receiverKind, command, paths,
     })).digest('hex');
 
     if (this.listenerCount('approval') === 0) return rejectOutcome;
 
+    const isCurrent = () => (
+      !this.#shuttingDown
+      && this.#peer === originPeer
+      && !thread.closed
+      && this.#threads.get(thread.sessionId) === thread
+      && thread.activeTurn?.turnId === turnId
+    );
+    if (!isCurrent()) return cancelOutcome;
+
     return new Promise(resolve => {
       let settled = false;
       const finish = (decision, _details) => {
         if (settled) return false;
+        if (decision === 'accept' && !isCurrent()) {
+          settled = true;
+          thread.pendingApprovals.delete(onCancel);
+          resolve(cancelOutcome);
+          return false;
+        }
         settled = true;
         thread.pendingApprovals.delete(onCancel);
         if (decision === 'accept') resolve({ outcome: { outcome: 'selected', optionId: allowOnceId } });
@@ -1175,7 +1207,7 @@ export class NativeRuntime extends EventEmitter {
           parametersSummary: null,
           fingerprint,
         },
-        isCurrent: () => !this.#shuttingDown && !thread.closed && this.#threads.has(thread.sessionId),
+        isCurrent,
         respond: finish,
       });
     });

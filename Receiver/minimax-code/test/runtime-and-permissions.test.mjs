@@ -33,7 +33,7 @@ test('runtime validates initialize protocolVersion and HTTP MCP support', async 
   );
 });
 
-test('runtime maps -32000 session/new failure to MINIMAX_AUTH_REQUIRED and pins native permissionMode to default', async t => {
+test('runtime maps -32000 session/new failure to AUTH_REQUIRED and pins native permissionMode to default', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-pin-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
@@ -42,7 +42,7 @@ test('runtime maps -32000 session/new failure to MINIMAX_AUTH_REQUIRED and pins 
   });
   await assert.rejects(
     new NativeRuntime({ home: path.join(dir, 'h1'), workspace: dir, peer: unauthPeer }).start(),
-    err => err.code === 'MINIMAX_AUTH_REQUIRED',
+    err => err.code === 'AUTH_REQUIRED',
   );
 
   // Even if mcode starts in bypassPermissions or auto, Receiver MUST pin process mode back to default.
@@ -51,6 +51,7 @@ test('runtime maps -32000 session/new failure to MINIMAX_AUTH_REQUIRED and pins 
   t.after(() => runtime.stop());
   await runtime.start();
   assert.equal(bypassPeer.processMode, 'default');
+  assert.equal(runtime.sessionPermissionModes, false);
   assert.ok(bypassPeer.requests.some(r => r.method === 'session/close'));
 });
 
@@ -70,7 +71,7 @@ test('open wires HTTP Hub MCP headers array + local stdio binding file cleanly, 
   t.after(() => runtime.stop());
   await runtime.start();
 
-  const attachment = {
+  const attachmentA = {
     projectId: '11111111-1111-4111-8111-111111111111',
     membershipId: '22222222-2222-4222-8222-222222222222',
     installationId: '33333333-3333-4333-8333-333333333333',
@@ -80,28 +81,39 @@ test('open wires HTTP Hub MCP headers array + local stdio binding file cleanly, 
     generation: 1,
     branchId: '66666666-6666-4666-8666-666666666666',
   };
-  const s1 = await runtime.open({ cwd: dir, permissionMode: 'workspace_write', attachment, route: attachment });
-  const openReq = peer.requests.findLast(r => r.method === 'session/new');
-  const httpServer = openReq.params.mcpServers.find(s => s.type === 'http');
-  const stdioServer = openReq.params.mcpServers.find(s => !s.type);
+  const attachmentB = { ...attachmentA, branchId: '77777777-7777-4777-8777-777777777777', generation: 2 };
+  const s1 = await runtime.open({ cwd: path.join(dir, 'ws-a'), attachment: attachmentA, route: attachmentA });
+  const openReqA = peer.requests.findLast(r => r.method === 'session/new');
+  const httpServer = openReqA.params.mcpServers.find(s => s.type === 'http');
+  const stdioServerA = openReqA.params.mcpServers.find(s => !s.type);
 
   assert.equal(httpServer.name, 'harnesshub');
   assert.equal(httpServer.url, 'https://127.0.0.1:7443/mcp');
   assert.deepEqual(httpServer.headers, [{ name: 'Authorization', value: 'Bearer hub-secret-token' }]);
 
-  assert.equal(stdioServer.name, 'harnesshub_local');
-  assert.equal(stdioServer.command, process.execPath);
-  assert.deepEqual(stdioServer.env, []);
-  const cfgIdx = stdioServer.args.indexOf('--config');
-  assert.ok(cfgIdx !== -1);
-  const bindingContent = JSON.parse(await readFile(stdioServer.args[cfgIdx + 1], 'utf8'));
-  assert.equal(bindingContent.HARNESSHUB_LOCAL_TOKEN, 'hub-secret-token');
-  assert.ok(bindingContent.HARNESSHUB_LOCAL_CONTEXT.includes(attachment.branchId));
+  assert.equal(stdioServerA.name, 'harnesshub_local');
+  assert.equal(stdioServerA.command, process.execPath);
+  assert.deepEqual(stdioServerA.env, []);
+  const cfgIdxA = stdioServerA.args.indexOf('--config');
+  assert.ok(cfgIdxA !== -1);
+  const bindingContentA = JSON.parse(await readFile(stdioServerA.args[cfgIdxA + 1], 'utf8'));
+  assert.equal(bindingContentA.HARNESSHUB_LOCAL_TOKEN, 'hub-secret-token');
+  assert.ok(bindingContentA.HARNESSHUB_LOCAL_CONTEXT.includes(attachmentA.branchId));
 
-  // Branch B opens a separate isolated session; resume works and missing savedThreadId falls back cleanly.
-  const s2 = await runtime.open({ savedThreadId: s1, cwd: dir, permissionMode: 'full_access', attachment });
-  assert.equal(s2, s1);
-  assert.equal(runtime.wasResumed(s2), true);
+  // Concurrent Branch B gets its own native session, cwd, and isolated attachment binding file.
+  const sBranchB = await runtime.open({ cwd: path.join(dir, 'ws-b'), attachment: attachmentB, route: attachmentB });
+  assert.notEqual(sBranchB, s1);
+  const openReqB = peer.requests.findLast(r => r.method === 'session/new');
+  const stdioServerB = openReqB.params.mcpServers.find(s => !s.type);
+  const bindingFileB = stdioServerB.args[stdioServerB.args.indexOf('--config') + 1];
+  assert.notEqual(bindingFileB, stdioServerA.args[cfgIdxA + 1]);
+  const bindingContentB = JSON.parse(await readFile(bindingFileB, 'utf8'));
+  assert.ok(bindingContentB.HARNESSHUB_LOCAL_CONTEXT.includes(attachmentB.branchId));
+
+  // Resume works and missing savedThreadId falls back cleanly.
+  const sResumed = await runtime.open({ savedThreadId: s1, cwd: path.join(dir, 'ws-a'), attachment: attachmentA, route: attachmentA });
+  assert.equal(sResumed, s1);
+  assert.equal(runtime.wasResumed(sResumed), true);
 
   const sFallback = await runtime.open({ savedThreadId: 'missing-session-id', cwd: dir });
   assert.notEqual(sFallback, 'missing-session-id');
@@ -110,6 +122,7 @@ test('open wires HTTP Hub MCP headers array + local stdio binding file cleanly, 
 
   await runtime.close(s1);
   assert.equal(peer.sessions.has(s1), false);
+  assert.equal(peer.sessions.has(sBranchB), true);
 });
 
 test('model catalog normalizes custom providers and applies model/thinkingEffort via session/set_config_option', async t => {
@@ -135,11 +148,11 @@ test('model catalog normalizes custom providers and applies model/thinkingEffort
 
   await assert.rejects(
     runtime.reconfigure(s1, { model: 'MiniMax-M2.7', reasoning_effort: 'bogus_effort' }),
-    err => err.code === 'MINIMAX_REQUEST_FAILED' && err.nativeStage === 'model_apply',
+    err => err.code === 'ACP_REQUEST_FAILED' && err.nativeStage === 'model_apply',
   );
 });
 
-test('permission isolation: channel MCP auto-allows, workspace_write restricts to safe in-cwd edits, full_access is per-session, never allow_always', async t => {
+test('permissions fail honestly for unconfirmed native modes, fence stale cards, and only auto-allow channel MCP inside active turns', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-perm-'));
   const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'mcode-out-'));
   t.after(() => Promise.all([rm(dir, { recursive: true, force: true }), rm(outsideDir, { recursive: true, force: true })]));
@@ -150,7 +163,60 @@ test('permission isolation: channel MCP auto-allows, workspace_write restricts t
   await writeFile(path.join(outsideDir, 'secret.txt'), 'nope');
   await symlink(path.join(outsideDir, 'secret.txt'), path.join(ws, 'src', 'escape-link.txt'));
 
-  const peer = new FakeMinimaxPeer();
+  const cards = [];
+  let heldApprovalReq = null;
+  const peer = new FakeMinimaxPeer({
+    onPrompt: async (p, { sessionId }) => {
+      if (p.scenario === 'channel-and-cards') {
+        const resMcp = await p.requestPermission({
+          sessionId,
+          toolCall: { toolCallId: 't1', kind: 'other', title: 'mcp__harnesshub_local__attachments_send' },
+          options: PERM_OPTIONS,
+        });
+        assert.deepEqual(resMcp, { outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
+
+        // Without native session sandbox confirmation, even in-cwd edits trigger explicit approval card!
+        const resEdit = await p.requestPermission({
+          sessionId,
+          toolCall: { toolCallId: 't2', kind: 'edit', rawInput: { file_path: path.join(ws, 'src/app.js') } },
+          options: PERM_OPTIONS,
+        });
+        assert.deepEqual(resEdit, { outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
+
+        const resCmdAccept = await p.requestPermission({
+          sessionId,
+          toolCall: { toolCallId: 't3', kind: 'execute', title: 'Run npm test', rawInput: { command: 'npm test tok-secret-value' } },
+          options: PERM_OPTIONS,
+        });
+        assert.deepEqual(resCmdAccept, { outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
+
+        const resReject = await p.requestPermission({
+          sessionId,
+          toolCall: { toolCallId: 't4', kind: 'execute', _meta: { toolName: 'deny_me' }, rawInput: { command: 'rm -rf /' } },
+          options: PERM_OPTIONS,
+        });
+        assert.deepEqual(resReject, { outcome: { outcome: 'selected', optionId: 'opt-reject-once' } });
+
+        const resNoOnce = await p.requestPermission({
+          sessionId,
+          toolCall: { toolCallId: 't5', kind: 'other', title: 'mcp__harnesshub__messages_send' },
+          options: [{ kind: 'allow_always', optionId: 'opt-allow-always' }],
+        });
+        assert.deepEqual(resNoOnce, { outcome: { outcome: 'cancelled' } });
+        return { stopReason: 'end_turn' };
+      }
+
+      if (p.scenario === 'stale-cancel') {
+        return p.requestPermission({
+          sessionId,
+          toolCall: { toolCallId: 't-stale', kind: 'execute', rawInput: { command: 'echo stale' } },
+          options: PERM_OPTIONS,
+        }).then(outcome => ({ stopReason: 'cancelled', permOutcome: outcome }));
+      }
+      return { stopReason: 'end_turn' };
+    },
+  });
+
   const stateDir = path.join(dir, 'state');
   const runtime = new NativeRuntime({
     home: path.join(dir, 'home'),
@@ -163,29 +229,27 @@ test('permission isolation: channel MCP auto-allows, workspace_write restricts t
   t.after(() => runtime.stop());
   await runtime.start();
 
-  const sWork = await runtime.open({
+  // Explicit permissionMode MUST fail with WORKSPACE_UNSUPPORTED rather than faking sandbox enforcement.
+  await assert.rejects(
+    runtime.open({ cwd: ws, permissionMode: 'workspace_write' }),
+    err => err.code === 'WORKSPACE_UNSUPPORTED',
+  );
+  await assert.rejects(
+    runtime.open({ cwd: ws, permissionMode: 'full_access' }),
+    err => err.code === 'WORKSPACE_UNSUPPORTED',
+  );
+
+  const s1 = await runtime.open({
     cwd: ws,
-    permissionMode: 'workspace_write',
     attachment: { projectId: '11111111-1111-4111-8111-111111111111', membershipId: '22222222-2222-4222-8222-222222222222' },
   });
-  const sFull = await runtime.open({ cwd: ws, permissionMode: 'full_access' });
-
-  // Setting per-thread full_access NEVER toggles underlying mcode process mode away from default!
   assert.equal(peer.processMode, 'default');
-  await runtime.setPermissionMode(sWork, 'workspace_write');
+  await assert.rejects(runtime.setPermissionMode(s1, 'full_access'), err => err.code === 'WORKSPACE_UNSUPPORTED');
   assert.equal(peer.processMode, 'default');
 
-  // Channel MCP auto-allows with allow_once.
+  // Verify safe path validator boundaries independently.
   assert.equal(isChannelToolCall({ title: 'mcp__harnesshub__messages_send' }, new Set(['harnesshub', 'harnesshub_local'])), true);
   assert.equal(isChannelToolCall({ title: 'mcp__foreign__shell' }, new Set(['harnesshub', 'harnesshub_local'])), false);
-  const resMcp = await peer.requestPermission({
-    sessionId: sWork,
-    toolCall: { toolCallId: 't1', kind: 'other', title: 'mcp__harnesshub_local__attachments_send' },
-    options: PERM_OPTIONS,
-  });
-  assert.deepEqual(resMcp, { outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
-
-  // Safe workspace_write edit inside ws auto-allows ONLY via allow_once.
   assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, 'src/app.js') } }, ws), true);
   assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(outsideDir, 'pwn.js') } }, ws), false);
   assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, '.git/config') } }, ws), false);
@@ -193,55 +257,40 @@ test('permission isolation: channel MCP auto-allows, workspace_write restricts t
   assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, 'src/escape-link.txt') } }, ws), false);
   assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: {} }, ws), false);
 
-  const resSafeEdit = await peer.requestPermission({
-    sessionId: sWork,
-    toolCall: { toolCallId: 't2', kind: 'edit', rawInput: { file_path: path.join(ws, 'src/app.js') } },
+  // Outside an active turn, even channel MCP permission requests are denied conservatively.
+  const outsideTurnRes = await peer.requestPermission({
+    sessionId: s1,
+    toolCall: { toolCallId: 't-outside', kind: 'other', title: 'mcp__harnesshub__messages_send' },
     options: PERM_OPTIONS,
   });
-  assert.deepEqual(resSafeEdit, { outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
+  assert.deepEqual(outsideTurnRes, { outcome: { outcome: 'selected', optionId: 'opt-reject-once' } });
 
-  // Shell command, outside edit, and foreign MCP require explicit Hub approval card with no allow_always.
-  const cards = [];
   runtime.on('approval', req => {
     cards.push(req);
+    if (req.toolCallId === 't-stale') {
+      heldApprovalReq = req;
+      return;
+    }
     if (req.toolName.includes('deny')) req.respond('decline');
     else req.respond('accept');
   });
 
-  const resCmdAccept = await peer.requestPermission({
-    sessionId: sWork,
-    toolCall: { toolCallId: 't3', kind: 'execute', title: 'Run npm test', rawInput: { command: 'npm test tok-secret-value' } },
-    options: PERM_OPTIONS,
-  });
-  assert.deepEqual(resCmdAccept, { outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
-  assert.deepEqual(cards[0].decisions, ['accept', 'decline']);
-  assert.equal(cards[0].command.includes('tok-secret-value'), false);
-  assert.equal(cards[0].review.summary.includes('tok-secret-value'), false);
+  peer.scenario = 'channel-and-cards';
+  await runtime.prompt(s1, 'run checks');
+  assert.equal(cards.length, 3);
+  assert.deepEqual(cards[1].decisions, ['accept', 'decline']);
+  assert.equal(cards[1].command.includes('tok-secret-value'), false);
+  assert.equal(cards[1].review.summary.includes('tok-secret-value'), false);
 
-  const resReject = await peer.requestPermission({
-    sessionId: sWork,
-    toolCall: { toolCallId: 't4', kind: 'execute', _meta: { toolName: 'deny_me' }, rawInput: { command: 'rm -rf /' } },
-    options: PERM_OPTIONS,
-  });
-  assert.deepEqual(resReject, { outcome: { outcome: 'selected', optionId: 'opt-reject-once' } });
-
-  // Sibling full_access thread auto-allows without prompting card while sWork stayed constrained.
-  const cardCountBefore = cards.length;
-  const resFull = await peer.requestPermission({
-    sessionId: sFull,
-    toolCall: { toolCallId: 't5', kind: 'execute', rawInput: { command: 'echo ok' } },
-    options: PERM_OPTIONS,
-  });
-  assert.deepEqual(resFull, { outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
-  assert.equal(cards.length, cardCountBefore);
-
-  // If peer omits allow_once and only offers allow_always, refuse instead of silently elevating!
-  const resNoOnce = await peer.requestPermission({
-    sessionId: sWork,
-    toolCall: { toolCallId: 't6', kind: 'other', title: 'mcp__harnesshub__messages_send' },
-    options: [{ kind: 'allow_always', optionId: 'opt-allow-always' }],
-  });
-  assert.deepEqual(resNoOnce, { outcome: { outcome: 'cancelled' } });
+  // Cancel while an approval card is pending -> stale delayed accept MUST be rejected and return false!
+  peer.scenario = 'stale-cancel';
+  const staleTurn = runtime.prompt(s1, 'wait on card');
+  while (!heldApprovalReq) await new Promise(r => setTimeout(r, 10));
+  assert.equal(heldApprovalReq.isCurrent(), true);
+  await runtime.cancel(s1);
+  await staleTurn;
+  assert.equal(heldApprovalReq.isCurrent(), false);
+  assert.equal(heldApprovalReq.respond('accept'), false);
 });
 
 test('prompt normalizes disjoint usage for RouteInsights, projects todowrite + thoughts + diffs, redacts secrets, and cancels cleanly', async t => {

@@ -3,11 +3,17 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AcpPeer, spawnCommand } from '../src/native/peer.mjs';
+import { secretRedactor } from '../../common/secret-redaction.mjs';
 
 const fixture = fileURLToPath(new URL('./mock-acp-process.mjs', import.meta.url));
 
-test('AcpPeer handles handshake, protocol noise without leaking payload, and stderr bounding', async t => {
-  const peer = new AcpPeer({ executable: fixture, args: [], cwd: path.dirname(fixture) });
+test('AcpPeer handles handshake, protocol noise without leaking payload, and stderr bounding with redaction', async t => {
+  const peer = new AcpPeer({
+    executable: fixture,
+    args: [],
+    cwd: path.dirname(fixture),
+    redactor: secretRedactor(['sk-secret-stderr-777']),
+  });
   t.after(() => peer.shutdown());
 
   const noise = [];
@@ -27,6 +33,7 @@ test('AcpPeer handles handshake, protocol noise without leaking payload, and std
     await new Promise(resolve => setTimeout(resolve, 10));
   }
   assert.ok(peer.recentStderr.some(line => line.includes('diagnostic stderr line 1')));
+  assert.equal(peer.recentStderr.join('\n').includes('sk-secret-stderr-777'), false);
 });
 
 test('AcpPeer records timeout tombstones so late responses emit protocol-noise cleanly', async t => {

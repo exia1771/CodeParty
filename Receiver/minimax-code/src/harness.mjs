@@ -59,9 +59,9 @@ export const MINIMAX_HARNESS = Object.freeze({
   allowUnreviewedApproval: true,
   permissionModesSupported: runtime => runtime?.sessionPermissionModes === true,
   codes: Object.freeze({
-    auth: 'MINIMAX_AUTH_REQUIRED',
-    requestFailed: 'MINIMAX_REQUEST_FAILED',
-    unsupported: 'MINIMAX_UNSUPPORTED',
+    auth: 'AUTH_REQUIRED',
+    requestFailed: 'ACP_REQUEST_FAILED',
+    unsupported: 'ACP_UNSUPPORTED',
   }),
   expandModel(model) {
     if (!model || typeof model.model_id !== 'string') return model;
@@ -127,6 +127,11 @@ export const MINIMAX_HARNESS = Object.freeze({
       : null;
     payload.receiver.protocol_version = runtime?.protocolVersion != null ? String(runtime.protocolVersion) : null;
     payload.capabilities = { ...capabilities(runtime, route?.binding), ...payload.capabilities };
+    if (connector.interactionEntries?.session_permission_modes === true) {
+      payload.capabilities.session_permission_modes = runtime?.sessionPermissionModes === true
+        ? { state: 'supported' }
+        : { state: 'unsupported', reason: 'not_declared' };
+    }
   },
   describe: async config => ({
     harness: {

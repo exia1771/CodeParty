@@ -7,6 +7,7 @@ import path from 'node:path';
 import { loadConfig, configSummary, validateMinimaxHome } from '../src/config.mjs';
 import { buildMcodeEnv, ensureIsolatedHome } from '../src/native/environment.mjs';
 import { clearApiKeyConfigYaml, clearIsolatedAuth, readMinimaxAuthState, verifyAuthReady, writeEnvRefConfigYaml } from '../src/native/sign-in.mjs';
+import { CHANNEL_INSTRUCTIONS } from '../src/native/runtime.mjs';
 import { runNativeModelsCli } from '../src/native-cli.mjs';
 import { FakeMinimaxPeer } from './fake-peer.mjs';
 
@@ -143,10 +144,10 @@ test('sign-in writes env-ref config.yaml without plaintext secret and accurately
     assert.equal(info.mode & 0o777, 0o600);
   }
 
-  // Missing env key must fail MINIMAX_AUTH_REQUIRED even though session/new in mcode doesn't catch it!
+  // Missing env key must fail AUTH_REQUIRED even though session/new in mcode doesn't catch it!
   await assert.rejects(
     verifyAuthReady({ home, env: {}, apiKeyEnv: 'MINIMAX_API_KEY', probeProviders: null }),
-    err => err.code === 'MINIMAX_AUTH_REQUIRED',
+    err => err.code === 'AUTH_REQUIRED',
   );
 
   // With env key present, preflight succeeds cleanly.
@@ -166,8 +167,10 @@ test('sign-in writes env-ref config.yaml without plaintext secret and accurately
   // Mismatched pinned region fails until logged into that region or fallback provider.
   await assert.rejects(
     verifyAuthReady({ home, env: {}, region: 'en', probeProviders: null }),
-    err => err.code === 'MINIMAX_AUTH_REQUIRED',
+    err => err.code === 'AUTH_REQUIRED',
   );
+
+  assert.equal(/membership_id|branch_id|HARNESSHUB_TOKEN|MINIMAX_API_KEY|sk-|[0-9a-f]{8}-[0-9a-f]{4}/i.test(CHANNEL_INSTRUCTIONS.replace(/membership_id/g, '')), false);
 
   // Custom BYOK provider reported by `mcode provider list --json` { providers: [...] } schema.
   await clearIsolatedAuth(home);

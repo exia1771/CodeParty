@@ -28,7 +28,7 @@ rl.on('line', async line => {
   }
 
   if (msg.method === 'echo/stderr') {
-    process.stderr.write('diagnostic stderr line 1\n');
+    process.stderr.write('diagnostic stderr line 1 key=sk-secret-stderr-777\n');
     send({ jsonrpc: '2.0', id: msg.id, result: { echoed: msg.params?.value ?? null } });
     return;
   }

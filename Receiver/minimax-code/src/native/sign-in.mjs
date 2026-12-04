@@ -105,7 +105,7 @@ export async function verifyAuthReady({ home, env, apiKeyEnv = 'MINIMAX_API_KEY'
     }
     throw Object.assign(
       new Error(`Missing ${state.apiKeyEnvName ?? apiKeyEnv ?? 'MINIMAX_API_KEY'} for isolated MiniMax API key auth.`),
-      { code: 'MINIMAX_AUTH_REQUIRED' },
+      { code: 'AUTH_REQUIRED' },
     );
   }
 
@@ -132,7 +132,7 @@ export async function verifyAuthReady({ home, env, apiKeyEnv = 'MINIMAX_API_KEY'
 
   throw Object.assign(
     new Error('MiniMax Code is not signed in. Run `mcode login` or configure MINIMAX_API_KEY.'),
-    { code: 'MINIMAX_AUTH_REQUIRED' },
+    { code: 'AUTH_REQUIRED' },
   );
 }
 

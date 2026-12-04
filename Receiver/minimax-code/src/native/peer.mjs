@@ -48,7 +48,9 @@ export class AcpPeer extends EventEmitter {
   #stderrBuffer = '';
   #stderrTail = '';
 
-  constructor({ executable = 'mcode', args = ['acp'], cwd = process.cwd(), env = process.env, onRequest = null, log = null } = {}) {
+  #redactor = value => value;
+
+  constructor({ executable = 'mcode', args = ['acp'], cwd = process.cwd(), env = process.env, onRequest = null, log = null, redactor = null } = {}) {
     super();
     this.executable = executable;
     this.args = args;
@@ -56,6 +58,7 @@ export class AcpPeer extends EventEmitter {
     this.env = env;
     this.onRequest = onRequest;
     this.log = log;
+    if (typeof redactor === 'function') this.#redactor = redactor;
     this.exitInfo = null;
   }
 
@@ -113,7 +116,7 @@ export class AcpPeer extends EventEmitter {
   }
 
   #pushStderrLine(line) {
-    const cleaned = String(line ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim();
+    const cleaned = this.#redactor(String(line ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim());
     if (!cleaned) return;
     this.#stderrLines.push(cleaned.slice(0, 320));
     while (this.#stderrLines.length > MAX_STDERR_LINES) this.#stderrLines.shift();
@@ -231,7 +234,7 @@ export class AcpPeer extends EventEmitter {
     if (pending.signal && pending.onAbort) pending.signal.removeEventListener('abort', pending.onAbort);
     if (Object.hasOwn(msg, 'error') && msg.error != null) {
       const rpcErr = msg.error;
-      const err = Object.assign(new Error(String(rpcErr.message ?? 'ACP request failed')), {
+      const err = Object.assign(new Error(this.#redactor(String(rpcErr.message ?? 'ACP request failed'))), {
         code: 'ACP_RPC_ERROR',
         rpcCode: rpcErr.code,
         rpcData: rpcErr.data,
