@@ -840,13 +840,22 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
   const followingNativeHome = Boolean(follow && ['codex-app-server', 'claude-code'].includes(integration.name));
   const names = envNames(secretsText);
   const configFile = path.join(target.configDir, 'config.json');
-  const [sharedMcp, login, browseRoots, customEnv] = await Promise.all([
+  const [sharedMcp, login, browseRoots, customEnvRaw] = await Promise.all([
     config ? readSharedMcpCache(config, { configFile }) : [],
     integration.login.length && !followingNativeHome ? loginStatusOf(target.target, env, serviceRunner) : null,
     config ? browseRootsOf(config, SETTINGS_SECTION[integration.name], env, { targetKey: target.target, active, mainPid, waitDiagnostics: false }) : null,
     readCustomEnvState(configFile),
   ]);
   const extensionSecrets = extensionSecretsOf(config, sharedMcp);
+  const declaredSecrets = [...new Set([
+    ...integration.secrets,
+    ...extensionSecrets,
+    ...(config?.hub?.token_env ? [config.hub.token_env] : []),
+    ...(config?.hub?.credential_env ? [config.hub.credential_env] : []),
+    ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : []),
+    ...(integration.name === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
+  ])];
+  const customEnv = await readCustomEnvState(configFile, { declaredSecrets });
   const envSecretNames = new Set((customEnv?.entries ?? []).filter(entry => entry.secret).map(entry => entry.name));
   const secretNames = [...new Set([...integration.secrets, ...extensionSecrets])];
   const restart = await readRestartRequired(path.join(target.configDir, 'restart-required.json'));
@@ -1005,7 +1014,11 @@ export async function collectState(env = process.env, { supervisor = null, run =
       ? await inspectOptionalCapabilities({ env, platform: effectivePlatform })
       : null;
     const sharedPaths = resolveSharedPaths(env, { platform: effectivePlatform });
-    const globalEnv = await readCustomEnvState(globalCustomEnvConfigFile(sharedPaths.sharedConfigDir));
+    const globalDeclared = [...new Set(integrations.flatMap(item => item.targets.flatMap(target => [
+      ...Object.keys(target.secrets ?? {}),
+      ...(target.extensionSecrets ?? []),
+    ])))];
+    const globalEnv = await readCustomEnvState(globalCustomEnvConfigFile(sharedPaths.sharedConfigDir), { declaredSecrets: globalDeclared });
     return {
       hub: { url: described.hubUrl, ...hub }, credentialSaved, systemd: described.systemd, manager: described.manager,
       platform: effectivePlatform, runtimeMode: supervisor?.mode ?? null, globalEnv,
@@ -1759,7 +1772,16 @@ export function createActions(options = {}) {
         throw badRequest(msg('请重新载入环境变量配置后保存。', 'Reload custom environment variables before saving.'));
       }
       const target = integration.targets.find(item => item.target === body.target);
-      const declaredSecrets = await declaredSecretNamesFor(target, integration);
+      let declaredSecrets = await declaredSecretNamesFor(target, integration);
+      let described = null;
+      if (body.scope === 'global') {
+        described = parseDescribe((await exec(['describe'], '', { HARNESSHUB_LANG: currentLang(null, env) })).output);
+        const all = [];
+        for (const item of described.integrations) {
+          for (const t of item.targets) all.push(...await declaredSecretNamesFor(t, item));
+        }
+        declaredSecrets = [...new Set(all)];
+      }
       let entries;
       try {
         entries = validateCustomEnvInput({ entries: body.entries }, { declaredSecrets });
@@ -1768,7 +1790,6 @@ export function createActions(options = {}) {
       }
       if (body.scope === 'global') {
         await saveCustomEnv(globalCustomEnvConfigFile(sharedPaths.sharedConfigDir), body.expectedVersion, { entries }, { declaredSecrets });
-        const described = parseDescribe((await exec(['describe'], '', { HARNESSHUB_LANG: currentLang(null, env) })).output);
         for (const item of described.integrations) {
           for (const t of item.targets) await markRestartRequired(path.join(t.configDir, 'restart-required.json'), 'env');
         }

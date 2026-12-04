@@ -101,6 +101,15 @@ export function customEnvReservedReason(name: string, declaredSecrets: string[] 
   return null;
 }
 
+export function looksLikeSecretName(name: string): boolean {
+  return /(?:^|_)(?:API_?KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)$/i.test(name.trim());
+}
+
+export function isDeclaredSecret(name: string, declaredSecrets: string[] = []): boolean {
+  const upper = name.trim().toUpperCase();
+  return declaredSecrets.some(item => item.trim().toUpperCase() === upper);
+}
+
 export function canKeepSavedSecret(row: CustomEnvRow): boolean {
   return row.secret && row.savedSecret && row.savedHasValue && row.savedName !== null && row.name.trim() === row.savedName;
 }
@@ -149,6 +158,10 @@ export function validateCustomEnvForm(
     const reserved = customEnvReservedReason(name, declaredSecrets, lang);
     if (reserved) {
       rowErrors[row.key] = reserved;
+      continue;
+    }
+    if (isDeclaredSecret(name, declaredSecrets) && row.secret !== true) {
+      rowErrors[row.key] = pick(lang, '已声明的密钥必须按敏感值保存。', 'A declared key must be stored as a secret.');
       continue;
     }
     const upper = name.toUpperCase();

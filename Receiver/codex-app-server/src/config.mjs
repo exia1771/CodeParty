@@ -11,7 +11,7 @@ import { normalizeSharedBindings } from '../../common/shared-mcp.mjs';
 import { requireManagedHubScope } from '../../common/hub-auth-scope.mjs';
 import { resolveFollowedHome } from '../../common/native-home.mjs';
 import { normalizeConfiguredBrowseRoots } from '../../common/endpoint-profile.mjs';
-import { readRuntimeCustomEnv } from '../../common/custom-env.mjs';
+import { globalCustomEnvConfigFileForInstance, readEffectiveCustomEnv } from '../../common/custom-env.mjs';
 
 function fail(message) { throw Object.assign(new Error(message), { code: 'CONFIG_INVALID' }); }
 function object(value, field) {
@@ -183,8 +183,11 @@ export async function loadConfig(file, environment = process.env, { wsl = detect
     permissionTimeoutMs: positive(poll.permission_timeout_ms, 'poll.permission_timeout_ms', 600000),
   };
   if (!token && !credential) throw Object.assign(new Error('A Hub access token or receiver credential environment variable is required.'), { code: 'AUTH_MISSING' });
-  const customEnv = await readRuntimeCustomEnv(file, {
+  const customEnv = await readEffectiveCustomEnv({
+    instanceConfigFile: file,
+    globalConfigFile: globalCustomEnvConfigFileForInstance(file, environment),
     declaredSecrets: [tokenEnv, credentialEnv, ...extensionSecretNames(extensions, [tokenEnv, credentialEnv])],
+    sensitiveNames: ['OPENAI_API_KEY'],
     env: environment,
   });
   return {

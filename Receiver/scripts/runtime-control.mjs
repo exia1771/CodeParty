@@ -2,8 +2,9 @@
 // control plane shared by scripts/receiver-cli.mjs and ui/server.mjs.
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readFile, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -20,7 +21,7 @@ import { followOf, followVersion, normalizeFollow, normalizeNativeModels, normal
 import { configuredSettings, saveSettings, settingsVersion, validateSettings } from '../common/runtime-settings.mjs';
 import { secretRedactor } from '../common/secret-redaction.mjs';
 import { combinedSecretNames, normalizeSharedBindings, readSharedMcpCache, saveSharedBindings, sharedBindingsVersion, stateDirOf } from '../common/shared-mcp.mjs';
-import { antigravityGoogleSignInSource, antigravityLoginFiles, hasAntigravityWindowsSignIn } from '../antigravity/src/native/sign-in.mjs';
+import { antigravityGoogleSignInSource, antigravityLoginFiles, antigravityLoginFilesSnapshot, hasAntigravityWindowsSignIn } from '../antigravity/src/native/sign-in.mjs';
 import {
   CREDENTIAL_ENV_NAME,
   NON_RESTART_EXIT_CODES,
@@ -75,6 +76,13 @@ import {
 const execFileAsync = promisify(execFile);
 const BACKOFF_MS = [2000, 5000, 10000, 30000];
 const SAFE_SECRET_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+async function fileFingerprint(file) {
+  const info = await stat(file).catch(() => null);
+  if (!info?.isFile()) return { exists: false, hash: null, mtimeMs: 0 };
+  const text = await readFile(file).catch(() => Buffer.alloc(0));
+  return { exists: true, hash: createHash('sha256').update(text).digest('hex'), mtimeMs: info.mtimeMs };
+}
 
 async function runCmdSilent(cmd, args, { timeout = 1500, env } = {}) {
   try {
@@ -1531,8 +1539,17 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       }
       const { env: nativeEnv, home, executable } = await buildNativeCommandEnvironment(shared, instance, config, env, { lang });
       if (instance.integration.name === 'codex-app-server') {
+        const authFile = path.join(home, 'auth.json');
+        const before = await fileFingerprint(authFile);
         const res = await runNativeCliSync(executable, ['logout'], { env: nativeEnv, timeout: 10000 });
         if (res.code !== 0) throw runtimeFault('LOGOUT_FAILED', (res.stderr || res.stdout || 'Logout failed').trim());
+        const after = await fileFingerprint(authFile);
+        if (before.exists && after.exists && after.hash === before.hash) {
+          throw runtimeFault('LOGOUT_UNCONFIRMED', msg(
+            'Codex 退出命令已返回，但本地 auth 凭据仍在；未确认退出，请检查 CODEX_HOME。',
+            'The Codex sign-out command returned but the local auth credential is still present; sign-out is unconfirmed. Check CODEX_HOME.', lang,
+          ), 409);
+        }
         await markRestartRequired(instance, 'logout');
         return { ok: true };
       }
@@ -1553,6 +1570,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
         }
         await Promise.all(antigravityLoginFiles(home).map(file => rm(file, { force: true })));
         await ctrl.setSecret(rawTarget, 'GEMINI_API_KEY', '', { lang });
+        await ctrl.setSecret(rawTarget, 'GOOGLE_API_KEY', '', { lang });
         await markRestartRequired(instance, 'logout');
         return { ok: true };
       }
@@ -1591,6 +1609,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
           const cleanKey = String(stdinText ?? '').replace(/\s+/g, '');
           if (!cleanKey) throw runtimeFault('INVALID_ARGUMENT', msg('没有读到 GEMINI_API_KEY。', 'No GEMINI_API_KEY received.', lang));
           await ctrl.setSecret(rawTarget, 'GEMINI_API_KEY', cleanKey, { lang });
+          await ctrl.setSecret(rawTarget, 'GOOGLE_API_KEY', '', { lang });
           await Promise.all(antigravityLoginFiles(home).map(file => rm(file, { force: true })));
           await markRestartRequired(instance, 'login');
           return { ok: true, output: msg('已保存 GEMINI_API_KEY。', 'Saved GEMINI_API_KEY.', lang) };
@@ -1603,34 +1622,54 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
           ), 409);
         }
         const args = ['acp', '--disable-telemetry', '--gemini-dir', path.join(home, '.gemini'), '--app-data-dir', 'antigravity-cli', '--login'];
+        const before = await antigravityLoginFilesSnapshot(home);
+        const startedAt = Date.now();
         if (inheritStdio) {
           await spawnInherited(executable, args, nativeEnv);
         } else {
           const res = await runNativeCliSync(executable, args, { env: nativeEnv, stdinText, timeout: 120000 });
           if (res.code !== 0) throw runtimeFault('LOGIN_FAILED', (res.stderr || res.stdout || 'Google login failed').trim());
         }
-        const source = await antigravityGoogleSignInSource(home);
-        if (!source) {
-          throw runtimeFault('LOGIN_FAILED', msg('没有检测到 Google 登录凭据。', 'No Google sign-in credentials detected.', lang));
+        const after = await antigravityLoginFilesSnapshot(home);
+        const freshProfile = after.files.some(item => item.exists && item.mtimeMs >= startedAt - 2000);
+        const newSource = !before.source && Boolean(after.source);
+        if (!freshProfile && !newSource) {
+          throw runtimeFault('LOGIN_UNCONFIRMED', msg(
+            'Google 登录命令已返回，但未检测到新写入的凭据；未确认切换，旧授权已保留，请重试或检查 Antigravity 登录状态。',
+            'The Google sign-in command returned but no newly written credential was detected; the switch is unconfirmed and the previous authorization was kept. Retry or check Antigravity sign-in status.', lang,
+          ), 409);
         }
         await ctrl.setSecret(rawTarget, 'GEMINI_API_KEY', '', { lang });
+        await ctrl.setSecret(rawTarget, 'GOOGLE_API_KEY', '', { lang });
         await markRestartRequired(instance, 'login');
         return { ok: true, output: msg('Google 登录成功。', 'Google sign-in completed.', lang) };
       }
 
       if (instance.integration.name === 'codex-app-server') {
+        const authFile = path.join(home, 'auth.json');
+        const before = await fileFingerprint(authFile);
+        const beforeStatus = await runNativeCliSync(executable, ['login', 'status'], { env: nativeEnv, timeout: 10000 }).catch(() => ({ stdout: '', stderr: '', code: 1 }));
+        const beforeText = `${beforeStatus.stdout ?? ''}${beforeStatus.stderr ?? ''}`.trim();
         const args = chosen === 'device' ? ['login', '--device-auth']
           : chosen === 'api_key' ? ['login', '--with-api-key']
             : ['login'];
         if (inheritStdio && chosen !== 'api_key') {
           await spawnInherited(executable, args, nativeEnv);
-          await markRestartRequired(instance, 'login');
-          return { ok: true, output: '' };
+        } else {
+          const res = await runNativeCliSync(executable, args, { env: nativeEnv, stdinText, timeout: 120000 });
+          if (res.code !== 0) throw runtimeFault('LOGIN_FAILED', (res.stderr || res.stdout || 'Codex sign-in failed').trim());
         }
-        const res = await runNativeCliSync(executable, args, { env: nativeEnv, stdinText, timeout: 120000 });
-        if (res.code !== 0) throw runtimeFault('LOGIN_FAILED', (res.stderr || res.stdout || 'Codex sign-in failed').trim());
+        const after = await fileFingerprint(authFile);
+        const afterStatus = await runNativeCliSync(executable, ['login', 'status'], { env: nativeEnv, timeout: 10000 }).catch(() => ({ stdout: '', stderr: '', code: 1 }));
+        const afterText = `${afterStatus.stdout ?? ''}${afterStatus.stderr ?? ''}`.trim();
+        if (!after.exists || (after.hash === before.hash && afterText === beforeText)) {
+          throw runtimeFault('LOGIN_UNCONFIRMED', msg(
+            'Codex 登录命令已返回，但没有检测到新的 auth 凭据或认证来源变化；未确认切换，请重试或检查 CODEX_HOME。',
+            'The Codex sign-in command returned but no new auth credential or authentication-source change was detected; the switch is unconfirmed. Check CODEX_HOME or retry.', lang,
+          ), 409);
+        }
         await markRestartRequired(instance, 'login');
-        return { ok: true, output: (res.stdout || res.stderr).trim() };
+        return { ok: true, output: msg('登录完成；重启接收端后生效。', 'Sign-in completed; restart the receiver to apply.', lang) };
       }
 
       if (instance.integration.name === 'claude-code') {

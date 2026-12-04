@@ -22,7 +22,8 @@
 //    - readCustomEnvState (UI) exposes ZERO values (`entries: [], invalid: true`) with an
 //      opaque stat-only CAS version so the user can overwrite cleanly.
 //    - readRuntimeCustomEnv (startup/adapters) throws CONFIG_INVALID instead of silently
-//      degrading a secret variable to plain or dropping redaction.
+//      degrading a secret variable to plain or dropping redaction. Declared model/extension keys
+//      are allowed here; saveCustomEnv forces them to secret metadata.
 // 4. Write lock (`custom-env.json.lock`) records owner PID + timestamp + token and safely
 //    recovers stale/dead-PID locks left behind by a crashed writer.
 
@@ -479,9 +480,22 @@ export function buildCustomEnvState(metaText, dataText) {
  * Read safe custom environment state for UI/CLI display.
  * Secret entries ALWAYS return `value: null`. Inconsistent/corrupt files expose ZERO values.
  */
-export async function readCustomEnvState(configFile) {
+export async function readCustomEnvState(configFile, { declaredSecrets = [] } = {}) {
   const { inspected } = await readConsistentPair(configFile);
-  return inspected.state;
+  const state = inspected.state;
+  if (state.invalid || state.entries.length === 0) return state;
+  const declared = new Set(
+    (declaredSecrets ?? [])
+      .filter(name => typeof name === 'string' && name.trim())
+      .map(name => name.trim().toUpperCase()),
+  );
+  if (declared.size === 0) return state;
+  return {
+    ...state,
+    entries: state.entries.map(entry => (declared.has(entry.name.toUpperCase())
+      ? { name: entry.name, secret: true, value: null, hasValue: entry.hasValue }
+      : entry)),
+  };
 }
 
 /**
@@ -512,11 +526,16 @@ export async function readRuntimeCustomEnv(configFile, { declaredSecrets = [], e
   const values = {};
   const secretNames = [];
   const secretValues = [];
+  const declared = new Set(
+    (declaredSecrets ?? [])
+      .filter(name => typeof name === 'string' && name.trim())
+      .map(name => name.trim().toUpperCase()),
+  );
 
   for (const entry of inspected.entries) {
     const actual = inspected.dataValues[entry.name];
     values[entry.name] = actual;
-    if (entry.secret) {
+    if (entry.secret || declared.has(entry.name.toUpperCase())) {
       secretNames.push(entry.name);
       const live = typeof env?.[entry.name] === 'string' && env[entry.name].length > 0
         ? env[entry.name]
@@ -536,6 +555,22 @@ export async function readRuntimeCustomEnv(configFile, { declaredSecrets = [], e
 /** Anchor config path for the receiver-wide custom environment files. */
 export function globalCustomEnvConfigFile(sharedConfigDir) {
   return path.join(sharedConfigDir, GLOBAL_CUSTOM_ENV_CONFIG_FILE);
+}
+
+/**
+ * Locate the receiver-wide anchor from any instance config path. Layouts are
+ * <shared>/<target>/config/config.json (storage root) or <shared>/<slug>/config.json (XDG).
+ * An explicit HARNESSHUB_RECEIVER_HOME always wins.
+ */
+export function globalCustomEnvConfigFileForInstance(instanceConfigFile, env = process.env) {
+  if (env?.HARNESSHUB_RECEIVER_HOME) {
+    return path.join(path.resolve(env.HARNESSHUB_RECEIVER_HOME), GLOBAL_CUSTOM_ENV_CONFIG_FILE);
+  }
+  const configDir = path.dirname(path.resolve(instanceConfigFile));
+  if (path.basename(configDir) === 'config') {
+    return path.join(path.dirname(path.dirname(configDir)), GLOBAL_CUSTOM_ENV_CONFIG_FILE);
+  }
+  return path.join(path.dirname(configDir), 'harnesshub', GLOBAL_CUSTOM_ENV_CONFIG_FILE);
 }
 
 const emptyCustomEnv = () => ({ values: {}, names: [], secretNames: [], secretValues: [] });
@@ -620,6 +655,11 @@ export function validateCustomEnvInput(input, { declaredSecrets = [] } = {}) {
       `At most ${CUSTOM_ENV_LIMIT} custom environment variables are supported.`,
     ));
   }
+  const declared = new Set(
+    (declaredSecrets ?? [])
+      .filter(name => typeof name === 'string' && name.trim())
+      .map(name => name.trim().toUpperCase()),
+  );
   const seen = new Set();
   const normalized = [];
   for (const item of input.entries) {
@@ -647,6 +687,14 @@ export function validateCustomEnvInput(input, { declaredSecrets = [] } = {}) {
     if (reason) throw fault('CONFIG_INVALID', reason);
     seen.add(upper);
 
+    // A declared model/extension key is always sensitive metadata. Reject a plain value instead of
+    // storing it in custom-env.json, where the UI would echo it.
+    if (declared.has(upper) && item.secret !== true) {
+      throw fault('CONFIG_INVALID', msg(
+        `${name} 是已声明的密钥，必须按敏感值保存。`,
+        `${name} is a declared key and must be stored as a secret.`,
+      ));
+    }
     if (typeof item.secret !== 'boolean') {
       throw fault('CONFIG_INVALID', msg(`${name} 必须明确区分普通值或敏感值。`, `${name} must specify plain or secret mode.`));
     }

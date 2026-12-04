@@ -25,6 +25,14 @@ export async function hasAntigravityWindowsSignIn({ platform = process.platform,
   }
 }
 
+export async function antigravityLoginFilesSnapshot(home) {
+  const files = await Promise.all(antigravityLoginFiles(home).map(async file => {
+    const info = await stat(file).catch(() => null);
+    return { file, exists: Boolean(info?.isFile() && info.size > 0), mtimeMs: info?.mtimeMs ?? 0 };
+  }));
+  return { source: await antigravityGoogleSignInSource(home), files };
+}
+
 export async function antigravityGoogleSignInSource(home) {
   const files = await Promise.all(antigravityLoginFiles(home).map(file => stat(file).catch(() => null)));
   if (files.some(info => info?.isFile() && info.size > 0)) return 'profile';

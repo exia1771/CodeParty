@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +12,7 @@ import {
   EMPTY_CUSTOM_ENV_VERSION,
   customEnvPaths,
   globalCustomEnvConfigFile,
+  globalCustomEnvConfigFileForInstance,
   isReservedCustomEnvName,
   readCustomEnvState,
   readEffectiveCustomEnv,
@@ -310,6 +311,13 @@ test('custom-env blocks reserved product/system/proxy names but allows a declare
   );
   assert.equal(allowedKey.length, 1);
   assert.equal(allowedKey[0].name, 'DEEPSEEK_API_KEY');
+  assert.throws(
+    () => validateCustomEnvInput(
+      { entries: [{ name: 'DEEPSEEK_API_KEY', secret: false, value: 'sk-never-echo-123456' }] },
+      { declaredSecrets: ['DEEPSEEK_API_KEY'] },
+    ),
+    error => error.code === 'CONFIG_INVALID' && !error.message.includes('sk-never-echo-123456'),
+  );
 
   assert.throws(
     () => validateCustomEnvInput({
@@ -335,6 +343,34 @@ test('custom-env blocks reserved product/system/proxy names but allows a declare
     ],
   });
   assert.equal(ok.length, 3);
+});
+
+test('the shared set-secret CLI stores declared keys as secret custom-env entries and removes the legacy copy', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-set-secret-cli-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const configFile = path.join(dir, 'config.json');
+  await writeFile(configFile, JSON.stringify({ hub: { base_url: 'http://127.0.0.1:5617' }, dsh: { api_key_env: 'DEEPSEEK_API_KEY' } }));
+  await writeFile(path.join(dir, 'secrets.env'), 'DEEPSEEK_API_KEY=legacy-key\n', { mode: 0o600 });
+  const cli = fileURLToPath(new URL('../custom-env-cli.mjs', import.meta.url));
+  const run = input => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, 'set-secret', configFile, 'DEEPSEEK_API_KEY'], {
+      env: { PATH: process.env.PATH, HOME: dir },
+    });
+    let err = '';
+    child.stderr.on('data', chunk => { err += chunk; });
+    child.on('error', reject);
+    child.on('close', code => code === 0 ? resolve() : reject(new Error(err || `exit ${code}`)));
+    child.stdin.end(input);
+  });
+  await run('new-key');
+  const meta = JSON.parse(await readFile(path.join(dir, 'custom-env.json'), 'utf8'));
+  assert.deepEqual(meta.entries, [{ name: 'DEEPSEEK_API_KEY', secret: true }]);
+  assert.match(await readFile(path.join(dir, 'custom-env.env'), 'utf8'), /DEEPSEEK_API_KEY=new-key/);
+  assert.doesNotMatch(await readFile(path.join(dir, 'secrets.env'), 'utf8'), /DEEPSEEK_API_KEY/);
+  await run('\n');
+  const empty = JSON.parse(await readFile(path.join(dir, 'custom-env.json'), 'utf8').catch(() => '{"entries":[]}'));
+  assert.deepEqual(empty.entries, []);
+  assert.doesNotMatch(await readFile(path.join(dir, 'secrets.env'), 'utf8'), /DEEPSEEK_API_KEY/);
 });
 
 test('receiver-wide environment is a shared default, instance entries override it, and key-like names never cross integrations', async t => {
@@ -652,6 +688,12 @@ test('all 4 harness adapters load custom env metadata, forward WSLENV for Codex,
       { name: 'SYNTHETIC_OPAQUE_HEADER', secret: true, value: secretVal },
     ],
   });
+  await saveCustomEnv(globalCustomEnvConfigFileForInstance(baseConfigPath), EMPTY_CUSTOM_ENV_VERSION, {
+    entries: [
+      { name: 'GLOBAL_FORWARDED', secret: false, value: 'global-yes' },
+      { name: 'DEEPSEEK_API_KEY', secret: true, value: 'global-dsh-key' },
+    ],
+  });
 
   const env = {
     HOME: path.join(dir, 'user-home'),
@@ -659,6 +701,7 @@ test('all 4 harness adapters load custom env metadata, forward WSLENV for Codex,
     DEEPSEEK_API_KEY: 'dsh-key-123456',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     SYNTHETIC_OPAQUE_HEADER: secretVal,
+    GLOBAL_FORWARDED: 'global-yes',
   };
 
   // 1. Codex
@@ -668,7 +711,8 @@ test('all 4 harness adapters load custom env metadata, forward WSLENV for Codex,
     state_dir: path.join(dir, 'state-codex'),
   }));
   const codexCfg = await loadCodexConfig(baseConfigPath, env);
-  assert.deepEqual(codexCfg.customEnv.names, ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'SYNTHETIC_OPAQUE_HEADER']);
+  assert.deepEqual(codexCfg.customEnv.names, ['GLOBAL_FORWARDED', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'SYNTHETIC_OPAQUE_HEADER']);
+  assert.equal(codexCfg.customEnv.names.includes('DEEPSEEK_API_KEY'), false, 'another integration key must not reach Codex');
   assert.deepEqual(codexCfg.customEnv.secretValues, [secretVal]);
   const wslChild = codexChildEnv({
     ...codexCfg.codex,
@@ -679,6 +723,7 @@ test('all 4 harness adapters load custom env metadata, forward WSLENV for Codex,
   }, env);
   assert.match(wslChild.WSLENV, /\bCLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\b/);
   assert.match(wslChild.WSLENV, /\bSYNTHETIC_OPAQUE_HEADER\b/);
+  assert.match(wslChild.WSLENV, /\bGLOBAL_FORWARDED\b/);
 
   // 2. Claude Code
   await writeFile(baseConfigPath, JSON.stringify({
@@ -724,7 +769,8 @@ test('all 4 harness adapters load custom env metadata, forward WSLENV for Codex,
     state_dir: path.join(dir, 'state-dsh'),
   }));
   const dshCfg = await loadDshConfig(baseConfigPath, env);
-  assert.deepEqual(dshCfg.dsh.customSecretValues, [secretVal]);
+  assert.ok(dshCfg.dsh.customSecretValues.includes(secretVal));
+  assert.ok(dshCfg.dsh.customSecretValues.includes('global-dsh-key'), 'the declared DSH key may come from the receiver-wide environment');
   const redact = secretRedactor(collectSecretValues({ values: dshCfg.dsh.customSecretValues, envs: [env] }));
   assert.equal(redact(`curl -H "X-Test: ${secretVal}"`), 'curl -H "X-Test: [REDACTED]"');
 });

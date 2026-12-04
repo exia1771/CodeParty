@@ -995,6 +995,11 @@ test('customEnv UI helper and createActions allow key names, preserve secrets, a
   assert.ok(reservedCheck.rowErrors['1']);
   assert.ok(reservedCheck.rowErrors['2']);
   assert.equal(reservedCheck.rowErrors['3'], undefined, 'a declared key is one editable source, not a conflict');
+  const declaredPlain = customEnvUi.validateCustomEnvForm([
+    { key: '4', name: 'DEEPSEEK_API_KEY', secret: false, value: 'plain-echo', savedSecret: false, savedName: null, savedHasValue: false },
+  ], ['DEEPSEEK_API_KEY'], 'en');
+  assert.equal(declaredPlain.ok, false);
+  assert.match(declaredPlain.rowErrors['4'], /secret/i);
 
   // 2. Backend action rejects product-reserved names and accepts the declared key.
   const configFile = path.join(dir, 'config.json');

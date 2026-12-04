@@ -11,7 +11,7 @@ import { extensionConfigVersion, normalizeExtensions, saveExtensions } from '../
 import { configuredSettings, saveSettings, settingsVersion } from '../common/runtime-settings.mjs';
 import { saveSharedBindings } from '../common/shared-mcp.mjs';
 import { saveBrowseRoots } from '../common/browse-roots-cli.mjs';
-import { readCustomEnvState, saveCustomEnv } from '../common/custom-env.mjs';
+import { globalCustomEnvConfigFile, readCustomEnvState, saveCustomEnv } from '../common/custom-env.mjs';
 import { configuredBrowseRootsState } from '../common/endpoint-profile.mjs';
 import { followOf, followVersion, normalizeNativeModels, normalizeSources, saveFollow } from '../common/native-harness.mjs';
 import { antigravityEnvironment } from '../antigravity/src/native/environment.mjs';
@@ -400,11 +400,25 @@ async function loginAction(instance, config, action, method) {
       const result = await run(command.file, command.args, { env, timeout: 8000, windowsHide: true }).catch(() => null);
       return write(result ? msg('signed_in\t已登录', 'signed_in\tSigned in') : 'signed_out\t');
     }
+    const statusCommand = nativeCommand(file, ['login', 'status']);
+    const signedIn = () => run(statusCommand.file, statusCommand.args, { env, timeout: 8000, windowsHide: true }).then(() => true).catch(() => false);
+    const authFile = path.join(home, 'auth.json');
+    const authBefore = await stat(authFile).catch(() => null);
     const args = action === 'logout' ? ['logout'] : ['login'];
     if (method === 'device') args.push('--device-auth');
     if (method === 'api_key') args.push('--with-api-key');
     const input = method === 'api_key' ? await secretInput() : null;
     if (!await authenticate(file, args, env, input)) throw failure('AUTH_REQUIRED', msg('Codex 登录操作未完成。', 'Codex sign-in did not complete.'));
+    if (action === 'login') {
+      const authAfter = await stat(authFile).catch(() => null);
+      const changed = Boolean(authAfter) && (!authBefore || authAfter.mtimeMs !== authBefore.mtimeMs || authAfter.size !== authBefore.size);
+      if (!await signedIn() || !changed) {
+        throw failure('AUTH_REQUIRED', msg('登录命令已返回，但未确认 Codex 新凭据；请重试或检查 CODEX_HOME。', 'The sign-in command returned but the new Codex credential could not be confirmed; retry or check CODEX_HOME.'));
+      }
+    }
+    if (action === 'logout' && await signedIn()) {
+      throw failure('AUTH_REQUIRED', msg('退出命令已返回，但 Codex 仍显示已登录；未确认退出。', 'The sign-out command returned but Codex still reports signed in; sign-out is unconfirmed.'));
+    }
   } else {
     const files = antigravityLoginFiles(home);
     if (action === 'login-status') {
@@ -421,22 +435,46 @@ async function loginAction(instance, config, action, method) {
         'This Google sign-in is shared through Windows Credential Manager. Run /logout in the Antigravity CLI.',
       ));
     }
+    if (action === 'logout') {
+      const globalEnv = await readCustomEnvState(globalCustomEnvConfigFile(instance.root)).catch(() => ({ entries: [] }));
+      if ((globalEnv.entries ?? []).some(entry => /^(GEMINI|GOOGLE)_API_KEY$/i.test(entry.name))) {
+        throw failure('SHARED_ENV_KEY', msg(
+          'GEMINI_API_KEY 仍由 Receiver 全局环境变量提供；请先在全局环境变量中删除，再退出此实例。',
+          'GEMINI_API_KEY is still supplied by the receiver-wide environment; remove it from the global environment before signing out this instance.',
+        ));
+      }
+    }
     if (action === 'login' && method === 'api_key') {
       await setSecret(instance, 'GEMINI_API_KEY', await secretInput());
+      await setSecret(instance, 'GOOGLE_API_KEY', '');
     } else {
       if (action !== 'logout') {
+        const globalEnv = await readCustomEnvState(globalCustomEnvConfigFile(instance.root)).catch(() => ({ entries: [] }));
+        if ((globalEnv.entries ?? []).some(entry => /^(GEMINI|GOOGLE)_API_KEY$/i.test(entry.name))) {
+          throw failure('SHARED_ENV_KEY', msg(
+            'GEMINI_API_KEY 仍由 Receiver 全局环境变量提供；请先在全局环境变量中删除，再用 Google 账号登录。',
+            'GEMINI_API_KEY is still supplied by the receiver-wide environment; remove it from the global environment before signing in with Google.',
+          ));
+        }
         delete env.GEMINI_API_KEY;
         delete env.GOOGLE_API_KEY;
         const args = ['acp', '--disable-telemetry', '--gemini-dir', path.join(home, '.gemini'), '--app-data-dir', 'antigravity-cli', '--login'];
-        if (!await authenticate(executable, args, antigravityEnvironment(home, env)) || !await antigravityGoogleSignInSource(home)) {
+        const startedAt = Date.now();
+        if (!await authenticate(executable, args, antigravityEnvironment(home, env))) {
           throw failure('AUTH_REQUIRED', msg('Antigravity 登录操作未完成。', 'Antigravity sign-in did not complete.'));
         }
+        const fresh = (await Promise.all(files.map(file => stat(file).catch(() => null))))
+          .some(info => info?.isFile() && info.size > 0 && info.mtimeMs >= startedAt - 2000);
+        if (!fresh) {
+          throw failure('AUTH_REQUIRED', msg(
+            '登录命令已返回，但未确认写入新凭据；旧授权已保留，请重试或检查 Antigravity 登录状态。',
+            'The sign-in command returned but a newly written credential could not be confirmed; the previous authorization was kept. Retry or check Antigravity sign-in status.',
+          ));
+        }
       }
-      const values = await readEnvironment(instance.secretsFile);
-      delete values.GEMINI_API_KEY;
-      await writeEnvironment(instance.secretsFile, values);
+      await setSecret(instance, 'GEMINI_API_KEY', '');
+      await setSecret(instance, 'GOOGLE_API_KEY', '');
     }
-    if (action === 'logout') await setSecret(instance, 'GEMINI_API_KEY', '').catch(() => {});
     if (action === 'logout' || method === 'api_key') await Promise.all(files.map(removeFile));
   }
   if (action === 'login') await refreshRunning(instance, 'login');

@@ -9,7 +9,7 @@ import { normalizePrices } from '../../common/cost-estimates.mjs';
 import { loadExtensionDefinitions, extensionSecretNames } from '../../common/extensions.mjs';
 import { normalizeSharedBindings } from '../../common/shared-mcp.mjs';
 import { normalizeConfiguredBrowseRoots } from '../../common/endpoint-profile.mjs';
-import { readRuntimeCustomEnv } from '../../common/custom-env.mjs';
+import { globalCustomEnvConfigFileForInstance, readEffectiveCustomEnv } from '../../common/custom-env.mjs';
 import { ANTIGRAVITY_HARNESS } from './harness.mjs';
 
 function fail(message) { throw Object.assign(new Error(message), { code: 'CONFIG_INVALID' }); }
@@ -154,8 +154,11 @@ export async function loadConfig(file, environment = process.env) {
     throw Object.assign(new Error('A Hub access token or receiver credential environment variable is required.'), { code: 'AUTH_MISSING' });
   }
 
-  const customEnv = await readRuntimeCustomEnv(file, {
+  const customEnv = await readEffectiveCustomEnv({
+    instanceConfigFile: file,
+    globalConfigFile: globalCustomEnvConfigFileForInstance(file, environment),
     declaredSecrets: [tokenEnv, credentialEnv, 'GEMINI_API_KEY', 'GOOGLE_API_KEY', ...extensionSecretNames(extensions, [tokenEnv, credentialEnv])],
+    sensitiveNames: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
     env: environment,
   });
 

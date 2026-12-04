@@ -9,6 +9,8 @@ import { resolvedLang, t } from '../i18n.ts';
 import {
   CUSTOM_ENV_LIMIT,
   canKeepSavedSecret,
+  isDeclaredSecret,
+  looksLikeSecretName,
   customEnvDirty,
   validateCustomEnvForm,
   type CustomEnvRow,
@@ -312,10 +314,11 @@ function RestartNotice({ target }: { target: Target }) {
   );
 }
 
-function EnvRows({ rows, disabled, validation, onPatch, onRemove }: {
+function EnvRows({ rows, disabled, validation, declaredSecrets, onPatch, onRemove }: {
   rows: CustomEnvRow[];
   disabled: boolean;
   validation: ReturnType<typeof validateCustomEnvForm>;
+  declaredSecrets: string[];
   onPatch: (key: string, patch: Partial<CustomEnvRow>) => void;
   onRemove: (key: string) => void;
 }) {
@@ -340,7 +343,10 @@ function EnvRows({ rows, disabled, validation, onPatch, onRemove }: {
                 autocomplete="off"
                 spellcheck={false}
                 disabled={disabled}
-                onInput={event => onPatch(row.key, { name: (event.currentTarget as HTMLInputElement).value })}
+                onInput={event => {
+                  const name = (event.currentTarget as HTMLInputElement).value;
+                  onPatch(row.key, isDeclaredSecret(name, declaredSecrets) ? { name, secret: true } : { name });
+                }}
               />
               <Segmented
                 label={t(`${row.name || `变量 ${index + 1}`} 类型`, `Type for ${row.name || `variable ${index + 1}`}`)}
@@ -413,9 +419,12 @@ function GlobalEnv({ target }: { target: Target }) {
   const latestVersion = saved.version ?? null;
   const declaredSecrets = [...new Set((state.value?.integrations ?? []).flatMap(item => [
     ...item.secrets,
+    ...(item.targets ?? []).flatMap(target => target.extensionSecrets ?? []),
     ...(item.name === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
   ]))];
   const validation = validateCustomEnvForm(rows, declaredSecrets, lang);
+  const unclaimedKeys = rows.filter(row => row.name.trim() && looksLikeSecretName(row.name)
+    && !isDeclaredSecret(row.name, declaredSecrets));
   const saveLabel = t('保存全局环境变量', 'Save global environment');
 
   useEffect(() => {
@@ -490,12 +499,20 @@ function GlobalEnv({ target }: { target: Target }) {
           <Button size="sm" onClick={reload}>{t('重新载入', 'Reload')}</Button>
         </Notice>
       )}
+      {unclaimedKeys.length > 0 && (
+        <Notice tone="warn" title={t('这些密钥名没有接收端声明', 'No receiver declares these key names')}>
+          {t(
+            `保存后不会注入任何实例：${unclaimedKeys.map(row => row.name).join('、')}。请先在对应实例的密钥或扩展中声明，或改用实例环境变量。`,
+            `They will not reach any instance: ${unclaimedKeys.map(row => row.name).join(', ')}. Declare them in that instance's keys/extension first, or use the instance environment.`,
+          )}
+        </Notice>
+      )}
       {validation.formError && <Notice tone="warn" title={validation.formError} />}
       {rows.length === 0 ? (
         <p class="field-hint">{t('未设置全局环境变量。', 'No global environment variables configured.')}</p>
       ) : (
         <div class="custom-env-list">
-          <EnvRows rows={rows} disabled={saving} validation={validation} onPatch={patchRow} onRemove={removeRow} />
+          <EnvRows rows={rows} disabled={saving} validation={validation} declaredSecrets={declaredSecrets} onPatch={patchRow} onRemove={removeRow} />
         </div>
       )}
       {(dirty || rows.length > 0) && (
@@ -605,7 +622,7 @@ function CustomEnv({ integration, target }: { integration: Integration; target: 
         <p class="field-hint">{t('未设置自定义环境变量。', 'No custom environment variables configured.')}</p>
       ) : (
         <div class="custom-env-list">
-          <EnvRows rows={draft.form} disabled={disabled} validation={validation}
+          <EnvRows rows={draft.form} disabled={disabled} validation={validation} declaredSecrets={declaredSecrets}
             onPatch={patchRow} onRemove={removeRow} />
         </div>
       )}

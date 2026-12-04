@@ -10,7 +10,7 @@ import { normalizeSharedBindings } from '../../common/shared-mcp.mjs';
 import { normalizeFollow } from '../../common/native-harness.mjs';
 import { requireManagedHubScope } from '../../common/hub-auth-scope.mjs';
 import { normalizeConfiguredBrowseRoots } from '../../common/endpoint-profile.mjs';
-import { readRuntimeCustomEnv } from '../../common/custom-env.mjs';
+import { globalCustomEnvConfigFileForInstance, readEffectiveCustomEnv } from '../../common/custom-env.mjs';
 
 const POLL_DEFAULTS = { inbox_ms: 2000, discovery_ms: 10000, backoff_ms: [1000, 2000, 5000, 10000, 30000] };
 
@@ -220,8 +220,11 @@ export async function loadConfig(file, environment = process.env, { cloneSourceC
   }
 
   // The clone inherits the instance's environment and uses the same secret metadata for redaction.
-  const customEnv = await readRuntimeCustomEnv(cloneSourceConfig ?? file, {
+  const customEnv = await readEffectiveCustomEnv({
+    instanceConfigFile: cloneSourceConfig ?? file,
+    globalConfigFile: globalCustomEnvConfigFileForInstance(cloneSourceConfig ?? file, environment),
     declaredSecrets: [tokenEnv, credentialEnv, dshLaunch.apiKeyEnv, ...extensionSecretNames(extensions, [tokenEnv, credentialEnv])],
+    sensitiveNames: [dshLaunch.apiKeyEnv],
     env: environment,
   });
 
