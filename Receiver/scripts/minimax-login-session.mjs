@@ -7,6 +7,7 @@
 // keeps the previous API-key mode when an account switch is not confirmed.
 import { spawn } from 'node:child_process';
 import { chmod, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { msg, normalizeLang } from '../common/locale.mjs';
 import { nativeCommand } from '../common/native-command.mjs';
@@ -30,7 +31,25 @@ const section = config?.minimax ?? {};
 if (!section.home || !section.executable) fail('MiniMax 配置缺少 home 或 executable。', 'MiniMax configuration is missing home or executable.', 2);
 
 const { readMinimaxAuthState, clearApiKeyConfigYaml } = await import('../minimax-code/src/native/sign-in.mjs');
-const before = await readMinimaxAuthState(section.home, process.env).catch(() => ({ oauthRegions: [] }));
+// This process already runs inside the isolated MiniMax environment. Auth helpers
+// must validate the instance home against the real user home, not against this
+// process's own isolated HOME/MINIMAX_DATA_DIR, or a valid instance looks unsafe.
+const realHome = os.userInfo().homedir;
+const helperEnv = { ...process.env };
+for (const name of ['MINIMAX_DATA_DIR', 'HOME', 'USERPROFILE', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME']) delete helperEnv[name];
+// os.homedir() still reads this supervisor's isolated HOME, so temporarily expose
+// the real user home while the helper validates the instance directory.
+const withUserHome = async fn => {
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = realHome;
+  process.env.USERPROFILE = realHome;
+  try { return await fn(); }
+  finally {
+    if (saved.HOME === undefined) delete process.env.HOME; else process.env.HOME = saved.HOME;
+    if (saved.USERPROFILE === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = saved.USERPROFILE;
+  }
+};
+const before = await withUserHome(() => readMinimaxAuthState(section.home, helperEnv)).catch(() => ({ oauthRegions: [] }));
 const command = nativeCommand(section.executable, ['login', '--region', method]);
 const batch = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(command.file);
 const child = spawn(command.file, command.args, {
@@ -48,7 +67,7 @@ child.on('error', () => fail('无法启动 MiniMax 登录程序。', 'Unable to 
 child.on('close', async code => {
   if (stopping) return;
   if (code !== 0) process.exit(code ?? 1);
-  const state = await readMinimaxAuthState(section.home, process.env).catch(() => null);
+  const state = await withUserHome(() => readMinimaxAuthState(section.home, helperEnv)).catch(() => null);
   if (!state?.oauthRegions?.includes(wanted)) {
     fail('MiniMax 登录命令已返回，但隔离 home 中未检测到对应区域的新授权；未确认登录，请重试。',
       'The MiniMax sign-in command returned but no authorization for the selected region was detected in the isolated home; sign-in is unconfirmed. Retry.');
@@ -85,7 +104,7 @@ child.on('close', async code => {
     };
     await writeRegion(method);
     try {
-      await clearApiKeyConfigYaml(section.home);
+      await withUserHome(() => clearApiKeyConfigYaml(section.home, helperEnv));
     } catch (error) {
       await writeRegion(previous).catch(() => {});
       throw error;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRuntimeController, spawnLoginProcess } from '../runtime-control.mjs';
@@ -129,12 +129,13 @@ test('MiniMax sign-in, sign-out, API key mode, and unconfirmed failures stay iso
   await rm(path.join(home, '.mutate-config'), { force: true });
 
   if (process.platform === 'linux') {
-    await rm(path.join(home, 'config.yaml'), { force: true });
-    await symlink('/proc/self/cmdline', path.join(home, 'config.yaml'));
+    // A directory at config.yaml makes the post-switch cleanup fail deterministically.
+    await rm(path.join(home, 'config.yaml'), { force: true, recursive: true });
+    await mkdir(path.join(home, 'config.yaml'));
     const failedSwitch = await spawnLoginProcess(shared, instance, JSON.parse(await readFile(instance.configFile, 'utf8')), 'global', process.env);
     assert.equal(await new Promise(resolve => failedSwitch.once('close', resolve)), 4);
     assert.match((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).label, /CN/);
-    await rm(path.join(home, 'config.yaml'), { force: true });
+    await rm(path.join(home, 'config.yaml'), { force: true, recursive: true });
   }
 
   await ctrl.logout('minimax-code@auth', { lang: 'en' });
