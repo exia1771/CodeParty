@@ -1,15 +1,71 @@
-// Non-secret authentication status & isolated config.yaml helper for MiniMax Code.
-// Never stores plaintext API keys inside config.yaml or prints secret values.
-import { execFile } from 'node:child_process';
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+// Non-secret authentication status, login confirmation, logout, and isolated
+// config.yaml helper for MiniMax Code. Shared by B-side runtime-control /
+// windows-service and service.conf; never stores or prints plaintext secrets.
+import { createHash } from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { globalCustomEnvConfigFileForInstance, readEffectiveCustomEnv } from '../../../common/custom-env.mjs';
-import { msg } from '../../../common/locale.mjs';
-import { minimaxSection } from '../config.mjs';
-import { buildMcodeEnv } from './environment.mjs';
+import { msg, parseCliLangArgs, runWithLang } from '../../../common/locale.mjs';
+import { minimaxSection, normalizeRegion } from '../config.mjs';
+import { buildMcodeEnv, ensureIsolatedHome } from './environment.mjs';
+import { spawnCommand } from './peer.mjs';
+
+export { buildMcodeEnv as minimaxEnvironment, ensureIsolatedHome as ensureMinimaxHome } from './environment.mjs';
+
+export const MINIMAX_LOGIN_METHODS = Object.freeze(['cn', 'global', 'api_key']);
 
 const SAFE_ENV_VAR = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
+const DEFAULT_CLI_TIMEOUT_MS = 8000;
+
+function minimaxError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+export function minimaxApiKeyEnvName(config) {
+  const raw = config?.minimax?.api_key_env;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : 'MINIMAX_API_KEY';
+}
+
+export function hasGlobalMinimaxApiKey(entries = [], apiKeyEnv = 'MINIMAX_API_KEY') {
+  return (entries ?? []).some(entry => entry?.name === apiKeyEnv || entry?.name === 'MINIMAX_API_KEY');
+}
+
+export function minimaxLoginArgs(method, { noBrowser = false } = {}) {
+  if (method !== 'cn' && method !== 'global') {
+    throw minimaxError('INVALID_ARGUMENT', `Unsupported interactive MiniMax login method: ${method}`);
+  }
+  return noBrowser ? ['login', '--region', method, '--no-browser'] : ['login', '--region', method];
+}
+
+export function minimaxLogoutArgs(region = null) {
+  const normalized = normalizeRegion(region);
+  if (!normalized) return ['logout'];
+  return ['logout', '--region', normalized === 'en' ? 'global' : 'cn'];
+}
+
+export function minimaxLoginFiles(home, { region = null } = {}) {
+  const resolved = path.resolve(home);
+  const normalized = normalizeRegion(region);
+  const regions = normalized ? [normalized] : ['cn', 'en'];
+  const files = [];
+  for (const r of regions) {
+    files.push(
+      path.join(resolved, 'auth', 'prod', r, 'mcode-public', 'auth-state.json'),
+      path.join(resolved, 'auth', 'prod', r, 'mcode-public', 'auth.json'),
+    );
+  }
+  if (!normalized) {
+    files.push(
+      path.join(resolved, 'auth', 'auth-state.json'),
+      path.join(resolved, 'auth', 'auth.json'),
+      path.join(resolved, 'auth', 'credentials.enc'),
+      path.join(resolved, 'preferences', 'mcode-region.json'),
+    );
+  }
+  return files;
+}
 
 function parseScalarYaml(content, key) {
   const match = new RegExp(`^${key}:\\s*([^\\n#]+)`, 'm').exec(content);
@@ -25,11 +81,56 @@ function parseMinimaxApiSectionKey(content) {
   return keyMatch[1].trim().replace(/^['"]|['"]$/g, '');
 }
 
+async function readPreferredRegion(resolvedHome) {
+  const prefFile = path.join(resolvedHome, 'preferences', 'mcode-region.json');
+  try {
+    const parsed = JSON.parse(await readFile(prefFile, 'utf8'));
+    const prod = parsed?.version === 1 ? parsed?.regions?.prod : null;
+    return prod === 'cn' || prod === 'en' ? prod : null;
+  } catch {
+    return null;
+  }
+}
+
+function isNonSecretJsonFile(filePath) {
+  const base = path.basename(filePath);
+  return base === 'auth-state.json' || base === 'mcode-region.json';
+}
+
+export async function minimaxLoginFilesSnapshot(home, environment = process.env) {
+  const resolved = path.resolve(home);
+  const paths = minimaxLoginFiles(resolved);
+  const files = await Promise.all(paths.map(async file => {
+    const info = await stat(file, { bigint: true }).catch(() => null);
+    if (!info?.isFile() || info.size <= 0n) {
+      return { file, exists: false, mtimeNs: '0', mtimeMs: 0, size: 0, digest: null };
+    }
+    let digest = null;
+    if (isNonSecretJsonFile(file)) {
+      const content = await readFile(file).catch(() => null);
+      if (content) digest = createHash('sha256').update(content).digest('hex');
+    }
+    return {
+      file,
+      exists: true,
+      mtimeNs: info.mtimeNs.toString(),
+      mtimeMs: Number(info.mtimeMs),
+      size: Number(info.size),
+      digest,
+    };
+  }));
+  return {
+    state: await readMinimaxAuthState(resolved, environment),
+    files,
+  };
+}
+
 /** Reads non-secret auth state from isolated home directory without inspecting token values. */
 export async function readMinimaxAuthState(home, environment = process.env) {
   const resolved = path.resolve(home);
   const configPath = path.join(resolved, 'config.yaml');
   const configYaml = await readFile(configPath, 'utf8').catch(() => '');
+  const hasConfigYaml = configYaml.trim().length > 0;
   const modelSource = parseScalarYaml(configYaml, 'minimaxModelSource');
   const configuredApiKey = parseMinimaxApiSectionKey(configYaml);
   const envVarMatch = configuredApiKey ? SAFE_ENV_VAR.exec(configuredApiKey) : null;
@@ -47,23 +148,21 @@ export async function readMinimaxAuthState(home, environment = process.env) {
   }
 
   return {
+    hasConfigYaml,
     modelSource,
     apiKeyEnvName,
     envKeyPresent,
     inlineKeyPresent,
     oauthRegions,
+    preferredRegion: await readPreferredRegion(resolved),
   };
 }
 
 /** Runs `mcode provider list --json` cleanly inside the isolated environment (timeout bounded). */
-export function probeProviderList({ executable, env, runCommand = null, timeoutMs = 8000 }) {
+export function probeProviderList({ executable, env, runCommand = null, timeoutMs = DEFAULT_CLI_TIMEOUT_MS }) {
   if (typeof runCommand === 'function') return runCommand(executable, ['provider', 'list', '--json'], { env, timeoutMs });
   return new Promise(resolve => {
-    const command = process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)
-      ? { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/c', executable, 'provider', 'list', '--json'] }
-      : /\.(js|mjs|cjs)$/i.test(executable)
-        ? { file: process.execPath, args: [executable, 'provider', 'list', '--json'] }
-        : { file: executable, args: ['provider', 'list', '--json'] };
+    const command = spawnCommand(executable, ['provider', 'list', '--json']);
     execFile(command.file, command.args, { env, timeout: timeoutMs, windowsHide: true, maxBuffer: 512 * 1024 }, (error, stdout) => {
       if (error) return resolve(null);
       try { resolve(JSON.parse(String(stdout))); }
@@ -91,7 +190,14 @@ function activeProviderFromList(payload) {
  * Because `session/new` succeeds even when `${MINIMAX_API_KEY}` is unset, preflight check
  * prevents false readiness at startup.
  */
-export async function verifyAuthReady({ home, env, apiKeyEnv = 'MINIMAX_API_KEY', region = null, executable = null, probeProviders = null } = {}) {
+export async function verifyAuthReady({
+  home,
+  env,
+  apiKeyEnv = 'MINIMAX_API_KEY',
+  region = null,
+  executable = null,
+  probeProviders = undefined,
+} = {}) {
   const state = await readMinimaxAuthState(home, env);
   const directEnvKey = Boolean(
     (apiKeyEnv && typeof env?.[apiKeyEnv] === 'string' && env[apiKeyEnv].trim())
@@ -103,26 +209,30 @@ export async function verifyAuthReady({ home, env, apiKeyEnv = 'MINIMAX_API_KEY'
     if (state.envKeyPresent || directEnvKey || state.inlineKeyPresent) {
       return { ready: true, method: 'api_key', state };
     }
-    throw Object.assign(
-      new Error(`Missing ${state.apiKeyEnvName ?? apiKeyEnv ?? 'MINIMAX_API_KEY'} for isolated MiniMax API key auth.`),
-      { code: 'AUTH_REQUIRED' },
+    throw minimaxError(
+      'AUTH_REQUIRED',
+      `Missing ${state.apiKeyEnvName ?? apiKeyEnv ?? 'MINIMAX_API_KEY'} for isolated MiniMax API key auth.`,
     );
   }
 
-  // Match OAuth region if pinned.
-  const targetRegion = region === 'global' ? 'en' : region;
+  // Match OAuth region if pinned; otherwise prefer `mcode-region.json` over directory order.
+  const targetRegion = normalizeRegion(region);
   if (state.oauthRegions.length > 0 && (!targetRegion || state.oauthRegions.includes(targetRegion))) {
-    return { ready: true, method: `oauth:${targetRegion ?? state.oauthRegions[0]}`, state };
+    const activeRegion = targetRegion
+      ?? (state.preferredRegion && state.oauthRegions.includes(state.preferredRegion)
+        ? state.preferredRegion
+        : state.oauthRegions[0]);
+    return { ready: true, method: `oauth:${activeRegion}`, state };
   }
 
   if (directEnvKey) {
     return { ready: true, method: 'api_key_env', state };
   }
 
-  // Fallback check via `mcode provider list --json` for BYOK/custom providers in config.yaml.
+  // Fallback check via `mcode provider list --json` when custom providers may live in config.yaml.
   const providerList = probeProviders !== undefined
     ? probeProviders
-    : executable
+    : state.hasConfigYaml && executable
       ? await probeProviderList({ executable, env })
       : null;
   const activeByok = activeProviderFromList(providerList);
@@ -130,17 +240,73 @@ export async function verifyAuthReady({ home, env, apiKeyEnv = 'MINIMAX_API_KEY'
     return { ready: true, method: `provider:${activeByok}`, state };
   }
 
-  throw Object.assign(
-    new Error('MiniMax Code is not signed in. Run `mcode login` or configure MINIMAX_API_KEY.'),
-    { code: 'AUTH_REQUIRED' },
+  throw minimaxError(
+    'AUTH_REQUIRED',
+    'MiniMax Code is not signed in. Run `mcode login` or configure MINIMAX_API_KEY.',
   );
+}
+
+/**
+ * Returns non-throwing normalized login status aligned with `verifyAuthReady`.
+ */
+export async function minimaxLoginStatus({
+  home,
+  env = process.env,
+  region = null,
+  apiKeyEnv = 'MINIMAX_API_KEY',
+  executable = null,
+  probeProviders = undefined,
+  lang = null,
+} = {}) {
+  try {
+    const ready = await verifyAuthReady({ home, env, apiKeyEnv, region, executable, probeProviders });
+    if (ready.method === 'api_key' || ready.method === 'api_key_env') {
+      return {
+        state: 'signed_in',
+        method: 'api_key',
+        region: normalizeRegion(region) ?? ready.state.preferredRegion ?? null,
+        label: 'MiniMax API Key',
+      };
+    }
+    if (ready.method === 'oauth:cn') {
+      return {
+        state: 'signed_in',
+        method: 'cn',
+        region: 'cn',
+        label: msg('MiniMax 账号（中国区）', 'MiniMax account (CN)', lang),
+      };
+    }
+    if (ready.method === 'oauth:en') {
+      return {
+        state: 'signed_in',
+        method: 'global',
+        region: 'en',
+        label: msg('MiniMax 账号（国际区）', 'MiniMax account (Global)', lang),
+      };
+    }
+    if (ready.method.startsWith('provider:')) {
+      const providerId = ready.method.slice('provider:'.length);
+      return {
+        state: 'signed_in',
+        method: ready.method,
+        region: null,
+        label: msg(`自定义 Provider（${providerId}）`, `Custom provider (${providerId})`, lang),
+      };
+    }
+    return { state: 'signed_in', method: ready.method, region: null, label: ready.method };
+  } catch (error) {
+    if (error?.code === 'AUTH_REQUIRED') {
+      return { state: 'signed_out', method: null, region: null, label: '' };
+    }
+    throw error;
+  }
 }
 
 /**
  * Writes non-secret env-ref config.yaml (`apiKey: "${MINIMAX_API_KEY}"`) without storing the key on disk.
  */
 export async function writeEnvRefConfigYaml(home, apiKeyVar = 'MINIMAX_API_KEY') {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyVar)) throw new Error('Invalid API key env var name.');
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyVar)) throw minimaxError('INVALID_ARGUMENT', 'Invalid API key env var name.');
   const resolved = path.resolve(home);
   await mkdir(resolved, { recursive: true, mode: 0o700 });
   const file = path.join(resolved, 'config.yaml');
@@ -167,61 +333,335 @@ export async function clearApiKeyConfigYaml(home) {
   await chmod(file, 0o600).catch(() => {});
 }
 
+export async function clearIsolatedOAuth(home) {
+  const resolved = path.resolve(home);
+  await rm(path.join(resolved, 'auth'), { recursive: true, force: true });
+  await rm(path.join(resolved, 'preferences', 'mcode-region.json'), { force: true });
+}
+
 export async function clearIsolatedAuth(home) {
   await clearApiKeyConfigYaml(home);
-  await rm(path.join(path.resolve(home), 'auth'), { recursive: true, force: true });
+  await clearIsolatedOAuth(home);
+}
+
+/**
+ * Switches isolated home into non-secret env-ref API key mode and removes conflicting OAuth state.
+ */
+export async function minimaxApplyApiKeyAuth(home, apiKeyVar = 'MINIMAX_API_KEY') {
+  await clearIsolatedOAuth(home);
+  const configYamlPath = await writeEnvRefConfigYaml(home, apiKeyVar);
+  return { method: 'api_key', apiKeyEnv: apiKeyVar, configYamlPath };
+}
+
+/**
+ * Verifies interactive OAuth sign-in wrote a fresh authenticated state before retiring `api_key` mode.
+ */
+export async function confirmMinimaxLogin({
+  home,
+  env = process.env,
+  method,
+  before = null,
+  clearApiKeyConfig = true,
+  lang = null,
+} = {}) {
+  if (method !== 'cn' && method !== 'global') {
+    throw minimaxError('INVALID_ARGUMENT', `Unsupported interactive MiniMax login method: ${method}`);
+  }
+  const resolved = path.resolve(home);
+  const targetRegion = normalizeRegion(method);
+  const after = await minimaxLoginFilesSnapshot(resolved, env);
+  const regionFiles = new Set(minimaxLoginFiles(resolved, { region: targetRegion }));
+  const prevByFile = new Map((before?.files ?? []).map(entry => [entry.file, entry]));
+
+  const hasAuthState = after.state.oauthRegions.includes(targetRegion);
+  const changed = before === null
+    ? hasAuthState
+    : after.files.some(entry => {
+        if (!regionFiles.has(entry.file) || !entry.exists || entry.size <= 0) return false;
+        const prev = prevByFile.get(entry.file);
+        return !prev?.exists
+          || entry.mtimeNs !== prev.mtimeNs
+          || entry.size !== prev.size
+          || (entry.digest !== null && entry.digest !== prev.digest);
+      });
+
+  if (!hasAuthState || !changed) {
+    throw minimaxError(
+      'LOGIN_UNCONFIRMED',
+      msg(
+        '登录命令已返回，但未确认写入新凭据；旧授权已保留，请重试或检查 MiniMax Code 登录状态。',
+        'The sign-in command returned but a newly written credential could not be confirmed; the previous authorization was kept. Retry or check MiniMax Code sign-in status.',
+        lang,
+      ),
+    );
+  }
+
+  if (clearApiKeyConfig) await clearApiKeyConfigYaml(resolved);
+  return { confirmed: true, method, region: targetRegion, state: after.state };
+}
+
+function runBestEffortLogoutCommand(executable, args, { env, timeoutMs = DEFAULT_CLI_TIMEOUT_MS, runCommand = null }) {
+  if (typeof runCommand === 'function') {
+    return Promise.resolve(runCommand(executable, args, { env, timeoutMs })).catch(() => null);
+  }
+  const command = spawnCommand(executable, args);
+  return new Promise(resolve => {
+    execFile(command.file, command.args, { env, timeout: timeoutMs, windowsHide: true, maxBuffer: 64 * 1024 }, () => resolve(null));
+  });
+}
+
+/**
+ * Signs out of MiniMax Code (best-effort remote revoke per active OAuth region,
+ * local auth cleanup, and post-clear verification).
+ */
+export async function minimaxLogout({
+  home,
+  executable = null,
+  env = process.env,
+  region = null,
+  apiKeyEnv = 'MINIMAX_API_KEY',
+  runCommand = null,
+  checkEnv = null,
+  lang = null,
+} = {}) {
+  const resolved = path.resolve(home);
+  const before = await readMinimaxAuthState(resolved, env);
+  if (executable && before.oauthRegions.length > 0) {
+    for (const r of before.oauthRegions) {
+      const regionEnv = buildMcodeEnv({ home: resolved, baseEnv: env, region: r, apiKeyEnv, includeApiKey: false });
+      await runBestEffortLogoutCommand(executable, minimaxLogoutArgs(r), { env: regionEnv, runCommand });
+    }
+  }
+
+  try {
+    await clearIsolatedAuth(resolved);
+  } catch (error) {
+    throw minimaxError('LOGOUT_FAILED', error?.message ?? 'Failed to clear isolated MiniMax auth.');
+  }
+
+  const verifyEnv = checkEnv ?? buildMcodeEnv({ home: resolved, baseEnv: env, region, apiKeyEnv, includeApiKey: false });
+  const after = await readMinimaxAuthState(resolved, verifyEnv);
+  const status = await minimaxLoginStatus({ home: resolved, env: verifyEnv, region, apiKeyEnv, executable, lang });
+  if (after.oauthRegions.length > 0 || after.inlineKeyPresent || after.modelSource === 'minimax_api_key' || status.state !== 'signed_out') {
+    throw minimaxError(
+      'LOGOUT_UNCONFIRMED',
+      msg(
+        '退出命令已返回，但 MiniMax Code 仍显示已登录；未确认退出。',
+        'The sign-out command returned but MiniMax Code still reports signed in; sign-out is unconfirmed.',
+        lang,
+      ),
+    );
+  }
+  return { ok: true, state: 'signed_out', clearedRegions: before.oauthRegions };
+}
+
+function parseSignInFlags(args) {
+  let asJson = false;
+  let noBrowser = false;
+  const positionals = [];
+  for (const arg of args) {
+    if (arg === '--json') asJson = true;
+    else if (arg === '--no-browser') noBrowser = true;
+    else if (arg.startsWith('-')) return { invalidFlag: arg };
+    else positionals.push(arg);
+  }
+  return { invalidFlag: null, asJson, noBrowser, positionals };
+}
+
+function spawnStreamingCommand(executable, args, { env, stdout, stderr, runCommand = null }) {
+  if (typeof runCommand === 'function') {
+    return Promise.resolve(runCommand(executable, args, { env, stdout, stderr }));
+  }
+  const command = spawnCommand(executable, args);
+  return new Promise(resolve => {
+    const child = spawn(command.file, command.args, {
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: false,
+    });
+    const forwardTerm = signal => {
+      try { child.kill(signal); } catch { /* already gone */ }
+    };
+    process.on('SIGTERM', forwardTerm);
+    process.on('SIGINT', forwardTerm);
+    child.stdout?.on('data', chunk => stdout.write(chunk));
+    child.stderr?.on('data', chunk => stderr.write(chunk));
+    child.on('error', error => {
+      process.off('SIGTERM', forwardTerm);
+      process.off('SIGINT', forwardTerm);
+      resolve({ code: 1, error });
+    });
+    child.on('close', (code, signal) => {
+      process.off('SIGTERM', forwardTerm);
+      process.off('SIGINT', forwardTerm);
+      resolve({ code: typeof code === 'number' ? code : (signal ? 1 : 0) });
+    });
+  });
+}
+
+function exitCodeForError(code) {
+  if (code === 'INVALID_ARGUMENT') return 2;
+  if (code === 'LOGIN_UNCONFIRMED') return 4;
+  if (code === 'CONFIG_INVALID' || code === 'MINIMAX_HOME_UNSAFE' || code === 'HOME_HARDLINK_UNSUPPORTED') return 5;
+  return 1;
+}
+
+export async function runSignInCli(argv = process.argv.slice(2), {
+  env = process.env,
+  runCommand = null,
+  stdout = process.stdout,
+  stderr = process.stderr,
+} = {}) {
+  const parsedLang = parseCliLangArgs(argv, env);
+  return runWithLang(parsedLang.lang, async () => {
+    if (parsedLang.invalid !== null) {
+      stderr.write(msg(
+        `--lang 参数无效：${parsedLang.invalid}（支持 auto、zh-CN、en）。\n`,
+        `Invalid --lang value: ${parsedLang.invalid} (supported: auto, zh-CN, en).\n`,
+      ));
+      return 2;
+    }
+
+    const parsed = parseSignInFlags(parsedLang.args);
+    if (parsed.invalidFlag) {
+      stderr.write(msg(`未知选项：${parsed.invalidFlag}\n`, `Unknown option: ${parsed.invalidFlag}\n`));
+      return 2;
+    }
+
+    const [action, arg1, arg2] = parsed.positionals;
+    const isLogin = action === 'login';
+    const method = isLogin ? arg1 : null;
+    const configFile = isLogin ? arg2 : arg1;
+    const extraArg = isLogin ? parsed.positionals[3] : arg2;
+    if (!action || !configFile || extraArg !== undefined || (isLogin && method !== 'cn' && method !== 'global')) {
+      stderr.write(msg(
+        '用法：sign-in.mjs [--lang auto|zh-CN|en] [--json] [--no-browser] <status|logout|write-env-ref|clear-api-key-mode|clear-auth> <config.json> | login <cn|global> <config.json>\n',
+        'Usage: sign-in.mjs [--lang auto|zh-CN|en] [--json] [--no-browser] <status|logout|write-env-ref|clear-api-key-mode|clear-auth> <config.json> | login <cn|global> <config.json>\n',
+      ));
+      return 2;
+    }
+
+    if (!['status', 'logout', 'write-env-ref', 'clear-api-key-mode', 'clear-auth', 'login'].includes(action)) {
+      stderr.write(msg(`未知认证子命令：${action}\n`, `Unknown auth action: ${action}\n`));
+      return 2;
+    }
+
+    try {
+      let raw;
+      try {
+        raw = JSON.parse(await readFile(configFile, 'utf8'));
+      } catch {
+        throw minimaxError('CONFIG_INVALID', msg('接收端配置无法读取或 JSON 无效。', 'Receiver configuration is unreadable or invalid JSON.'));
+      }
+      const keyName = minimaxApiKeyEnvName(raw);
+      const customEnv = await readEffectiveCustomEnv({
+        instanceConfigFile: configFile,
+        globalConfigFile: globalCustomEnvConfigFileForInstance(configFile, env),
+        declaredSecrets: [keyName],
+        sensitiveNames: [keyName, 'MINIMAX_API_KEY'],
+        env,
+      });
+      const mergedEnv = { ...env, ...(customEnv.values ?? {}) };
+      const { minimax } = minimaxSection(raw, mergedEnv);
+
+      if (action === 'write-env-ref') {
+        const applied = await minimaxApplyApiKeyAuth(minimax.home, minimax.apiKeyEnv ?? keyName);
+        if (parsed.asJson) stdout.write(`${JSON.stringify({ ok: true, ...applied })}\n`);
+        return 0;
+      }
+
+      if (action === 'clear-api-key-mode') {
+        await clearApiKeyConfigYaml(minimax.home);
+        if (parsed.asJson) stdout.write(`${JSON.stringify({ ok: true })}\n`);
+        return 0;
+      }
+
+      if (action === 'clear-auth') {
+        await clearIsolatedAuth(minimax.home);
+        if (parsed.asJson) stdout.write(`${JSON.stringify({ ok: true, state: 'signed_out' })}\n`);
+        return 0;
+      }
+
+      if (action === 'logout') {
+        const res = await minimaxLogout({
+          home: minimax.home,
+          executable: minimax.executable,
+          env: mergedEnv,
+          region: minimax.region,
+          apiKeyEnv: minimax.apiKeyEnv ?? keyName,
+          runCommand,
+          checkEnv: buildMcodeEnv({
+            home: minimax.home,
+            baseEnv: env,
+            region: minimax.region,
+            apiKeyEnv: minimax.apiKeyEnv ?? keyName,
+            includeApiKey: false,
+          }),
+        });
+        if (parsed.asJson) stdout.write(`${JSON.stringify(res)}\n`);
+        return 0;
+      }
+
+      if (action === 'login') {
+        await ensureIsolatedHome(minimax.home);
+        const loginEnv = buildMcodeEnv({
+          home: minimax.home,
+          baseEnv: mergedEnv,
+          region: method,
+          apiKeyEnv: minimax.apiKeyEnv ?? keyName,
+          includeApiKey: false,
+        });
+        const before = await minimaxLoginFilesSnapshot(minimax.home, loginEnv);
+        const execResult = await spawnStreamingCommand(
+          minimax.executable,
+          minimaxLoginArgs(method, { noBrowser: parsed.noBrowser }),
+          { env: loginEnv, stdout: parsed.asJson ? stderr : stdout, stderr, runCommand },
+        );
+        const childCode = typeof execResult === 'number' ? execResult : (execResult?.code ?? 1);
+        if (childCode !== 0) {
+          throw minimaxError('LOGIN_FAILED', msg('MiniMax Code 登录失败。', 'MiniMax Code sign-in failed.'));
+        }
+        const confirmed = await confirmMinimaxLogin({
+          home: minimax.home,
+          env: loginEnv,
+          method,
+          before,
+        });
+        if (parsed.asJson) stdout.write(`${JSON.stringify({ ok: true, method, region: confirmed.region })}\n`);
+        return 0;
+      }
+
+      const mcodeEnv = buildMcodeEnv({
+        home: minimax.home,
+        baseEnv: mergedEnv,
+        region: minimax.region,
+        apiKeyEnv: minimax.apiKeyEnv,
+      });
+      const status = await minimaxLoginStatus({
+        home: minimax.home,
+        env: mcodeEnv,
+        region: minimax.region,
+        apiKeyEnv: minimax.apiKeyEnv,
+        executable: minimax.executable,
+      });
+      if (parsed.asJson) {
+        stdout.write(`${JSON.stringify(status)}\n`);
+      } else {
+        stdout.write(`${status.state === 'signed_in' ? status.label : msg('未登录', 'Not signed in')}\n`);
+      }
+      return status.state === 'signed_in' ? 0 : 1;
+    } catch (error) {
+      const code = error?.code ?? (error instanceof SyntaxError ? 'CONFIG_INVALID' : 'AUTH_ERROR');
+      const message = error?.message ?? String(error);
+      if (parsed.asJson) {
+        stdout.write(`${JSON.stringify({ ok: false, code, error: message })}\n`);
+      }
+      stderr.write(`${message}\n`);
+      return exitCodeForError(code);
+    }
+  });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [action, configFile] = process.argv.slice(2);
-  if (!action || !configFile) process.exit(2);
-  const raw = JSON.parse(await readFile(configFile, 'utf8'));
-  const keyName = raw?.minimax?.api_key_env ?? 'MINIMAX_API_KEY';
-  const customEnv = await readEffectiveCustomEnv({
-    instanceConfigFile: configFile,
-    globalConfigFile: globalCustomEnvConfigFileForInstance(configFile, process.env),
-    declaredSecrets: keyName ? [keyName] : [],
-    sensitiveNames: keyName ? [keyName] : ['MINIMAX_API_KEY'],
-    env: process.env,
-  });
-  const mergedEnv = { ...process.env, ...(customEnv.values ?? {}) };
-  const { minimax } = minimaxSection(raw, mergedEnv);
-  if (action === 'write-env-ref') {
-    await writeEnvRefConfigYaml(minimax.home, minimax.apiKeyEnv ?? 'MINIMAX_API_KEY');
-    process.exit(0);
-  }
-  if (action === 'clear-api-key-mode') {
-    await clearApiKeyConfigYaml(minimax.home);
-    process.exit(0);
-  }
-  if (action === 'clear-auth') {
-    await clearIsolatedAuth(minimax.home);
-    process.exit(0);
-  }
-  if (action === 'status') {
-    const env = buildMcodeEnv({
-      home: minimax.home,
-      baseEnv: mergedEnv,
-      region: minimax.region,
-      apiKeyEnv: minimax.apiKeyEnv,
-    });
-    try {
-      const readiness = await verifyAuthReady({
-        home: minimax.home,
-        env,
-        apiKeyEnv: minimax.apiKeyEnv,
-        region: minimax.region,
-        executable: minimax.executable,
-      });
-      if (readiness.method === 'oauth:cn') process.stdout.write(msg('MiniMax 中国版账号\n', 'MiniMax CN account\n'));
-      else if (readiness.method === 'oauth:en') process.stdout.write(msg('MiniMax Global 账号\n', 'MiniMax Global account\n'));
-      else if (readiness.method.startsWith('api_key')) process.stdout.write('API Key\n');
-      else process.stdout.write(`${readiness.method}\n`);
-      process.exit(0);
-    } catch {
-      process.stdout.write(msg('未登录\n', 'Not signed in\n'));
-      process.exit(1);
-    }
-  }
-  process.exit(2);
+  process.exitCode = await runSignInCli(process.argv.slice(2));
 }

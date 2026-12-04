@@ -41,16 +41,17 @@ export async function ensureIsolatedHome(home) {
  * ~/.minimax / ~/.mavis dirs, clears MAVIS_DATA_DIR & MCODE_PROVIDER_API_KEY, and
  * only exposes MINIMAX_API_KEY from the configured env var reference.
  */
-export function buildMcodeEnv({ home, baseEnv = process.env, region = null, apiKeyEnv = 'MINIMAX_API_KEY', extraEnv = {} } = {}) {
+export function buildMcodeEnv({ home, baseEnv = process.env, region = null, apiKeyEnv = 'MINIMAX_API_KEY', includeApiKey = true, extraEnv = {} } = {}) {
   const resolved = path.resolve(home);
   const env = { ...baseEnv };
   delete env.MAVIS_DATA_DIR;
   delete env.MCODE_PROVIDER_API_KEY;
   delete env.MINIMAX_API_KEY;
+  if (!includeApiKey && apiKeyEnv) delete env[apiKeyEnv];
   if (region === null || region === undefined) delete env.MAVIS_REGION;
   else env.MAVIS_REGION = region === 'global' ? 'en' : region;
 
-  if (apiKeyEnv && typeof baseEnv[apiKeyEnv] === 'string' && baseEnv[apiKeyEnv].trim()) {
+  if (includeApiKey && apiKeyEnv && typeof baseEnv[apiKeyEnv] === 'string' && baseEnv[apiKeyEnv].trim()) {
     env.MINIMAX_API_KEY = baseEnv[apiKeyEnv].trim();
   }
 

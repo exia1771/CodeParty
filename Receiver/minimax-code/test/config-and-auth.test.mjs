@@ -1,13 +1,32 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+import { PassThrough } from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig, configSummary, validateMinimaxHome } from '../src/config.mjs';
 import { buildMcodeEnv, ensureIsolatedHome } from '../src/native/environment.mjs';
-import { clearApiKeyConfigYaml, clearIsolatedAuth, readMinimaxAuthState, verifyAuthReady, writeEnvRefConfigYaml } from '../src/native/sign-in.mjs';
-import { CHANNEL_INSTRUCTIONS } from '../src/native/runtime.mjs';
+import {
+  MINIMAX_LOGIN_METHODS,
+  clearApiKeyConfigYaml,
+  clearIsolatedAuth,
+  confirmMinimaxLogin,
+  hasGlobalMinimaxApiKey,
+  minimaxApiKeyEnvName,
+  minimaxApplyApiKeyAuth,
+  minimaxLoginArgs,
+  minimaxLoginFiles,
+  minimaxLoginFilesSnapshot,
+  minimaxLoginStatus,
+  minimaxLogout,
+  minimaxLogoutArgs,
+  readMinimaxAuthState,
+  runSignInCli,
+  verifyAuthReady,
+  writeEnvRefConfigYaml,
+} from '../src/native/sign-in.mjs';
+import { CHANNEL_INSTRUCTIONS, NativeRuntime } from '../src/native/runtime.mjs';
 import { runNativeModelsCli } from '../src/native-cli.mjs';
 import { FakeMinimaxPeer } from './fake-peer.mjs';
 
@@ -218,4 +237,227 @@ test('native-cli.mjs models validates args and outputs normalized models JSON wi
   assert.equal(code, 0);
   const parsed = JSON.parse(chunks.join(''));
   assert.ok(parsed.models.some(m => m.model_id === 'MiniMax-M2.7'));
+});
+
+test('sign-in B-contract helpers: login args, preference status, confirmation, logout, and global key detection', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-bcontract-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'mm-home');
+  await ensureIsolatedHome(home);
+
+  assert.deepEqual(MINIMAX_LOGIN_METHODS, ['cn', 'global', 'api_key']);
+  assert.deepEqual(minimaxLoginArgs('cn'), ['login', '--region', 'cn']);
+  assert.deepEqual(minimaxLoginArgs('global', { noBrowser: true }), ['login', '--region', 'global', '--no-browser']);
+  assert.throws(() => minimaxLoginArgs('api_key'), err => err.code === 'INVALID_ARGUMENT');
+  assert.deepEqual(minimaxLogoutArgs('global'), ['logout', '--region', 'global']);
+  assert.deepEqual(minimaxLogoutArgs('cn'), ['logout', '--region', 'cn']);
+  assert.deepEqual(minimaxLogoutArgs(), ['logout']);
+
+  assert.equal(minimaxApiKeyEnvName({ minimax: { api_key_env: 'CUSTOM_KEY' } }), 'CUSTOM_KEY');
+  assert.equal(minimaxApiKeyEnvName({}), 'MINIMAX_API_KEY');
+  assert.equal(hasGlobalMinimaxApiKey([{ name: 'MINIMAX_API_KEY' }], 'CUSTOM_KEY'), true);
+  assert.equal(hasGlobalMinimaxApiKey([{ name: 'CUSTOM_KEY' }], 'CUSTOM_KEY'), true);
+  assert.equal(hasGlobalMinimaxApiKey([{ name: 'OTHER_KEY' }], 'CUSTOM_KEY'), false);
+
+  const strippedEnv = buildMcodeEnv({
+    home,
+    region: 'cn',
+    apiKeyEnv: 'CUSTOM_KEY',
+    includeApiKey: false,
+    baseEnv: { CUSTOM_KEY: 'secret-val', MINIMAX_API_KEY: 'ambient-val' },
+  });
+  assert.equal(strippedEnv.CUSTOM_KEY, undefined);
+  assert.equal(strippedEnv.MINIMAX_API_KEY, undefined);
+  assert.equal(strippedEnv.MINIMAX_DATA_DIR, path.resolve(home));
+
+  // Initially signed out.
+  assert.deepEqual(await minimaxLoginStatus({ home, env: {}, lang: 'en' }), {
+    state: 'signed_out', method: null, region: null, label: '',
+  });
+
+  // Stale unchanged auth file must fail LOGIN_UNCONFIRMED and preserve existing api_key config.
+  await writeFile(path.join(home, 'config.yaml'), 'customKeep: true\nminimaxModelSource: minimax_api_key\nminimax_api:\n  apiKey: "${MINIMAX_API_KEY}"\n');
+  const cnAuthFile = path.join(home, 'auth', 'prod', 'cn', 'mcode-public', 'auth-state.json');
+  await mkdir(path.dirname(cnAuthFile), { recursive: true });
+  await writeFile(cnAuthFile, JSON.stringify({ status: 'authenticated' }));
+  const oldTime = new Date(Date.now() - 500);
+  await utimes(cnAuthFile, oldTime, oldTime);
+  const beforeStale = await minimaxLoginFilesSnapshot(home, {});
+  await assert.rejects(
+    () => confirmMinimaxLogin({ home, env: {}, method: 'cn', before: beforeStale, lang: 'en' }),
+    err => err.code === 'LOGIN_UNCONFIRMED',
+  );
+  assert.match(await readFile(path.join(home, 'config.yaml'), 'utf8'), /minimax_api_key/);
+
+  // Fresh write confirms OAuth and retires `minimax_api_key` block while keeping unrelated YAML fields.
+  const enAuthFile = path.join(home, 'auth', 'prod', 'en', 'mcode-public', 'auth-state.json');
+  await mkdir(path.dirname(enAuthFile), { recursive: true });
+  await writeFile(enAuthFile, JSON.stringify({ status: 'authenticated', generation: 2 }));
+  await mkdir(path.join(home, 'preferences'), { recursive: true });
+  await writeFile(path.join(home, 'preferences', 'mcode-region.json'), JSON.stringify({ version: 1, regions: { prod: 'en' } }));
+  const confirmed = await confirmMinimaxLogin({ home, env: {}, method: 'global', before: beforeStale, lang: 'zh-CN' });
+  assert.equal(confirmed.confirmed, true);
+  assert.equal(confirmed.region, 'en');
+  const yamlAfterOAuth = await readFile(path.join(home, 'config.yaml'), 'utf8');
+  assert.equal(/minimax_api_key/.test(yamlAfterOAuth), false);
+  assert.match(yamlAfterOAuth, /customKeep:\s*true/);
+
+  // Preferred region 'en' takes precedence over 'cn' when region isn't pinned.
+  assert.deepEqual(await minimaxLoginStatus({ home, env: {}, lang: 'zh-CN' }), {
+    state: 'signed_in', method: 'global', region: 'en', label: 'MiniMax 账号（国际区）',
+  });
+  assert.deepEqual(await minimaxLoginStatus({ home, env: {}, region: 'cn', lang: 'en' }), {
+    state: 'signed_in', method: 'cn', region: 'cn', label: 'MiniMax account (CN)',
+  });
+
+  // `minimaxApplyApiKeyAuth` clears OAuth state + region pref and writes env-ref config.yaml.
+  await minimaxApplyApiKeyAuth(home, 'MINIMAX_API_KEY');
+  const afterApiKeyState = await readMinimaxAuthState(home, { MINIMAX_API_KEY: 'sk-synth' });
+  assert.deepEqual(afterApiKeyState.oauthRegions, []);
+  assert.equal(afterApiKeyState.preferredRegion, null);
+  assert.equal((await minimaxLoginStatus({ home, env: { MINIMAX_API_KEY: 'sk-synth' }, lang: 'en' })).method, 'api_key');
+
+  // Re-add OAuth to test `minimaxLogout`: invokes per-region logout cleanly and tolerates offline exit.
+  await mkdir(path.dirname(cnAuthFile), { recursive: true });
+  await writeFile(cnAuthFile, JSON.stringify({ status: 'authenticated' }));
+  const logoutCalls = [];
+  const loggedOut = await minimaxLogout({
+    home,
+    executable: '/fake/mcode',
+    env: { MINIMAX_API_KEY: 'stale-secret-must-not-leak' },
+    runCommand: async (exe, args, opts) => {
+      logoutCalls.push({ exe, args, env: opts.env });
+      throw new Error('offline');
+    },
+  });
+  assert.equal(loggedOut.state, 'signed_out');
+  assert.equal(logoutCalls.length, 1);
+  assert.deepEqual(logoutCalls[0].args, ['logout', '--region', 'cn']);
+  assert.equal(logoutCalls[0].env.MINIMAX_API_KEY, undefined);
+  assert.equal(minimaxLoginFiles(home).length >= 7, true);
+
+  // Unremovable ambient/global key passed as `checkEnv` triggers LOGOUT_UNCONFIRMED.
+  await assert.rejects(
+    () => minimaxLogout({ home, env: {}, checkEnv: { MINIMAX_API_KEY: 'still-there-globally' }, lang: 'en' }),
+    err => err.code === 'LOGOUT_UNCONFIRMED',
+  );
+});
+
+test('sign-in.mjs CLI supports --json, --lang, fake-CLI login confirmation, and mapped exit codes', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-signcli-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'mm-home');
+  await ensureIsolatedHome(home);
+  const cfgFile = path.join(dir, 'config.json');
+  const fakeMcode = path.join(dir, 'fake-mcode.mjs');
+  await writeFile(fakeMcode, `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+const args = process.argv.slice(2);
+if (args[0] === 'login') {
+  const region = args.includes('global') ? 'en' : 'cn';
+  if (process.env.FAKE_BEHAVIOR === 'noop') process.exit(0);
+  if (process.env.FAKE_BEHAVIOR === 'fail') { process.stderr.write('boom\\n'); process.exit(1); }
+  const dir = path.join(process.env.MINIMAX_DATA_DIR, 'auth', 'prod', region, 'mcode-public');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'auth-state.json'), JSON.stringify({ status: 'authenticated' }));
+  process.stdout.write('Open: https://example.test/auth\\n');
+  process.exit(0);
+}
+if (args[0] === 'logout') process.exit(0);
+if (args[0] === 'acp') {
+  fs.writeFileSync(path.join(process.env.MINIMAX_DATA_DIR, 'acp-env-check.json'), JSON.stringify({
+    hasMinimaxApiKey: Object.hasOwn(process.env, 'MINIMAX_API_KEY'),
+    region: process.env.MAVIS_REGION ?? null,
+  }));
+  process.stdin.setEncoding('utf8');
+  let buf = '';
+  process.stdin.on('data', chunk => {
+    buf += chunk;
+    const lines = buf.split(/\\r?\\n/);
+    buf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } }) + '\\n');
+      } else if (msg.method === 'session/new') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's1', models: { currentModelId: 'MiniMax-M2.7', availableModels: [] }, modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] } } }) + '\\n');
+      } else if (msg.id !== undefined) {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');
+      }
+    }
+  });
+} else {
+  process.exit(0);
+}
+`, { mode: 0o700 });
+
+  await writeFile(cfgFile, JSON.stringify(validConfig(home, path.join(dir, 'state'), {
+    minimax: { executable: fakeMcode },
+  })));
+
+  const captureCli = async (argv, extraEnv = {}) => {
+    const out = [];
+    const err = [];
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    stdout.on('data', chunk => out.push(String(chunk)));
+    stderr.on('data', chunk => err.push(String(chunk)));
+    const code = await runSignInCli(argv, {
+      env: { PATH: process.env.PATH, HOME: dir, ...extraEnv },
+      stdout,
+      stderr,
+    });
+    return { code, stdout: out.join(''), stderr: err.join('') };
+  };
+
+  assert.equal((await captureCli(['bad-action', cfgFile])).code, 2);
+  assert.equal((await captureCli(['--lang', 'bad', 'status', cfgFile])).code, 2);
+  assert.equal((await captureCli(['status', path.join(dir, 'missing.json')])).code, 5);
+
+  const sOut = await captureCli(['--json', 'status', cfgFile]);
+  assert.equal(sOut.code, 1);
+  assert.deepEqual(JSON.parse(sOut.stdout), { state: 'signed_out', method: null, region: null, label: '' });
+
+  // Noop fake CLI exits 4 (`LOGIN_UNCONFIRMED`).
+  const noopRes = await captureCli(['--json', '--lang', 'en', 'login', 'cn', cfgFile], { FAKE_BEHAVIOR: 'noop' });
+  assert.equal(noopRes.code, 4);
+  assert.equal(JSON.parse(noopRes.stdout).code, 'LOGIN_UNCONFIRMED');
+
+  // Failed fake CLI exits 1 (`LOGIN_FAILED`).
+  const failRes = await captureCli(['login', 'cn', cfgFile], { FAKE_BEHAVIOR: 'fail' });
+  assert.equal(failRes.code, 1);
+
+  // Set api_key mode first, then switch cleanly to `global` via CLI `login`.
+  assert.equal((await captureCli(['write-env-ref', cfgFile])).code, 0);
+  const okLogin = await captureCli(['--json', '--no-browser', 'login', 'global', cfgFile]);
+  assert.equal(okLogin.code, 0);
+  assert.deepEqual(JSON.parse(okLogin.stdout), { ok: true, method: 'global', region: 'en' });
+
+  const sInEn = await captureCli(['--json', '--lang', 'en', 'status', cfgFile]);
+  assert.equal(sInEn.code, 0);
+  assert.deepEqual(JSON.parse(sInEn.stdout), {
+    state: 'signed_in', method: 'global', region: 'en', label: 'MiniMax account (Global)',
+  });
+
+  const sInPlainZh = await captureCli(['--lang', 'zh-CN', 'status', cfgFile]);
+  assert.equal(sInPlainZh.code, 0);
+  assert.equal(sInPlainZh.stdout.trim(), 'MiniMax 账号（国际区）');
+
+  // Active OAuth omits stale customEnvValues key when launching NativeRuntime subprocess.
+  const runtime = new NativeRuntime({
+    executable: fakeMcode,
+    home,
+    workspace: path.join(dir, 'ws'),
+    apiKeyEnv: 'MINIMAX_API_KEY',
+    customEnvValues: { MINIMAX_API_KEY: 'stale-instance-secret' },
+  });
+  await runtime.start();
+  await runtime.stop();
+  const seenEnv = JSON.parse(await readFile(path.join(home, 'acp-env-check.json'), 'utf8'));
+  assert.equal(seenEnv.hasMinimaxApiKey, false);
+
+  assert.equal((await captureCli(['--json', 'logout', cfgFile])).code, 0);
+  assert.equal((await captureCli(['status', cfgFile])).code, 1);
 });
