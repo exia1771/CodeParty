@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import os from 'node:os';
@@ -22,6 +22,7 @@ import {
   minimaxLogout,
   minimaxLogoutArgs,
   readMinimaxAuthState,
+  resolveActiveOAuthRegion,
   runSignInCli,
   verifyAuthReady,
   writeEnvRefConfigYaml,
@@ -445,7 +446,7 @@ if (args[0] === 'acp') {
   assert.equal(sInPlainZh.code, 0);
   assert.equal(sInPlainZh.stdout.trim(), 'MiniMax 账号（国际区）');
 
-  // Active OAuth omits stale customEnvValues key when launching NativeRuntime subprocess.
+  // Assert runtime launched in Global ('en') without stale API key.
   const runtime = new NativeRuntime({
     executable: fakeMcode,
     home,
@@ -457,7 +458,144 @@ if (args[0] === 'acp') {
   await runtime.stop();
   const seenEnv = JSON.parse(await readFile(path.join(home, 'acp-env-check.json'), 'utf8'));
   assert.equal(seenEnv.hasMinimaxApiKey, false);
+  assert.equal(seenEnv.region, 'en');
 
   assert.equal((await captureCli(['--json', 'logout', cfgFile])).code, 0);
   assert.equal((await captureCli(['status', cfgFile])).code, 1);
+});
+
+test('review acceptance: re-login CN unchanged rejects without clearing auth, CN->Global selects Global on status & next launch, and clearApiKeyConfigYaml errors propagate', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-switch-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'mm-home');
+  await ensureIsolatedHome(home);
+  const cfgFile = path.join(dir, 'config.json');
+  const fakeMcode = path.join(dir, 'fake-switch.mjs');
+  await writeFile(fakeMcode, `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+const args = process.argv.slice(2);
+if (args[0] === 'login') {
+  if (process.env.FAKE_BEHAVIOR === 'noop') process.exit(0);
+  const region = args.includes('global') ? 'en' : 'cn';
+  const authDir = path.join(process.env.MINIMAX_DATA_DIR, 'auth', 'prod', region, 'mcode-public');
+  fs.mkdirSync(authDir, { recursive: true });
+  fs.writeFileSync(path.join(authDir, 'auth-state.json'), JSON.stringify({ status: 'authenticated', region }));
+  process.exit(0);
+}
+if (args[0] === 'logout') process.exit(0);
+if (args[0] === 'acp') {
+  fs.writeFileSync(path.join(process.env.MINIMAX_DATA_DIR, 'next-boot.json'), JSON.stringify({
+    region: process.env.MAVIS_REGION ?? null,
+    hasApiKey: Object.hasOwn(process.env, 'MINIMAX_API_KEY'),
+  }));
+  process.stdin.setEncoding('utf8');
+  let buf = '';
+  process.stdin.on('data', chunk => {
+    buf += chunk;
+    const lines = buf.split(/\\r?\\n/);
+    buf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } }) + '\\n');
+      } else if (m.method === 'session/new') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { sessionId: 's1', models: { currentModelId: 'MiniMax-M2.7', availableModels: [] }, modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] } } }) + '\\n');
+      } else if (m.id !== undefined) {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: {} }) + '\\n');
+      }
+    }
+  });
+} else {
+  process.exit(0);
+}
+`, { mode: 0o700 });
+
+  await writeFile(cfgFile, JSON.stringify(validConfig(home, path.join(dir, 'state'), {
+    minimax: { executable: fakeMcode, region: null },
+  })));
+
+  const captureCli = async (argv, extraEnv = {}) => {
+    const out = [];
+    const err = [];
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    stdout.on('data', chunk => out.push(String(chunk)));
+    stderr.on('data', chunk => err.push(String(chunk)));
+    const code = await runSignInCli(argv, {
+      env: { PATH: process.env.PATH, HOME: dir, ...extraEnv },
+      stdout,
+      stderr,
+    });
+    return { code, stdout: out.join(''), stderr: err.join('') };
+  };
+
+  // Scenario (1): Sign into CN cleanly, age file slightly, then re-run CN login with noop exit 0.
+  assert.equal((await captureCli(['--json', 'login', 'cn', cfgFile])).code, 0);
+  const cnAuthFile = path.join(home, 'auth', 'prod', 'cn', 'mcode-public', 'auth-state.json');
+  const prefFile = path.join(home, 'preferences', 'mcode-region.json');
+  const past = new Date(Date.now() - 500);
+  await utimes(cnAuthFile, past, past);
+  await utimes(prefFile, past, past);
+
+  const reLoginNoop = await captureCli(['--json', '--lang', 'en', 'login', 'cn', cfgFile], { FAKE_BEHAVIOR: 'noop' });
+  assert.equal(reLoginNoop.code, 4);
+  assert.equal(JSON.parse(reLoginNoop.stdout).code, 'LOGIN_UNCONFIRMED');
+  assert.equal((await readMinimaxAuthState(home, {})).oauthRegions.includes('cn'), true);
+
+  // Even if `mcode-region.json` still has stale 'cn' and a newer `en` auth-state.json is written directly,
+  // `readMinimaxAuthState`, `verifyAuthReady`, and `minimaxLoginStatus` must select Global (`en`).
+  const enAuthFile = path.join(home, 'auth', 'prod', 'en', 'mcode-public', 'auth-state.json');
+  await mkdir(path.dirname(enAuthFile), { recursive: true });
+  await writeFile(enAuthFile, JSON.stringify({ status: 'authenticated' }));
+  const stateBeforeSync = await readMinimaxAuthState(home, {});
+  assert.deepEqual(stateBeforeSync.oauthRegions, ['cn', 'en']);
+  assert.equal(resolveActiveOAuthRegion(stateBeforeSync, null), 'en');
+  assert.equal((await verifyAuthReady({ home, env: {}, region: null })).method, 'oauth:en');
+  assert.equal((await minimaxLoginStatus({ home, env: {}, region: null, lang: 'en' })).method, 'global');
+
+  // Scenario (2): Clear and perform real CLI `cn` -> `global` login flow where both region files coexist.
+  await clearIsolatedAuth(home);
+  assert.equal((await captureCli(['--json', 'login', 'cn', cfgFile])).code, 0);
+  await utimes(cnAuthFile, past, past);
+  await utimes(prefFile, past, past);
+  assert.equal((await captureCli(['--json', 'login', 'global', cfgFile])).code, 0);
+
+  const coexistState = await readMinimaxAuthState(home, {});
+  assert.deepEqual(coexistState.oauthRegions, ['cn', 'en']);
+  assert.equal(coexistState.preferredRegion, 'en');
+  const finalStatus = await captureCli(['--json', '--lang', 'zh-CN', 'status', cfgFile]);
+  assert.equal(finalStatus.code, 0);
+  assert.equal(JSON.parse(finalStatus.stdout).method, 'global');
+
+  // Next NativeRuntime boot with `region: null` must launch with `MAVIS_REGION='en'` (Global), not CN.
+  const runtime = new NativeRuntime({
+    executable: fakeMcode,
+    home,
+    workspace: path.join(dir, 'ws'),
+    apiKeyEnv: 'MINIMAX_API_KEY',
+  });
+  await runtime.start();
+  await runtime.stop();
+  const boot = JSON.parse(await readFile(path.join(home, 'next-boot.json'), 'utf8'));
+  assert.equal(boot.region, 'en');
+  assert.equal(boot.hasApiKey, false);
+
+  // Error propagation: non-ENOENT error on `clearApiKeyConfigYaml` must never be swallowed.
+  const brokenHome = path.join(dir, 'broken-home');
+  await ensureIsolatedHome(brokenHome);
+  await mkdir(path.join(brokenHome, 'config.yaml'), { recursive: true });
+  await assert.rejects(() => clearApiKeyConfigYaml(brokenHome), err => err.code === 'EISDIR');
+
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    await writeEnvRefConfigYaml(home, 'MINIMAX_API_KEY');
+    const cfgYaml = path.join(home, 'config.yaml');
+    await chmod(cfgYaml, 0o444);
+    t.after(() => chmod(cfgYaml, 0o600).catch(() => {}));
+    const unwritable = await captureCli(['--json', 'login', 'cn', cfgFile]);
+    assert.notEqual(unwritable.code, 0);
+    assert.equal(JSON.parse(unwritable.stdout).ok, false);
+    await chmod(cfgYaml, 0o600);
+  }
 });

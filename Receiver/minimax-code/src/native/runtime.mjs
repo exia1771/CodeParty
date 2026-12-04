@@ -21,7 +21,7 @@ import { buildMcodeEnv, ensureIsolatedHome } from './environment.mjs';
 import { extensionsSupported, formatConfiguredExtensionServers, formatHttpMcpServer, formatStdioMcpServer } from './extensions.mjs';
 import { AcpPeer } from './peer.mjs';
 import { projectAcpPlan, projectTodoWrite } from './plan.mjs';
-import { readMinimaxAuthState, verifyAuthReady } from './sign-in.mjs';
+import { readMinimaxAuthState, resolveActiveOAuthRegion, verifyAuthReady } from './sign-in.mjs';
 
 const INIT_TIMEOUT_MS = 30_000;
 const SESSION_TIMEOUT_MS = 60_000;
@@ -327,18 +327,21 @@ export class NativeRuntime extends EventEmitter {
     }
     const mergedEnv = { ...process.env, ...this.customEnvValues };
     let includeApiKey = true;
+    let effectiveRegion = this.region;
     if (resolvedHome && this.verifyAuth) {
       const preAuth = await readMinimaxAuthState(resolvedHome, mergedEnv);
-      const pinnedRegion = normalizeRegion(this.region);
+      const activeOAuth = resolveActiveOAuthRegion(preAuth, this.region);
       const oauthActive = preAuth.modelSource !== 'minimax_api_key'
         && !preAuth.apiKeyEnvName
         && !preAuth.inlineKeyPresent
-        && preAuth.oauthRegions.length > 0
-        && (!pinnedRegion || preAuth.oauthRegions.includes(pinnedRegion));
-      if (oauthActive) includeApiKey = false;
+        && Boolean(activeOAuth);
+      if (oauthActive) {
+        includeApiKey = false;
+        if (!normalizeRegion(this.region)) effectiveRegion = activeOAuth;
+      }
     }
     const env = resolvedHome
-      ? buildMcodeEnv({ home: resolvedHome, baseEnv: mergedEnv, region: this.region, apiKeyEnv: this.apiKeyEnv, includeApiKey })
+      ? buildMcodeEnv({ home: resolvedHome, baseEnv: mergedEnv, region: effectiveRegion, apiKeyEnv: this.apiKeyEnv, includeApiKey })
       : mergedEnv;
 
     if (!this.#injectedPeer && this.writeMcpConfig && this.stateDir) {

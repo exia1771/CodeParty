@@ -84,12 +84,46 @@ function parseMinimaxApiSectionKey(content) {
 async function readPreferredRegion(resolvedHome) {
   const prefFile = path.join(resolvedHome, 'preferences', 'mcode-region.json');
   try {
-    const parsed = JSON.parse(await readFile(prefFile, 'utf8'));
+    const [info, raw] = await Promise.all([
+      stat(prefFile, { bigint: true }),
+      readFile(prefFile, 'utf8'),
+    ]);
+    const parsed = JSON.parse(raw);
     const prod = parsed?.version === 1 ? parsed?.regions?.prod : null;
-    return prod === 'cn' || prod === 'en' ? prod : null;
+    if (prod === 'cn' || prod === 'en') {
+      return { region: prod, mtimeNs: info?.mtimeNs ?? 0n };
+    }
+    return { region: null, mtimeNs: 0n };
   } catch {
-    return null;
+    return { region: null, mtimeNs: 0n };
   }
+}
+
+async function writePreferredRegion(resolvedHome, targetRegion) {
+  const prefDir = path.join(resolvedHome, 'preferences');
+  const prefFile = path.join(prefDir, 'mcode-region.json');
+  await mkdir(prefDir, { recursive: true, mode: 0o700 });
+  let existingRegions = {};
+  try {
+    const parsed = JSON.parse(await readFile(prefFile, 'utf8'));
+    if (parsed?.version === 1 && parsed?.regions && typeof parsed.regions === 'object') {
+      existingRegions = Object.fromEntries(
+        Object.entries(parsed.regions).filter(([envName, reg]) => (
+          ['dev', 'test', 'staging', 'prod'].includes(envName) && (reg === 'cn' || reg === 'en')
+        )),
+      );
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+  }
+  const payload = {
+    version: 1,
+    regions: { ...existingRegions, prod: targetRegion },
+    updatedAtMs: Date.now(),
+  };
+  await writeFile(prefFile, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+  await chmod(prefFile, 0o600).catch(() => {});
+  return prefFile;
 }
 
 function isNonSecretJsonFile(filePath) {
@@ -139,13 +173,32 @@ export async function readMinimaxAuthState(home, environment = process.env) {
   const inlineKeyPresent = Boolean(configuredApiKey && !envVarMatch);
 
   const oauthRegions = [];
+  let latestOAuthRegion = null;
+  let latestOAuthMtimeNs = -1n;
   for (const region of ['cn', 'en']) {
     const authStateFile = path.join(resolved, 'auth', 'prod', region, 'mcode-public', 'auth-state.json');
     try {
-      const parsed = JSON.parse(await readFile(authStateFile, 'utf8'));
-      if (parsed?.status === 'authenticated') oauthRegions.push(region);
+      const [info, raw] = await Promise.all([
+        stat(authStateFile, { bigint: true }),
+        readFile(authStateFile, 'utf8'),
+      ]);
+      const parsed = JSON.parse(raw);
+      if (parsed?.status === 'authenticated') {
+        oauthRegions.push(region);
+        const mtimeNs = info?.mtimeNs ?? 0n;
+        if (mtimeNs > latestOAuthMtimeNs) {
+          latestOAuthMtimeNs = mtimeNs;
+          latestOAuthRegion = region;
+        }
+      }
     } catch { /* absent or malformed */ }
   }
+
+  const pref = await readPreferredRegion(resolved);
+  // Prefer `mcode-region.json` unless a newer OAuth `auth-state.json` was written without updating it.
+  const preferredRegion = (pref.region && oauthRegions.includes(pref.region) && pref.mtimeNs >= latestOAuthMtimeNs)
+    ? pref.region
+    : (latestOAuthRegion ?? pref.region);
 
   return {
     hasConfigYaml,
@@ -154,8 +207,17 @@ export async function readMinimaxAuthState(home, environment = process.env) {
     envKeyPresent,
     inlineKeyPresent,
     oauthRegions,
-    preferredRegion: await readPreferredRegion(resolved),
+    preferredRegion,
   };
+}
+
+export function resolveActiveOAuthRegion(state, pinnedRegion = null) {
+  const targetRegion = normalizeRegion(pinnedRegion);
+  if (!state?.oauthRegions?.length) return null;
+  if (targetRegion) return state.oauthRegions.includes(targetRegion) ? targetRegion : null;
+  return state.preferredRegion && state.oauthRegions.includes(state.preferredRegion)
+    ? state.preferredRegion
+    : state.oauthRegions[0];
 }
 
 /** Runs `mcode provider list --json` cleanly inside the isolated environment (timeout bounded). */
@@ -215,13 +277,9 @@ export async function verifyAuthReady({
     );
   }
 
-  // Match OAuth region if pinned; otherwise prefer `mcode-region.json` over directory order.
-  const targetRegion = normalizeRegion(region);
-  if (state.oauthRegions.length > 0 && (!targetRegion || state.oauthRegions.includes(targetRegion))) {
-    const activeRegion = targetRegion
-      ?? (state.preferredRegion && state.oauthRegions.includes(state.preferredRegion)
-        ? state.preferredRegion
-        : state.oauthRegions[0]);
+  // Match OAuth region if pinned; otherwise prefer `mcode-region.json` / latest authenticated region.
+  const activeRegion = resolveActiveOAuthRegion(state, region);
+  if (activeRegion) {
     return { ready: true, method: `oauth:${activeRegion}`, state };
   }
 
@@ -324,11 +382,17 @@ export async function writeEnvRefConfigYaml(home, apiKeyVar = 'MINIMAX_API_KEY')
 
 export async function clearApiKeyConfigYaml(home) {
   const file = path.join(path.resolve(home), 'config.yaml');
-  const existing = await readFile(file, 'utf8').catch(() => null);
-  if (existing === null) return;
+  let existing;
+  try {
+    existing = await readFile(file, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return;
+    throw error;
+  }
   const next = existing
     .replace(/^minimaxModelSource:\s*minimax_api_key\s*(?:\r?\n)?/m, '')
     .replace(/^minimax_api:\s*(?:\r?\n[ \t]+[^\n]*)*(?:\r?\n)?/m, '');
+  if (next === existing) return;
   await writeFile(file, next, { mode: 0o600 });
   await chmod(file, 0o600).catch(() => {});
 }
@@ -397,7 +461,9 @@ export async function confirmMinimaxLogin({
   }
 
   if (clearApiKeyConfig) await clearApiKeyConfigYaml(resolved);
-  return { confirmed: true, method, region: targetRegion, state: after.state };
+  await writePreferredRegion(resolved, targetRegion);
+  const refreshedState = await readMinimaxAuthState(resolved, env);
+  return { confirmed: true, method, region: targetRegion, state: refreshedState };
 }
 
 function runBestEffortLogoutCommand(executable, args, { env, timeoutMs = DEFAULT_CLI_TIMEOUT_MS, runCommand = null }) {
