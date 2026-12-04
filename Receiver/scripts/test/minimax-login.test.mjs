@@ -62,17 +62,31 @@ test('MiniMax sign-in, sign-out, API key mode, and unconfirmed failures stay iso
   await ctrl.login('minimax-code@auth', 'global', { lang: 'en' });
   assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_in');
   assert.match((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).label, /Global/);
+  assert.ok((await readFile(instance.restartFile, 'utf8')).includes('login'));
 
   await ctrl.logout('minimax-code@auth', { lang: 'en' });
   assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_out');
 
-  // The management page follows an interactive child process instead of ctrl.login.
+  // The management page follows this child and reports success only when the
+  // supervisor has verified a new authorization.
   const config = JSON.parse(await readFile(instance.configFile, 'utf8'));
   const child = await spawnLoginProcess(shared, instance, config, 'cn', process.env);
-  await new Promise(resolve => child.once('close', resolve));
+  assert.equal(await new Promise(resolve => child.once('close', resolve)), 0);
   assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_in');
   assert.match((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).label, /CN/);
+  assert.ok((await readFile(instance.restartFile, 'utf8')).includes('login'));
 
+  // A zero-exit native command without a new authorization must fail the GUI job
+  // and keep the existing CN credential.
+  await rm(instance.restartFile, { force: true });
+  await writeFile(path.join(home, '.fail-login'), '');
+  const failed = await spawnLoginProcess(shared, instance, config, 'global', process.env);
+  assert.notEqual(await new Promise(resolve => failed.once('close', resolve)), 0);
+  assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_in');
+  assert.match((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).label, /CN/);
+  assert.equal(await readFile(instance.restartFile, 'utf8').catch(() => null), null);
+
+  await rm(path.join(home, '.fail-login'), { force: true });
   await ctrl.login('minimax-code@auth', 'api_key', { stdinText: '  sk-synthetic-mcode  ', lang: 'en' });
   assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).label, 'API Key');
   const configYaml = await readFile(path.join(home, 'config.yaml'), 'utf8');
@@ -90,5 +104,4 @@ test('MiniMax sign-in, sign-out, API key mode, and unconfirmed failures stay iso
     () => ctrl.login('minimax-code@auth', 'cn', { lang: 'en' }),
     error => error.code === 'LOGIN_UNCONFIRMED',
   );
-  await ctrl.logout('minimax-code@auth', { lang: 'en' }).catch(() => null);
 });

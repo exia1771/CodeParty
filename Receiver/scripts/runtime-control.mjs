@@ -1756,8 +1756,6 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
           const key = String(stdinText ?? '').replace(/\s+/g, '');
           if (!key) throw runtimeFault('INVALID_ARGUMENT', msg('没有收到 MiniMax API Key。', 'No MiniMax API key received.', lang));
           await ctrl.setSecret(rawTarget, apiKeyEnv, key, { lang });
-          // Keep the key out of config.yaml: reference the env var instead, as the adapter expects.
-          await writeEnvRefConfigYaml(home, apiKeyEnv);
           const readiness = await verifyAuthReady({
             home, env: { ...nativeEnv, [apiKeyEnv]: key, MINIMAX_API_KEY: key }, apiKeyEnv, region, executable,
           }).catch(() => null);
@@ -1768,10 +1766,11 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
               lang,
             ), 409);
           }
+          // Keep the key out of config.yaml: reference the env var instead, as the adapter expects.
+          await writeEnvRefConfigYaml(home, apiKeyEnv);
           await markRestartRequired(instance, 'login');
           return { ok: true, output: msg('已保存 API Key；重启接收端后生效。', 'Saved API key; restart the receiver to apply.', lang) };
         }
-        await clearApiKeyConfigYaml(home);
         const args = ['login', '--region', chosen === 'global' ? 'global' : 'cn'];
         if (inheritStdio) {
           await spawnInherited(executable, args, nativeEnv);
@@ -1788,6 +1787,8 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
             lang,
           ), 409);
         }
+        // Only a confirmed account switch replaces the previous API-key mode.
+        await clearApiKeyConfigYaml(home);
         await markRestartRequired(instance, 'login');
         return { ok: true, output: msg('登录完成；重启接收端后生效。', 'Sign-in completed; restart the receiver to apply.', lang) };
       }
@@ -1844,7 +1845,8 @@ export function spawnLoginProcess(shared, instance, config, method, hostEnv, { l
       exe = exe || await ensureClaudeDependencies({ env: hostEnv, lang });
       args = ['auth', 'login', method === 'console' ? '--console' : '--claudeai'];
     } else if (instance.integration.name === 'minimax-code') {
-      args = ['login', '--region', method === 'global' ? 'global' : 'cn'];
+      exe = path.join(RECEIVER_ROOT, 'scripts', 'minimax-login-session.mjs');
+      args = [instance.configFile, method === 'global' ? 'global' : 'cn'];
     } else {
       throw runtimeFault('UNSUPPORTED', `${instance.integration.name} does not support interactive login.`);
     }

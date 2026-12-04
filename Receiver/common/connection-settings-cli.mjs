@@ -5,16 +5,16 @@ import path from 'node:path';
 import { retainedAccessToken, validateConnectionUpdate } from './connection-settings.mjs';
 import { normalizeHubUrl } from './hub-auth-scope.mjs';
 import { msg, parseCliLangArgs, runWithLang } from './locale.mjs';
-import { programPathMismatch, programProviderForSettingsSection } from './program-providers.mjs';
+import { programPathMismatch, programProviderForSettingsSection, providerResolvedExecutable } from './program-providers.mjs';
 
 const programNames = { codex: ['codex', 'codex.exe'], dsh: ['dsh', 'dsh.mjs', 'dsh.cjs'], antigravity: ['agy'], claude: ['claude'], minimax: ['mcode', 'mcode.cmd'] };
 
 async function isProgram(file, section) {
   try {
     if (!(await stat(file)).isFile()) return false;
-    const dshScript = section === 'dsh' && /\.(mjs|cjs)$/i.test(file);
+    const script = /\.(?:mjs|cjs|js)$/i.test(file);
     if (section === 'antigravity' && /\.exe$/i.test(file)) return false;
-    await access(file, dshScript ? constants.R_OK : constants.X_OK);
+    await access(file, script ? constants.R_OK : constants.X_OK);
     return true;
   } catch { return false; }
 }
@@ -25,9 +25,20 @@ async function resolveProgram(section, value) {
     throw new Error(msg('请输入 Harness 程序或所在目录的绝对路径。', 'Enter an absolute path to the Harness program or its directory.'));
   }
   const file = path.resolve(value);
+  // An official installer directory/launcher can resolve to a real entry that is
+  // not named after the program (MiniMax Code releases), so ask the provider first.
+  const provider = programProviderForSettingsSection(section);
+  if (provider) {
+    const resolved = await providerResolvedExecutable(provider.integration, { [section]: { executable: file } }).catch(() => null);
+    if (resolved && await isProgram(resolved, section)) {
+      const mismatch = await programPathMismatch(provider.harness, resolved);
+      if (mismatch) throw new Error(mismatch);
+      return resolved;
+    }
+  }
   for (const candidate of [file, ...names.map(name => path.join(file, name))]) {
     if (await isProgram(candidate, section)) {
-      const mismatch = await programPathMismatch(programProviderForSettingsSection(section)?.harness ?? section, candidate);
+      const mismatch = await programPathMismatch(provider?.harness ?? section, candidate);
       if (mismatch) throw new Error(mismatch);
       return candidate;
     }

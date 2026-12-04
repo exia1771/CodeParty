@@ -36,6 +36,7 @@ export const REQUIRED_FILES = Object.freeze([
   'skills/web-artifacts/SKILL.md',
   'common/program-install.mjs',
   'scripts/receiver-package-guard.mjs',
+  'scripts/minimax-login-session.mjs',
   'antigravity/managed-install.mjs',
   'antigravity/service.conf',
   'antigravity/src/connector-cli.mjs',

@@ -115,7 +115,7 @@ test('tarball keeps the runtime layout and drops non-runtime content', () => {
     'minimax-code/service.conf', 'minimax-code/src/connector-cli.mjs', 'minimax-code/program-management.mjs',
     'claude-code/dependency-status.mjs',
     'claude-code/package-lock.json', 'common/browser-preview/package-lock.json',
-    'ui/server.mjs', 'ui/dist/index.html',
+    'ui/server.mjs', 'ui/dist/index.html', 'scripts/minimax-login-session.mjs',
   ]) assert.ok(entries.has(required), `missing ${required}`);
 
   for (const entry of entries) {

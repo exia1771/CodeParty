@@ -430,11 +430,10 @@ async function loginAction(instance, config, action, method) {
       const key = (await secretInput()).replace(/\s+/g, '');
       if (!key) throw failure('CONFIG_INVALID', msg('没有收到 MiniMax API Key。', 'No MiniMax API key received.'));
       await setSecret(instance, apiKeyEnv, key);
-      await writeEnvRefConfigYaml(home, apiKeyEnv);
       const ready = await verifyAuthReady({ home, env: { ...mcodeEnv, [apiKeyEnv]: key, MINIMAX_API_KEY: key }, apiKeyEnv, region, executable }).catch(() => null);
       if (!ready) throw failure('AUTH_REQUIRED', msg('API Key 已保存，但隔离环境未通过认证校验；请检查 home 与密钥名。', 'The API key was saved but the isolated environment did not validate it; check the home and key name.'));
+      await writeEnvRefConfigYaml(home, apiKeyEnv);
     } else {
-      await clearApiKeyConfigYaml(home);
       if (!await authenticate(executable, ['login', '--region', method === 'global' ? 'global' : 'cn'], mcodeEnv)) {
         throw failure('AUTH_REQUIRED', msg('MiniMax 登录操作未完成。', 'MiniMax sign-in did not complete.'));
       }
@@ -443,6 +442,8 @@ async function loginAction(instance, config, action, method) {
       if (!after.oauthRegions.includes(wanted)) {
         throw failure('AUTH_REQUIRED', msg('MiniMax 登录命令已返回，但隔离 home 中未检测到对应区域的新授权；未确认登录，请重试。', 'The MiniMax sign-in command returned but no authorization for the selected region was detected in the isolated home; sign-in is unconfirmed. Retry.'));
       }
+      // Only a confirmed account switch replaces the previous API-key mode.
+      await clearApiKeyConfigYaml(home);
     }
   } else if (section === 'codex') {
     const file = (await desktopExecutable(executable)).executable;

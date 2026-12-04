@@ -48,7 +48,7 @@ test('settings section maps to the provider while its harness stays mcode', asyn
   assert.equal(programProviderForSettingsSection('minimax')?.integration, 'minimax-code');
   assert.equal(programProviderForSettingsSection('mcode'), null);
 
-  const f = await fixture('linux');
+  const f = await fixture(process.platform === 'win32' ? 'win32' : 'linux');
   const previous = process.env.MCODE_INSTALL_DIR;
   process.env.MCODE_INSTALL_DIR = f.root;
   t.after(async () => {
