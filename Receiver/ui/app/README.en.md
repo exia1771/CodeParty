@@ -44,7 +44,7 @@ node ui/app/scripts/mock-server.mjs --lang en                          # Set ini
 | `src/lib/draft.ts` | Pure CAS draft reconciliation: automatically tracks external refreshes when untouched and surfaces conflicts when local edits collide with an external version bump. |
 | `src/lib/settings.ts` / `extensions.ts` | Form ↔ JSON conversion and frontend validation for model catalogs, unit pricing, extension definitions, and local bindings for shared MCP servers. |
 | `src/lib/logs.ts` | Parsers for `journalctl -o short-iso` output and structured JSON receiver log lines. |
-| `src/tabs/` | Five main instance workspace tabs: Overview, Models & Pricing, MCP & Skills, Credentials & Proxy, and Logs. |
+| `src/tabs/` | Five main instance workspace tabs: Overview, Models & Pricing, MCP & Skills, Credentials & Proxy, and Logs. The native extension catalog under MCP & Skills appears only when the adapter declares support; shared MCP bindings from Hub do not depend on it. |
 | `src/dialogs/` | Add Receiver, Receiver Credential, Program Updates, Linux Administrator Authorization, Command Palette (`Ctrl+K`), Action Confirmation, Recent Operations, and Keyboard Shortcuts (`?`). |
 
 `src/lib/` uses erasable TypeScript type syntax only so `ui/test/server.test.mjs` can import and test modules directly in Node.js.

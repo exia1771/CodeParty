@@ -213,7 +213,7 @@ export function Models({ integration, target }: { integration: Integration; targ
   const speedOptions = codex ? codexSpeedOptions(form) : [];
   const selectedSpeed = form.defaultSpeed === 'priority' ? 'fast' : form.defaultSpeed ?? '';
   const canImport = integration.native?.includes('models') ?? false;
-  const harness = dsh ? 'DSH' : integration.name === 'codex-app-server' ? 'Codex' : integration.name === 'claude-code' ? 'Claude Code' : integration.name === 'antigravity' ? 'Antigravity' : integration.name;
+  const harness = dsh ? 'DSH' : integration.name === 'codex-app-server' ? 'Codex' : integration.name === 'claude-code' ? 'Claude Code' : integration.name === 'antigravity' ? 'Antigravity' : integration.name === 'minimax-code' ? 'MiniMax Code' : integration.name;
   const [importing, setImporting] = useState(false);
   const readCatalog = useMemo(() => modelCatalogReader(target.target, dsh),
     [target.target, dsh, target.executable, target.mainPid, target.nativeFollow?.version]);

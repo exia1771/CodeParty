@@ -368,6 +368,10 @@ test('model settings go through the installed instance CLI without starting or r
   // Antigravity installs keep their settings under `antigravity` (antigravity/service.conf INTEGRATION_SETTINGS_SECTION).
   assert.deepEqual({ ...settingsOf({ antigravity: { model: 'gemini-3.8-flash', reasoning_effort: 'high' } }), version: undefined },
     { section: 'antigravity', model: 'gemini-3.8-flash', reasoning_effort: 'high', version: undefined });
+  // The runtime-config registration's section wins over the legacy sniff order
+  // (MiniMax Code registers `minimax` while its program harness is `mcode`).
+  assert.deepEqual({ ...settingsOf({ codex: { model: 'legacy' }, antigravity: { model: 'registered', reasoning_effort: 'high' } }, 'antigravity'), version: undefined },
+    { section: 'antigravity', model: 'registered', reasoning_effort: 'high', version: undefined });
   await actions.settings({ target: 'codex-app-server@win', settings, expectedVersion: version });
   assert.deepEqual(fake.calls.at(-1).args, ['codex-app-server@win', 'settings', 'set', version]);
   await assert.rejects(() => actions.settings({ target: 'codex-app-server@win', settings, expectedVersion: 'invalid' }), { status: 400 });

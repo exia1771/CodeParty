@@ -27,7 +27,9 @@ function loginMethodMeta(key: string): { label: string; hint: string } {
   switch (key) {
     case 'device': return { label: t('设备码', 'Device code'), hint: t('在浏览器打开登录页、输入一次性验证码；WSL 里也能用（推荐）', 'Open the sign-in page in any browser and enter a one-time code; works inside WSL (recommended)') };
     case 'browser': return { label: t('浏览器', 'Browser'), hint: t('打开官方登录页，登录后回调到本机端口', 'Open the official sign-in page with local callback') };
-    case 'api_key': return { label: 'API Key', hint: t('交给 Harness 自己保存，不经过 Hub', 'Stored locally for the Harness; never sent to Hub') };
+    case 'api_key': return { label: 'API Key', hint: t('保存在本机接收端，不经过 Hub，也不会回显', 'Stored locally on the receiver; never sent to Hub or echoed back') };
+    case 'cn': return { label: t('MiniMax 中国账号', 'MiniMax China Account'), hint: t('运行官方中国区登录；浏览器完成授权后回到这里', 'Starts the official China-region sign-in; finish in the browser and return here') };
+    case 'global': return { label: t('MiniMax Global 账号', 'MiniMax Global Account'), hint: t('运行官方 Global 登录；浏览器完成授权后回到这里', 'Starts the official Global sign-in; finish in the browser and return here') };
     case 'google': return { label: t('Google 账号', 'Google Account'), hint: t('打开官方登录页登录 Google 账号，再把页面给出的授权码或跳转网址粘贴到这里', 'Sign in with Google on the official page, then paste the authorization code or redirect URL here') };
     case 'claudeai': return { label: t('Claude 订阅', 'Claude Subscription'), hint: t('打开官方登录页登录 Claude 账号，再把页面给出的授权码粘贴到这里', 'Sign in to Claude on the official page, then paste the authorization code here') };
     case 'console': return { label: 'Anthropic Console', hint: t('用 Console 账号（按 API 计费）登录，再把页面给出的授权码粘贴到这里', 'Sign in with a Console (API-billed) account, then paste the authorization code here') };

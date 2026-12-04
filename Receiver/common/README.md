@@ -2,7 +2,7 @@
 
 **简体中文** ｜ [English](README.en.md) ｜ 返回接收端总览：[../README.md](../README.md) ｜ 返回总入口：[../../README.md](../../README.md)
 
-四个接收端（Codex app-server、Claude Code、Antigravity、DeepSeek Harness ACP）共用本目录的 Hub 编排核心 [`connector.mjs`](connector.mjs)（`createConnector` / `Connector`）。以下涉及的命令均在 **`Receiver/` 目录**下执行（从仓库根目录先 `cd Receiver`）。
+五个接收端（Codex app-server、Claude Code、Antigravity、DeepSeek Harness ACP、MiniMax Code ACP）共用本目录的 Hub 编排核心 [`connector.mjs`](connector.mjs)（`createConnector` / `Connector`）。以下涉及的命令均在 **`Receiver/` 目录**下执行（从仓库根目录先 `cd Receiver`）。
 
 公共层统一负责：
 

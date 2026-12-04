@@ -43,6 +43,18 @@ test('adding a receiver starts on the pairing Token path, not discovery', async 
   assert.match(source, /discovery.*发现好友.*Friend Discovery/);
 });
 
+test('a receiver without a native extension catalog still exposes shared MCP and uses the registered display name', async () => {
+  const header = await read('components/Header.tsx');
+  const dialogs = await read('dialogs/AddReceiver.tsx');
+  const extensions = await read('tabs/Extensions.tsx');
+  const access = await read('tabs/Access.tsx');
+  assert.match(header, /item\.id === 'extensions'.*target\.sharedMcp\?\.entries\?\.length/);
+  assert.match(dialogs, /item\.displayName \?\? item\.name/);
+  assert.match(extensions, /\{target\.extensions \? <LocalCatalog target=\{target\} \/> : null\}/);
+  assert.match(access, /case 'cn'/);
+  assert.match(access, /case 'global'/);
+});
+
 test('the key card wraps by its own width and keeps the save action on a new row', async () => {
   const css = await read('styles.css');
   assert.match(css, /container-type:\s*inline-size/);

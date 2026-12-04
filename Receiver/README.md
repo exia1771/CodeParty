@@ -7,15 +7,15 @@
 安装 npm 包后，`codeparty-receiver` 可在任意目录运行。仅打包、源码开发及旧版服务脚本命令需要在 **`Receiver/` 目录**执行。
 
 > [!WARNING]
-> **实验性接口与账号风险**：四个接收端（`codex-app-server`、`claude-code`、`antigravity`、`dsh-acp`）在 `service.conf` 中均标有 `INTEGRATION_EXPERIMENTAL`，安装时需勾选确认或传入 `--accept-experimental`；实际能力取决于本机安装的 Harness 版本。请遵守各上游服务商条款并自行评估账号使用风险。
+> **实验性接口与账号风险**：五个接收端（`codex-app-server`、`claude-code`、`antigravity`、`dsh-acp`、`minimax-code`）在 `service.conf` 中均标有 `INTEGRATION_EXPERIMENTAL`，安装时需勾选确认或传入 `--accept-experimental`；实际能力取决于本机安装的 Harness 版本。请遵守各上游服务商条款并自行评估账号使用风险。
 
 ## 环境要求与平台支持
 
 - **Node.js**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download) 及 `npm`（Windows PowerShell 下建议使用 `npm.cmd`，避免被 PowerShell 执行策略拦截 `npm.ps1`）。
 - **界面与 CLI 语言**：管理页与命令行完整支持**简体中文**与 **English**。管理页（**Code Party · 接收端驿站** / **Receiver Station**）默认根据浏览器首选语言自动选择（`zh*` 使用中文，其余使用英文），也可在侧边栏左下角的 **「显示语言」**（**Language**：`跟随系统` / `简体中文` / `English`）或命令面板（`Ctrl+K` → 切换语言）中随时切换并持久化至 `localStorage['receiver-ui-lang']`（支持通过 `?lang=en` 或 `?lang=zh-CN` 临时预览而不改写已存偏好）。各 CLI 脚本（`scripts/service.sh`、`scripts/windows-service.mjs`、`ui/server.mjs`、`scripts/harness-updates-cli.mjs`）均支持 `--lang auto|zh-CN|en` 与环境变量 `HARNESSHUB_LANG`。未指定时依次检查 `LC_ALL`、`LC_MESSAGES`、`LANGUAGE` 和 `LANG`；Node.js 入口随后参考系统 `Intl`，Bash 脚本无可用 locale 时回退英文。
 - **平台与适配器范围**：
-  - **原生 Windows**：支持 **Codex**、**Antigravity**、**DeepSeek Harness**（**不支持 Claude Code**）。可在管理页「程序更新」按官方 Windows 来源下载并安装，也可沿用本机已安装的 CLI。
-  - **Linux / WSL2**：支持全部 4 种接收端，可在管理页「程序更新」一键下载安装 CLI。npm 前台总控无需 systemd。
+  - **原生 Windows**：支持 **Codex**、**Antigravity**、**DeepSeek Harness**、**MiniMax Code**（**不支持 Claude Code**）。可在管理页「程序更新」按官方 Windows 来源下载并安装，也可沿用本机已安装的 CLI。
+  - **Linux / WSL2**：支持全部 5 种接收端，可在管理页「程序更新」一键下载安装 CLI。npm 前台总控无需 systemd。
 
 | 接收端目录 | 上游 Harness | 原生 Windows | Linux / WSL2 | 登录 / 凭据方式 | 跟随本机已有配置 |
 | --- | --- | --- | --- | --- | --- |
@@ -23,10 +23,13 @@
 | [`claude-code/`](claude-code/README.md) | Claude Code (`@anthropic-ai/claude-agent-sdk`) | **不支持** | 支持（SDK 需显式还原或同 prefix 全局安装） | `claudeai` / `console` / `api_key` | 支持（`follow`） |
 | [`antigravity/`](antigravity/README.md) | Google Antigravity (`agy acp --stdio`) | 支持 | 支持 | `google` / `api_key` | 仅原生模型列表（`models`） |
 | [`dsh-acp/`](dsh-acp/README.md) | DeepSeek Harness (`dsh` ACP) | 支持 | 支持 | `DEEPSEEK_API_KEY` | 支持（`follow`） |
+| [`minimax-code/`](minimax-code/README.md) | MiniMax Code (`mcode acp`) | 支持 | 支持 | `cn` / `global` / `api_key` | 仅原生模型列表（`models`） |
+
+MiniMax Code 可用官方安装器（`~/.minimax-code`，或 `MCODE_INSTALL_DIR` 指定目录）或 npm 包 `@minimax-ai/code` 安装。接收端为每个实例设置独立的 `MINIMAX_DATA_DIR` 并隔离 `HOME` / `APPDATA` 等用户目录，不读写用户默认的 `~/.minimax`；API Key 只通过实例环境注入，不写进 `config.yaml` 或日志。官方 ACP 接口仍属实验性：Linux / WSL2 已做协议流实测，Windows 入口按官方 `mcode.cmd` 接线但尚未完成真实 Windows 联调；登录与模型能力以适配器 README 的实测记录为准。
 
 ## npm 包与前台总控
 
-新安装统一采用独立的 `@codeparty/receiver` npm 包。包内含公共层、四个适配器、运行资源与预构建管理页，安装后无需仓库、Vite 构建或系统服务。正式版本发布到 npm registry 后，可直接安装；尚未发布的版本使用本地生成或已取得的 tarball。
+新安装统一采用独立的 `@codeparty/receiver` npm 包。包内含公共层、五个适配器、运行资源与预构建管理页，安装后无需仓库、Vite 构建或系统服务。正式版本发布到 npm registry 后，可直接安装；尚未发布的版本使用本地生成或已取得的 tarball。
 
 ```bash
 npm install -g @codeparty/receiver
@@ -114,6 +117,7 @@ Windows PowerShell 使用 `codeparty-receiver.cmd up` 和相同参数。Windows 
 | `codex-app-server` | `harnesshub-codex-app-server` | `harnesshub-codex-app-server.service` |
 | `claude-code` | **仅支持 Linux / WSL2** | `harnesshub-claude-code.service` |
 | `antigravity` | `harnesshub-antigravity` | `harnesshub-antigravity.service` |
+| `minimax-code` | `harnesshub-minimax-code` | `harnesshub-minimax-code.service` |
 | 管理页（全机唯一） | 当前用户后台进程 + 登录启动项，非 SCM 服务 | `harnesshub-receiver-console.service`（`User=<安装账号>`） |
 
 - **Linux / WSL2 服务管理与网页 sudo 授权**：unit 文件位于 `/etc/systemd/system/`。在管理页执行安装、重启或卸载时，网页会弹出「需要 Linux 管理员授权」对话框，输入运行管理页的 Linux 账号密码即可经本机管理服务单次传给 `sudo`（密码不落盘、不记日志）。WSL2 的开机自启在发行版启动时触发。
