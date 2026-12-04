@@ -34,11 +34,13 @@ export async function runNativeModelsCli(argv = process.argv.slice(2), { runtime
       }
       const raw = JSON.parse(await readFile(file, 'utf8'));
       const keyName = raw?.minimax?.api_key_env ?? 'MINIMAX_API_KEY';
+      const scrubEnv = [raw?.hub?.token_env, raw?.hub?.credential_env]
+        .filter(name => typeof name === 'string' && name.trim());
       const customEnv = await readEffectiveCustomEnv({
         instanceConfigFile: file,
         globalConfigFile: globalCustomEnvConfigFileForInstance(file, process.env),
-        declaredSecrets: keyName ? [keyName] : [],
-        sensitiveNames: keyName ? [keyName] : ['MINIMAX_API_KEY'],
+        declaredSecrets: [...scrubEnv, ...(keyName ? [keyName] : [])],
+        sensitiveNames: [...scrubEnv, ...(keyName ? [keyName] : ['MINIMAX_API_KEY'])],
         env: process.env,
       });
       const { minimax } = minimaxSection(raw, { ...process.env, ...(customEnv.values ?? {}) });
@@ -46,6 +48,7 @@ export async function runNativeModelsCli(argv = process.argv.slice(2), { runtime
         hubUrl: raw?.hub?.base_url ?? 'http://127.0.0.1:5617',
         runtimeOptions: {
           customEnvValues: customEnv.values ?? {},
+          scrubEnv,
           ...runtimeOptions,
         },
       });

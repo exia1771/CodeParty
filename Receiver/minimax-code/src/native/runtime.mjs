@@ -268,6 +268,9 @@ export class NativeRuntime extends EventEmitter {
     this.region = options.region ?? null;
     this.apiKeyEnv = options.apiKeyEnv === undefined ? 'MINIMAX_API_KEY' : options.apiKeyEnv;
     this.customEnvValues = options.customEnvValues && typeof options.customEnvValues === 'object' ? options.customEnvValues : {};
+    this.scrubEnv = Array.isArray(options.scrubEnv)
+      ? options.scrubEnv.filter(name => typeof name === 'string' && name.trim())
+      : [];
     this.model = options.model ?? null;
     this.reasoningEffort = options.reasoningEffort ?? null;
     this.extensions = Array.isArray(options.extensions) ? options.extensions : [];
@@ -290,10 +293,11 @@ export class NativeRuntime extends EventEmitter {
         this.token,
         ...(options.customSecretValues ?? []),
         ...(options.secretValues ?? []),
+        ...this.scrubEnv.flatMap(name => [process.env[name], this.customEnvValues[name]]),
         this.apiKeyEnv ? process.env[this.apiKeyEnv] : null,
         this.apiKeyEnv ? this.customEnvValues[this.apiKeyEnv] : null,
       ],
-      envs: [],
+      envs: [process.env, this.customEnvValues],
     }));
   }
 
@@ -320,12 +324,12 @@ export class NativeRuntime extends EventEmitter {
   async start() {
     if (this.#started) return { name: this.agentInfo?.title ?? this.agentInfo?.name ?? 'MiniMax Code', version: this.agentInfo?.version ?? null };
 
+    const mergedEnv = { ...process.env, ...this.customEnvValues };
     let resolvedHome = this.home;
     if (resolvedHome) {
-      if (!this.#injectedPeer) resolvedHome = await ensureIsolatedHome(resolvedHome);
+      if (!this.#injectedPeer) resolvedHome = await ensureIsolatedHome(resolvedHome, mergedEnv);
       else await mkdir(resolvedHome, { recursive: true, mode: 0o700 });
     }
-    const mergedEnv = { ...process.env, ...this.customEnvValues };
     let includeApiKey = true;
     let effectiveRegion = this.region;
     if (resolvedHome && this.verifyAuth) {
@@ -341,7 +345,14 @@ export class NativeRuntime extends EventEmitter {
       }
     }
     const env = resolvedHome
-      ? buildMcodeEnv({ home: resolvedHome, baseEnv: mergedEnv, region: effectiveRegion, apiKeyEnv: this.apiKeyEnv, includeApiKey })
+      ? buildMcodeEnv({
+          home: resolvedHome,
+          baseEnv: mergedEnv,
+          region: effectiveRegion,
+          apiKeyEnv: this.apiKeyEnv,
+          includeApiKey,
+          scrubEnv: this.scrubEnv,
+        })
       : mergedEnv;
 
     if (!this.#injectedPeer && this.writeMcpConfig && this.stateDir) {
@@ -554,9 +565,19 @@ export class NativeRuntime extends EventEmitter {
     if (!sessionId || !this.#peer) return;
     const available = Array.isArray(modes?.availableModes) ? modes.availableModes : [];
     const hasDefault = available.some(mode => mode?.id === 'default');
+    if (!hasDefault) {
+      this.#processModePinned = false;
+      throw coded('ACP_UNSUPPORTED', 'MiniMax Code did not advertise required native "default" permission mode.');
+    }
     const current = modes?.currentModeId;
-    if ((hasDefault && current !== 'default') || (!this.#processModePinned && hasDefault)) {
-      await this.#peer.request('session/set_mode', { sessionId, modeId: 'default' }, { timeoutMs: 10_000 });
+    if (current !== 'default' || !this.#processModePinned) {
+      this.#processModePinned = false;
+      const res = await this.#peer.request('session/set_mode', { sessionId, modeId: 'default' }, { timeoutMs: 10_000 });
+      const transition = res?._meta?.['minimax-code/transition'];
+      const reportedMode = res?.modes?.currentModeId;
+      if (transition === 'next_prompt' || (reportedMode && reportedMode !== 'default')) {
+        throw coded('WORKSPACE_UNSUPPORTED', 'MiniMax Code did not confirm native "default" permission mode transition.');
+      }
       this.#processModePinned = true;
     }
   }

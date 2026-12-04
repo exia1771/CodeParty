@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { execFile, execFileSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadConfig, configSummary, validateMinimaxHome } from '../src/config.mjs';
+import { MINIMAX_HARNESS } from '../src/harness.mjs';
 import { buildMcodeEnv, ensureIsolatedHome } from '../src/native/environment.mjs';
 import {
   MINIMAX_LOGIN_METHODS,
@@ -205,8 +207,10 @@ test('sign-in writes env-ref config.yaml without plaintext secret and accurately
   assert.equal(okByok.method, 'provider:openrouter');
 });
 
-test('service.conf passes bash syntax and declares expected integration metadata', () => {
-  const confPath = new URL('../service.conf', import.meta.url).pathname;
+test('service.conf passes bash syntax and declares expected integration metadata', {
+  skip: process.platform === 'win32' ? 'service.conf bash test applies to POSIX platforms only' : false,
+}, () => {
+  const confPath = fileURLToPath(new URL('../service.conf', import.meta.url));
   const out = execFileSync('bash', ['-c', `
     set -e
     source "$1"
@@ -598,4 +602,174 @@ if (args[0] === 'acp') {
     assert.equal(JSON.parse(unwritable.stdout).ok, false);
     await chmod(cfgYaml, 0o600);
   }
+});
+
+test('isolation and redaction: realpath alias checks protect user dirs & all sign-in helpers, Hub/Receiver creds are scrubbed from child env, and startup/RPC errors stay redacted', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-sec-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const userHome = path.join(dir, 'alice');
+  const nativeDotMinimax = path.join(userHome, '.minimax');
+  const nativeDotMavis = path.join(userHome, '.mavis-cn');
+  const inheritedRoot = path.join(dir, 'inherited-data');
+  await mkdir(nativeDotMinimax, { recursive: true });
+  await mkdir(nativeDotMavis, { recursive: true });
+  await mkdir(inheritedRoot, { recursive: true });
+  await writeFile(path.join(nativeDotMinimax, 'keep.txt'), 'precious');
+
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const aliasToDotMinimax = path.join(dir, 'alias-minimax');
+  const aliasToUserHome = path.join(dir, 'alias-userhome');
+  const aliasToInherited = path.join(dir, 'alias-inherited');
+  await symlink(nativeDotMinimax, aliasToDotMinimax, linkType);
+  await symlink(userHome, aliasToUserHome, linkType);
+  await symlink(inheritedRoot, aliasToInherited, linkType);
+
+  const mockEnv = {
+    HOME: userHome,
+    USERPROFILE: userHome,
+    MINIMAX_DATA_DIR: inheritedRoot,
+    MAVIS_DATA_DIR: inheritedRoot,
+  };
+
+  for (const unsafe of [
+    path.join(nativeDotMinimax, 'nested'),
+    path.join(nativeDotMavis, 'nested'),
+    aliasToDotMinimax,
+    path.join(aliasToDotMinimax, 'nested'),
+    path.join(aliasToUserHome, '.minimax'),
+    path.join(aliasToInherited, 'instance-a'),
+  ]) {
+    assert.throws(() => validateMinimaxHome(unsafe, mockEnv), err => err.code === 'MINIMAX_HOME_UNSAFE');
+    await assert.rejects(() => ensureIsolatedHome(unsafe, mockEnv), err => err.code === 'MINIMAX_HOME_UNSAFE');
+    await assert.rejects(() => readMinimaxAuthState(unsafe, mockEnv), err => err.code === 'MINIMAX_HOME_UNSAFE');
+    await assert.rejects(() => minimaxLoginStatus({ home: unsafe, env: mockEnv }), err => err.code === 'MINIMAX_HOME_UNSAFE');
+    await assert.rejects(() => writeEnvRefConfigYaml(unsafe, 'MINIMAX_API_KEY', mockEnv), err => err.code === 'MINIMAX_HOME_UNSAFE');
+    await assert.rejects(() => clearIsolatedAuth(unsafe, mockEnv), err => err.code === 'MINIMAX_HOME_UNSAFE');
+    await assert.rejects(() => minimaxLogout({ home: unsafe, env: mockEnv }), err => err.code === 'MINIMAX_HOME_UNSAFE');
+    assert.throws(() => buildMcodeEnv({ home: unsafe, baseEnv: mockEnv }), err => err.code === 'MINIMAX_HOME_UNSAFE');
+  }
+  // Original native user data remains completely untouched.
+  assert.equal(await readFile(path.join(nativeDotMinimax, 'keep.txt'), 'utf8'), 'precious');
+
+  // Subprocess env scrubbing: strip HARNESSHUB_* and custom Hub token_env / credential_env.
+  const safeHome = path.join(dir, 'isolated-home');
+  await ensureIsolatedHome(safeHome, mockEnv);
+  const ws = path.join(dir, 'ws');
+  await mkdir(ws, { recursive: true });
+  const cfgFile = path.join(dir, 'config.json');
+  const fakeCli = path.join(dir, 'inspect-child.mjs');
+  await writeFile(fakeCli, `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+const args = process.argv.slice(2);
+if (args[0] === 'acp') {
+  fs.writeFileSync(path.join(process.env.MINIMAX_DATA_DIR, 'child-env.json'), JSON.stringify({
+    keys: Object.keys(process.env).filter(k => /HARNESSHUB|HUB_AUTH|REC_CRED|MINIMAX|API_KEY/i.test(k)),
+    hasMinimaxKey: process.env.MINIMAX_API_KEY === 'sk-model-live-9876',
+  }));
+  process.stdin.setEncoding('utf8');
+  let buf = '';
+  process.stdin.on('data', chunk => {
+    buf += chunk;
+    const lines = buf.split(/\\r?\\n/);
+    buf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } }) + '\\n');
+      } else if (m.method === 'session/new') {
+        process.stderr.write('stderr leak test CUSTOM_AUTH_SECRET_999 sk-model-live-9876\\n');
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: m.id,
+          error: { code: -32603, message: 'rpc failed with CUSTOM_AUTH_SECRET_999 and hub-secret-555' },
+        }) + '\\n');
+      }
+    }
+  });
+}
+`, { mode: 0o700 });
+
+  await writeFile(cfgFile, JSON.stringify({
+    hub: { base_url: 'http://127.0.0.1:7443', token_env: 'MY_HUB_AUTH', credential_env: 'MY_REC_CRED' },
+    minimax: { executable: fakeCli, home: safeHome, workspace: ws, api_key_env: 'INSTANCE_MM_KEY' },
+    state_dir: path.join(dir, 'state'),
+    models: [],
+    prices: [],
+    poll: { inbox_ms: 2000, discovery_ms: 10000, backoff_ms: [1000, 2000] },
+  }));
+
+  const envForCfg = {
+    HOME: userHome,
+    USERPROFILE: userHome,
+    MY_HUB_AUTH: 'CUSTOM_AUTH_SECRET_999',
+    MY_REC_CRED: 'rec-cred-secret-777',
+    HARNESSHUB_TOKEN: 'hub-secret-555',
+    HARNESSHUB_CONTROL_TOKEN: 'ctrl-secret-444',
+    HARNESSHUB_MEMORY_STATE_DIR: '/tmp/mem-secret',
+    INSTANCE_MM_KEY: 'sk-model-live-9876',
+  };
+  const loaded = await loadConfig(cfgFile, envForCfg);
+  const rtOpts = MINIMAX_HARNESS.runtimeOptions(loaded);
+  assert.deepEqual(rtOpts.scrubEnv, ['MY_HUB_AUTH', 'MY_REC_CRED']);
+
+  const directEnv = buildMcodeEnv({
+    home: safeHome,
+    baseEnv: envForCfg,
+    apiKeyEnv: 'INSTANCE_MM_KEY',
+    scrubEnv: rtOpts.scrubEnv,
+  });
+  for (const forbidden of ['MY_HUB_AUTH', 'MY_REC_CRED', 'HARNESSHUB_TOKEN', 'HARNESSHUB_CONTROL_TOKEN', 'HARNESSHUB_MEMORY_STATE_DIR']) {
+    assert.equal(directEnv[forbidden], undefined);
+  }
+  assert.equal(directEnv.MINIMAX_API_KEY, 'sk-model-live-9876');
+
+  // Save/inject into process.env temporarily to ensure `runtime.start()` also strips them & redacts RPC/stderr.
+  const prevSaved = {};
+  for (const [k, v] of Object.entries(envForCfg)) {
+    prevSaved[k] = process.env[k];
+    process.env[k] = v;
+  }
+  t.after(() => {
+    for (const [k, v] of Object.entries(prevSaved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  await writeEnvRefConfigYaml(safeHome, 'INSTANCE_MM_KEY', envForCfg);
+  const runtime = new NativeRuntime({
+    ...loaded.minimax,
+    ...rtOpts,
+    token: loaded.hub.token,
+    hubUrl: loaded.hub.baseUrl,
+    stateDir: loaded.stateDir,
+    writeMcpConfig: false,
+    log: () => {},
+  });
+  await assert.rejects(() => runtime.start(), err => (
+    !err.message.includes('CUSTOM_AUTH_SECRET_999')
+    && !err.message.includes('hub-secret-555')
+    && err.message.includes('[REDACTED]')
+  ));
+  await runtime.stop();
+
+  const childSeen = JSON.parse(await readFile(path.join(safeHome, 'child-env.json'), 'utf8'));
+  assert.equal(childSeen.hasMinimaxKey, true);
+  assert.equal(childSeen.keys.some(k => /HARNESSHUB|MY_HUB_AUTH|MY_REC_CRED/i.test(k)), false);
+
+  // connector-cli startup error & loadConfig parse error must redact secrets in stderr/logs.
+  const badCfg = path.join(dir, 'corrupt.json');
+  await writeFile(badCfg, '{ invalid secret=CUSTOM_AUTH_SECRET_999 tok=sk-live-secret-12345');
+  const cliPath = fileURLToPath(new URL('../src/connector-cli.mjs', import.meta.url));
+  const cliOut = await new Promise(resolve => {
+    execFile(process.execPath, [cliPath, '--config', badCfg], {
+      env: { ...process.env, CUSTOM_SECRET_ENV: 'CUSTOM_AUTH_SECRET_999', HARNESSHUB_TOKEN: 'hub-secret-555' },
+      timeout: 8000,
+    }, (err, stdout, stderr) => resolve({ code: err?.code ?? 0, stdout: String(stdout), stderr: String(stderr) }));
+  });
+  assert.equal(cliOut.code, 5);
+  assert.equal(cliOut.stderr.includes('CUSTOM_AUTH_SECRET_999'), false);
+  assert.equal(cliOut.stderr.includes('sk-live-secret-12345'), false);
+  assert.equal(cliOut.stderr.includes('hub-secret-555'), false);
 });

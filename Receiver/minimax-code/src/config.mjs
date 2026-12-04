@@ -1,5 +1,6 @@
 // Connector configuration loader for the MiniMax Code ACP receiver.
 // Secrets never live in config.json; only env var names are referenced.
+import { lstatSync, realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import { normalizeConfiguredBrowseRoots } from '../../common/endpoint-profile.mj
 import { extensionSecretNames, loadExtensionDefinitions } from '../../common/extensions.mjs';
 import { requireManagedHubScope } from '../../common/hub-auth-scope.mjs';
 import { normalizeModels } from '../../common/runtime-settings.mjs';
+import { collectSecretValues, secretRedactor } from '../../common/secret-redaction.mjs';
 import { normalizeSharedBindings } from '../../common/shared-mcp.mjs';
 
 const POLL_DEFAULTS = Object.freeze({
@@ -54,24 +56,66 @@ export function resolveUserPath(value, environment = process.env) {
   return path.normalize(expanded);
 }
 
-/** Reject any path that overlaps the user's native home or ~/.minimax* / ~/.mavis* stores. */
-export function validateMinimaxHome(homePath, environment = process.env) {
-  const resolved = resolveUserPath(homePath, environment);
-  const userHomes = [...new Set([environment.HOME, environment.USERPROFILE, os.homedir()].filter(Boolean).map(p => path.resolve(p)))];
-  for (const userHome of userHomes) {
-    if (normCase(resolved) === normCase(userHome)) {
-      throw fail('minimax.home must be dedicated to this receiver and must not equal user home.', 'MINIMAX_HOME_UNSAFE');
-    }
-    const baseName = path.basename(resolved).toLowerCase();
-    if (normCase(path.dirname(resolved)) === normCase(userHome)
-      && NATIVE_DEFAULT_DIRS.some(prefix => baseName === prefix || baseName.startsWith(`${prefix}-`))) {
-      throw fail('minimax.home must not point to user ~/.minimax* or ~/.mavis* directories.', 'MINIMAX_HOME_UNSAFE');
+export function resolveRealPath(targetPath) {
+  let cursor = path.resolve(targetPath);
+  const tail = [];
+  while (true) {
+    try {
+      lstatSync(cursor);
+      const realBase = realpathSync(cursor);
+      return tail.length ? path.join(realBase, ...tail.reverse()) : realBase;
+    } catch {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return path.resolve(targetPath);
+      tail.push(path.basename(cursor));
+      cursor = parent;
     }
   }
+}
+
+function isProtectedUserNativeSegment(segment) {
+  const lower = String(segment || '').toLowerCase();
+  return NATIVE_DEFAULT_DIRS.some(prefix => lower === prefix || lower.startsWith(`${prefix}-`));
+}
+
+/** Reject any path whose lexical or real identity overlaps user home, ~/.minimax*, ~/.mavis*, or inherited data roots. */
+export function validateMinimaxHome(homePath, environment = process.env) {
+  const resolved = resolveUserPath(homePath, environment);
+  const realResolved = resolveRealPath(resolved);
+  const candidateTargets = [...new Set([resolved, realResolved])];
+
+  const userHomeInputs = [environment.HOME, environment.USERPROFILE, os.homedir()].filter(Boolean);
+  const userHomes = [...new Set(userHomeInputs.flatMap(raw => {
+    const lex = path.resolve(raw);
+    return [lex, resolveRealPath(lex)];
+  }))];
+
+  for (const userHome of userHomes) {
+    for (const candidate of candidateTargets) {
+      if (normCase(candidate) === normCase(userHome)) {
+        throw fail('minimax.home must be dedicated to this receiver and must not equal user home.', 'MINIMAX_HOME_UNSAFE');
+      }
+      const rel = path.relative(normCase(userHome), normCase(candidate));
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        const firstSeg = rel.split(path.sep)[0];
+        if (isProtectedUserNativeSegment(firstSeg)) {
+          throw fail('minimax.home must not point to user ~/.minimax* or ~/.mavis* directories.', 'MINIMAX_HOME_UNSAFE');
+        }
+      }
+    }
+  }
+
   for (const envVar of ['MINIMAX_DATA_DIR', 'MAVIS_DATA_DIR']) {
     const inherited = environment[envVar];
-    if (typeof inherited === 'string' && inherited.trim() && isSubpathOrEqual(resolved, inherited)) {
-      throw fail(`minimax.home must not overlap inherited ${envVar}.`, 'MINIMAX_HOME_UNSAFE');
+    if (typeof inherited !== 'string' || !inherited.trim()) continue;
+    const inheritedLex = path.resolve(inherited);
+    const inheritedTargets = [...new Set([inheritedLex, resolveRealPath(inheritedLex)])];
+    for (const inh of inheritedTargets) {
+      for (const candidate of candidateTargets) {
+        if (isSubpathOrEqual(candidate, inh)) {
+          throw fail(`minimax.home must not overlap inherited ${envVar}.`, 'MINIMAX_HOME_UNSAFE');
+        }
+      }
     }
   }
   return resolved;
@@ -175,7 +219,8 @@ export async function loadConfig(file, environment = process.env, { cloneSourceC
   try {
     raw = JSON.parse(await readFile(file, 'utf8'));
   } catch (error) {
-    throw fail(`Cannot read ${file}: ${error.message}`);
+    const redactor = secretRedactor(collectSecretValues({ envs: [environment] }));
+    throw fail(`Cannot read ${file}: ${redactor(String(error?.message ?? 'Invalid configuration'))}`);
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw fail('Configuration root must be a JSON object.');
 

@@ -161,7 +161,15 @@ test('permissions fail honestly for unconfirmed native modes, fence stale cards,
   await mkdir(path.join(ws, 'src'), { recursive: true });
   await mkdir(path.join(ws, '.git'), { recursive: true });
   await writeFile(path.join(outsideDir, 'secret.txt'), 'nope');
-  await symlink(path.join(outsideDir, 'secret.txt'), path.join(ws, 'src', 'escape-link.txt'));
+  // Directory junction works on Windows even without Developer Mode; file symlinks remain best-effort on win32.
+  await symlink(outsideDir, path.join(ws, 'src', 'escape-dir'), process.platform === 'win32' ? 'junction' : 'dir');
+  let hasFileSymlink = false;
+  try {
+    await symlink(path.join(outsideDir, 'secret.txt'), path.join(ws, 'src', 'escape-link.txt'));
+    hasFileSymlink = true;
+  } catch (error) {
+    if (process.platform !== 'win32' || (error?.code !== 'EPERM' && error?.code !== 'EACCES')) throw error;
+  }
 
   const cards = [];
   let heldApprovalReq = null;
@@ -254,7 +262,10 @@ test('permissions fail honestly for unconfirmed native modes, fence stale cards,
   assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(outsideDir, 'pwn.js') } }, ws), false);
   assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, '.git/config') } }, ws), false);
   assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, '.env') } }, ws), false);
-  assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, 'src/escape-link.txt') } }, ws), false);
+  assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, 'src/escape-dir/secret.txt') } }, ws), false);
+  if (hasFileSymlink) {
+    assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, 'src/escape-link.txt') } }, ws), false);
+  }
   assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: {} }, ws), false);
 
   // Outside an active turn, even channel MCP permission requests are denied conservatively.
@@ -384,4 +395,33 @@ test('prompt normalizes disjoint usage for RouteInsights, projects todowrite + t
   assert.equal(cancelledState, 'interrupted');
   const hangRes = await pendingPrompt;
   assert.equal(hangRes.status, 'interrupted');
+});
+
+test('runtime rejects missing or unconfirmed native default permission mode without silently proceeding', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-defmode-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const noDefaultPeer = new FakeMinimaxPeer({
+    onNew: async p => ({
+      sessionId: `no-def-${++p.seq}`,
+      configOptions: p.configOptionsFactory(),
+      modes: { currentModeId: 'auto', availableModes: [{ id: 'auto', name: 'Auto' }] },
+    }),
+  });
+  const rtNoDefault = new NativeRuntime({ home: path.join(dir, 'h1'), workspace: dir, peer: noDefaultPeer });
+  t.after(() => rtNoDefault.stop());
+  await assert.rejects(() => rtNoDefault.start(), err => err.code === 'ACP_UNSUPPORTED');
+
+  // If `session/set_mode` reports deferred (`next_prompt`) instead of settled `default`, fail loudly.
+  const deferredPeer = new FakeMinimaxPeer({ initialMode: 'auto' });
+  const origReq = deferredPeer.request.bind(deferredPeer);
+  deferredPeer.request = async (method, params) => {
+    if (method === 'session/set_mode') {
+      return { _meta: { 'minimax-code/transition': 'next_prompt' } };
+    }
+    return origReq(method, params);
+  };
+  const rtDeferred = new NativeRuntime({ home: path.join(dir, 'h2'), workspace: dir, peer: deferredPeer });
+  t.after(() => rtDeferred.stop());
+  await assert.rejects(() => rtDeferred.start(), err => err.code === 'WORKSPACE_UNSUPPORTED');
 });

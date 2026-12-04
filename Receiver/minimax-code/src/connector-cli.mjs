@@ -4,6 +4,7 @@ import process from 'node:process';
 import { createConnector } from '../../common/connector.mjs';
 import { DiscoveryReceiver } from '../../common/discovery.mjs';
 import { createLogger } from '../../common/log.mjs';
+import { collectSecretValues, secretRedactor } from '../../common/secret-redaction.mjs';
 import { loadConfig } from './config.mjs';
 import { MINIMAX_HARNESS } from './harness.mjs';
 
@@ -52,15 +53,14 @@ function startupExitCode(code) {
   return 1;
 }
 
-const options = parseArgs(process.argv.slice(2));
-if (!options.config) {
-  usage();
-  process.exit(2);
-}
-const log = createLogger({ level: options.logLevel });
-
+const log = createLogger({ level: process.argv.includes('--log-level') ? 'info' : 'info' });
 let active = null;
 let stopping = false;
+
+function redactErrorText(error) {
+  const redactor = secretRedactor(collectSecretValues({ envs: [process.env] }));
+  return redactor(String(error?.message ?? 'Operation failed'));
+}
 
 async function shutdown(signal) {
   if (stopping) return;
@@ -70,7 +70,7 @@ async function shutdown(signal) {
     const code = await active?.stop();
     process.exit(code ?? 0);
   } catch (error) {
-    log.error('shutdown-failed', { code: error.code ?? 'UNKNOWN' });
+    log.error('shutdown-failed', { code: error.code ?? 'UNKNOWN', message: redactErrorText(error) });
     process.exit(1);
   }
 }
@@ -79,21 +79,27 @@ process.on('SIGINT', () => void shutdown('SIGINT'));
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
 try {
+  const options = parseArgs(process.argv.slice(2));
+  if (!options.config) {
+    usage();
+    process.exit(2);
+  }
+  const activeLog = createLogger({ level: options.logLevel });
   const config = await loadConfig(options.config, process.env, { cloneSourceConfig: options.cloneSourceConfig });
-  log.warn('experimental-integration', { integration: 'minimax-code', pinned: '@minimax-ai/code@0.8.2' });
+  activeLog.warn('experimental-integration', { integration: 'minimax-code', pinned: '@minimax-ai/code@0.8.2' });
   const harnessConfig = { ...config, harness: MINIMAX_HARNESS };
   if (config.hub.mode === 'token') {
     active = await createConnector({
       config: harnessConfig,
-      log,
+      log: activeLog,
       onAuthFailed: () => process.exit(3),
     });
   } else {
-    log.info('discovery-mode', {});
-    active = new DiscoveryReceiver({ config: harnessConfig, log });
+    activeLog.info('discovery-mode', {});
+    active = new DiscoveryReceiver({ config: harnessConfig, log: activeLog });
     await active.run();
   }
 } catch (error) {
-  log.error('startup-failed', { code: error.code ?? 'UNKNOWN', message: error.message });
+  log.error('startup-failed', { code: error.code ?? 'UNKNOWN', message: redactErrorText(error) });
   process.exit(startupExitCode(error.code));
 }

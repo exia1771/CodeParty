@@ -11,10 +11,18 @@ import { NativeRuntime, parseMcodeModelValue } from './native/runtime.mjs';
 
 const manifest = async () => JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 
+function cleanProbeEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
+  for (const key of Object.keys(env)) {
+    if (/^HARNESSHUB_/i.test(key)) delete env[key];
+  }
+  return env;
+}
+
 function probeVersion(executable) {
   return new Promise(resolve => {
     const cmd = spawnCommand(executable, ['--version']);
-    execFile(cmd.file, cmd.args, { timeout: 8000, windowsHide: true }, (error, stdout) => {
+    execFile(cmd.file, cmd.args, { env: cleanProbeEnv(process.env), timeout: 8000, windowsHide: true }, (error, stdout) => {
       if (error) return resolve(null);
       const line = String(stdout ?? '').split(/\r?\n/).find(Boolean)?.trim() ?? '';
       resolve(line.match(/\d+\.\d+\S*/)?.[0] ?? null);
@@ -113,6 +121,7 @@ export const MINIMAX_HARNESS = Object.freeze({
     models: config.models,
     attachmentReadRoots: config.minimax.attachmentReadRoots,
     customEnvValues: config.customEnv?.values ?? {},
+    scrubEnv: [config.hub?.tokenEnv, config.hub?.credentialEnv].filter(Boolean),
   }),
   createInsights: options => new RouteInsights(options),
   reportPayload(payload, { connector, route }) {
