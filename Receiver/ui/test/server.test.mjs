@@ -1064,7 +1064,7 @@ test('extension import through the real actions discovers, imports, refreshes, a
   const dataDir = await mkdtemp(path.join(tmpdir(), 'hhx-ui-data-'));
   t.after(() => Promise.all([home, configDir, dataDir].map(dir => rm(dir, { recursive: true, force: true }))));
   await mkdir(path.join(home, 'skills', 'demo'), { recursive: true });
-  await writeFile(path.join(home, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
+  await writeFile(path.join(home, 'skills', 'demo', 'SKILL.md'), '---\nname: Demo\ndescription: Synthetic test skill.\n---\n# Demo\n');
   const configFile = path.join(configDir, 'config.json');
   await writeFile(configFile, JSON.stringify({ harness: { kind: 'claude-code' }, native_follow: { home }, extensions: [] }, null, 2) + '\n');
   const target = 'claude-code@local';
@@ -1105,7 +1105,7 @@ test('extension import through the real actions discovers, imports, refreshes, a
   assert.equal(saved.extensions[0].import_origin.length, 16);
   assert.equal(JSON.parse(await readFile(restartFile, 'utf8')).reason, 'extension');
 
-  await writeFile(path.join(home, 'skills', 'demo', 'SKILL.md'), '# Demo changed\n');
+  await writeFile(path.join(home, 'skills', 'demo', 'SKILL.md'), '---\nname: Demo\ndescription: Synthetic test skill.\n---\n# Demo changed\n');
   const stale = await request(port, '/api/extensions/import', { method: 'POST', token: 'test-token',
     type: 'application/json', body: JSON.stringify({ target, ids: [skill.extension_id], expectedVersion: emptyVersion }) });
   assert.equal(stale.status, 409);

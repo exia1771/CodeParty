@@ -34,6 +34,7 @@ function skillDirectories(section, home, workspace) {
 
 async function discoverSkills(section, home, workspace) {
   const definitions = [];
+  const skipped = [];
   let complete = true;
   for (const root of skillDirectories(section, home, workspace)) {
     let entries;
@@ -53,6 +54,18 @@ async function discoverSkills(section, home, workspace) {
         if (error?.code !== 'ENOENT') complete = false;
         continue;
       }
+      let head;
+      try { head = (await readFile(file, 'utf8')).slice(0, 8192); }
+      catch (error) { if (error?.code !== 'ENOENT') complete = false; continue; }
+      // Codex reports a Skill without YAML frontmatter as a skills/list error, which freezes
+      // native extension verification. Skip it at discovery rather than importing a broken entry.
+      const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head);
+      if (!frontmatter || !/^\s*name\s*:\s*\S/m.test(frontmatter[1])
+        || !/^\s*description\s*:\s*\S/m.test(frontmatter[1])) {
+        skipped.push({ kind: 'skill', name: entry.name,
+          extension_id: `native-skill-${HASH(path.join(root, entry.name))}`, reason: 'missing_skill_frontmatter' });
+        continue;
+      }
       definitions.push({
         extension_id: `native-skill-${HASH(path.join(root, entry.name))}`,
         kind: 'skill',
@@ -61,7 +74,7 @@ async function discoverSkills(section, home, workspace) {
       });
     }
   }
-  return { definitions, complete };
+  return { definitions, skipped, complete };
 }
 
 const serverName = (name, prefix) => `native-${prefix}-mcp-${HASH(name)}`;
@@ -253,7 +266,7 @@ export async function discoverNativeExtensions({ config, workspace = null, execu
     seen.add(key);
     return true;
   });
-  return { definitions: unique, skipped: mcp.skipped,
+  return { definitions: unique, skipped: [...skills.skipped, ...mcp.skipped],
     complete: skills.complete && mcp.complete !== false, source: section, origin };
 }
 

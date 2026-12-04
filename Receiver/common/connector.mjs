@@ -4715,7 +4715,8 @@ export class Connector {
         void this.stop().then(() => { process.exitCode = 3; });
       } else if (reconcilingOutputs && error.code !== 'OUTPUT_RECONCILIATION_CANCELLED') route.error = 'internal';
       else if (submitted && error.code !== 'OUTPUT_RECONCILIATION_CANCELLED') route.error = 'agent_exited';
-      if (!staleRetry) this.log.warn('event-failed', { eventId: item.eventId, code: safeCode(error) });
+      if (!staleRetry) this.log.warn('event-failed', { eventId: item.eventId, code: safeCode(error),
+        ...(typeof error?.nativeStage === 'string' ? { stage: error.nativeStage } : {}) });
       if (error.status === 401) await this.handleFailure(error);
       if (!reconcilingOutputs && [403, 404].includes(error.status)) await this.dropRoute(route);
     } finally {

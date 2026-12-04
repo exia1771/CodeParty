@@ -118,7 +118,7 @@ test('native discovery reports followed skills and safe MCPs without leaking sec
   const home = await mkdtemp(path.join(os.tmpdir(), 'hhx-native-home-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   await mkdir(path.join(home, 'skills', 'demo'), { recursive: true });
-  await writeFile(path.join(home, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
+  await writeFile(path.join(home, 'skills', 'demo', 'SKILL.md'), '---\nname: Demo\ndescription: Synthetic test skill.\n---\n# Demo\n');
   await writeFile(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: {
     safe: { type: 'http', url: 'https://example.com/mcp' },
     secret: { type: 'http', url: 'https://example.com/secret', headers: { Authorization: 'Bearer top-secret' } },
@@ -144,7 +144,7 @@ test('the extensions CLI discovers, imports, refreshes, and removes a followed S
   const home = await mkdtemp(path.join(os.tmpdir(), 'hhx-native-cli-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   await mkdir(path.join(home, 'skills', 'cli-demo'), { recursive: true });
-  await writeFile(path.join(home, 'skills', 'cli-demo', 'SKILL.md'), '# CLI Demo\n');
+  await writeFile(path.join(home, 'skills', 'cli-demo', 'SKILL.md'), '---\nname: cli-demo\ndescription: Synthetic test skill.\n---\n# CLI Demo\n');
   const configFile = path.join(home, 'config.json');
   await writeFile(configFile, JSON.stringify({ harness: { kind: 'claude-code' }, native_follow: { home }, extensions: [] }, null, 2) + '\n');
   const cli = fileURLToPath(new URL('../extensions-cli.mjs', import.meta.url));
@@ -158,7 +158,7 @@ test('the extensions CLI discovers, imports, refreshes, and removes a followed S
   assert.deepEqual((await importIds([skill.extension_id])).added, [skill.extension_id]);
   assert.deepEqual((await importIds([skill.extension_id])).unchanged, [skill.extension_id]);
 
-  await writeFile(path.join(home, 'skills', 'cli-demo', 'SKILL.md'), '# CLI Demo changed\n');
+  await writeFile(path.join(home, 'skills', 'cli-demo', 'SKILL.md'), '---\nname: cli-demo\ndescription: Synthetic test skill.\n---\n# CLI Demo changed\n');
   assert.deepEqual((await importIds([skill.extension_id])).updated, [skill.extension_id]);
 
   await rm(path.join(home, 'skills', 'cli-demo'), { recursive: true, force: true });
@@ -171,7 +171,7 @@ test('Skill input accepts a directory, versions nested resources, keeps old file
   t.after(() => rm(root, { recursive: true, force: true }));
   const skillDir = path.join(root, 'demo');
   await mkdir(path.join(skillDir, 'scripts'), { recursive: true });
-  await writeFile(path.join(skillDir, 'SKILL.md'), '# Demo\n');
+  await writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: Demo\ndescription: Synthetic test skill.\n---\n# Demo\n');
   await writeFile(path.join(skillDir, 'scripts', 'run.sh'), 'echo one\n');
 
   const [fromDirectory] = normalizeExtensions([{ extension_id: 'dir-skill', kind: 'skill', display_name: 'Demo',
@@ -195,7 +195,7 @@ test('Codex discovery reads the controllable mcp list and never forwards literal
   const home = await mkdtemp(path.join(os.tmpdir(), 'hhx-codex-home-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   await mkdir(path.join(home, 'skills', 'codex-skill'), { recursive: true });
-  await writeFile(path.join(home, 'skills', 'codex-skill', 'SKILL.md'), '# Codex Skill\n');
+  await writeFile(path.join(home, 'skills', 'codex-skill', 'SKILL.md'), '---\nname: codex-skill\ndescription: Synthetic test skill.\n---\n# Codex Skill\n');
   const payload = [
     { name: 'stdio-safe', enabled: true, transport: { type: 'stdio', command: 'node', args: ['-e', '0'],
       env: {}, env_vars: ['API_TOKEN'] } },
@@ -303,4 +303,18 @@ test('an unreadable native Skill root marks discovery incomplete', async t => {
     native_follow: { home }, claude: {} } });
   assert.equal(result.complete, false, 'a read failure is not an empty catalog');
   assert.deepEqual(result.definitions, []);
+});
+
+
+test('a Skill without YAML frontmatter is skipped instead of imported', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'hhx-no-frontmatter-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(path.join(home, 'skills', 'plain'), { recursive: true });
+  await writeFile(path.join(home, 'skills', 'plain', 'SKILL.md'), '# Plain skill without metadata\n');
+  const result = await discoverNativeExtensions({ config: { harness: { kind: 'claude-code' },
+    native_follow: { home }, claude: {} } });
+  assert.deepEqual(result.definitions, []);
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.skipped.map(item => item.reason), ['missing_skill_frontmatter']);
+  assert.match(result.skipped[0].extension_id, /^native-skill-[a-f0-9]{16}$/);
 });
