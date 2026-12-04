@@ -1,0 +1,14 @@
+{
+  "name": "@harnesshub/minimax-code-connector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Experimental HarnessHub ACP connector for MiniMax Code (mcode).",
+  "bin": {
+    "minimax-code-connector": "src/connector-cli.mjs"
+  },
+  "scripts": {
+    "start": "node src/connector-cli.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}
