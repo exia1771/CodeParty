@@ -14,7 +14,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configuredSettings, settingsVersion, validateSettings } from '../common/runtime-settings.mjs';
-import { normalizeExtensions, extensionConfigVersion, extensionSecretNames } from '../common/extensions.mjs';
+import { loadExtensionDefinitions, normalizeExtensions, extensionConfigVersion, extensionSecretNames, saveExtensions } from '../common/extensions.mjs';
+import { asNativeCandidate, discoverNativeExtensions, reconcileNativeExtensions } from '../common/native-extensions.mjs';
 import { readSharedMcpCache, sharedDefinitions, normalizeSharedBindings, sharedBindingsVersion, stateDirOf } from '../common/shared-mcp.mjs';
 import { followOf, followVersion, normalizeFollow } from '../common/native-harness.mjs';
 import { accessToken, connectionSettings } from '../common/connection-settings.mjs';
@@ -1670,8 +1671,13 @@ export function createActions(options = {}) {
       if (!['codex-app-server', 'claude-code', 'dsh-acp'].includes(integration.name)) {
         throw badRequest(msg('这个接入还不支持扩展发现。', 'This integration does not support extension discovery yet.'));
       }
-      const result = await exec([body.target, 'extensions', 'discover'], '');
-      return { ok: true, target: body.target, ...JSON.parse(result.output) };
+      const instance = integration.targets.find(item => item.target === body.target);
+      const configFile = path.join(instance.configDir, 'config.json');
+      const config = JSON.parse(await readFile(configFile, 'utf8'));
+      const section = SETTINGS_SECTION[integration.name];
+      const discovered = await discoverNativeExtensions({ config, executable: config.codex?.executable ?? null,
+        workspace: config?.[section]?.workspace ?? null });
+      return { ok: true, target: body.target, ...discovered };
     }),
 
     extensionsImport: body => serial(async () => {
@@ -1684,10 +1690,34 @@ export function createActions(options = {}) {
       if (typeof body.expectedVersion !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedVersion)) {
         throw badRequest(msg('请重新载入扩展目录后导入。', 'Reload the extension catalog before importing.'));
       }
-      const result = await exec([body.target, 'extensions', 'import'],
-        JSON.stringify({ ids: body.ids, remove_missing: body.remove_missing === true, expectedVersion: body.expectedVersion }) + '\n');
+      const instance = integration.targets.find(item => item.target === body.target);
+      const configFile = path.join(instance.configDir, 'config.json');
+      const config = JSON.parse(await readFile(configFile, 'utf8'));
+      const section = SETTINGS_SECTION[integration.name];
+      const discovered = await discoverNativeExtensions({ config, executable: config.codex?.executable ?? null,
+        workspace: config?.[section]?.workspace ?? null });
+      const loaded = [];
+      const skipped = [...discovered.skipped];
+      for (const item of discovered.definitions) {
+        try { loaded.push(asNativeCandidate((await loadExtensionDefinitions([item]))[0], discovered.origin)); }
+        catch (error) { skipped.push({ kind: item.kind, name: item.display_name, extension_id: item.extension_id,
+          reason: error?.code ?? 'unavailable' }); }
+      }
+      const protectedIds = skipped.map(item => item.extension_id).filter(Boolean);
+      const { definitions, result } = reconcileNativeExtensions(config.extensions ?? [], loaded,
+        { ids: body.ids, removeMissing: body.remove_missing === true, complete: discovered.complete, protectedIds });
+      let saved;
+      try { saved = await saveExtensions(configFile, definitions, body.expectedVersion); }
+      catch (error) {
+        if (error?.code === 'EXTENSIONS_CONFLICT') {
+          throw Object.assign(new Error(msg('扩展目录已在别处更新，请重新载入后再导入。',
+            'The extension catalog changed elsewhere; reload before importing.')), { status: 409 });
+        }
+        throw error;
+      }
       // Imports take effect after a receiver restart; never restart from the page.
-      return { ...JSON.parse(result.output), ok: true, target: body.target, pending: true };
+      return { ok: true, target: body.target, ...result, skipped, pending: true,
+        definitions: saved.map(item => item.extension_id) };
     }),
 
     sharedBindings: body => serial(async () => {
@@ -1986,7 +2016,7 @@ export function createServer({
             credential: 'credential', install: 'install', connection: 'connection', 'browse-roots': 'browseRoots',
             migrate: 'migrate', secret: 'secret', token: 'token', action: 'action', proxy: 'proxy', 'custom-env': 'customEnv',
             settings: 'settings', extensions: 'extensions', 'shared-bindings': 'sharedBindings',
-            'extensions-discover': 'extensionsDiscover', 'extensions-import': 'extensionsImport',
+            'extensions/discover': 'extensionsDiscover', 'extensions/import': 'extensionsImport',
             login: 'login', 'login-code': 'loginCode', 'login-cancel': 'loginCancel', 'native-follow': 'nativeFollow',
             'harness-update-check': 'harnessUpdateCheck', 'harness-update-check-all': 'harnessUpdateCheckAll',
             'harness-update-allow': 'harnessUpdateAllow', 'harness-update-maintenance': 'harnessUpdateMaintenance',

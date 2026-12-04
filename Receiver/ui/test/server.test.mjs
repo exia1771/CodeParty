@@ -995,3 +995,20 @@ test('customEnv UI helper and createActions/custom-env validate reserved names, 
     ],
   });
 });
+
+test('extension discovery and import use their registered API paths', async t => {
+  const calls = [];
+  const { server, port } = await listen({ actions: {
+    extensionsDiscover: async body => { calls.push(['discover', body.target]); return { ok: true, definitions: [] }; },
+    extensionsImport: async body => { calls.push(['import', body.target, body.ids]); return { ok: true, pending: true, added: body.ids }; },
+  } });
+  t.after(() => server.close());
+  const discover = await request(port, `/api/extensions/discover?target=${encodeURIComponent('dsh-acp@local')}`, { token: 'test-token' });
+  assert.equal(discover.status, 200);
+  assert.deepEqual(JSON.parse(discover.text), { ok: true, definitions: [] });
+  const imported = await request(port, '/api/extensions/import', { method: 'POST', token: 'test-token',
+    type: 'application/json', body: JSON.stringify({ target: 'dsh-acp@local', ids: ['native-x'], expectedVersion: 'a'.repeat(64) }) });
+  assert.equal(imported.status, 200);
+  assert.equal(JSON.parse(imported.text).pending, true);
+  assert.deepEqual(calls, [['discover', 'dsh-acp@local'], ['import', 'dsh-acp@local', ['native-x']]]);
+});

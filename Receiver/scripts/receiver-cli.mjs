@@ -11,7 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { msg, normalizeLang, parseCliLangArgs, runWithLang } from '../common/locale.mjs';
 import { extensionConfigVersion, loadExtensionDefinitions, saveExtensions } from '../common/extensions.mjs';
-import { discoverNativeExtensions, reconcileNativeExtensions } from '../common/native-extensions.mjs';
+import { asNativeCandidate, discoverNativeExtensions, reconcileNativeExtensions } from '../common/native-extensions.mjs';
 import { startConsoleHost } from '../ui/server.mjs';
 import { probeConsole } from './console-handoff.mjs';
 import {
@@ -740,11 +740,13 @@ async function handleTargetCommand(ctrl, rawTarget, action, args, parsed, lang) 
         const loaded = [];
         const skipped = [...discovered.skipped];
         for (const item of discovered.definitions) {
-          try { loaded.push((await loadExtensionDefinitions([item]))[0]); }
-          catch (error) { skipped.push({ kind: item.kind, name: item.display_name, reason: error?.code ?? 'unavailable' }); }
+          try { loaded.push(asNativeCandidate((await loadExtensionDefinitions([item]))[0], discovered.origin)); }
+          catch (error) { skipped.push({ kind: item.kind, name: item.display_name, extension_id: item.extension_id,
+            reason: error?.code ?? 'unavailable' }); }
         }
+        const protectedIds = skipped.map(item => item.extension_id).filter(Boolean);
         const { definitions, result } = reconcileNativeExtensions(config.extensions ?? [], loaded, { ids,
-          removeMissing: input?.remove_missing === true });
+          removeMissing: input?.remove_missing === true, complete: discovered.complete, protectedIds });
         const expectedVersion = input?.expectedVersion ?? extensionConfigVersion(config.extensions ?? []);
         const saved = await saveExtensions(instance.configFile, definitions, expectedVersion);
         process.stdout.write(`${JSON.stringify({ ok: true, target, ...result, skipped, pending: true,

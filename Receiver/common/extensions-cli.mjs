@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { extensionFault, normalizeExtensions, extensionConfigVersion, loadExtensionDefinitions, saveExtensions } from './extensions.mjs';
 import { msg, parseCliLangArgs, runWithLang } from './locale.mjs';
 import { combinedSecretNames, saveSharedBindings } from './shared-mcp.mjs';
-import { discoverNativeExtensions, reconcileNativeExtensions } from './native-extensions.mjs';
+import { asNativeCandidate, discoverNativeExtensions, reconcileNativeExtensions } from './native-extensions.mjs';
 
 const parsed = parseCliLangArgs(process.argv.slice(2));
 const [action, file, expectedVersion] = parsed.args;
@@ -39,11 +39,13 @@ await runWithLang(parsed.lang, async () => {
       const loaded = [];
       const skipped = [...discovered.skipped];
       for (const item of discovered.definitions) {
-        try { loaded.push((await loadExtensionDefinitions([item]))[0]); }
-        catch (error) { skipped.push({ kind: item.kind, name: item.display_name, reason: error?.code ?? 'unavailable' }); }
+        try { loaded.push(asNativeCandidate((await loadExtensionDefinitions([item]))[0], discovered.origin)); }
+        catch (error) { skipped.push({ kind: item.kind, name: item.display_name, extension_id: item.extension_id,
+          reason: error?.code ?? 'unavailable' }); }
       }
+      const protectedIds = skipped.map(item => item.extension_id).filter(Boolean);
       const { definitions, result } = reconcileNativeExtensions(config.extensions ?? [], loaded,
-        { ids, removeMissing });
+        { ids, removeMissing, complete: discovered.complete, protectedIds });
       const saved = await saveExtensions(file, definitions, expectedVersion);
       process.stdout.write(JSON.stringify({ ...result, skipped,
         definitions: saved.map(item => item.extension_id) }) + '\n');
@@ -66,7 +68,8 @@ await runWithLang(parsed.lang, async () => {
   } catch (error) {
     process.stderr.write(error.status === 409
       ? msg('扩展目录已在别处更新，请重新载入后保存。\n', 'Extensions changed elsewhere; reload before saving.\n')
-      : msg('扩展配置无效或无法保存，请检查字段、环境变量名和文件权限。\n', 'Extension configuration is invalid or could not be saved; check fields, environment variable names, and file permissions.\n'));
+      : msg(`扩展配置无效或无法保存（${error?.code ?? 'UNKNOWN'}），请检查字段、环境变量名和文件权限。\n`,
+        `Extension configuration is invalid or could not be saved (${error?.code ?? 'UNKNOWN'}); check fields, environment variable names, and file permissions.\n`));
     process.exitCode = error.status === 409 ? 2 : 1;
   }
 });

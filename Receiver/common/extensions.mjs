@@ -41,14 +41,21 @@ export function normalizeExtensions(items = []) {
   if (!Array.isArray(items) || items.length > 128) invalid();
   const seen = new Set();
   return items.map(item => {
-    if (!keys(item, ['extension_id', 'kind', 'display_name', 'description', 'mcp', 'skill', 'definition_version', 'shared_mcp_id', 'shared_team_id', 'shared_version'])
+    if (!keys(item, ['extension_id', 'kind', 'display_name', 'description', 'mcp', 'skill', 'definition_version', 'shared_mcp_id', 'shared_team_id', 'shared_version', 'import_source', 'import_origin', 'import_version'])
       || !text(item.extension_id, 128) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(item.extension_id) || /^(harnesshub|hub)$/i.test(item.extension_id) || seen.has(item.extension_id)
       || !['mcp', 'skill'].includes(item.kind) || !text(item.display_name, 200)
       || item.description != null && !text(item.description, 1000, true)) invalid();
     seen.add(item.extension_id);
+    // Import provenance is local-only bookkeeping: never part of the Hub catalog.
+    if (item.import_source !== undefined && item.import_source !== 'native') invalid();
+    if (item.import_origin !== undefined && (typeof item.import_origin !== 'string' || !/^[a-f0-9]{16}$/.test(item.import_origin))) invalid();
+    if (item.import_version !== undefined && (typeof item.import_version !== 'string' || !/^[a-f0-9]{64}$/.test(item.import_version))) invalid();
     const result = { extension_id: item.extension_id, kind: item.kind, display_name: item.display_name,
       ...(item.description ? { description: item.description } : {}),
-      ...(item.definition_version ? { definition_version: item.definition_version } : {}) };
+      ...(item.definition_version ? { definition_version: item.definition_version } : {}),
+      ...(item.import_source === 'native' ? { import_source: 'native',
+        ...(item.import_origin ? { import_origin: item.import_origin } : {}),
+        ...(item.import_version ? { import_version: item.import_version } : {}) } : {}) };
     if (item.definition_version !== undefined && (!text(item.definition_version, 64) || !/^[a-f0-9]{64}$/.test(item.definition_version))) invalid();
     if (item.shared_mcp_id !== undefined) {
       if (item.kind !== 'mcp' || !text(item.shared_mcp_id, 36) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(item.shared_mcp_id)

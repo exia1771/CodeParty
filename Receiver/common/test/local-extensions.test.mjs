@@ -9,7 +9,7 @@ import path from 'node:path';
 import { ExtensionControl } from '../extension-control.mjs';
 import { OnDemandExtensionManager } from '../on-demand-extensions.mjs';
 import { loadExtensionDefinitions, localExtensionMentionId, normalizeExtensions } from '../extensions.mjs';
-import { discoverNativeExtensions } from '../native-extensions.mjs';
+import { discoverNativeExtensions, reconcileNativeExtensions } from '../native-extensions.mjs';
 
 const mcpDefinition = {
   extension_id: 'local-mcp', kind: 'mcp', display_name: 'Local MCP',
@@ -196,27 +196,63 @@ test('Codex discovery reads the controllable mcp list and never forwards literal
   t.after(() => rm(home, { recursive: true, force: true }));
   await mkdir(path.join(home, 'skills', 'codex-skill'), { recursive: true });
   await writeFile(path.join(home, 'skills', 'codex-skill', 'SKILL.md'), '# Codex Skill\n');
-  const fake = path.join(home, 'fake-codex');
   const payload = [
-    { name: 'stdio-safe', enabled: true, transport: { type: 'stdio', command: '/bin/echo', args: ['hi'],
+    { name: 'stdio-safe', enabled: true, transport: { type: 'stdio', command: 'node', args: ['-e', '0'],
       env: {}, env_vars: ['API_TOKEN'] } },
     { name: 'stdio-literal', enabled: true, transport: { type: 'stdio', command: '/bin/echo', args: [],
       env: { API_TOKEN: 'literal-secret-value' }, env_vars: [] } },
     { name: 'http-safe', enabled: true, transport: { type: 'streamable_http', url: 'https://example.com/mcp',
       bearer_token_env_var: 'MCP_TOKEN', http_headers: null, env_http_headers: { 'X-Api-Key': 'API_KEY' } } },
   ];
-  await writeFile(fake, `#!/bin/sh\nprintf '%s' '${JSON.stringify(payload)}'\n`, { mode: 0o700 });
   const result = await discoverNativeExtensions({ config: { harness: { kind: 'codex-app-server' },
-    native_follow: { home }, codex: { executable: fake } } });
+    native_follow: { home }, codex: { executable: 'codex' } },
+    runList: async () => ({ stdout: JSON.stringify(payload) }) });
   assert.equal(result.source, 'codex');
+  assert.equal(result.complete, true);
+  assert.equal(result.origin.length, 16);
   assert.ok(result.definitions.some(item => item.kind === 'skill' && item.extension_id.startsWith('native-skill-')));
   const stdio = result.definitions.find(item => item.display_name === 'stdio-safe');
   assert.equal(stdio.mcp.transport, 'stdio');
+  assert.equal(stdio.mcp.command, process.execPath, 'a bare node command resolves to the receiver runtime');
   assert.deepEqual(stdio.mcp.env, { API_TOKEN: 'API_TOKEN' });
   assert.equal(result.definitions.some(item => item.display_name === 'stdio-literal'), false);
   const http = result.definitions.find(item => item.display_name === 'http-safe');
   assert.equal(http.mcp.bearer_token_env, 'MCP_TOKEN');
   assert.deepEqual(http.mcp.headers_env, { 'X-Api-Key': 'API_KEY' });
-  assert.ok(result.skipped.some(item => item.name === 'stdio-literal'));
+  assert.ok(result.skipped.some(item => item.name === 'stdio-literal' && item.extension_id.startsWith('native-codex-mcp-')));
   assert.ok(!JSON.stringify(result).includes('literal-secret-value'), 'literal secrets never leave the native config');
+});
+
+test('reconciliation only removes complete, untampered native imports', () => {
+  const originA = 'a'.repeat(16), originB = 'b'.repeat(16);
+  const item = (id, { version = '1'.repeat(64), origin = originA, importVersion = version } = {}) => ({
+    extension_id: id, kind: 'skill', display_name: id, skill: { path: `/tmp/${id}/SKILL.md` },
+    definition_version: version, import_source: 'native', import_origin: origin, import_version: importVersion,
+  });
+  const current = [item('native-skill-a'), item('native-skill-b')];
+
+  const refreshed = reconcileNativeExtensions(current, [item('native-skill-a', { version: '2'.repeat(64) })],
+    { ids: ['native-skill-a'], removeMissing: true, complete: true });
+  assert.deepEqual(refreshed.result.updated, ['native-skill-a']);
+  assert.deepEqual(refreshed.result.removed, ['native-skill-b']);
+
+  const edited = reconcileNativeExtensions([item('native-skill-a', { version: '3'.repeat(64), importVersion: '1'.repeat(64) })],
+    [item('native-skill-a', { version: '4'.repeat(64) })], { ids: ['native-skill-a'] });
+  assert.deepEqual(edited.result.conflicts, [{ extension_id: 'native-skill-a', reason: 'manually_edited' }]);
+
+  const otherOrigin = reconcileNativeExtensions([item('native-skill-a', { origin: originB })],
+    [item('native-skill-a', { version: '5'.repeat(64) })], { ids: ['native-skill-a'] });
+  assert.deepEqual(otherOrigin.result.conflicts, [{ extension_id: 'native-skill-a', reason: 'source_changed' }]);
+
+  const skipped = reconcileNativeExtensions(current, [], { ids: [], removeMissing: true, complete: true,
+    protectedIds: ['native-skill-a'] });
+  assert.deepEqual(skipped.result.removed, ['native-skill-b']);
+
+  const incomplete = reconcileNativeExtensions(current, [], { ids: [], removeMissing: true, complete: false });
+  assert.equal(incomplete.result.removalBlocked, 'incomplete_scan');
+  assert.deepEqual(incomplete.result.removed, []);
+
+  const manual = reconcileNativeExtensions([{ ...item('native-skill-a'), import_source: undefined }],
+    [item('native-skill-a', { version: '6'.repeat(64) })], { ids: ['native-skill-a'] });
+  assert.equal(manual.result.conflicts[0].reason, 'id_owned_by_user');
 });

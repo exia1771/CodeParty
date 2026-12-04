@@ -159,11 +159,16 @@ function NativeImport({ target, version, onImported }: { target: Target; version
     setBusy(true); setError(null);
     const result = await run(t(`${target.target} 导入本机扩展`, `Import native extensions for ${target.target}`),
       '/api/extensions/import', { target: target.target, ids, expectedVersion: version, remove_missing: false }) as
-      (Result & { added?: string[]; updated?: string[]; pending?: boolean }) | null;
+      (Result & { added?: string[]; updated?: string[]; removed?: string[]; conflicts?: Array<{ reason?: string }>;
+        removalBlocked?: string; pending?: boolean }) | null;
     setBusy(false);
     if (!result?.ok) { setError(result?.output ?? t('导入失败', 'Import failed')); return; }
     const changes = [result.added?.length ? t(`新增 ${result.added.length}`, `${result.added.length} added`) : null,
-      result.updated?.length ? t(`更新 ${result.updated.length}`, `${result.updated.length} updated`) : null].filter(Boolean);
+      result.updated?.length ? t(`更新 ${result.updated.length}`, `${result.updated.length} updated`) : null,
+      result.removed?.length ? t(`移除 ${result.removed.length}`, `${result.removed.length} removed`) : null,
+      result.conflicts?.length ? t(`冲突 ${result.conflicts.length}`, `${result.conflicts.length} conflicts`) : null].filter(Boolean);
+    if (result.conflicts?.length) setError(t('有导入项与手工修改或来源变化冲突，已保留原项。', 'Some imports conflict with manual edits or a changed source; the existing entries were kept.'));
+    if (result.removalBlocked) setError(t('本机扫描不完整，未移除任何项。', 'The native scan was incomplete; nothing was removed.'));
     setNote(t(`已导入${changes.length ? `（${changes.join('，')}）` : ''}；重启接收端后生效。`,
       `Imported${changes.length ? ` (${changes.join(', ')})` : ''}; restart the receiver to apply.`));
     setCandidates([]);
@@ -177,7 +182,9 @@ function NativeImport({ target, version, onImported }: { target: Target; version
           {t('从本机发现并导入', 'Discover & import from this machine')}
         </Button>
         {candidates.length > 0 && <Button size="sm" variant="primary" busy={busy} onClick={importSelected}>{t('导入所选', 'Import selected')}</Button>}
-        {skipped.length > 0 && <span class="muted">{t(`跳过 ${skipped.length} 项`, `${skipped.length} skipped`)}</span>}
+        {skipped.length > 0 && <span class="muted" title={skipped.map(item => `${item.name ?? item.kind ?? ''}: ${item.reason ?? ''}`).join('\n')}>
+          {t(`跳过 ${skipped.length} 项`, `${skipped.length} skipped`)}
+        </span>}
       </div>
       {error && <Notice tone="error">{error}</Notice>}
       {note && <Notice tone="info">{note}</Notice>}
@@ -247,6 +254,8 @@ function LocalCatalog({ target }: { target: Target }) {
           setMode(next);
         }} options={[{ value: 'list', label: t('列表', 'List'), icon: 'table' }, { value: 'json', label: 'JSON', icon: 'braces' }]} />
       </>}>
+      <NativeImport target={target} version={draft.baseline ?? ''}
+        onImported={() => { draftSignal.value = reloadDraft(extensionsKind, draftSignal.value); markDirty(); }} />
       {target.extensions?.exclusive === false && <Notice tone="warn">{t('这个接收端暂不支持会话扩展隔离：目录可以保存，但 Hub 不会开放导入。', 'This receiver does not support per-session extension isolation yet: catalog saves work, but Hub disables importing.')}</Notice>}
       {target.extensions?.invalid ? (
         <Notice tone="error" title={t('已保存的扩展目录无法读取', 'Saved extension catalog cannot be read')}>{t('配置文件里的 extensions 不合规，修正后刷新。', 'The extensions field in config.json is invalid; fix it and refresh.')}</Notice>
