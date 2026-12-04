@@ -137,7 +137,8 @@ function createFakeHub({ autoApprove = true, workspace = null } = {}) {
 
 test('Connector runs MiniMax Code end-to-end with honest capability report, approval card roundtrip, and usage insights', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-conn-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let connector;
+  t.after(async () => { await connector?.stop(); await rm(dir, { recursive: true, force: true }); });
 
   const wsDir = path.join(dir, 'ws');
   await mkdir(wsDir, { recursive: true });
@@ -179,7 +180,7 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
   });
 
   const store = await Store.open(path.join(dir, 'state'));
-  const connector = await createConnector({
+  connector = await createConnector({
     config: {
       harness: MINIMAX_HARNESS,
       hub: { baseUrl: 'https://127.0.0.1:7443', mode: 'token', token: 'conn-tok', tokenEnv: 'HUB_TOK', credentialEnv: 'HUB_CRED' },
@@ -196,7 +197,6 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
     store,
     runtime,
   });
-  t.after(() => connector.stop());
 
   await until(() => hub.reports.some(r => r.receiver?.agent_version === '0.8.2'));
   const initialReport = hub.reports.findLast(r => r.receiver?.agent_version === '0.8.2');
@@ -218,7 +218,8 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
 
 test('Connector enforces approval card decline and cancels active turn on stop request', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-stop-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let connector;
+  t.after(async () => { await connector?.stop(); await rm(dir, { recursive: true, force: true }); });
 
   const wsDir = path.join(dir, 'ws');
   await mkdir(wsDir, { recursive: true });
@@ -282,7 +283,7 @@ test('Connector enforces approval card decline and cancels active turn on stop r
   });
 
   const store = await Store.open(path.join(dir, 'state'));
-  const connector = await createConnector({
+  connector = await createConnector({
     config: {
       harness: MINIMAX_HARNESS,
       hub: { baseUrl: 'https://127.0.0.1:7443', mode: 'token', token: 'conn-tok', tokenEnv: 'HUB_TOK', credentialEnv: 'HUB_CRED' },
@@ -299,7 +300,6 @@ test('Connector enforces approval card decline and cancels active turn on stop r
     store,
     runtime,
   });
-  t.after(() => connector.stop());
 
   await until(() => hub.reports.some(r => r.workspace?.state === 'ready'));
   const wsReady = hub.reports.findLast(r => r.workspace?.state === 'ready');
@@ -315,7 +315,8 @@ test('Connector enforces approval card decline and cancels active turn on stop r
 
 test('Connector rejects explicit permission_mode_explicit with unsupported instead of faking confirmation', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-explicit-perm-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let connector;
+  t.after(async () => { await connector?.stop(); await rm(dir, { recursive: true, force: true }); });
 
   const wsDir = path.join(dir, 'ws');
   await mkdir(wsDir, { recursive: true });
@@ -342,7 +343,7 @@ test('Connector rejects explicit permission_mode_explicit with unsupported inste
     peer,
   });
   const store = await Store.open(path.join(dir, 'state'));
-  const connector = await createConnector({
+  connector = await createConnector({
     config: {
       harness: MINIMAX_HARNESS,
       hub: { baseUrl: 'https://127.0.0.1:7443', mode: 'token', token: 'conn-tok', tokenEnv: 'HUB_TOK', credentialEnv: 'HUB_CRED' },
@@ -359,7 +360,6 @@ test('Connector rejects explicit permission_mode_explicit with unsupported inste
     store,
     runtime,
   });
-  t.after(() => connector.stop());
 
   await until(() => hub.reports.some(r => r.workspace?.request_id === ids[12] && r.workspace?.state === 'failed'));
   const failedReport = hub.reports.findLast(r => r.workspace?.request_id === ids[12]);
