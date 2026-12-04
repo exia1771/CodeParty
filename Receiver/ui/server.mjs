@@ -1665,6 +1665,31 @@ export function createActions(options = {}) {
       return steps([[[body.target, 'extensions', 'set', body.expectedVersion], JSON.stringify(definitions) + '\n']]);
     }),
 
+    extensionsDiscover: body => serial(async () => {
+      const integration = await installedTarget(body.target);
+      if (!['codex-app-server', 'claude-code', 'dsh-acp'].includes(integration.name)) {
+        throw badRequest(msg('这个接入还不支持扩展发现。', 'This integration does not support extension discovery yet.'));
+      }
+      const result = await exec([body.target, 'extensions', 'discover'], '');
+      return { ok: true, target: body.target, ...JSON.parse(result.output) };
+    }),
+
+    extensionsImport: body => serial(async () => {
+      const integration = await installedTarget(body.target);
+      if (!['codex-app-server', 'claude-code', 'dsh-acp'].includes(integration.name)) {
+        throw badRequest(msg('这个接入还不支持扩展导入。', 'This integration does not support extension import yet.'));
+      }
+      if (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.length > 128
+        || body.ids.some(id => typeof id !== 'string')) throw badRequest(msg('导入项无效。', 'Invalid import selection.'));
+      if (typeof body.expectedVersion !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedVersion)) {
+        throw badRequest(msg('请重新载入扩展目录后导入。', 'Reload the extension catalog before importing.'));
+      }
+      const result = await exec([body.target, 'extensions', 'import'],
+        JSON.stringify({ ids: body.ids, remove_missing: body.remove_missing === true, expectedVersion: body.expectedVersion }) + '\n');
+      // Imports take effect after a receiver restart; never restart from the page.
+      return { ...JSON.parse(result.output), ok: true, target: body.target, pending: true };
+    }),
+
     sharedBindings: body => serial(async () => {
       await installedTarget(body.target);
       const bindings = normalizeSharedBindings(body.bindings);
@@ -1952,6 +1977,7 @@ export function createServer({
         if (request.method === 'GET' && url.pathname === '/api/candidates') return send(response, 200, await actions.candidates(url.searchParams.get('integration')));
         if (request.method === 'GET' && url.pathname === '/api/login') return send(response, 200, actions.loginProgress(url.searchParams.get('job')));
         if (request.method === 'GET' && url.pathname === '/api/native-models') return send(response, 200, await actions.nativeModels(url.searchParams.get('target')));
+        if (request.method === 'GET' && url.pathname === '/api/extensions/discover') return send(response, 200, await actions.extensionsDiscover({ target: url.searchParams.get('target') }));
         if (request.method === 'GET' && url.pathname === '/api/native-follow') return send(response, 200, await actions.nativeFollowInfo(url.searchParams.get('target')));
         if (request.method === 'GET' && url.pathname === '/api/browse-roots-diagnostics') return send(response, 200, await actions.browseRootsDiagnostics(url.searchParams.get('target')));
         if (request.method === 'POST') {
@@ -1960,6 +1986,7 @@ export function createServer({
             credential: 'credential', install: 'install', connection: 'connection', 'browse-roots': 'browseRoots',
             migrate: 'migrate', secret: 'secret', token: 'token', action: 'action', proxy: 'proxy', 'custom-env': 'customEnv',
             settings: 'settings', extensions: 'extensions', 'shared-bindings': 'sharedBindings',
+            'extensions-discover': 'extensionsDiscover', 'extensions-import': 'extensionsImport',
             login: 'login', 'login-code': 'loginCode', 'login-cancel': 'loginCancel', 'native-follow': 'nativeFollow',
             'harness-update-check': 'harnessUpdateCheck', 'harness-update-check-all': 'harnessUpdateCheckAll',
             'harness-update-allow': 'harnessUpdateAllow', 'harness-update-maintenance': 'harnessUpdateMaintenance',

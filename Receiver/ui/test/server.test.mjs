@@ -549,12 +549,12 @@ test('extension form validates rows like the server and round-trips stdio, skill
       headers: [{ key: 'h', name: 'X-Key', value: 'not a name' }] },
   ] };
   const problemsZh = [...extensionsUi.extensionProblems(bad, 'zh-CN').values()].flat().join('\n');
-  assert.match(problemsZh, /SKILL\.md 的绝对路径/);
+  assert.match(problemsZh, /Skill 目录或 SKILL\.md 要写绝对路径/);
   assert.match(problemsZh, /保留名/);
   assert.match(problemsZh, /账号/);
   assert.match(problemsZh, /环境变量名/);
   const problemsEn = [...extensionsUi.extensionProblems(bad, 'en').values()].flat().join('\n');
-  assert.match(problemsEn, /absolute path ending in SKILL\.md/);
+  assert.match(problemsEn, /Skill directory or SKILL\.md must be an absolute path/);
   assert.match(problemsEn, /reserved/);
   assert.match(problemsEn, /credentials/);
   assert.match(problemsEn, /env variable name/);

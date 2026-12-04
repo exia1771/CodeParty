@@ -10,6 +10,17 @@ const text = (value, max, empty = false) => typeof value === 'string' && value.l
   && value.isWellFormed() && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
 const envName = value => text(value, 128) && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(value);
 const absolute = value => text(value, 4096) && (path.isAbsolute(value) || path.win32.isAbsolute(value));
+// Accept either the SKILL.md file (old configs) or its directory; both normalize to the file.
+const skillFile = value => {
+  // A receiver can only read its own OS path shape: reject a foreign Windows path on POSIX.
+  if (!(process.platform === 'win32' ? path.win32.isAbsolute(value ?? '') : path.isAbsolute(value ?? ''))) return null;
+  const slashed = value.replaceAll('\\', '/');
+  if (path.posix.basename(slashed) === 'SKILL.md') return value;
+  // path.win32.isAbsolute('/x') is true, so only drive/UNC forms use the Windows join.
+  const joined = /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')
+    ? path.win32.join(value, 'SKILL.md') : path.posix.join(slashed, 'SKILL.md');
+  return joined;
+};
 const invalid = () => { throw extensionFault(); };
 const reservedReferences = new Set(['HARNESSHUB_TOKEN', 'HARNESSHUB_RECEIVER_CREDENTIAL', 'HARNESSHUB_CODEX_TOKEN',
   'HARNESSHUB_CLAUDE_TOKEN', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_HOME', 'DSH_HOME', 'WSLENV', 'PATH', 'HOME', 'USERPROFILE', 'NODE_OPTIONS', 'NODE_PATH', 'SHELL', 'COMSPEC', 'SYSTEMROOT']);
@@ -47,9 +58,9 @@ export function normalizeExtensions(items = []) {
       Object.assign(result, { shared_mcp_id: item.shared_mcp_id.toLowerCase(), shared_team_id: item.shared_team_id.toLowerCase(), shared_version: item.shared_version });
     } else if (item.shared_team_id !== undefined || item.shared_version !== undefined || /^shared-mcp-/i.test(item.extension_id)) invalid();
     if (item.kind === 'skill') {
-      if (item.mcp !== undefined || !keys(item.skill, ['path']) || !text(item.skill.path, 4096) || !path.isAbsolute(item.skill.path)
-        || path.basename(item.skill.path.replaceAll('\\', '/')) !== 'SKILL.md') invalid();
-      result.skill = { path: item.skill.path };
+      const skillPath = item.skill && keys(item.skill, ['path']) ? skillFile(item.skill.path) : null;
+      if (item.mcp !== undefined || !skillPath) invalid();
+      result.skill = { path: skillPath };
     } else {
       if (item.skill !== undefined || !keys(item.mcp, ['transport', 'url', 'bearer_token_env', 'headers_env', 'command', 'args', 'env'])) invalid();
       const mcp = item.mcp;

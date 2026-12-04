@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { extensionFault, normalizeExtensions, extensionConfigVersion, loadExtensionDefinitions, saveExtensions } from './extensions.mjs';
 import { msg, parseCliLangArgs, runWithLang } from './locale.mjs';
 import { combinedSecretNames, saveSharedBindings } from './shared-mcp.mjs';
-import { discoverNativeExtensions } from './native-extensions.mjs';
+import { discoverNativeExtensions, reconcileNativeExtensions } from './native-extensions.mjs';
 
 const parsed = parseCliLangArgs(process.argv.slice(2));
 const [action, file, expectedVersion] = parsed.args;
@@ -30,14 +30,22 @@ await runWithLang(parsed.lang, async () => {
       const result = await discoverNativeExtensions({ config });
       process.stdout.write(JSON.stringify(result) + '\n');
     } else if (action === 'import') {
-      const ids = JSON.parse(parsed.args[3] ?? 'null');
+      const input = JSON.parse(parsed.args[3] ?? 'null');
+      const ids = Array.isArray(input) ? input : input?.ids;
+      const removeMissing = Array.isArray(input) ? false : input?.remove_missing === true;
       if (!Array.isArray(ids) || ids.length === 0 || ids.length > 128 || ids.some(id => typeof id !== 'string')) throw extensionFault();
       const config = JSON.parse(await readFile(file, 'utf8'));
-      const existing = new Set((config.extensions ?? []).map(item => item?.extension_id));
-      const { definitions } = await discoverNativeExtensions({ config });
-      const loaded = await loadExtensionDefinitions(definitions.filter(item => ids.includes(item.extension_id) && !existing.has(item.extension_id)));
-      const saved = await saveExtensions(file, [...(config.extensions ?? []), ...loaded], expectedVersion);
-      process.stdout.write(JSON.stringify({ imported: loaded.map(item => item.extension_id),
+      const discovered = await discoverNativeExtensions({ config });
+      const loaded = [];
+      const skipped = [...discovered.skipped];
+      for (const item of discovered.definitions) {
+        try { loaded.push((await loadExtensionDefinitions([item]))[0]); }
+        catch (error) { skipped.push({ kind: item.kind, name: item.display_name, reason: error?.code ?? 'unavailable' }); }
+      }
+      const { definitions, result } = reconcileNativeExtensions(config.extensions ?? [], loaded,
+        { ids, removeMissing });
+      const saved = await saveExtensions(file, definitions, expectedVersion);
+      process.stdout.write(JSON.stringify({ ...result, skipped,
         definitions: saved.map(item => item.extension_id) }) + '\n');
     } else if (action === 'bindings-set' || action === 'set') {
       const body = await readStdin();

@@ -8,8 +8,9 @@ import {
 import { Icon } from '../components/icons.tsx';
 import { Button, Field, JsonEditor, ListEditor, Notice, PairsEditor, SaveBar, Section, Segmented } from '../components/ui.tsx';
 import { resolvedLang, t } from '../i18n.ts';
+import { api } from '../api.ts';
 import { run, selectTab } from '../store.ts';
-import type { Target } from '../types.ts';
+import type { Result, Target } from '../types.ts';
 
 function SharedBindings({ target }: { target: Target }) {
   const shared = target.sharedMcp;
@@ -89,8 +90,8 @@ function RowEditor({ row, problems, onChange, onRemove }: { row: ExtensionRow; p
         </Field>
       </div>
       {row.kind === 'skill' ? (
-        <Field label={t('Skill 文件', 'Skill file')} hint={t('接收端本机 SKILL.md 的绝对路径（WSL 用 /mnt/…）', 'Absolute path to SKILL.md on the receiver (/mnt/… in WSL)')} wide>
-          <input class="input mono" value={row.skillPath} spellcheck={false} placeholder="/home/you/skills/docs/SKILL.md" onInput={text('skillPath')} />
+        <Field label={t('Skill 目录或 SKILL.md', 'Skill directory or SKILL.md')} hint={t('接收端本机绝对路径；填目录时自动使用其中的 SKILL.md，资源随目录一起版本化（WSL 用 /mnt/…）', 'Absolute path on the receiver; a directory resolves to its SKILL.md and versions its resources with it (/mnt/… in WSL)')} wide>
+          <input class="input mono" value={row.skillPath} spellcheck={false} placeholder="/home/you/skills/docs" onInput={text('skillPath')} />
         </Field>
       ) : (
         <>
@@ -121,6 +122,75 @@ function RowEditor({ row, problems, onChange, onRemove }: { row: ExtensionRow; p
             </div>
           )}
         </>
+      )}
+    </div>
+  );
+}
+
+
+function NativeImport({ target, version, onImported }: { target: Target; version: string; onImported: () => void }) {
+  type Candidate = { id: string; kind: string; name: string };
+  type Skipped = { kind?: string; name?: string; reason?: string };
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [skipped, setSkipped] = useState<Skipped[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const discover = async () => {
+    setBusy(true); setError(null); setNote(null);
+    try {
+      const result = await api<{ definitions?: Array<{ extension_id: string; kind: string; display_name: string }>; skipped?: Skipped[] }>(
+        `/api/extensions/discover?target=${encodeURIComponent(target.target)}`);
+      const list = result.definitions ?? [];
+      setCandidates(list.map(item => ({ id: item.extension_id, kind: item.kind, name: item.display_name })));
+      setSelected(Object.fromEntries(list.map(item => [item.extension_id, true])));
+      setSkipped(result.skipped ?? []);
+      if (!list.length) setNote(t('没有发现可导入的本机扩展。', 'No native extensions found to import.'));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally { setBusy(false); }
+  };
+
+  const importSelected = async () => {
+    const ids = Object.entries(selected).filter(([, on]) => on).map(([id]) => id);
+    if (!ids.length || !version) return;
+    setBusy(true); setError(null);
+    const result = await run(t(`${target.target} 导入本机扩展`, `Import native extensions for ${target.target}`),
+      '/api/extensions/import', { target: target.target, ids, expectedVersion: version, remove_missing: false }) as
+      (Result & { added?: string[]; updated?: string[]; pending?: boolean }) | null;
+    setBusy(false);
+    if (!result?.ok) { setError(result?.output ?? t('导入失败', 'Import failed')); return; }
+    const changes = [result.added?.length ? t(`新增 ${result.added.length}`, `${result.added.length} added`) : null,
+      result.updated?.length ? t(`更新 ${result.updated.length}`, `${result.updated.length} updated`) : null].filter(Boolean);
+    setNote(t(`已导入${changes.length ? `（${changes.join('，')}）` : ''}；重启接收端后生效。`,
+      `Imported${changes.length ? ` (${changes.join(', ')})` : ''}; restart the receiver to apply.`));
+    setCandidates([]);
+    onImported();
+  };
+
+  return (
+    <div class="form-stack native-import">
+      <div class="row-actions">
+        <Button size="sm" variant="ghost" busy={busy} disabled={!version} onClick={discover}>
+          {t('从本机发现并导入', 'Discover & import from this machine')}
+        </Button>
+        {candidates.length > 0 && <Button size="sm" variant="primary" busy={busy} onClick={importSelected}>{t('导入所选', 'Import selected')}</Button>}
+        {skipped.length > 0 && <span class="muted">{t(`跳过 ${skipped.length} 项`, `${skipped.length} skipped`)}</span>}
+      </div>
+      {error && <Notice tone="error">{error}</Notice>}
+      {note && <Notice tone="info">{note}</Notice>}
+      {candidates.length > 0 && (
+        <div class="form-stack">
+          {candidates.map(item => (
+            <label class="field-hint" key={item.id}>
+              <input type="checkbox" checked={selected[item.id] === true}
+                onChange={event => setSelected({ ...selected, [item.id]: (event.currentTarget as HTMLInputElement).checked })} />
+              {' '}<strong>{item.name}</strong>{' '}<span class="mono muted">{item.kind} · {item.id}</span>
+            </label>
+          ))}
+        </div>
       )}
     </div>
   );
@@ -207,7 +277,7 @@ function LocalCatalog({ target }: { target: Target }) {
               ? <RowEditor key={current.key} row={current} problems={problems.get(current.key) ?? []}
                   onChange={row => update({ rows: form.rows.map(item => item.key === row.key ? row : item) })}
                   onRemove={() => update({ rows: form.rows.filter(item => item.key !== current.key) })} />
-              : <div class="empty-block"><Icon name="puzzle" size={28} /><p>{t('还没有本机扩展。添加一个 Skill（SKILL.md）或兼容的本地 MCP。', 'No local extensions yet. Add a Skill (SKILL.md) or a compatible local MCP.')}</p></div>}
+              : <div class="empty-block"><Icon name="puzzle" size={28} /><p>{t('还没有本机扩展。添加一个 Skill（目录或 SKILL.md）或本地 MCP。', 'No local extensions yet. Add a Skill (directory or SKILL.md) or a local MCP.')}</p></div>}
           </div>
         </div>
       )}

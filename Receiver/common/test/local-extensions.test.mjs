@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ExtensionControl } from '../extension-control.mjs';
 import { OnDemandExtensionManager } from '../on-demand-extensions.mjs';
-import { localExtensionMentionId } from '../extensions.mjs';
+import { loadExtensionDefinitions, localExtensionMentionId, normalizeExtensions } from '../extensions.mjs';
 import { discoverNativeExtensions } from '../native-extensions.mjs';
 
 const mcpDefinition = {
@@ -124,7 +124,7 @@ test('native discovery reports followed skills and safe MCPs without leaking sec
     secret: { type: 'http', url: 'https://example.com/secret', headers: { Authorization: 'Bearer top-secret' } },
   } }));
 
-  const result = await discoverNativeExtensions({ config: { native_follow: { home } } });
+  const result = await discoverNativeExtensions({ config: { harness: { kind: 'claude-code' }, native_follow: { home } } });
   const skill = result.definitions.find(item => item.kind === 'skill');
   assert.equal(skill.display_name, 'demo');
   assert.equal(skill.skill.path, path.join(home, 'skills', 'demo', 'SKILL.md'));
@@ -139,27 +139,84 @@ test('native discovery reports followed skills and safe MCPs without leaking sec
 });
 
 
-test('the extensions CLI discovers a followed Skill and imports it explicitly', async t => {
+test('the extensions CLI discovers, imports, refreshes, and removes a followed Skill', async t => {
   const run = promisify(execFile);
   const home = await mkdtemp(path.join(os.tmpdir(), 'hhx-native-cli-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   await mkdir(path.join(home, 'skills', 'cli-demo'), { recursive: true });
   await writeFile(path.join(home, 'skills', 'cli-demo', 'SKILL.md'), '# CLI Demo\n');
   const configFile = path.join(home, 'config.json');
-  await writeFile(configFile, JSON.stringify({ native_follow: { home }, extensions: [] }, null, 2) + '\n');
+  await writeFile(configFile, JSON.stringify({ harness: { kind: 'claude-code' }, native_follow: { home }, extensions: [] }, null, 2) + '\n');
   const cli = fileURLToPath(new URL('../extensions-cli.mjs', import.meta.url));
+  const discover = async () => JSON.parse((await run(process.execPath, [cli, 'discover', configFile])).stdout);
+  const show = async () => JSON.parse((await run(process.execPath, [cli, 'show', configFile])).stdout);
+  const importIds = async (ids, removeMissing = false) => JSON.parse((await run(process.execPath,
+    [cli, 'import', configFile, (await show()).version, JSON.stringify({ ids, remove_missing: removeMissing })])).stdout);
 
-  const discovered = JSON.parse((await run(process.execPath, [cli, 'discover', configFile])).stdout);
-  const skill = discovered.definitions.find(item => item.kind === 'skill');
+  const skill = (await discover()).definitions.find(item => item.kind === 'skill');
   assert.equal(skill.display_name, 'cli-demo');
+  assert.deepEqual((await importIds([skill.extension_id])).added, [skill.extension_id]);
+  assert.deepEqual((await importIds([skill.extension_id])).unchanged, [skill.extension_id]);
 
-  const shown = JSON.parse((await run(process.execPath, [cli, 'show', configFile])).stdout);
-  const imported = JSON.parse((await run(process.execPath, [cli, 'import', configFile, shown.version,
-    JSON.stringify([skill.extension_id])])).stdout);
-  assert.deepEqual(imported.imported, [skill.extension_id]);
+  await writeFile(path.join(home, 'skills', 'cli-demo', 'SKILL.md'), '# CLI Demo changed\n');
+  assert.deepEqual((await importIds([skill.extension_id])).updated, [skill.extension_id]);
 
-  const after = JSON.parse((await run(process.execPath, [cli, 'show', configFile])).stdout);
-  assert.equal(after.definitions.length, 1);
-  assert.equal(after.definitions[0].skill.path, path.join(home, 'skills', 'cli-demo', 'SKILL.md'));
-  assert.match(after.definitions[0].definition_version, /^[a-f0-9]{64}$/);
+  await rm(path.join(home, 'skills', 'cli-demo'), { recursive: true, force: true });
+  assert.deepEqual((await importIds([skill.extension_id], true)).removed, [skill.extension_id]);
+  assert.equal((await show()).definitions.length, 0);
+});
+
+test('Skill input accepts a directory, versions nested resources, keeps old file paths, and rejects missing files', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'hhx-skill-dir-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const skillDir = path.join(root, 'demo');
+  await mkdir(path.join(skillDir, 'scripts'), { recursive: true });
+  await writeFile(path.join(skillDir, 'SKILL.md'), '# Demo\n');
+  await writeFile(path.join(skillDir, 'scripts', 'run.sh'), 'echo one\n');
+
+  const [fromDirectory] = normalizeExtensions([{ extension_id: 'dir-skill', kind: 'skill', display_name: 'Demo',
+    skill: { path: skillDir } }]);
+  assert.equal(fromDirectory.skill.path, path.join(skillDir, 'SKILL.md'));
+  const [oldFile] = normalizeExtensions([{ extension_id: 'file-skill', kind: 'skill', display_name: 'Demo',
+    skill: { path: path.join(skillDir, 'SKILL.md') } }]);
+  assert.equal(oldFile.skill.path, path.join(skillDir, 'SKILL.md'));
+
+  const [before] = await loadExtensionDefinitions([fromDirectory]);
+  assert.match(before.definition_version, /^[a-f0-9]{64}$/);
+  await writeFile(path.join(skillDir, 'scripts', 'run.sh'), 'echo two\n');
+  const [after] = await loadExtensionDefinitions([fromDirectory]);
+  assert.notEqual(after.definition_version, before.definition_version, 'nested resource edits change the digest');
+
+  const missing = { ...fromDirectory, skill: { path: path.join(root, 'missing', 'SKILL.md') } };
+  await assert.rejects(() => loadExtensionDefinitions([missing]), { code: 'EXTENSIONS_UNAVAILABLE' });
+});
+
+test('Codex discovery reads the controllable mcp list and never forwards literal values', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'hhx-codex-home-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(path.join(home, 'skills', 'codex-skill'), { recursive: true });
+  await writeFile(path.join(home, 'skills', 'codex-skill', 'SKILL.md'), '# Codex Skill\n');
+  const fake = path.join(home, 'fake-codex');
+  const payload = [
+    { name: 'stdio-safe', enabled: true, transport: { type: 'stdio', command: '/bin/echo', args: ['hi'],
+      env: {}, env_vars: ['API_TOKEN'] } },
+    { name: 'stdio-literal', enabled: true, transport: { type: 'stdio', command: '/bin/echo', args: [],
+      env: { API_TOKEN: 'literal-secret-value' }, env_vars: [] } },
+    { name: 'http-safe', enabled: true, transport: { type: 'streamable_http', url: 'https://example.com/mcp',
+      bearer_token_env_var: 'MCP_TOKEN', http_headers: null, env_http_headers: { 'X-Api-Key': 'API_KEY' } } },
+  ];
+  await writeFile(fake, `#!/bin/sh\nprintf '%s' '${JSON.stringify(payload)}'\n`, { mode: 0o700 });
+  const result = await discoverNativeExtensions({ config: { harness: { kind: 'codex-app-server' },
+    native_follow: { home }, codex: { executable: fake } } });
+  assert.equal(result.source, 'codex');
+  assert.ok(result.definitions.some(item => item.kind === 'skill' && item.extension_id.startsWith('native-skill-')));
+  const stdio = result.definitions.find(item => item.display_name === 'stdio-safe');
+  assert.equal(stdio.mcp.transport, 'stdio');
+  assert.deepEqual(stdio.mcp.env, { API_TOKEN: 'API_TOKEN' });
+  assert.equal(result.definitions.some(item => item.display_name === 'stdio-literal'), false);
+  const http = result.definitions.find(item => item.display_name === 'http-safe');
+  assert.equal(http.mcp.bearer_token_env, 'MCP_TOKEN');
+  assert.deepEqual(http.mcp.headers_env, { 'X-Api-Key': 'API_KEY' });
+  assert.ok(result.skipped.some(item => item.name === 'stdio-literal'));
+  assert.ok(!JSON.stringify(result).includes('literal-secret-value'), 'literal secrets never leave the native config');
 });

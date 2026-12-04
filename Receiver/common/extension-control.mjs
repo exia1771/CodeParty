@@ -46,9 +46,14 @@ export class ExtensionControl {
     const item = this.localDefinitions.find(entry => entry.kind === kind
       && localExtensionMentionId(entry.kind, entry.extension_id) === normalized);
     if (!item) return null;
+    // A local @ is only consumable with an exact definition snapshot. A missing digest is
+    // unconfirmed (never "assume current"); a version other than 1 is a protocol mismatch.
     if (version != null && version !== 1) return { ok: false, code: 'version_mismatch', item };
+    if (typeof definitionVersion !== 'string' || !/^[a-f0-9]{64}$/.test(definitionVersion)) {
+      return { ok: false, code: 'unconfirmed', item };
+    }
     if (!item.definition_version) return { ok: false, code: 'unconfirmed', item };
-    if (definitionVersion && item.definition_version !== definitionVersion) {
+    if (item.definition_version !== definitionVersion) {
       return { ok: false, code: 'version_mismatch', item };
     }
     return {

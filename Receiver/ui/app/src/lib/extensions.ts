@@ -85,7 +85,7 @@ export function extensionProblems(form: ExtensionsForm, lang: Lang = 'zh-CN'): M
     seen.add(id);
     if (!row.display_name.trim()) list.push(langMsg('名称不能为空', 'Name cannot be empty', lang));
     if (row.kind === 'skill') {
-      if (!absolute(row.skillPath.trim()) || !/(^|[\\/])SKILL\.md$/.test(row.skillPath.trim())) list.push(langMsg('Skill 文件要写 SKILL.md 的绝对路径', 'Skill file must be an absolute path ending in SKILL.md', lang));
+      if (!absolute(row.skillPath.trim())) list.push(langMsg('Skill 目录或 SKILL.md 要写绝对路径', 'Skill directory or SKILL.md must be an absolute path', lang));
     } else if (row.transport === 'http') {
       try {
         const url = new URL(row.url.trim());
